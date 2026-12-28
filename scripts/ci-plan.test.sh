@@ -145,6 +145,8 @@ assert int(data["expected_e2e_shards"]) == int(data["e2e_shards"]), (
 
 if any(data[k] == "true" for k in ("run_contract_checks", "run_mobile_integration", "run_e2e")):
     assert data["run_build_binaries"] == "true", f"{label}: ci-binaries consumer requires run_build_binaries=true"
+if data["run_mobile_native_tests"] == "true":
+    assert data["run_mobile_checks"] == "true", f"{label}: mobile-native-tests requires run_mobile_checks=true"
 PY
 }
 

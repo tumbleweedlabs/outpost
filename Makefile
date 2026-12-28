@@ -387,11 +387,11 @@ test-check-binary:
 	scripts/check-binary.test.sh
 	scripts/test-docker-prebuilt.test.sh
 
-# The release packaging checks (release.yml, job `packaging`) for this
-# machine's own target: the static binary starts and passes `outpost doctor`,
-# the deploy files validate, and both the source image and the prebuilt
-# Docker target pass the Docker smoke with both Compose files. Needs Docker
-# Compose, curl and jq.
+# Local packaging verification for this machine's target: builds and checks
+# the static binary (`outpost doctor`), validates deploy files, and runs the
+# Docker smoke across both Compose files for both the source image and the
+# prebuilt target (`--skip-web-build` reuses the fresh web/build just created
+# by scripts/build-release). Needs Docker Compose, curl and jq.
 check-packaging:
 	@out=$$(mktemp -d); trap 'rm -rf -- "$$out"' EXIT; \
 		target=$$(go env GOOS)/$$(go env GOARCH); \

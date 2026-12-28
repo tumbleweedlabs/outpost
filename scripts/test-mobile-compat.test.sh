@@ -1489,7 +1489,7 @@ PY
         job_block=$(extract_job_block "$ci_wf" "$job")
         [[ -n $job_block ]] || fail "missing job '$job' in $ci_wf"
         assert_contains "$job_block" "plan"
-        assert_contains "$job_block" "if: \${{ needs.plan.outputs.run_${job_key} == 'true' }}"
+        assert_contains "$job_block" "needs.plan.outputs.run_${job_key} == 'true'"
     done
 
     # report-main-flakes skips on docs-only pushes to main, but still reports if plan fails on main.
@@ -1777,10 +1777,31 @@ test_spec_1530_native_filters_and_prebuild_matrix() {
     assert_contains "$(cat "$gh_out")" "run=false" "mobile-e2e.yml detect filter should skip ordinary JS edit"
     git -C "$repo" reset -q --hard "$base_sha"
 
-    # 2. ci.yml mobile-native-tests exercises the dogfood/public/dev prebuild matrix and
-    #    cross-platform fingerprint parity checks (using test-certificate.pem +
-    #    OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1 + compute-fingerprint.mjs +
-    #    createUpdatesResources.js + check-prebuilt-manifest.mjs).
+    # 2. ci.yml mobile-checks (ubuntu-latest) computes and uploads Linux dogfood
+    #    fingerprints, and mobile-native-tests (macos-26) exercises the
+    #    dogfood/public/dev prebuild matrix + Linux-vs-macOS cross-OS parity
+    #    checks while keeping vps-edge-build strictly restore-only on go-vet-mod.
+    local ci_mobile_checks_job ci_vps_edge_build_job
+    ci_mobile_checks_job=$(extract_job_block "$ci_wf" "mobile-checks")
+    ci_vps_edge_build_job=$(extract_job_block "$ci_wf" "vps-edge-build")
+
+    assert_contains "$ci_mobile_checks_job" "mobile/scripts/compute-fingerprint.mjs --platform all --profile dogfood --json"
+    assert_contains "$ci_mobile_checks_job" "OUTPOST_MOBILE_BUILD_CHANNEL=dogfood"
+    assert_contains "$ci_mobile_checks_job" "OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem"
+    assert_contains "$ci_mobile_checks_job" "OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1"
+    assert_contains "$ci_mobile_checks_job" "name: mobile-dogfood-fingerprints-linux"
+    assert_contains "$ci_mobile_checks_job" "retention-days: 1"
+
+    assert_contains "$ci_native_job" "needs: [plan, mobile-checks]"
+    assert_contains "$ci_native_job" "!cancelled()"
+    assert_contains "$ci_native_job" "needs.plan.result == 'success'"
+    assert_contains "$ci_native_job" "needs.mobile-checks.result == 'success' || needs.mobile-checks.result == 'skipped'"
+    assert_contains "$ci_native_job" "name: mobile-dogfood-fingerprints-linux"
+    assert_contains "$ci_native_job" "linux-dogfood-fingerprints.json"
+    assert_contains "$ci_native_job" "cross-OS iOS fingerprint mismatch"
+    assert_contains "$ci_native_job" "cross-OS Android fingerprint mismatch"
+    assert_contains "$ci_native_job" "OUTPOST_MOBILE_BUILD_CHANNEL=dogfood"
+    assert_contains "$ci_native_job" "OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem"
     assert_contains "$ci_native_job" "mobile/certs/test-certificate.pem"
     assert_contains "$ci_native_job" "OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG"
     assert_contains "$ci_native_job" "OUTPOST_MOBILE_DOGFOOD_OTA"
@@ -1795,6 +1816,10 @@ test_spec_1530_native_filters_and_prebuild_matrix() {
     assert_contains "$ci_native_job" "--variant production"
     assert_contains "$ci_native_job" "mobile/modules/outpost-build-provenance/ios"
     assert_contains "$ci_native_job" ":outpost-build-provenance:testDebugUnitTest"
+
+    assert_contains "$ci_vps_edge_build_job" "go-vet-mod-"
+    assert_not_contains "$ci_vps_edge_build_job" "Save Go module cache"
+
     assert_contains "$e2e_detect_job" "mobile/fingerprint.config.js"
     assert_contains "$e2e_detect_job" "mobile/native-compat.json"
     assert_contains "$e2e_detect_job" "mobile/certs/"

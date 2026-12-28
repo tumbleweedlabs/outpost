@@ -693,6 +693,11 @@ def make_suite_plan(
     if run_contract_checks or run_mobile_integration or run_e2e:
         run_build_binaries = True
 
+    # Enforce mobile-checks dependency invariant (mobile-native-tests verifies
+    # Linux-vs-macOS fingerprint parity against the artifact uploaded by mobile-checks).
+    if run_mobile_native_tests:
+        run_mobile_checks = True
+
     go_app_shards = FULL_GO_APP_SHARDS if run_go_app else 0
     go_drive_shards = FULL_GO_DRIVE_SHARDS if run_go_drive else 0
     eff_go_rest_shards = go_rest_shards if run_go_rest else 0

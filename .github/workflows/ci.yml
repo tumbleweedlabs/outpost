@@ -776,7 +776,8 @@ jobs:
 
   # Mobile static checks (Node pin sync, tokens, licenses, manifest, TypeScript,
   # ESLint) start right after plan alongside build-binaries without waiting
-  # for Go builds.
+  # for Go builds, and export Linux dogfood fingerprints so mobile-native-tests
+  # on macOS can assert cross-OS fingerprint parity.
   mobile-checks:
     needs: [plan]
     if: ${{ needs.plan.outputs.run_mobile_checks == 'true' }}
@@ -791,6 +792,34 @@ jobs:
           cache-dependency-path: mobile/package-lock.json
       - run: npm --prefix mobile ci
       - run: make ci-mobile-static
+      - name: Compute Linux dogfood fingerprints for cross-OS parity
+        env:
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git_sha="$GIT_SHA"
+          if [[ ! $git_sha =~ ^[0-9a-fA-F]{40}$ ]]; then
+            git_sha=$(git rev-parse HEAD)
+          fi
+          mkdir -p "${RUNNER_TEMP}/mobile-fingerprints"
+          APP_VARIANT=production \
+          OUTPOST_MOBILE_DOGFOOD_OTA=1 \
+          OUTPOST_MOBILE_BUILD_CHANNEL=dogfood \
+          OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1 \
+          OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem \
+          OUTPOST_MOBILE_GIT_SHA="$git_sha" \
+          node mobile/scripts/compute-fingerprint.mjs --platform all --profile dogfood --json \
+            >"${RUNNER_TEMP}/mobile-fingerprints/linux-dogfood-fingerprints.json"
+          ios_fp=$(jq -er '.platforms.ios.hash' "${RUNNER_TEMP}/mobile-fingerprints/linux-dogfood-fingerprints.json")
+          android_fp=$(jq -er '.platforms.android.hash' "${RUNNER_TEMP}/mobile-fingerprints/linux-dogfood-fingerprints.json")
+          echo "Computed Linux dogfood fingerprints: ios=$ios_fp android=$android_fp"
+      - name: Upload Linux dogfood fingerprints artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: mobile-dogfood-fingerprints-linux
+          path: ${{ runner.temp }}/mobile-fingerprints/linux-dogfood-fingerprints.json
+          if-no-files-found: error
+          retention-days: 1
 
   # Mobile Jest unit tests run in slices right after plan alongside
   # mobile-checks and build-binaries.
@@ -853,11 +882,14 @@ jobs:
         run: npm --prefix mobile run test:integration
 
   # Always-running PR native-test gate integrated into all-contract. Exits early
-  # cleanly when neither mobile/modules/ nor mobile/plugins/ changed; otherwise
-  # runs Swift and Android Gradle JVM unit tests across native modules.
+  # cleanly unless mobile native modules, Expo plugins, app/identity config,
+  # fingerprint.config.js, native-compat.json, mobile/certs/, package manifests,
+  # or prebuild/fingerprint/release scripts changed; otherwise runs Swift and
+  # Android Gradle JVM unit tests, exercises the dogfood/public/dev prebuild
+  # matrix, and verifies Linux-vs-macOS cross-OS fingerprint parity.
   mobile-native-tests:
-    needs: [plan]
-    if: ${{ needs.plan.outputs.run_mobile_native_tests == 'true' }}
+    needs: [plan, mobile-checks]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_mobile_native_tests == 'true' && (needs.mobile-checks.result == 'success' || needs.mobile-checks.result == 'skipped') }}
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -938,10 +970,18 @@ jobs:
           swift test --package-path mobile/modules/outpost-file-provider/ios
           swift test --package-path mobile/modules/outpost-background-refresh/ios
           swift test --package-path mobile/modules/outpost-build-provenance/ios
-      - name: Verify dogfood/public/dev prebuild matrix and cross-platform fingerprint parity
+      - name: Download Linux dogfood fingerprints artifact
+        if: steps.changes.outputs.run_native == 'true' && needs.mobile-checks.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: mobile-dogfood-fingerprints-linux
+          path: ${{ runner.temp }}/mobile-fingerprints
+      - name: Verify dogfood/public/dev prebuild matrix and cross-OS fingerprint parity
         if: steps.changes.outputs.run_native == 'true'
         env:
           GIT_SHA: ${{ github.sha }}
+          MOBILE_CHECKS_RESULT: ${{ needs.mobile-checks.result }}
+          LINUX_FP_FILE: ${{ runner.temp }}/mobile-fingerprints/linux-dogfood-fingerprints.json
         run: |
           set -euo pipefail
           git_sha="$GIT_SHA"
@@ -953,27 +993,50 @@ jobs:
           trap 'rm -rf -- "$fp_scratch"' EXIT
 
           # 1. Dogfood production (with test certificate + explicit opt-in):
-          #    compute CI fingerprints, prebuild iOS + Android, run Expo's real
-          #    createUpdatesResources.js (only-fingerprint) on both platforms, and
-          #    assert exact runtimeVersion parity + code-signing/provenance guards.
+          #    compute macOS CI fingerprints, verify exact Linux-vs-macOS parity
+          #    against the mobile-checks (ubuntu-latest) artifact, prebuild iOS +
+          #    Android, run Expo's real createUpdatesResources.js (only-fingerprint)
+          #    on both platforms, and assert exact runtimeVersion parity +
+          #    code-signing/provenance guards.
           dogfood_fp_json=$(
             APP_VARIANT=production \
             OUTPOST_MOBILE_DOGFOOD_OTA=1 \
+            OUTPOST_MOBILE_BUILD_CHANNEL=dogfood \
             OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1 \
-            OUTPOST_MOBILE_OTA_CERT_PATH=./certs/test-certificate.pem \
+            OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem \
             OUTPOST_MOBILE_GIT_SHA="$git_sha" \
             node mobile/scripts/compute-fingerprint.mjs --platform all --profile dogfood --json
           )
           ios_fp=$(jq -er '.platforms.ios.hash' <<<"$dogfood_fp_json")
           android_fp=$(jq -er '.platforms.android.hash' <<<"$dogfood_fp_json")
-          echo "Computed dogfood fingerprints: ios=$ios_fp android=$android_fp"
+          echo "Computed macOS dogfood fingerprints: ios=$ios_fp android=$android_fp"
+
+          if [[ $MOBILE_CHECKS_RESULT == success ]]; then
+            if [[ ! -f $LINUX_FP_FILE ]]; then
+              echo "ERROR: missing Linux dogfood fingerprints artifact at $LINUX_FP_FILE" >&2
+              exit 1
+            fi
+            linux_ios_fp=$(jq -er '.platforms.ios.hash' "$LINUX_FP_FILE")
+            linux_android_fp=$(jq -er '.platforms.android.hash' "$LINUX_FP_FILE")
+            echo "Downloaded Linux dogfood fingerprints: ios=$linux_ios_fp android=$linux_android_fp"
+            if [[ $ios_fp != "$linux_ios_fp" ]]; then
+              echo "ERROR: cross-OS iOS fingerprint mismatch: macos=$ios_fp linux=$linux_ios_fp" >&2
+              exit 1
+            fi
+            if [[ $android_fp != "$linux_android_fp" ]]; then
+              echo "ERROR: cross-OS Android fingerprint mismatch: macos=$android_fp linux=$linux_android_fp" >&2
+              exit 1
+            fi
+            echo "Cross-OS Linux/macOS dogfood fingerprint parity verified (ios=$ios_fp, android=$android_fp)."
+          fi
 
           (
             cd mobile
             APP_VARIANT=production \
             OUTPOST_MOBILE_DOGFOOD_OTA=1 \
+            OUTPOST_MOBILE_BUILD_CHANNEL=dogfood \
             OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1 \
-            OUTPOST_MOBILE_OTA_CERT_PATH=./certs/test-certificate.pem \
+            OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem \
             OUTPOST_MOBILE_GIT_SHA="$git_sha" \
             npx expo prebuild --platform all --clean --no-install
           )
@@ -987,8 +1050,9 @@ jobs:
             mkdir -p "$out_dir"
             APP_VARIANT=production \
             OUTPOST_MOBILE_DOGFOOD_OTA=1 \
+            OUTPOST_MOBILE_BUILD_CHANNEL=dogfood \
             OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1 \
-            OUTPOST_MOBILE_OTA_CERT_PATH=./certs/test-certificate.pem \
+            OUTPOST_MOBILE_OTA_CERT_PATH=certs/test-certificate.pem \
             OUTPOST_MOBILE_GIT_SHA="$git_sha" \
             node mobile/node_modules/expo-updates/utils/build/createUpdatesResources.js \
               "$platform" \
@@ -1638,18 +1702,19 @@ jobs:
         with:
           go-version-file: go.mod
           # Linking with -trimpath -tags webui produces different Go build
-          # cache keys than make build-binary; use dedicated module + rolling
-          # GOCACHE entries below so subsequent runs only re-link ./cmd/outpost.
+          # cache keys than make build-binary; restore go-vet's module cache
+          # read-only and keep a dedicated rolling GOCACHE entry below so
+          # subsequent runs only re-link ./cmd/outpost.
           cache: false
-      - name: Restore Go module cache for vps-edge-build
-        id: cache-mod
+      - name: Restore Go module cache for vps-edge-build (read-only)
         if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' }}
         uses: actions/cache/restore@v6
         with:
           path: ~/go/pkg/mod
-          # Share the exact Go module cache populated by go-vet (which already
-          # passed in all-go before vps-edge-build starts) so main does not
-          # duplicate ~304 MiB of ~/go/pkg/mod inside the 10 GiB GHA cache budget.
+          # Restore go-vet's module cache strictly read-only (never save here)
+          # so main does not duplicate ~304 MiB of ~/go/pkg/mod inside the
+          # 10 GiB GHA cache budget or overwrite go-vet's full module set with
+          # a build-only subset.
           key: go-vet-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
             go-vet-mod-${{ runner.os }}-
@@ -1700,12 +1765,6 @@ jobs:
             exit 1
           fi
           echo "Linked linux/amd64 outpost binary with embedded version $got"
-      - name: Save Go module cache for vps-edge-build
-        if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' && steps.cache-mod.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v6
-        with:
-          path: ~/go/pkg/mod
-          key: ${{ steps.cache-mod.outputs.cache-primary-key }}
       - name: Save Go trimpath/webui build cache for vps-edge-build
         if: ${{ steps.edge_plan.outputs.action == 'deliver' && steps.existing.outputs.reused != 'true' && steps.cache-build.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
