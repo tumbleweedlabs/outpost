@@ -1,0 +1,947 @@
+#!/usr/bin/env python3
+"""Regenerates checked-in Go and Playwright E2E duration-weight manifests
+(`scripts/ci-weights/{go-app,go-drive,go-rest,e2e}.tsv`) deterministically from
+GitHub Actions nightly Go JSON + green main/nightly Playwright JSON reports, or
+from local JSON report directories/files.
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import zipfile
+from pathlib import Path
+from typing import Any
+
+TOP_LEVEL_GO_TEST_RE = re.compile(r"^(?:Test|Example|Fuzz)[^\s/]*$")
+CACHED_PKG_RE = re.compile(r"\(cached\)\s*$")
+NO_TEST_FILES_RE = re.compile(r"\[no test files\]\s*$")
+GO_MOD_RE = re.compile(r"^module\s+(\S+)\s*$", re.MULTILINE)
+LINE_COL_SUFFIX_RE = re.compile(r":\d+(?::\d+)?$")
+SAFE_E2E_SPEC_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+WORKFLOW_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+GITHUB_REMOTE_RE = re.compile(
+    r"(?:github\.com[:/])([A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?$"
+)
+
+
+def die(msg: str, code: int = 1) -> None:
+    print(f"refresh-ci-weights: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def detect_go_module(repo_dir: Path) -> str:
+    gomod = repo_dir / "go.mod"
+    if not gomod.is_file():
+        return ""
+    text = gomod.read_text(encoding="utf-8", errors="replace")
+    m = GO_MOD_RE.search(text)
+    return m.group(1).rstrip("/") if m else ""
+
+
+def is_status_file(name: str) -> bool:
+    low = name.lower()
+    return low == "status.json" or low.endswith(".status.json")
+
+
+def collect_dir_files(directory: Path, predicate) -> list[Path]:
+    if not directory.is_dir():
+        die(f"directory not found: {directory}")
+    found: list[Path] = []
+    for root, dirs, files in os.walk(directory):
+        dirs.sort()
+        for fname in sorted(files):
+            p = Path(root) / fname
+            if predicate(fname):
+                found.append(p)
+    return found
+
+
+def is_artifacts_go_file(fname: str) -> bool:
+    if is_status_file(fname):
+        return False
+    low = fname.lower()
+    return (
+        low == "go-test.json"
+        or low.endswith(".go.json")
+        or low.endswith(".go-test.json")
+        or low.endswith(".jsonl")
+        or (low.startswith("go-") and low.endswith(".json"))
+    )
+
+
+def is_artifacts_e2e_file(fname: str) -> bool:
+    if is_status_file(fname):
+        return False
+    low = fname.lower()
+    return (
+        low.endswith(".playwright.json")
+        or (low.startswith("playwright") and low.endswith(".json"))
+        or (low.startswith("e2e-") and low.endswith(".json"))
+    )
+
+
+def is_go_dir_candidate(fname: str) -> bool:
+    if is_status_file(fname):
+        return False
+    low = fname.lower()
+    return low.endswith(".json") or low.endswith(".jsonl")
+
+
+def is_e2e_dir_candidate(fname: str) -> bool:
+    if is_status_file(fname):
+        return False
+    return fname.lower().endswith(".json")
+
+
+def normalize_e2e_spec_key(raw_file: str) -> str:
+    p = raw_file.replace("\\", "/").strip()
+    p = LINE_COL_SUFFIX_RE.sub("", p)
+    marker = "/web/e2e/"
+    idx = p.find(marker)
+    if idx != -1:
+        p = "e2e/" + p[idx + len(marker) :]
+    else:
+        while p.startswith("./"):
+            p = p[2:]
+        p = p.lstrip("/")
+        if p.startswith("web/e2e/"):
+            p = p[len("web/") :]
+        elif not p.startswith("e2e/"):
+            p = "e2e/" + p
+    return p
+
+
+def _single_test_duration_ms(test: dict) -> float | None:
+    t_status = (test.get("status") or "").strip()
+    results = [r for r in (test.get("results") or []) if isinstance(r, dict)]
+    if t_status == "skipped" or (
+        results and all(r.get("status") == "skipped" for r in results)
+    ):
+        return None
+
+    def valid_dur(res: dict) -> float | None:
+        raw = res.get("duration")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            val = float(raw)
+            if math.isfinite(val) and val >= 0.0:
+                return val
+        return None
+
+    # Prefer passing attempt(s) so transient retry timeouts do not skew steady-state weights.
+    passed = [
+        d for r in results if r.get("status") == "passed" and (d := valid_dur(r)) is not None
+    ]
+    if passed:
+        return sum(passed) / len(passed)
+
+    non_skipped = [
+        d
+        for r in results
+        if r.get("status") not in ("skipped", "interrupted")
+        and (d := valid_dur(r)) is not None
+    ]
+    if non_skipped:
+        return sum(non_skipped) / len(non_skipped)
+
+    any_dur = [d for r in results if (d := valid_dur(r)) is not None]
+    if any_dur:
+        return sum(any_dur) / len(any_dur)
+    return None
+
+
+def parse_playwright_json_file(path: Path) -> dict[str, float]:
+    """Parse one Playwright JSON report into `{e2e/<spec>: worker_seconds}`."""
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        die(f"could not read Playwright JSON report {path}: {exc}")
+
+    if not raw.strip():
+        die(f"Playwright JSON report is empty: {path}")
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        die(f"malformed Playwright JSON report {path}: {exc}")
+
+    if not isinstance(data, dict) or not isinstance(data.get("suites"), list):
+        die(f"invalid Playwright JSON report {path}: expected top-level object with 'suites' list")
+
+    spec_totals_ms: dict[str, float] = {}
+
+    def walk_suite(suite: dict, inherited_file: str) -> None:
+        if not isinstance(suite, dict):
+            return
+        raw_file = (suite.get("file") or inherited_file or "").strip()
+        for spec in suite.get("specs") or []:
+            if not isinstance(spec, dict):
+                continue
+            spec_file = (spec.get("file") or raw_file).strip()
+            if not spec_file:
+                continue
+            key = normalize_e2e_spec_key(spec_file)
+            if not SAFE_E2E_SPEC_RE.fullmatch(key):
+                die(f"unsupported characters in Playwright spec path {key!r} ({path})")
+            spec_totals_ms.setdefault(key, 0.0)
+
+            by_project: dict[str, list[float]] = {}
+            for test in spec.get("tests") or []:
+                if not isinstance(test, dict):
+                    continue
+                dur_ms = _single_test_duration_ms(test)
+                if dur_ms is None:
+                    continue
+                proj = str(test.get("projectName") or "")
+                by_project.setdefault(proj, []).append(dur_ms)
+
+            # Average across --repeat-each repeats per project, then sum projects.
+            for durs in by_project.values():
+                spec_totals_ms[key] += sum(durs) / len(durs)
+
+        for child in suite.get("suites") or []:
+            walk_suite(child, raw_file)
+
+    for top_suite in data.get("suites") or []:
+        walk_suite(top_suite, "")
+
+    return {key: total_ms / 1000.0 for key, total_ms in spec_totals_ms.items()}
+
+
+def aggregate_playwright_reports(files: list[Path]) -> dict[str, float]:
+    per_spec_samples: dict[str, list[float]] = {}
+    for path in files:
+        parsed = parse_playwright_json_file(path)
+        for key, secs in parsed.items():
+            per_spec_samples.setdefault(key, []).append(secs)
+    if not per_spec_samples:
+        die("no Playwright specs found in E2E inputs")
+    return {key: sum(vals) / len(vals) for key, vals in per_spec_samples.items()}
+
+
+def parse_go_json_file(
+    path: Path,
+    *,
+    explicit_go_count: int | None,
+) -> tuple[dict[tuple[str, str], list[float]], list[tuple[str, float, int | None]], int]:
+    """Parse one `go test -json` log file.
+
+    Returns:
+      - test_samples: {(pkg, top_test_name): [elapsed_seconds, ...]}
+      - pkg_invocations: [(pkg, raw_elapsed_seconds, inferred_count_or_none), ...]
+      - json_events: count of parsed JSON object lines
+    """
+    test_samples: dict[tuple[str, str], list[float]] = {}
+    pkg_invocations: list[tuple[str, float, int | None]] = []
+
+    cur_test_counts: dict[str, dict[str, int]] = {}
+    cur_cached_pkgs: set[str] = set()
+    cur_no_test_pkgs: set[str] = set()
+    json_events = 0
+
+    try:
+        fh = path.open("r", encoding="utf-8", errors="replace")
+    except OSError as exc:
+        die(f"could not read Go JSON report {path}: {exc}")
+
+    with fh:
+        for raw_line in fh:
+            line = raw_line.strip()
+            if not line or not line.startswith("{"):
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+
+            action = ev.get("Action")
+            if not isinstance(action, str):
+                continue
+            json_events += 1
+
+            pkg = ev.get("Package")
+            if not isinstance(pkg, str) or not pkg:
+                continue
+
+            test_name = ev.get("Test")
+            test_str = test_name if isinstance(test_name, str) else ""
+
+            if action == "start" and not test_str:
+                cur_test_counts.pop(pkg, None)
+                cur_cached_pkgs.discard(pkg)
+                cur_no_test_pkgs.discard(pkg)
+                continue
+
+            if action == "output" and not test_str:
+                output = ev.get("Output")
+                if isinstance(output, str):
+                    if CACHED_PKG_RE.search(output):
+                        cur_cached_pkgs.add(pkg)
+                    if NO_TEST_FILES_RE.search(output):
+                        cur_no_test_pkgs.add(pkg)
+                continue
+
+            if action not in ("pass", "fail", "skip"):
+                continue
+
+            elapsed_raw = ev.get("Elapsed")
+            elapsed: float | None = None
+            if isinstance(elapsed_raw, (int, float)) and not isinstance(elapsed_raw, bool):
+                val = float(elapsed_raw)
+                if math.isfinite(val) and val >= 0.0:
+                    elapsed = val
+
+            if test_str:
+                # Ignore subtests (containing '/') and TestMain; only track
+                # top-level Test*/Example*/Fuzz* matching go-test-shard.
+                if "/" in test_str or test_str == "TestMain":
+                    continue
+                if not TOP_LEVEL_GO_TEST_RE.match(test_str):
+                    continue
+                counts_for_pkg = cur_test_counts.setdefault(pkg, {})
+                counts_for_pkg[test_str] = counts_for_pkg.get(test_str, 0) + 1
+                if elapsed is not None:
+                    test_samples.setdefault((pkg, test_str), []).append(elapsed)
+            else:
+                inv_counts = cur_test_counts.pop(pkg, {})
+                was_cached = pkg in cur_cached_pkgs
+                cur_cached_pkgs.discard(pkg)
+                no_tests = pkg in cur_no_test_pkgs
+                cur_no_test_pkgs.discard(pkg)
+
+                if was_cached or no_tests or ev.get("FailedBuild"):
+                    continue
+                if action == "skip" and not inv_counts:
+                    continue
+                if elapsed is None:
+                    continue
+
+                if explicit_go_count is not None:
+                    inferred: int | None = explicit_go_count
+                elif inv_counts:
+                    inferred = max(inv_counts.values())
+                else:
+                    inferred = None
+                pkg_invocations.append((pkg, elapsed, inferred))
+
+    return test_samples, pkg_invocations, json_events
+
+
+def aggregate_go_reports(
+    files: list[Path],
+    *,
+    go_module: str,
+    explicit_go_count: int | None,
+) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
+    app_pkg = f"{go_module}/internal/app" if go_module else ""
+    drive_pkg = f"{go_module}/internal/drive" if go_module else ""
+
+    all_test_samples: dict[tuple[str, str], list[float]] = {}
+    raw_pkg_invocations: list[tuple[str, float, int | None]] = []
+    observed_counts: list[int] = []
+    total_events = 0
+
+    for path in files:
+        t_samples, p_invs, n_events = parse_go_json_file(
+            path, explicit_go_count=explicit_go_count
+        )
+        total_events += n_events
+        for key, vals in t_samples.items():
+            all_test_samples.setdefault(key, []).extend(vals)
+        for pkg, elapsed, inferred in p_invs:
+            raw_pkg_invocations.append((pkg, elapsed, inferred))
+            if inferred is not None:
+                observed_counts.append(inferred)
+
+    if total_events == 0:
+        die("no valid Go test JSON events found in Go inputs")
+
+    fallback_count = explicit_go_count if explicit_go_count is not None else (
+        max(observed_counts) if observed_counts else 1
+    )
+
+    go_app: dict[str, float] = {}
+    go_drive: dict[str, float] = {}
+    for (pkg, test_name), vals in all_test_samples.items():
+        mean_sec = sum(vals) / len(vals)
+        if (app_pkg and pkg == app_pkg) or (not app_pkg and pkg.endswith("/internal/app")):
+            go_app[test_name] = mean_sec
+        elif (drive_pkg and pkg == drive_pkg) or (not drive_pkg and pkg.endswith("/internal/drive")):
+            go_drive[test_name] = mean_sec
+
+    pkg_samples: dict[str, list[float]] = {}
+    for pkg, elapsed, inferred in raw_pkg_invocations:
+        if (app_pkg and pkg == app_pkg) or (not app_pkg and pkg.endswith("/internal/app")):
+            continue
+        if (drive_pkg and pkg == drive_pkg) or (not drive_pkg and pkg.endswith("/internal/drive")):
+            continue
+        divisor = inferred if inferred is not None else fallback_count
+        pkg_samples.setdefault(pkg, []).append(elapsed / divisor)
+
+    go_rest = {pkg: sum(vals) / len(vals) for pkg, vals in pkg_samples.items()}
+    return go_app, go_drive, go_rest
+
+
+def format_weight_tsv(weights: dict[str, float], header_lines: list[str]) -> str:
+    rows: list[tuple[float, str, str]] = []
+    for key, raw_val in weights.items():
+        val = max(0.0, float(raw_val))
+        formatted = f"{val:.2f}"
+        if formatted == "-0.00":
+            formatted = "0.00"
+        rows.append((float(formatted), key, formatted))
+    rows.sort(key=lambda item: (-item[0], item[1].encode("utf-8")))
+
+    out_lines = list(header_lines)
+    for _, key, formatted in rows:
+        out_lines.append(f"{key}\t{formatted}")
+    return "\n".join(out_lines) + "\n"
+
+
+def write_text_atomic(dest: Path, content: str) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", dir=str(dest.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(content)
+        os.replace(tmp_name, dest)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def positive_int(raw: str) -> int:
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected positive integer, got {raw!r}") from exc
+    if val < 1:
+        raise argparse.ArgumentTypeError(f"expected positive integer, got {raw!r}")
+    return val
+
+
+def detect_github_repo(repo_root: Path) -> str:
+    env_repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if env_repo:
+        return env_repo
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "remote", "get-url", "origin"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0:
+        m = GITHUB_REMOTE_RE.search(proc.stdout.strip())
+        if m:
+            return m.group(1)
+    die("could not detect GitHub repository; pass --repo <owner/name>", code=2)
+    return ""
+
+
+def run_gh_api(endpoint: str, *, binary: bool = False) -> subprocess.CompletedProcess[Any]:
+    cmd = ["gh", "api", endpoint]
+    try:
+        if binary:
+            return subprocess.run(cmd, capture_output=True, check=False)
+        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        die("gh CLI is required to fetch GitHub Actions artifacts (or pass --artifacts-dir / --go-dir / --e2e-dir)")
+        raise
+
+
+def gh_api_json(endpoint: str) -> dict[str, Any]:
+    proc = run_gh_api(endpoint)
+    if proc.returncode != 0:
+        stderr = (proc.stderr or "").strip()
+        die(f"gh api {endpoint} failed: {stderr or f'exit {proc.returncode}'}")
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        die(f"failed to parse JSON from gh api {endpoint}: {exc}")
+    if not isinstance(payload, dict):
+        die(f"unexpected non-object JSON from gh api {endpoint}")
+    return payload
+
+
+def list_run_artifacts(repo: str, run_id: int) -> list[dict[str, Any]]:
+    payload = gh_api_json(f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100")
+    raw = payload.get("artifacts")
+    if not isinstance(raw, list):
+        die(f"unexpected artifacts response for run {run_id}")
+    return [a for a in raw if isinstance(a, dict) and not a.get("expired")]
+
+
+def select_nightly_run(
+    repo: str,
+    workflow: str,
+    branch: str,
+    explicit_run_id: int | None,
+    *,
+    require_e2e: bool,
+) -> tuple[int, list[dict[str, Any]]]:
+    def has_required_go(arts: list[dict[str, Any]]) -> bool:
+        names = [str(a.get("name") or "") for a in arts]
+        ok_go = (
+            any(n.startswith("flake-go-app-") for n in names)
+            and any(n.startswith("flake-go-drive-") for n in names)
+            and any(n.startswith("flake-go-rest-") for n in names)
+        )
+        if not ok_go:
+            return False
+        if require_e2e and not any(n.startswith("flake-e2e-") for n in names):
+            return False
+        return True
+
+    if explicit_run_id is not None:
+        arts = list_run_artifacts(repo, explicit_run_id)
+        if not has_required_go(arts):
+            die(
+                f"nightly run {explicit_run_id} is missing non-expired flake-go-{{app,drive,rest}}-*"
+                + (" or flake-e2e-*" if require_e2e else "")
+                + " artifacts"
+            )
+        return explicit_run_id, arts
+
+    branch_q = urllib.parse.quote(branch, safe="")
+    payload = gh_api_json(
+        f"repos/{repo}/actions/workflows/{workflow}/runs"
+        f"?branch={branch_q}&status=completed&per_page=20"
+    )
+    runs = [r for r in (payload.get("workflow_runs") or []) if isinstance(r, dict)]
+    # Prefer fully green nightly runs, falling back to completed runs with complete artifacts.
+    ordered = [r for r in runs if r.get("conclusion") == "success"] + [
+        r for r in runs if r.get("conclusion") != "success"
+    ]
+    for run in ordered:
+        run_id = run.get("id")
+        if not isinstance(run_id, int):
+            continue
+        arts = list_run_artifacts(repo, run_id)
+        if has_required_go(arts):
+            if run.get("conclusion") != "success":
+                print(
+                    f"refresh-ci-weights: warning: using completed nightly run {run_id} "
+                    f"(conclusion={run.get('conclusion')}) with complete Go artifacts",
+                    file=sys.stderr,
+                )
+            return run_id, arts
+
+    die(
+        f"no recent completed {workflow} run on '{branch}' has non-expired "
+        "flake-go-{app,drive,rest}-* artifacts"
+    )
+    return 0, []
+
+
+def select_ci_e2e_run(
+    repo: str,
+    workflow: str,
+    branch: str,
+    explicit_run_id: int | None,
+) -> tuple[int, list[dict[str, Any]]] | None:
+    if explicit_run_id is not None:
+        arts = [
+            a
+            for a in list_run_artifacts(repo, explicit_run_id)
+            if str(a.get("name") or "").startswith("ci-e2e-report-")
+        ]
+        if not arts:
+            die(f"CI run {explicit_run_id} has no non-expired ci-e2e-report-* artifacts")
+        return explicit_run_id, arts
+
+    branch_q = urllib.parse.quote(branch, safe="")
+    payload = gh_api_json(
+        f"repos/{repo}/actions/workflows/{workflow}/runs"
+        f"?branch={branch_q}&event=push&status=completed&per_page=20"
+    )
+    runs = [r for r in (payload.get("workflow_runs") or []) if isinstance(r, dict)]
+    for run in runs:
+        if run.get("conclusion") != "success":
+            continue
+        run_id = run.get("id")
+        if not isinstance(run_id, int):
+            continue
+        arts = [
+            a
+            for a in list_run_artifacts(repo, run_id)
+            if str(a.get("name") or "").startswith("ci-e2e-report-")
+        ]
+        if arts:
+            return run_id, arts
+    return None
+
+
+def download_and_extract_artifacts(
+    repo: str,
+    artifacts: list[dict[str, Any]],
+    dest_dir: Path,
+    predicate,
+) -> list[Path]:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    extracted: list[Path] = []
+    # Sort deterministically by artifact name then id.
+    ordered = sorted(
+        artifacts,
+        key=lambda a: (str(a.get("name") or ""), int(a.get("id") or 0)),
+    )
+    for art in ordered:
+        art_id = art.get("id")
+        art_name = str(art.get("name") or art_id)
+        if not isinstance(art_id, int):
+            die(f"artifact {art_name!r} missing integer id")
+        proc = run_gh_api(f"repos/{repo}/actions/artifacts/{art_id}/zip", binary=True)
+        if proc.returncode != 0 or not proc.stdout:
+            stderr = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+            die(f"failed to download artifact {art_name} ({art_id}): {stderr or f'exit {proc.returncode}'}")
+        try:
+            with zipfile.ZipFile(io.BytesIO(proc.stdout)) as zf:
+                members = sorted(
+                    (info for info in zf.infolist() if not info.is_dir()),
+                    key=lambda info: info.filename,
+                )
+                for idx, info in enumerate(members):
+                    base = os.path.basename(info.filename.replace("\\", "/"))
+                    if not base or not predicate(base):
+                        continue
+                    safe_base = re.sub(r"[^A-Za-z0-9._-]", "_", base)
+                    out_path = dest_dir / f"{art_id}_{idx:03d}_{safe_base}"
+                    out_path.write_bytes(zf.read(info))
+                    extracted.append(out_path)
+        except zipfile.BadZipFile as exc:
+            die(f"artifact {art_name} ({art_id}) is not a valid zip archive: {exc}")
+    return extracted
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="scripts/refresh-ci-weights",
+        description=(
+            "Regenerate checked-in Go and Playwright E2E duration-weight manifests "
+            "deterministically from GitHub Actions artifacts or local JSON reports."
+        ),
+    )
+    parser.add_argument(
+        "--repo",
+        default=None,
+        help="GitHub repository (owner/name) for Actions mode (default: GITHUB_REPOSITORY or origin remote).",
+    )
+    parser.add_argument(
+        "--branch",
+        default="main",
+        help="GitHub branch to search for workflow runs (default: main).",
+    )
+    parser.add_argument(
+        "--nightly-workflow",
+        default="nightly-flake.yml",
+        help="Nightly flake workflow filename (default: nightly-flake.yml).",
+    )
+    parser.add_argument(
+        "--ci-workflow",
+        default="ci.yml",
+        help="Primary CI workflow filename for E2E reports (default: ci.yml).",
+    )
+    parser.add_argument(
+        "--nightly-run-id",
+        type=positive_int,
+        default=None,
+        help="Explicit nightly-flake.yml run ID to fetch Go (and optional nightly E2E) artifacts from.",
+    )
+    parser.add_argument(
+        "--ci-run-id",
+        type=positive_int,
+        default=None,
+        help="Explicit ci.yml run ID to fetch ci-e2e-report-* artifacts from.",
+    )
+    parser.add_argument(
+        "--e2e-source",
+        choices=("auto", "ci", "nightly"),
+        default="auto",
+        help="Where to fetch Playwright JSON reports in GitHub Actions mode (default: auto).",
+    )
+    parser.add_argument(
+        "--artifacts-dir",
+        action="append",
+        default=[],
+        type=Path,
+        help=(
+            "Local directory scanned recursively for Go -json logs and "
+            "Playwright JSON reports (repeatable)."
+        ),
+    )
+    parser.add_argument(
+        "--go-dir",
+        action="append",
+        default=[],
+        type=Path,
+        help="Local directory containing Go `go test -json` report files (repeatable).",
+    )
+    parser.add_argument(
+        "--go-log",
+        action="append",
+        default=[],
+        type=Path,
+        help="Single local Go `go test -json` report file (repeatable).",
+    )
+    parser.add_argument(
+        "--e2e-dir",
+        action="append",
+        default=[],
+        type=Path,
+        help="Local directory containing Playwright JSON report files (repeatable).",
+    )
+    parser.add_argument(
+        "--playwright-json",
+        action="append",
+        default=[],
+        type=Path,
+        help="Single local Playwright JSON report file (repeatable).",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="Destination directory for *.tsv manifests (default: scripts/ci-weights).",
+    )
+    parser.add_argument(
+        "--go-module",
+        default=None,
+        help="Go module path (default: read from go.mod).",
+    )
+    parser.add_argument(
+        "--go-count",
+        type=positive_int,
+        default=None,
+        help="Explicit Go -count repeat count for normalizing package durations (default: auto-detect).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Parse reports and print planned manifest counts without writing files.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+
+    repo_root = Path(__file__).resolve().parent.parent
+    out_dir = args.out_dir if args.out_dir is not None else (repo_root / "scripts" / "ci-weights")
+    go_module = args.go_module.rstrip("/") if args.go_module is not None else detect_go_module(repo_root)
+
+    has_local_inputs = bool(
+        args.artifacts_dir or args.go_dir or args.go_log or args.e2e_dir or args.playwright_json
+    )
+    has_gh_flags = bool(args.nightly_run_id or args.ci_run_id)
+    if has_local_inputs and has_gh_flags:
+        die("cannot combine local input paths with --nightly-run-id / --ci-run-id", code=2)
+
+    go_files: list[Path] = []
+    e2e_files: list[Path] = []
+    go_source_label = "local JSON reports"
+    e2e_source_label = "local JSON reports"
+    require_all_four = False
+
+    tmp_work: Path | None = None
+    try:
+        if has_local_inputs:
+            for d in args.artifacts_dir:
+                go_files.extend(collect_dir_files(d, is_artifacts_go_file))
+                e2e_files.extend(collect_dir_files(d, is_artifacts_e2e_file))
+            for d in args.go_dir:
+                go_files.extend(collect_dir_files(d, is_go_dir_candidate))
+            for f in args.go_log:
+                if not f.is_file():
+                    die(f"Go JSON report not found: {f}")
+                go_files.append(f)
+            for d in args.e2e_dir:
+                e2e_files.extend(collect_dir_files(d, is_e2e_dir_candidate))
+            for f in args.playwright_json:
+                if not f.is_file():
+                    die(f"Playwright JSON report not found: {f}")
+                e2e_files.append(f)
+        else:
+            repo = args.repo if args.repo is not None else detect_github_repo(repo_root)
+            if not REPO_RE.match(repo):
+                die(f"invalid --repo {repo!r} (expected owner/name)", code=2)
+            if not WORKFLOW_RE.match(args.nightly_workflow):
+                die(f"invalid --nightly-workflow {args.nightly_workflow!r}", code=2)
+            if not WORKFLOW_RE.match(args.ci_workflow):
+                die(f"invalid --ci-workflow {args.ci_workflow!r}", code=2)
+
+            tmp_work = Path(tempfile.mkdtemp(prefix="refresh-ci-weights."))
+            nightly_run_id, nightly_arts = select_nightly_run(
+                repo,
+                args.nightly_workflow,
+                args.branch,
+                args.nightly_run_id,
+                require_e2e=(args.e2e_source == "nightly"),
+            )
+            go_arts = [
+                a
+                for a in nightly_arts
+                if str(a.get("name") or "").startswith(
+                    ("flake-go-app-", "flake-go-drive-", "flake-go-rest-")
+                )
+            ]
+            go_files = download_and_extract_artifacts(
+                repo, go_arts, tmp_work / "go", is_artifacts_go_file
+            )
+            go_source_label = f"{args.nightly_workflow} run {nightly_run_id}"
+
+            if args.e2e_source == "nightly":
+                e2e_arts = [
+                    a
+                    for a in nightly_arts
+                    if str(a.get("name") or "").startswith("flake-e2e-")
+                ]
+                e2e_files = download_and_extract_artifacts(
+                    repo, e2e_arts, tmp_work / "e2e", is_artifacts_e2e_file
+                )
+                e2e_source_label = f"{args.nightly_workflow} run {nightly_run_id}"
+            else:
+                ci_match = select_ci_e2e_run(
+                    repo, args.ci_workflow, args.branch, args.ci_run_id
+                )
+                if ci_match is not None:
+                    ci_run_id, ci_e2e_arts = ci_match
+                    e2e_files = download_and_extract_artifacts(
+                        repo, ci_e2e_arts, tmp_work / "e2e", is_artifacts_e2e_file
+                    )
+                    e2e_source_label = f"{args.ci_workflow} run {ci_run_id}"
+                elif args.e2e_source == "auto":
+                    nightly_e2e_arts = [
+                        a
+                        for a in nightly_arts
+                        if str(a.get("name") or "").startswith("flake-e2e-")
+                    ]
+                    if not nightly_e2e_arts:
+                        die(
+                            f"no green {args.ci_workflow} run on '{args.branch}' has ci-e2e-report-* "
+                            f"artifacts and nightly run {nightly_run_id} has no flake-e2e-* artifacts"
+                        )
+                    print(
+                        f"refresh-ci-weights: no green {args.ci_workflow} E2E artifacts found; "
+                        f"falling back to {args.nightly_workflow} run {nightly_run_id}",
+                        file=sys.stderr,
+                    )
+                    e2e_files = download_and_extract_artifacts(
+                        repo, nightly_e2e_arts, tmp_work / "e2e", is_artifacts_e2e_file
+                    )
+                    e2e_source_label = f"{args.nightly_workflow} run {nightly_run_id}"
+                else:
+                    die(
+                        f"no green {args.ci_workflow} run on '{args.branch}' has non-expired "
+                        "ci-e2e-report-* artifacts"
+                    )
+            require_all_four = True
+
+        # Deduplicate while preserving deterministic sorted order.
+        go_files = sorted(dict.fromkeys(p.resolve() for p in go_files))
+        e2e_files = sorted(dict.fromkeys(p.resolve() for p in e2e_files))
+
+        if not go_files and not e2e_files:
+            die("no Go or Playwright JSON reports found in inputs")
+
+        planned: list[tuple[str, dict[str, float], list[str]]] = []
+
+        if go_files:
+            go_app, go_drive, go_rest = aggregate_go_reports(
+                go_files, go_module=go_module, explicit_go_count=args.go_count
+            )
+            if require_all_four and (not go_app or not go_drive or not go_rest):
+                missing = [
+                    name
+                    for name, data in (
+                        ("go-app.tsv", go_app),
+                        ("go-drive.tsv", go_drive),
+                        ("go-rest.tsv", go_rest),
+                    )
+                    if not data
+                ]
+                die(f"downloaded Go artifacts produced zero entries for: {', '.join(missing)}")
+            if go_app:
+                planned.append(
+                    (
+                        "go-app.tsv",
+                        go_app,
+                        [
+                            "# internal/app top-level test durations (seconds).",
+                            f"# Generated by scripts/refresh-ci-weights (source: {go_source_label}).",
+                            "# Used by `make ci-go-app` via `scripts/go-test-shard --weights`.",
+                        ],
+                    )
+                )
+            if go_drive:
+                planned.append(
+                    (
+                        "go-drive.tsv",
+                        go_drive,
+                        [
+                            "# internal/drive top-level test durations (seconds).",
+                            f"# Generated by scripts/refresh-ci-weights (source: {go_source_label}).",
+                            "# Used by `make ci-go-drive` via `scripts/go-test-shard --weights`.",
+                        ],
+                    )
+                )
+            if go_rest:
+                planned.append(
+                    (
+                        "go-rest.tsv",
+                        go_rest,
+                        [
+                            "# Go package test durations (seconds).",
+                            f"# Generated by scripts/refresh-ci-weights (source: {go_source_label}).",
+                            "# Used by `make ci-go-rest` via `scripts/go-test-shard --weights`.",
+                        ],
+                    )
+                )
+
+        if e2e_files:
+            e2e_weights = aggregate_playwright_reports(e2e_files)
+            planned.append(
+                (
+                    "e2e.tsv",
+                    e2e_weights,
+                    [
+                        "# Playwright E2E spec worker-seconds.",
+                        f"# Generated by scripts/refresh-ci-weights (source: {e2e_source_label}).",
+                        "# Used by `make ci-e2e` via `scripts/e2e-shard --weights`.",
+                    ],
+                )
+            )
+        elif require_all_four:
+            die("downloaded E2E artifacts produced zero Playwright JSON reports")
+
+        if not planned:
+            die("inputs produced zero manifest entries")
+
+        for filename, weights, header_lines in planned:
+            dest = out_dir / filename
+            if args.dry_run:
+                print(f"refresh-ci-weights: [dry-run] would write {dest} ({len(weights)} entries)")
+            else:
+                write_text_atomic(dest, format_weight_tsv(weights, header_lines))
+                print(f"refresh-ci-weights: wrote {dest} ({len(weights)} entries)")
+        return 0
+    finally:
+        if tmp_work is not None:
+            shutil.rmtree(tmp_work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
