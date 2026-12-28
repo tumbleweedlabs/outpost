@@ -410,6 +410,7 @@ export interface DogfoodOtaResolvedConfig {
 }
 
 export const OUTPOST_MOBILE_DOGFOOD_OTA_ENV: string;
+export const OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG_ENV: string;
 export const OUTPOST_MOBILE_UPDATES_URL_ENV: string;
 export const OUTPOST_MOBILE_OTA_CERT_PATH_ENV: string;
 export const OUTPOST_MOBILE_GIT_SHA_ENV: string;
@@ -427,8 +428,15 @@ export const ANDROID_NATIVE_GIT_SHA_META_KEY: string;
 export const ANDROID_BUILD_CHANNEL_META_KEY: string;
 export const ANDROID_NATIVE_GIT_SHA_STRING_NAME: string;
 export const ANDROID_BUILD_CHANNEL_STRING_NAME: string;
+export const FULL_GIT_SHA_PATTERN: RegExp;
 export const GIT_SHA_PATTERN: RegExp;
 export const BUILD_CHANNELS: readonly BuildChannel[];
+
+export function validateCodeSigningCertificatePem(
+  pem: string,
+  source: string,
+  options?: { readonly now?: Date },
+): unknown;
 
 export function resolveDogfoodOtaConfig(options: {
   readonly variant: AppVariant;

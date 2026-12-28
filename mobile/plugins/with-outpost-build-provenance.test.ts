@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,22 +26,28 @@ import {
   applyIosBuildProvenanceInfoPlist,
   resolveDogfoodOtaConfig,
   resolveNativeBuildProvenance,
+  validateCodeSigningCertificatePem,
 } from './index';
 
 const MOBILE_ROOT = path.resolve(__dirname, '..');
 const TEST_CERT_REL = './certs/test-certificate.pem';
 const TEST_CERT_PEM = fs.readFileSync(path.join(MOBILE_ROOT, TEST_CERT_REL), 'utf8');
+const FULL_TEST_GIT_SHA = '0012345abcdef0123456789abcdef0123456789a';
 
 const MANAGED_ENV_KEYS = [
   'APP_VARIANT',
   'OUTPOST_MOBILE_DOGFOOD_OTA',
+  'OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG',
   'OUTPOST_MOBILE_UPDATES_URL',
   'OUTPOST_MOBILE_OTA_CERT_PATH',
   'OUTPOST_MOBILE_GIT_SHA',
   'OUTPOST_MOBILE_BUILD_CHANNEL',
 ] as const;
 
-function withEnv<T>(overrides: Partial<Record<(typeof MANAGED_ENV_KEYS)[number], string | undefined>>, fn: () => T): T {
+function withEnv<T>(
+  overrides: Partial<Record<(typeof MANAGED_ENV_KEYS)[number], string | undefined>>,
+  fn: () => T,
+): T {
   const saved: Partial<Record<(typeof MANAGED_ENV_KEYS)[number], string | undefined>> = {};
   for (const key of MANAGED_ENV_KEYS) {
     saved[key] = process.env[key];
@@ -130,6 +137,26 @@ function findAndroidString(
   const entries = stringsXml.resources.string ?? [];
   const match = entries.find((item) => item.$.name === name);
   return match?._;
+}
+
+function generateOpenSslCert(
+  tmpDir: string,
+  name: string,
+  args: readonly string[],
+): { certPath: string; keyPath: string; certPem: string; keyPem: string } {
+  const certPath = path.join(tmpDir, `${name}.pem`);
+  const keyPath = path.join(tmpDir, `${name}.key`);
+  execFileSync(
+    'openssl',
+    ['req', '-x509', '-nodes', '-keyout', keyPath, '-out', certPath, ...args],
+    { stdio: 'pipe' },
+  );
+  return {
+    certPath,
+    keyPath,
+    certPem: fs.readFileSync(certPath, 'utf8'),
+    keyPem: fs.readFileSync(keyPath, 'utf8'),
+  };
 }
 
 describe('Dogfood OTA gating and native build provenance plugin', () => {
@@ -225,8 +252,9 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
       {
         APP_VARIANT: 'production',
         OUTPOST_MOBILE_DOGFOOD_OTA: '1',
+        OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG: '1',
         OUTPOST_MOBILE_OTA_CERT_PATH: TEST_CERT_REL,
-        OUTPOST_MOBILE_GIT_SHA: '0012345ABCDEF',
+        OUTPOST_MOBILE_GIT_SHA: FULL_TEST_GIT_SHA.toUpperCase(),
       },
       () => evaluateAppConfigWithPlugins(),
     );
@@ -241,7 +269,7 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
     });
     expect(exp.runtimeVersion).toEqual({ policy: 'fingerprint' });
     expect(exp.extra?.outpostBuild).toEqual({
-      gitSha: '0012345abcdef',
+      gitSha: FULL_TEST_GIT_SHA,
       channel: 'dogfood',
       dogfoodOtaEnabled: true,
     });
@@ -275,7 +303,7 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
       modRawConfig: exp,
     });
     expect(infoPlistRes.modResults[IOS_BUILD_CHANNEL_PLIST_KEY]).toBe('dogfood');
-    expect(infoPlistRes.modResults[IOS_NATIVE_GIT_SHA_PLIST_KEY]).toBe('0012345abcdef');
+    expect(infoPlistRes.modResults[IOS_NATIVE_GIT_SHA_PLIST_KEY]).toBe(FULL_TEST_GIT_SHA);
 
     const androidRequest = {
       projectRoot: MOBILE_ROOT,
@@ -325,7 +353,7 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
     });
     expect(findAndroidString(stringsRes.modResults, ANDROID_BUILD_CHANNEL_STRING_NAME)).toBe('dogfood');
     expect(findAndroidString(stringsRes.modResults, ANDROID_NATIVE_GIT_SHA_STRING_NAME)).toBe(
-      '0012345abcdef',
+      FULL_TEST_GIT_SHA,
     );
     expect(findAndroidString(stringsRes.modResults, 'expo_runtime_version')).toBe('file:fingerprint');
   });
@@ -336,7 +364,9 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
         {
           APP_VARIANT: 'development',
           OUTPOST_MOBILE_DOGFOOD_OTA: '1',
+          OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG: '1',
           OUTPOST_MOBILE_OTA_CERT_PATH: TEST_CERT_REL,
+          OUTPOST_MOBILE_GIT_SHA: FULL_TEST_GIT_SHA,
         },
         () => evaluateAppConfigWithPlugins(),
       ),
@@ -346,20 +376,185 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
       withEnv(
         {
           OUTPOST_MOBILE_DOGFOOD_OTA: '1',
+          OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG: '1',
           OUTPOST_MOBILE_OTA_CERT_PATH: TEST_CERT_REL,
+          OUTPOST_MOBILE_GIT_SHA: FULL_TEST_GIT_SHA,
         },
         () => evaluateAppConfigWithPlugins(),
       ),
     ).toThrow(/OUTPOST_MOBILE_DOGFOOD_OTA.*APP_VARIANT=production/i);
   });
 
-  it('rejects non-HTTPS updates URLs, missing or invalid certificates, invalid git SHAs, and mismatched build channels', () => {
+  it('refuses test cert paths, test-subject certs, and non-default URLs without OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1', () => {
     expect(() =>
       resolveDogfoodOtaConfig({
         variant: 'production',
         projectRoot: MOBILE_ROOT,
         env: {
           OUTPOST_MOBILE_DOGFOOD_OTA: '1',
+          OUTPOST_MOBILE_OTA_CERT_PATH: TEST_CERT_REL,
+        },
+      }),
+    ).toThrow(/OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1/);
+
+    expect(() =>
+      resolveDogfoodOtaConfig({
+        variant: 'production',
+        projectRoot: MOBILE_ROOT,
+        env: {
+          OUTPOST_MOBILE_DOGFOOD_OTA: '1',
+          OUTPOST_MOBILE_UPDATES_URL: 'https://staging.example.com/api/manifest',
+        },
+      }),
+    ).toThrow(/OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1/);
+
+    // Even if someone drops the test cert at the default ./certs/certificate.pem path,
+    // its "NOT FOR PRODUCTION" subject is refused unless OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1.
+    const tmpProject = fs.mkdtempSync(path.join(os.tmpdir(), 'outpost-test-cert-guard-'));
+    try {
+      fs.mkdirSync(path.join(tmpProject, 'certs'), { recursive: true });
+      fs.writeFileSync(path.join(tmpProject, 'certs', 'certificate.pem'), TEST_CERT_PEM, 'utf8');
+      expect(() =>
+        resolveDogfoodOtaConfig({
+          variant: 'production',
+          projectRoot: tmpProject,
+          env: { OUTPOST_MOBILE_DOGFOOD_OTA: '1' },
+        }),
+      ).toThrow(/OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1/);
+    } finally {
+      fs.rmSync(tmpProject, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects PEM files with PRIVATE KEY blocks, extra PEM blocks/junk, EC keys, CA:TRUE, expired dates, or missing Expo code-signing usages', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'outpost-cert-validation-'));
+    try {
+      const valid = generateOpenSslCert(tmpDir, 'valid', [
+        '-newkey',
+        'rsa:2048',
+        '-days',
+        '30',
+        '-subj',
+        '/CN=Outpost Valid Test',
+        '-addext',
+        'basicConstraints=critical,CA:FALSE',
+        '-addext',
+        'keyUsage=critical,digitalSignature',
+        '-addext',
+        'extendedKeyUsage=critical,codeSigning',
+      ]);
+      expect(() => validateCodeSigningCertificatePem(valid.certPem, valid.certPath)).not.toThrow();
+
+      // Combined PRIVATE KEY + CERTIFICATE must be rejected so private keys never leak into binaries.
+      expect(() =>
+        validateCodeSigningCertificatePem(`${valid.keyPem}\n${valid.certPem}`, 'combined.pem'),
+      ).toThrow(/PRIVATE KEY/);
+
+      // Trailing junk or multiple PEM blocks must be rejected.
+      expect(() =>
+        validateCodeSigningCertificatePem(`${valid.certPem}\nextra trailing junk`, 'junk.pem'),
+      ).toThrow(/strictly one PEM CERTIFICATE/);
+      expect(() =>
+        validateCodeSigningCertificatePem(`${valid.certPem}\n${valid.certPem}`, 'double.pem'),
+      ).toThrow(/strictly one PEM CERTIFICATE/);
+
+      // Expired / not-yet-valid window must be rejected.
+      expect(() =>
+        validateCodeSigningCertificatePem(valid.certPem, valid.certPath, {
+          now: new Date('2099-01-01T00:00:00Z'),
+        }),
+      ).toThrow(/validity window/);
+
+      // EC (non-RSA) certificate must be rejected.
+      const ecCert = generateOpenSslCert(tmpDir, 'ec', [
+        '-newkey',
+        'ec',
+        '-pkeyopt',
+        'ec_paramgen_curve:prime256v1',
+        '-days',
+        '30',
+        '-subj',
+        '/CN=Outpost EC Test',
+        '-addext',
+        'basicConstraints=critical,CA:FALSE',
+        '-addext',
+        'keyUsage=critical,digitalSignature',
+        '-addext',
+        'extendedKeyUsage=critical,codeSigning',
+      ]);
+      expect(() => validateCodeSigningCertificatePem(ecCert.certPem, ecCert.certPath)).toThrow(
+        /RSA public key/,
+      );
+
+      // CA:TRUE certificate must be rejected.
+      const caCert = generateOpenSslCert(tmpDir, 'ca', [
+        '-newkey',
+        'rsa:2048',
+        '-days',
+        '30',
+        '-subj',
+        '/CN=Outpost CA Test',
+        '-addext',
+        'basicConstraints=critical,CA:TRUE',
+        '-addext',
+        'keyUsage=critical,digitalSignature,keyCertSign',
+        '-addext',
+        'extendedKeyUsage=critical,codeSigning',
+      ]);
+      expect(() => validateCodeSigningCertificatePem(caCert.certPem, caCert.certPath)).toThrow(
+        /CA:TRUE/,
+      );
+
+      // Missing digitalSignature Key Usage must be rejected.
+      const noDigitalSig = generateOpenSslCert(tmpDir, 'no-digsig', [
+        '-newkey',
+        'rsa:2048',
+        '-days',
+        '30',
+        '-subj',
+        '/CN=Outpost No DigSig',
+        '-addext',
+        'basicConstraints=critical,CA:FALSE',
+        '-addext',
+        'keyUsage=critical,keyEncipherment',
+        '-addext',
+        'extendedKeyUsage=critical,codeSigning',
+      ]);
+      expect(() =>
+        validateCodeSigningCertificatePem(noDigitalSig.certPem, noDigitalSig.certPath),
+      ).toThrow(/digitalSignature/);
+
+      // Missing codeSigning Extended Key Usage must be rejected.
+      const noCodeSigning = generateOpenSslCert(tmpDir, 'no-eku', [
+        '-newkey',
+        'rsa:2048',
+        '-days',
+        '30',
+        '-subj',
+        '/CN=Outpost No EKU',
+        '-addext',
+        'basicConstraints=critical,CA:FALSE',
+        '-addext',
+        'keyUsage=critical,digitalSignature',
+        '-addext',
+        'extendedKeyUsage=critical,serverAuth',
+      ]);
+      expect(() =>
+        validateCodeSigningCertificatePem(noCodeSigning.certPem, noCodeSigning.certPath),
+      ).toThrow(/codeSigning/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects non-HTTPS updates URLs, non-binary OTA flags, missing/short dogfood SHAs, and mismatched build channels', () => {
+    expect(() =>
+      resolveDogfoodOtaConfig({
+        variant: 'production',
+        projectRoot: MOBILE_ROOT,
+        env: {
+          OUTPOST_MOBILE_DOGFOOD_OTA: '1',
+          OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG: '1',
           OUTPOST_MOBILE_OTA_CERT_PATH: TEST_CERT_REL,
           OUTPOST_MOBILE_UPDATES_URL: 'http://updates.outpost.tumbleweedlabs.com/api/manifest',
         },
@@ -372,41 +567,44 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
         projectRoot: MOBILE_ROOT,
         env: {
           OUTPOST_MOBILE_DOGFOOD_OTA: '1',
+          OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG: '1',
           OUTPOST_MOBILE_OTA_CERT_PATH: './certs/does-not-exist.pem',
         },
       }),
     ).toThrow(/certificate/i);
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'outpost-bad-cert-'));
-    try {
-      const badCert = path.join(tmpDir, 'bad.pem');
-      fs.writeFileSync(badCert, 'not-a-valid-x509-certificate', 'utf8');
+    // Strictly "1", "0", or unset: reject "true" / "TRUE" / "maybe".
+    for (const invalid of ['true', 'TRUE', 'false', 'maybe']) {
       expect(() =>
         resolveDogfoodOtaConfig({
           variant: 'production',
           projectRoot: MOBILE_ROOT,
-          env: {
-            OUTPOST_MOBILE_DOGFOOD_OTA: '1',
-            OUTPOST_MOBILE_OTA_CERT_PATH: badCert,
-          },
+          env: { OUTPOST_MOBILE_DOGFOOD_OTA: invalid },
         }),
-      ).toThrow(/X\.509|certificate/i);
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      ).toThrow(/OUTPOST_MOBILE_DOGFOOD_OTA/);
     }
 
+    // Dogfood OTA builds require a full 40-char hex commit SHA.
     expect(() =>
-      resolveDogfoodOtaConfig({
+      resolveNativeBuildProvenance({
         variant: 'production',
-        projectRoot: MOBILE_ROOT,
-        env: { OUTPOST_MOBILE_DOGFOOD_OTA: 'maybe' },
+        dogfoodOtaEnabled: true,
+        env: {},
       }),
-    ).toThrow(/OUTPOST_MOBILE_DOGFOOD_OTA/);
+    ).toThrow(/40-character/);
 
     expect(() =>
       resolveNativeBuildProvenance({
         variant: 'production',
         dogfoodOtaEnabled: true,
+        env: { OUTPOST_MOBILE_GIT_SHA: '1234567' },
+      }),
+    ).toThrow(/40-character/);
+
+    expect(() =>
+      resolveNativeBuildProvenance({
+        variant: 'production',
+        dogfoodOtaEnabled: false,
         env: { OUTPOST_MOBILE_GIT_SHA: 'not-a-sha!' },
       }),
     ).toThrow(/OUTPOST_MOBILE_GIT_SHA/);
@@ -415,7 +613,10 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
       resolveNativeBuildProvenance({
         variant: 'production',
         dogfoodOtaEnabled: true,
-        env: { OUTPOST_MOBILE_BUILD_CHANNEL: 'release' },
+        env: {
+          OUTPOST_MOBILE_GIT_SHA: FULL_TEST_GIT_SHA,
+          OUTPOST_MOBILE_BUILD_CHANNEL: 'release',
+        },
       }),
     ).toThrow(/OUTPOST_MOBILE_BUILD_CHANNEL/);
 
@@ -431,7 +632,7 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
   it('cleans stale native git SHA metadata on iOS and Android when nativeGitSha is null', () => {
     const cleanedPlist = applyIosBuildProvenanceInfoPlist(
       {
-        [IOS_NATIVE_GIT_SHA_PLIST_KEY]: 'deadbeef',
+        [IOS_NATIVE_GIT_SHA_PLIST_KEY]: FULL_TEST_GIT_SHA,
         [IOS_BUILD_CHANNEL_PLIST_KEY]: 'dogfood',
       },
       { nativeGitSha: null, buildChannel: 'release' },
@@ -440,7 +641,7 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
     expect(cleanedPlist[IOS_NATIVE_GIT_SHA_PLIST_KEY]).toBeUndefined();
 
     const withShaManifest = applyAndroidBuildProvenanceManifest(createEmptyAndroidManifest(), {
-      nativeGitSha: '0012345',
+      nativeGitSha: FULL_TEST_GIT_SHA,
       buildChannel: 'dogfood',
     });
     expect(findAndroidMetaData(withShaManifest, ANDROID_NATIVE_GIT_SHA_META_KEY)).toBe(
@@ -456,10 +657,12 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
     );
 
     const withShaStrings = applyAndroidBuildProvenanceStrings(createEmptyStringsXml(), {
-      nativeGitSha: '0012345',
+      nativeGitSha: FULL_TEST_GIT_SHA,
       buildChannel: 'dogfood',
     });
-    expect(findAndroidString(withShaStrings, ANDROID_NATIVE_GIT_SHA_STRING_NAME)).toBe('0012345');
+    expect(findAndroidString(withShaStrings, ANDROID_NATIVE_GIT_SHA_STRING_NAME)).toBe(
+      FULL_TEST_GIT_SHA,
+    );
     const cleanedStrings = applyAndroidBuildProvenanceStrings(withShaStrings, {
       nativeGitSha: null,
       buildChannel: 'release',

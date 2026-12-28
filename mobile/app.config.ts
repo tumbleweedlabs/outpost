@@ -27,6 +27,9 @@ export default ({ config, projectRoot }: ConfigContext): ExpoConfig => {
   const variant = resolveVariantName(process.env.APP_VARIANT);
   const identity = resolveIdentity(manifest, variant, process.env);
   const resolvedProjectRoot = projectRoot ?? __dirname;
+  // Keep OUTPOST_MOBILE_* env vars identical across `expo prebuild` and native
+  // Xcode/Gradle builds: expo-updates' createFingerprintForBuildAsync re-evaluates
+  // app.config.ts during native compilation when resolving runtimeVersion.
   const dogfoodOta = resolveDogfoodOtaConfig({
     variant,
     projectRoot: resolvedProjectRoot,

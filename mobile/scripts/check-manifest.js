@@ -49,6 +49,7 @@ const {
   IOS_MAIL_CLIENT_ENTITLEMENT,
   IOS_NATIVE_GIT_SHA_PLIST_KEY,
   IOS_NOTIFICATION_FILTERING_ENTITLEMENT,
+  OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG_ENV,
   OUTPOST_MOBILE_BUILD_CHANNEL_ENV,
   OUTPOST_MOBILE_DOGFOOD_OTA_ENV,
   OUTPOST_MOBILE_GIT_SHA_ENV,
@@ -103,16 +104,22 @@ const CONFIG_MATRIX_ENV_KEYS = [
   'APP_VARIANT',
   'APPLE_TEAM_ID',
   OUTPOST_MOBILE_DOGFOOD_OTA_ENV,
+  OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG_ENV,
   OUTPOST_MOBILE_UPDATES_URL_ENV,
   OUTPOST_MOBILE_OTA_CERT_PATH_ENV,
   OUTPOST_MOBILE_GIT_SHA_ENV,
   OUTPOST_MOBILE_BUILD_CHANNEL_ENV,
 ];
 
+const MATRIX_TEST_FULL_GIT_SHA = '0012345abcdef0123456789abcdef0123456789a';
+
 const USE_DOM_EDITOR_RELATIVE_PATHS = [
   'src/mail/composer-engine/ComposeEditorDom.tsx',
   'src/markdown-editor/MarkdownEditorDom.tsx',
 ];
+
+const USE_DOM_HELPER_RELATIVE_DIRS = ['src/editor-dom'];
+const USE_DOM_EXTRA_HELPER_FILES = ['src/markdown-editor/emoji-loader.ts'];
 
 const EXPO_AUDIO_PLAYBACK_SERVICE = 'expo.modules.audio.service.AudioControlsService';
 const OUTPOST_TUS_JOB_SERVICE = 'com.tumbleweedlabs.outpost.tus.OutpostTransferJobService';
@@ -764,8 +771,9 @@ async function runModIfPresent(modFn, baseModResults, modRequest, exp) {
 }
 
 function withRestoredEnv(overrides, fn) {
+  const keys = Array.from(new Set([...CONFIG_MATRIX_ENV_KEYS, ...Object.keys(overrides)]));
   const saved = {};
-  for (const key of CONFIG_MATRIX_ENV_KEYS) {
+  for (const key of keys) {
     saved[key] = process.env[key];
     delete process.env[key];
   }
@@ -775,7 +783,7 @@ function withRestoredEnv(overrides, fn) {
     }
   }
   const restore = () => {
-    for (const key of CONFIG_MATRIX_ENV_KEYS) {
+    for (const key of keys) {
       if (saved[key] === undefined) {
         delete process.env[key];
       } else {
@@ -819,6 +827,38 @@ function findAndroidStringItem(stringsXml, name) {
   return match?._;
 }
 
+function hasLeadingUseDomDirective(source) {
+  // Strip optional BOM, leading whitespace, and leading line/block comments only;
+  // `'use dom'` / `"use dom"` must be the first executable directive statement.
+  const withoutLeadingTrivia = source.replace(
+    /^\uFEFF?(?:\s+|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*/,
+    '',
+  );
+  return /^(['"])use dom\1\s*(?:;|\r?\n|$)/.test(withoutLeadingTrivia);
+}
+
+function collectDomHelperFiles(mobileRoot) {
+  const files = [];
+  for (const relDir of USE_DOM_HELPER_RELATIVE_DIRS) {
+    const absDir = path.join(mobileRoot, relDir);
+    if (!fs.existsSync(absDir)) {
+      continue;
+    }
+    for (const entry of fs.readdirSync(absDir).sort()) {
+      if (!/\.(?:ts|tsx|js|jsx)$/.test(entry) || /\.test\./.test(entry)) {
+        continue;
+      }
+      files.push(path.join(relDir, entry));
+    }
+  }
+  for (const relFile of USE_DOM_EXTRA_HELPER_FILES) {
+    if (fs.existsSync(path.join(mobileRoot, relFile))) {
+      files.push(relFile);
+    }
+  }
+  return files;
+}
+
 function validateDomEditorAssetBundling(mobileRoot) {
   const errors = [];
   const publicDir = path.join(mobileRoot, 'public');
@@ -834,9 +874,17 @@ function validateDomEditorAssetBundling(mobileRoot) {
       continue;
     }
     const source = fs.readFileSync(absPath, 'utf8');
-    if (!/^\s*['"]use dom['"];?/m.test(source)) {
-      errors.push(`${relPath} must declare the "use dom" directive`);
+    if (!hasLeadingUseDomDirective(source)) {
+      errors.push(`${relPath} must declare the "use dom" directive as its first statement`);
     }
+    if (/['"]\/public\//.test(source) || source.includes('EXPO_DOM_BASE_URL')) {
+      errors.push(
+        `${relPath} must not reference static /public/ or EXPO_DOM_BASE_URL assets; import assets as modules instead`,
+      );
+    }
+  }
+  for (const relPath of collectDomHelperFiles(mobileRoot)) {
+    const source = fs.readFileSync(path.join(mobileRoot, relPath), 'utf8');
     if (/['"]\/public\//.test(source) || source.includes('EXPO_DOM_BASE_URL')) {
       errors.push(
         `${relPath} must not reference static /public/ or EXPO_DOM_BASE_URL assets; import assets as modules instead`,
@@ -854,10 +902,14 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
   const expectedGitSha =
     typeof options.gitSha === 'string' && options.gitSha.trim().length > 0
       ? options.gitSha.trim().toLowerCase()
-      : null;
+      : dogfoodOta
+        ? MATRIX_TEST_FULL_GIT_SHA
+        : null;
   const certRelativePath = dogfoodOta
     ? resolveMatrixCertRelativePath(mobileRoot, options.certRelativePath)
     : null;
+  const usesTestCertOverride =
+    Boolean(certRelativePath) && certRelativePath !== DEFAULT_DOGFOOD_CERT_RELATIVE_PATH;
   const certPem = certRelativePath
     ? fs.readFileSync(path.resolve(mobileRoot, certRelativePath), 'utf8')
     : null;
@@ -870,6 +922,7 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
   const evalEnv = {
     APP_VARIANT: variant,
     [OUTPOST_MOBILE_DOGFOOD_OTA_ENV]: dogfoodOta ? '1' : '0',
+    ...(usesTestCertOverride ? { [OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG_ENV]: '1' } : {}),
     ...(certRelativePath ? { [OUTPOST_MOBILE_OTA_CERT_PATH_ENV]: certRelativePath } : {}),
     ...(expectedGitSha ? { [OUTPOST_MOBILE_GIT_SHA_ENV]: expectedGitSha } : {}),
   };
@@ -1844,20 +1897,23 @@ async function validateConfigMatrix(mobileRoot, manifest) {
     ...(await validateEvaluatedVariant(mobileRoot, manifest, 'production', { dogfoodOta: false })),
     ...(await validateEvaluatedVariant(mobileRoot, manifest, 'production', {
       dogfoodOta: true,
-      gitSha: '0012345abcdef',
+      gitSha: MATRIX_TEST_FULL_GIT_SHA,
     })),
     ...(await validateEvaluatedVariant(mobileRoot, manifest, 'development', { dogfoodOta: false })),
   ];
 
   // Forbidden matrix row: OUTPOST_MOBILE_DOGFOOD_OTA=1 + APP_VARIANT=development must hard-fail.
   const certRel = resolveMatrixCertRelativePath(mobileRoot);
+  const usesTestCertOverride = certRel !== DEFAULT_DOGFOOD_CERT_RELATIVE_PATH;
   let rejectedForbidden = false;
   try {
     withRestoredEnv(
       {
         APP_VARIANT: 'development',
         [OUTPOST_MOBILE_DOGFOOD_OTA_ENV]: '1',
+        ...(usesTestCertOverride ? { [OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG_ENV]: '1' } : {}),
         [OUTPOST_MOBILE_OTA_CERT_PATH_ENV]: certRel,
+        [OUTPOST_MOBILE_GIT_SHA_ENV]: MATRIX_TEST_FULL_GIT_SHA,
       },
       () =>
         getConfig(mobileRoot, {

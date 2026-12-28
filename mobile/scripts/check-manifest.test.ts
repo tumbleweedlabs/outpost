@@ -424,10 +424,12 @@ end
   it('evaluates the full pre-prebuild config matrix (default prod, dogfood prod, dev, forbidden dogfood+dev) and cleanly restores ambient env vars', () => {
     const mobileRoot = path.resolve(__dirname, '..');
     const scriptPath = path.resolve(__dirname, 'check-manifest.js');
+    const fullTestSha = '0012345abcdef0123456789abcdef0123456789a';
     const sentinelEnv = {
       APP_VARIANT: 'development',
       OUTPOST_MOBILE_DOGFOOD_OTA: '1',
-      OUTPOST_MOBILE_GIT_SHA: 'deadbee',
+      OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG: '0',
+      OUTPOST_MOBILE_GIT_SHA: fullTestSha,
       OUTPOST_MOBILE_BUILD_CHANNEL: 'development',
       OUTPOST_MOBILE_OTA_CERT_PATH: './certs/custom-sentinel.pem',
     };
@@ -444,7 +446,7 @@ end
         const matrixErrors = await validateConfigMatrix(mobileRoot, manifest);
         const dogfoodErrors = await validateEvaluatedVariant(mobileRoot, manifest, 'production', {
           dogfoodOta: true,
-          gitSha: '0012345abcdef',
+          gitSha: ${JSON.stringify(fullTestSha)},
         });
         console.log(JSON.stringify({
           matrixErrors,
@@ -452,6 +454,7 @@ end
           afterEnv: {
             APP_VARIANT: process.env.APP_VARIANT,
             OUTPOST_MOBILE_DOGFOOD_OTA: process.env.OUTPOST_MOBILE_DOGFOOD_OTA,
+            OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG: process.env.OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG,
             OUTPOST_MOBILE_GIT_SHA: process.env.OUTPOST_MOBILE_GIT_SHA,
             OUTPOST_MOBILE_BUILD_CHANNEL: process.env.OUTPOST_MOBILE_BUILD_CHANNEL,
             OUTPOST_MOBILE_OTA_CERT_PATH: process.env.OUTPOST_MOBILE_OTA_CERT_PATH,
@@ -486,9 +489,11 @@ end
       fs.mkdirSync(path.join(tmpRoot, 'public'), { recursive: true });
       fs.mkdirSync(path.join(tmpRoot, 'src', 'mail', 'composer-engine'), { recursive: true });
       fs.mkdirSync(path.join(tmpRoot, 'src', 'markdown-editor'), { recursive: true });
+      fs.mkdirSync(path.join(tmpRoot, 'src', 'editor-dom'), { recursive: true });
+      // Mid-file 'use dom' (not first statement) plus static /public/ reference.
       fs.writeFileSync(
         path.join(tmpRoot, 'src', 'mail', 'composer-engine', 'ComposeEditorDom.tsx'),
-        "'use dom';\nconst bad = '/public/editor.css';\n",
+        "import React from 'react';\n'use dom';\nconst bad = '/public/editor.css';\n",
         'utf8',
       );
       fs.writeFileSync(
@@ -496,10 +501,17 @@ end
         "'use dom';\nexport default function Ok() { return null; }\n",
         'utf8',
       );
+      fs.writeFileSync(
+        path.join(tmpRoot, 'src', 'editor-dom', 'helper.ts'),
+        "export const asset = process.env.EXPO_DOM_BASE_URL + '/icon.png';\n",
+        'utf8',
+      );
 
       const errors = validateDomEditorAssetBundling(tmpRoot);
       expect(errors.some((err: string) => err.includes('public/'))).toBe(true);
+      expect(errors.some((err: string) => err.includes('first statement'))).toBe(true);
       expect(errors.some((err: string) => err.includes('ComposeEditorDom.tsx'))).toBe(true);
+      expect(errors.some((err: string) => err.includes('editor-dom/helper.ts'))).toBe(true);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
