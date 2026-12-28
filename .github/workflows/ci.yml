@@ -1060,8 +1060,10 @@ jobs:
 
   # Planner-gated Outpost Drive Linux checks integrated into all-contract (ADR-0039).
   # Runs only when drive/ (excluding drive/macos/) or Drive-facing server/repo
-  # paths change (or on workflow_dispatch); installs Linux FUSE3/Qt6/Python/Tauri
-  # build deps and runs every executable drive/ci/*.sh script.
+  # paths change (or on workflow_dispatch); host-installs Linux FUSE3/Qt6/KF6/Python/
+  # Tauri and pinned packaging deps, compiles outpost + outpost-fakes3 once with no
+  # dependency on build-binaries, and runs every executable drive/ci/*.sh script
+  # natively with fail-fast Docker fallback protection and Debian trixie glibc ceiling.
   drive-checks:
     needs: [plan]
     if: ${{ needs.plan.outputs.run_drive_checks == 'true' }}
@@ -1072,21 +1074,37 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - name: Build Outpost Go binaries for Drive tests
+        run: |
+          set -euo pipefail
+          bin_dir="${RUNNER_TEMP}/drive-go-bins"
+          mkdir -p "$bin_dir"
+          CGO_ENABLED=0 go build -o "${bin_dir}/outpost" ./cmd/outpost
+          CGO_ENABLED=0 go build -o "${bin_dir}/outpost-fakes3" ./cmd/outpost-fakes3
+          {
+            echo "OUTPOST_BIN=${bin_dir}/outpost"
+            echo "OUTPOST_FAKES3_BIN=${bin_dir}/outpost-fakes3"
+          } >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: drive -> target
+          workspaces: |
+            drive -> target
+            drive/tray/src-tauri -> target
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny@0.22.3
-      - name: Install Linux FUSE3, Qt6/KF6, Python GI, and Tauri dependencies
+      - name: Install Linux FUSE3, Qt6/KF6, Python GI, Tauri, and packaging dependencies
         run: |
+          set -euo pipefail
           sudo apt-get update
           pkgs=(
             cmake
+            dbus
+            desktop-file-utils
             extra-cmake-modules
             fuse3
             gir1.2-glib-2.0
@@ -1095,6 +1113,9 @@ jobs:
             libdbus-1-dev
             libfuse3-dev
             libgtk-3-dev
+            libkf6coreaddons-dev
+            libkf6kio-dev
+            libkf6widgetsaddons-dev
             librsvg2-dev
             libsecret-1-dev
             libssl-dev
@@ -1108,20 +1129,67 @@ jobs:
             qt6-base-dev
             qt6-declarative-dev
             qt6-declarative-dev-tools
+            rpm
+            shellcheck
+            squashfs-tools
+            xvfb
+            xz-utils
           )
-          missing_kf6=()
-          for kf6_pkg in libkf6coreaddons-dev libkf6kio-dev libkf6widgetsaddons-dev; do
-            if apt-cache show "$kf6_pkg" >/dev/null 2>&1; then
-              pkgs+=("$kf6_pkg")
-            else
-              missing_kf6+=("$kf6_pkg")
-            fi
-          done
-          if [ "${#missing_kf6[@]}" -gt 0 ]; then
-            echo "::warning::KF6 packages unavailable on this runner (${missing_kf6[*]}). Dolphin KF6 checks require a KF6-capable runner or drive/ci/linux-test-env.sh."
-          fi
           sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+      - name: Install pinned nfpm and AppImage Type 2 runtime
+        # Keep versions and SHA-256 checksums synchronized with drive/ci/Dockerfile
+        # (enforced by scripts/check-drive-packaging-pins in ci-contract-scripts).
+        env:
+          NFPM_VERSION: "2.49.2"
+          NFPM_SHA256_AMD64: "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15"
+          NFPM_SHA256_ARM64: "c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde"
+          APPIMAGE_RUNTIME_TAG: "20251108"
+          APPIMAGE_RUNTIME_SHA256_AMD64: "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+          APPIMAGE_RUNTIME_SHA256_ARM64: "00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444"
+        run: |
+          set -euo pipefail
+          arch="$(dpkg --print-architecture)"
+          case "$arch" in
+            amd64)
+              nfpm_tarball="nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+              nfpm_sha="${NFPM_SHA256_AMD64}"
+              rt_name="runtime-x86_64"
+              rt_sha="${APPIMAGE_RUNTIME_SHA256_AMD64}"
+              ;;
+            arm64)
+              nfpm_tarball="nfpm_${NFPM_VERSION}_Linux_arm64.tar.gz"
+              nfpm_sha="${NFPM_SHA256_ARM64}"
+              rt_name="runtime-aarch64"
+              rt_sha="${APPIMAGE_RUNTIME_SHA256_ARM64}"
+              ;;
+            *)
+              echo "Unsupported architecture for Drive packaging tools: $arch" >&2
+              exit 1
+              ;;
+          esac
+
+          tmp_dir="$(mktemp -d "${RUNNER_TEMP}/drive-packaging-tools.XXXXXX")"
+          trap 'rm -rf -- "$tmp_dir"' EXIT
+
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/${nfpm_tarball}" \
+            -o "${tmp_dir}/${nfpm_tarball}"
+          echo "${nfpm_sha}  ${tmp_dir}/${nfpm_tarball}" | sha256sum -c -
+          sudo tar -C /usr/local/bin -xzf "${tmp_dir}/${nfpm_tarball}" nfpm
+          sudo chmod 0755 /usr/local/bin/nfpm
+          nfpm --version
+
+          sudo install -d -m 0755 /usr/local/share/outpost-drive-ci
+          curl -fsSL "https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME_TAG}/${rt_name}" \
+            -o "${tmp_dir}/${rt_name}"
+          echo "${rt_sha}  ${tmp_dir}/${rt_name}" | sha256sum -c -
+          sudo install -m 0755 "${tmp_dir}/${rt_name}" "/usr/local/share/outpost-drive-ci/${rt_name}"
       - name: Run Outpost Drive CI checks
+        # Fail fast if any script would silently fall back to Docker, and enforce
+        # Debian trixie's glibc 2.41 symbol ceiling so Ubuntu host libraries cannot
+        # silently raise the minimum glibc floor (remediate via drive/ci/linux-test-env.sh).
+        env:
+          OUTPOST_DRIVE_NO_DOCKER_FALLBACK: "1"
+          OUTPOST_DRIVE_MAX_GLIBC: "2.41"
         run: make ci-drive-checks
 
   # Planner-gated Outpost Drive macOS checks integrated into all-contract (ADR-0039).
