@@ -41,6 +41,9 @@ const (
 	DefaultMaxMetadataBytes int64 = 64 << 10
 	// DefaultMaxAssetsPerPublish caps unique assets per publish.
 	DefaultMaxAssetsPerPublish = 500
+
+	shortEndpointDeadline = 30 * time.Second
+	bulkEndpointDeadline  = 10 * time.Minute
 )
 
 // ServerConfig configures the Expo Updates Protocol v1 HTTP server.
@@ -161,28 +164,49 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}, nil
 }
 
-// ServeHTTP dispatches incoming requests directly without ServeMux path-cleaning redirects.
+// ServeHTTP dispatches incoming requests directly without ServeMux path-cleaning redirects
+// and applies per-endpoint read/write deadlines via http.ResponseController.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rawPath := r.URL.EscapedPath()
 	switch {
 	case rawPath == "/healthz":
+		applyEndpointDeadlines(w, shortEndpointDeadline, shortEndpointDeadline)
 		s.handleHealthz(w, r)
 	case rawPath == "/api/manifest":
+		applyEndpointDeadlines(w, shortEndpointDeadline, shortEndpointDeadline)
 		s.handleManifest(w, r)
 	case rawPath == "/api/publish":
+		applyEndpointDeadlines(w, bulkEndpointDeadline, bulkEndpointDeadline)
 		s.handlePublish(w, r)
 	case rawPath == "/api/fingerprints":
+		applyEndpointDeadlines(w, shortEndpointDeadline, shortEndpointDeadline)
 		s.handleFingerprintsCollection(w, r)
 	case strings.HasPrefix(rawPath, "/api/fingerprints/"):
+		applyEndpointDeadlines(w, shortEndpointDeadline, shortEndpointDeadline)
 		s.handleFingerprintPlatform(w, r, strings.TrimPrefix(rawPath, "/api/fingerprints/"))
 	case rawPath == "/api/delivery-state":
+		applyEndpointDeadlines(w, shortEndpointDeadline, shortEndpointDeadline)
 		s.handleDeliveryStatesCollection(w, r)
 	case strings.HasPrefix(rawPath, "/api/delivery-state/"):
+		applyEndpointDeadlines(w, shortEndpointDeadline, shortEndpointDeadline)
 		s.handleDeliveryStatePlatform(w, r, strings.TrimPrefix(rawPath, "/api/delivery-state/"))
 	case strings.HasPrefix(rawPath, "/api/assets/"):
+		applyEndpointDeadlines(w, shortEndpointDeadline, bulkEndpointDeadline)
 		s.handleAsset(w, r, strings.TrimPrefix(rawPath, "/api/assets/"))
 	default:
+		applyEndpointDeadlines(w, shortEndpointDeadline, shortEndpointDeadline)
 		writeJSONError(w, http.StatusNotFound, "not_found", "endpoint not found")
+	}
+}
+
+func applyEndpointDeadlines(w http.ResponseWriter, readTimeout, writeTimeout time.Duration) {
+	rc := http.NewResponseController(w)
+	now := time.Now()
+	if readTimeout > 0 {
+		_ = rc.SetReadDeadline(now.Add(readTimeout))
+	}
+	if writeTimeout > 0 {
+		_ = rc.SetWriteDeadline(now.Add(writeTimeout))
 	}
 }
 
@@ -879,6 +903,10 @@ func (s *Server) handleFingerprintPlatform(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			utc := parsed.UTC()
+			if utc.After(s.now().UTC().Add(MaxFutureUploadedAtSkew)) {
+				writeJSONError(w, http.StatusBadRequest, "invalid_uploaded_at", "uploadedAt cannot be more than 15 minutes in the future")
+				return
+			}
 			uploadedAtPtr = &utc
 		}
 

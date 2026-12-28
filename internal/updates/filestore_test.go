@@ -300,16 +300,32 @@ func TestFileStoreSequencesFingerprintsAndDeliveryState(t *testing.T) {
 		t.Fatalf("expected delivery seq 3 on same SHA, got %+v", ds)
 	}
 
-	// 5. Stale delayed native completion (seq 2 <= 3) is rejected.
+	// 5. Delayed native completion (nativeSequence 2 > lastNativeSequence 1) succeeds
+	// even after intervening OTA publishes (publishSequence 2, 3), while a stale
+	// native sequence (<= 2) is rejected.
+	fp2Res, err := store.PutFingerprint(ctx, updates.PutFingerprintRequest{
+		Platform:       updates.PlatformIOS,
+		Fingerprint:    "fp-native-2",
+		BuildNumber:    35000010,
+		NativeGitSHA:   testGitSHA2,
+		NativeSequence: 2,
+	})
+	if err != nil {
+		t.Fatalf("delayed native completion with higher nativeSequence should succeed: %v", err)
+	}
+	if fp2Res.DeliveryState.LastDeliveredKind != updates.DeliveryKindNative || fp2Res.DeliveryState.DeliverySequence != 4 {
+		t.Fatalf("expected atomic delivery state seq 4 on delayed native completion, got %+v", fp2Res.DeliveryState)
+	}
+
 	_, err = store.PutFingerprint(ctx, updates.PutFingerprintRequest{
 		Platform:       updates.PlatformIOS,
-		Fingerprint:    "fp-native-late",
-		BuildNumber:    35000010,
+		Fingerprint:    "fp-native-stale",
+		BuildNumber:    35000020,
 		NativeGitSHA:   testGitSHA1,
 		NativeSequence: 2,
 	})
 	if !errors.Is(err, updates.ErrStaleSequence) {
-		t.Fatalf("expected ErrStaleSequence for delayed native completion, got %v", err)
+		t.Fatalf("expected ErrStaleSequence for stale nativeSequence 2 <= 2, got %v", err)
 	}
 
 	// 6. Android sequence is independent of iOS (seq 1 works for Android).
@@ -324,26 +340,29 @@ func TestFileStoreSequencesFingerprintsAndDeliveryState(t *testing.T) {
 		t.Fatalf("Android PutFingerprint seq 1 should succeed independently: %v", err)
 	}
 
-	// 7. Manual PutDeliveryState advances sequence and rejects stale retries.
+	// 7. Manual PutDeliveryState with a large sequence rejects stale delivery-state writes
+	// but does NOT lock out subsequent OTA publishes or native registrations.
 	dsRes, err := store.PutDeliveryState(ctx, updates.PutDeliveryStateRequest{
 		Platform:            updates.PlatformIOS,
 		LastDeliveredGitSHA: testGitSHA1,
 		LastDeliveredKind:   updates.DeliveryKindOTA,
-		DeliverySequence:    4,
-		IdempotencyKey:      "ds-ios-4",
+		DeliverySequence:    500,
+		IdempotencyKey:      "ds-ios-500",
 	})
-	if err != nil || dsRes.Deduplicated || dsRes.DeliveryState.DeliverySequence != 4 {
-		t.Fatalf("PutDeliveryState seq 4: res=%+v err=%v", dsRes, err)
+	if err != nil || dsRes.Deduplicated || dsRes.DeliveryState.DeliverySequence != 500 {
+		t.Fatalf("PutDeliveryState seq 500: res=%+v err=%v", dsRes, err)
 	}
 	_, err = store.PutDeliveryState(ctx, updates.PutDeliveryStateRequest{
 		Platform:            updates.PlatformIOS,
 		LastDeliveredGitSHA: testGitSHA2,
 		LastDeliveredKind:   updates.DeliveryKindOTA,
-		DeliverySequence:    4,
+		DeliverySequence:    500,
 	})
 	if !errors.Is(err, updates.ErrStaleSequence) {
 		t.Fatalf("expected ErrStaleSequence on duplicate deliverySequence without matching key, got %v", err)
 	}
+	// Publish seq 4 (> lastPublishSequence 3) still succeeds despite deliverySequence 500.
+	publishDirect(t, store, updates.PlatformIOS, "fp-native-2", 4, testGitSHA2, "", []byte("bundle-seq-4"))
 
 	// Reopen and verify both platforms survived restart.
 	reopened, err := updates.OpenFileStore(updates.FileStoreConfig{DataDir: dataDir, Now: clk.Now})
@@ -354,14 +373,14 @@ func TestFileStoreSequencesFingerprintsAndDeliveryState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetFingerprints: %v", err)
 	}
-	if len(fps) != 2 || fps[updates.PlatformIOS].BuildNumber != 35000002 || fps[updates.PlatformAndroid].BuildNumber != 35000004 {
+	if len(fps) != 2 || fps[updates.PlatformIOS].BuildNumber != 35000010 || fps[updates.PlatformAndroid].BuildNumber != 35000004 {
 		t.Fatalf("unexpected fingerprints after restart: %+v", fps)
 	}
 	dss, err := reopened.GetDeliveryStates(ctx)
 	if err != nil {
 		t.Fatalf("GetDeliveryStates: %v", err)
 	}
-	if len(dss) != 2 || dss[updates.PlatformIOS].DeliverySequence != 4 || dss[updates.PlatformAndroid].DeliverySequence != 1 {
+	if len(dss) != 2 || dss[updates.PlatformIOS].DeliverySequence != 501 || dss[updates.PlatformAndroid].DeliverySequence != 1 {
 		t.Fatalf("unexpected delivery states after restart: %+v", dss)
 	}
 }
@@ -636,5 +655,112 @@ func TestFileStoreConcurrentPublishesAndIdempotentRace(t *testing.T) {
 	}
 	if !bytes.Equal(u.ManifestBytes, manifestBytes) {
 		t.Fatalf("manifest bytes mismatch after race")
+	}
+}
+
+func TestFileStoreActiveNativeRuntimeNeverEvicted(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	clk := newTestClock(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
+	store, err := updates.OpenFileStore(updates.FileStoreConfig{DataDir: dataDir, Now: clk.Now})
+	if err != nil {
+		t.Fatalf("OpenFileStore: %v", err)
+	}
+	ctx := context.Background()
+
+	// Register live native runtime fp-live and publish one OTA to it.
+	if _, err := store.PutFingerprint(ctx, updates.PutFingerprintRequest{
+		Platform:       updates.PlatformIOS,
+		Fingerprint:    "fp-live",
+		BuildNumber:    35000002,
+		NativeGitSHA:   testGitSHA1,
+		NativeSequence: 1,
+	}); err != nil {
+		t.Fatalf("PutFingerprint fp-live: %v", err)
+	}
+	publishDirect(t, store, updates.PlatformIOS, "fp-live", 1, testGitSHA1, "", []byte("fp-live-bundle"))
+
+	// Publish OTAs to 3 unrelated/unregistered runtimes with higher publish sequences.
+	publishDirect(t, store, updates.PlatformIOS, "stray-1", 2, testGitSHA1, "", []byte("stray-1-bundle"))
+	publishDirect(t, store, updates.PlatformIOS, "stray-2", 3, testGitSHA1, "", []byte("stray-2-bundle"))
+	publishDirect(t, store, updates.PlatformIOS, "stray-3", 4, testGitSHA1, "", []byte("stray-3-bundle"))
+
+	// Active native runtime fp-live MUST still be retained; stray-1 (oldest non-native) is evicted.
+	if _, err := store.GetActiveUpdate(ctx, updates.PlatformIOS, "fp-live"); err != nil {
+		t.Fatalf("expected active registered native runtime fp-live to be retained, got %v", err)
+	}
+	if _, err := store.GetActiveUpdate(ctx, updates.PlatformIOS, "stray-1"); !errors.Is(err, updates.ErrNotFound) {
+		t.Fatalf("expected oldest stray runtime stray-1 evicted, got %v", err)
+	}
+	for _, rv := range []string{"stray-2", "stray-3"} {
+		if _, err := store.GetActiveUpdate(ctx, updates.PlatformIOS, rv); err != nil {
+			t.Fatalf("expected remaining slot runtime %s retained, got %v", rv, err)
+		}
+	}
+}
+
+func TestFileStoreIdempotencyTTLExpirationAndCompactState(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	clk := newTestClock(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
+	store, err := updates.OpenFileStore(updates.FileStoreConfig{DataDir: dataDir, Now: clk.Now})
+	if err != nil {
+		t.Fatalf("OpenFileStore: %v", err)
+	}
+	ctx := context.Background()
+
+	publishDirect(t, store, updates.PlatformIOS, "fp-1", 1, testGitSHA1, "ttl-key-1", []byte("ttl-bundle"))
+
+	// state.json should be compact single-line JSON (not pretty-printed).
+	rawState, err := os.ReadFile(filepath.Join(dataDir, "state.json"))
+	if err != nil {
+		t.Fatalf("read state.json: %v", err)
+	}
+	if bytes.Count(bytes.TrimRight(rawState, "\n"), []byte("\n")) != 0 {
+		t.Fatalf("expected compact single-line state.json, got multiline:\n%s", string(rawState))
+	}
+
+	// Advance past 7-day Idempotency-Key TTL and run GC.
+	clk.Advance(7*24*time.Hour + time.Minute)
+	if _, err := store.RunGC(ctx); err != nil {
+		t.Fatalf("RunGC after idempotency TTL: %v", err)
+	}
+
+	// Reusing the expired key on a new higher sequence should now commit (not conflict!).
+	publishDirect(t, store, updates.PlatformIOS, "fp-1", 2, testGitSHA2, "ttl-key-1", []byte("ttl-bundle-2"))
+}
+
+func TestFileStoreMissingManifestQuarantinedOnRestart(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	clk := newTestClock(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
+	store, err := updates.OpenFileStore(updates.FileStoreConfig{DataDir: dataDir, Now: clk.Now})
+	if err != nil {
+		t.Fatalf("OpenFileStore: %v", err)
+	}
+	ctx := context.Background()
+
+	uid1, _ := publishDirect(t, store, updates.PlatformIOS, "rt-broken", 1, testGitSHA1, "", []byte("broken-bundle"))
+	publishDirect(t, store, updates.PlatformIOS, "rt-healthy", 2, testGitSHA2, "", []byte("healthy-bundle"))
+
+	// Delete rt-broken's manifest file out from under the store.
+	missingManifest := filepath.Join(dataDir, "manifests", fmt.Sprintf("ios-1-%s.json", uid1))
+	if err := os.Remove(missingManifest); err != nil {
+		t.Fatalf("remove manifest: %v", err)
+	}
+
+	// Reopening must NOT refuse to boot; it quarantines the broken record and serves rt-healthy.
+	reopened, err := updates.OpenFileStore(updates.FileStoreConfig{DataDir: dataDir, Now: clk.Now})
+	if err != nil {
+		t.Fatalf("OpenFileStore should boot cleanly despite missing manifest: %v", err)
+	}
+	if _, err := reopened.GetActiveUpdate(ctx, updates.PlatformIOS, "rt-broken"); !errors.Is(err, updates.ErrNotFound) {
+		t.Fatalf("expected quarantined rt-broken to return ErrNotFound, got %v", err)
+	}
+	if _, err := reopened.GetActiveUpdate(ctx, updates.PlatformIOS, "rt-healthy"); err != nil {
+		t.Fatalf("expected healthy runtime preserved after quarantine: %v", err)
 	}
 }

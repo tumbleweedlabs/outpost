@@ -27,6 +27,11 @@ const (
 	// DefaultAssetGracePeriod is the minimum duration an unreferenced asset blob
 	// is preserved after retirement before garbage collection deletes it.
 	DefaultAssetGracePeriod = 30 * 24 * time.Hour
+	// DefaultIdempotencyTTL is the retention window for persisted Idempotency-Key records.
+	DefaultIdempotencyTTL = 7 * 24 * time.Hour
+	// MaxFutureUploadedAtSkew caps how far ahead of the server clock a client-supplied
+	// uploadedAt timestamp may be so clock skew or bad input cannot suppress 60-day renewal.
+	MaxFutureUploadedAtSkew = 15 * time.Minute
 
 	stateFileName      = "state.json"
 	assetsDirName      = "assets"
@@ -43,6 +48,7 @@ type FileStoreConfig struct {
 	MaxRuntimesPerPlatform int
 	MaxUpdatesPerRuntime   int
 	AssetGracePeriod       time.Duration
+	IdempotencyTTL         time.Duration
 	Logger                 *slog.Logger
 }
 
@@ -62,14 +68,17 @@ type persistedState struct {
 }
 
 type platformState struct {
-	MaxSequence   int64                        `json:"maxSequence"`
-	Fingerprint   *FingerprintRecord           `json:"fingerprint,omitempty"`
-	DeliveryState *DeliveryState               `json:"deliveryState,omitempty"`
-	Runtimes      map[string]*persistedRuntime `json:"runtimes"`
+	LastPublishSequence  int64                        `json:"lastPublishSequence"`
+	LastNativeSequence   int64                        `json:"lastNativeSequence"`
+	LastDeliverySequence int64                        `json:"lastDeliverySequence"`
+	Fingerprint          *FingerprintRecord           `json:"fingerprint,omitempty"`
+	DeliveryState        *DeliveryState               `json:"deliveryState,omitempty"`
+	Runtimes             map[string]*persistedRuntime `json:"runtimes"`
 }
 
 type persistedRuntime struct {
 	RuntimeVersion string                  `json:"runtimeVersion"`
+	NativeOrder    int64                   `json:"nativeOrder,omitempty"`
 	LastSequence   int64                   `json:"lastSequence"`
 	LastActivityAt time.Time               `json:"lastActivityAt"`
 	Updates        []persistedUpdateRecord `json:"updates"`
@@ -87,6 +96,17 @@ type persistedUpdateRecord struct {
 	PublishedAt     time.Time `json:"publishedAt"`
 }
 
+type persistedPublishSummary struct {
+	Platform        Platform  `json:"platform"`
+	RuntimeVersion  string    `json:"runtimeVersion"`
+	UpdateID        string    `json:"updateId"`
+	GitSHA          string    `json:"gitSha"`
+	PublishSequence int64     `json:"publishSequence"`
+	Signature       string    `json:"signature"`
+	ManifestFile    string    `json:"manifestFile"`
+	PublishedAt     time.Time `json:"publishedAt"`
+}
+
 type persistedAsset struct {
 	SHA256      string     `json:"sha256"`
 	ContentType string     `json:"contentType"`
@@ -96,18 +116,18 @@ type persistedAsset struct {
 }
 
 type persistedIdemp struct {
-	Kind               string                 `json:"kind"`
-	RequestFingerprint string                 `json:"requestFingerprint"`
-	CreatedAt          time.Time              `json:"createdAt"`
-	PublishUpdate      *persistedUpdateRecord `json:"publishUpdate,omitempty"`
-	Fingerprint        *FingerprintRecord     `json:"fingerprint,omitempty"`
-	DeliveryState      *DeliveryState         `json:"deliveryState,omitempty"`
+	Kind               string                   `json:"kind"`
+	RequestFingerprint string                   `json:"requestFingerprint"`
+	CreatedAt          time.Time                `json:"createdAt"`
+	PublishSummary     *persistedPublishSummary `json:"publishSummary,omitempty"`
+	Fingerprint        *FingerprintRecord       `json:"fingerprint,omitempty"`
+	DeliveryState      *DeliveryState           `json:"deliveryState,omitempty"`
 }
 
 // FileStore is a crash-safe, filesystem-backed implementation of Store using
 // single-file atomic state commits, fsynced content-addressed asset storage,
-// monotonic per-platform sequences, idempotency persistence, and bounded
-// 5x3 + 30-day garbage collection.
+// independent monotonic per-platform sequences, bounded idempotency persistence,
+// and bounded 5x3 + 30-day garbage collection.
 type FileStore struct {
 	dataDir                string
 	assetsDir              string
@@ -118,20 +138,23 @@ type FileStore struct {
 	maxRuntimesPerPlatform int
 	maxUpdatesPerRuntime   int
 	assetGracePeriod       time.Duration
+	idempotencyTTL         time.Duration
 	logger                 *slog.Logger
 
-	// mu serializes state mutations and protects in-memory state reads/writes.
+	// mu serializes state mutations (including GC unlinks) and protects in-memory state.
 	mu    sync.RWMutex
 	state *persistedState
 
 	// pinMu protects inFlightAssets so concurrent GC can never unlink blobs
-	// currently being staged by an in-progress publish.
+	// currently being staged by an in-progress publish. Pinning takes s.mu.RLock
+	// so it can never interleave with a GC decision + unlink critical section.
 	pinMu          sync.Mutex
 	inFlightAssets map[string]int
 
-	// beforeCommitHook is a package-internal test seam (nil in production)
-	// invoked after staging assets and pinning, right before acquiring mu.Lock.
+	// Package-internal test seams (nil / default in production).
 	beforeCommitHook func()
+	beforeUnlinkHook func()
+	syncDirFn        func(string) error
 }
 
 // OpenFileStore opens or initializes a durable FileStore at cfg.DataDir and
@@ -162,6 +185,10 @@ func OpenFileStore(cfg FileStoreConfig) (*FileStore, error) {
 	if grace <= 0 {
 		grace = DefaultAssetGracePeriod
 	}
+	idempTTL := cfg.IdempotencyTTL
+	if idempTTL <= 0 {
+		idempTTL = DefaultIdempotencyTTL
+	}
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -186,8 +213,10 @@ func OpenFileStore(cfg FileStoreConfig) (*FileStore, error) {
 		maxRuntimesPerPlatform: maxRuntimes,
 		maxUpdatesPerRuntime:   maxUpdates,
 		assetGracePeriod:       grace,
+		idempotencyTTL:         idempTTL,
 		logger:                 logger,
 		inFlightAssets:         make(map[string]int),
+		syncDirFn:              syncDir,
 	}
 
 	state, err := fs.loadState()
@@ -253,15 +282,31 @@ func (s *FileStore) loadState() (*persistedState, error) {
 		if ps.Runtimes == nil {
 			ps.Runtimes = make(map[string]*persistedRuntime)
 		}
-		for _, rt := range ps.Runtimes {
+		for rv, rt := range ps.Runtimes {
+			if rt == nil {
+				delete(ps.Runtimes, rv)
+				continue
+			}
+			validUpdates := make([]persistedUpdateRecord, 0, len(rt.Updates))
 			for _, u := range rt.Updates {
 				if !validManifestFileName(u.ManifestFile) {
 					return nil, fmt.Errorf("updates: invalid manifest file %q in state file", u.ManifestFile)
 				}
 				if _, err := os.Stat(filepath.Join(s.manifestsDir, u.ManifestFile)); err != nil {
-					return nil, fmt.Errorf("updates: missing manifest file %q referenced by state: %w", u.ManifestFile, err)
+					if errors.Is(err, os.ErrNotExist) {
+						s.logger.Warn("quarantining update record with missing manifest file on startup",
+							"platform", plat,
+							"runtime_version", rv,
+							"update_id", u.UpdateID,
+							"manifest_file", u.ManifestFile,
+						)
+						continue
+					}
+					return nil, fmt.Errorf("updates: stat manifest file %q: %w", u.ManifestFile, err)
 				}
+				validUpdates = append(validUpdates, u)
 			}
+			rt.Updates = validUpdates
 		}
 	}
 	for sha := range st.Assets {
@@ -273,11 +318,9 @@ func (s *FileStore) loadState() (*persistedState, error) {
 }
 
 func (s *FileStore) cleanupStartupOrphans() error {
-	// Clean any temp files in dataDir root.
 	if err := removeTempEntries(s.dataDir, ".tmp-"); err != nil {
 		return err
 	}
-	// Clean any crashed per-request publish staging directories.
 	entries, err := os.ReadDir(s.stagingDir)
 	if err != nil {
 		return fmt.Errorf("updates: read staging dir: %w", err)
@@ -288,7 +331,6 @@ func (s *FileStore) cleanupStartupOrphans() error {
 		}
 	}
 
-	// Remove any asset files not tracked in committed state.json.
 	assetEntries, err := os.ReadDir(s.assetsDir)
 	if err != nil {
 		return fmt.Errorf("updates: read assets dir: %w", err)
@@ -302,7 +344,6 @@ func (s *FileStore) cleanupStartupOrphans() error {
 		}
 	}
 
-	// Remove any manifest files not referenced by any retained update.
 	liveManifests := collectReferencedManifests(s.state)
 	manifestEntries, err := os.ReadDir(s.manifestsDir)
 	if err != nil {
@@ -407,8 +448,8 @@ func (s *FileStore) GetAsset(ctx context.Context, sha256Hex string) (*StoredAsse
 }
 
 // PublishUpdate atomically commits a verified OTA manifest, its staged assets,
-// and the platform's delivery state, enforcing idempotency, monotonic sequences,
-// 5x3 retention, and 30-day asset GC.
+// and the platform's delivery state, enforcing idempotency, monotonic publish
+// sequences, 5x3 retention, and 30-day asset GC.
 func (s *FileStore) PublishUpdate(ctx context.Context, req PublishRequest) (*PublishResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -420,53 +461,60 @@ func (s *FileStore) PublishUpdate(ctx context.Context, req PublishRequest) (*Pub
 		return nil, fmt.Errorf("updates: publishSequence must be > 0")
 	}
 
-	reqFP := publishRequestFingerprint(req)
+	// Deduplicate and sort asset SHAs so direct Go callers cannot pass duplicates.
+	assetBySHA := make(map[string]PublishAsset, len(req.Assets))
+	assetSHAs := make([]string, 0, len(req.Assets))
+	for _, a := range req.Assets {
+		if _, dup := assetBySHA[a.SHA256]; dup {
+			continue
+		}
+		assetBySHA[a.SHA256] = a
+		assetSHAs = append(assetSHAs, a.SHA256)
+	}
+	sort.Strings(assetSHAs)
+
+	reqFP := publishRequestFingerprint(req, assetSHAs)
 	idempKey := scopedIdempKey("publish", req.Platform, req.IdempotencyKey)
 
-	// Fast-path check for idempotency or stale sequence before staging files on disk.
+	// Hold s.mu.RLock across both fast-path checks and asset pinning so GC
+	// (which decides and unlinks under s.mu.Lock) can never race between
+	// checking isAssetPinned and unlinking an asset that this publish pins.
 	s.mu.RLock()
 	if idempKey != "" {
 		if existing, ok := s.state.Idempotency[idempKey]; ok {
 			s.mu.RUnlock()
-			if existing.RequestFingerprint != reqFP || existing.PublishUpdate == nil {
+			if existing.RequestFingerprint != reqFP || existing.PublishSummary == nil {
 				return nil, ErrIdempotencyConflict
 			}
-			return s.dedupPublishResult(existing.PublishUpdate), nil
+			return s.dedupPublishResult(existing.PublishSummary), nil
 		}
 	}
-	if ps := s.state.Platforms[req.Platform]; ps != nil && req.PublishSequence <= ps.MaxSequence {
-		cur := ps.MaxSequence
+	if ps := s.state.Platforms[req.Platform]; ps != nil && req.PublishSequence <= ps.LastPublishSequence {
+		cur := ps.LastPublishSequence
 		s.mu.RUnlock()
 		return nil, fmt.Errorf("%w: got %d, current %d", ErrStaleSequence, req.PublishSequence, cur)
 	}
-	s.mu.RUnlock()
-
-	// Pin all asset SHAs for this publish so concurrent GC cannot delete an
-	// existing retired blob or newly placed blob while this publish is in flight.
-	assetSHAs := make([]string, 0, len(req.Assets))
-	for _, a := range req.Assets {
-		assetSHAs = append(assetSHAs, a.SHA256)
-	}
-	sort.Strings(assetSHAs)
 	s.pinAssets(assetSHAs)
+	s.mu.RUnlock()
 	defer s.unpinAssets(assetSHAs)
 
 	// Stage permanent assets and manifest file on disk (fsynced) before taking the commit lock.
-	placedAssets := make([]string, 0, len(req.Assets))
+	placedAssets := make([]string, 0, len(assetSHAs))
 	cleanupPlaced := func() {
 		s.mu.Lock()
 		cleanupAssetsUnderLock(s, placedAssets)
 		s.mu.Unlock()
 	}
 
-	for _, a := range req.Assets {
+	for _, sha := range assetSHAs {
+		a := assetBySHA[sha]
 		placed, err := s.stagePermanentAsset(a)
+		if placed {
+			placedAssets = append(placedAssets, a.SHA256)
+		}
 		if err != nil {
 			cleanupPlaced()
 			return nil, err
-		}
-		if placed {
-			placedAssets = append(placedAssets, a.SHA256)
 		}
 	}
 
@@ -487,18 +535,36 @@ func (s *FileStore) PublishUpdate(ctx context.Context, req PublishRequest) (*Pub
 		if existing, ok := s.state.Idempotency[idempKey]; ok {
 			_ = os.Remove(tmpManifestPath)
 			cleanupAssetsUnderLock(s, placedAssets)
-			if existing.RequestFingerprint != reqFP || existing.PublishUpdate == nil {
+			if existing.RequestFingerprint != reqFP || existing.PublishSummary == nil {
 				return nil, ErrIdempotencyConflict
 			}
-			return s.dedupPublishResult(existing.PublishUpdate), nil
+			return s.dedupPublishResult(existing.PublishSummary), nil
 		}
 	}
 
 	psCur := s.state.Platforms[req.Platform]
-	if psCur != nil && req.PublishSequence <= psCur.MaxSequence {
+	if psCur != nil && req.PublishSequence <= psCur.LastPublishSequence {
 		_ = os.Remove(tmpManifestPath)
 		cleanupAssetsUnderLock(s, placedAssets)
-		return nil, fmt.Errorf("%w: got %d, current %d", ErrStaleSequence, req.PublishSequence, psCur.MaxSequence)
+		return nil, fmt.Errorf("%w: got %d, current %d", ErrStaleSequence, req.PublishSequence, psCur.LastPublishSequence)
+	}
+
+	// Belt-and-suspenders verification under s.mu.Lock: guarantee every asset
+	// referenced by this publish is physically present on disk before committing.
+	for _, sha := range assetSHAs {
+		a := assetBySHA[sha]
+		dstPath := filepath.Join(s.assetsDir, sha)
+		if info, err := os.Stat(dstPath); err != nil || !info.Mode().IsRegular() || info.Size() != a.Size {
+			placed, stageErr := s.stagePermanentAsset(a)
+			if placed {
+				placedAssets = append(placedAssets, sha)
+			}
+			if stageErr != nil {
+				_ = os.Remove(tmpManifestPath)
+				cleanupAssetsUnderLock(s, placedAssets)
+				return nil, stageErr
+			}
+		}
 	}
 
 	manifestFile := fmt.Sprintf("%s-%d-%s.json", req.Platform, req.PublishSequence, req.UpdateID)
@@ -508,7 +574,7 @@ func (s *FileStore) PublishUpdate(ctx context.Context, req PublishRequest) (*Pub
 		cleanupAssetsUnderLock(s, placedAssets)
 		return nil, fmt.Errorf("updates: commit manifest file: %w", err)
 	}
-	if err := syncDir(s.manifestsDir); err != nil {
+	if err := s.syncDir(s.manifestsDir); err != nil {
 		_ = os.Remove(manifestPath)
 		cleanupAssetsUnderLock(s, placedAssets)
 		return nil, fmt.Errorf("updates: fsync manifests dir: %w", err)
@@ -519,12 +585,13 @@ func (s *FileStore) PublishUpdate(ctx context.Context, req PublishRequest) (*Pub
 	ps := ensurePlatformState(next, req.Platform)
 
 	// Register/refresh asset metadata.
-	for _, a := range req.Assets {
-		if existing, ok := next.Assets[a.SHA256]; ok {
+	for _, sha := range assetSHAs {
+		a := assetBySHA[sha]
+		if existing, ok := next.Assets[sha]; ok {
 			existing.RetiredAt = nil
 		} else {
-			next.Assets[a.SHA256] = &persistedAsset{
-				SHA256:      a.SHA256,
+			next.Assets[sha] = &persistedAsset{
+				SHA256:      sha,
 				ContentType: a.ContentType,
 				Size:        a.Size,
 				CreatedAt:   now,
@@ -556,37 +623,54 @@ func (s *FileStore) PublishUpdate(ctx context.Context, req PublishRequest) (*Pub
 		return rt.Updates[i].PublishSequence > rt.Updates[j].PublishSequence
 	})
 
-	ps.MaxSequence = req.PublishSequence
+	ps.LastPublishSequence = req.PublishSequence
+	nextDeliverySeq := advanceDeliverySequence(ps.LastDeliverySequence, req.PublishSequence)
+	ps.LastDeliverySequence = nextDeliverySeq
 	ps.DeliveryState = &DeliveryState{
 		Platform:            req.Platform,
 		LastDeliveredGitSHA: req.GitSHA,
 		LastDeliveredKind:   DeliveryKindOTA,
-		DeliverySequence:    req.PublishSequence,
+		DeliverySequence:    nextDeliverySeq,
 		RuntimeVersion:      req.RuntimeVersion,
 		UpdateID:            req.UpdateID,
 		UpdatedAt:           now,
 	}
 
 	if idempKey != "" {
-		recCopy := rec
 		dsCopy := *ps.DeliveryState
 		next.Idempotency[idempKey] = &persistedIdemp{
 			Kind:               "publish",
 			RequestFingerprint: reqFP,
 			CreatedAt:          now,
-			PublishUpdate:      &recCopy,
-			DeliveryState:      &dsCopy,
+			PublishSummary: &persistedPublishSummary{
+				Platform:        rec.Platform,
+				RuntimeVersion:  rec.RuntimeVersion,
+				UpdateID:        rec.UpdateID,
+				GitSHA:          rec.GitSHA,
+				PublishSequence: rec.PublishSequence,
+				Signature:       rec.Signature,
+				ManifestFile:    rec.ManifestFile,
+				PublishedAt:     rec.PublishedAt,
+			},
+			DeliveryState: &dsCopy,
 		}
-		pruneIdempotency(next)
+		s.pruneIdempotency(next, now)
 	}
 
 	deletedAssets, deletedManifests := s.applyRetentionAndGC(next, now)
-	if err := s.persistStateLocked(next); err != nil {
+	committed, err := s.persistStateLocked(next)
+	if !committed {
 		_ = os.Remove(manifestPath)
 		cleanupAssetsUnderLock(s, placedAssets)
 		return nil, err
 	}
+	// os.Rename of state.json already succeeded; keep in-memory state aligned
+	// with disk and never delete newly committed manifest/assets.
 	s.state = next
+	if err != nil {
+		s.logger.Error("state committed but parent dir fsync failed", "op", "publish", "err", err)
+		return nil, err
+	}
 
 	// Unlink GC'd assets and evicted manifests ONLY after state.json is durable.
 	s.unlinkFiles(deletedAssets, deletedManifests)
@@ -672,9 +756,18 @@ func (s *FileStore) PutFingerprint(ctx context.Context, req PutFingerprintReques
 		}
 	}
 
+	now := s.now().UTC()
+	uploadedAt := now
+	if req.UploadedAt != nil {
+		uploadedAt = req.UploadedAt.UTC()
+		if uploadedAt.After(now.Add(MaxFutureUploadedAtSkew)) {
+			return nil, fmt.Errorf("updates: uploadedAt %s is more than %s in the future", uploadedAt.Format(time.RFC3339), MaxFutureUploadedAtSkew)
+		}
+	}
+
 	if psCur := s.state.Platforms[req.Platform]; psCur != nil {
-		if req.NativeSequence <= psCur.MaxSequence {
-			return nil, fmt.Errorf("%w: got %d, current %d", ErrStaleSequence, req.NativeSequence, psCur.MaxSequence)
+		if req.NativeSequence <= psCur.LastNativeSequence {
+			return nil, fmt.Errorf("%w: got %d, current %d", ErrStaleSequence, req.NativeSequence, psCur.LastNativeSequence)
 		}
 		if psCur.Fingerprint != nil && req.BuildNumber < psCur.Fingerprint.BuildNumber {
 			return nil, fmt.Errorf("%w: got %d, current %d", ErrRegressingBuildNumber, req.BuildNumber, psCur.Fingerprint.BuildNumber)
@@ -682,13 +775,9 @@ func (s *FileStore) PutFingerprint(ctx context.Context, req PutFingerprintReques
 	}
 
 	next := clonePersistedState(s.state)
-	now := s.now().UTC()
-	uploadedAt := now
-	if req.UploadedAt != nil {
-		uploadedAt = req.UploadedAt.UTC()
-	}
-
 	ps := ensurePlatformState(next, req.Platform)
+	nextDeliverySeq := advanceDeliverySequence(ps.LastDeliverySequence, req.NativeSequence)
+
 	fp := FingerprintRecord{
 		Platform:       req.Platform,
 		Fingerprint:    req.Fingerprint,
@@ -701,13 +790,14 @@ func (s *FileStore) PutFingerprint(ctx context.Context, req PutFingerprintReques
 		Platform:            req.Platform,
 		LastDeliveredGitSHA: req.NativeGitSHA,
 		LastDeliveredKind:   DeliveryKindNative,
-		DeliverySequence:    req.NativeSequence,
+		DeliverySequence:    nextDeliverySeq,
 		RuntimeVersion:      req.Fingerprint,
 		BuildNumber:         req.BuildNumber,
 		UpdatedAt:           now,
 	}
 
-	ps.MaxSequence = req.NativeSequence
+	ps.LastNativeSequence = req.NativeSequence
+	ps.LastDeliverySequence = nextDeliverySeq
 	ps.Fingerprint = &fp
 	ps.DeliveryState = &ds
 
@@ -717,7 +807,7 @@ func (s *FileStore) PutFingerprint(ctx context.Context, req PutFingerprintReques
 		rt = &persistedRuntime{RuntimeVersion: req.Fingerprint}
 		ps.Runtimes[req.Fingerprint] = rt
 	}
-	rt.LastSequence = req.NativeSequence
+	rt.NativeOrder = req.NativeSequence
 	rt.LastActivityAt = now
 
 	if idempKey != "" {
@@ -730,14 +820,19 @@ func (s *FileStore) PutFingerprint(ctx context.Context, req PutFingerprintReques
 			Fingerprint:        &fpCopy,
 			DeliveryState:      &dsCopy,
 		}
-		pruneIdempotency(next)
+		s.pruneIdempotency(next, now)
 	}
 
 	deletedAssets, deletedManifests := s.applyRetentionAndGC(next, now)
-	if err := s.persistStateLocked(next); err != nil {
+	committed, err := s.persistStateLocked(next)
+	if !committed {
 		return nil, err
 	}
 	s.state = next
+	if err != nil {
+		s.logger.Error("state committed but parent dir fsync failed", "op", "put_fingerprint", "err", err)
+		return nil, err
+	}
 
 	s.unlinkFiles(deletedAssets, deletedManifests)
 
@@ -813,8 +908,8 @@ func (s *FileStore) PutDeliveryState(ctx context.Context, req PutDeliveryStateRe
 		}
 	}
 
-	if psCur := s.state.Platforms[req.Platform]; psCur != nil && req.DeliverySequence <= psCur.MaxSequence {
-		return nil, fmt.Errorf("%w: got %d, current %d", ErrStaleSequence, req.DeliverySequence, psCur.MaxSequence)
+	if psCur := s.state.Platforms[req.Platform]; psCur != nil && req.DeliverySequence <= psCur.LastDeliverySequence {
+		return nil, fmt.Errorf("%w: got %d, current %d", ErrStaleSequence, req.DeliverySequence, psCur.LastDeliverySequence)
 	}
 
 	next := clonePersistedState(s.state)
@@ -835,7 +930,7 @@ func (s *FileStore) PutDeliveryState(ctx context.Context, req PutDeliveryStateRe
 		BuildNumber:         req.BuildNumber,
 		UpdatedAt:           updatedAt,
 	}
-	ps.MaxSequence = req.DeliverySequence
+	ps.LastDeliverySequence = req.DeliverySequence
 	ps.DeliveryState = &ds
 
 	if idempKey != "" {
@@ -846,13 +941,18 @@ func (s *FileStore) PutDeliveryState(ctx context.Context, req PutDeliveryStateRe
 			CreatedAt:          now,
 			DeliveryState:      &dsCopy,
 		}
-		pruneIdempotency(next)
+		s.pruneIdempotency(next, now)
 	}
 
-	if err := s.persistStateLocked(next); err != nil {
+	committed, err := s.persistStateLocked(next)
+	if !committed {
 		return nil, err
 	}
 	s.state = next
+	if err != nil {
+		s.logger.Error("state committed but parent dir fsync failed", "op", "put_delivery_state", "err", err)
+		return nil, err
+	}
 
 	return &PutDeliveryStateResult{
 		DeliveryState: ds,
@@ -874,14 +974,26 @@ func (s *FileStore) RunGC(ctx context.Context) (GCResult, error) {
 	now := s.now().UTC()
 	next := clonePersistedState(s.state)
 	deletedAssets, deletedManifests, pinnedSkipped, stateChanged := s.applyRetentionAndGCWithStats(next, now)
+	if s.pruneIdempotency(next, now) {
+		stateChanged = true
+	}
 	if !stateChanged {
 		return GCResult{PinnedAssets: pinnedSkipped}, nil
 	}
 
-	if err := s.persistStateLocked(next); err != nil {
+	committed, err := s.persistStateLocked(next)
+	if !committed {
 		return GCResult{}, err
 	}
 	s.state = next
+	if err != nil {
+		s.logger.Error("gc state committed but parent dir fsync failed", "err", err)
+		return GCResult{}, err
+	}
+
+	if hook := s.beforeUnlinkHook; hook != nil {
+		hook()
+	}
 
 	s.unlinkFiles(deletedAssets, deletedManifests)
 
@@ -901,9 +1013,16 @@ func (s *FileStore) applyRetentionAndGCWithStats(st *persistedState, now time.Ti
 	beforeManifests := collectReferencedManifests(s.state)
 
 	// Enforce 5 updates per runtime across the last 3 runtimes per platform.
+	// Always retain the currently active registered native runtime (ps.Fingerprint),
+	// then other native-registered runtimes by NativeOrder desc, then any remaining
+	// runtimes by LastSequence desc.
 	for _, ps := range st.Platforms {
 		if ps == nil {
 			continue
+		}
+		activeFP := ""
+		if ps.Fingerprint != nil {
+			activeFP = ps.Fingerprint.Fingerprint
 		}
 		if len(ps.Runtimes) > s.maxRuntimesPerPlatform {
 			runtimes := make([]*persistedRuntime, 0, len(ps.Runtimes))
@@ -911,18 +1030,34 @@ func (s *FileStore) applyRetentionAndGCWithStats(st *persistedState, now time.Ti
 				runtimes = append(runtimes, rt)
 			}
 			sort.Slice(runtimes, func(i, j int) bool {
-				if runtimes[i].LastSequence != runtimes[j].LastSequence {
-					return runtimes[i].LastSequence > runtimes[j].LastSequence
+				a, b := runtimes[i], runtimes[j]
+				aActive := activeFP != "" && a.RuntimeVersion == activeFP
+				bActive := activeFP != "" && b.RuntimeVersion == activeFP
+				if aActive != bActive {
+					return aActive
 				}
-				return runtimes[i].RuntimeVersion < runtimes[j].RuntimeVersion
+				aNative := a.NativeOrder > 0
+				bNative := b.NativeOrder > 0
+				if aNative != bNative {
+					return aNative
+				}
+				if aNative && a.NativeOrder != b.NativeOrder {
+					return a.NativeOrder > b.NativeOrder
+				}
+				if a.LastSequence != b.LastSequence {
+					return a.LastSequence > b.LastSequence
+				}
+				return a.RuntimeVersion < b.RuntimeVersion
 			})
 			for _, evict := range runtimes[s.maxRuntimesPerPlatform:] {
 				delete(ps.Runtimes, evict.RuntimeVersion)
+				stateChanged = true
 			}
 		}
 		for _, rt := range ps.Runtimes {
 			if len(rt.Updates) > s.maxUpdatesPerRuntime {
 				rt.Updates = rt.Updates[:s.maxUpdatesPerRuntime]
+				stateChanged = true
 			}
 		}
 	}
@@ -1004,7 +1139,7 @@ func (s *FileStore) stagePermanentAsset(a PublishAsset) (bool, error) {
 	if a.StagedPath != "" {
 		if err := syncRegularFile(a.StagedPath); err == nil {
 			if err := os.Rename(a.StagedPath, dstPath); err == nil {
-				if err := syncDir(s.assetsDir); err != nil {
+				if err := s.syncDir(s.assetsDir); err != nil {
 					return true, fmt.Errorf("updates: fsync assets dir: %w", err)
 				}
 				return true, nil
@@ -1050,25 +1185,36 @@ func (s *FileStore) stagePermanentAsset(a PublishAsset) (bool, error) {
 		cleanupTmp()
 		return false, fmt.Errorf("updates: rename asset %s: %w", a.SHA256, err)
 	}
-	if err := syncDir(s.assetsDir); err != nil {
+	if err := s.syncDir(s.assetsDir); err != nil {
 		return true, fmt.Errorf("updates: fsync assets dir: %w", err)
 	}
 	return true, nil
 }
 
-func (s *FileStore) persistStateLocked(next *persistedState) error {
-	data, err := json.MarshalIndent(next, "", "  ")
-	if err != nil {
-		return fmt.Errorf("updates: marshal state: %w", err)
+func (s *FileStore) syncDir(dir string) error {
+	if s.syncDirFn != nil {
+		return s.syncDirFn(dir)
 	}
-	data = append(data, '\n')
-	if err := writeFileAtomic(s.statePath, data, 0o600); err != nil {
-		return fmt.Errorf("updates: persist state: %w", err)
-	}
-	return nil
+	return syncDir(dir)
 }
 
-func (s *FileStore) dedupPublishResult(rec *persistedUpdateRecord) *PublishResult {
+// persistStateLocked atomically replaces state.json. committed is true once
+// os.Rename has succeeded on disk; a non-nil err with committed=true indicates
+// the subsequent parent-directory fsync failed.
+func (s *FileStore) persistStateLocked(next *persistedState) (committed bool, err error) {
+	data, err := json.Marshal(next)
+	if err != nil {
+		return false, fmt.Errorf("updates: marshal state: %w", err)
+	}
+	data = append(data, '\n')
+	committed, err = writeFileAtomic(s.statePath, data, 0o600, s.syncDir)
+	if err != nil {
+		return committed, fmt.Errorf("updates: persist state: %w", err)
+	}
+	return true, nil
+}
+
+func (s *FileStore) dedupPublishResult(rec *persistedPublishSummary) *PublishResult {
 	var manifestBytes []byte
 	if rec.ManifestFile != "" {
 		if b, err := os.ReadFile(filepath.Join(s.manifestsDir, rec.ManifestFile)); err == nil {
@@ -1134,6 +1280,14 @@ func cleanupAssetsUnderLock(s *FileStore, placedAssets []string) {
 	}
 }
 
+func advanceDeliverySequence(current, incoming int64) int64 {
+	next := current + 1
+	if incoming > next {
+		return incoming
+	}
+	return next
+}
+
 func ensurePlatformState(st *persistedState, platform Platform) *platformState {
 	ps := st.Platforms[platform]
 	if ps == nil {
@@ -1176,8 +1330,10 @@ func clonePersistedState(src *persistedState) *persistedState {
 			continue
 		}
 		psCopy := &platformState{
-			MaxSequence: ps.MaxSequence,
-			Runtimes:    make(map[string]*persistedRuntime, len(ps.Runtimes)),
+			LastPublishSequence:  ps.LastPublishSequence,
+			LastNativeSequence:   ps.LastNativeSequence,
+			LastDeliverySequence: ps.LastDeliverySequence,
+			Runtimes:             make(map[string]*persistedRuntime, len(ps.Runtimes)),
 		}
 		if ps.Fingerprint != nil {
 			fp := *ps.Fingerprint
@@ -1193,6 +1349,7 @@ func clonePersistedState(src *persistedState) *persistedState {
 			}
 			rtCopy := &persistedRuntime{
 				RuntimeVersion: rt.RuntimeVersion,
+				NativeOrder:    rt.NativeOrder,
 				LastSequence:   rt.LastSequence,
 				LastActivityAt: rt.LastActivityAt,
 				Updates:        make([]persistedUpdateRecord, len(rt.Updates)),
@@ -1222,10 +1379,9 @@ func clonePersistedState(src *persistedState) *persistedState {
 			continue
 		}
 		eCopy := *e
-		if e.PublishUpdate != nil {
-			pu := *e.PublishUpdate
-			pu.AssetSHAs = append([]string(nil), e.PublishUpdate.AssetSHAs...)
-			eCopy.PublishUpdate = &pu
+		if e.PublishSummary != nil {
+			ps := *e.PublishSummary
+			eCopy.PublishSummary = &ps
 		}
 		if e.Fingerprint != nil {
 			fp := *e.Fingerprint
@@ -1240,9 +1396,16 @@ func clonePersistedState(src *persistedState) *persistedState {
 	return dst
 }
 
-func pruneIdempotency(st *persistedState) {
+func (s *FileStore) pruneIdempotency(st *persistedState, now time.Time) bool {
+	changed := false
+	for k, v := range st.Idempotency {
+		if v == nil || now.Sub(v.CreatedAt) >= s.idempotencyTTL {
+			delete(st.Idempotency, k)
+			changed = true
+		}
+	}
 	if len(st.Idempotency) <= maxIdempEntries {
-		return
+		return changed
 	}
 	type kv struct {
 		key string
@@ -1260,7 +1423,9 @@ func pruneIdempotency(st *persistedState) {
 	})
 	for _, old := range items[maxIdempEntries:] {
 		delete(st.Idempotency, old.key)
+		changed = true
 	}
+	return changed
 }
 
 func scopedIdempKey(kind string, platform Platform, raw string) string {
@@ -1270,10 +1435,14 @@ func scopedIdempKey(kind string, platform Platform, raw string) string {
 	return fmt.Sprintf("%s:%s:%s", kind, platform, raw)
 }
 
-func publishRequestFingerprint(req PublishRequest) string {
+func publishRequestFingerprint(req PublishRequest, sortedAssetSHAs []string) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "publish|%s|%s|%s|%s|%d|%s|",
 		req.Platform, req.RuntimeVersion, req.UpdateID, req.GitSHA, req.PublishSequence, req.Signature)
+	for _, sha := range sortedAssetSHAs {
+		_, _ = fmt.Fprintf(h, "%s,", sha)
+	}
+	h.Write([]byte{'|'})
 	h.Write(req.ManifestBytes)
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -1333,20 +1502,20 @@ func writeTempFile(dir, pattern string, data []byte, perm os.FileMode) (string, 
 	return tmpPath, nil
 }
 
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+func writeFileAtomic(path string, data []byte, perm os.FileMode, syncDirFn func(string) error) (committed bool, err error) {
 	dir := filepath.Dir(path)
 	tmpPath, err := writeTempFile(dir, ".tmp-*", data, perm)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)
-		return fmt.Errorf("rename temp file: %w", err)
+		return false, fmt.Errorf("rename temp file: %w", err)
 	}
-	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("fsync parent dir: %w", err)
+	if err := syncDirFn(dir); err != nil {
+		return true, fmt.Errorf("fsync parent dir: %w", err)
 	}
-	return nil
+	return true, nil
 }
 
 func syncRegularFile(path string) error {

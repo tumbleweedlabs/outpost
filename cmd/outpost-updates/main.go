@@ -1,5 +1,10 @@
 // Command outpost-updates runs the standalone, stdlib-only Expo Updates
 // Protocol v1 HTTP service for Outpost mobile dogfooding.
+//
+// Container deployments (Dockerfile.updates) should explicitly configure
+// OUTPOST_UPDATES_LISTEN=0.0.0.0:8080 and OUTPOST_UPDATES_DATA_DIR=/var/lib/outpost-updates
+// alongside a mounted public X.509 certificate (OUTPOST_UPDATES_CERT_FILE) and
+// Bearer token (OUTPOST_UPDATES_PUBLISH_TOKEN or OUTPOST_UPDATES_PUBLISH_TOKEN_FILE).
 package main
 
 import (
@@ -80,6 +85,9 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Commands:")
 	fmt.Fprintln(w, "  serve  Run the Expo Updates Protocol v1 HTTP service (default)")
 	fmt.Fprintln(w, "  help   Show this usage message")
+	fmt.Fprintln(w, "Container defaults (set in Dockerfile.updates):")
+	fmt.Fprintln(w, "  OUTPOST_UPDATES_LISTEN=0.0.0.0:8080")
+	fmt.Fprintln(w, "  OUTPOST_UPDATES_DATA_DIR=/var/lib/outpost-updates")
 }
 
 func run(parentCtx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -170,11 +178,14 @@ func runServe(parentCtx context.Context, args []string, stdout, stderr io.Writer
 	defer func() { _ = ln.Close() }()
 
 	actualAddr := ln.Addr().String()
+	// Leave global ReadTimeout and WriteTimeout at 0 so Server's per-endpoint
+	// http.ResponseController deadlines (30s for control/manifest endpoints,
+	// 10m for bulk asset downloads and publishes) govern transfer lifetimes.
 	httpSrv := &http.Server{
 		Handler:           srv,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       2 * time.Minute,
-		WriteTimeout:      2 * time.Minute,
+		ReadTimeout:       0,
+		WriteTimeout:      0,
 		IdleTimeout:       120 * time.Second,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
