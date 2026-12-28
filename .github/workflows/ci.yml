@@ -122,20 +122,19 @@ jobs:
         with:
           go-version-file: go.mod
           # go-vet runs non-race compilation and vet-fact analysis, which cannot
-          # reuse the shared setup-go cache populated by -race tests or
-          # CGO_ENABLED=0 binary builds (and setup-go never re-saves on primary
-          # go.sum hits). Use dedicated module + rolling GOCACHE entries below
-          # instead so main stays warm and PRs (including fork PRs) only re-vet
-          # touched packages.
+          # reuse -race or CGO_ENABLED=0 webui build caches (and setup-go never
+          # re-saves on primary go.sum hits). Use the shared Go module cache plus
+          # an isolated rolling vet GOCACHE below so main stays warm and PRs
+          # (including fork PRs) only re-vet touched packages.
           cache: false
-      - name: Restore Go module cache for go-vet
+      - name: Restore Go module cache
         id: cache-mod
         uses: actions/cache/restore@v6
         with:
           path: ~/go/pkg/mod
-          key: go-vet-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: |
-            go-vet-mod-${{ runner.os }}-
+            go-mod-${{ runner.os }}-
       - name: Restore Go vet build cache
         id: cache-build
         uses: actions/cache/restore@v6
@@ -151,7 +150,7 @@ jobs:
         run: |
           mkdir -p "$GOCACHE"
           make ci-go-vet
-      - name: Save Go module cache for go-vet (main only)
+      - name: Save Go module cache (main only)
         if: github.ref == 'refs/heads/main' && steps.cache-mod.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
@@ -187,7 +186,40 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: make ci-go-app SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_app_shards }}
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go race build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-build-${{ runner.os }}-
+      - name: Run Go app shard
+        env:
+          GOCACHE: ${{ runner.temp }}/go-race-cache
+        run: |
+          mkdir -p "$GOCACHE"
+          make ci-go-app SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_app_shards }}
+      # Single designated main-only saver for the race build profile across all
+      # Go test suites (ci.yml + nightly-flake.yml) so parallel shards never
+      # race on the same primary key. internal/app compiles virtually the full
+      # dependency graph under GO_RACE_FLAGS, warming go-app, go-drive, and go-rest.
+      - name: Save Go race build cache (main shard 1 only)
+        if: github.ref == 'refs/heads/main' && matrix.slice == 1 && steps.cache-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
 
   # internal/drive runs in slices so it does not crowd go-rest on 4-vCPU runners.
   # scripts/go-test-shard packs tests longest-first using
@@ -207,7 +239,30 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: make ci-go-drive SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_drive_shards }}
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go race build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-build-${{ runner.os }}-
+      - name: Run Go drive shard
+        env:
+          GOCACHE: ${{ runner.temp }}/go-race-cache
+        run: |
+          mkdir -p "$GOCACHE"
+          make ci-go-drive SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_drive_shards }}
 
   # Every Go package except internal/app and internal/drive, bin-packed
   # longest-first using scripts/ci-weights/go-rest.tsv so slow packages never
@@ -228,11 +283,31 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go race build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-build-${{ runner.os }}-
       - name: Run Go rest shard
         env:
+          GOCACHE: ${{ runner.temp }}/go-race-cache
           GO_REST_PACKAGES: ${{ needs.plan.outputs.go_rest_packages }}
         run: |
           set -euo pipefail
+          mkdir -p "$GOCACHE"
           make ci-go-rest SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_rest_shards }} | tee "${RUNNER_TEMP}/go-rest-events.jsonl"
       - name: Extract failed Go packages for shadow audit
         if: ${{ failure() && needs.plan.outputs.shadow_mode_active == 'true' }}
@@ -491,13 +566,42 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go webui build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-webui-cache
+          key: go-webui-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-webui-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-webui-build-${{ runner.os }}-
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm --prefix web ci
-      - run: make build-binary
+      - name: Build web bundle and Go binaries
+        env:
+          GOCACHE: ${{ runner.temp }}/go-webui-cache
+        run: |
+          mkdir -p "$GOCACHE"
+          make build-binary
+      - name: Save Go webui build cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.cache-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/go-webui-cache
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
       - name: Verify and pack prebuilt binaries and web bundle
         run: |
           make verify-prebuilt-binaries verify-prebuilt-web

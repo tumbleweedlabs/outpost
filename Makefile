@@ -241,16 +241,19 @@ E2E_SHARD_WEIGHTS ?= scripts/ci-weights/e2e.tsv
 # Every package except the sliced ones. With SHARD=2/4, runs one balanced slice
 # of the remaining packages; without SHARD, runs all of them. Set
 # GO_REST_PACKAGES=<csv> to restrict sharding to a planned subset of packages.
+# -count=1 sits before $(GO_TEST_EXTRA) so warm rolling GOCACHE entries reuse
+# compiled packages without returning (cached) test results while nightly
+# GO_TEST_EXTRA='-shuffle=on -count=N' still overrides -count cleanly.
 ci-go-rest:
-	scripts/go-test-shard --packages --exclude /internal/app --exclude /internal/drive$(if $(GO_REST_WEIGHTS), --weights $(GO_REST_WEIGHTS))$(if $(GO_REST_PACKAGES), --only-packages "$(GO_REST_PACKAGES)") $(or $(SHARD),1/1) $(GO_RACE_FLAGS) -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
+	scripts/go-test-shard --packages --exclude /internal/app --exclude /internal/drive$(if $(GO_REST_WEIGHTS), --weights $(GO_REST_WEIGHTS))$(if $(GO_REST_PACKAGES), --only-packages "$(GO_REST_PACKAGES)") $(or $(SHARD),1/1) $(GO_RACE_FLAGS) -count=1 -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
 
 # One balanced slice of internal/app: make ci-go-app SHARD=2/4.
 ci-go-app:
-	scripts/go-test-shard $(if $(GO_APP_WEIGHTS),--weights $(GO_APP_WEIGHTS)) $(GO_SLICED_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
+	scripts/go-test-shard $(if $(GO_APP_WEIGHTS),--weights $(GO_APP_WEIGHTS)) $(GO_SLICED_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -count=1 -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
 
 # One balanced slice of internal/drive: make ci-go-drive SHARD=1/2.
 ci-go-drive:
-	scripts/go-test-shard $(if $(GO_DRIVE_WEIGHTS),--weights $(GO_DRIVE_WEIGHTS)) $(GO_DRIVE_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
+	scripts/go-test-shard $(if $(GO_DRIVE_WEIGHTS),--weights $(GO_DRIVE_WEIGHTS)) $(GO_DRIVE_PACKAGE) $(SHARD) $(GO_RACE_FLAGS) -count=1 -json -timeout=$(GO_TEST_TIMEOUT) $(GO_TEST_EXTRA)
 
 # Lints scripts/go-test-shard and checks that its slices cover a package
 # exactly once under both round-robin and duration-weighted assignment.

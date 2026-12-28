@@ -107,13 +107,36 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go webui build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-webui-cache
+          key: go-webui-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-webui-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-webui-build-${{ runner.os }}-
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm --prefix web ci
-      - run: make build-binary
+      - name: Build web bundle and Go binaries
+        env:
+          GOCACHE: ${{ runner.temp }}/go-webui-cache
+        run: |
+          mkdir -p "$GOCACHE"
+          make build-binary
       - name: Verify and pack prebuilt binaries and web bundle
         run: |
           make verify-prebuilt-binaries verify-prebuilt-web
@@ -159,16 +182,35 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go race build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-build-${{ runner.os }}-
       - name: Run Go app shard
         id: test
         env:
+          GOCACHE: ${{ runner.temp }}/go-race-cache
           ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
           SLICE: ${{ matrix.slice }}
           TOTAL_SHARDS: ${{ needs.setup.outputs.go_app_shards }}
           GO_COUNT: ${{ inputs.go_count || '2' }}
         run: |
           set -o pipefail
-          mkdir -p "$ARTIFACT_DIR"
+          mkdir -p "$GOCACHE" "$ARTIFACT_DIR"
           fifo_dir=$(mktemp -d "${RUNNER_TEMP}/go-app-${SLICE}-fifo.XXXXXX")
           trap 'rm -rf -- "$fifo_dir"' EXIT
           stderr_fifo="${fifo_dir}/stderr"
@@ -276,16 +318,35 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go race build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-build-${{ runner.os }}-
       - name: Run Go drive shard
         id: test
         env:
+          GOCACHE: ${{ runner.temp }}/go-race-cache
           ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
           SLICE: ${{ matrix.slice }}
           TOTAL_SHARDS: ${{ needs.setup.outputs.go_drive_shards }}
           GO_COUNT: ${{ inputs.go_count || '2' }}
         run: |
           set -o pipefail
-          mkdir -p "$ARTIFACT_DIR"
+          mkdir -p "$GOCACHE" "$ARTIFACT_DIR"
           fifo_dir=$(mktemp -d "${RUNNER_TEMP}/go-drive-${SLICE}-fifo.XXXXXX")
           trap 'rm -rf -- "$fifo_dir"' EXIT
           stderr_fifo="${fifo_dir}/stderr"
@@ -393,16 +454,35 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache
+        id: cache-mod
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+      - name: Restore Go race build cache
+        id: cache-build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/go-race-cache
+          key: go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-build-${{ runner.os }}-
       - name: Run Go rest shard
         id: test
         env:
+          GOCACHE: ${{ runner.temp }}/go-race-cache
           ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
           SLICE: ${{ matrix.slice }}
           TOTAL_SHARDS: ${{ needs.setup.outputs.go_rest_shards }}
           GO_COUNT: ${{ inputs.go_count || '2' }}
         run: |
           set -o pipefail
-          mkdir -p "$ARTIFACT_DIR"
+          mkdir -p "$GOCACHE" "$ARTIFACT_DIR"
           fifo_dir=$(mktemp -d "${RUNNER_TEMP}/go-rest-${SLICE}-fifo.XXXXXX")
           trap 'rm -rf -- "$fifo_dir"' EXIT
           stderr_fifo="${fifo_dir}/stderr"
