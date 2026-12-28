@@ -187,7 +187,7 @@ test_runs_amd64_prebuilt_smoke_across_both_compose_modes() {
     local calls
     calls=$(cat "$log")
     assert_contains "$calls" "npm --prefix web run build"
-    assert_contains "$calls" "go CGO_ENABLED=0 GOOS=linux GOARCH=amd64 build -trimpath -tags webui -ldflags -X github.com/tumbleweedlabs/outpost/internal/version.ServerVersion=0.0.0-dev.abc1234"
+    assert_contains "$calls" "go CGO_ENABLED=0 GOOS=linux GOARCH=amd64 build -trimpath -buildvcs=false -tags webui -ldflags -X github.com/tumbleweedlabs/outpost/internal/version.ServerVersion=0.0.0-dev.abc1234"
     assert_contains "$calls" "docker buildx build --platform linux/amd64 --target prebuilt --build-context prebuilt-bin="
     assert_contains "$calls" " --load -t outpost-prebuilt-smoke:"
     assert_contains "$calls" "prebuilt-context-ok outpost=yes license=1 patents=1"
@@ -215,7 +215,7 @@ test_supports_matching_arm64_platform_and_custom_version() {
     local calls
     calls=$(cat "$log")
     assert_not_contains "$calls" "npm "
-    assert_contains "$calls" "go CGO_ENABLED=0 GOOS=linux GOARCH=arm64 build -trimpath -tags webui -ldflags -X github.com/tumbleweedlabs/outpost/internal/version.ServerVersion=0.0.0-dev.deadbee"
+    assert_contains "$calls" "go CGO_ENABLED=0 GOOS=linux GOARCH=arm64 build -trimpath -buildvcs=false -tags webui -ldflags -X github.com/tumbleweedlabs/outpost/internal/version.ServerVersion=0.0.0-dev.deadbee"
     assert_contains "$calls" "docker buildx build --platform linux/arm64 --target prebuilt --build-context prebuilt-bin="
     assert_contains "$calls" "OUTPOST_EXPECT_VERSION=0.0.0-dev.deadbee ARGS=--compose dev"
     assert_not_contains "$calls" "--compose reference"
@@ -240,6 +240,83 @@ test_cleans_up_image_when_smoke_fails() {
     assert_contains "$(cat "$log")" "docker image rm -f outpost-prebuilt-smoke:"
 }
 
+test_fails_when_built_image_platform_mismatches() {
+    local t="$scratch/$current"
+    make_fixture "$t"
+    local log="$t/calls.log"
+    expect_failure "built image platform is 'linux/arm64', expected 'linux/amd64'" \
+        env PATH="$t/bin:$PATH" FAKE_LOG="$log" FAKE_GOROOT="$t/goroot" FAKE_DOCKER_ARCH=amd64 FAKE_IMAGE_PLATFORM=linux/arm64 \
+        bash "$t/repo/scripts/test-docker-prebuilt.sh" --skip-web-build
+    assert_contains "$(cat "$log")" "docker image rm -f outpost-prebuilt-smoke:"
+}
+
+test_fails_when_go_toolchain_licenses_are_missing() {
+    local t="$scratch/$current"
+    make_fixture "$t"
+    rm -f -- "$t/goroot/PATENTS"
+    expect_failure "missing Go toolchain LICENSE/PATENTS" \
+        env PATH="$t/bin:$PATH" FAKE_LOG="$t/calls.log" FAKE_GOROOT="$t/goroot" FAKE_DOCKER_ARCH=amd64 \
+        bash "$t/repo/scripts/test-docker-prebuilt.sh" --skip-web-build
+}
+
+test_dockerfile_prebuilt_and_default_share_runtime_base_without_drift() {
+    python3 - "$root/Dockerfile" <<'PY'
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    raw_lines = f.read().splitlines()
+
+# Join backslash-continued instructions and strip comments/blank lines.
+instructions = []
+buf = ""
+for line in raw_lines:
+    stripped = line.strip()
+    if not buf and (not stripped or stripped.startswith("#")):
+        continue
+    if stripped.endswith("\\"):
+        buf += stripped[:-1].rstrip() + " "
+    else:
+        buf += stripped
+        instructions.append(buf.strip())
+        buf = ""
+if buf:
+    instructions.append(buf.strip())
+
+stages = []
+for instr in instructions:
+    if re.match(r"^FROM\s+", instr, re.IGNORECASE):
+        stages.append((instr, []))
+    elif stages:
+        stages[-1][1].append(instr)
+
+headers = [h for h, _ in stages]
+if not any(re.match(r"^FROM\s+debian:trixie-slim\s+AS\s+runtime-base$", h) for h in headers):
+    raise SystemExit(f"missing 'FROM debian:trixie-slim AS runtime-base'; stages={headers}")
+
+prebuilt_stages = [(h, body) for h, body in stages if re.match(r"^FROM\s+runtime-base\s+AS\s+prebuilt$", h)]
+if len(prebuilt_stages) != 1:
+    raise SystemExit(f"expected exactly one 'FROM runtime-base AS prebuilt' stage, got {len(prebuilt_stages)}")
+
+last_header, last_body = stages[-1]
+if not re.match(r"^FROM\s+runtime-base$", last_header):
+    raise SystemExit(f"default final stage must be unnamed 'FROM runtime-base', got {last_header!r}")
+
+_, prebuilt_body = prebuilt_stages[0]
+if not prebuilt_body:
+    raise SystemExit("prebuilt stage has no COPY instructions")
+for instr in prebuilt_body:
+    if not re.match(r"^COPY\s+--from=prebuilt-bin\b", instr):
+        raise SystemExit(f"prebuilt stage must contain only COPY --from=prebuilt-bin instructions, got: {instr!r}")
+
+if not last_body:
+    raise SystemExit("default final stage has no COPY instructions")
+for instr in last_body:
+    if not re.match(r"^COPY\s+--from=go-build\b", instr):
+        raise SystemExit(f"default final stage must contain only COPY --from=go-build instructions, got: {instr!r}")
+PY
+}
+
 test_rejects_bad_arguments() {
     local t="$scratch/$current"
     make_fixture "$t"
@@ -249,6 +326,12 @@ test_rejects_bad_arguments() {
         bash "$t/repo/scripts/test-docker-prebuilt.sh" --platform darwin/arm64
     expect_failure "--compose must be both, dev, or reference" \
         bash "$t/repo/scripts/test-docker-prebuilt.sh" --compose invalid
+    expect_failure "invalid --version" \
+        env PATH="$t/bin:$PATH" FAKE_LOG="$t/calls.log" FAKE_GOROOT="$t/goroot" FAKE_DOCKER_ARCH=amd64 \
+        bash "$t/repo/scripts/test-docker-prebuilt.sh" --version '1.0.0 -s'
+    expect_failure "invalid --version" \
+        env PATH="$t/bin:$PATH" FAKE_LOG="$t/calls.log" FAKE_GOROOT="$t/goroot" FAKE_DOCKER_ARCH=amd64 \
+        bash "$t/repo/scripts/test-docker-prebuilt.sh" --version 'bad/version'
 }
 
 lint
@@ -257,6 +340,9 @@ run test_rejects_mismatched_host_arch
 run test_supports_matching_arm64_platform_and_custom_version
 run test_fails_if_docker_executes_go_build_stage
 run test_cleans_up_image_when_smoke_fails
+run test_fails_when_built_image_platform_mismatches
+run test_fails_when_go_toolchain_licenses_are_missing
+run test_dockerfile_prebuilt_and_default_share_runtime_base_without_drift
 run test_rejects_bad_arguments
 
 if ((failures > 0)); then

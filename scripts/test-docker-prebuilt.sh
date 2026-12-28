@@ -87,6 +87,10 @@ dev | reference) compose_modes=("$compose_mode") ;;
     ;;
 esac
 
+if [[ -n $version && ! $version =~ ^[0-9A-Za-z.+-]+$ ]]; then
+    die "invalid --version '$version' (expected characters from [0-9A-Za-z.+-])"
+fi
+
 cd -- "$root"
 
 target_os=${platform%/*}
@@ -100,6 +104,9 @@ fi
 if [[ -z $version ]]; then
     short_sha=$(git rev-parse --short=7 HEAD)
     version="0.0.0-dev.$short_sha"
+fi
+if [[ ! $version =~ ^[0-9A-Za-z.+-]+$ ]]; then
+    die "invalid --version '$version' (expected characters from [0-9A-Za-z.+-])"
 fi
 
 goroot=$(go env GOROOT)
@@ -135,7 +142,7 @@ cp -- "$goroot/PATENTS" "$prebuilt_ctx/go-toolchain/PATENTS"
 
 echo "Linking prebuilt $platform Outpost binary (version $version)"
 CGO_ENABLED=0 GOOS="$target_os" GOARCH="$target_arch" \
-    go build -trimpath -tags webui \
+    go build -trimpath -buildvcs=false -tags webui \
     -ldflags "-X github.com/tumbleweedlabs/outpost/internal/version.ServerVersion=$version" \
     -o "$prebuilt_ctx/outpost" ./cmd/outpost
 chmod 0755 "$prebuilt_ctx/outpost"
