@@ -12,6 +12,135 @@ jest.mock('expo-application', () => ({
   getIosPushNotificationServiceEnvironmentAsync: jest.fn(async () => null),
 }));
 
+jest.mock('expo-updates', () => {
+  const UpdateCheckResultNotAvailableReason = {
+    NO_UPDATE_AVAILABLE_ON_SERVER: 'noUpdateAvailableOnServer',
+    UPDATE_REJECTED_BY_SELECTION_POLICY: 'updateRejectedBySelectionPolicy',
+    UPDATE_PREVIOUSLY_FAILED: 'updatePreviouslyFailed',
+    ROLLBACK_REJECTED_BY_SELECTION_POLICY: 'rollbackRejectedBySelectionPolicy',
+    ROLLBACK_NO_EMBEDDED: 'rollbackNoEmbeddedConfiguration',
+  };
+
+  const UpdatesLogEntryCode = {
+    NONE: 'None',
+    NO_UPDATES_AVAILABLE: 'NoUpdatesAvailable',
+    UPDATE_ASSETS_NOT_AVAILABLE: 'UpdateAssetsNotAvailable',
+    UPDATE_SERVER_UNREACHABLE: 'UpdateServerUnreachable',
+    UPDATE_HAS_INVALID_SIGNATURE: 'UpdateHasInvalidSignature',
+    UPDATE_CODE_SIGNING_ERROR: 'UpdateCodeSigningError',
+    UPDATE_FAILED_TO_LOAD: 'UpdateFailedToLoad',
+    ASSETS_FAILED_TO_LOAD: 'AssetsFailedToLoad',
+    JS_RUNTIME_ERROR: 'JSRuntimeError',
+    INITIALIZATION_ERROR: 'InitializationError',
+    UNKNOWN: 'Unknown',
+  };
+
+  const UpdatesLogEntryLevel = {
+    TRACE: 'trace',
+    DEBUG: 'debug',
+    INFO: 'info',
+    WARN: 'warn',
+    ERROR: 'error',
+    FATAL: 'fatal',
+  };
+
+  const UpdatesCheckAutomaticallyValue = {
+    ON_LOAD: 'ON_LOAD',
+    ON_ERROR_RECOVERY: 'ON_ERROR_RECOVERY',
+    WIFI_ONLY: 'WIFI_ONLY',
+    NEVER: 'NEVER',
+  };
+
+  const UpdateInfoType = {
+    NEW: 'new',
+    ROLLBACK: 'rollback',
+  };
+
+  const latestContext = {
+    isStartupProcedureRunning: false,
+    isUpdateAvailable: false,
+    isUpdatePending: false,
+    isChecking: false,
+    isDownloading: false,
+    isRestarting: false,
+    restartCount: 0,
+    sequenceNumber: 0,
+    downloadProgress: 0,
+  };
+
+  return {
+    __esModule: true,
+    isEnabled: false,
+    updateId: null,
+    channel: null,
+    runtimeVersion: null,
+    checkAutomatically: UpdatesCheckAutomaticallyValue.NEVER,
+    localAssets: {},
+    isEmergencyLaunch: false,
+    emergencyLaunchReason: null,
+    launchDuration: null,
+    isEmbeddedLaunch: true,
+    isUsingEmbeddedAssets: true,
+    manifest: {},
+    createdAt: null,
+    UpdateCheckResultNotAvailableReason,
+    UpdatesLogEntryCode,
+    UpdatesLogEntryLevel,
+    UpdatesCheckAutomaticallyValue,
+    UpdateInfoType,
+    latestContext,
+    checkForUpdateAsync: jest.fn(async () => ({
+      isAvailable: false,
+      manifest: undefined,
+      isRollBackToEmbedded: false,
+      reason: UpdateCheckResultNotAvailableReason.NO_UPDATE_AVAILABLE_ON_SERVER,
+    })),
+    fetchUpdateAsync: jest.fn(async () => ({
+      isNew: false,
+      manifest: undefined,
+      isRollBackToEmbedded: false,
+    })),
+    reloadAsync: jest.fn(async () => undefined),
+    getExtraParamsAsync: jest.fn(async () => ({})),
+    setExtraParamAsync: jest.fn(async () => undefined),
+    readLogEntriesAsync: jest.fn(async () => []),
+    clearLogEntriesAsync: jest.fn(async () => undefined),
+    setUpdateURLAndRequestHeadersOverride: jest.fn(),
+    setUpdateRequestHeadersOverride: jest.fn(),
+    showReloadScreen: jest.fn(async () => undefined),
+    hideReloadScreen: jest.fn(async () => undefined),
+    addUpdatesStateChangeListener: jest.fn(() => ({ remove: jest.fn() })),
+    emitTestStateChangeEvent: jest.fn(),
+    resetLatestContext: jest.fn(),
+    useUpdates: jest.fn(() => ({
+      currentlyRunning: {
+        updateId: undefined,
+        channel: undefined,
+        createdAt: undefined,
+        isEmbeddedLaunch: true,
+        isEmergencyLaunch: false,
+        emergencyLaunchReason: null,
+        launchDuration: undefined,
+        manifest: {},
+        runtimeVersion: undefined,
+      },
+      isStartupProcedureRunning: false,
+      availableUpdate: undefined,
+      downloadedUpdate: undefined,
+      isUpdateAvailable: false,
+      isUpdatePending: false,
+      isChecking: false,
+      isDownloading: false,
+      isRestarting: false,
+      restartCount: 0,
+      checkError: undefined,
+      downloadError: undefined,
+      lastCheckForUpdateTimeSinceRestart: undefined,
+      downloadProgress: undefined,
+    })),
+  };
+});
+
 jest.mock('react-native-keyboard-controller', () =>
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('react-native-keyboard-controller/jest'),

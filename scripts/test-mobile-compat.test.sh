@@ -1063,6 +1063,8 @@ must_not_match = [
     "go-drive (1/2)",
     "go-rest (1/4)",
     "report-main-flakes",
+    "vps-edge-build",
+    "vps-edge-promote",
     "mobile-unit",
     "contract-checks-extra",
 ]
