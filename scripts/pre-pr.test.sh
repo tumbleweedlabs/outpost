@@ -635,20 +635,30 @@ test_pillar_mappings_and_unknown_dir_warning() {
     assert_contains "$e2e_line" "e2e/storage.e2e.ts"
     rm -f web/src/admin/storage.tsx
 
-    # account/ -> account, settings, settings-phone-surfaces-settings, profile, security, password-fields, master-key-download
+    # account/ -> account, all split settings* specs, profile, security, password-fields, master-key-download
+    printf "test('billing', () => {});\n" >web/e2e/settings-billing.e2e.ts
+    git add web/e2e/settings-billing.e2e.ts
+    git commit -q -m "add extra split settings spec"
+    git checkout -q main
+    git merge -q --no-edit branch
+    git checkout -q branch
+
     printf 'export const acc = 1;\n' >web/src/account/profile.tsx
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$e2e_line" "e2e/account.e2e.ts"
     assert_contains "$e2e_line" "e2e/settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-billing.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-apps.e2e.ts"
     assert_contains "$e2e_line" "e2e/settings-phone-surfaces-settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-admin.e2e.ts"
     assert_contains "$e2e_line" "e2e/profile.e2e.ts"
     assert_contains "$e2e_line" "e2e/security.e2e.ts"
     assert_contains "$e2e_line" "e2e/password-fields.e2e.ts"
     assert_contains "$e2e_line" "e2e/master-key-download.e2e.ts"
     rm -f web/src/account/profile.tsx
 
-    # preview/ -> drive, mail-attachments, shares, settings, split phone Surface specs, and preview-swipe
+    # preview/ -> drive, mail-attachments, shares, all split settings* specs, and preview-swipe
     printf 'export const pv = 1;\n' >web/src/preview/viewer.tsx
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
@@ -656,18 +666,22 @@ test_pillar_mappings_and_unknown_dir_warning() {
     assert_contains "$e2e_line" "e2e/mail-attachments.e2e.ts"
     assert_contains "$e2e_line" "e2e/shares.e2e.ts"
     assert_contains "$e2e_line" "e2e/settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-billing.e2e.ts"
     assert_contains "$e2e_line" "e2e/settings-phone-surfaces-apps.e2e.ts"
     assert_contains "$e2e_line" "e2e/settings-phone-surfaces-settings.e2e.ts"
     assert_contains "$e2e_line" "e2e/settings-phone-surfaces-admin.e2e.ts"
     assert_contains "$e2e_line" "e2e/preview-swipe.e2e.ts"
     rm -f web/src/preview/viewer.tsx
 
-    # settings/ cross-pillar pages pull in their pillar specs in addition to settings specs.
+    # settings/ cross-pillar pages pull in their pillar specs in addition to all split settings* specs.
     printf 'export const mr = 1;\n' >web/src/settings/mail-rules.tsx
     out=$("$script" --list main 2>&1)
     e2e_line=$(plan_line "$out" "e2e")
     assert_contains "$e2e_line" "e2e/settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-billing.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-apps.e2e.ts"
     assert_contains "$e2e_line" "e2e/settings-phone-surfaces-settings.e2e.ts"
+    assert_contains "$e2e_line" "e2e/settings-phone-surfaces-admin.e2e.ts"
     assert_contains "$e2e_line" "e2e/mail-rules.e2e.ts"
     assert_contains "$e2e_line" "e2e/mail-oauth.e2e.ts"
     rm -f web/src/settings/mail-rules.tsx
@@ -880,15 +894,34 @@ test_missing_v1_tag_fails_oasdiff_and_continues() {
     git tag -d v1.0.0 >/dev/null
     git tag v1.0.0-rc.1
     git branch v1.0.0
+
+    # Docs-only branch skips oasdiff cleanly without warning or failing on the
+    # missing v1.0.0 tag.
     printf 'docs tweak\n' >>README.md
     commit "docs tweak"
 
-    local out status=0
+    local out status=0 calls
+    out=$("$script" --list main 2>&1)
+    assert_not_contains "$out" "WARNING: refs/tags/v1.0.0 is missing locally"
+    assert_contains "$(plan_line "$out" "oasdiff")" "(skip: no API/OpenAPI changes)"
+
+    stub_tools
+    out=$(PATH="$t/bin:$PATH" "$script" main 2>&1)
+    assert_contains "$out" "Result: PASS (1 of 1 steps passed)"
+    assert_not_contains "$(cat "$t/calls.log")" "make oasdiff"
+
+    # Touching api/openapi.json activates oasdiff and fails closed when
+    # refs/tags/v1.0.0 is missing locally, while continuing all other steps.
+    mkdir -p api
+    printf '{"openapi":"3.1.0"}\n' >api/openapi.json
+    commit "openapi change"
+
     out=$("$script" --list main 2>&1)
     assert_contains "$out" "WARNING: refs/tags/v1.0.0 is missing locally"
     assert_contains "$(plan_line "$out" "oasdiff")" "WILL FAIL: missing refs/tags/v1.0.0"
 
-    stub_tools
+    : >"$t/calls.log"
+    status=0
     out=$(PATH="$t/bin:$PATH" "$script" main 2>&1) || status=$?
     ((status != 0)) || fail "expected non-zero exit when refs/tags/v1.0.0 is missing; got: $out"
     assert_contains "$out" "WARNING: refs/tags/v1.0.0 is missing locally"
@@ -896,14 +929,16 @@ test_missing_v1_tag_fails_oasdiff_and_continues() {
     assert_contains "$out" "refs/tags/v1.0.0 does not exist locally"
     assert_contains "$out" "FAIL  oasdiff"
     assert_contains "$out" "PASS  ci-go-vet"
-    assert_contains "$out" "PASS  ci-contract-checks"
+    assert_contains "$out" "PASS  ci-contract-scripts"
+    assert_contains "$out" "PASS  ci-contract-web"
+    assert_contains "$out" "PASS  ci-contract-artifacts"
     assert_contains "$out" "PASS  check-new-tests (--fast --no-build)"
-    assert_contains "$out" "Result: FAIL (1 of 4 steps failed)"
 
-    local calls
     calls=$(cat "$t/calls.log")
     assert_contains "$calls" "make ci-go-vet"
-    assert_contains "$calls" "make ci-contract-checks"
+    assert_contains "$calls" "make ci-contract-scripts"
+    assert_contains "$calls" "make ci-contract-web"
+    assert_contains "$calls" "make ci-contract-artifacts"
     assert_not_contains "$calls" "make oasdiff"
     assert_contains "$calls" "check-new-tests --fast --no-build main"
 }
@@ -914,24 +949,132 @@ test_docs_only_diff() {
     printf 'more docs\n' >>docs/guide.md
     commit "docs only"
 
-    local out go_line app_line e2e_line
+    local out
     out=$("$script" --list main 2>&1)
-    go_line=$(plan_line "$out" "go-test")
-    app_line=$(plan_line "$out" "go-app")
-    e2e_line=$(plan_line "$out" "e2e")
-    assert_contains "$go_line" "(skip: no affected Go packages)"
-    assert_contains "$app_line" "(skip: ./internal/app not affected)"
-    assert_contains "$e2e_line" "(skip: no affected E2E specs)"
+    assert_contains "$(plan_line "$out" "vet")" "(skip: no Go changes)"
+    assert_contains "$(plan_line "$out" "scripts")" "(skip: no script/CI/verified-doc changes)"
+    assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+    assert_contains "$(plan_line "$out" "artifacts")" "(skip: no build/artifact contract changes)"
+    assert_contains "$(plan_line "$out" "oasdiff")" "(skip: no API/OpenAPI changes)"
+    assert_contains "$(plan_line "$out" "go-test")" "(skip: no affected Go packages)"
+    assert_contains "$(plan_line "$out" "go-app")" "(skip: ./internal/app not affected)"
+    assert_contains "$(plan_line "$out" "mobile")" "(skip: mobile not affected)"
+    assert_contains "$(plan_line "$out" "drive")" "(skip: drive not affected)"
+    assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
 
     stub_tools
     out=$(PATH="$t/bin:$PATH" "$script" main 2>&1)
-    assert_contains "$out" "Result: PASS (4 of 4 steps passed)"
+    assert_contains "$out" "Result: PASS (1 of 1 steps passed)"
     local calls
     calls=$(cat "$t/calls.log")
-    assert_eq "$calls" "make ci-go-vet
-make ci-contract-checks
-make oasdiff BASE=main
+    assert_eq "$calls" "check-new-tests --fast --no-build main"
+}
+
+test_single_surface_fast_skips() {
+    new_repo
+    stub_tools
+    local out calls
+
+    # 1. Web-only branch runs web + artifacts + targeted E2E, skipping vet/scripts/oasdiff/go/mobile/drive.
+    printf 'export const guard = false;\n' >web/src/contacts/use-contact-draft-guard.ts
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "vet")" "(skip: no Go changes)"
+    assert_contains "$(plan_line "$out" "scripts")" "(skip: no script/CI/verified-doc changes)"
+    assert_contains "$(plan_line "$out" "web")" "make ci-contract-web"
+    assert_contains "$(plan_line "$out" "artifacts")" "make ci-contract-artifacts"
+    assert_contains "$(plan_line "$out" "oasdiff")" "(skip: no API/OpenAPI changes)"
+    assert_contains "$(plan_line "$out" "go-test")" "(skip: no affected Go packages)"
+    assert_contains "$(plan_line "$out" "mobile")" "(skip: mobile not affected)"
+    assert_contains "$(plan_line "$out" "drive")" "(skip: drive not affected)"
+    assert_contains "$(plan_line "$out" "e2e")" "e2e/contacts.e2e.ts"
+
+    : >"$t/calls.log"
+    out=$(PATH="$t/bin:$PATH" "$script" main 2>&1)
+    calls=$(cat "$t/calls.log")
+    assert_not_contains "$calls" "make ci-go-vet"
+    assert_not_contains "$calls" "make ci-contract-scripts"
+    assert_contains "$calls" "make ci-contract-web"
+    assert_contains "$calls" "make ci-contract-artifacts"
+    assert_not_contains "$calls" "make oasdiff"
+    assert_not_contains "$calls" "make build-binary"
+    assert_contains "$calls" "npm --prefix web run test:e2e -- "
+    assert_contains "$out" "Result: PASS (4 of 4 steps passed)"
+    git checkout -q -- web/src/contacts/use-contact-draft-guard.ts
+
+    # 2. Mobile-only branch runs mobile checks (+ mobile-int when node_modules exists),
+    #    skipping vet/scripts/web/artifacts/oasdiff/go/drive/e2e and never running make build-binary.
+    mkdir -p mobile/src mobile/node_modules
+    printf 'export const screen = 1;\n' >mobile/src/app.tsx
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "vet")" "(skip: no Go changes)"
+    assert_contains "$(plan_line "$out" "scripts")" "(skip: no script/CI/verified-doc changes)"
+    assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+    assert_contains "$(plan_line "$out" "artifacts")" "(skip: no build/artifact contract changes)"
+    assert_contains "$(plan_line "$out" "oasdiff")" "(skip: no API/OpenAPI changes)"
+    assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
+    assert_contains "$(plan_line "$out" "mobile-int")" "npm --prefix mobile run test:integration"
+    assert_contains "$(plan_line "$out" "drive")" "(skip: drive not affected)"
+    assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
+
+    : >"$t/calls.log"
+    out=$(PATH="$t/bin:$PATH" "$script" main 2>&1)
+    calls=$(cat "$t/calls.log")
+    assert_not_contains "$calls" "make ci-go-vet"
+    assert_not_contains "$calls" "make ci-contract-scripts"
+    assert_not_contains "$calls" "make ci-contract-web"
+    assert_not_contains "$calls" "make ci-contract-artifacts"
+    assert_not_contains "$calls" "make build-binary"
+    assert_not_contains "$calls" "make oasdiff"
+    assert_contains "$calls" "make ci-mobile-checks"
+    assert_contains "$calls" "go build -o "
+    assert_contains "$calls" "npm --prefix mobile run test:integration"
+    assert_not_contains "$out" "ci-contract-artifacts failed"
+    assert_not_contains "$out" "ci-contract-checks failed"
+    assert_contains "$out" "Result: PASS (3 of 3 steps passed)"
+    rm -rf mobile
+
+    # 3. Outpost Drive-only branch runs drive checks only, skipping vet/scripts/web/artifacts/oasdiff/go/mobile/e2e.
+    mkdir -p drive/crates/outpost-drive-core/src
+    printf 'pub fn ping() {}\n' >drive/crates/outpost-drive-core/src/lib.rs
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "vet")" "(skip: no Go changes)"
+    assert_contains "$(plan_line "$out" "scripts")" "(skip: no script/CI/verified-doc changes)"
+    assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+    assert_contains "$(plan_line "$out" "artifacts")" "(skip: no build/artifact contract changes)"
+    assert_contains "$(plan_line "$out" "oasdiff")" "(skip: no API/OpenAPI changes)"
+    assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+
+    : >"$t/calls.log"
+    out=$(PATH="$t/bin:$PATH" "$script" main 2>&1)
+    calls=$(cat "$t/calls.log")
+    assert_eq "$calls" "make ci-drive-checks
 check-new-tests --fast --no-build main"
+    assert_contains "$out" "Result: PASS (2 of 2 steps passed)"
+    rm -rf drive
+
+    # 4. Go-only (non-plumbing) branch runs vet + affected go-test, skipping scripts/web/artifacts/oasdiff/mobile/drive/e2e.
+    printf 'package tasks\n\nfunc Value() int { return 2 }\n' >internal/tasks/tasks.go
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "vet")" "make ci-go-vet"
+    assert_contains "$(plan_line "$out" "scripts")" "(skip: no script/CI/verified-doc changes)"
+    assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+    assert_contains "$(plan_line "$out" "artifacts")" "(skip: no build/artifact contract changes)"
+    assert_contains "$(plan_line "$out" "oasdiff")" "(skip: no API/OpenAPI changes)"
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/tasks"
+    assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
+
+    : >"$t/calls.log"
+    out=$(PATH="$t/bin:$PATH" "$script" main 2>&1)
+    calls=$(cat "$t/calls.log")
+    assert_contains "$calls" "make ci-go-vet"
+    assert_contains "$calls" "go test -race -gcflags=modernc.org/...=-d=checkptr=0 ./internal/auditaction ./internal/calendar ./internal/tasks"
+    assert_not_contains "$calls" "make ci-contract-scripts"
+    assert_not_contains "$calls" "make ci-contract-web"
+    assert_not_contains "$calls" "make ci-contract-artifacts"
+    assert_not_contains "$calls" "make build-binary"
+    assert_not_contains "$calls" "make oasdiff"
+    assert_contains "$out" "Result: PASS (3 of 3 steps passed)"
+    git checkout -q -- internal/tasks/tasks.go
 }
 
 test_ancestor_warning() {
@@ -970,8 +1113,10 @@ test_execution_reuses_binary_and_runs_all_steps_on_failure() {
     assert_contains "$out" "Result: PASS (7 of 7 steps passed)"
     calls=$(cat "$t/calls.log")
     assert_contains "$calls" "make ci-go-vet"
-    assert_contains "$calls" "make ci-contract-checks"
-    assert_contains "$calls" "make oasdiff BASE=main"
+    assert_not_contains "$calls" "make ci-contract-scripts"
+    assert_contains "$calls" "make ci-contract-web"
+    assert_contains "$calls" "make ci-contract-artifacts"
+    assert_not_contains "$calls" "make oasdiff"
     assert_not_contains "$calls" "make build-binary"
     assert_contains "$calls" "go test -race -gcflags=modernc.org/...=-d=checkptr=0 ./internal/auditaction ./internal/calendar ./internal/mail"
     assert_contains "$calls" "go test -race -gcflags=modernc.org/...=-d=checkptr=0 -run ^(TestOpenAPIWorkspaceIDIsolation|TestAdminContentPrivacy|TestOpenAPIAdminAccess)$ ./internal/app"
@@ -987,8 +1132,8 @@ test_execution_reuses_binary_and_runs_all_steps_on_failure() {
     out=$(FAIL_MAKE_TARGETS=ci-go-vet FAIL_NPM=1 PATH="$t/bin:$PATH" "$script" main 2>&1) || status=$?
     ((status != 0)) || fail "expected non-zero exit when steps fail; got: $out"
     assert_contains "$out" "FAIL  ci-go-vet"
-    assert_contains "$out" "PASS  ci-contract-checks"
-    assert_contains "$out" "PASS  oasdiff"
+    assert_contains "$out" "PASS  ci-contract-web"
+    assert_contains "$out" "PASS  ci-contract-artifacts"
     assert_contains "$out" "PASS  go-test  (3 package(s))"
     assert_contains "$out" "PASS  go-app  (OpenAPI/admin contract tests)"
     assert_contains "$out" "FAIL  e2e  (10 spec(s))"
@@ -996,32 +1141,35 @@ test_execution_reuses_binary_and_runs_all_steps_on_failure() {
     assert_contains "$out" "Result: FAIL (2 of 7 steps failed)"
     assert_eq "$(tail -n 1 "$t/calls.log")" "check-new-tests --fast --no-build main"
 
-    # When ci-contract-checks fails, fallback make build-binary runs once before E2E.
+    # When ci-contract-artifacts fails, fallback make build-binary runs once before E2E
+    # and explicitly reports that ci-contract-artifacts failed.
     : >"$t/calls.log"
     status=0
-    out=$(FAIL_MAKE_TARGETS=ci-contract-checks PATH="$t/bin:$PATH" "$script" main 2>&1) || status=$?
-    ((status != 0)) || fail "expected non-zero exit when ci-contract-checks fails; got: $out"
+    out=$(FAIL_MAKE_TARGETS=ci-contract-artifacts PATH="$t/bin:$PATH" "$script" main 2>&1) || status=$?
+    ((status != 0)) || fail "expected non-zero exit when ci-contract-artifacts fails; got: $out"
     calls=$(cat "$t/calls.log")
     assert_contains "$calls" "make build-binary"
     assert_contains "$calls" "npm --prefix web run test:e2e -- "
-    assert_contains "$out" "FAIL  ci-contract-checks"
+    assert_contains "$out" "ci-contract-artifacts failed; building binary for E2E"
+    assert_contains "$out" "FAIL  ci-contract-artifacts"
     assert_contains "$out" "PASS  e2e  (10 spec(s))"
     assert_contains "$out" "Result: FAIL (1 of 7 steps failed)"
 
-    # If both ci-contract-checks and fallback build-binary fail while an E2E file
+    # If both ci-contract-artifacts and fallback build-binary fail while an E2E file
     # changed, neither E2E nor check-new-tests runs against a missing/stale binary.
     printf "test('more', () => {});\n" >>web/e2e/contacts.e2e.ts
     : >"$t/calls.log"
     status=0
-    out=$(FAIL_MAKE_TARGETS="ci-contract-checks build-binary" PATH="$t/bin:$PATH" "$script" main 2>&1) || status=$?
+    out=$(FAIL_MAKE_TARGETS="ci-contract-artifacts build-binary" PATH="$t/bin:$PATH" "$script" main 2>&1) || status=$?
     ((status != 0)) || fail "expected non-zero exit when fallback build-binary fails; got: $out"
     calls=$(cat "$t/calls.log")
+    assert_contains "$calls" "make ci-contract-scripts"
     assert_contains "$calls" "make build-binary"
     assert_not_contains "$calls" "npm --prefix web run test:e2e"
     assert_not_contains "$calls" "check-new-tests"
     assert_contains "$out" "FAIL  e2e  (10 spec(s); make build-binary failed)"
     assert_contains "$out" "FAIL  check-new-tests (--fast --no-build; make build-binary failed)"
-    assert_contains "$out" "Result: FAIL (3 of 7 steps failed)"
+    assert_contains "$out" "Result: FAIL (3 of 8 steps failed)"
 }
 
 test_usage_unknown_ref_and_subdirectory() {
@@ -1177,6 +1325,11 @@ test_unmapped_and_shared_plumbing_fail_closed() {
         mkdir -p "$(dirname -- "$full_path")"
         printf 'change %s\n' "$full_path" >>"$full_path"
         out=$(STUB_UNAME_S=Darwin PATH="$t/bin:$PATH" "$script" --list main 2>&1)
+        assert_contains "$(plan_line "$out" "vet")" "make ci-go-vet"
+        assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+        assert_contains "$(plan_line "$out" "web")" "make ci-contract-web"
+        assert_contains "$(plan_line "$out" "artifacts")" "make ci-contract-artifacts"
+        assert_contains "$(plan_line "$out" "oasdiff")" "make oasdiff BASE=main"
         assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
         assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
         assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
@@ -1285,27 +1438,51 @@ test_mobile_integration_selection_and_binary_reuse() {
     git checkout -q -- internal/auth/auth.go
     mkdir -p mobile/node_modules
 
-    # 4. mobile/* change + mobile/node_modules + executable ./outpost reuses ./outpost via OUTPOST_BIN.
-    printf 'export const screen = 1;\n' >mobile/src/app.tsx
+    # 4a. Shared-plumbing change where ci-contract-artifacts passes + executable ./outpost
+    #     reuses ./outpost via OUTPOST_BIN without running go build.
+    printf '\n// mobile integration reuse\n' >>internal/auth/auth.go
     printf '#!/usr/bin/env bash\nexit 0\n' >outpost
     chmod +x outpost
     stub_tools
     out=$(PATH="$t/bin:$PATH" "$script" main 2>&1)
     calls=$(cat "$t/calls.log")
-    assert_contains "$calls" "make ci-mobile-checks"
+    assert_contains "$calls" "make ci-contract-artifacts"
     assert_contains "$calls" "OUTPOST_BIN=$t/outpost npm --prefix mobile run test:integration"
     assert_not_contains "$calls" "go build -o "
     assert_contains "$out" "PASS  mobile-integration"
 
-    # 5. When ./outpost is absent (or ci-contract-checks failed), builds once via go build and passes OUTPOST_BIN.
-    rm -f outpost
+    # 4b. When ci-contract-artifacts fails (and fallback build-binary also fails),
+    #     pre-pr explicitly reports ci-contract-artifacts failed and builds ./cmd/outpost
+    #     instead of trusting a stale ./outpost.
+    : >"$t/calls.log"
+    status=0
+    out=$(FAIL_MAKE_TARGETS="ci-contract-artifacts build-binary" PATH="$t/bin:$PATH" "$script" main 2>&1) || status=$?
+    ((status != 0)) || fail "expected non-zero exit when ci-contract-artifacts fails; got: $out"
+    calls=$(cat "$t/calls.log")
+    assert_contains "$out" "ci-contract-artifacts failed; building Outpost binary once for mobile integration tests"
+    assert_contains "$calls" "go build -o "
+    assert_contains "$calls" " ./cmd/outpost"
+    assert_not_contains "$calls" "OUTPOST_BIN=$t/outpost"
+    assert_contains "$out" "PASS  mobile-integration"
+    git checkout -q -- internal/auth/auth.go
+
+    # 5. Mobile-only change skips ci-contract-artifacts cleanly (never reporting failure,
+    #    never invoking make build-binary, and never trusting a stale ./outpost), building
+    #    only ./cmd/outpost once via go build for mobile integration tests.
+    printf 'export const screen = 1;\n' >mobile/src/app.tsx
     : >"$t/calls.log"
     out=$(PATH="$t/bin:$PATH" "$script" main 2>&1)
     calls=$(cat "$t/calls.log")
+    assert_contains "$calls" "make ci-mobile-checks"
+    assert_not_contains "$calls" "make ci-contract-artifacts"
+    assert_not_contains "$calls" "make build-binary"
     assert_contains "$calls" "go build -o "
     assert_contains "$calls" " ./cmd/outpost"
+    assert_not_contains "$calls" "OUTPOST_BIN=$t/outpost"
     assert_contains "$calls" "npm --prefix mobile run test:integration"
+    assert_not_contains "$out" "ci-contract-artifacts failed"
     assert_contains "$out" "PASS  mobile-integration"
+    rm -f outpost
 
     # 6. Failure in mobile integration is reported without aborting remaining steps.
     : >"$t/calls.log"
@@ -1348,7 +1525,7 @@ test_drive_selection_and_execution() {
     calls=$(cat "$t/calls.log")
     assert_contains "$calls" "make ci-drive-checks"
     assert_contains "$out" "PASS  ci-drive-checks"
-    assert_contains "$out" "Result: PASS (5 of 5 steps passed)"
+    assert_contains "$out" "Result: PASS (2 of 2 steps passed)"
 
     # Failure in ci-drive-checks is reported without aborting remaining steps.
     : >"$t/calls.log"
@@ -1454,6 +1631,164 @@ test_targeted_e2e_repeat_and_override() {
     assert_contains "$out" "PASS  e2e"
 }
 
+test_verified_docs_and_dynamic_scripts_coverage() {
+    new_repo
+    mkdir -p internal/config
+    printf 'package config\n\nfunc Docs() string { return "" }\n' >internal/config/config.go
+    commit "add config package"
+    git checkout -q main
+    git merge -q --no-edit branch
+    git checkout -q branch
+
+    local out
+
+    # 1. docs/configuration.md -> vet + artifacts (check-config-docs) + ./internal/config go-test; skips unrelated checks.
+    printf '# Config\n' >docs/configuration.md
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "vet")" "make ci-go-vet"
+    assert_contains "$(plan_line "$out" "scripts")" "(skip: no script/CI/verified-doc changes)"
+    assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+    assert_contains "$(plan_line "$out" "artifacts")" "make ci-contract-artifacts"
+    assert_contains "$(plan_line "$out" "oasdiff")" "(skip: no API/OpenAPI changes)"
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/config"
+    assert_contains "$(plan_line "$out" "drive")" "(skip: drive not affected)"
+    assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
+    assert_not_contains "$out" "WARNING:"
+    rm -f docs/configuration.md
+
+    # 2. docs/outpost-drive-install.md and drive/linux/omarchy-plugin/README.md -> drive checks only.
+    local drive_doc
+    for drive_doc in docs/outpost-drive-install.md drive/linux/omarchy-plugin/README.md; do
+        mkdir -p "$(dirname -- "$drive_doc")"
+        printf '# Drive doc\n' >"$drive_doc"
+        out=$("$script" --list main 2>&1)
+        assert_contains "$(plan_line "$out" "vet")" "(skip: no Go changes)"
+        assert_contains "$(plan_line "$out" "scripts")" "(skip: no script/CI/verified-doc changes)"
+        assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+        assert_contains "$(plan_line "$out" "artifacts")" "(skip: no build/artifact contract changes)"
+        assert_contains "$(plan_line "$out" "oasdiff")" "(skip: no API/OpenAPI changes)"
+        assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+        assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
+        assert_not_contains "$out" "WARNING:"
+        git clean -fdq
+    done
+
+    # 3. docs/development.md -> ci-contract-scripts only.
+    printf '# Development\n' >docs/development.md
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "vet")" "(skip: no Go changes)"
+    assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+    assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+    assert_contains "$(plan_line "$out" "artifacts")" "(skip: no build/artifact contract changes)"
+    assert_contains "$(plan_line "$out" "oasdiff")" "(skip: no API/OpenAPI changes)"
+    assert_contains "$(plan_line "$out" "drive")" "(skip: drive not affected)"
+    assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
+    assert_not_contains "$out" "WARNING:"
+    rm -f docs/development.md
+
+    # 4. LICENSE, NOTICE, notices/* -> fail closed to full coverage.
+    local legal_path
+    for legal_path in LICENSE NOTICE notices/THIRD_PARTY.md; do
+        mkdir -p "$(dirname -- "$legal_path")"
+        printf 'legal\n' >"$legal_path"
+        out=$("$script" --list main 2>&1)
+        assert_contains "$(plan_line "$out" "vet")" "make ci-go-vet"
+        assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+        assert_contains "$(plan_line "$out" "web")" "make ci-contract-web"
+        assert_contains "$(plan_line "$out" "artifacts")" "make ci-contract-artifacts"
+        assert_contains "$(plan_line "$out" "oasdiff")" "make oasdiff BASE=main"
+        assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
+        assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
+        assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+        assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
+        git clean -fdq
+    done
+
+    # 5. cmd/outpost-notices/*.go -> vet + artifacts (check-notices), skipping unrelated web/scripts/oasdiff/e2e.
+    mkdir -p cmd/outpost-notices
+    printf 'package main\n\nfunc main() {}\n' >cmd/outpost-notices/main.go
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "vet")" "make ci-go-vet"
+    assert_contains "$(plan_line "$out" "scripts")" "(skip: no script/CI/verified-doc changes)"
+    assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+    assert_contains "$(plan_line "$out" "artifacts")" "make ci-contract-artifacts"
+    assert_contains "$(plan_line "$out" "oasdiff")" "(skip: no API/OpenAPI changes)"
+    assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
+    assert_not_contains "$out" "WARNING:"
+    git clean -fdq
+
+    # 6. scripts/check-api-break* -> ci-contract-scripts + oasdiff, skipping vet/web/artifacts/e2e.
+    mkdir -p scripts
+    printf '#!/usr/bin/env bash\n' >scripts/check-api-break
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "vet")" "(skip: no Go changes)"
+    assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+    assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+    assert_contains "$(plan_line "$out" "artifacts")" "(skip: no build/artifact contract changes)"
+    assert_contains "$(plan_line "$out" "oasdiff")" "make oasdiff BASE=main"
+    assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
+    assert_not_contains "$out" "WARNING:"
+    git clean -fdq
+
+    # 7. Dynamic discovery: EVERY file currently under the real repo's scripts/ directory
+    #    (including scripts/refresh-ci-weights and any script added by parallel tickets)
+    #    MUST select make ci-contract-scripts (never silently skipped).
+    local discovered=0 rel_script
+    while IFS= read -r rel_script; do
+        [[ -n $rel_script ]] || continue
+        discovered=$((discovered + 1))
+        mkdir -p "$(dirname -- "$rel_script")"
+        if [[ $rel_script == *.go ]]; then
+            printf 'package main\n' >"$rel_script"
+        else
+            printf '# touched %s\n' "$rel_script" >"$rel_script"
+        fi
+        out=$("$script" --list main 2>&1)
+        assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+        git clean -fdq
+    done < <(cd "$root" && find scripts -type f | LC_ALL=C sort)
+    ((discovered >= 20)) || fail "expected to discover >= 20 files under scripts/, got $discovered"
+
+    # 8. Representative standalone scripts (including newly added scripts/refresh-ci-weights)
+    #    run ci-contract-scripts without warning and skip unrelated heavy checks.
+    local standalone_script
+    for standalone_script in \
+        scripts/build-release \
+        scripts/refresh-ci-weights \
+        scripts/refresh-ci-weights.test.sh \
+        scripts/interop/setup \
+        scripts/pre-mobile-release \
+        scripts/write-maestro-flake-status.py \
+        scripts/test-docker.sh; do
+        mkdir -p "$(dirname -- "$standalone_script")"
+        printf '# touched\n' >"$standalone_script"
+        out=$("$script" --list main 2>&1)
+        assert_contains "$(plan_line "$out" "vet")" "(skip: no Go changes)"
+        assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+        assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+        assert_contains "$(plan_line "$out" "artifacts")" "(skip: no build/artifact contract changes)"
+        assert_contains "$(plan_line "$out" "oasdiff")" "(skip: no API/OpenAPI changes)"
+        assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
+        assert_not_contains "$out" "WARNING:"
+        git clean -fdq
+    done
+
+    # 9. A brand-new unmapped script added under scripts/ fails closed to full coverage
+    #    (including ci-contract-scripts) with a clear warning.
+    mkdir -p scripts
+    printf '#!/usr/bin/env bash\n' >scripts/new-parallel-ticket-script
+    out=$("$script" --list main 2>&1)
+    assert_contains "$out" "WARNING: unmapped path 'scripts/new-parallel-ticket-script'"
+    assert_contains "$(plan_line "$out" "vet")" "make ci-go-vet"
+    assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+    assert_contains "$(plan_line "$out" "web")" "make ci-contract-web"
+    assert_contains "$(plan_line "$out" "artifacts")" "make ci-contract-artifacts"
+    assert_contains "$(plan_line "$out" "oasdiff")" "make oasdiff BASE=main"
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
+    assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
+    git clean -fdq
+}
+
 lint
 run test_go_changes_and_direct_reverse_deps
 run test_test_only_reverse_deps
@@ -1463,6 +1798,7 @@ run test_pillar_mappings_and_unknown_dir_warning
 run test_e2e_harness_and_package_json_select_all
 run test_missing_v1_tag_fails_oasdiff_and_continues
 run test_docs_only_diff
+run test_single_surface_fast_skips
 run test_ancestor_warning
 run test_execution_reuses_binary_and_runs_all_steps_on_failure
 run test_usage_unknown_ref_and_subdirectory
@@ -1472,6 +1808,7 @@ run test_mobile_integration_selection_and_binary_reuse
 run test_drive_selection_and_execution
 run test_mobile_swift_selection_and_execution
 run test_targeted_e2e_repeat_and_override
+run test_verified_docs_and_dynamic_scripts_coverage
 wait_all
 
 if ((failures > 0)); then
