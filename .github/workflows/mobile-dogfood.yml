@@ -1,0 +1,710 @@
+name: Mobile Dogfood CD
+
+# Automated continuous delivery for the daily-driver `Outpost` mobile app
+# (`com.tumbleweedlabs.outpost`) strictly from verified substantive green `main`
+# commits — zero PR/fork access, zero Expo EAS dependency.
+#
+# Triggers:
+#   - `workflow_run` on `CI` completion for `main` (verifying `all-go` and
+#     `all-contract` plus substantive jobs via GitHub API; unaffected by
+#     `report-main-flakes` or `vps-edge-*` failures; skips docs-only CI runs)
+#   - Weekly `schedule` (cuts fresh TestFlight Internal / Play Internal native
+#     builds automatically once 60 days have elapsed since the last native upload)
+#   - Manual `workflow_dispatch` restricted strictly to verified green `main`
+#     commits (`force_native`, `force_ota`, `candidate_sha`, `dry_run`)
+#
+# Gating & isolation:
+#   - Independent default-off repository variable `vars.ENABLE_MOBILE_DOGFOOD == 'true'`
+#   - Canonical non-fork repo check (`tumbleweedlabs/outpost`)
+#   - Branch-locked `main`-only `mobile-dogfood` GitHub Environment (holds only
+#     revocable CI signing keys, offline OTA RSA private key, and updates-server
+#     Bearer publish token — never the offline Android PEPK master key and never
+#     public store promotion)
+#   - Serialized FIFO queue (`mobile-dogfood-main`, `queue: max`) so concurrent
+#     `workflow_run`, `schedule`, and `workflow_dispatch` runs never race on
+#     build numbers, publish sequences, or fingerprint registration
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  schedule:
+    # Weekly Monday 13:00 UTC check for 60-day TestFlight/Play Internal renewal.
+    - cron: "0 13 * * 1"
+  workflow_dispatch:
+    inputs:
+      force_native:
+        description: Force signed native dogfood build(s) on the verified main commit
+        required: false
+        default: none
+        type: choice
+        options:
+          - none
+          - ios
+          - android
+          - both
+      force_ota:
+        description: Force OTA publish on the verified main commit (never bypasses fingerprint compatibility)
+        required: false
+        default: false
+        type: boolean
+      candidate_sha:
+        description: Optional 40-char main commit SHA to verify and deliver (defaults to latest substantive green main commit)
+        required: false
+        type: string
+      dry_run:
+        description: Plan, export/sign, and archive without publishing OTA or uploading to TestFlight / Google Play
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: mobile-dogfood-main
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  select:
+    name: Verify substantive green main commit
+    if: >-
+      ${{ github.repository == 'tumbleweedlabs/outpost'
+          && !github.event.repository.fork
+          && vars.ENABLE_MOBILE_DOGFOOD == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      eligible: ${{ steps.select.outputs.eligible }}
+      sha: ${{ steps.select.outputs.sha }}
+      short_sha: ${{ steps.select.outputs.short_sha }}
+      ci_run_id: ${{ steps.select.outputs.ci_run_id }}
+      ci_run_attempt: ${{ steps.select.outputs.ci_run_attempt }}
+      force_native: ${{ steps.select.outputs.force_native }}
+      force_ota: ${{ steps.select.outputs.force_ota }}
+      dry_run: ${{ steps.select.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+      - name: Select and verify substantive green main commit
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          IS_FORK: ${{ github.event.repository.fork }}
+          ENABLE_MOBILE_DOGFOOD: ${{ vars.ENABLE_MOBILE_DOGFOOD }}
+          WR_ID: ${{ github.event.workflow_run.id }}
+          WR_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WR_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          WR_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WR_EVENT: ${{ github.event.workflow_run.event }}
+          WR_WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          WR_WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          WR_WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
+          WR_REPO: ${{ github.event.workflow_run.repository.full_name }}
+          WR_HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          INPUT_FORCE_NATIVE: ${{ inputs.force_native }}
+          INPUT_FORCE_OTA: ${{ inputs.force_ota }}
+          INPUT_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          emit_ineligible() {
+            local reason=$1
+            echo "$reason"
+            {
+              echo "eligible=false"
+              echo "sha="
+              echo "short_sha="
+              echo "ci_run_id="
+              echo "ci_run_attempt="
+              echo "force_native=none"
+              echo "force_ota=false"
+              echo "dry_run=false"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          if [[ $GITHUB_REPOSITORY != "tumbleweedlabs/outpost" || ${IS_FORK:-false} == "true" ]]; then
+            emit_ineligible "Skipping mobile-dogfood on fork or non-canonical repository ($GITHUB_REPOSITORY)."
+          fi
+
+          if [[ ${ENABLE_MOBILE_DOGFOOD:-} != "true" ]]; then
+            emit_ineligible "ENABLE_MOBILE_DOGFOOD is not 'true'; skipping mobile-dogfood."
+          fi
+
+          if [[ $GITHUB_REF != "refs/heads/main" ]]; then
+            echo "Refusing mobile-dogfood outside refs/heads/main (got '$GITHUB_REF')." >&2
+            exit 1
+          fi
+
+          force_native="none"
+          force_ota="false"
+          dry_run="false"
+          requested_sha=""
+
+          if [[ $EVENT_NAME == "workflow_dispatch" ]]; then
+            force_native="${INPUT_FORCE_NATIVE:-none}"
+            force_ota="${INPUT_FORCE_OTA:-false}"
+            dry_run="${INPUT_DRY_RUN:-false}"
+            requested_sha="${INPUT_CANDIDATE_SHA:-}"
+
+            case "$force_native" in
+              none | ios | android | both) ;;
+              *)
+                echo "Invalid force_native '$force_native' (expected none|ios|android|both)." >&2
+                exit 1
+                ;;
+            esac
+            if [[ $force_ota != "true" && $force_ota != "false" ]]; then
+              echo "Invalid force_ota '$force_ota' (expected true|false)." >&2
+              exit 1
+            fi
+            if [[ $dry_run != "true" && $dry_run != "false" ]]; then
+              echo "Invalid dry_run '$dry_run' (expected true|false)." >&2
+              exit 1
+            fi
+            if [[ $force_native != "none" && $force_ota == "true" ]]; then
+              echo "Cannot combine force_native='$force_native' with force_ota=true." >&2
+              exit 1
+            fi
+            if [[ -n $requested_sha ]]; then
+              requested_sha="${requested_sha,,}"
+              if [[ ! $requested_sha =~ ^[0-9a-f]{40}$ ]]; then
+                echo "Invalid candidate_sha '$INPUT_CANDIDATE_SHA': expected 40-char hexadecimal Git SHA." >&2
+                exit 1
+              fi
+            fi
+          fi
+
+          api_url="${GITHUB_API_URL:-https://api.github.com}"
+          select_out="${RUNNER_TEMP}/mobile-dogfood-select.out"
+          : > "$select_out"
+
+          common_args=(
+            --repo .
+            --github-repo "$GITHUB_REPOSITORY"
+            --main-ref origin/main
+            --workflow-path ".github/workflows/ci.yml"
+            --workflow-name "CI"
+            --expected-branch main
+            --github-api-url "$api_url"
+            --github-output "$select_out"
+            --summary-file "$GITHUB_STEP_SUMMARY"
+          )
+
+          case "$EVENT_NAME" in
+            workflow_run)
+              if [[ ${WR_REPO:-} != "tumbleweedlabs/outpost" || ${WR_HEAD_REPO:-} != "tumbleweedlabs/outpost" ]]; then
+                emit_ineligible "Ignoring workflow_run from untrusted repository (repo='${WR_REPO:-}' head_repo='${WR_HEAD_REPO:-}')."
+              fi
+              if [[ ${WR_WORKFLOW_NAME:-} != "CI" || ${WR_WORKFLOW_PATH:-} != ".github/workflows/ci.yml" ]]; then
+                emit_ineligible "Ignoring workflow_run from unexpected workflow (name='${WR_WORKFLOW_NAME:-}' path='${WR_WORKFLOW_PATH:-}')."
+              fi
+              if [[ ${WR_EVENT:-} != "push" || ${WR_HEAD_BRANCH:-} != "main" ]]; then
+                emit_ineligible "Ignoring non-main-push workflow_run (event='${WR_EVENT:-}' branch='${WR_HEAD_BRANCH:-}')."
+              fi
+              if [[ ! ${WR_ID:-} =~ ^[1-9][0-9]*$ || ! ${WR_RUN_ATTEMPT:-} =~ ^[1-9][0-9]*$ || ! ${WR_WORKFLOW_ID:-} =~ ^[1-9][0-9]*$ || ! ${WR_HEAD_SHA:-} =~ ^[0-9a-fA-F]{40}$ ]]; then
+                emit_ineligible "Ignoring workflow_run with invalid run metadata (id='${WR_ID:-}' attempt='${WR_RUN_ATTEMPT:-}' workflow_id='${WR_WORKFLOW_ID:-}' sha='${WR_HEAD_SHA:-}')."
+              fi
+              node mobile/scripts/plan-mobile-dogfood.mjs select-candidate \
+                --mode workflow_run \
+                --run-id "$WR_ID" \
+                --run-attempt "$WR_RUN_ATTEMPT" \
+                --candidate-sha "${WR_HEAD_SHA,,}" \
+                --workflow-id "$WR_WORKFLOW_ID" \
+                "${common_args[@]}"
+              ;;
+            workflow_dispatch)
+              if [[ -n $requested_sha ]]; then
+                node mobile/scripts/plan-mobile-dogfood.mjs select-candidate \
+                  --mode candidate_sha \
+                  --candidate-sha "$requested_sha" \
+                  --fail-on-ineligible \
+                  "${common_args[@]}"
+              else
+                node mobile/scripts/plan-mobile-dogfood.mjs select-candidate \
+                  --mode latest_main \
+                  --fail-on-ineligible \
+                  "${common_args[@]}"
+              fi
+              ;;
+            schedule)
+              node mobile/scripts/plan-mobile-dogfood.mjs select-candidate \
+                --mode latest_main \
+                --fail-on-ineligible \
+                "${common_args[@]}"
+              ;;
+            *)
+              echo "Unsupported event '$EVENT_NAME' for mobile-dogfood." >&2
+              exit 1
+              ;;
+          esac
+
+          candidate_ok=$(awk -F= '$1 == "candidate_ok" { print $2 }' "$select_out")
+          candidate_sha=$(awk -F= '$1 == "candidate_sha" { print $2 }' "$select_out")
+          short_sha=$(awk -F= '$1 == "short_sha" { print $2 }' "$select_out")
+          ci_run_id=$(awk -F= '$1 == "ci_run_id" { print $2 }' "$select_out")
+          ci_run_attempt=$(awk -F= '$1 == "ci_run_attempt" { print $2 }' "$select_out")
+
+          if [[ $candidate_ok != "true" ]]; then
+            emit_ineligible "Candidate not eligible for mobile-dogfood (see step summary)."
+          fi
+
+          if [[ ! $candidate_sha =~ ^[0-9a-f]{40}$ || ! $ci_run_id =~ ^[1-9][0-9]*$ || ! $ci_run_attempt =~ ^[1-9][0-9]*$ ]]; then
+            echo "select-candidate returned invalid verified metadata (sha='$candidate_sha' run_id='$ci_run_id' attempt='$ci_run_attempt')." >&2
+            exit 1
+          fi
+
+          {
+            echo "eligible=true"
+            echo "sha=$candidate_sha"
+            echo "short_sha=$short_sha"
+            echo "ci_run_id=$ci_run_id"
+            echo "ci_run_attempt=$ci_run_attempt"
+            echo "force_native=$force_native"
+            echo "force_ota=$force_ota"
+            echo "dry_run=$dry_run"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Verified substantive green main commit $candidate_sha (CI run $ci_run_id attempt $ci_run_attempt; force_native=$force_native force_ota=$force_ota dry_run=$dry_run)."
+
+  plan:
+    name: Compute dogfood fingerprints and plan delivery
+    needs: [select]
+    if: >-
+      ${{ !cancelled()
+          && github.repository == 'tumbleweedlabs/outpost'
+          && !github.event.repository.fork
+          && vars.ENABLE_MOBILE_DOGFOOD == 'true'
+          && needs.select.result == 'success'
+          && needs.select.outputs.eligible == 'true' }}
+    runs-on: ubuntu-latest
+    environment: mobile-dogfood
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      should_deliver_any: ${{ steps.plan.outputs.should_deliver_any }}
+      should_publish_ota: ${{ steps.plan.outputs.should_publish_ota }}
+      ota_platforms: ${{ steps.plan.outputs.ota_platforms }}
+      native_platforms: ${{ steps.plan.outputs.native_platforms }}
+      should_build_ios_native: ${{ steps.plan.outputs.should_build_ios_native }}
+      should_build_android_native: ${{ steps.plan.outputs.should_build_android_native }}
+      min_build_number: ${{ steps.plan.outputs.min_build_number }}
+      native_build_number: ${{ steps.plan.outputs.native_build_number }}
+      updates_base_url: ${{ steps.plan.outputs.updates_base_url }}
+      ios_action: ${{ steps.plan.outputs.ios_action }}
+      ios_fingerprint: ${{ steps.plan.outputs.ios_fingerprint }}
+      ios_min_build_number: ${{ steps.plan.outputs.ios_min_build_number }}
+      ios_next_publish_sequence: ${{ steps.plan.outputs.ios_next_publish_sequence }}
+      ios_next_native_sequence: ${{ steps.plan.outputs.ios_next_native_sequence }}
+      android_action: ${{ steps.plan.outputs.android_action }}
+      android_fingerprint: ${{ steps.plan.outputs.android_fingerprint }}
+      android_min_build_number: ${{ steps.plan.outputs.android_min_build_number }}
+      android_next_publish_sequence: ${{ steps.plan.outputs.android_next_publish_sequence }}
+      android_next_native_sequence: ${{ steps.plan.outputs.android_next_native_sequence }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
+      - name: Compute shared dogfood fingerprints
+        env:
+          APP_VARIANT: production
+          OUTPOST_MOBILE_DOGFOOD_OTA: "1"
+          OUTPOST_MOBILE_BUILD_CHANNEL: dogfood
+          OUTPOST_MOBILE_GIT_SHA: ${{ needs.select.outputs.sha }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          node mobile/scripts/compute-fingerprint.mjs \
+            --platform all \
+            --profile dogfood \
+            --json > "${RUNNER_TEMP}/dogfood-fingerprints.json"
+          cat "${RUNNER_TEMP}/dogfood-fingerprints.json"
+      - name: Plan per-platform dogfood delivery
+        id: plan
+        env:
+          ENABLE_MOBILE_DOGFOOD: ${{ vars.ENABLE_MOBILE_DOGFOOD }}
+          CANDIDATE_SHA: ${{ needs.select.outputs.sha }}
+          FORCE_NATIVE: ${{ needs.select.outputs.force_native }}
+          FORCE_OTA: ${{ needs.select.outputs.force_ota }}
+          OUTPOST_UPDATES_BASE_URL: ${{ vars.OUTPOST_UPDATES_BASE_URL || 'https://updates.outpost.tumbleweedlabs.com' }}
+          OUTPOST_UPDATES_PUBLISH_TOKEN: ${{ secrets.OUTPOST_UPDATES_PUBLISH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ ${ENABLE_MOBILE_DOGFOOD:-} != "true" ]]; then
+            echo "ENABLE_MOBILE_DOGFOOD is not 'true'; refusing to plan mobile-dogfood." >&2
+            exit 1
+          fi
+          if [[ -z ${OUTPOST_UPDATES_PUBLISH_TOKEN:-} ]]; then
+            echo "::error::OUTPOST_UPDATES_PUBLISH_TOKEN is not configured in the mobile-dogfood environment." >&2
+            exit 1
+          fi
+          if [[ $(git rev-parse HEAD) != "$CANDIDATE_SHA" ]]; then
+            echo "Checked-out HEAD ($(git rev-parse HEAD)) does not match verified candidate SHA ($CANDIDATE_SHA)." >&2
+            exit 1
+          fi
+
+          plan_out="${RUNNER_TEMP}/dogfood-plan.out"
+          : > "$plan_out"
+          node mobile/scripts/plan-mobile-dogfood.mjs plan \
+            --repo . \
+            --candidate-sha "$CANDIDATE_SHA" \
+            --fingerprints-json "${RUNNER_TEMP}/dogfood-fingerprints.json" \
+            --updates-base-url "$OUTPOST_UPDATES_BASE_URL" \
+            --force-native "$FORCE_NATIVE" \
+            --force-ota="$FORCE_OTA" \
+            --github-output "$plan_out" \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+          cat "$plan_out" >> "$GITHUB_OUTPUT"
+
+          should_build_ios=$(awk -F= '$1 == "should_build_ios_native" { print $2 }' "$plan_out")
+          should_build_android=$(awk -F= '$1 == "should_build_android_native" { print $2 }' "$plan_out")
+          min_build_number=$(awk -F= '$1 == "min_build_number" { print $2 }' "$plan_out")
+
+          native_build_number=""
+          if [[ $should_build_ios == "true" || $should_build_android == "true" ]]; then
+            build_args=(--channel dogfood)
+            if [[ -n $min_build_number && $min_build_number != "0" ]]; then
+              build_args+=(--min-build-number "$min_build_number")
+            fi
+            native_build_number=$(node mobile/scripts/compute-build-number.mjs "${build_args[@]}")
+            if [[ ! $native_build_number =~ ^[1-9][0-9]*$ ]]; then
+              echo "compute-build-number.mjs returned invalid dogfood build number '$native_build_number'." >&2
+              exit 1
+            fi
+          fi
+
+          {
+            echo "native_build_number=$native_build_number"
+            echo "updates_base_url=$OUTPOST_UPDATES_BASE_URL"
+          } >> "$GITHUB_OUTPUT"
+
+  publish-ota:
+    name: Export, sign, and publish dogfood OTA updates
+    needs: [select, plan]
+    if: >-
+      ${{ !cancelled()
+          && github.repository == 'tumbleweedlabs/outpost'
+          && !github.event.repository.fork
+          && vars.ENABLE_MOBILE_DOGFOOD == 'true'
+          && needs.select.result == 'success'
+          && needs.plan.result == 'success'
+          && needs.plan.outputs.should_publish_ota == 'true' }}
+    runs-on: ubuntu-latest
+    environment: mobile-dogfood
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
+      - name: Export, sign offline, and publish OTA bundles
+        env:
+          ENABLE_MOBILE_DOGFOOD: ${{ vars.ENABLE_MOBILE_DOGFOOD }}
+          DRY_RUN_MODE: ${{ needs.select.outputs.dry_run }}
+          CANDIDATE_SHA: ${{ needs.select.outputs.sha }}
+          OTA_PLATFORMS: ${{ needs.plan.outputs.ota_platforms }}
+          IOS_FINGERPRINT: ${{ needs.plan.outputs.ios_fingerprint }}
+          IOS_NEXT_PUBLISH_SEQUENCE: ${{ needs.plan.outputs.ios_next_publish_sequence }}
+          ANDROID_FINGERPRINT: ${{ needs.plan.outputs.android_fingerprint }}
+          ANDROID_NEXT_PUBLISH_SEQUENCE: ${{ needs.plan.outputs.android_next_publish_sequence }}
+          APP_VARIANT: production
+          OUTPOST_MOBILE_DOGFOOD_OTA: "1"
+          OUTPOST_MOBILE_BUILD_CHANNEL: dogfood
+          OUTPOST_MOBILE_GIT_SHA: ${{ needs.select.outputs.sha }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          OUTPOST_UPDATES_BASE_URL: ${{ needs.plan.outputs.updates_base_url }}
+          OUTPOST_UPDATES_PUBLISH_TOKEN: ${{ secrets.OUTPOST_UPDATES_PUBLISH_TOKEN }}
+          OUTPOST_OTA_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.OUTPOST_OTA_SIGNING_PRIVATE_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          if [[ ${ENABLE_MOBILE_DOGFOOD:-} != "true" ]]; then
+            echo "ENABLE_MOBILE_DOGFOOD is not 'true'; refusing OTA publish." >&2
+            exit 1
+          fi
+          if [[ -z ${OUTPOST_OTA_SIGNING_PRIVATE_KEY_PEM:-} ]]; then
+            echo "::error::OUTPOST_OTA_SIGNING_PRIVATE_KEY_PEM is not configured in the mobile-dogfood environment." >&2
+            exit 1
+          fi
+          if [[ ! -f mobile/certs/certificate.pem ]]; then
+            echo "::error::Missing committed production public certificate mobile/certs/certificate.pem." >&2
+            exit 1
+          fi
+          if [[ $DRY_RUN_MODE != "true" && -z ${OUTPOST_UPDATES_PUBLISH_TOKEN:-} ]]; then
+            echo "::error::OUTPOST_UPDATES_PUBLISH_TOKEN is not configured in the mobile-dogfood environment." >&2
+            exit 1
+          fi
+
+          IFS=',' read -r -a platforms <<< "$OTA_PLATFORMS"
+          for platform in "${platforms[@]}"; do
+            [[ -n $platform ]] || continue
+            case "$platform" in
+              ios)
+                runtime_version="$IOS_FINGERPRINT"
+                publish_seq="$IOS_NEXT_PUBLISH_SEQUENCE"
+                ;;
+              android)
+                runtime_version="$ANDROID_FINGERPRINT"
+                publish_seq="$ANDROID_NEXT_PUBLISH_SEQUENCE"
+                ;;
+              *)
+                echo "Unexpected OTA platform '$platform'." >&2
+                exit 1
+                ;;
+            esac
+
+            export_dir="${RUNNER_TEMP}/expo-export-${platform}"
+            rm -rf -- "$export_dir"
+            (cd mobile && npx expo export --platform "$platform" --output-dir "$export_dir")
+
+            if [[ $DRY_RUN_MODE == "true" ]]; then
+              sign_out="${RUNNER_TEMP}/ota-signed-${platform}"
+              rm -rf -- "$sign_out"
+              node mobile/scripts/ota-signer.mjs sign \
+                --export-dir "$export_dir" \
+                --platform "$platform" \
+                --runtime-version "$runtime_version" \
+                --base-url "$OUTPOST_UPDATES_BASE_URL" \
+                --git-sha "$CANDIDATE_SHA" \
+                --publish-sequence "$publish_seq" \
+                --certificate-file mobile/certs/certificate.pem \
+                --output-dir "$sign_out"
+              echo "Dry-run: verified $platform OTA export and offline RSA signature (runtime=$runtime_version seq=$publish_seq)."
+            else
+              idemp_key="dogfood-ota-${GITHUB_RUN_ID}-${platform}-${publish_seq}-${CANDIDATE_SHA:0:12}"
+              node mobile/scripts/updates-client.mjs publish \
+                --base-url "$OUTPOST_UPDATES_BASE_URL" \
+                --export-dir "$export_dir" \
+                --platform "$platform" \
+                --runtime-version "$runtime_version" \
+                --git-sha "$CANDIDATE_SHA" \
+                --publish-sequence "$publish_seq" \
+                --certificate-file mobile/certs/certificate.pem \
+                --idempotency-key "$idemp_key"
+              echo "Published signed $platform dogfood OTA (sha=${CANDIDATE_SHA:0:7} runtime=$runtime_version seq=$publish_seq)."
+            fi
+          done
+
+  build-ios:
+    name: Build, sign, and upload iOS dogfood build to TestFlight (Dogfood)
+    needs: [select, plan]
+    if: >-
+      ${{ !cancelled()
+          && github.repository == 'tumbleweedlabs/outpost'
+          && !github.event.repository.fork
+          && vars.ENABLE_MOBILE_DOGFOOD == 'true'
+          && needs.select.result == 'success'
+          && needs.plan.result == 'success'
+          && needs.plan.outputs.should_build_ios_native == 'true' }}
+    runs-on: macos-26
+    environment: mobile-dogfood
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
+      - name: Build, sign, verify fingerprint parity, and upload iOS dogfood build
+        env:
+          ENABLE_MOBILE_DOGFOOD: ${{ vars.ENABLE_MOBILE_DOGFOOD }}
+          DRY_RUN_MODE: ${{ needs.select.outputs.dry_run }}
+          APP_VARIANT: production
+          OUTPOST_MOBILE_DOGFOOD_OTA: "1"
+          OUTPOST_MOBILE_BUILD_CHANNEL: dogfood
+          OUTPOST_MOBILE_GIT_SHA: ${{ needs.select.outputs.sha }}
+          OUTPOST_MOBILE_EXPECTED_RUNTIME_VERSION: ${{ needs.plan.outputs.ios_fingerprint }}
+          OUTPOST_MOBILE_BUILD_NUMBER: ${{ needs.plan.outputs.native_build_number }}
+          OUTPOST_MOBILE_MIN_BUILD_NUMBER: ${{ needs.plan.outputs.ios_min_build_number }}
+          OUTPOST_IOS_TESTFLIGHT_GROUP: Dogfood
+          OUTPOST_IOS_ASC_MAX_WAIT_MS: "1800000"
+          OUTPOST_REQUIRE_TEAM_ID: "1"
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_DIST_CERT_P12_BASE64: ${{ secrets.APPLE_DIST_CERT_P12_BASE64 }}
+          APPLE_DIST_CERT_P12_PASSWORD: ${{ secrets.APPLE_DIST_CERT_P12_PASSWORD }}
+          APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          if [[ ${ENABLE_MOBILE_DOGFOOD:-} != "true" ]]; then
+            echo "ENABLE_MOBILE_DOGFOOD is not 'true'; refusing iOS dogfood build." >&2
+            exit 1
+          fi
+          args=(
+            --channel dogfood
+            --expected-runtime-version "$OUTPOST_MOBILE_EXPECTED_RUNTIME_VERSION"
+            --testflight-group "$OUTPOST_IOS_TESTFLIGHT_GROUP"
+          )
+          if [[ -n ${OUTPOST_MOBILE_MIN_BUILD_NUMBER:-} && ${OUTPOST_MOBILE_MIN_BUILD_NUMBER} != "0" ]]; then
+            args+=(--min-build-number "$OUTPOST_MOBILE_MIN_BUILD_NUMBER")
+          fi
+          if [[ $DRY_RUN_MODE == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          mobile/scripts/release-ios.sh "${args[@]}"
+      - name: Register iOS native fingerprint after TestFlight upload
+        if: ${{ needs.select.outputs.dry_run != 'true' }}
+        env:
+          ENABLE_MOBILE_DOGFOOD: ${{ vars.ENABLE_MOBILE_DOGFOOD }}
+          OUTPOST_UPDATES_BASE_URL: ${{ needs.plan.outputs.updates_base_url }}
+          OUTPOST_UPDATES_PUBLISH_TOKEN: ${{ secrets.OUTPOST_UPDATES_PUBLISH_TOKEN }}
+          FINGERPRINT: ${{ needs.plan.outputs.ios_fingerprint }}
+          BUILD_NUMBER: ${{ needs.plan.outputs.native_build_number }}
+          NATIVE_GIT_SHA: ${{ needs.select.outputs.sha }}
+          NATIVE_SEQUENCE: ${{ needs.plan.outputs.ios_next_native_sequence }}
+        run: |
+          set -euo pipefail
+          if [[ ${ENABLE_MOBILE_DOGFOOD:-} != "true" ]]; then
+            echo "ENABLE_MOBILE_DOGFOOD is not 'true'; refusing iOS fingerprint registration." >&2
+            exit 1
+          fi
+          uploaded_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          idemp_key="dogfood-native-${GITHUB_RUN_ID}-ios-${NATIVE_SEQUENCE}-${BUILD_NUMBER}"
+          node mobile/scripts/updates-client.mjs put-fingerprint \
+            --base-url "$OUTPOST_UPDATES_BASE_URL" \
+            --platform ios \
+            --fingerprint "$FINGERPRINT" \
+            --build-number "$BUILD_NUMBER" \
+            --native-git-sha "$NATIVE_GIT_SHA" \
+            --uploaded-at "$uploaded_at" \
+            --native-sequence "$NATIVE_SEQUENCE" \
+            --idempotency-key "$idemp_key"
+
+  build-android:
+    name: Build, sign, and upload Android dogfood .aab to Google Play Internal
+    needs: [select, plan]
+    if: >-
+      ${{ !cancelled()
+          && github.repository == 'tumbleweedlabs/outpost'
+          && !github.event.repository.fork
+          && vars.ENABLE_MOBILE_DOGFOOD == 'true'
+          && needs.select.result == 'success'
+          && needs.plan.result == 'success'
+          && needs.plan.outputs.should_build_android_native == 'true' }}
+    runs-on: ubuntu-latest
+    environment: mobile-dogfood
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
+      - name: Build, sign, verify fingerprint parity, and upload Android dogfood .aab
+        env:
+          ENABLE_MOBILE_DOGFOOD: ${{ vars.ENABLE_MOBILE_DOGFOOD }}
+          DRY_RUN_MODE: ${{ needs.select.outputs.dry_run }}
+          APP_VARIANT: production
+          OUTPOST_MOBILE_DOGFOOD_OTA: "1"
+          OUTPOST_MOBILE_BUILD_CHANNEL: dogfood
+          OUTPOST_MOBILE_GIT_SHA: ${{ needs.select.outputs.sha }}
+          OUTPOST_MOBILE_EXPECTED_RUNTIME_VERSION: ${{ needs.plan.outputs.android_fingerprint }}
+          OUTPOST_MOBILE_BUILD_NUMBER: ${{ needs.plan.outputs.native_build_number }}
+          OUTPOST_MOBILE_MIN_BUILD_NUMBER: ${{ needs.plan.outputs.android_min_build_number }}
+          OUTPOST_REQUIRE_GOOGLE_SERVICES: "1"
+          GOOGLE_PLAY_TRACK: internal
+          GOOGLE_PLAY_RELEASE_STATUS: completed
+          ANDROID_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_BASE64 }}
+          ANDROID_UPLOAD_KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+          ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          ANDROID_UPLOAD_STORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_STORE_PASSWORD }}
+          ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_BASE64: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ ${ENABLE_MOBILE_DOGFOOD:-} != "true" ]]; then
+            echo "ENABLE_MOBILE_DOGFOOD is not 'true'; refusing Android dogfood build." >&2
+            exit 1
+          fi
+          args=()
+          if [[ $DRY_RUN_MODE == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          mobile/scripts/release-android.sh ${args[@]+"${args[@]}"}
+      - name: Register Android native fingerprint after Google Play upload
+        if: ${{ needs.select.outputs.dry_run != 'true' }}
+        env:
+          ENABLE_MOBILE_DOGFOOD: ${{ vars.ENABLE_MOBILE_DOGFOOD }}
+          OUTPOST_UPDATES_BASE_URL: ${{ needs.plan.outputs.updates_base_url }}
+          OUTPOST_UPDATES_PUBLISH_TOKEN: ${{ secrets.OUTPOST_UPDATES_PUBLISH_TOKEN }}
+          FINGERPRINT: ${{ needs.plan.outputs.android_fingerprint }}
+          BUILD_NUMBER: ${{ needs.plan.outputs.native_build_number }}
+          NATIVE_GIT_SHA: ${{ needs.select.outputs.sha }}
+          NATIVE_SEQUENCE: ${{ needs.plan.outputs.android_next_native_sequence }}
+        run: |
+          set -euo pipefail
+          if [[ ${ENABLE_MOBILE_DOGFOOD:-} != "true" ]]; then
+            echo "ENABLE_MOBILE_DOGFOOD is not 'true'; refusing Android fingerprint registration." >&2
+            exit 1
+          fi
+          uploaded_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          idemp_key="dogfood-native-${GITHUB_RUN_ID}-android-${NATIVE_SEQUENCE}-${BUILD_NUMBER}"
+          node mobile/scripts/updates-client.mjs put-fingerprint \
+            --base-url "$OUTPOST_UPDATES_BASE_URL" \
+            --platform android \
+            --fingerprint "$FINGERPRINT" \
+            --build-number "$BUILD_NUMBER" \
+            --native-git-sha "$NATIVE_GIT_SHA" \
+            --uploaded-at "$uploaded_at" \
+            --native-sequence "$NATIVE_SEQUENCE" \
+            --idempotency-key "$idemp_key"
