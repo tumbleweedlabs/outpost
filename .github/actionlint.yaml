@@ -11,3 +11,9 @@ paths:
   .github/workflows/updates-release.yml:
     ignore:
       - unexpected key "queue" for "concurrency" section
+  .github/workflows/mobile-dogfood.yml:
+    ignore:
+      - unexpected key "queue" for "concurrency" section
+  .github/workflows/mobile-release.yml:
+    ignore:
+      - unexpected key "queue" for "concurrency" section
