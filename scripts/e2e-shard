@@ -3,11 +3,11 @@
 # <web-dir>/e2e/**/*.e2e.ts so CI can spread Chromium scenarios evenly across
 # runners without keeping a static list of specs by hand.
 #
-# Without --weights, discovered specs are sorted and dealt out round-robin.
-# With --weights <file>, measured specs are bin-packed longest-first across
-# slices and unmeasured specs fall back deterministically to round-robin
-# starting from the lightest slice, so every spec lands in exactly one slice
-# with zero drops or duplicates.
+# Without --weights (or with an empty manifest), discovered specs are sorted
+# and dealt out round-robin. With --weights <file>, unmeasured specs inherit
+# the loaded manifest's median weight and all specs are bin-packed longest-first
+# across slices with deterministic alphabetical tie-breaking, so every spec
+# lands in exactly one slice with zero drops or duplicates.
 set -euo pipefail
 
 die() {
@@ -27,8 +27,9 @@ selects slice <index> of <total>, and runs:
 
 <index> counts from 1. --list prints the slice's e2e/<spec> paths and exits.
 --weights <file> reads tab/whitespace-separated "<e2e/spec> <seconds>" rows
-(ignoring blank lines and '#' comments), packs measured specs longest-first,
-and deals unmeasured specs deterministically round-robin.
+(ignoring blank lines and '#' comments), assigns unmeasured specs the
+manifest's median weight, and packs all specs longest-first with alphabetical
+tie-breaking (falling back to round-robin only when no weights are loaded).
 EOF
     exit 2
 }
@@ -112,6 +113,7 @@ picked=$(python3 -I -c '
 import math
 import os
 import re
+import statistics
 import sys
 
 e2e_dir = sys.argv[1]
@@ -205,36 +207,32 @@ else:
                 sys.exit(1)
             weights[name] = val
 
-    measured = [(weights[spec], spec) for spec in specs if spec in weights]
-    unmeasured = [spec for spec in specs if spec not in weights]
-    measured.sort(key=lambda pair: (-pair[0], pair[1].encode("utf-8")))
+    if not weights:
+        chosen = [spec for pos, spec in enumerate(specs) if pos % total == index - 1]
+    else:
+        median_weight = statistics.median(weights.values())
+        weighted_specs = [
+            (weights.get(spec, median_weight), spec) for spec in specs
+        ]
+        weighted_specs.sort(key=lambda pair: (-pair[0], pair[1].encode("utf-8")))
 
-    bins = [[] for _ in range(total)]
-    loads = [0.0] * total
+        bins = [[] for _ in range(total)]
+        loads = [0.0] * total
 
-    for weight, spec in measured:
-        bucket = min(range(total), key=lambda b: (loads[b], len(bins[b]), b))
-        bins[bucket].append((weight, spec))
-        loads[bucket] += weight
+        for weight, spec in weighted_specs:
+            bucket = min(range(total), key=lambda b: (loads[b], len(bins[b]), b))
+            bins[bucket].append((weight, spec))
+            loads[bucket] += weight
 
-    order = sorted(range(total), key=lambda b: (loads[b], len(bins[b]), b))
-    for pos, spec in enumerate(unmeasured):
-        bins[order[pos % total]].append((-1.0, spec))
-
-    # Emit measured specs in descending-weight order (tie-breaking by path),
-    # followed by unmeasured specs sorted by path, for deterministic output and
-    # display order (Playwright treats CLI args as regex filters and chooses
-    # its own execution order).
-    bin_items = bins[index - 1]
-    measured_bin = sorted(
-        [(w, s) for w, s in bin_items if w >= 0.0],
-        key=lambda pair: (-pair[0], pair[1].encode("utf-8")),
-    )
-    unmeasured_bin = sorted(
-        [s for w, s in bin_items if w < 0.0],
-        key=lambda s: s.encode("utf-8"),
-    )
-    chosen = [s for _, s in measured_bin] + unmeasured_bin
+        # Emit specs in descending effective-weight order (tie-breaking
+        # alphabetically by path) for deterministic output and display order
+        # (Playwright treats CLI args as regex filters and chooses its own
+        # execution order).
+        bin_items = sorted(
+            bins[index - 1],
+            key=lambda pair: (-pair[0], pair[1].encode("utf-8")),
+        )
+        chosen = [s for _, s in bin_items]
 
 if not chosen:
     sys.stderr.write(
