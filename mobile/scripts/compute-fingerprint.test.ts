@@ -518,6 +518,38 @@ describe('mobile/scripts/compute-fingerprint.mjs & shared fingerprint.config.js'
     expect(parsedAmbient.platforms.ios.hash).not.toBe(parsedDogfood.platforms.ios.hash);
   });
 
+  it('ignores SwiftPM .build/.swiftpm and Android Gradle build/.gradle artifacts under modules/', async () => {
+    const mobileDir = createIsolatedMobileFixture();
+    const clean = await computeFingerprints({
+      mobileRoot: mobileDir,
+      platform: 'all',
+      profile: 'dogfood',
+      env: DOGFOOD_TEST_ENV,
+    });
+
+    const artifacts = [
+      path.join(mobileDir, 'modules/outpost-share/ios/.build/arm64-apple-macosx/debug/Share.o'),
+      path.join(mobileDir, 'modules/outpost-build-provenance/ios/.build/workspace-state.json'),
+      path.join(mobileDir, 'modules/outpost-build-provenance/ios/.swiftpm/configuration/state'),
+      path.join(mobileDir, 'modules/outpost-build-provenance/android/build/outputs/test.bin'),
+      path.join(mobileDir, 'modules/outpost-build-provenance/android/.gradle/cache.bin'),
+    ];
+    for (const artifactPath of artifacts) {
+      fs.mkdirSync(path.dirname(artifactPath), { recursive: true });
+      fs.writeFileSync(artifactPath, `generated-${Date.now()}-${Math.random()}\n`);
+    }
+
+    const withBuildArtifacts = await computeFingerprints({
+      mobileRoot: mobileDir,
+      platform: 'all',
+      profile: 'dogfood',
+      env: DOGFOOD_TEST_ENV,
+    });
+
+    expect(withBuildArtifacts.platforms.ios?.hash).toBe(clean.platforms.ios?.hash);
+    expect(withBuildArtifacts.platforms.android?.hash).toBe(clean.platforms.android?.hash);
+  });
+
   it('supports CLI output in raw and JSON modes and rejects invalid arguments', () => {
     const cliEnv = {
       ...process.env,

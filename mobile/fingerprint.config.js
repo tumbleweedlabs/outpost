@@ -179,9 +179,18 @@ function buildExtraSources(projectRoot = __dirname, env = process.env) {
 
 const config = {
   preset: 'balanced',
-  // Always ignore generated CNG directories so pre-prebuild and post-prebuild
-  // fingerprints stay identical across CI, local runs, and native builds.
-  ignorePaths: ['android/**/*', 'ios/**/*'],
+  // Always ignore generated CNG directories and native unit-test build outputs
+  // (SwiftPM .build/.swiftpm from `swift test`, Android Gradle build/.gradle)
+  // so fingerprints stay identical across clean Linux/macOS CI runs, local runs,
+  // and post-test/post-prebuild native builds.
+  ignorePaths: [
+    'android/**/*',
+    'ios/**/*',
+    'modules/**/.build/**/*',
+    'modules/**/.swiftpm/**/*',
+    'modules/**/android/build/**/*',
+    'modules/**/android/.gradle/**/*',
+  ],
   fileHookTransform,
   get extraSources() {
     return buildExtraSources(__dirname, process.env);
