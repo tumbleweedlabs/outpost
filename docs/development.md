@@ -68,7 +68,7 @@ Common targets:
 - `make test-loaded` — run the full Go suite and all Playwright scenarios once under CPU load
 - `make test-smoke` — build the embedded binary and run Chromium end-to-end tests against fresh temporary Instances (fails if Chromium requests any external HTTP origin; traces and logs saved to `web/test-results/` on failure)
 - `make lint-workflows` — lint `.github/workflows/` with `actionlint`
-- Script self-tests: `make check-interop-scripts`, `make test-go-test-shard`, `make test-e2e-shard`, `make test-ci-plan`, `make test-build-release`, `make test-ghcr-manifest`, `make test-check-vulns`, `make test-check-api-break`, `make test-release-upgrade`, `make test-check-deploy`, `make test-check-binary`, `make test-check-new-tests`, `make test-pre-pr`, `make test-report-flakes`, `make test-mobile-compat`
+- Script self-tests: `make check-interop-scripts`, `make test-go-test-shard`, `make test-e2e-shard`, `make test-ci-plan`, `make test-build-release`, `make test-ghcr-manifest`, `make test-updates-release`, `make test-plan-vps-edge`, `make test-check-vulns`, `make test-check-api-break`, `make test-release-upgrade`, `make test-check-deploy`, `make test-check-binary`, `make test-check-new-tests`, `make test-pre-pr`, `make test-report-flakes`, `make test-report-perf-drift`, `make test-mobile-compat`, `make test-mobile-cd-workflows`, `make test-run-mobile-e2e`
 
 ### Local HTTPS in Go and Playwright tests
 
@@ -117,6 +117,49 @@ Pull requests merge into `main` only when GitHub Actions checks (`all-go` and `a
 Requires `python3` with `venv` and a running Docker daemon. Pinned Python packages (`scripts/interop/requirements.txt`) install into `~/.cache/outpost/interop` (or `$OUTPOST_INTEROP_CACHE`). To update pinned DAV dependencies, edit `scripts/interop/requirements.in` and run `scripts/interop/lock`.
 
 `.github/workflows/interop.yml` runs automatically on release builds, on PRs carrying the `interop` label, or manually via `gh workflow run interop.yml -R tumbleweedlabs/outpost --ref <branch>`.
+
+## Continuous delivery and dogfooding
+
+Merged, verified changes on `main` flow continuously to the maintainer's DreamHost VPS Instance and daily-driver phones without Expo EAS or unmerged-PR hot-loading. All live deployment dispatches sit behind three independent default-off repository variables (`ENABLE_VPS_EDGE_DEPLOY`, `ENABLE_UPDATES_RELEASE_DEPLOY`, `ENABLE_MOBILE_DOGFOOD`), and public `tumbleweedlabs/outpost` holds no VPS SSH keys or Coolify tokens.
+
+### GHCR tag contract, durable delivery state, and rollback barriers
+
+- **Public `ghcr.io/tumbleweedlabs/outpost` tags:**
+  - **`:edge-<short-sha>` and `:edge` (`linux/amd64` only):** After both required `main` checks (`all-go` and `all-contract`) pass on a non-docs run, `vps-edge-build` in `.github/workflows/ci.yml` reuses `web/build` from `ci-binaries.tar` and a warm Go cache to re-link `./cmd/outpost` with `version.ServerVersion=0.0.0-dev.<short-sha>`, packages it via `Dockerfile --target prebuilt` (sharing the `runtime-base` stage with formal builds; tested locally with `bash scripts/test-docker-prebuilt.sh`), and promotes immutable `:edge-<short-sha>` with OCI annotations `org.opencontainers.image.revision` and `org.outpost.commit_count`. A separate serialized job (`vps-edge-promote`, `queue: max`) re-inspects `:edge` via `scripts/ghcr-manifest inspect --json`, runs `scripts/plan-vps-edge` over `main` git ancestry so out-of-order CI runs never regress `:edge` and docs-only pushes never strand earlier server/web merges, advances `:edge` monotonically, and dispatches `outpost-edge` to private `tumbleweedlabs/outpost-ops` when `ENABLE_VPS_EDGE_DEPLOY == 'true'`.
+  - **`:stable` and `:release` (`linux/amd64,linux/arm64`):** `.github/workflows/publish-release.yml` verifies via the GitHub Releases API that `<tag>` exists and is published (rejecting unpublished drafts). Published whole-number non-prereleases (`vX.Y.Z`) run under one shared FIFO queue (`publish-release-aliases`, `queue: max`), promote `:stable` then `:release` to `<tag>`'s verified multi-arch digest, verify all three tags resolve to the same digest (converging cleanly on re-run if the second write fails), and refuse downgrades unless `-f allow_downgrade=true` is passed. Published pre-releases (`vX.Y.Z-rc.*` or `prerelease: true`) keep only their own version tag and never move `:stable` or `:release`.
+- **Durable delivery state and rollback barriers:**
+  - *VPS edge:* GHCR `:edge`'s `org.opencontainers.image.revision` annotation plus `main` git ancestry serves as the public delivery cursor; private `tumbleweedlabs/outpost-ops` enforces an on-host deploy lock, digest verification against immutable `:edge-<short-sha>`, and a monotonic barrier so edge dispatches never regress `:vps` or displace a queued formal release or manual `rollback-vps` rollback.
+  - *Mobile dogfood:* `outpost-updates` durably stores per-platform `/api/fingerprints/{platform}` (`fingerprint`, `buildNumber`, `nativeGitSha`, `uploadedAt`, `nativeSequence`) and `/api/delivery-state/{platform}` (`lastDeliveredGitSha`, `lastDeliveredKind`, `deliverySequence`, `runtimeVersion`, `updateId`, `buildNumber`, `updatedAt`) in atomic `state.json` commits with three independent monotonic sequences (`publishSequence`, `nativeSequence`, `deliverySequence`) plus `Idempotency-Key` deduplication (7-day TTL, 512 entries). `mobile/scripts/plan-mobile-dogfood.mjs` evaluates cumulative mobile/shared-package diffs per platform against `lastDeliveredGitSha` so delayed native completions or intervening docs commits never drop changes.
+
+### Online SQLite snapshots vs. full-volume cold recovery
+
+Because schema migrations are forward-only ([ADR-0007](adr/0007-instance-administration-tls-observability-and-backup.md), [ADR-0017](adr/0017-phased-mvp-build-sequence-and-testing-strategy.md), [ADR-0025](adr/0025-migration-numbers-are-assigned-when-a-branch-is-updated.md)), VPS deploys keep three backup formats separate:
+
+1. **Online SQLite pre-deploy snapshot (`outpost backup` `.tar.gz`):** `outpost-ops` runs `outpost backup` (`VACUUM INTO`) inside the running container (~2–10s, no extra container stop), verifies it with `outpost backup verify`, copies it into `~/outpost-backups-edge/<volume>/` (`0700`/`0600`, keep `10`), and removes temporary files from `/var/lib/outpost`. Used by `rollback-vps` when rolling back across a forward-only migration (with explicit disclosure of post-snapshot database write loss and phase-aware failure handling that never auto-restarts a newer container if DB replacement fails mid-restore).
+2. **Automatic pre-migration raw `.db` safety copy:** created automatically by Outpost immediately before applying schema migrations.
+3. **Full-volume cold backup (`.tar.gz`):** taken during formal `v*` releases with the container stopped in `~/outpost-backups/<volume>/` (keep `3`, alongside a CLI-compatible SQLite snapshot). Never evicted by frequent `main` edge deploys; reserved for full Drive and mail-cache disaster recovery.
+
+### Self-hosted `outpost-updates` (`updates.outpost.tumbleweedlabs.com`)
+
+`cmd/outpost-updates` and `internal/updates` implement a standalone, stdlib-only Expo Updates Protocol v1 HTTP server (no third-party Go modules) packaged into a non-root `scratch` image (`Dockerfile.updates`, `USER 10001:10001`, `EXPOSE 8080`, no published host ports) and released via `updates-v*` tags and `.github/workflows/updates-release.yml` to `ghcr.io/tumbleweedlabs/outpost-updates`.
+
+- **Coolify hosting and upgrades:** Runs as its own Coolify service in the `Outpost` project behind Traefik TLS at `https://updates.outpost.tumbleweedlabs.com`, with one persistent volume at `/var/lib/outpost-updates`, mounted read-only public `certificate.pem` (`OUTPOST_UPDATES_CERT_FILE`), and a Bearer publish token (`OUTPOST_UPDATES_PUBLISH_TOKEN` or `OUTPOST_UPDATES_PUBLISH_TOKEN_FILE`). The RSA private signing key never touches the VPS. Because the `scratch` container contains no shell, `curl`, or `wget`, configure external HTTP `GET /healthz` probes via Coolify/Traefik rather than in-container `HEALTHCHECK` commands. See [Cut an Outpost Updates release](release-checklist.md#cut-an-outpost-updates-release-updates-v) for upgrade steps.
+- **Retention and GC:** Keeps the latest 5 updates per active native runtime across the last 3 native runtimes per platform (always keeping the currently registered native fingerprint runtime), with a 30-day minimum unreferenced-asset grace window and lock-synchronized staging (`<dataDir>/staging`) so concurrent GC never removes in-flight publish blobs.
+
+### Single-app phone dogfooding and the `mobile/native-compat.json` rule
+
+Daily-driver iPhone/iPad and Android phones run one production-identity `Outpost` app (`com.tumbleweedlabs.outpost`) installed from TestFlight Internal (`Dogfood` group) and Google Play Internal Testing (`internal` track), keeping Keychain credentials, SQLite databases, `Push Relay`, Share Sheet, and Files app integration intact across updates. `Outpost Dev` (`com.tumbleweedlabs.outpost.dev`) remains an ephemeral local-Metro shell for unmerged branch hacking.
+
+- **Shared `@expo/fingerprint` config (`mobile/fingerprint.config.js`):** Consumed identically by `mobile/scripts/compute-fingerprint.mjs` and Expo native builds (`runtimeVersion: { policy: "fingerprint" }`). Strips volatile `extra.outpostBuild` provenance so pure JS/TS merges and commit-SHA changes keep the same fingerprint, while hashing `mobile/native-compat.json`, `mobile/identity.manifest.json`, `mobile/fingerprint.config.js`, native modules/plugins, `modules/outpost-share/ios`, `assets/app-icons`, and the active public signing certificate (`mobile/certs/certificate.pem` when `OUTPOST_MOBILE_DOGFOOD_OTA=1`).
+- **OTA-vs-native SQLite compatibility marker rule:** Pure JS/TS UI, state, styling, and bug fixes compatible with the current native bridge and local SQLite schema ship via signed OTA within ~2–3 minutes of `main` CI completion (`.github/workflows/mobile-dogfood.yml`). Any PR adding a forward-only on-device SQLite schema migration or changing a native bridge contract must increment `nativeCompatVersion` in `mobile/native-compat.json` so the shared fingerprint changes and CI cuts signed native builds instead of publishing an incompatible OTA. Manual `workflow_dispatch` with `force_native` remains available as an escape hatch; `force_ota` never bypasses fingerprint compatibility. See [`mobile/docs/release-signing-runbook.md`](../mobile/docs/release-signing-runbook.md) for signing, rotation, activation order, and live rollout drills.
+
+### Measured GitHub Actions cache budget
+
+GitHub Actions imposes a 10 GiB repository cache cap (tracked since Wave 1 Spec 1). Measurements taken on 2026-12-28 via `gh api repos/tumbleweedlabs/outpost/actions/cache/usage` and local build outputs during `#1569`:
+
+- **Total repository cache footprint:** ~9.58 GiB pre-Spec #1530 baseline + ~138 MiB net Spec #1530 addition = ~9.71 GiB (within the 10 GiB budget).
+- **`vps-edge-build` (`ci.yml`):** Restores `go-vet`'s `go-vet-mod-*` module cache read-only (avoiding duplicating ~304 MiB of `~/go/pkg/mod`), maintains one dedicated rolling `vps-edge-go-trimpath-webui-*` Go build cache, and stores Docker layer cache inline in GHCR (`cache-from: type=registry,ref=...:edge`, `cache-to: type=inline`) rather than adding a GHA BuildKit cache entry.
+- **`updates-release` (`updates-release.yml`):** Uses ~22.8 MiB of scoped GHA BuildKit/Go cache (`scope=updates-release`) and builds a ~5.2 MiB `scratch` image.
 
 ## API contract
 

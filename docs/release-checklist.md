@@ -92,17 +92,153 @@ that ship.
 5. **Review the draft Release.** Check that the text and the five files are
    there, and that the manual sections below have results for this release.
 6. **Publish it.** Publishing starts the **Publish release** workflow
-   (`.github/workflows/publish-release.yml`), which points
-   `ghcr.io/tumbleweedlabs/outpost:release` at the published multi-arch
-   manifest. To re-run it by hand for an existing release:
+   (`.github/workflows/publish-release.yml`), which checks the GitHub Releases
+   API to confirm the release exists and is published (unpublished drafts fail
+   closed) and reads its authoritative `prerelease` flag:
+   - **Whole-number published releases (`vX.Y.Z`, `prerelease: false`)** run
+     under one shared FIFO concurrency group (`publish-release-aliases`,
+     `queue: max`), promote `:stable` then `:release` to `<tag>`'s verified
+     multi-arch (`linux/amd64,linux/arm64`) digest, verify all three tags
+     resolve to the same digest (converging cleanly on re-run if the second
+     write fails), and emit `outpost-release` to private
+     `tumbleweedlabs/outpost-ops`. Moving `:stable` and `:release` backwards to
+     a lower semver is refused unless `-f allow_downgrade=true` is passed.
+   - **Published pre-releases (`vX.Y.Z-rc.*` or `prerelease: true`)** verify
+     `<tag>` exists as a multi-arch manifest in GHCR without touching `:stable`
+     or `:release`, then emit `outpost-release`.
+   - **`main` edge builds (`:edge` and `:edge-<short-sha>`)** are single-arch
+     `linux/amd64` images built from green `main` CI runs and never move
+     `:stable` or `:release`.
+
+   To re-run release publishing by hand for an existing published release:
 
    ```sh
    gh workflow run publish-release.yml -f tag=v1.0.0
    ```
 
-   Running it for an older tag moves `:release` back to that tag and triggers
-   any configured downstream release dispatch, so only re-run it for the
-   release you intend to publish.
+   Pass `-f allow_downgrade=true` only when intentionally rolling `:stable` and
+   `:release` back to an older whole-number release.
+
+### GHCR tag contract, VPS `:edge` deploys, snapshots, and rollback
+
+Public `ghcr.io/tumbleweedlabs/outpost` tags follow four roles:
+
+| Tag | Platforms | Updated by | Semantics |
+| --- | --- | --- | --- |
+| `vX.Y.Z` / `vX.Y.Z-rc.*` | `linux/amd64,linux/arm64` | `release.yml` | Immutable per-release tag (draft rebuilds allowed only while unpublished) |
+| `:stable` and `:release` | `linux/amd64,linux/arm64` | `publish-release.yml` | Identical digest, promoted sequentially inside `publish-release-aliases` and verified to match only for published non-prerelease `vX.Y.Z` |
+| `:edge-<short-sha>` | `linux/amd64` | `ci.yml` (`vps-edge-build`) | Immutable single-arch `main` build (`Dockerfile --target prebuilt`, reports `0.0.0-dev.<short-sha>`) |
+| `:edge` | `linux/amd64` | `ci.yml` (`vps-edge-promote`) | Monotonic `main` pointer promoted inside `vps-edge-promote` FIFO queue after checking OCI `org.opencontainers.image.revision` and git ancestry |
+
+- **Durable delivery state and rollback barrier:** `scripts/plan-vps-edge`
+  re-inspects `:edge`'s OCI `org.opencontainers.image.revision` annotation
+  inside the serialized `vps-edge-promote` queue and walks real `main` git
+  ancestry (`git merge-base --is-ancestor`) so out-of-order CI runs never
+  regress `:edge` and docs-only merges never strand an earlier server/web
+  commit. When `vars.ENABLE_VPS_EDGE_DEPLOY == 'true'` and
+  `OPS_DISPATCH_TOKEN` is set, `vps-edge-promote` dispatches `outpost-edge` to
+  private `tumbleweedlabs/outpost-ops` (public `tumbleweedlabs/outpost` holds
+  no VPS SSH keys or Coolify tokens). `outpost-ops` validates the digest
+  against immutable `:edge-<short-sha>`, enforces an on-host deploy lock and
+  monotonic high-water check so edge dispatches never regress `:vps` or
+  displace a queued formal release or rollback, and treats manual rollbacks as
+  an explicit operator barrier until resolved or superseded.
+- **Online SQLite snapshots vs. full-volume cold recovery
+  ([ADR-0007](adr/0007-instance-administration-tls-observability-and-backup.md),
+  [ADR-0017](adr/0017-phased-mvp-build-sequence-and-testing-strategy.md),
+  [ADR-0025](adr/0025-migration-numbers-are-assigned-when-a-branch-is-updated.md)):**
+  Outpost separates three backup formats so frequent `main` deploys never cause
+  multi-minute downtime or evict disaster-recovery archives:
+  1. **Online SQLite pre-deploy snapshot (`outpost backup` `.tar.gz`):** runs
+     `VACUUM INTO` inside the running container (~2–10s, no extra container
+     stop), verifies with `outpost backup verify`, stores in
+     `~/outpost-backups-edge/<volume>/` (dir `0700`, file `0600`, keep `10`),
+     and removes temporary files from `/var/lib/outpost` via trap. Restorable
+     via `outpost restore`.
+  2. **Automatic pre-migration raw `.db` safety copy:** written automatically
+     by Outpost right before applying forward-only schema migrations.
+  3. **Full-volume cold backup (`.tar.gz`):** stops the container during formal
+     `v*` releases and archives the `/var/lib/outpost` Docker volume into
+     `~/outpost-backups/<volume>/` (keep `3`), alongside a CLI-compatible
+     `outpost backup` SQLite snapshot. Kept separate for full Drive and
+     mail-cache disaster recovery.
+- **One-click phase-aware rollback (`rollback-vps` in `outpost-ops`):**
+  - *Zero-migration rollback (no `db_backup`):* promotes any prior
+    `:edge-<short-sha>` (`linux/amd64`) or `v*` (`linux/amd64,linux/arm64`) tag
+    to `:vps`, triggers Coolify, and verifies `/api/v1/meta`.
+  - *Post-migration rollback (with an explicitly chosen verified
+    `outpost backup` `.tar.gz`):* database migrations are forward-only
+    ([ADR-0007](adr/0007-instance-administration-tls-observability-and-backup.md),
+    [ADR-0025](adr/0025-migration-numbers-are-assigned-when-a-branch-is-updated.md)),
+    so rolling back across a migration requires restoring a pre-migration
+    SQLite snapshot and explicitly accepting loss of database writes made after
+    that snapshot (Drive/mail volume blobs remain untouched; full-volume cold
+    recovery is a separate path). If verification or staging fails *before*
+    database replacement starts, the prior container restarts safely; if
+    `outpost restore` fails *after* replacement starts, the container stays
+    stopped (never auto-restarting a newer container that could re-migrate the
+    database) so the operator can inspect and run `outpost restore --undo`.
+- **Measured GitHub Actions cache budget:** Measured on 2026-12-28 via
+  `gh api repos/tumbleweedlabs/outpost/actions/cache/usage` and local build
+  outputs during `#1569`, primary CI plus Spec #1530 sits at ~9.71 GiB against
+  Spec 1's 10 GiB limit (~9.58 GiB baseline + ~138 MiB net addition).
+  `vps-edge-build` restores `go-vet`'s `go-vet-mod-*` module cache read-only
+  and pushes Docker build cache inline to GHCR
+  (`cache-from: type=registry,ref=...:edge`, `cache-to: type=inline`);
+  `updates-release` uses ~22.8 MiB of scoped GHA BuildKit/Go cache for a
+  ~5.2 MiB `scratch` image.
+
+## Cut an Outpost Updates release (`updates-v*`)
+
+The **Outpost Updates Release** workflow
+(`.github/workflows/updates-release.yml`) builds, tests, smoke-checks, and
+publishes the standalone, stdlib-only Expo Updates Protocol v1 server
+(`cmd/outpost-updates`, `Dockerfile.updates`) to
+`ghcr.io/tumbleweedlabs/outpost-updates` (`linux/amd64,linux/arm64`), separate
+from `v*`, `push-relay-v*`, and `mobile-v*` tags:
+
+1. **Dry-run (optional):**
+   ```sh
+   gh workflow run updates-release.yml --ref main
+   ```
+   Runs `go vet`, `go test -race ./internal/updates/... ./cmd/outpost-updates/...`,
+   offline static cross-compilation, a live non-root `scratch` container smoke
+   test (including `/healthz`, HTTP `204` `/api/manifest` headers, and volume
+   persistence across container restarts), and pushes only a `dryrun-*` image
+   (never dispatches to `tumbleweedlabs/outpost-ops`).
+2. **Tag and push** from `main`:
+   ```sh
+   git tag updates-v1.0.0
+   git push origin updates-v1.0.0
+   ```
+   Promotes the verified multi-arch digest to `updates-v1.0.0` (immutable) and
+   advances `:latest` monotonically for non-prerelease tags. The
+   `updates-release` dispatch (`{tag, image, digest}`) to
+   `tumbleweedlabs/outpost-ops` fires only when `publish == 'true'` **and**
+   `move_latest == 'true'` **and** `vars.ENABLE_UPDATES_RELEASE_DEPLOY == 'true'`
+   (so dry runs, prereleases like `updates-v1.0.0-rc.1`, and older tags that do
+   not advance `:latest` never trigger a VPS deploy).
+
+### Hosting and upgrading `updates.outpost.tumbleweedlabs.com` on Coolify
+
+- **Service layout:** Runs as its own Coolify service in the `Outpost` project
+  behind Traefik TLS at `https://updates.outpost.tumbleweedlabs.com`, with no
+  published host ports (`OUTPOST_UPDATES_LISTEN=0.0.0.0:8080`, `USER 10001:10001`),
+  one persistent Docker volume mounted at `/var/lib/outpost-updates`, a mounted
+  read-only public X.509 certificate (`OUTPOST_UPDATES_CERT_FILE`), and a
+  Bearer publish token (`OUTPOST_UPDATES_PUBLISH_TOKEN` or
+  `OUTPOST_UPDATES_PUBLISH_TOKEN_FILE`). The RSA private signing key never
+  touches the VPS.
+- **Health probes on `scratch`:** `Dockerfile.updates` uses a `scratch` base
+  image (~5.2 MiB) with no shell, `curl`, or `wget` binaries inside the
+  container. Configure external HTTP `GET /healthz` health checks through
+  Coolify/Traefik rather than in-container shell `HEALTHCHECK` commands.
+- **Upgrades and retention:** Upgrading swaps the `outpost-updates` container
+  in place over the persistent `/var/lib/outpost-updates` volume (atomic
+  `state.json` commits, 5 updates × 3 active native runtimes per platform,
+  30-day unreferenced-asset grace window). Verify `GET /healthz` returns `200`
+  and authenticated `GET /api/fingerprints` preserves both platforms' records
+  after every upgrade.
 
 ### The load-gate baseline
 
@@ -130,9 +266,27 @@ make Outpost slower, and say why in the commit.
 ## Cut a mobile release (`mobile-v*`)
 
 The **Mobile Release** workflow (`.github/workflows/mobile-release.yml`) builds,
-verifies, signs, and uploads Outpost mobile internal betas to **TestFlight
-Internal** (iOS / iPadOS) and **Google Play Internal Testing** (Android) from a
-`mobile-v*` tag.
+verifies, signs, and uploads Outpost mobile release candidates (iOS / iPadOS
+and Android) from a `mobile-v*` tag with `OUTPOST_MOBILE_DOGFOOD_OTA=0` (OTA
+updater compiled out, no update-server URLs or signing certificates, no
+phone-home). After manual approval in the `mobile-release` GitHub Environment,
+it allocates one shared odd build number post-approval under the
+`mobile-release-upload` FIFO queue and uploads to TestFlight Internal
+(`Release Candidates` group) and the configured Google Play Closed Testing RC
+track (`vars.GOOGLE_PLAY_RELEASE_TRACK`, for example `alpha` — never `internal`
+or `production`).
+
+Daily-driver `main` dogfooding runs separately via
+`.github/workflows/mobile-dogfood.yml` on the single production-identity
+`Outpost` app (`com.tumbleweedlabs.outpost`), targeting TestFlight Internal
+(`Dogfood` group), Google Play Internal Testing (`internal` track), and
+self-hosted RSA-signed OTA (`https://updates.outpost.tumbleweedlabs.com`). Any
+PR that adds a forward-only on-device SQLite schema migration or native bridge
+change must bump `nativeCompatVersion` in `mobile/native-compat.json` so CI
+cuts native builds instead of publishing an incompatible OTA. See
+[`mobile/docs/release-signing-runbook.md`](../mobile/docs/release-signing-runbook.md)
+for credential inventories, rotation, emergency OTA-key replacement, activation
+order, track separation, and live rollout drills.
 
 Before pushing a `mobile-v*` tag from `main`, run the local pre-tag gate on
 macOS so mobile JS checks, vulnerability scans, all macOS-testable iOS Swift
