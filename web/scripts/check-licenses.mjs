@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build } from 'vite';
+import { loadBundledLicenses } from './license-inventory.mjs';
 
 // ADR-0001. Anything outside this set needs an explicit license review.
 // OFL-1.1 covers the fonts distributed with their bundled attribution.
@@ -42,30 +42,36 @@ export function isFirstPartyPackage(dep, firstParty) {
   return firstParty.has(`${dep.name}@${version}`);
 }
 
-async function main() {
-  const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+export async function checkWebLicenses({
+  webRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..'),
+  prebuiltPath,
+  env = process.env,
+  buildFn = null,
+} = {}) {
   const firstParty = collectFirstPartyPackages(webRoot);
-  const fileName = 'third-party-licenses.json';
-  const output = await build({
+  const { bundled, source } = await loadBundledLicenses({
+    webRoot,
+    isFirstParty: (dep) => isFirstPartyPackage(dep, firstParty),
+    prebuiltPath,
+    env,
     logLevel: 'warn',
-    build: { write: false, license: { fileName } },
+    buildFn,
   });
-  const manifest = [output].flat().flatMap((item) => item.output)
-    .find((file) => file.type === 'asset' && file.fileName === fileName);
-  const bundled = JSON.parse(String(manifest?.source ?? '[]'))
-    .filter((dep) => !isFirstPartyPackage(dep, firstParty));
-  if (bundled.length === 0) throw new Error('Vite did not report any bundled licenses');
 
-  const require = createRequire(import.meta.url);
+  const require = createRequire(join(webRoot, 'package.json'));
   // Tailwind's compiler emits framework CSS through a Vite plugin. That CSS is
   // distributed, but the compiler is absent from Vite's JS module inventory.
   const tailwind = require('tailwindcss/package.json');
   const dependencies = [...bundled, { ...tailwind, identifier: tailwind.license }];
-  for (const { name, version, identifier } of dependencies) {
-    if (!allowed.has(identifier)) {
-      console.error(`${name}@${version}: ${identifier || 'unknown license'} requires review under ADR-0001`);
-      process.exitCode = 1;
-    }
+  const disallowed = dependencies.filter(({ identifier }) => !allowed.has(identifier));
+  return { dependencies, disallowed, source };
+}
+
+async function main() {
+  const { dependencies, disallowed } = await checkWebLicenses();
+  for (const { name, version, identifier } of disallowed) {
+    console.error(`${name}@${version}: ${identifier || 'unknown license'} requires review under ADR-0001`);
+    process.exitCode = 1;
   }
   if (!process.exitCode) console.log(`Checked ${dependencies.length} bundled web dependency licenses`);
 }

@@ -90,7 +90,8 @@ required_bools = [
     "run_mobile_checks",
     "run_mobile_unit",
     "run_mobile_integration",
-    "run_mobile_native_tests",
+    "run_mobile_native_ios",
+    "run_mobile_native_android",
     "run_drive_checks",
     "run_drive_macos_checks",
     "run_e2e",
@@ -131,7 +132,8 @@ calc_contract = (
     + b("run_mobile_checks")
     + int(data["mobile_unit_shards"])
     + b("run_mobile_integration")
-    + b("run_mobile_native_tests")
+    + b("run_mobile_native_ios")
+    + b("run_mobile_native_android")
     + b("run_drive_checks")
     + b("run_drive_macos_checks")
     + int(data["e2e_shards"])
@@ -173,18 +175,32 @@ new_repo() {
         "$dir/internal/taskstop" \
         "$dir/internal/unrelated" \
         "$dir/packages/api-client/src" \
+        "$dir/web/src/account" \
         "$dir/web/src/notes" \
         "$dir/web/src/calendar" \
         "$dir/web/src/components" \
         "$dir/web/src/mail" \
+        "$dir/web/src/settings" \
         "$dir/web/src/tasks" \
         "$dir/web/e2e" \
         "$dir/mobile/src/screens" \
         "$dir/mobile/plugins" \
+        "$dir/mobile/scripts" \
+        "$dir/mobile/modules/Packages/OutpostAuthStoreCore" \
+        "$dir/mobile/modules/outpost-app-icon/ios" \
         "$dir/mobile/modules/outpost-auth-store/ios" \
+        "$dir/mobile/modules/outpost-auth-store/android" \
+        "$dir/mobile/modules/outpost-documents-provider/android" \
+        "$dir/mobile/modules/outpost-documents-provider/src" \
+        "$dir/mobile/modules/outpost-file-provider/ios" \
+        "$dir/mobile/modules/outpost-file-provider/src" \
         "$dir/mobile/modules/outpost-push/ios" \
+        "$dir/mobile/modules/outpost-push/android" \
+        "$dir/mobile/modules/outpost-push/src" \
         "$dir/drive/crates/core/src" \
+        "$dir/drive/linux/omarchy-plugin" \
         "$dir/drive/macos/App" \
+        "$dir/notices" \
         "$dir/scripts/ci-weights"
 
     git -C "$dir" init -q -b main
@@ -199,12 +215,16 @@ new_repo() {
     printf 'name: CI\n' >"$dir/.github/workflows/ci.yml"
     printf '{}\n' >"$dir/api/openapi.json"
     printf '# Outpost\n' >"$dir/README.md"
+    printf 'MIT\n' >"$dir/LICENSE"
+    printf 'Notice\n' >"$dir/NOTICE"
+    printf 'Third party\n' >"$dir/notices/THIRD_PARTY_NOTICES.txt"
     printf '# Glossary\n' >"$dir/GLOSSARY.md"
     printf '# Changelog\n' >"$dir/CHANGELOG.md"
     printf '# Guide\n' >"$dir/docs/guide.md"
     printf '# Config\n' >"$dir/docs/configuration.md"
     printf '# Drive Install\n' >"$dir/docs/outpost-drive-install.md"
     printf '# Development\n' >"$dir/docs/development.md"
+    printf '# Omarchy Plugin\n' >"$dir/drive/linux/omarchy-plugin/README.md"
     printf '# ADR\n' >"$dir/docs/adr/0001-init.md"
 
     printf 'package main\nfunc main() {}\n' >"$dir/cmd/outpost/main.go"
@@ -242,10 +262,12 @@ EOF
 
     printf 'export const client = 1;\n' >"$dir/packages/api-client/src/index.ts"
     printf '{"name":"web"}\n' >"$dir/web/package.json"
+    printf 'export const profile = 1;\n' >"$dir/web/src/account/profile.tsx"
     printf 'export const editor = 1;\n' >"$dir/web/src/notes/editor.tsx"
     printf 'export const cal = 1;\n' >"$dir/web/src/calendar/view.tsx"
     printf 'export const btn = 1;\n' >"$dir/web/src/components/button.tsx"
     printf 'export const inbox = 1;\n' >"$dir/web/src/mail/inbox.tsx"
+    printf 'export const general = 1;\n' >"$dir/web/src/settings/general.tsx"
     printf 'export const list = 1;\n' >"$dir/web/src/tasks/list.tsx"
 
     local s
@@ -258,7 +280,9 @@ EOF
         drive drive-markdown drive-uploads mail-drive storage \
         mail mail-compose mail-reply \
         tasks tasks-dialog tasks-waiting \
-        workbench settings notifications shortcuts shares admin-users; do
+        account profile security password-fields master-key-download \
+        workbench settings settings-phone-surfaces-admin settings-phone-surfaces-apps settings-phone-surfaces-settings \
+        notifications shortcuts shares admin-users; do
         printf "test('%s', () => {});\n" "$s" >"$dir/web/e2e/${s}.e2e.ts"
     done
 
@@ -296,8 +320,24 @@ EOF
 
     printf 'export const Inbox = () => null;\n' >"$dir/mobile/src/screens/Inbox.tsx"
     printf 'module.exports = {};\n' >"$dir/mobile/plugins/withWidget.js"
+    printf 'export default {};\n' >"$dir/mobile/app.config.ts"
+    printf '{"id":"outpost"}\n' >"$dir/mobile/identity.manifest.json"
+    printf '{"name":"mobile"}\n' >"$dir/mobile/package.json"
+    printf '{}\n' >"$dir/mobile/package-lock.json"
+    printf 'console.log("ok");\n' >"$dir/mobile/scripts/check-prebuilt-manifest.mjs"
+    printf '#!/usr/bin/env bash\n' >"$dir/mobile/scripts/release-mobile.sh"
+    printf 'let core = 1\n' >"$dir/mobile/modules/Packages/OutpostAuthStoreCore/Core.swift"
+    printf 'let icon = 1\n' >"$dir/mobile/modules/outpost-app-icon/ios/Icon.swift"
     printf 'let auth = 1\n' >"$dir/mobile/modules/outpost-auth-store/ios/Auth.swift"
+    printf 'class Auth {}\n' >"$dir/mobile/modules/outpost-auth-store/android/Auth.kt"
+    printf 'class Docs {}\n' >"$dir/mobile/modules/outpost-documents-provider/android/Docs.kt"
+    printf 'export const docs = 1;\n' >"$dir/mobile/modules/outpost-documents-provider/src/index.ts"
+    printf 'let fp = 1\n' >"$dir/mobile/modules/outpost-file-provider/ios/FP.swift"
+    printf 'export const fp = 1;\n' >"$dir/mobile/modules/outpost-file-provider/src/index.ts"
     printf 'let push = 1\n' >"$dir/mobile/modules/outpost-push/ios/Push.swift"
+    printf 'class Push {}\n' >"$dir/mobile/modules/outpost-push/android/Push.kt"
+    printf '{"platforms":["apple","android"]}\n' >"$dir/mobile/modules/outpost-push/expo-module.config.json"
+    printf 'export const push = 1;\n' >"$dir/mobile/modules/outpost-push/src/index.ts"
     printf 'pub fn ping() {}\n' >"$dir/drive/crates/core/src/lib.rs"
     printf 'let app = 1\n' >"$dir/drive/macos/App/Main.swift"
     printf '#!/usr/bin/env bash\necho ok\n' >"$dir/scripts/build-release"
@@ -407,9 +447,17 @@ test_docs_only_pr_push_and_ci_verified_docs() {
     assert_eq "$(kv "$out" docs_only)" "false" "multi-commit push with earlier code commit must not be docs_only"
     assert_eq "$(kv "$out" plan_scope)" "full" "multi-commit push with earlier code commit must run full"
 
-    # 3. CI-verified docs MUST NOT fast-path as docs_only.
+    # 3. CI-verified docs, Omarchy plugin README, LICENSE, NOTICE, and notices/
+    # MUST NOT fast-path as docs_only.
     local base_sha doc_file
-    for doc_file in docs/configuration.md docs/outpost-drive-install.md docs/development.md; do
+    for doc_file in \
+        docs/configuration.md \
+        docs/outpost-drive-install.md \
+        docs/development.md \
+        drive/linux/omarchy-plugin/README.md \
+        LICENSE \
+        NOTICE \
+        notices/THIRD_PARTY_NOTICES.txt; do
         base_sha=$(git -C "$repo" rev-parse HEAD)
         printf 'verified change\n' >>"$repo/$doc_file"
         git -C "$repo" add -A
@@ -427,7 +475,27 @@ test_docs_only_pr_push_and_ci_verified_docs() {
     git -C "$repo" commit -q -m "touch drive install doc"
     out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
     assert_eq "$(kv "$out" run_drive_checks)" "true" "docs/outpost-drive-install.md must run drive-checks"
+    assert_eq "$(kv "$out" run_drive_macos_checks)" "false" "docs/outpost-drive-install.md skips drive-macos-checks"
     assert_eq "$(kv "$out" expected_go_jobs)" "0" "docs/outpost-drive-install.md skips Go"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    printf 'omarchy doc\n' >>"$repo/drive/linux/omarchy-plugin/README.md"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "touch omarchy plugin README"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_eq "$(kv "$out" docs_only)" "false" "omarchy plugin README must NOT be docs_only"
+    assert_eq "$(kv "$out" run_drive_checks)" "true" "omarchy plugin README must run drive-checks"
+    assert_eq "$(kv "$out" run_drive_macos_checks)" "false" "omarchy plugin README skips drive-macos-checks"
+    assert_eq "$(kv "$out" expected_go_jobs)" "0" "omarchy plugin README skips Go"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    printf 'license update\n' >>"$repo/LICENSE"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "touch LICENSE"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_eq "$(kv "$out" docs_only)" "false" "LICENSE must NOT be docs_only"
+    assert_eq "$(kv "$out" run_contract_checks)" "true" "LICENSE must run contract-checks"
+    assert_eq "$(kv "$out" run_drive_checks)" "true" "LICENSE must run drive-checks"
     git -C "$repo" reset -q --hard "$base_sha"
 
     printf 'dev doc\n' >>"$repo/docs/development.md"
@@ -508,7 +576,8 @@ test_push_to_main_workflow_dispatch_and_unresolvable_base_always_full() {
     local before_sha out
     before_sha=$(git -C "$repo" rev-parse HEAD)
 
-    # Single-pillar Web edit pushed to main -> ALWAYS FULL even with --selection-mode enforce!
+    # Single-pillar Web edit pushed to main -> 100% Go/Web/E2E/Mobile JS (11 Go, 18 core Contract),
+    # while planner-gating mobile native and Outpost Drive off (0/4).
     printf '// web tweak\n' >>"$repo/web/src/notes/editor.tsx"
     git -C "$repo" add -A
     git -C "$repo" commit -q -m "notes tweak on main"
@@ -516,15 +585,47 @@ test_push_to_main_workflow_dispatch_and_unresolvable_base_always_full() {
     out=$("$script" --repo "$repo" --event push --before "$before_sha" --selection-mode enforce 2>/dev/null)
     assert_plan_invariants "$out" "main push web tweak"
     assert_eq "$(kv "$out" docs_only)" "false" "non-docs push docs_only"
-    assert_eq "$(kv "$out" plan_scope)" "full" "non-docs push must always be full"
+    assert_eq "$(kv "$out" plan_scope)" "full" "non-docs push runs full core suite"
     assert_eq "$(kv "$out" expected_go_jobs)" "11" "non-docs push expected_go_jobs"
-    assert_eq "$(kv "$out" expected_contract_jobs)" "21" "non-docs push expected_contract_jobs"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "18" "web-only main push skips mobile native & drive (18/22)"
+    assert_eq "$(kv "$out" run_mobile_native_ios)" "false" "web-only main push skips mobile-native-ios"
+    assert_eq "$(kv "$out" run_mobile_native_android)" "false" "web-only main push skips mobile-native-android"
+    assert_eq "$(kv "$out" run_drive_checks)" "false" "web-only main push skips drive-checks"
+    assert_eq "$(kv "$out" run_drive_macos_checks)" "false" "web-only main push skips drive-macos-checks"
     assert_eq "$(kv "$out" expected_e2e_shards)" "10" "non-docs push expected_e2e_shards"
     assert_eq "$(kv "$out" shadow_mode_active)" "false" "push never activates shadow mode"
     assert_eq "$(kv "$out" go_rest_packages)" "" "full push runs all go-rest packages"
     assert_eq "$(kv "$out" e2e_specs)" "" "full push runs all e2e specs"
 
-    # Docs-only commit on non-fast-path events -> STILL FULL (never docs-only)!
+    # Non-docs push touching Drive Linux enables drive-checks (19/22) while still skipping macOS/mobile native.
+    before_sha=$(git -C "$repo" rev-parse HEAD)
+    printf '// drive push\n' >>"$repo/drive/crates/core/src/lib.rs"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "drive linux push on main"
+    out=$("$script" --repo "$repo" --event push --before "$before_sha" --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "main push drive linux"
+    assert_eq "$(kv "$out" expected_go_jobs)" "11"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "19"
+    assert_eq "$(kv "$out" run_drive_checks)" "true"
+    assert_eq "$(kv "$out" run_drive_macos_checks)" "false"
+    assert_eq "$(kv "$out" run_mobile_native_ios)" "false"
+    assert_eq "$(kv "$out" run_mobile_native_android)" "false"
+
+    # Non-docs push touching ci.yml enables all 4 gated jobs (22/22).
+    before_sha=$(git -C "$repo" rev-parse HEAD)
+    printf '# ci tweak\n' >>"$repo/.github/workflows/ci.yml"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "ci workflow push on main"
+    out=$("$script" --repo "$repo" --event push --before "$before_sha" --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "main push ci.yml"
+    assert_eq "$(kv "$out" expected_go_jobs)" "11"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "22"
+    assert_eq "$(kv "$out" run_drive_checks)" "true"
+    assert_eq "$(kv "$out" run_drive_macos_checks)" "true"
+    assert_eq "$(kv "$out" run_mobile_native_ios)" "true"
+    assert_eq "$(kv "$out" run_mobile_native_android)" "true"
+
+    # Docs-only commit on non-fast-path events -> STILL FULL (all 22 contract jobs unconditionally)!
     before_sha=$(git -C "$repo" rev-parse HEAD)
     printf 'doc tweak\n' >>"$repo/README.md"
     git -C "$repo" add -A
@@ -537,11 +638,15 @@ test_push_to_main_workflow_dispatch_and_unresolvable_base_always_full() {
         assert_eq "$(kv "$out" docs_only)" "false" "event '$ev' never fast-paths docs"
         assert_eq "$(kv "$out" plan_scope)" "full" "event '$ev' is always full"
         assert_eq "$(kv "$out" expected_go_jobs)" "11" "event '$ev' go jobs"
-        assert_eq "$(kv "$out" expected_contract_jobs)" "21" "event '$ev' contract jobs"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "22" "event '$ev' contract jobs"
         assert_eq "$(kv "$out" expected_e2e_shards)" "10" "event '$ev' e2e shards"
+        assert_eq "$(kv "$out" run_mobile_native_ios)" "true"
+        assert_eq "$(kv "$out" run_mobile_native_android)" "true"
+        assert_eq "$(kv "$out" run_drive_checks)" "true"
+        assert_eq "$(kv "$out" run_drive_macos_checks)" "true"
     done
 
-    # Bad BEFORE_SHA (missing, SHA-1/SHA-256 zeros, unknown, symbolic, option-like) -> fail-closed FULL.
+    # Bad BEFORE_SHA (missing, SHA-1/SHA-256 zeros, unknown, symbolic, option-like) -> fail-closed FULL (22).
     local bad_before
     for bad_before in \
         "" \
@@ -555,10 +660,10 @@ test_push_to_main_workflow_dispatch_and_unresolvable_base_always_full() {
         assert_eq "$(kv "$out" docs_only)" "false" "bad BEFORE_SHA must not be docs_only"
         assert_eq "$(kv "$out" plan_scope)" "full" "bad BEFORE_SHA must fail closed to full"
         assert_eq "$(kv "$out" expected_go_jobs)" "11"
-        assert_eq "$(kv "$out" expected_contract_jobs)" "21"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "22"
     done
 
-    # Valid commit that is NOT an ancestor of HEAD (e.g., force-push) -> fail-closed FULL.
+    # Valid commit that is NOT an ancestor of HEAD (e.g., force-push) -> fail-closed FULL (22).
     git -C "$repo" checkout -q -b side "$before_sha"
     printf 'side doc\n' >>"$repo/README.md"
     git -C "$repo" add -A
@@ -572,7 +677,7 @@ test_push_to_main_workflow_dispatch_and_unresolvable_base_always_full() {
     assert_eq "$(kv "$out" docs_only)" "false" "non-ancestor BEFORE_SHA must not be docs_only"
     assert_eq "$(kv "$out" plan_scope)" "full" "non-ancestor BEFORE_SHA must fail closed to full"
     assert_eq "$(kv "$out" expected_go_jobs)" "11"
-    assert_eq "$(kv "$out" expected_contract_jobs)" "21"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "22"
 
     local head_sha
     head_sha=$(git -C "$repo" rev-parse HEAD)
@@ -580,9 +685,9 @@ test_push_to_main_workflow_dispatch_and_unresolvable_base_always_full() {
     assert_plan_invariants "$out" "empty push diff"
     assert_eq "$(kv "$out" plan_scope)" "full" "empty diff must fail closed to full"
     assert_eq "$(kv "$out" expected_go_jobs)" "11"
-    assert_eq "$(kv "$out" expected_contract_jobs)" "21"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "22"
 
-    # Root commit on pull_request (missing HEAD^1) -> fail-closed FULL.
+    # Root commit on pull_request (missing HEAD^1) -> fail-closed FULL (22).
     local root_repo="$scratch/$current/root-only"
     new_repo "$root_repo"
     out=$("$script" --repo "$root_repo" --event pull_request --selection-mode enforce 2>/dev/null)
@@ -590,18 +695,18 @@ test_push_to_main_workflow_dispatch_and_unresolvable_base_always_full() {
     assert_eq "$(kv "$out" docs_only)" "false" "root commit PR must not be docs_only"
     assert_eq "$(kv "$out" plan_scope)" "full" "root commit PR without HEAD^1 must fail closed to full"
     assert_eq "$(kv "$out" expected_go_jobs)" "11"
-    assert_eq "$(kv "$out" expected_contract_jobs)" "21"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "22"
 
-    # Empty commit on pull_request -> fail-closed FULL.
+    # Empty commit on pull_request -> fail-closed FULL (22).
     git -C "$root_repo" commit -q --allow-empty -m "empty PR commit"
     out=$("$script" --repo "$root_repo" --event pull_request --selection-mode enforce 2>/dev/null)
     assert_plan_invariants "$out" "empty PR commit"
     assert_eq "$(kv "$out" docs_only)" "false" "empty PR commit must not be docs_only"
     assert_eq "$(kv "$out" plan_scope)" "full" "empty PR commit must fail closed to full"
     assert_eq "$(kv "$out" expected_go_jobs)" "11"
-    assert_eq "$(kv "$out" expected_contract_jobs)" "21"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "22"
 
-    # Non-git directory and missing directory -> fail-closed FULL.
+    # Non-git directory and missing directory -> fail-closed FULL (22).
     local non_git="$scratch/$current/not-a-repo"
     mkdir -p "$non_git"
     out=$("$script" --repo "$non_git" --event pull_request --selection-mode enforce 2>/dev/null)
@@ -609,13 +714,13 @@ test_push_to_main_workflow_dispatch_and_unresolvable_base_always_full() {
     assert_eq "$(kv "$out" docs_only)" "false" "non-git directory must not be docs_only"
     assert_eq "$(kv "$out" plan_scope)" "full" "non-git directory must fail closed to full"
     assert_eq "$(kv "$out" expected_go_jobs)" "11"
-    assert_eq "$(kv "$out" expected_contract_jobs)" "21"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "22"
 
     out=$("$script" --repo "$scratch/$current/missing-dir" --event pull_request --selection-mode enforce 2>/dev/null)
     assert_plan_invariants "$out" "missing repo"
     assert_eq "$(kv "$out" plan_scope)" "full" "missing repo must fail closed to full"
     assert_eq "$(kv "$out" expected_go_jobs)" "11"
-    assert_eq "$(kv "$out" expected_contract_jobs)" "21"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "22"
 }
 
 test_single_pillar_web_pr_shadow_and_enforce() {
@@ -649,7 +754,8 @@ test_single_pillar_web_pr_shadow_and_enforce() {
     assert_eq "$(kv "$enforce_out" run_mobile_checks)" "false"
     assert_eq "$(kv "$enforce_out" run_mobile_unit)" "false"
     assert_eq "$(kv "$enforce_out" run_mobile_integration)" "false"
-    assert_eq "$(kv "$enforce_out" run_mobile_native_tests)" "false"
+    assert_eq "$(kv "$enforce_out" run_mobile_native_ios)" "false"
+    assert_eq "$(kv "$enforce_out" run_mobile_native_android)" "false"
     assert_eq "$(kv "$enforce_out" run_drive_checks)" "false"
     assert_eq "$(kv "$enforce_out" run_drive_macos_checks)" "false"
 
@@ -673,17 +779,22 @@ test_single_pillar_web_pr_shadow_and_enforce() {
     assert_eq "$(kv "$enforce_out" e2e_matrix)" "[1,2,3]" "notes web PR e2e_matrix"
     assert_eq "$(kv "$enforce_out" expected_contract_jobs)" "6" "build-binaries + contract-web + contract-checks + 3 e2e = 6"
 
-    # Shadow mode (default): executes FULL suite (11/21/10) while recording
-    # exact enforce selection in shadow_* outputs, untruncated shadow JSON, and Markdown summary.
+    # Shadow mode (default): executes full core suite (11 Go / 18 core Contract / 10 E2E)
+    # while genuinely skipping unrelated mobile native and Drive jobs AND excluding them
+    # from shadow_would_skip_jobs!
     local shadow_out summary_file shadow_json
     summary_file="$scratch/$current-summary.md"
     shadow_json="$scratch/$current-shadow/shadow-plan.json"
     shadow_out=$("$script" --repo "$repo" --event pull_request --summary-file "$summary_file" --shadow-plan-out "$shadow_json" 2>/dev/null)
     assert_plan_invariants "$shadow_out" "web notes shadow"
     assert_eq "$(kv "$shadow_out" selection_mode)" "shadow" "default mode is shadow"
-    assert_eq "$(kv "$shadow_out" plan_scope)" "full" "shadow executes full suite"
+    assert_eq "$(kv "$shadow_out" plan_scope)" "full" "shadow executes full core suite"
     assert_eq "$(kv "$shadow_out" expected_go_jobs)" "11" "shadow executes 11 go jobs"
-    assert_eq "$(kv "$shadow_out" expected_contract_jobs)" "21" "shadow executes 21 contract jobs"
+    assert_eq "$(kv "$shadow_out" expected_contract_jobs)" "18" "shadow skips unrelated native/drive (18/22 contract jobs)"
+    assert_eq "$(kv "$shadow_out" run_mobile_native_ios)" "false" "shadow genuinely skips unrelated mobile-native-ios"
+    assert_eq "$(kv "$shadow_out" run_mobile_native_android)" "false" "shadow genuinely skips unrelated mobile-native-android"
+    assert_eq "$(kv "$shadow_out" run_drive_checks)" "false" "shadow genuinely skips unrelated drive-checks"
+    assert_eq "$(kv "$shadow_out" run_drive_macos_checks)" "false" "shadow genuinely skips unrelated drive-macos-checks"
     assert_eq "$(kv "$shadow_out" expected_e2e_shards)" "10" "shadow executes 10 e2e shards"
     assert_eq "$(kv "$shadow_out" e2e_specs)" "" "shadow executes all e2e specs"
     assert_eq "$(kv "$shadow_out" shadow_mode_active)" "true"
@@ -694,7 +805,10 @@ test_single_pillar_web_pr_shadow_and_enforce() {
     assert_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "go-vet"
     assert_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "go-app"
     assert_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "mobile-checks"
-    assert_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "drive-checks"
+    assert_not_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "drive-checks" "genuinely skipped drive-checks excluded from shadow_would_skip_jobs"
+    assert_not_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "drive-macos-checks" "genuinely skipped drive-macos-checks excluded from shadow_would_skip_jobs"
+    assert_not_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "mobile-native-ios" "genuinely skipped mobile-native-ios excluded from shadow_would_skip_jobs"
+    assert_not_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "mobile-native-android" "genuinely skipped mobile-native-android excluded from shadow_would_skip_jobs"
     assert_contains "$(cat "$summary_file")" "Shadow"
     assert_contains "$(cat "$summary_file")" "go-app"
     python3 -I - "$shadow_json" <<'PY' || fail "shadow-plan.json verification failed"
@@ -704,12 +818,39 @@ with open(sys.argv[1], "r", encoding="utf-8") as fh:
 assert doc["shadow_mode_active"] is True
 assert doc["shadow_scope"] == "focused"
 assert "go-app" in doc["would_skip_jobs"]
+for skipped in ("drive-checks", "drive-macos-checks", "mobile-native-ios", "mobile-native-android"):
+    assert skipped not in doc["would_skip_jobs"], f"{skipped} should not be in would_skip_jobs"
 assert doc["go_rest_planned"] is False
 assert doc["e2e_planned"] is True
 assert doc["e2e_all"] is False
 assert "e2e/notes.e2e.ts" in doc["e2e_specs"]
 assert "e2e/calendar.e2e.ts" not in doc["e2e_specs"]
 PY
+
+    # web/src/settings/** and web/src/account/** match ALL split settings*.e2e.ts specs via wildcard!
+    local settings_base settings_out account_out
+    settings_base=$(git -C "$repo" rev-parse HEAD)
+    printf '// settings tweak\n' >>"$repo/web/src/settings/general.tsx"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "settings tweak"
+    settings_out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$settings_out" "web settings enforce"
+    assert_contains "$(kv "$settings_out" e2e_specs)" "e2e/settings.e2e.ts"
+    assert_contains "$(kv "$settings_out" e2e_specs)" "e2e/settings-phone-surfaces-admin.e2e.ts"
+    assert_contains "$(kv "$settings_out" e2e_specs)" "e2e/settings-phone-surfaces-apps.e2e.ts"
+    assert_contains "$(kv "$settings_out" e2e_specs)" "e2e/settings-phone-surfaces-settings.e2e.ts"
+    git -C "$repo" reset -q --hard "$settings_base"
+
+    printf '// account tweak\n' >>"$repo/web/src/account/profile.tsx"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "account tweak"
+    account_out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$account_out" "web account enforce"
+    assert_contains "$(kv "$account_out" e2e_specs)" "e2e/settings.e2e.ts"
+    assert_contains "$(kv "$account_out" e2e_specs)" "e2e/settings-phone-surfaces-admin.e2e.ts"
+    assert_contains "$(kv "$account_out" e2e_specs)" "e2e/settings-phone-surfaces-apps.e2e.ts"
+    assert_contains "$(kv "$account_out" e2e_specs)" "e2e/settings-phone-surfaces-settings.e2e.ts"
+    git -C "$repo" reset -q --hard "$settings_base"
 
     # web/src/components/** expands to full E2E (10 shards, e2e_specs="") while skipping Go.
     git -C "$repo" checkout -q -b pr-web-components
@@ -791,13 +932,17 @@ PY
     assert_eq "$(kv "$e2e_out" expected_contract_jobs)" "$((4 + $(kv "$e2e_out" e2e_shards)))"
     git -C "$repo" reset -q --hard "$e2e_base"
 
-    # Off mode: executes full suite without shadow recording.
+    # Off mode: executes full core suite without shadow recording, still gating unrelated native/drive off (18/22).
     local off_out
     off_out=$("$script" --repo "$repo" --event pull_request --selection-mode off 2>/dev/null)
     assert_plan_invariants "$off_out" "web notes off"
     assert_eq "$(kv "$off_out" plan_scope)" "full"
     assert_eq "$(kv "$off_out" expected_go_jobs)" "11"
-    assert_eq "$(kv "$off_out" expected_contract_jobs)" "21"
+    assert_eq "$(kv "$off_out" expected_contract_jobs)" "18"
+    assert_eq "$(kv "$off_out" run_mobile_native_ios)" "false"
+    assert_eq "$(kv "$off_out" run_mobile_native_android)" "false"
+    assert_eq "$(kv "$off_out" run_drive_checks)" "false"
+    assert_eq "$(kv "$off_out" run_drive_macos_checks)" "false"
     assert_eq "$(kv "$off_out" shadow_mode_active)" "false"
 }
 
@@ -900,7 +1045,7 @@ test_single_pillar_mobile_pr_variants() {
     local base_sha out
     base_sha=$(git -C "$repo" rev-parse HEAD)
 
-    # 1. Mobile JS-only PR (mobile/src/**) -> skips Go, Web/E2E, Drive, and mobile-native-tests.
+    # 1. Mobile JS-only PR (mobile/src/**) -> skips Go, Web/E2E, Drive, and both mobile native jobs.
     printf '// inbox tweak\n' >>"$repo/mobile/src/screens/Inbox.tsx"
     git -C "$repo" add -A
     git -C "$repo" commit -q -m "mobile screen tweak"
@@ -913,32 +1058,90 @@ test_single_pillar_mobile_pr_variants() {
     assert_eq "$(kv "$out" mobile_unit_shards)" "2"
     assert_eq "$(kv "$out" run_build_binaries)" "true"
     assert_eq "$(kv "$out" run_mobile_integration)" "true"
-    assert_eq "$(kv "$out" run_mobile_native_tests)" "false"
+    assert_eq "$(kv "$out" run_mobile_native_ios)" "false"
+    assert_eq "$(kv "$out" run_mobile_native_android)" "false"
     assert_eq "$(kv "$out" run_drive_macos_checks)" "false"
     assert_eq "$(kv "$out" run_e2e)" "false"
     assert_eq "$(kv "$out" expected_contract_jobs)" "5"
     git -C "$repo" reset -q --hard "$base_sha"
 
-    # 2. Mobile plugin/native change (non-shared module) -> adds mobile-native-tests without drive-macos-checks.
-    printf '// plugin tweak\n' >>"$repo/mobile/plugins/withWidget.js"
-    git -C "$repo" add -A
-    git -C "$repo" commit -q -m "mobile plugin tweak"
-    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
-    assert_plan_invariants "$out" "mobile plugin enforce"
-    assert_eq "$(kv "$out" run_mobile_native_tests)" "true"
-    assert_eq "$(kv "$out" run_drive_macos_checks)" "false"
-    assert_eq "$(kv "$out" expected_contract_jobs)" "6"
-    git -C "$repo" reset -q --hard "$base_sha"
+    # 2. Shared native trigger (plugin, app.config, identity manifest, scripts, shared module config/src)
+    #    -> runs BOTH mobile-native-ios and mobile-native-android without drive-macos-checks.
+    local shared_native
+    for shared_native in \
+        "mobile/plugins/withWidget.js" \
+        "mobile/app.config.ts" \
+        "mobile/identity.manifest.json" \
+        "mobile/scripts/check-prebuilt-manifest.mjs" \
+        "mobile/scripts/release-mobile.sh" \
+        "mobile/modules/outpost-push/expo-module.config.json" \
+        "mobile/modules/outpost-push/src/index.ts"; do
+        printf '// shared native tweak %s\n' "$shared_native" >>"$repo/$shared_native"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "touch $shared_native"
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "shared native $shared_native"
+        assert_eq "$(kv "$out" run_mobile_native_ios)" "true" "$shared_native must enable mobile-native-ios"
+        assert_eq "$(kv "$out" run_mobile_native_android)" "true" "$shared_native must enable mobile-native-android"
+        assert_eq "$(kv "$out" run_drive_macos_checks)" "false" "$shared_native must not enable drive-macos-checks"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "7" "$shared_native contract count"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
 
-    # 3. Shared Swift module (outpost-auth-store) -> adds BOTH mobile-native-tests and drive-macos-checks!
-    printf '// swift auth tweak\n' >>"$repo/mobile/modules/outpost-auth-store/ios/Auth.swift"
-    git -C "$repo" add -A
-    git -C "$repo" commit -q -m "shared swift module tweak"
-    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
-    assert_plan_invariants "$out" "mobile shared swift enforce"
-    assert_eq "$(kv "$out" run_mobile_native_tests)" "true"
-    assert_eq "$(kv "$out" run_drive_macos_checks)" "true"
-    assert_eq "$(kv "$out" expected_contract_jobs)" "7"
+    # 3. iOS-only module paths (non-shared) -> mobile-native-ios ONLY (skips Android & Drive macOS).
+    local ios_only
+    for ios_only in \
+        "mobile/modules/outpost-push/ios/Push.swift" \
+        "mobile/modules/outpost-app-icon/ios/Icon.swift"; do
+        printf '// ios tweak\n' >>"$repo/$ios_only"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "touch $ios_only"
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "ios-only $ios_only"
+        assert_eq "$(kv "$out" run_mobile_native_ios)" "true" "$ios_only must enable mobile-native-ios"
+        assert_eq "$(kv "$out" run_mobile_native_android)" "false" "$ios_only must skip mobile-native-android"
+        assert_eq "$(kv "$out" run_drive_macos_checks)" "false" "$ios_only must skip drive-macos-checks"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "6"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # 4. Android-only module paths -> mobile-native-android ONLY (skips macOS iOS & Drive macOS).
+    local android_only
+    for android_only in \
+        "mobile/modules/outpost-push/android/Push.kt" \
+        "mobile/modules/outpost-documents-provider/android/Docs.kt" \
+        "mobile/modules/outpost-documents-provider/src/index.ts"; do
+        printf '// android tweak\n' >>"$repo/$android_only"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "touch $android_only"
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "android-only $android_only"
+        assert_eq "$(kv "$out" run_mobile_native_ios)" "false" "$android_only must skip mobile-native-ios"
+        assert_eq "$(kv "$out" run_mobile_native_android)" "true" "$android_only must enable mobile-native-android"
+        assert_eq "$(kv "$out" run_drive_macos_checks)" "false" "$android_only must skip drive-macos-checks"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "6"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # 5. Shared Swift module paths (outpost-auth-store/ios, outpost-file-provider, Packages)
+    #    -> mobile-native-ios AND drive-macos-checks, while skipping Android!
+    local shared_swift
+    for shared_swift in \
+        "mobile/modules/outpost-auth-store/ios/Auth.swift" \
+        "mobile/modules/outpost-file-provider/ios/FP.swift" \
+        "mobile/modules/outpost-file-provider/src/index.ts" \
+        "mobile/modules/Packages/OutpostAuthStoreCore/Core.swift"; do
+        printf '// swift shared tweak\n' >>"$repo/$shared_swift"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "touch $shared_swift"
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "shared swift $shared_swift"
+        assert_eq "$(kv "$out" run_mobile_native_ios)" "true" "$shared_swift must enable mobile-native-ios"
+        assert_eq "$(kv "$out" run_mobile_native_android)" "false" "$shared_swift must skip mobile-native-android"
+        assert_eq "$(kv "$out" run_drive_macos_checks)" "true" "$shared_swift must enable drive-macos-checks"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "7"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
 }
 
 test_single_pillar_drive_and_scripts_prs() {
@@ -983,7 +1186,7 @@ test_single_pillar_drive_and_scripts_prs() {
     assert_eq "$(kv "$out" expected_contract_jobs)" "1"
     git -C "$repo" reset -q --hard "$base_sha"
 
-    # 4. Shared CI planner script (scripts/ci-plan) -> fail-closed FULL.
+    # 4. Shared CI planner script (scripts/ci-plan) -> fail-closed FULL (all 22 contract jobs).
     printf '# planner tweak\n' >>"$repo/scripts/ci-plan"
     git -C "$repo" add -A
     git -C "$repo" commit -q -m "ci-plan tweak"
@@ -991,7 +1194,7 @@ test_single_pillar_drive_and_scripts_prs() {
     assert_plan_invariants "$out" "ci-plan script fail-closed"
     assert_eq "$(kv "$out" plan_scope)" "full"
     assert_eq "$(kv "$out" expected_go_jobs)" "11"
-    assert_eq "$(kv "$out" expected_contract_jobs)" "21"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "22"
     assert_eq "$(kv "$out" expected_e2e_shards)" "10"
 }
 
@@ -1001,31 +1204,55 @@ test_shared_plumbing_and_unmapped_paths_fail_closed() {
     local base_sha p out
     base_sha=$(git -C "$repo" rev-parse HEAD)
 
-    for p in \
-        "internal/auth/auth.go" \
-        "internal/db/migrations/00002_next.sql" \
-        "internal/httpapi/api.go" \
-        "internal/httpx/mw.go" \
-        "internal/config/config.go" \
-        "internal/sse/hub.go" \
-        "internal/sync/delta.go" \
-        "cmd/outpost/main.go" \
-        "api/openapi.json" \
-        "packages/api-client/src/index.ts" \
-        "go.mod" \
-        "go.sum" \
-        "web/package.json" \
-        "mobile/package.json" \
-        "mobile/package-lock.json" \
-        "drive/Cargo.toml" \
-        "drive/Cargo.lock" \
-        "drive/crates/core/Cargo.toml" \
-        "Makefile" \
-        ".github/workflows/ci.yml" \
-        ".node-version" \
-        "foo/bar.txt" \
-        "web/src/mystery/page.tsx" \
-        "internal/brandnewpkg/new.go"; do
+    # Shared plumbing / unmapped paths always fail closed on the core Go/Web/E2E/Mobile JS
+    # suite (11 Go jobs + 18 core Contract jobs), while gating mobile-native-{ios,android}
+    # and drive-{checks,macos-checks} by exact path lists across off/shadow/enforce/push.
+    # Format: path|ios|android|drive_linux|drive_macos
+    local spec want_ios want_android want_drive want_drive_macos want_contract
+    for spec in \
+        "internal/auth/auth.go|false|false|true|true" \
+        "internal/db/migrations/00002_next.sql|false|false|true|true" \
+        "internal/db/queries/drive.sql|false|false|true|true" \
+        "internal/httpapi/api.go|false|false|false|false" \
+        "internal/httpapi/drive_files.go|false|false|true|true" \
+        "internal/httpapi/devices_list.go|false|false|true|true" \
+        "internal/httpapi/oauth_token.go|false|false|true|true" \
+        "internal/httpapi/mobile_protocol.go|false|false|true|true" \
+        "internal/httpapi/shares_public.go|false|false|true|true" \
+        "internal/httpapi/meta.go|false|false|true|true" \
+        "internal/httpapi/preferences.go|false|false|true|true" \
+        "internal/httpx/mw.go|false|false|false|false" \
+        "internal/httpx/idempotency.go|false|false|true|true" \
+        "internal/config/config.go|false|false|false|false" \
+        "internal/sse/hub.go|false|false|true|true" \
+        "internal/sync/delta.go|false|false|true|true" \
+        "cmd/outpost/main.go|false|false|true|true" \
+        "api/openapi.json|false|false|true|true" \
+        "packages/api-client/src/index.ts|false|false|false|false" \
+        "go.mod|false|false|true|true" \
+        "go.sum|false|false|true|true" \
+        "web/package.json|false|false|false|false" \
+        "mobile/package.json|true|true|false|false" \
+        "mobile/package-lock.json|true|true|false|false" \
+        "drive/Cargo.toml|false|false|true|false" \
+        "drive/Cargo.lock|false|false|true|false" \
+        "drive/crates/core/Cargo.toml|false|false|true|false" \
+        "LICENSE|false|false|true|true" \
+        "NOTICE|false|false|true|true" \
+        "notices/THIRD_PARTY_NOTICES.txt|false|false|true|true" \
+        "Makefile|false|false|true|true" \
+        ".github/workflows/ci.yml|true|true|true|true" \
+        ".node-version|false|true|false|false" \
+        "foo/bar.txt|false|false|false|false" \
+        "web/src/mystery/page.tsx|false|false|false|false" \
+        "internal/brandnewpkg/new.go|false|false|false|false"; do
+        IFS='|' read -r p want_ios want_android want_drive want_drive_macos <<<"$spec"
+        want_contract=18
+        [[ $want_ios == true ]] && want_contract=$((want_contract + 1))
+        [[ $want_android == true ]] && want_contract=$((want_contract + 1))
+        [[ $want_drive == true ]] && want_contract=$((want_contract + 1))
+        [[ $want_drive_macos == true ]] && want_contract=$((want_contract + 1))
+
         mkdir -p "$repo/$(dirname -- "$p")"
         printf '// change %s\n' "$p" >>"$repo/$p"
         git -C "$repo" add -A
@@ -1033,9 +1260,13 @@ test_shared_plumbing_and_unmapped_paths_fail_closed() {
 
         out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
         assert_plan_invariants "$out" "fail-closed $p (enforce)"
-        assert_eq "$(kv "$out" plan_scope)" "full" "'$p' must force full scope in enforce mode"
+        assert_eq "$(kv "$out" plan_scope)" "full" "'$p' must force full core scope in enforce mode"
         assert_eq "$(kv "$out" expected_go_jobs)" "11" "'$p' expected_go_jobs"
-        assert_eq "$(kv "$out" expected_contract_jobs)" "21" "'$p' expected_contract_jobs"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "$want_contract" "'$p' expected_contract_jobs"
+        assert_eq "$(kv "$out" run_mobile_native_ios)" "$want_ios" "'$p' run_mobile_native_ios"
+        assert_eq "$(kv "$out" run_mobile_native_android)" "$want_android" "'$p' run_mobile_native_android"
+        assert_eq "$(kv "$out" run_drive_checks)" "$want_drive" "'$p' run_drive_checks"
+        assert_eq "$(kv "$out" run_drive_macos_checks)" "$want_drive_macos" "'$p' run_drive_macos_checks"
         assert_eq "$(kv "$out" expected_e2e_shards)" "10" "'$p' expected_e2e_shards"
         assert_eq "$(kv "$out" go_rest_packages)" "" "'$p' must run all go-rest packages"
         assert_eq "$(kv "$out" e2e_specs)" "" "'$p' must run all e2e specs"
@@ -1043,6 +1274,7 @@ test_shared_plumbing_and_unmapped_paths_fail_closed() {
         out=$("$script" --repo "$repo" --event pull_request --selection-mode shadow 2>/dev/null)
         assert_plan_invariants "$out" "fail-closed $p (shadow)"
         assert_eq "$(kv "$out" shadow_scope)" "full" "'$p' shadow_scope must also be full"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "$want_contract" "'$p' shadow expected_contract_jobs"
         assert_eq "$(kv "$out" shadow_would_skip_jobs)" "" "'$p' shadow_would_skip_jobs must be empty"
 
         git -C "$repo" reset -q --hard "$base_sha"
@@ -1092,7 +1324,7 @@ PY
     "$script" --help >/dev/null 2>&1 || status=$?
     assert_eq "$status" "0" "--help must exit 0"
 
-    # Simulated git diff failure -> fail closed to FULL (11/21/10), never docs-only or empty.
+    # Simulated git diff failure -> fail closed to FULL (11/22/10), never docs-only or empty.
     local fake_bin="$scratch/$current/fake-bin"
     mkdir -p "$fake_bin"
     local real_git
@@ -1115,7 +1347,7 @@ EOF
     assert_eq "$(kv "$fail_out" docs_only)" "false"
     assert_eq "$(kv "$fail_out" plan_scope)" "full"
     assert_eq "$(kv "$fail_out" expected_go_jobs)" "11"
-    assert_eq "$(kv "$fail_out" expected_contract_jobs)" "21"
+    assert_eq "$(kv "$fail_out" expected_contract_jobs)" "22"
     assert_eq "$(kv "$fail_out" expected_e2e_shards)" "10"
 
     # Empty CI_PR_SELECTION_MODE env var (as on fork PRs without repo vars) defaults to shadow.
@@ -1124,7 +1356,7 @@ EOF
     assert_plan_invariants "$fork_out" "empty selection mode default"
     assert_eq "$(kv "$fork_out" selection_mode)" "shadow"
 
-    # Non-UTF-8 path in git diff must fail closed to FULL without crashing on encoding.
+    # Non-UTF-8 path in git diff must fail closed to FULL (11/22/10) without crashing on encoding.
     local fake_nonutf8="$scratch/$current/fake-nonutf8"
     mkdir -p "$fake_nonutf8"
     cat >"$fake_nonutf8/git" <<EOF
@@ -1144,7 +1376,7 @@ EOF
     assert_eq "$(kv "$nonutf8_out" docs_only)" "false"
     assert_eq "$(kv "$nonutf8_out" plan_scope)" "full"
     assert_eq "$(kv "$nonutf8_out" expected_go_jobs)" "11"
-    assert_eq "$(kv "$nonutf8_out" expected_contract_jobs)" "21"
+    assert_eq "$(kv "$nonutf8_out" expected_contract_jobs)" "22"
     assert_eq "$(kv "$nonutf8_out" expected_e2e_shards)" "10"
 
     # Real repo smoke test on workflow_dispatch AND full E2E spec coverage check
@@ -1154,10 +1386,126 @@ EOF
     assert_plan_invariants "$real_out" "real repo workflow_dispatch"
     assert_eq "$(kv "$real_out" plan_scope)" "full"
     assert_eq "$(kv "$real_out" expected_go_jobs)" "11"
-    assert_eq "$(kv "$real_out" expected_contract_jobs)" "21"
+    assert_eq "$(kv "$real_out" expected_contract_jobs)" "22"
     assert_eq "$(kv "$real_out" expected_e2e_shards)" "10"
 
     "$script" --check-e2e-coverage --repo "$root" >/dev/null || fail "real repo E2E coverage check failed"
+}
+
+test_dynamic_shard_sizing_uses_manifest_median_and_no_manifest_fallback() {
+    local repo="$scratch/$current"
+    new_repo "$repo"
+    local base_sha out
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+
+    # 1. E2E high even-count median (250.0 from [100, 200, 300, 400]):
+    #    2 newly added specs + 7 cross-pillar specs = 9 unmeasured specs
+    #    -> 9 * 250 = 2250 -> ceil(2250/400) = 6 shards
+    #    (old fixed default 35.0 would have produced ceil(315/400) = 1 shard).
+    cat >"$repo/scripts/ci-weights/e2e.tsv" <<'EOF'
+e2e/notes.e2e.ts	100.0
+e2e/calendar.e2e.ts	200.0
+e2e/mail.e2e.ts	300.0
+e2e/drive.e2e.ts	400.0
+EOF
+    git -C "$repo" add scripts/ci-weights/e2e.tsv
+    git -C "$repo" commit -q -m "set high-median e2e weights"
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+
+    printf "test('new b', () => {});\n" >"$repo/web/e2e/brand-new-b.e2e.ts"
+    printf "test('new a', () => {});\n" >"$repo/web/e2e/brand-new-a.e2e.ts"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "add two unmeasured e2e specs"
+
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "e2e high median"
+    assert_eq "$(kv "$out" e2e_specs)" \
+        "e2e/brand-new-a.e2e.ts,e2e/brand-new-b.e2e.ts,e2e/drafts.e2e.ts,e2e/pillar-switcher.e2e.ts,e2e/shell-rail.e2e.ts,e2e/ui-kit.e2e.ts,e2e/unified-search.e2e.ts,e2e/universal-create.e2e.ts,e2e/workspace-header.e2e.ts" \
+        "e2e_specs sorted alphabetically"
+    assert_eq "$(kv "$out" e2e_shards)" "6" "9 unmeasured specs at median 250s -> ceil(2250/400)=6 shards"
+    assert_eq "$(kv "$out" e2e_matrix)" "[1,2,3,4,5,6]"
+
+    # 2. E2E low odd-count median (10.0 from [5, 10, 20]):
+    #    6 newly added specs + 7 cross-pillar specs = 13 unmeasured specs
+    #    -> 13 * 10 = 130 <= 400 -> 1 shard
+    #    (old fixed default 35.0 would have produced ceil(455/400) = 2 shards).
+    git -C "$repo" reset -q --hard "$base_sha"
+    cat >"$repo/scripts/ci-weights/e2e.tsv" <<'EOF'
+e2e/notes.e2e.ts	5.0
+e2e/calendar.e2e.ts	10.0
+e2e/mail.e2e.ts	20.0
+EOF
+    git -C "$repo" add scripts/ci-weights/e2e.tsv
+    git -C "$repo" commit -q -m "set low-median e2e weights"
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+
+    local idx
+    for idx in 01 02 03 04 05 06; do
+        printf "test('new %s', () => {});\n" "$idx" >"$repo/web/e2e/unmeasured-${idx}.e2e.ts"
+    done
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "add 6 unmeasured e2e specs"
+
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "e2e low median"
+    assert_eq "$(kv "$out" e2e_shards)" "1" "13 unmeasured specs at median 10s -> ceil(130/400)=1 shard"
+    assert_eq "$(kv "$out" e2e_matrix)" "[1]"
+
+    # 3. Go-rest even-count median (250.0 from [100, 200, 300, 400]):
+    #    4 unmeasured affected packages (auditaction, tasks, tasksconsumer, taskstop)
+    #    -> 4 * 250 = 1000 -> ceil(1000/450) = 3 shards
+    #    (old fixed default 20.0 would have produced ceil(80/450) = 1 shard).
+    git -C "$repo" reset -q --hard "$base_sha"
+    cat >"$repo/scripts/ci-weights/go-rest.tsv" <<'EOF'
+example.test/outpost/internal/unrelated	100.0
+example.test/outpost/internal/contacts	200.0
+example.test/outpost/internal/mail	300.0
+example.test/outpost/internal/stale	400.0
+EOF
+    git -C "$repo" add scripts/ci-weights/go-rest.tsv
+    git -C "$repo" commit -q -m "set high-median go-rest weights"
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+
+    printf 'package tasks\nfunc Value() int { return 9 }\n' >"$repo/internal/tasks/tasks.go"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "touch tasks with unmeasured go-rest pkgs"
+
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "go-rest high median"
+    assert_eq "$(kv "$out" go_rest_packages)" \
+        "example.test/outpost/internal/auditaction,example.test/outpost/internal/tasks,example.test/outpost/internal/tasksconsumer,example.test/outpost/internal/taskstop" \
+        "go_rest_packages sorted alphabetically"
+    assert_eq "$(kv "$out" go_rest_shards)" "3" "4 unmeasured packages at median 250s -> ceil(1000/450)=3 shards"
+    assert_eq "$(kv "$out" go_rest_matrix)" "[1,2,3]"
+
+    # 4. No-manifest fallback: missing e2e.tsv and empty go-rest.tsv size shards
+    #    fail-closed to min(FULL_*_SHARDS, len(selected)) for round-robin.
+    git -C "$repo" reset -q --hard "$base_sha"
+    rm -f "$repo/scripts/ci-weights/e2e.tsv"
+    printf '# empty manifest\n\n' >"$repo/scripts/ci-weights/go-rest.tsv"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "remove e2e manifest and empty go-rest manifest"
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+
+    printf "test('nm a', () => {});\n" >"$repo/web/e2e/no-manifest-a.e2e.ts"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "add spec without e2e manifest"
+
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "e2e missing manifest fallback"
+    # 1 new spec + 7 cross-pillar specs = 8 specs -> min(10, 8) = 8 shards.
+    assert_eq "$(kv "$out" e2e_shards)" "8" "missing e2e manifest falls back to min(FULL_E2E_SHARDS, 8)=8 shards"
+    assert_eq "$(kv "$out" e2e_matrix)" "[1,2,3,4,5,6,7,8]"
+
+    git -C "$repo" reset -q --hard "$base_sha"
+    printf 'package tasks\nfunc Value() int { return 10 }\n' >"$repo/internal/tasks/tasks.go"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "touch tasks with empty go-rest manifest"
+
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "go-rest empty manifest fallback"
+    assert_eq "$(kv "$out" go_rest_shards)" "4" "empty go-rest manifest falls back to min(FULL_GO_REST_SHARDS, 4)=4 shards"
+    assert_eq "$(kv "$out" go_rest_matrix)" "[1,2,3,4]"
 }
 
 lint
@@ -1168,6 +1516,7 @@ run_case test_single_pillar_go_pr_keeps_full_go_app_and_narrows_go_rest
 run_case test_single_pillar_mobile_pr_variants
 run_case test_single_pillar_drive_and_scripts_prs
 run_case test_shared_plumbing_and_unmapped_paths_fail_closed
+run_case test_dynamic_shard_sizing_uses_manifest_median_and_no_manifest_fallback
 run_case test_outputs_json_and_cli_validation
 
 if ((failures > 0)); then

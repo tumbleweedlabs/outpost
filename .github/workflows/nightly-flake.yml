@@ -565,13 +565,26 @@ jobs:
           retention-days: 7
 
   # Chromium E2E scenarios in duration-balanced slices (scripts/e2e-shard),
-  # repeated with retries disabled and failure traces enabled. Consumes the
-  # prebuilt binaries from build-binaries; shard count comes from top-level
-  # env.NIGHTLY_E2E_SHARDS via setup.
+  # repeated with retries disabled and failure traces enabled. Runs inside the
+  # same version-pinned official Microsoft Playwright container as ci.yml,
+  # consumes the prebuilt binaries from build-binaries, and derives its shard
+  # count from top-level env.NIGHTLY_E2E_SHARDS via setup.
   e2e:
     name: e2e (${{ matrix.slice }}/${{ needs.setup.outputs.e2e_shards }})
     needs: [setup, build-binaries]
     runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      options: --shm-size=2g
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Recorded Node major bundled in mcr.microsoft.com/playwright:v1.65.1-noble
+      # (Ubuntu 24.04 container base vs Ubuntu 26.04 host runner; OCI config
+      # ARG NODE_VERSION=26). Checked statically against .node-version by
+      # scripts/check-node-version and asserted at runtime inside the container.
+      PLAYWRIGHT_CONTAINER_NODE_MAJOR: '26'
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -588,16 +601,27 @@ jobs:
             exit 2
           fi
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+      - name: Configure container environment and verify Node version
+        id: container_env
+        run: |
+          [[ -n ${RUNNER_TEMP:-} ]] || { echo "e2e: RUNNER_TEMP is not set inside container" >&2; exit 1; }
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          echo "runner_temp=${RUNNER_TEMP}" >> "$GITHUB_OUTPUT"
+          expected_major=$(tr -d '[:space:]' <.node-version)
+          expected_major=${expected_major#v}
+          expected_major=${expected_major%%.*}
+          actual_major=$(node -p 'process.versions.node.split(".")[0]')
+          if ! [[ $actual_major == "$expected_major" && $actual_major == "$PLAYWRIGHT_CONTAINER_NODE_MAJOR" ]]; then
+            printf 'Playwright container Node major %s does not match .node-version (%s) and PLAYWRIGHT_CONTAINER_NODE_MAJOR (%s)\n' \
+              "$actual_major" "$expected_major" "$PLAYWRIGHT_CONTAINER_NODE_MAJOR" >&2
+            exit 1
+          fi
+          printf 'Playwright container Node %s matches pinned major %s\n' "$(node -v)" "$expected_major"
       - name: Download prebuilt binaries
         uses: actions/download-artifact@v8
         with:
           name: nightly-binaries
-          path: ${{ runner.temp }}/nightly-binaries
+          path: ${{ steps.container_env.outputs.runner_temp }}/nightly-binaries
       - name: Extract prebuilt binaries
         run: |
           tar -xf "${RUNNER_TEMP}/nightly-binaries/nightly-binaries.tar" \
@@ -607,14 +631,17 @@ jobs:
             outpost-fakepush \
             outpost-fakes3
           for bin in outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3; do
-            test -x "$bin"
+            test -x "./${bin}" || { printf 'e2e: missing or non-executable prebuilt binary ./%s\n' "$bin" >&2; exit 1; }
           done
-      - uses: actions/cache@v6
+      - name: Restore web npm cache
+        uses: actions/cache/restore@v6
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
-      # --with-deps installs Chromium's system libraries with apt.
-      - run: make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps
+          path: ~/.npm
+          key: npm-web-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
+          restore-keys: |
+            npm-web-${{ runner.os }}-
+      - name: Install web dependencies
+        run: npm --prefix web ci
       # Each worker runs both Chromium and an outpost serve process. Pinned
       # explicitly to 2 for 4-vCPU ubuntu-latest runners (matching ci.yml).
       # PW_TRACE=1 switches playwright.config.ts to retain-on-failure so traces
@@ -622,15 +649,18 @@ jobs:
       - name: Run Playwright E2E shard
         id: test
         env:
-          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
           SLICE: ${{ matrix.slice }}
           TOTAL_SHARDS: ${{ needs.setup.outputs.e2e_shards }}
           E2E_REPEAT: ${{ inputs.e2e_repeat || '3' }}
           PLAYWRIGHT_WORKERS: 2
           PW_TRACE: 1
-          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/flake-artifacts/e2e-${{ matrix.slice }}.playwright.json
         run: |
+          ARTIFACT_DIR="${RUNNER_TEMP}/flake-artifacts"
           mkdir -p "$ARTIFACT_DIR"
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="${ARTIFACT_DIR}/e2e-${SLICE}.playwright.json"
+          for bin in outpost outpost-fakemail outpost-push-relay outpost-fakepush outpost-fakes3; do
+            test -x "./${bin}" || { printf 'e2e: missing or non-executable prebuilt binary ./%s\n' "$bin" >&2; exit 1; }
+          done
           status=0
           scripts/e2e-shard --weights scripts/ci-weights/e2e.tsv "${SLICE}/${TOTAL_SHARDS}" -- \
             "--repeat-each=${E2E_REPEAT}" \
@@ -640,9 +670,9 @@ jobs:
           echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
           exit "$status"
       - name: Write shard status
+        id: status
         if: ${{ always() }}
         env:
-          ARTIFACT_DIR: ${{ runner.temp }}/flake-artifacts
           SUITE: e2e
           SHARD: ${{ matrix.slice }}/${{ needs.setup.outputs.e2e_shards }}
           REPORT_FILE: e2e-${{ matrix.slice }}.playwright.json
@@ -652,7 +682,10 @@ jobs:
           TEST_OUTCOME: ${{ steps.test.outcome }}
           TEST_EXIT_CODE: ${{ steps.test.outputs.exit_code }}
         run: |
+          ARTIFACT_DIR="${RUNNER_TEMP}/flake-artifacts"
+          export ARTIFACT_DIR
           mkdir -p "$ARTIFACT_DIR"
+          echo "artifact_dir=${ARTIFACT_DIR}" >> "$GITHUB_OUTPUT"
           python3 -I - <<'PY'
           import json
           import os
@@ -696,11 +729,11 @@ jobs:
               fh.write("\n")
           PY
       - name: Upload shard artifacts
-        if: ${{ always() }}
+        if: ${{ always() && steps.status.outputs.artifact_dir != '' }}
         uses: actions/upload-artifact@v7
         with:
           name: flake-e2e-${{ matrix.slice }}
-          path: ${{ runner.temp }}/flake-artifacts/
+          path: ${{ steps.status.outputs.artifact_dir }}
           if-no-files-found: warn
           retention-days: 7
       - name: Upload browser diagnostics and traces

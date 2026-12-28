@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Run one slice of a Go package's tests (or, with --packages, one slice of the
 # module's packages) so CI can spread slow test suites over several runners.
-# Without --weights, names or package paths are listed, sorted and dealt out
-# round-robin. With --weights <file>, measured items are bin-packed
-# longest-first across slices and unmeasured items fall back deterministically
-# to round-robin, so every item lands in exactly one slice with zero drops or
-# duplicates.
+# Without --weights (or with an empty manifest), names or package paths are
+# listed, sorted and dealt out round-robin. With --weights <file>, unmeasured
+# items inherit the loaded manifest's median weight and all items are bin-packed
+# longest-first across slices with deterministic alphabetical tie-breaking, so
+# every item lands in exactly one slice with zero drops or duplicates.
 set -euo pipefail
 
 die() {
@@ -30,8 +30,9 @@ packages without returning (cached) test results, while trailing -count=N
 overrides it cleanly.
 <index> counts from 1. --list prints the slice's test or package names and exits.
 --weights <file> reads tab/whitespace-separated "<name> <seconds>" rows (ignoring
-blank lines and '#' comments) and assigns measured items longest-first, dealing
-unmeasured items deterministically round-robin.
+blank lines and '#' comments), assigns unmeasured items the manifest's median
+weight, and packs all items longest-first with alphabetical tie-breaking (falling
+back to round-robin only when no weights are loaded).
 The tests are listed with -race alone, so a build tag among the flags does
 not add its tests to any slice.
 EOF
@@ -126,6 +127,7 @@ select_slice() {
 
     python3 -I -c '
 import math
+import statistics
 import sys
 
 weights_path = sys.argv[1]
@@ -167,24 +169,23 @@ with open(weights_path, "r", encoding="utf-8") as fh:
 items = [line for line in sys.stdin.read().splitlines() if line]
 items.sort(key=lambda s: s.encode("utf-8"))
 
-measured = [(weights[item], item) for item in items if item in weights]
-unmeasured = [item for item in items if item not in weights]
+if not weights:
+    chosen = [item for pos, item in enumerate(items) if pos % total == index - 1]
+else:
+    median_weight = statistics.median(weights.values())
+    weighted = [(weights.get(item, median_weight), item) for item in items]
+    weighted.sort(key=lambda pair: (-pair[0], pair[1].encode("utf-8")))
 
-measured.sort(key=lambda pair: (-pair[0], pair[1].encode("utf-8")))
+    bins = [[] for _ in range(total)]
+    loads = [0.0] * total
 
-bins = [[] for _ in range(total)]
-loads = [0.0] * total
+    for weight, item in weighted:
+        bucket = min(range(total), key=lambda b: (loads[b], len(bins[b]), b))
+        bins[bucket].append(item)
+        loads[bucket] += weight
 
-for weight, item in measured:
-    bucket = min(range(total), key=lambda b: (loads[b], len(bins[b]), b))
-    bins[bucket].append(item)
-    loads[bucket] += weight
+    chosen = sorted(bins[index - 1], key=lambda s: s.encode("utf-8"))
 
-order = sorted(range(total), key=lambda b: (loads[b], len(bins[b]), b))
-for pos, item in enumerate(unmeasured):
-    bins[order[pos % total]].append(item)
-
-chosen = sorted(bins[index - 1], key=lambda s: s.encode("utf-8"))
 for item in chosen:
     sys.stdout.write(item + "\n")
 ' "$weights_file" "$index" "$total" <<<"$items"

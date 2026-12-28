@@ -8,15 +8,21 @@
 # plan JSON.
 #
 # Modes (--selection-mode / $CI_PR_SELECTION_MODE):
-#   shadow  (default) On non-docs PRs, execute the full balanced suite while
-#           recording what enforce mode would select/skip. Docs-only PRs and
-#           pushes still take the docs-only fast path.
+#   shadow  (default) On non-docs PRs, execute the full core suite (Go, Web,
+#           E2E, Mobile JS/integration) while gating Outpost Drive and split
+#           mobile native jobs by exact path lists and recording what enforce
+#           mode would select/skip (genuinely skipped jobs are excluded from
+#           shadow-miss auditing). Docs-only PRs and pushes skip heavy jobs.
 #   enforce On non-docs PRs, execute the focused plan (failing closed to full
-#           on shared plumbing, dependencies, migrations, auth, HTTP wiring,
-#           workflows, or any unmapped path). Non-docs pushes to main and
-#           workflow_dispatch ALWAYS execute the full balanced suite.
-#   off     Disable PR narrowing and shadow recording (docs-only still skips
-#           heavy jobs on PRs and valid main pushes).
+#           core on shared plumbing, dependencies, migrations, auth, HTTP
+#           wiring, workflows, or any unmapped path) with exact path-list
+#           gating for Outpost Drive and mobile native jobs. Non-docs pushes
+#           to main run Go/Web/E2E/Mobile JS at 100% while gating Drive and
+#           mobile native by exact path lists; workflow_dispatch ALWAYS runs
+#           all jobs unconditionally.
+#   off     Disable PR narrowing and shadow recording for the core suite while
+#           still gating Outpost Drive and mobile native jobs by exact path
+#           lists (docs-only still skips heavy jobs on PRs and valid main pushes).
 set -euo pipefail
 
 usage() {
@@ -171,6 +177,7 @@ import json
 import math
 import os
 import re
+import statistics
 import subprocess
 import sys
 
@@ -181,12 +188,10 @@ FULL_MOBILE_UNIT_SHARDS = 2
 FULL_E2E_SHARDS = 10
 
 FULL_GO_JOBS = 1 + FULL_GO_APP_SHARDS + FULL_GO_DRIVE_SHARDS + FULL_GO_REST_SHARDS
-FULL_CONTRACT_JOBS = 9 + FULL_MOBILE_UNIT_SHARDS + FULL_E2E_SHARDS
+FULL_CONTRACT_JOBS = 10 + FULL_MOBILE_UNIT_SHARDS + FULL_E2E_SHARDS
 
 TARGET_GO_REST_SHARD_WEIGHT = 450.0
-DEFAULT_GO_PKG_WEIGHT = 20.0
 TARGET_E2E_SHARD_WEIGHT = 400.0
-DEFAULT_E2E_SPEC_WEIGHT = 35.0
 
 CROSS_PILLAR_E2E = (
     "drafts.e2e.ts",
@@ -210,7 +215,8 @@ ALL_JOB_IDS = (
     "mobile-checks",
     "mobile-unit",
     "mobile-integration",
-    "mobile-native-tests",
+    "mobile-native-ios",
+    "mobile-native-android",
     "drive-checks",
     "drive-macos-checks",
     "e2e",
@@ -259,8 +265,7 @@ WEB_AREA_E2E: dict[str, tuple[str, ...]] = {
     "admin": ("admin-*.e2e.ts", "storage.e2e.ts"),
     "account": (
         "account.e2e.ts",
-        "settings.e2e.ts",
-        "settings-phone-surfaces-settings.e2e.ts",
+        "settings*.e2e.ts",
         "profile.e2e.ts",
         "security.e2e.ts",
         "password-fields.e2e.ts",
@@ -269,8 +274,7 @@ WEB_AREA_E2E: dict[str, tuple[str, ...]] = {
     ),
     "settings": (
         "account.e2e.ts",
-        "settings.e2e.ts",
-        "settings-phone-surfaces-settings.e2e.ts",
+        "settings*.e2e.ts",
         "profile.e2e.ts",
         "security.e2e.ts",
         "password-fields.e2e.ts",
@@ -282,8 +286,7 @@ WEB_AREA_E2E: dict[str, tuple[str, ...]] = {
         "drive.e2e.ts",
         "mail-attachments.e2e.ts",
         "shares.e2e.ts",
-        "settings.e2e.ts",
-        "settings-phone-surfaces-*.e2e.ts",
+        "settings*.e2e.ts",
         "preview-swipe.e2e.ts",
     ),
     "workbench": ("workbench*.e2e.ts",),
@@ -337,8 +340,7 @@ KNOWN_GO_PACKAGE_E2E: dict[str, tuple[str, ...]] = {
         "admin-connected-accounts.e2e.ts",
     ),
     "internal/settings": (
-        "settings.e2e.ts",
-        "settings-phone-surfaces-*.e2e.ts",
+        "settings*.e2e.ts",
         "account.e2e.ts",
         "admin-settings.e2e.ts",
         "profile.e2e.ts",
@@ -369,12 +371,6 @@ KNOWN_GO_PACKAGE_E2E: dict[str, tuple[str, ...]] = {
     "internal/app": (),
 }
 
-DRIVE_FACING_GO_PREFIXES = (
-    "internal/drive/",
-    "internal/version/",
-    "cmd/outpost-fakes3/",
-)
-
 STANDALONE_SCRIPT_PATTERNS = (
     "scripts/build-release*",
     "scripts/check-api-break*",
@@ -394,13 +390,25 @@ STANDALONE_SCRIPT_PATTERNS = (
     "scripts/write-maestro-flake-status.py",
 )
 
-MOBILE_NATIVE_PATTERNS = (
-    "mobile/modules/*",
+MOBILE_NATIVE_SHARED_PATTERNS = (
     "mobile/plugins/*",
     "mobile/app.config.*",
     "mobile/identity.manifest.json",
+    "mobile/package.json",
+    "mobile/package-lock.json",
     "mobile/scripts/check-prebuilt-manifest.mjs",
     "mobile/scripts/release-*.sh",
+)
+
+MOBILE_IOS_ONLY_MODULES = (
+    "outpost-app-icon",
+    "outpost-dom-keyboard",
+    "outpost-file-provider",
+)
+
+MOBILE_ANDROID_ONLY_MODULES = (
+    "outpost-documents-provider",
+    "outpost-pdf-viewer",
 )
 
 MOBILE_SHARED_SWIFT_PREFIXES = (
@@ -408,6 +416,54 @@ MOBILE_SHARED_SWIFT_PREFIXES = (
     "mobile/modules/outpost-tus/",
     "mobile/modules/outpost-file-provider/",
     "mobile/modules/Packages/",
+)
+
+DRIVE_SHARED_EXACT_PATHS = (
+    "api/openapi.json",
+    "go.mod",
+    "go.sum",
+    "internal/httpapi/mobile_protocol.go",
+    "internal/httpapi/meta.go",
+    "internal/httpapi/preferences.go",
+    "internal/httpx/idempotency.go",
+    ".github/workflows/ci.yml",
+    "Makefile",
+    "LICENSE",
+    "NOTICE",
+)
+
+DRIVE_SHARED_PREFIXES = (
+    "cmd/outpost/",
+    "cmd/outpost-fakes3/",
+    "internal/auth/",
+    "internal/db/migrations/",
+    "internal/db/queries/",
+    "internal/drive/",
+    "internal/sse/",
+    "internal/sync/",
+    "internal/version/",
+    "notices/",
+)
+
+DRIVE_SHARED_GLOBS = (
+    "internal/httpapi/drive*.go",
+    "internal/httpapi/devices*.go",
+    "internal/httpapi/oauth*.go",
+    "internal/httpapi/shares*.go",
+)
+
+ALL_GATED_INFRA_PATHS = (
+    ".github/workflows/ci.yml",
+    "scripts/ci-plan",
+)
+
+VERIFIED_NON_DOC_PATHS = (
+    "docs/configuration.md",
+    "docs/outpost-drive-install.md",
+    "docs/development.md",
+    "drive/linux/omarchy-plugin/README.md",
+    "LICENSE",
+    "NOTICE",
 )
 
 HEX_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
@@ -421,11 +477,73 @@ def sanitize_single_line(val: str) -> str:
 
 
 def is_doc_only_path(path: str) -> bool:
-    if path in ("docs/configuration.md", "docs/outpost-drive-install.md", "docs/development.md"):
+    if path in VERIFIED_NON_DOC_PATHS or path.startswith("notices/"):
         return False
     if path.startswith("docs/") and len(path) > 5:
         return True
     return path in ("CHANGELOG.md", "GLOSSARY.md", "README.md")
+
+
+def compute_native_and_drive_gates(paths: list[str]) -> tuple[bool, bool, bool, bool]:
+    """Return (run_mobile_native_ios, run_mobile_native_android, run_drive_checks, run_drive_macos_checks)
+    using exact path-matching fidelity lifted from the runner jobs."""
+    run_ios = False
+    run_android = False
+    run_drive_linux = False
+    run_drive_macos = False
+
+    for path in paths:
+        if path in ALL_GATED_INFRA_PATHS:
+            return True, True, True, True
+
+        if path == ".node-version":
+            run_android = True
+
+        # Mobile native: shared config/plugins/lockfiles/scripts trigger both platforms.
+        if any(fnmatch.fnmatchcase(path, pat) for pat in MOBILE_NATIVE_SHARED_PATTERNS):
+            run_ios = True
+            run_android = True
+
+        # Mobile native modules: split iOS-only vs Android-only module paths,
+        # triggering both on shared module roots/configs/src or unknown modules.
+        if path.startswith("mobile/modules/"):
+            rel = path[len("mobile/modules/") :]
+            parts = rel.split("/")
+            mod = parts[0]
+            if mod == "Packages":
+                run_ios = True
+            elif len(parts) >= 2 and parts[1] == "ios":
+                run_ios = True
+            elif len(parts) >= 2 and parts[1] == "android":
+                run_android = True
+            elif mod in MOBILE_IOS_ONLY_MODULES:
+                run_ios = True
+            elif mod in MOBILE_ANDROID_ONLY_MODULES:
+                run_android = True
+            else:
+                run_ios = True
+                run_android = True
+
+        # Outpost Drive Linux & macOS exact path lists.
+        if path == "docs/outpost-drive-install.md":
+            run_drive_linux = True
+        elif path.startswith("drive/macos/"):
+            run_drive_macos = True
+        elif path.startswith("drive/"):
+            run_drive_linux = True
+
+        if path.startswith(MOBILE_SHARED_SWIFT_PREFIXES):
+            run_drive_macos = True
+
+        if (
+            path in DRIVE_SHARED_EXACT_PATHS
+            or path.startswith(DRIVE_SHARED_PREFIXES)
+            or any(fnmatch.fnmatchcase(path, pat) for pat in DRIVE_SHARED_GLOBS)
+        ):
+            run_drive_linux = True
+            run_drive_macos = True
+
+    return run_ios, run_android, run_drive_linux, run_drive_macos
 
 
 def run_git(repo: str, args: list[str], *, binary: bool = False) -> tuple[int, bytes | str]:
@@ -519,6 +637,29 @@ def load_weights(path: str) -> dict[str, float]:
             if math.isfinite(val) and val >= 0.0:
                 weights[parts[0]] = val
     return weights
+
+
+def size_shards(
+    items: list[str],
+    weights: dict[str, float],
+    *,
+    target_weight: float,
+    max_shards: int,
+) -> int:
+    if not items:
+        return 0
+    if not weights:
+        return max(1, min(max_shards, len(items)))
+    median_weight = statistics.median(weights.values())
+    total_w = sum(weights.get(item, median_weight) for item in items)
+    return max(
+        1,
+        min(
+            max_shards,
+            len(items),
+            int(math.ceil(total_w / target_weight)),
+        ),
+    )
 
 
 def discover_e2e_specs(repo: str) -> list[str]:
@@ -656,7 +797,8 @@ def make_suite_plan(
     run_mobile_checks: bool,
     run_mobile_unit: bool,
     run_mobile_integration: bool,
-    run_mobile_native_tests: bool,
+    run_mobile_native_ios: bool,
+    run_mobile_native_android: bool,
     run_drive_checks: bool,
     run_drive_macos_checks: bool,
     run_e2e: bool,
@@ -689,7 +831,8 @@ def make_suite_plan(
         + int(run_mobile_checks)
         + mobile_unit_shards
         + int(run_mobile_integration)
-        + int(run_mobile_native_tests)
+        + int(run_mobile_native_ios)
+        + int(run_mobile_native_android)
         + int(run_drive_checks)
         + int(run_drive_macos_checks)
         + eff_e2e_shards
@@ -707,7 +850,8 @@ def make_suite_plan(
         "mobile-checks": run_mobile_checks,
         "mobile-unit": run_mobile_unit,
         "mobile-integration": run_mobile_integration,
-        "mobile-native-tests": run_mobile_native_tests,
+        "mobile-native-ios": run_mobile_native_ios,
+        "mobile-native-android": run_mobile_native_android,
         "drive-checks": run_drive_checks,
         "drive-macos-checks": run_drive_macos_checks,
         "e2e": run_e2e,
@@ -737,7 +881,8 @@ def make_suite_plan(
         "mobile_unit_shards": mobile_unit_shards,
         "mobile_unit_matrix": matrix_for(run_mobile_unit, mobile_unit_shards),
         "run_mobile_integration": run_mobile_integration,
-        "run_mobile_native_tests": run_mobile_native_tests,
+        "run_mobile_native_ios": run_mobile_native_ios,
+        "run_mobile_native_android": run_mobile_native_android,
         "run_drive_checks": run_drive_checks,
         "run_drive_macos_checks": run_drive_macos_checks,
         "run_e2e": run_e2e,
@@ -750,7 +895,14 @@ def make_suite_plan(
     }
 
 
-def make_full_plan(reason: str) -> dict:
+def make_full_plan(
+    reason: str,
+    *,
+    run_mobile_native_ios: bool = True,
+    run_mobile_native_android: bool = True,
+    run_drive_checks: bool = True,
+    run_drive_macos_checks: bool = True,
+) -> dict:
     return make_suite_plan(
         scope="full",
         reason=reason,
@@ -767,9 +919,10 @@ def make_full_plan(reason: str) -> dict:
         run_mobile_checks=True,
         run_mobile_unit=True,
         run_mobile_integration=True,
-        run_mobile_native_tests=True,
-        run_drive_checks=True,
-        run_drive_macos_checks=True,
+        run_mobile_native_ios=run_mobile_native_ios,
+        run_mobile_native_android=run_mobile_native_android,
+        run_drive_checks=run_drive_checks,
+        run_drive_macos_checks=run_drive_macos_checks,
         run_e2e=True,
         e2e_shards=FULL_E2E_SHARDS,
         e2e_specs=[],
@@ -793,7 +946,8 @@ def make_docs_only_plan(reason: str) -> dict:
         run_mobile_checks=False,
         run_mobile_unit=False,
         run_mobile_integration=False,
-        run_mobile_native_tests=False,
+        run_mobile_native_ios=False,
+        run_mobile_native_android=False,
         run_drive_checks=False,
         run_drive_macos_checks=False,
         run_e2e=False,
@@ -884,9 +1038,21 @@ def go_package_dir_for_file(path: str) -> str:
     return path.rsplit("/", 1)[0]
 
 
-def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
+def compute_focused_pr_plan(repo: str, paths: list[str], gates: tuple[bool, bool, bool, bool]) -> dict:
     # Any shared plumbing, dependency, migration, auth, HTTP wiring, workflow,
-    # root config, packages/, or unmapped path fails closed immediately to FULL.
+    # root config, packages/, or unmapped path fails closed immediately to FULL
+    # core (while still honoring exact path-list gates for mobile native & Drive).
+    gate_ios, gate_android, gate_drive_linux, gate_drive_macos = gates
+
+    def fail_closed_core(reason: str) -> dict:
+        return make_full_plan(
+            reason,
+            run_mobile_native_ios=gate_ios,
+            run_mobile_native_android=gate_android,
+            run_drive_checks=gate_drive_linux,
+            run_drive_macos_checks=gate_drive_macos,
+        )
+
     run_go_vet = False
     run_go_app = False
     run_go_drive = False
@@ -900,9 +1066,6 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
     run_mobile_checks = False
     run_mobile_unit = False
     run_mobile_integration = False
-    run_mobile_native_tests = False
-    run_drive_checks = False
-    run_drive_macos_checks = False
     run_e2e = False
     e2e_all = False
 
@@ -928,7 +1091,6 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             config_doc_only_go = True
             continue
         if path == "docs/outpost-drive-install.md":
-            run_drive_checks = True
             continue
         if path == "docs/development.md":
             run_contract_scripts = True
@@ -987,33 +1149,25 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             ))
             or fnmatch.fnmatchcase(path, "web/embed*.go")
         ):
-            return make_full_plan(f"fail-closed: shared/core/dependency path changed ({path})")
+            return fail_closed_core(f"fail-closed: shared/core/dependency path changed ({path})")
 
         # Standalone scripts vs shared CI/planner/sharding scripts
         if path.startswith("scripts/"):
             if any(fnmatch.fnmatchcase(path, pat) for pat in STANDALONE_SCRIPT_PATTERNS):
                 run_contract_scripts = True
                 continue
-            return make_full_plan(f"fail-closed: shared CI or harness script changed ({path})")
+            return fail_closed_core(f"fail-closed: shared CI or harness script changed ({path})")
 
-        # Outpost Drive (Linux vs macOS)
-        if path.startswith("drive/macos/"):
-            run_drive_macos_checks = True
-            continue
+        # Outpost Drive (Linux vs macOS) — gated centrally via gates
         if path.startswith("drive/"):
-            run_drive_checks = True
             continue
 
-        # Mobile
+        # Mobile — native & shared Swift macOS gates handled centrally via gates
         if path.startswith("mobile/"):
             run_mobile_checks = True
             run_mobile_unit = True
             run_build_binaries = True
             run_mobile_integration = True
-            if any(fnmatch.fnmatchcase(path, pat) for pat in MOBILE_NATIVE_PATTERNS):
-                run_mobile_native_tests = True
-            if path.startswith(MOBILE_SHARED_SWIFT_PREFIXES):
-                run_drive_macos_checks = True
             continue
 
         # Web E2E files
@@ -1045,7 +1199,7 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             run_contract_checks = True
             run_e2e = True
             need_cross_pillar_e2e = True
-            e2e_patterns.extend(["settings.e2e.ts", "settings-phone-surfaces-*.e2e.ts"])
+            e2e_patterns.append("settings*.e2e.ts")
             continue
         if path == "web/e2e/surface-helpers.ts":
             run_build_binaries = True
@@ -1054,8 +1208,7 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             run_e2e = True
             need_cross_pillar_e2e = True
             e2e_patterns.extend([
-                "settings.e2e.ts",
-                "settings-phone-surfaces-*.e2e.ts",
+                "settings*.e2e.ts",
                 "calendar.e2e.ts",
                 "drive-swipe.e2e.ts",
                 "mail-invitations.e2e.ts",
@@ -1101,9 +1254,9 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
                 if rest in ("main.tsx", "styles.css"):
                     e2e_all = True
                 elif rest.endswith(".test.ts"):
-                    e2e_patterns.extend(["settings.e2e.ts", "settings-phone-surfaces-*.e2e.ts"])
+                    e2e_patterns.append("settings*.e2e.ts")
                 else:
-                    return make_full_plan(f"fail-closed: unmapped top-level web/src file ({path})")
+                    return fail_closed_core(f"fail-closed: unmapped top-level web/src file ({path})")
                 continue
 
             area, subpath = rest.split("/", 1)
@@ -1134,7 +1287,7 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             elif area in ("components", "cache", "shell", "lib", "realtime", "routing", "api"):
                 e2e_all = True
             else:
-                return make_full_plan(f"fail-closed: unmapped web/src/{area}/ directory ({path})")
+                return fail_closed_core(f"fail-closed: unmapped web/src/{area}/ directory ({path})")
             continue
 
         # Known Go feature packages (outside shared plumbing)
@@ -1149,9 +1302,6 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             run_mobile_integration = True
             run_e2e = True
             need_cross_pillar_e2e = True
-            if path.startswith(DRIVE_FACING_GO_PREFIXES):
-                run_drive_checks = True
-                run_drive_macos_checks = True
             if path.startswith("internal/calendar/testdata/"):
                 calendar_testdata_changed = True
                 e2e_patterns.append("mail*.e2e.ts")
@@ -1161,8 +1311,8 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
                 e2e_patterns.extend(KNOWN_GO_PACKAGE_E2E[go_owner])
             continue
 
-        # Any unmapped path fails closed to the full suite.
-        return make_full_plan(f"fail-closed: unmapped path changed ({path})")
+        # Any unmapped path fails closed to the full core suite.
+        return fail_closed_core(f"fail-closed: unmapped path changed ({path})")
 
     # Resolve Go package dependency graph (transitive reverse importers) for
     # go-rest / go-drive when Go changed.
@@ -1245,14 +1395,11 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             run_go_rest = True
             selected_go_rest_pkgs = affected_rest
             go_weights = load_weights(os.path.join(repo, "scripts", "ci-weights", "go-rest.tsv"))
-            total_w = sum(go_weights.get(pkg, DEFAULT_GO_PKG_WEIGHT) for pkg in selected_go_rest_pkgs)
-            go_rest_shards = max(
-                1,
-                min(
-                    FULL_GO_REST_SHARDS,
-                    len(selected_go_rest_pkgs),
-                    int(math.ceil(total_w / TARGET_GO_REST_SHARD_WEIGHT)),
-                ),
+            go_rest_shards = size_shards(
+                selected_go_rest_pkgs,
+                go_weights,
+                target_weight=TARGET_GO_REST_SHARD_WEIGHT,
+                max_shards=FULL_GO_REST_SHARDS,
             )
         else:
             run_go_rest = False
@@ -1295,14 +1442,11 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             else:
                 selected_e2e_specs = sorted(chosen)
                 e2e_weights = load_weights(os.path.join(repo, "scripts", "ci-weights", "e2e.tsv"))
-                total_e2e_w = sum(e2e_weights.get(sp, DEFAULT_E2E_SPEC_WEIGHT) for sp in selected_e2e_specs)
-                e2e_shards = max(
-                    1,
-                    min(
-                        FULL_E2E_SHARDS,
-                        len(selected_e2e_specs),
-                        int(math.ceil(total_e2e_w / TARGET_E2E_SHARD_WEIGHT)),
-                    ),
+                e2e_shards = size_shards(
+                    selected_e2e_specs,
+                    e2e_weights,
+                    target_weight=TARGET_E2E_SHARD_WEIGHT,
+                    max_shards=FULL_E2E_SHARDS,
                 )
 
     return make_suite_plan(
@@ -1321,9 +1465,10 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
         run_mobile_checks=run_mobile_checks,
         run_mobile_unit=run_mobile_unit,
         run_mobile_integration=run_mobile_integration,
-        run_mobile_native_tests=run_mobile_native_tests,
-        run_drive_checks=run_drive_checks,
-        run_drive_macos_checks=run_drive_macos_checks,
+        run_mobile_native_ios=gate_ios,
+        run_mobile_native_android=gate_android,
+        run_drive_checks=gate_drive_linux,
+        run_drive_macos_checks=gate_drive_macos,
         run_e2e=run_e2e,
         e2e_shards=e2e_shards,
         e2e_specs=selected_e2e_specs,
@@ -1414,26 +1559,44 @@ def main() -> int:
         executed = make_docs_only_plan(
             f"all {len(paths)} changed file(s) match docs-only allowlist (base={base_or_reason})"
         )
-    elif event == "push":
-        executed = make_full_plan(
-            f"non-docs push ({len(paths)} file(s)) always runs the full balanced suite"
-        )
-    elif event == "pull_request":
-        if selection_mode == "off":
-            executed = make_full_plan("selection_mode=off runs the full balanced suite")
-        else:
-            focused = compute_focused_pr_plan(repo, paths)
-            if selection_mode == "enforce":
-                executed = focused
-            else:
-                # shadow mode: execute full balanced suite while recording focused preview.
-                shadow_active = True
-                shadow_plan = focused
-                executed = make_full_plan(
-                    f"shadow mode runs full balanced suite (enforce preview: {focused['scope']})"
-                )
     else:
-        executed = make_full_plan(f"event '{event}' always runs the full balanced suite")
+        gates = compute_native_and_drive_gates(paths)
+        gate_ios, gate_android, gate_drive_linux, gate_drive_macos = gates
+        if event == "push":
+            executed = make_full_plan(
+                f"non-docs push ({len(paths)} file(s)) runs full core suite with planner-gated mobile native and Drive",
+                run_mobile_native_ios=gate_ios,
+                run_mobile_native_android=gate_android,
+                run_drive_checks=gate_drive_linux,
+                run_drive_macos_checks=gate_drive_macos,
+            )
+        elif event == "pull_request":
+            if selection_mode == "off":
+                executed = make_full_plan(
+                    "selection_mode=off runs full core suite with planner-gated mobile native and Drive",
+                    run_mobile_native_ios=gate_ios,
+                    run_mobile_native_android=gate_android,
+                    run_drive_checks=gate_drive_linux,
+                    run_drive_macos_checks=gate_drive_macos,
+                )
+            else:
+                focused = compute_focused_pr_plan(repo, paths, gates)
+                if selection_mode == "enforce":
+                    executed = focused
+                else:
+                    # shadow mode: execute full core suite with planner-gated
+                    # mobile native and Drive while recording focused preview.
+                    shadow_active = True
+                    shadow_plan = focused
+                    executed = make_full_plan(
+                        f"shadow mode runs full core suite with planner-gated mobile native and Drive (enforce preview: {focused['scope']})",
+                        run_mobile_native_ios=gate_ios,
+                        run_mobile_native_android=gate_android,
+                        run_drive_checks=gate_drive_linux,
+                        run_drive_macos_checks=gate_drive_macos,
+                    )
+        else:
+            executed = make_full_plan(f"event '{event}' always runs the full suite")
 
     would_skip: list[str] = []
     if shadow_active and shadow_plan is not None:
@@ -1483,7 +1646,8 @@ def main() -> int:
         "mobile_unit_shards": executed["mobile_unit_shards"],
         "mobile_unit_matrix": executed["mobile_unit_matrix"],
         "run_mobile_integration": executed["run_mobile_integration"],
-        "run_mobile_native_tests": executed["run_mobile_native_tests"],
+        "run_mobile_native_ios": executed["run_mobile_native_ios"],
+        "run_mobile_native_android": executed["run_mobile_native_android"],
         "run_drive_checks": executed["run_drive_checks"],
         "run_drive_macos_checks": executed["run_drive_macos_checks"],
         "run_e2e": executed["run_e2e"],
