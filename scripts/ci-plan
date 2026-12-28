@@ -376,11 +376,13 @@ STANDALONE_SCRIPT_PATTERNS = (
     "scripts/check-api-break*",
     "scripts/check-binary*",
     "scripts/check-deploy*",
+    "scripts/check-drive-packaging-pins*",
     "scripts/check-vulns*",
     "scripts/docs-screenshots",
     "scripts/ghcr-manifest*",
     "scripts/interop/*",
     "scripts/pre-mobile-release",
+    "scripts/refresh-ci-weights*",
     "scripts/report-perf-drift*",
     "scripts/restore-perf-history*",
     "scripts/run-mobile-e2e*",
@@ -1158,7 +1160,11 @@ def compute_focused_pr_plan(repo: str, paths: list[str], gates: tuple[bool, bool
                 continue
             return fail_closed_core(f"fail-closed: shared CI or harness script changed ({path})")
 
-        # Outpost Drive (Linux vs macOS) — gated centrally via gates
+        # Outpost Drive (Linux vs macOS) — gated centrally via gates;
+        # drive/ci/Dockerfile also runs contract-scripts (check-drive-packaging-pins).
+        if path == "drive/ci/Dockerfile":
+            run_contract_scripts = True
+            continue
         if path.startswith("drive/"):
             continue
 

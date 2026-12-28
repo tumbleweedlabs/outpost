@@ -190,6 +190,11 @@ jobs:
           APPIMAGE_RUNTIME_TAG: "20251108"
           APPIMAGE_RUNTIME_SHA256_AMD64: "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
           APPIMAGE_RUNTIME_SHA256_ARM64: "00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444"
+        run: |
+          echo "${nfpm_sha}  ${tmp_dir}/${nfpm_tarball}" | sha256sum -c -
+          sudo tar -C /usr/local/bin -xzf "${tmp_dir}/${nfpm_tarball}" nfpm
+          echo "${rt_sha}  ${tmp_dir}/${rt_name}" | sha256sum -c -
+          sudo install -m 0755 "${tmp_dir}/${rt_name}" "/usr/local/share/outpost-drive-ci/${rt_name}"
 EOF
 
     local out status=0
@@ -197,6 +202,33 @@ EOF
     assert_eq "$status" "1"
     assert_contains "$out" "nightly-flake.yml"
     assert_contains "$out" "NFPM_VERSION"
+}
+
+test_fails_when_secondary_workflow_drops_sha256sum_check() {
+    local t="$scratch/$current"
+    make_fixture_repo "$t/repo"
+    cat >"$t/repo/.github/workflows/nightly-flake.yml" <<'EOF'
+jobs:
+  drive-checks:
+    steps:
+      - name: Install pinned nfpm and AppImage Type 2 runtime
+        env:
+          NFPM_VERSION: "2.49.2"
+          NFPM_SHA256_AMD64: "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15"
+          NFPM_SHA256_ARM64: "c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde"
+          APPIMAGE_RUNTIME_TAG: "20251108"
+          APPIMAGE_RUNTIME_SHA256_AMD64: "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+          APPIMAGE_RUNTIME_SHA256_ARM64: "00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444"
+        run: |
+          sudo tar -C /usr/local/bin -xzf "${tmp_dir}/${nfpm_tarball}" nfpm
+          sudo install -m 0755 "${tmp_dir}/${rt_name}" "/usr/local/share/outpost-drive-ci/${rt_name}"
+EOF
+
+    local out status=0
+    out=$("$t/repo/scripts/check-drive-packaging-pins" 2>&1) || status=$?
+    assert_eq "$status" "1"
+    assert_contains "$out" "nightly-flake.yml"
+    assert_contains "$out" "sha256sum -c -"
 }
 
 test_fails_when_ci_workflow_missing_required_pins() {
@@ -475,6 +507,7 @@ run test_fails_when_nfpm_sha256_drifts
 run test_fails_when_appimage_runtime_tag_drifts
 run test_fails_when_appimage_runtime_sha256_drifts
 run test_fails_when_secondary_workflow_drifts
+run test_fails_when_secondary_workflow_drops_sha256sum_check
 run test_fails_when_ci_workflow_missing_required_pins
 run test_passes_on_real_repo
 run test_packaging_fail_fast_blocks_docker_fallback

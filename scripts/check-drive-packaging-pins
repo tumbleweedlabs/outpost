@@ -142,15 +142,14 @@ for wf in workflow_files:
                     f"{rel}: pin {key}={val!r} drifted from drive/ci/Dockerfile ({expected[key]!r})"
                 )
 
-    if is_primary_ci:
-        if "sha256sum -c -" not in text:
-            failures.append(f"{rel}: missing 'sha256sum -c -' verification for Drive packaging tools")
-        if "/usr/local/share/outpost-drive-ci/" not in text:
-            failures.append(
-                f"{rel}: missing standard AppImage runtime install path '/usr/local/share/outpost-drive-ci/'"
-            )
-        if "/usr/local/bin" not in text:
-            failures.append(f"{rel}: missing /usr/local/bin install destination for nfpm")
+    if "sha256sum -c -" not in text:
+        failures.append(f"{rel}: missing 'sha256sum -c -' verification for Drive packaging tools")
+    if "/usr/local/share/outpost-drive-ci/" not in text:
+        failures.append(
+            f"{rel}: missing standard AppImage runtime install path '/usr/local/share/outpost-drive-ci/'"
+        )
+    if "/usr/local/bin" not in text:
+        failures.append(f"{rel}: missing /usr/local/bin install destination for nfpm")
 
 if failures:
     for msg in failures:

@@ -1159,8 +1159,26 @@ test_single_pillar_drive_and_scripts_prs() {
     assert_eq "$(kv "$out" expected_go_jobs)" "0"
     assert_eq "$(kv "$out" run_drive_checks)" "true"
     assert_eq "$(kv "$out" run_drive_macos_checks)" "false"
+    assert_eq "$(kv "$out" run_contract_scripts)" "false"
     assert_eq "$(kv "$out" run_build_binaries)" "false"
     assert_eq "$(kv "$out" expected_contract_jobs)" "1"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 1b. drive/ci/Dockerfile-only PR -> drive-checks AND contract-scripts (check-drive-packaging-pins).
+    mkdir -p "$repo/drive/ci"
+    printf 'FROM debian:trixie-slim\n' >"$repo/drive/ci/Dockerfile"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "drive ci Dockerfile tweak"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "drive ci Dockerfile enforce"
+    assert_eq "$(kv "$out" plan_scope)" "focused"
+    assert_eq "$(kv "$out" expected_go_jobs)" "0"
+    assert_eq "$(kv "$out" run_drive_checks)" "true" "drive/ci/Dockerfile must run drive-checks"
+    assert_eq "$(kv "$out" run_drive_macos_checks)" "false" "drive/ci/Dockerfile skips drive-macos-checks"
+    assert_eq "$(kv "$out" run_contract_scripts)" "true" "drive/ci/Dockerfile must run contract-scripts"
+    assert_eq "$(kv "$out" run_build_binaries)" "false"
+    assert_eq "$(kv "$out" run_e2e)" "false"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "2"
     git -C "$repo" reset -q --hard "$base_sha"
 
     # 2. macOS Drive PR (drive/macos/**) -> ONLY drive-macos-checks.
@@ -1175,16 +1193,27 @@ test_single_pillar_drive_and_scripts_prs() {
     assert_eq "$(kv "$out" expected_contract_jobs)" "1"
     git -C "$repo" reset -q --hard "$base_sha"
 
-    # 3. Standalone script PR (scripts/build-release) -> ONLY contract-scripts.
-    printf '# tweak\n' >>"$repo/scripts/build-release"
-    git -C "$repo" add -A
-    git -C "$repo" commit -q -m "build-release tweak"
-    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
-    assert_plan_invariants "$out" "standalone script enforce"
-    assert_eq "$(kv "$out" expected_go_jobs)" "0"
-    assert_eq "$(kv "$out" run_contract_scripts)" "true"
-    assert_eq "$(kv "$out" expected_contract_jobs)" "1"
-    git -C "$repo" reset -q --hard "$base_sha"
+    # 3. Standalone script PRs -> ONLY contract-scripts without expanding to full Go/E2E.
+    local standalone_script
+    for standalone_script in \
+        "scripts/build-release" \
+        "scripts/check-drive-packaging-pins" \
+        "scripts/check-drive-packaging-pins.test.sh" \
+        "scripts/refresh-ci-weights" \
+        "scripts/refresh-ci-weights.test.sh"; do
+        printf '# tweak %s\n' "$standalone_script" >>"$repo/$standalone_script"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "touch $standalone_script"
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "standalone script $standalone_script enforce"
+        assert_eq "$(kv "$out" plan_scope)" "focused" "$standalone_script must stay focused"
+        assert_eq "$(kv "$out" expected_go_jobs)" "0" "$standalone_script must skip Go"
+        assert_eq "$(kv "$out" run_contract_scripts)" "true" "$standalone_script must run contract-scripts"
+        assert_eq "$(kv "$out" run_build_binaries)" "false" "$standalone_script must skip build-binaries"
+        assert_eq "$(kv "$out" run_e2e)" "false" "$standalone_script must skip E2E"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "1" "$standalone_script expected_contract_jobs"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
 
     # 4. Shared CI planner script (scripts/ci-plan) -> fail-closed FULL (all 22 contract jobs).
     printf '# planner tweak\n' >>"$repo/scripts/ci-plan"

@@ -29,11 +29,12 @@ This table is the checked-in capacity plan verified by `scripts/test-mobile-comp
 | `go-webui-build-Linux-*` (`webui` `GOCACHE`) | `ci.yml` + `nightly-flake.yml` (`build-binaries`) | Single `main`-only saver (`ci.yml:build-binaries`); nightly restore-only | 0.60 GB | ~0.30 GB/entry × ~2 active rolling generations (#1523) |
 | `setup-go-Linux-*` (built-in `setup-go`) | Remaining non-rolling Linux Go jobs (`contract-checks`, `drive-checks`, `drive-compat.yml`, `interop.yml`, `mobile-e2e.yml`, `mobile-release.yml`, `nightly-perf.yml`, `release.yml`, `push-relay-release.yml`) | Immutable `go.sum` key (`actions/setup-go@v6`) | 0.45 GB | 1 shared immutable Linux entry per `go.sum` |
 | `setup-go-macOS-*` (built-in `setup-go`) | macOS Go jobs (`drive-macos-checks`, `mobile-e2e.yml:maestro-ios`, `mobile-release.yml`) | Immutable `go.sum` key (`actions/setup-go@v6`) | 0.45 GB | 1 shared immutable macOS entry per `go.sum` |
-| Rust / Cargo (`Swatinem/rust-cache@v2`: `drive` + desktop tray `drive/linux/tray/src-tauri`) | `ci.yml`, `nightly-flake.yml`, `drive-compat.yml` | Workspace-pruned Cargo cache (`Swatinem/rust-cache@v2`) | 1.50 GB | ~0.95 GB core Drive + ~0.55 GB desktop tray Tauri (#1526) |
+| Rust / Cargo (`Swatinem/rust-cache@v2`: `drive` + desktop tray `drive/tray/src-tauri`) | `ci.yml`, `nightly-flake.yml`, `drive-compat.yml` | Workspace-pruned Cargo cache (`Swatinem/rust-cache@v2`) | 1.50 GB | ~0.95 GB core Drive + ~0.55 GB desktop tray Tauri (#1526) |
 | Docker BuildKit GHA (`scope=release-amd64`) | `release.yml` (`image-amd64`) | Release tags / manual dispatches (`mode=max`, 7-day TTL) | 0.75 GB | Native `linux/amd64` release image layers (#1519) |
 | Docker BuildKit GHA (`scope=release-arm64`) | `release.yml` (`image-arm64`) | Release tags / manual dispatches (`mode=max`, 7-day TTL) | 0.75 GB | Native `linux/arm64` release image layers (#1519) |
 | Docker BuildKit GHA (`push-relay-release.yml`) | `push-relay-release.yml` | Push-relay release tags (`mode=max`, 7-day TTL) | 0.15 GB | Small static Go push-relay image layers |
 | npm (`web/package-lock.json`, Linux) | `ci.yml`, `nightly-flake.yml`, `nightly-perf.yml`, `release.yml` | Lockfile-keyed (`actions/setup-node@v6` `cache: npm`) | 0.15 GB | Single shared web npm cache on Linux |
+| `npm-web-Linux-*` (`~/.npm`, containerized Playwright E2E) | `ci.yml`, `nightly-flake.yml` (`e2e`) | Single `main`-only saver (`ci.yml:e2e`, `matrix.slice == 1`); other shards & nightly restore-only (`actions/cache/restore@v6` + `save@v6`) | 0.15 GB | Lockfile-keyed web npm cache for containerized Playwright shards (#1521) |
 | npm (`mobile/package-lock.json`, Linux + macOS) | `ci.yml`, `nightly-flake.yml`, `mobile-release.yml`, `release.yml` | Lockfile-keyed (`actions/setup-node@v6` `cache: npm`) | 0.35 GB | ~0.18 GB Linux + ~0.17 GB macOS |
 | npm combined (`web` + `mobile` lockfiles) | `mobile-e2e.yml` (`maestro-android`, `maestro-ios`) | Lockfile-keyed (`actions/setup-node@v6` `cache: npm`) | 0.40 GB | ~0.20 GB Linux + ~0.20 GB macOS (#1518) |
 | Android Gradle (`setup-java` `cache: gradle`) | `ci.yml`, `nightly-flake.yml`, `mobile-e2e.yml`, `mobile-release.yml` | Gradle dependency key (`actions/setup-java@v5`) | 0.45 GB | Shared across Android native & Maestro jobs |
@@ -42,7 +43,7 @@ This table is the checked-in capacity plan verified by `scripts/test-mobile-comp
 | Playwright headless-shell (`playwright-Linux-*`) | `nightly-perf.yml` (`web-perf` only) | Lockfile-keyed (`actions/cache@v6`, `main` nightly) | 0.18 GB | Retired from `ci.yml` + `nightly-flake.yml` by #1521 |
 | XcodeGen (`xcodegen-macos-*`) | `ci.yml`, `nightly-flake.yml` (`drive-macos-checks`) | Script-hash keyed (`actions/cache@v6`) | 0.05 GB | `~/.cache/outpost-xcodegen` |
 | Perf history (`perf-history-v1-main-*`) | `nightly-perf.yml` | Rolling `main`-only JSON history (`actions/cache/save@v6`) | 0.01 GB | Tiny JSON time-series file |
-| **Total (peak with active release Docker caches)** | **All workflows repo-wide** | **Bounded below 9.00 GB safety ceiling / 10.00 GB limit** | **8.39 GB** | **1.61 GB headroom at peak; 6.74 GB daily steady-state (3.26 GB headroom) when 7-day release Docker caches expire** |
+| **Total (peak with active release Docker caches)** | **All workflows repo-wide** | **Bounded below 9.00 GB safety ceiling / 10.00 GB limit** | **8.54 GB** | **1.46 GB headroom at peak; 6.89 GB daily steady-state (3.11 GB headroom) when 7-day release Docker caches expire** |
 
 ## Retired & Deferred Caches
 
