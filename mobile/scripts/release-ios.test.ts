@@ -352,6 +352,7 @@ ${expoPlistEntries.join('\n')}
 function createIsolatedMobileSandbox(options: {
   readonly dogfoodOta: boolean;
   readonly archivedRuntimeFingerprint?: string;
+  readonly forceCrossPlatformShims?: boolean;
 }): {
   readonly mobileDir: string;
   readonly releaseScriptPath: string;
@@ -359,6 +360,7 @@ function createIsolatedMobileSandbox(options: {
   readonly captureDir: string;
   readonly ascKeyPath: string;
   readonly p12Path: string;
+  readonly plistBuddyPath?: string;
 } {
   const root = makeTempDir('outpost-release-ios-');
   const mobileDir = path.join(root, 'mobile');
@@ -410,6 +412,73 @@ function createIsolatedMobileSandbox(options: {
   fs.writeFileSync(ascKeyPath, privateKey, { mode: 0o600 });
   const p12Path = path.join(root, 'dist.p12');
   fs.writeFileSync(p12Path, Buffer.from('fake-p12-bytes'), { mode: 0o600 });
+
+  let plistBuddyPath: string | undefined;
+  if (process.platform !== 'darwin' || options.forceCrossPlatformShims) {
+    // Shim `uname` so release-ios.sh runs cleanly on Linux CI (`ubuntu-latest`).
+    fs.writeFileSync(
+      path.join(shimBinDir, 'uname'),
+      `#!/usr/bin/env bash
+if [[ "\${1:-}" == "-s" || "$#" -eq 0 ]]; then
+  echo "Darwin"
+  exit 0
+fi
+exec /usr/bin/env -S PATH="/usr/bin:/bin" uname "$@"
+`,
+      { mode: 0o755 },
+    );
+
+    // Minimal Node-backed PlistBuddy shim supporting Print/Set/Add on XML plists.
+    plistBuddyPath = path.join(shimBinDir, 'PlistBuddy');
+    fs.writeFileSync(
+      plistBuddyPath,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const cIdx = args.indexOf('-c');
+if (cIdx === -1 || cIdx + 1 >= args.length || cIdx + 2 >= args.length) {
+  process.exit(1);
+}
+const cmd = args[cIdx + 1].trim();
+const plistPath = args[cIdx + 2];
+const xml = fs.readFileSync(plistPath, 'utf8');
+
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&');
+}
+
+const printMatch = cmd.match(/^Print\\s+:([^\\s]+)$/);
+if (printMatch) {
+  const key = printMatch[1];
+  const re = new RegExp('<key>' + escapeRegExp(key) + '</key>\\\\s*<string>([\\\\s\\\\S]*?)</string>');
+  const m = xml.match(re);
+  if (!m) process.exit(1);
+  process.stdout.write(m[1] + '\\n');
+  process.exit(0);
+}
+
+const setMatch = cmd.match(/^Set\\s+:([^\\s]+)\\s+(.+)$/);
+if (setMatch) {
+  const [, key, val] = setMatch;
+  const re = new RegExp('(<key>' + escapeRegExp(key) + '</key>\\\\s*<string>)([\\\\s\\\\S]*?)(</string>)');
+  if (!re.test(xml)) process.exit(1);
+  fs.writeFileSync(plistPath, xml.replace(re, '$1' + val + '$3'), 'utf8');
+  process.exit(0);
+}
+
+const addMatch = cmd.match(/^Add\\s+:([^\\s]+)\\s+string\\s+(.+)$/);
+if (addMatch) {
+  const [, key, val] = addMatch;
+  const updated = xml.replace(/<\\/dict>\\s*<\\/plist>/, '  <key>' + key + '</key>\\n  <string>' + val + '</string>\\n</dict>\\n</plist>');
+  fs.writeFileSync(plistPath, updated, 'utf8');
+  process.exit(0);
+}
+
+process.exit(1);
+`,
+      { mode: 0o755 },
+    );
+  }
 
   // Stub security (ephemeral Keychain ops)
   fs.writeFileSync(
@@ -577,7 +646,15 @@ exit 1
     { mode: 0o755 },
   );
 
-  return { mobileDir, releaseScriptPath, shimBinDir, captureDir, ascKeyPath, p12Path };
+  return {
+    mobileDir,
+    releaseScriptPath,
+    shimBinDir,
+    captureDir,
+    ascKeyPath,
+    p12Path,
+    plistBuddyPath,
+  };
 }
 
 async function startStubAscServerForRelease(expectedGroupName: string): Promise<{
@@ -708,9 +785,19 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
     expect(code).toContain('assign-testflight-group.mjs');
   });
 
-  const describeDarwin = process.platform === 'darwin' ? describe : describe.skip;
+  describe('end-to-end release-ios.sh contract (cross-platform)', () => {
+    function buildSandboxEnv(
+      sandbox: ReturnType<typeof createIsolatedMobileSandbox>,
+      extra: Record<string, string>,
+    ): NodeJS.ProcessEnv {
+      return {
+        ...process.env,
+        PATH: `${sandbox.shimBinDir}:${process.env.PATH ?? ''}`,
+        ...(sandbox.plistBuddyPath ? { PLIST_BUDDY: sandbox.plistBuddyPath } : {}),
+        ...extra,
+      };
+    }
 
-  describeDarwin('end-to-end macOS script contract', () => {
     it('exports dogfood builds with testFlightInternalTestingOnly=true, verifies archived fingerprint parity, and assigns to Dogfood group', async () => {
       const sandbox = createIsolatedMobileSandbox({
         dogfoodOta: true,
@@ -732,9 +819,7 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
           ],
           {
             encoding: 'utf8',
-            env: {
-              ...process.env,
-              PATH: `${sandbox.shimBinDir}:${process.env.PATH ?? ''}`,
+            env: buildSandboxEnv(sandbox, {
               APP_VARIANT: 'production',
               APPLE_TEAM_ID: MANIFEST_TEAM_ID,
               OUTPOST_MOBILE_VERSION: '0.1.0',
@@ -748,7 +833,7 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
               APP_STORE_CONNECT_API_KEY_ID: 'TEST123456',
               APP_STORE_CONNECT_API_ISSUER_ID: 'issuer-1',
               OUTPOST_IOS_ASC_API_BASE_URL: ascServer.baseUrl,
-            },
+            }),
           },
         );
 
@@ -806,9 +891,7 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
             ],
             {
               encoding: 'utf8',
-              env: {
-                ...process.env,
-                PATH: `${sandbox.shimBinDir}:${process.env.PATH ?? ''}`,
+              env: buildSandboxEnv(sandbox, {
                 APP_VARIANT: 'production',
                 APPLE_TEAM_ID: MANIFEST_TEAM_ID,
                 OUTPOST_MOBILE_VERSION: '0.1.0',
@@ -822,7 +905,7 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
                 APP_STORE_CONNECT_API_KEY_ID: 'TEST123456',
                 APP_STORE_CONNECT_API_ISSUER_ID: 'issuer-1',
                 OUTPOST_IOS_ASC_API_BASE_URL: ascServer.baseUrl,
-              },
+              }),
             },
           );
         } catch (err) {
@@ -840,7 +923,10 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
     });
 
     it('exports formal release builds with app-store-connect (without testFlightInternalTestingOnly) and assigns to Release Candidates', async () => {
-      const sandbox = createIsolatedMobileSandbox({ dogfoodOta: false });
+      const sandbox = createIsolatedMobileSandbox({
+        dogfoodOta: false,
+        forceCrossPlatformShims: true,
+      });
       const ascServer = await startStubAscServerForRelease('Release Candidates');
 
       try {
@@ -849,9 +935,7 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
           [sandbox.releaseScriptPath, '--channel', 'release', '--min-build-number', '40000101'],
           {
             encoding: 'utf8',
-            env: {
-              ...process.env,
-              PATH: `${sandbox.shimBinDir}:${process.env.PATH ?? ''}`,
+            env: buildSandboxEnv(sandbox, {
               APP_VARIANT: 'production',
               APPLE_TEAM_ID: MANIFEST_TEAM_ID,
               OUTPOST_MOBILE_VERSION: '1.2.0-rc.1',
@@ -862,7 +946,7 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
               APP_STORE_CONNECT_API_KEY_ID: 'TEST123456',
               APP_STORE_CONNECT_API_ISSUER_ID: 'issuer-1',
               OUTPOST_IOS_ASC_API_BASE_URL: ascServer.baseUrl,
-            },
+            }),
           },
         );
 
@@ -893,11 +977,7 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
         try {
           await execFileAsync('bash', [sandbox.releaseScriptPath, ...args], {
             encoding: 'utf8',
-            env: {
-              ...process.env,
-              PATH: `${sandbox.shimBinDir}:${process.env.PATH ?? ''}`,
-              ...extraEnv,
-            },
+            env: buildSandboxEnv(sandbox, extraEnv),
           });
           return { failed: false, stderr: '' };
         } catch (err) {
@@ -928,6 +1008,64 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
       });
       expect(dogfoodDev.failed).toBe(true);
       expect(dogfoodDev.stderr).toMatch(/APP_VARIANT=production/i);
+
+      // Live (DRY_RUN=0) dogfood upload without --expected-runtime-version must fail before prebuild.
+      const liveDogfoodMissingFp = await runExpectFail(['--channel', 'dogfood'], {
+        APP_VARIANT: 'production',
+        OUTPOST_MOBILE_DOGFOOD_OTA: '1',
+        OUTPOST_MOBILE_GIT_SHA: SAMPLE_GIT_SHA,
+      });
+      expect(liveDogfoodMissingFp.failed).toBe(true);
+      expect(liveDogfoodMissingFp.stderr).toMatch(/live dogfood upload requires --expected-runtime-version/i);
+
+      // Strict per-channel TestFlight group allowlist rejects cross-channel or unknown groups.
+      const dogfoodWrongGroup = await runExpectFail(
+        [
+          '--channel',
+          'dogfood',
+          '--testflight-group',
+          'Release Candidates',
+          '--preflight-only',
+        ],
+        {
+          APP_VARIANT: 'production',
+          OUTPOST_MOBILE_DOGFOOD_OTA: '1',
+          OUTPOST_MOBILE_GIT_SHA: SAMPLE_GIT_SHA,
+        },
+      );
+      expect(dogfoodWrongGroup.failed).toBe(true);
+      expect(dogfoodWrongGroup.stderr).toMatch(/TestFlight group "Release Candidates" is forbidden for channel "dogfood"/i);
+
+      const releaseWrongGroup = await runExpectFail(
+        ['--channel', 'release', '--testflight-group', 'Dogfood', '--preflight-only'],
+        {
+          APP_VARIANT: 'production',
+          OUTPOST_MOBILE_DOGFOOD_OTA: '0',
+        },
+      );
+      expect(releaseWrongGroup.failed).toBe(true);
+      expect(releaseWrongGroup.stderr).toMatch(/TestFlight group "Dogfood" is forbidden for channel "release"/i);
+
+      const releaseUnknownGroup = await runExpectFail(
+        ['--channel', 'release', '--preflight-only'],
+        {
+          APP_VARIANT: 'production',
+          OUTPOST_MOBILE_DOGFOOD_OTA: '0',
+          OUTPOST_IOS_TESTFLIGHT_GROUP: 'External Beta',
+        },
+      );
+      expect(releaseUnknownGroup.failed).toBe(true);
+      expect(releaseUnknownGroup.stderr).toMatch(/TestFlight group "External Beta" is forbidden for channel "release"/i);
+
+      // Live (DRY_RUN=0) upload with APP_VARIANT=development must be rejected before prebuild.
+      const liveDevUpload = await runExpectFail(['--channel', 'release'], {
+        APP_VARIANT: 'development',
+        OUTPOST_MOBILE_DOGFOOD_OTA: '0',
+      });
+      expect(liveDevUpload.failed).toBe(true);
+      expect(liveDevUpload.stderr).toMatch(/refusing live TestFlight upload for APP_VARIANT="development"/i);
+
+      expect(fs.existsSync(path.join(sandbox.captureDir, 'prebuild-env.txt'))).toBe(false);
     });
 
     it('infers dogfood channel from OUTPOST_MOBILE_DOGFOOD_OTA=1 in --dry-run mode, keeps testFlightInternalTestingOnly=true, saves .ipa, and skips TestFlight assignment', async () => {
@@ -949,9 +1087,7 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
           ],
           {
             encoding: 'utf8',
-            env: {
-              ...process.env,
-              PATH: `${sandbox.shimBinDir}:${process.env.PATH ?? ''}`,
+            env: buildSandboxEnv(sandbox, {
               APP_VARIANT: 'production',
               APPLE_TEAM_ID: MANIFEST_TEAM_ID,
               OUTPOST_MOBILE_VERSION: '0.1.0',
@@ -966,7 +1102,7 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
               APP_STORE_CONNECT_API_ISSUER_ID: 'issuer-1',
               OUTPOST_IOS_ARTIFACT_DIR: artifactDir,
               OUTPOST_IOS_ASC_API_BASE_URL: ascServer.baseUrl,
-            },
+            }),
           },
         );
 

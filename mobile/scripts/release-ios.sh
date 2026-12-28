@@ -166,9 +166,11 @@ require_cmd() {
   }
 }
 
+PLIST_BUDDY="${PLIST_BUDDY:-/usr/libexec/PlistBuddy}"
+
 require_cmd node
 require_cmd npx
-require_cmd /usr/libexec/PlistBuddy
+require_cmd "$PLIST_BUDDY"
 
 if ((PREFLIGHT_ONLY == 0)); then
   require_cmd security
@@ -205,6 +207,11 @@ fi
 
 if [[ "$RELEASE_CHANNEL" == "release" && "$OUTPOST_MOBILE_DOGFOOD_OTA" == "1" ]]; then
   echo 'release-ios.sh: channel "release" forbids OUTPOST_MOBILE_DOGFOOD_OTA=1.' >&2
+  exit 1
+fi
+
+if ((DRY_RUN == 0)) && [[ "$APP_VARIANT" == "development" ]]; then
+  echo 'release-ios.sh: refusing live TestFlight upload for APP_VARIANT="development" (use --dry-run or --preflight-only).' >&2
   exit 1
 fi
 
@@ -255,19 +262,29 @@ if [[ -n "${OUTPOST_MOBILE_OTA_CERT_PATH:-}" ]]; then
   export OUTPOST_MOBILE_OTA_CERT_PATH
 fi
 
+if [[ "$RELEASE_CHANNEL" == "dogfood" ]]; then
+  EXPECTED_TESTFLIGHT_GROUP="Dogfood"
+else
+  EXPECTED_TESTFLIGHT_GROUP="Release Candidates"
+fi
+
 if [[ -n "$TESTFLIGHT_GROUP_ARG" ]]; then
   TESTFLIGHT_GROUP="$TESTFLIGHT_GROUP_ARG"
 elif [[ -n "${OUTPOST_IOS_TESTFLIGHT_GROUP:-}" ]]; then
   TESTFLIGHT_GROUP="$OUTPOST_IOS_TESTFLIGHT_GROUP"
-elif [[ "$RELEASE_CHANNEL" == "dogfood" ]]; then
-  TESTFLIGHT_GROUP="Dogfood"
 else
-  TESTFLIGHT_GROUP="Release Candidates"
+  TESTFLIGHT_GROUP="$EXPECTED_TESTFLIGHT_GROUP"
 fi
 
 if [[ -z "${TESTFLIGHT_GROUP//[[:space:]]/}" ]]; then
   echo "release-ios.sh: TestFlight Internal group name must be non-empty." >&2
   exit 2
+fi
+
+if [[ "$TESTFLIGHT_GROUP" != "$EXPECTED_TESTFLIGHT_GROUP" ]]; then
+  printf 'release-ios.sh: TestFlight group "%s" is forbidden for channel "%s" (expected "%s").\n' \
+    "$TESTFLIGHT_GROUP" "$RELEASE_CHANNEL" "$EXPECTED_TESTFLIGHT_GROUP" >&2
+  exit 1
 fi
 
 if [[ -n "$EXPECTED_RUNTIME_VERSION" ]]; then
@@ -280,6 +297,9 @@ if [[ -n "$EXPECTED_RUNTIME_VERSION" ]]; then
       "$EXPECTED_RUNTIME_VERSION" >&2
     exit 2
   fi
+elif [[ "$OUTPOST_MOBILE_DOGFOOD_OTA" == "1" && "$DRY_RUN" == "0" && "$PREFLIGHT_ONLY" == "0" ]]; then
+  echo 'release-ios.sh: live dogfood upload requires --expected-runtime-version or OUTPOST_MOBILE_EXPECTED_RUNTIME_VERSION (40-char lowercase hex CI decision fingerprint).' >&2
+  exit 1
 fi
 
 if [[ -n "${OUTPOST_MOBILE_VERSION:-}" ]]; then
@@ -353,7 +373,7 @@ if [[ -n "$TEAM_ID" ]]; then
   export APPLE_TEAM_ID="$TEAM_ID"
 fi
 
-if [[ "$OUTPOST_MOBILE_DOGFOOD_OTA" == "1" && -z "$EXPECTED_RUNTIME_VERSION" && "$PREFLIGHT_ONLY" == "0" ]]; then
+if [[ "$OUTPOST_MOBILE_DOGFOOD_OTA" == "1" && -z "$EXPECTED_RUNTIME_VERSION" && "$DRY_RUN" == "1" && "$PREFLIGHT_ONLY" == "0" ]]; then
   EXPECTED_RUNTIME_VERSION="$(node "$MOBILE_DIR/scripts/compute-fingerprint.mjs" --platform ios --profile dogfood)"
   if [[ ! "$EXPECTED_RUNTIME_VERSION" =~ ^[0-9a-f]{40}$ ]]; then
     printf 'release-ios.sh: compute-fingerprint.mjs returned invalid iOS runtimeVersion "%s".\n' \
@@ -423,10 +443,10 @@ if [[ ! -f "$MAIN_INFO_PLIST" ]]; then
   exit 1
 fi
 
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $IOS_MARKETING_VERSION" "$MAIN_INFO_PLIST" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $IOS_MARKETING_VERSION" "$MAIN_INFO_PLIST"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$MAIN_INFO_PLIST" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $BUILD_NUMBER" "$MAIN_INFO_PLIST"
+"$PLIST_BUDDY" -c "Set :CFBundleShortVersionString $IOS_MARKETING_VERSION" "$MAIN_INFO_PLIST" 2>/dev/null \
+  || "$PLIST_BUDDY" -c "Add :CFBundleShortVersionString string $IOS_MARKETING_VERSION" "$MAIN_INFO_PLIST"
+"$PLIST_BUDDY" -c "Set :CFBundleVersion $BUILD_NUMBER" "$MAIN_INFO_PLIST" 2>/dev/null \
+  || "$PLIST_BUDDY" -c "Add :CFBundleVersion string $BUILD_NUMBER" "$MAIN_INFO_PLIST"
 
 APPLE_TEAM_ID="$TEAM_ID" \
 OUTPOST_REQUIRE_TEAM_ID="$OUTPOST_REQUIRE_TEAM_ID" \
@@ -589,8 +609,8 @@ if [[ ! -f "$ARCHIVED_INFO_PLIST" ]]; then
   printf 'release-ios.sh: archived app is missing Info.plist at %s\n' "$ARCHIVED_INFO_PLIST" >&2
   exit 1
 fi
-ARCHIVED_BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$ARCHIVED_INFO_PLIST" 2>/dev/null || true)"
-ARCHIVED_IDENTITY_VARIANT="$(/usr/libexec/PlistBuddy -c 'Print :OutpostIdentityVariant' "$ARCHIVED_INFO_PLIST" 2>/dev/null || true)"
+ARCHIVED_BUNDLE_ID="$("$PLIST_BUDDY" -c 'Print :CFBundleIdentifier' "$ARCHIVED_INFO_PLIST" 2>/dev/null || true)"
+ARCHIVED_IDENTITY_VARIANT="$("$PLIST_BUDDY" -c 'Print :OutpostIdentityVariant' "$ARCHIVED_INFO_PLIST" 2>/dev/null || true)"
 if [[ "$ARCHIVED_BUNDLE_ID" != "$APP_BUNDLE_ID" ]]; then
   printf 'release-ios.sh: archived Info.plist CFBundleIdentifier mismatch (got "%s", expected "%s")\n' \
     "$ARCHIVED_BUNDLE_ID" "$APP_BUNDLE_ID" >&2
@@ -629,8 +649,8 @@ if ((${#ENABLED_EXTENSIONS[@]} > 0)); then
       printf 'release-ios.sh: embedded extension %s is missing Info.plist at %s\n' "$ext_name" "$EXT_INFO_PLIST" >&2
       exit 1
     fi
-    EXT_SHORT_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$EXT_INFO_PLIST" 2>/dev/null || true)"
-    EXT_BUNDLE_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$EXT_INFO_PLIST" 2>/dev/null || true)"
+    EXT_SHORT_VERSION="$("$PLIST_BUDDY" -c 'Print :CFBundleShortVersionString' "$EXT_INFO_PLIST" 2>/dev/null || true)"
+    EXT_BUNDLE_VERSION="$("$PLIST_BUDDY" -c 'Print :CFBundleVersion' "$EXT_INFO_PLIST" 2>/dev/null || true)"
     if [[ "$EXT_SHORT_VERSION" != "$IOS_MARKETING_VERSION" || "$EXT_BUNDLE_VERSION" != "$BUILD_NUMBER" ]]; then
       printf 'release-ios.sh: embedded extension %s version mismatch (got %s (%s), expected %s (%s))\n' \
         "$ext_name" "$EXT_SHORT_VERSION" "$EXT_BUNDLE_VERSION" "$IOS_MARKETING_VERSION" "$BUILD_NUMBER" >&2

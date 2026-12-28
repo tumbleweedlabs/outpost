@@ -502,6 +502,7 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         buildNumber: 40000101,
         groupName: 'Release Candidates',
         apiBaseUrl: server.baseUrl,
+        resolveExportCompliance: true,
         // Advance virtual clock by 400s per poll so token refreshes before 900s lifetime expires.
         pollIntervalMs: 400_000,
         maxWaitMs: 3_000_000,
@@ -1056,9 +1057,242 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         badArgsCode = (err as { code?: number }).code;
       }
       expect(badArgsCode).toBe(2);
+
+      let badBuildNumCode: number | undefined;
+      try {
+        await execFileAsync(
+          process.execPath,
+          [
+            SCRIPT_PATH,
+            '--key-path',
+            keyPath,
+            '--key-id',
+            'TESTKEY123',
+            '--issuer-id',
+            'issuer-cli',
+            '--bundle-id',
+            'com.tumbleweedlabs.outpost',
+            '--marketing-version',
+            '0.1.0',
+            '--build-number',
+            '0abc',
+            '--group-name',
+            'Dogfood',
+          ],
+          { encoding: 'utf8' },
+        );
+      } catch (err) {
+        badBuildNumCode = (err as { code?: number }).code;
+      }
+      expect(badBuildNumCode).toBe(2);
     } finally {
       await server.close();
     }
+  });
+
+  it('fails immediately on unresolvable MISSING_EXPORT_COMPLIANCE (null without opt-in or true) and polls cleanly when usesNonExemptEncryption=false', async () => {
+    let sleepCalls = 0;
+    let patchCalls = 0;
+    let mode: 'null-default' | 'true-blocked' | 'false-clearing' = 'null-default';
+    let pollCount = 0;
+    const assigned = new Set<string>();
+
+    const server = await startStubAscServer((req) => {
+      if (req.method === 'GET' && req.url.pathname === '/v1/apps') {
+        return {
+          status: 200,
+          body: {
+            data: [{ id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } }],
+          },
+        };
+      }
+      if (req.method === 'GET' && req.url.pathname === '/v1/betaGroups') {
+        return {
+          status: 200,
+          body: {
+            data: [{ id: 'grp-1', type: 'betaGroups', attributes: { name: 'Dogfood', isInternalGroup: true } }],
+          },
+        };
+      }
+      if (req.method === 'PATCH') {
+        patchCalls += 1;
+        return { status: 200, body: {} };
+      }
+      if (req.method === 'GET' && req.url.pathname === '/v1/builds') {
+        pollCount += 1;
+        if (mode === 'null-default') {
+          return {
+            status: 200,
+            body: {
+              data: [
+                {
+                  id: 'build-ec',
+                  type: 'builds',
+                  attributes: { version: '40000800', processingState: 'VALID', usesNonExemptEncryption: null },
+                  relationships: {
+                    preReleaseVersion: { data: { type: 'preReleaseVersions', id: 'prv-1' } },
+                    buildBetaDetail: { data: { type: 'buildBetaDetails', id: 'bbd-1' } },
+                  },
+                },
+              ],
+              included: [
+                { id: 'prv-1', type: 'preReleaseVersions', attributes: { version: '0.1.0', platform: 'IOS' } },
+                { id: 'bbd-1', type: 'buildBetaDetails', attributes: { internalBuildState: 'MISSING_EXPORT_COMPLIANCE' } },
+              ],
+            },
+          };
+        }
+        if (mode === 'true-blocked') {
+          return {
+            status: 200,
+            body: {
+              data: [
+                {
+                  id: 'build-ec',
+                  type: 'builds',
+                  attributes: { version: '40000800', processingState: 'VALID', usesNonExemptEncryption: true },
+                  relationships: {
+                    preReleaseVersion: { data: { type: 'preReleaseVersions', id: 'prv-1' } },
+                    buildBetaDetail: { data: { type: 'buildBetaDetails', id: 'bbd-1' } },
+                  },
+                },
+              ],
+              included: [
+                { id: 'prv-1', type: 'preReleaseVersions', attributes: { version: '0.1.0', platform: 'IOS' } },
+                { id: 'bbd-1', type: 'buildBetaDetails', attributes: { internalBuildState: 'MISSING_EXPORT_COMPLIANCE' } },
+              ],
+            },
+          };
+        }
+        return {
+          status: 200,
+          body: {
+            data: [
+              {
+                id: 'build-ec',
+                type: 'builds',
+                attributes: { version: '40000800', processingState: 'VALID', usesNonExemptEncryption: false },
+                relationships: {
+                  preReleaseVersion: { data: { type: 'preReleaseVersions', id: 'prv-1' } },
+                  buildBetaDetail: { data: { type: 'buildBetaDetails', id: 'bbd-1' } },
+                },
+              },
+            ],
+            included: [
+              { id: 'prv-1', type: 'preReleaseVersions', attributes: { version: '0.1.0', platform: 'IOS' } },
+              {
+                id: 'bbd-1',
+                type: 'buildBetaDetails',
+                attributes: {
+                  internalBuildState:
+                    pollCount === 1 ? 'MISSING_EXPORT_COMPLIANCE' : 'IN_BETA_TESTING',
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (req.method === 'GET' && req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds') {
+        return {
+          status: 200,
+          body: { data: [...assigned].map((id) => ({ type: 'builds', id })) },
+        };
+      }
+      if (req.method === 'POST' && req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds') {
+        assigned.add('build-ec');
+        return { status: 204 };
+      }
+      throw new Error(`Unexpected request: ${req.method} ${req.url.pathname}`);
+    });
+
+    try {
+      await expect(
+        assignBuildToTestFlightGroup({
+          keyPath,
+          keyId: 'TESTKEY123',
+          issuerId: 'issuer-1',
+          bundleId: 'com.tumbleweedlabs.outpost',
+          marketingVersion: '0.1.0',
+          buildNumber: '40000800',
+          groupName: 'Dogfood',
+          apiBaseUrl: server.baseUrl,
+          sleep: async () => {
+            sleepCalls += 1;
+          },
+          log: () => {},
+          warn: () => {},
+        }),
+      ).rejects.toThrow(/ITSAppUsesNonExemptEncryption=false/);
+
+      mode = 'true-blocked';
+      await expect(
+        assignBuildToTestFlightGroup({
+          keyPath,
+          keyId: 'TESTKEY123',
+          issuerId: 'issuer-1',
+          bundleId: 'com.tumbleweedlabs.outpost',
+          marketingVersion: '0.1.0',
+          buildNumber: '40000800',
+          groupName: 'Dogfood',
+          apiBaseUrl: server.baseUrl,
+          resolveExportCompliance: true,
+          sleep: async () => {
+            sleepCalls += 1;
+          },
+          log: () => {},
+          warn: () => {},
+        }),
+      ).rejects.toThrow(/usesNonExemptEncryption=true.*ITSAppUsesNonExemptEncryption=false/);
+
+      expect(sleepCalls).toBe(0);
+      expect(patchCalls).toBe(0);
+
+      // When Apple has already read usesNonExemptEncryption=false from Info.plist,
+      // polling waits cleanly through transient MISSING_EXPORT_COMPLIANCE without PATCHing.
+      mode = 'false-clearing';
+      pollCount = 0;
+      const result = await assignBuildToTestFlightGroup({
+        keyPath,
+        keyId: 'TESTKEY123',
+        issuerId: 'issuer-1',
+        bundleId: 'com.tumbleweedlabs.outpost',
+        marketingVersion: '0.1.0',
+        buildNumber: '40000800',
+        groupName: 'Dogfood',
+        apiBaseUrl: server.baseUrl,
+        sleep: async () => {
+          sleepCalls += 1;
+        },
+        log: () => {},
+        warn: () => {},
+      });
+      expect(result.verified).toBe(true);
+      expect(result.patchedExportCompliance).toBe(false);
+      expect(patchCalls).toBe(0);
+      expect(sleepCalls).toBe(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('rejects malformed buildNumber before making any network requests', async () => {
+    const fetchCalls: string[] = [];
+    await expect(
+      assignBuildToTestFlightGroup({
+        keyPem: privateKeyPem,
+        keyId: 'TESTKEY123',
+        issuerId: 'issuer-1',
+        bundleId: 'com.tumbleweedlabs.outpost',
+        marketingVersion: '0.1.0',
+        buildNumber: '0042',
+        groupName: 'Dogfood',
+        fetchImpl: async (url) => {
+          fetchCalls.push(url);
+          return { ok: true, status: 200, async text() { return '{}'; } };
+        },
+      }),
+    ).rejects.toThrow(/Invalid buildNumber "0042"/);
+    expect(fetchCalls).toHaveLength(0);
   });
 
   it('ignores wrong-platform builds, times out cleanly when processing stalls, and rejects non-HTTPS remote apiBaseUrl', async () => {

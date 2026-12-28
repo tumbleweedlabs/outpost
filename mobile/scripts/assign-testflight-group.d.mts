@@ -13,6 +13,23 @@ export interface CreateAscJwtOptions {
   readonly lifetimeSec?: number;
 }
 
+export interface AscFetchResponse {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly headers?: {
+    get(name: string): string | null;
+  };
+  text(): Promise<string>;
+}
+
+export interface AscFetchInit {
+  readonly method?: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly body?: string;
+}
+
+export type AscFetch = (url: string, init?: AscFetchInit) => Promise<AscFetchResponse>;
+
 export interface AssignTestFlightGroupOptions {
   readonly keyPath?: string;
   readonly keyPem?: string;
@@ -31,7 +48,7 @@ export interface AssignTestFlightGroupOptions {
   readonly maxDelayMs?: number;
   readonly resolveExportCompliance?: boolean;
   readonly verifyAttempts?: number;
-  readonly fetchImpl?: typeof globalThis.fetch;
+  readonly fetchImpl?: AscFetch;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly nowMs?: () => number;
   readonly log?: (msg: string) => void;

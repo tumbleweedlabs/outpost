@@ -24,6 +24,7 @@ const MAX_ASC_JWT_LIFETIME_SEC = 1200;
 const JWT_REFRESH_BUFFER_SEC = 60;
 const RETRYABLE_STATUS_SET = new Set(RETRYABLE_HTTP_STATUSES);
 const MAX_PAGINATION_PAGES = 50;
+const POSITIVE_INT_PATTERN = /^[1-9][0-9]*$/;
 
 const TERMINAL_PROCESSING_STATES = new Set(['INVALID', 'FAILED']);
 const TERMINAL_INTERNAL_BETA_STATES = new Set([
@@ -434,7 +435,7 @@ export async function assignBuildToTestFlightGroup({
   maxAttempts = 6,
   baseDelayMs = 2_000,
   maxDelayMs = 60_000,
-  resolveExportCompliance = true,
+  resolveExportCompliance = false,
   verifyAttempts = 5,
   fetchImpl = defaultNodeFetch,
   sleep = defaultSleep,
@@ -445,6 +446,11 @@ export async function assignBuildToTestFlightGroup({
   const resolvedBundleId = requireNonEmptyString(bundleId, 'bundleId');
   const resolvedMarketingVersion = requireNonEmptyString(marketingVersion, 'marketingVersion');
   const resolvedBuildNumber = requireNonEmptyString(String(buildNumber ?? ''), 'buildNumber');
+  if (!POSITIVE_INT_PATTERN.test(resolvedBuildNumber)) {
+    throw new Error(
+      `Invalid buildNumber "${resolvedBuildNumber}": expected a positive integer matching ^[1-9][0-9]*$.`,
+    );
+  }
   const resolvedGroupName = requireNonEmptyString(groupName, 'groupName');
   const resolvedKeyId = requireNonEmptyString(keyId, 'keyId');
   const resolvedIssuerId = requireNonEmptyString(issuerId, 'issuerId');
@@ -587,34 +593,51 @@ export async function assignBuildToTestFlightGroup({
           internalBuildState === 'MISSING_EXPORT_COMPLIANCE' ||
           usesNonExemptEncryption === null;
 
+        if (internalBuildState === 'MISSING_EXPORT_COMPLIANCE' && usesNonExemptEncryption === true) {
+          throw new Error(
+            `App Store Connect build ${build.id} (${resolvedMarketingVersion} (${resolvedBuildNumber})) ` +
+              `is blocked in MISSING_EXPORT_COMPLIANCE with usesNonExemptEncryption=true; ` +
+              `verify ITSAppUsesNonExemptEncryption=false in Info.plist or complete export compliance in App Store Connect.`,
+          );
+        }
+
         if (
           missingExportCompliance &&
-          usesNonExemptEncryption === null &&
-          resolveExportCompliance &&
-          !patchedExportCompliance
+          (usesNonExemptEncryption === null || usesNonExemptEncryption === undefined)
         ) {
-          const patchResult = await client.request(
-            `set usesNonExemptEncryption=false on build ${build.id}`,
-            `/v1/builds/${encodeURIComponent(build.id)}`,
-            {
-              method: 'PATCH',
-              body: {
-                data: {
-                  type: 'builds',
-                  id: build.id,
-                  attributes: { usesNonExemptEncryption: false },
-                },
-              },
-            },
-          );
-          if (!patchResult.response.ok) {
+          if (!resolveExportCompliance) {
             throw new Error(
-              `Failed to set usesNonExemptEncryption=false on build ${build.id} ` +
-                `(HTTP ${patchResult.response.status}): ${formatAscErrorDetail(patchResult.bodyText)}`,
+              `App Store Connect build ${build.id} (${resolvedMarketingVersion} (${resolvedBuildNumber})) ` +
+                `is missing export compliance (internalBuildState=${internalBuildState ?? 'unset'}, usesNonExemptEncryption=${String(usesNonExemptEncryption)}). ` +
+                `Ensure ITSAppUsesNonExemptEncryption=false is set in Info.plist, or opt in with --resolve-export-compliance.`,
             );
           }
-          patchedExportCompliance = true;
-          lastStatusDescription = `patched usesNonExemptEncryption=false (internalBuildState=${internalBuildState ?? 'unset'})`;
+          if (!patchedExportCompliance) {
+            const patchResult = await client.request(
+              `set usesNonExemptEncryption=false on build ${build.id}`,
+              `/v1/builds/${encodeURIComponent(build.id)}`,
+              {
+                method: 'PATCH',
+                body: {
+                  data: {
+                    type: 'builds',
+                    id: build.id,
+                    attributes: { usesNonExemptEncryption: false },
+                  },
+                },
+              },
+            );
+            if (!patchResult.response.ok) {
+              throw new Error(
+                `Failed to set usesNonExemptEncryption=false on build ${build.id} ` +
+                  `(HTTP ${patchResult.response.status}): ${formatAscErrorDetail(patchResult.bodyText)}`,
+              );
+            }
+            patchedExportCompliance = true;
+            lastStatusDescription = `patched usesNonExemptEncryption=false (internalBuildState=${internalBuildState ?? 'unset'})`;
+          } else {
+            lastStatusDescription = `processingState=${processingState}, internalBuildState=${internalBuildState ?? 'unset'}, usesNonExemptEncryption=${String(usesNonExemptEncryption)}`;
+          }
         } else {
           const betaStateReady =
             internalBuildState === null
@@ -752,7 +775,7 @@ function usage() {
     '  --poll-interval-ms <ms>          Poll interval while waiting for build processing (default: 15000)',
     '  --max-wait-ms <ms>               Maximum wait time for build processing & export compliance (default: 1800000)',
     '  --api-base-url <url>             Override App Store Connect API base URL (default: https://api.appstoreconnect.apple.com)',
-    '  --no-resolve-export-compliance   Do not PATCH usesNonExemptEncryption=false on MISSING_EXPORT_COMPLIANCE',
+    '  --resolve-export-compliance      Opt in to PATCH usesNonExemptEncryption=false on MISSING_EXPORT_COMPLIANCE (default: off)',
     '  -h, --help                       Show this help message',
   ].join('\n');
 }
@@ -775,7 +798,7 @@ function parseNonNegativeInt(raw, flag) {
 function parseCliArgs(argv) {
   const opts = {
     platform: 'IOS',
-    resolveExportCompliance: true,
+    resolveExportCompliance: false,
     help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -809,10 +832,17 @@ function parseCliArgs(argv) {
         opts.marketingVersion = requireArgValue(argv, i, arg);
         i += 1;
         break;
-      case '--build-number':
-        opts.buildNumber = requireArgValue(argv, i, arg);
+      case '--build-number': {
+        const rawBuildNumber = requireArgValue(argv, i, arg).trim();
+        if (!POSITIVE_INT_PATTERN.test(rawBuildNumber)) {
+          throw new Error(
+            `Invalid --build-number "${rawBuildNumber}": expected a positive integer matching ^[1-9][0-9]*$.`,
+          );
+        }
+        opts.buildNumber = rawBuildNumber;
         i += 1;
         break;
+      }
       case '--group-name':
         opts.groupName = requireArgValue(argv, i, arg);
         i += 1;
@@ -829,8 +859,8 @@ function parseCliArgs(argv) {
         opts.apiBaseUrl = requireArgValue(argv, i, arg);
         i += 1;
         break;
-      case '--no-resolve-export-compliance':
-        opts.resolveExportCompliance = false;
+      case '--resolve-export-compliance':
+        opts.resolveExportCompliance = true;
         break;
       default:
         throw new Error(`Unknown argument: ${arg}`);
