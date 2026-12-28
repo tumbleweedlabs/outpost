@@ -3,6 +3,7 @@ import {
   Bell,
   CalendarDays,
   HardDrive,
+  Info,
   Mail,
   Palette,
   Shield,
@@ -35,8 +36,14 @@ import {
 } from '@/surfaces';
 import { syntheticUser } from '@/synthetic';
 import { useTheme } from '@/theme';
+import type { DirtyDraftRegistry, DogfoodOtaController } from '@/updates';
 
 import { AppearanceScreen } from './AppearanceScreen';
+import {
+  AppVersionScreen,
+  formatAppVersionSummary,
+  readNativeAppVersionMetadata,
+} from './AppVersionScreen';
 import { CalendarSettingsScreen } from './CalendarSettingsScreen';
 import { MailSettingsScreen } from './MailSettingsScreen';
 import { NotificationsSettingsScreen } from './NotificationsSettingsScreen';
@@ -52,6 +59,7 @@ export type SettingsSectionId =
   | 'tasks'
   | 'security'
   | 'storage'
+  | 'app-version'
   | 'dev-diagnostics';
 
 interface SettingsNavItem {
@@ -65,6 +73,10 @@ export interface SettingsScreenProps {
   readonly initialSection?: SettingsSectionId;
   /** Optional override for tests (defaults to `isDevDiagnosticsEnabled()`). */
   readonly devDiagnosticsEnabled?: boolean;
+  /** Optional explicit OTA controller override forwarded to App version. */
+  readonly dogfoodOtaController?: DogfoodOtaController | null;
+  /** Optional explicit dirty-draft registry override forwarded to App version. */
+  readonly dirtyDraftRegistry?: DirtyDraftRegistry;
 }
 
 /**
@@ -76,11 +88,14 @@ export interface SettingsScreenProps {
  * - Tasks (auto-archive delay & default timed/date reminders)
  * - Security (sign-in status, unified `/api/v1/me/devices` list, remote & local Sign out, web Step-up handoff)
  * - Storage (live rebuildable cache size + Clear cache without signing out)
+ * - App version (native marketing version & build from `expo-application`; dogfood-only OTA provenance & guarded updates)
  * - Dev Diagnostics (visible ONLY when `isDevDiagnosticsEnabled()` is true)
  */
 export function SettingsScreen({
   initialSection,
   devDiagnosticsEnabled,
+  dogfoodOtaController,
+  dirtyDraftRegistry,
 }: SettingsScreenProps = {}) {
   const layout = useResponsiveLayout();
   const coreRuntime = useOptionalCoreRuntime();
@@ -89,6 +104,7 @@ export function SettingsScreen({
   const { colors, radii, spacing, typography } = theme;
 
   const showDevDiagnostics = devDiagnosticsEnabled ?? isDevDiagnosticsEnabled();
+  const appVersionSummary = formatAppVersionSummary(readNativeAppVersionMetadata());
 
   const sections = useMemo<readonly SettingsNavItem[]>(() => {
     const base: SettingsNavItem[] = [
@@ -134,6 +150,12 @@ export function SettingsScreen({
         subtitle: 'Cache usage & clear cache',
         icon: HardDrive,
       },
+      {
+        id: 'app-version',
+        label: 'App version',
+        subtitle: appVersionSummary,
+        icon: Info,
+      },
     ];
     if (showDevDiagnostics) {
       base.push({
@@ -144,7 +166,7 @@ export function SettingsScreen({
       });
     }
     return base;
-  }, [showDevDiagnostics]);
+  }, [appVersionSummary, showDevDiagnostics]);
 
   const [selectedSection, setSelectedSection] = useState<SettingsSectionId>(() => {
     const pending = takePendingSettingsSectionRequest();
@@ -264,6 +286,13 @@ export function SettingsScreen({
         return <SecurityScreen />;
       case 'storage':
         return <StorageScreen />;
+      case 'app-version':
+        return (
+          <AppVersionScreen
+            dogfoodOtaController={dogfoodOtaController}
+            dirtyDraftRegistry={dirtyDraftRegistry}
+          />
+        );
       case 'dev-diagnostics':
         return (
           <DevSyncDiagnosticsScreen

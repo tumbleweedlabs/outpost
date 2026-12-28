@@ -12,6 +12,12 @@ jest.mock('expo-application', () => ({
   getIosPushNotificationServiceEnvironmentAsync: jest.fn(async () => null),
 }));
 
+jest.mock('expo-clipboard', () => ({
+  setStringAsync: jest.fn(async () => true),
+  getStringAsync: jest.fn(async () => ''),
+  hasStringAsync: jest.fn(async () => false),
+}));
+
 jest.mock('expo-updates', () => {
   const UpdateCheckResultNotAvailableReason = {
     NO_UPDATE_AVAILABLE_ON_SERVER: 'noUpdateAvailableOnServer',

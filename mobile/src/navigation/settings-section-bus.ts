@@ -8,6 +8,7 @@ export type RequestedSettingsSectionId =
   | 'tasks'
   | 'security'
   | 'storage'
+  | 'app-version'
   | 'dev-diagnostics';
 
 interface SettingsSectionRequest {
