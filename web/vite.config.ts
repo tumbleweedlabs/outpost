@@ -8,6 +8,7 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { renderAppearanceBootstrapScript } from './src/appearance/theme.ts';
 import { PHONE_MEDIA_QUERY } from './src/lib/phone.ts';
+import { thirdPartyLicenseJson } from './scripts/license-inventory.mjs';
 
 const configRoot = dirname(fileURLToPath(import.meta.url));
 const packagesRoot = resolve(configRoot, '../packages');
@@ -243,6 +244,7 @@ export default defineConfig({
     tailwindcss(),
     pdfResources(),
     bundleModules(),
+    thirdPartyLicenseJson(),
     appearanceBootstrap(),
   ],
   resolve: {

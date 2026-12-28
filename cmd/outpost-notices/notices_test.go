@@ -568,3 +568,143 @@ func TestReleaseGoPackagesIncludesPushRelay(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectGoDepsReusesPreinstalledBinary(t *testing.T) {
+	tmp := t.TempDir()
+	licPath := filepath.Join(tmp, "LICENSE")
+	if err := os.WriteFile(licPath, []byte("MIT License\nCopyright Example\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(tmp, "invocations.log")
+	fakeBin := filepath.Join(tmp, "go-licenses")
+	script := "#!/bin/sh\n" +
+		"set -eu\n" +
+		"printf '%s|%s|%s|%s|%s\\n' \"${CGO_ENABLED:-}\" \"${GOOS:-}\" \"${GOARCH:-}\" \"${GOFLAGS:-}\" \"$*\" >> " + "'" + logPath + "'\n" +
+		"printf '\"example.com/dep\"\\t\"v1.2.3\"\\t\"" + licPath + "\"\\t\"MIT\"\\n'\n"
+	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Put a failing `go` shim on PATH to prove `go install` is never invoked.
+	shimDir := filepath.Join(tmp, "shim")
+	if err := os.MkdirAll(shimDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shimDir, "go"), []byte("#!/bin/sh\necho 'go should not be called' >&2\nexit 99\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("OUTPOST_GO_LICENSES_BIN", fakeBin)
+
+	deps, err := collectGoDeps(tmp)
+	if err != nil {
+		t.Fatalf("collectGoDeps with OUTPOST_GO_LICENSES_BIN failed: %v", err)
+	}
+	if len(deps) != 1 || deps[0].Name != "example.com/dep" || deps[0].Version != "v1.2.3" || deps[0].License != "MIT" {
+		t.Fatalf("unexpected collected deps: %+v", deps)
+	}
+
+	logBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("reading invocation log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(logBytes)), "\n")
+	wantCalls := len(releaseTargets) * len(releaseGoPackages)
+	if len(lines) != wantCalls {
+		t.Fatalf("expected %d go-licenses invocations, got %d:\n%s", wantCalls, len(lines), string(logBytes))
+	}
+	var sawWebUI, sawPushRelay bool
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "0|") {
+			t.Errorf("expected CGO_ENABLED=0 in invocation: %s", line)
+		}
+		if strings.Contains(line, "|-tags=webui|") && strings.Contains(line, "./cmd/outpost") {
+			sawWebUI = true
+		}
+		if strings.Contains(line, "||") && strings.Contains(line, "./cmd/outpost-push-relay") {
+			sawPushRelay = true
+		}
+	}
+	if !sawWebUI || !sawPushRelay {
+		t.Fatalf("missing expected package invocations (webui=%v pushRelay=%v):\n%s", sawWebUI, sawPushRelay, string(logBytes))
+	}
+}
+
+func TestResolveGoLicensesBinFailClosedOnInvalidEnv(t *testing.T) {
+	tmp := t.TempDir()
+
+	t.Run("missing path", func(t *testing.T) {
+		t.Setenv("OUTPOST_GO_LICENSES_BIN", filepath.Join(tmp, "does-not-exist"))
+		if _, err := resolveGoLicensesBin(tmp, filepath.Join(tmp, "bin")); err == nil || !strings.Contains(err.Error(), "OUTPOST_GO_LICENSES_BIN") {
+			t.Fatalf("expected OUTPOST_GO_LICENSES_BIN error for missing path, got: %v", err)
+		}
+	})
+
+	t.Run("non-executable file", func(t *testing.T) {
+		nonExec := filepath.Join(tmp, "not-exec")
+		if err := os.WriteFile(nonExec, []byte("noop"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("OUTPOST_GO_LICENSES_BIN", nonExec)
+		if _, err := resolveGoLicensesBin(tmp, filepath.Join(tmp, "bin")); err == nil || !strings.Contains(err.Error(), "OUTPOST_GO_LICENSES_BIN") {
+			t.Fatalf("expected OUTPOST_GO_LICENSES_BIN error for non-executable file, got: %v", err)
+		}
+	})
+
+	t.Run("directory path", func(t *testing.T) {
+		t.Setenv("OUTPOST_GO_LICENSES_BIN", tmp)
+		if _, err := resolveGoLicensesBin(tmp, filepath.Join(tmp, "bin")); err == nil || !strings.Contains(err.Error(), "OUTPOST_GO_LICENSES_BIN") {
+			t.Fatalf("expected OUTPOST_GO_LICENSES_BIN error for directory, got: %v", err)
+		}
+	})
+}
+
+func TestResolveGoLicensesBinFallbackIgnoresUnpinnedPathAndInstallsPinned(t *testing.T) {
+	tmp := t.TempDir()
+	pathDir := filepath.Join(tmp, "path")
+	fallbackBinDir := filepath.Join(tmp, "fallback-bin")
+	if err := os.MkdirAll(pathDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(fallbackBinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unpinned go-licenses on PATH must NOT be reused.
+	unpinned := filepath.Join(pathDir, "go-licenses")
+	if err := os.WriteFile(unpinned, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fake `go` records `go install` args and drops a binary into GOBIN.
+	installLog := filepath.Join(tmp, "go-install.log")
+	fakeGo := filepath.Join(pathDir, "go")
+	fakeGoScript := "#!/bin/sh\n" +
+		"set -eu\n" +
+		"printf '%s|%s\\n' \"${GOBIN:-}\" \"$*\" >> '" + installLog + "'\n" +
+		"printf '#!/bin/sh\\nexit 0\\n' > \"${GOBIN}/go-licenses\"\n" +
+		"chmod +x \"${GOBIN}/go-licenses\"\n"
+	if err := os.WriteFile(fakeGo, []byte(fakeGoScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("OUTPOST_GO_LICENSES_BIN", "")
+	t.Setenv("PATH", pathDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	got, err := resolveGoLicensesBin(tmp, fallbackBinDir)
+	if err != nil {
+		t.Fatalf("resolveGoLicensesBin fallback failed: %v", err)
+	}
+	want := filepath.Join(fallbackBinDir, "go-licenses")
+	if got != want {
+		t.Fatalf("resolveGoLicensesBin() = %q, want %q", got, want)
+	}
+	logBytes, err := os.ReadFile(installLog)
+	if err != nil {
+		t.Fatalf("expected fallback go install to run: %v", err)
+	}
+	wantLog := fallbackBinDir + "|install " + goLicensesTool
+	if strings.TrimSpace(string(logBytes)) != wantLog {
+		t.Fatalf("go install log = %q, want %q", strings.TrimSpace(string(logBytes)), wantLog)
+	}
+}
