@@ -174,7 +174,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -335,6 +335,15 @@ test-build-release:
 test-ghcr-manifest:
 	scripts/ghcr-manifest.test.sh
 
+# Lints Dockerfile.updates and .github/workflows/updates-release.yml and exercises
+# updates release tag validation, GHCR promotion, and gated ops dispatch contracts.
+test-updates-release:
+	scripts/updates-release.test.sh
+
+# Lints scripts/plan-vps-edge and exercises its ancestry planner, path filter, and ci.yml contracts.
+test-plan-vps-edge:
+	scripts/plan-vps-edge.test.sh
+
 # Lints scripts/check-vulns and runs it against stand-in go and npm binaries.
 test-check-vulns:
 	scripts/check-vulns.test.sh
@@ -367,10 +376,11 @@ check-deploy:
 test-check-deploy:
 	scripts/check-deploy.test.sh
 
-# Lints scripts/check-binary and scripts/test-docker.sh, and runs check-binary
-# against a stand-in outpost.
+# Lints scripts/check-binary, scripts/test-docker.sh, and
+# scripts/test-docker-prebuilt.sh, and runs their stand-in contract tests.
 test-check-binary:
 	scripts/check-binary.test.sh
+	scripts/test-docker-prebuilt.test.sh
 
 # The release packaging checks (release.yml, job `packaging`) for this
 # machine's own target: the static binary starts and passes `outpost doctor`,
@@ -411,8 +421,8 @@ CONTRACT_JOBS = $(shell (nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/n
 ci-contract-scripts:
 	$(MAKE) -j$(CONTRACT_JOBS) check-interop-scripts \
 		test-go-test-shard test-e2e-shard test-ci-plan test-build-release test-ghcr-manifest \
-		test-check-vulns test-check-api-break test-release-upgrade test-check-deploy \
-		test-check-binary test-check-new-tests test-pre-pr test-report-flakes \
+		test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade \
+		test-check-deploy test-check-binary test-check-new-tests test-pre-pr test-report-flakes \
 		test-report-perf-drift test-mobile-compat test-run-mobile-e2e
 
 ci-contract-web-typecheck:

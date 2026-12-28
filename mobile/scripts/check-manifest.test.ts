@@ -17,6 +17,7 @@ import {
   validateAndroidNetworkSecurityXml,
   validateBackupExclusionXml,
   validateExtensionPodfileTargets,
+  validateFingerprintAndNativeCompat,
   validateGoogleServicesConfig,
   validateIosBackupExclusionSwift,
   validateIosWave1InfoPlist,
@@ -512,6 +513,28 @@ end
       expect(errors.some((err: string) => err.includes('first statement'))).toBe(true);
       expect(errors.some((err: string) => err.includes('ComposeEditorDom.tsx'))).toBe(true);
       expect(errors.some((err: string) => err.includes('editor-dom/helper.ts'))).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('validates committed fingerprint.config.js and native-compat.json marker (#1557)', () => {
+    const mobileRoot = path.resolve(__dirname, '..');
+    expect(validateFingerprintAndNativeCompat(mobileRoot)).toEqual([]);
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'outpost-compat-check-'));
+    try {
+      const missingErrors = validateFingerprintAndNativeCompat(tmpRoot);
+      expect(missingErrors.some((err: string) => err.includes('fingerprint.config.js'))).toBe(true);
+      expect(missingErrors.some((err: string) => err.includes('native-compat.json'))).toBe(true);
+
+      fs.writeFileSync(path.join(tmpRoot, 'fingerprint.config.js'), 'module.exports = {};\n');
+      fs.writeFileSync(
+        path.join(tmpRoot, 'native-compat.json'),
+        JSON.stringify({ schemaVersion: 1, nativeCompatVersion: -1 }),
+      );
+      const badMarkerErrors = validateFingerprintAndNativeCompat(tmpRoot);
+      expect(badMarkerErrors.some((err: string) => err.includes('nativeCompatVersion'))).toBe(true);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

@@ -389,6 +389,7 @@ STANDALONE_SCRIPT_PATTERNS = (
     "scripts/restore-perf-history*",
     "scripts/run-mobile-e2e*",
     "scripts/run-web-perf",
+    "scripts/test-docker-prebuilt*",
     "scripts/test-docker.sh",
     "scripts/test-release-upgrade*",
     "scripts/write-maestro-flake-status.py",

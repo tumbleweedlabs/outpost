@@ -65,6 +65,8 @@ const {
   validateGoogleServicesJson,
 } = require('../plugins');
 
+const { loadNativeCompatMarker } = require('../fingerprint.config.js');
+
 const EXPECTED_OAUTH_CLIENT_ID = 'outpost-mobile';
 const EXPECTED_OAUTH_SCOPES = ['workspace:read', 'workspace:write', 'offline_access'];
 const EXPECTED_OAUTH_REDIRECT_PATH = '/oauth/callback';
@@ -1942,6 +1944,20 @@ async function validateConfigMatrix(mobileRoot, manifest) {
   return errors;
 }
 
+function validateFingerprintAndNativeCompat(mobileRoot) {
+  const errors = [];
+  const configPath = path.join(mobileRoot, 'fingerprint.config.js');
+  if (!fs.existsSync(configPath) || !fs.statSync(configPath).isFile()) {
+    errors.push(`Missing shared @expo/fingerprint config at "${configPath}"`);
+  }
+  try {
+    loadNativeCompatMarker(mobileRoot);
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : String(error));
+  }
+  return errors;
+}
+
 async function runAllChecks({
   mobileRoot = path.resolve(__dirname, '..'),
   requireTeamId = process.env.OUTPOST_REQUIRE_TEAM_ID === '1',
@@ -1961,6 +1977,7 @@ async function runAllChecks({
     ...validateManifestInvariants(manifest, { requireTeamId }),
     ...googleServicesErrors,
     ...validateStandaloneDependencies(mobileRoot),
+    ...validateFingerprintAndNativeCompat(mobileRoot),
     ...validateDomEditorAssetBundling(mobileRoot),
     ...validateNativeModuleAndroidManifests(mobileRoot),
     ...(await validateConfigMatrix(mobileRoot, manifest)),
@@ -2002,6 +2019,7 @@ module.exports = {
   validateDomEditorAssetBundling,
   validateEvaluatedVariant,
   validateExtensionPodfileTargets,
+  validateFingerprintAndNativeCompat,
   validateGoogleServicesConfig,
   validateIosBackupExclusionSwift,
   validateIosWave1InfoPlist,
