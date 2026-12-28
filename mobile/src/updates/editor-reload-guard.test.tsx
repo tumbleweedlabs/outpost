@@ -1030,7 +1030,9 @@ describe('Shared reload-guard across all 5 mobile editor hosts (#1565)', () => {
     await waitFor(() => {
       expect(screen.getByTestId('dogfood-ota-reload-confirm')).toBeTruthy();
     });
-    expect(screen.getByText(/Mail draft "Urgent" and Notes\.md/)).toBeTruthy();
+    const confirmSheet = screen.getByTestId('dogfood-ota-reload-confirm');
+    expect(within(confirmSheet).getByText(/Mail draft "Urgent" —/)).toBeTruthy();
+    expect(within(confirmSheet).getByText(/Notes\.md —/)).toBeTruthy();
     expect(updates.reloadAsync).not.toHaveBeenCalled();
 
     await fireEvent.press(screen.getByTestId('dogfood-ota-reload-confirm-cancel'));
@@ -1052,5 +1054,395 @@ describe('Shared reload-guard across all 5 mobile editor hosts (#1565)', () => {
 
     expect(screen.queryByTestId('dogfood-ota-reload-confirm')).toBeNull();
     expect(updates.reloadAsync).not.toHaveBeenCalled();
+  });
+
+  it('3c. Tablet dual ScratchpadView: hidden Workbench mirror never overwrites newer edits from visible Notes Scratchpad', async () => {
+    const harness = await createNotesQueueHarness();
+    harnesses.push(harness);
+    const scratchpadFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const { url, method } = await readFetchRequest(input, init);
+      if (url.includes('/api/v1/notes/scratchpad') && method === 'GET') {
+        return json(
+          {
+            content: 'Shared base',
+            etag: '"sp-dual-1"',
+            updated_at: '2026-12-20T10:00:00Z',
+          },
+          200,
+        );
+      }
+      return json({}, 200);
+    };
+    harness.setFetchHandler((url, method) => {
+      if (method === 'PUT' && url.includes('/api/v1/notes/scratchpad')) {
+        return json({ etag: '"sp-dual-2"', updated_at: '2026-12-20T10:01:00Z' }, 200);
+      }
+      return json({}, 200);
+    });
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.com',
+      fetch: scratchpadFetch as unknown as typeof fetch,
+    });
+
+    const { controller, updates } = await createReadyOta();
+    const qc = makeQueryClient();
+
+    await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <RootProviders queryClient={qc} authSession={makeSignedInSession()} apiClient={apiClient}>
+          <DogfoodOtaUpdateBanner controller={controller} />
+          <View>
+            <ScratchpadView
+              testID="notes-scratchpad-visible"
+              surface="scratchpad"
+              visible
+              apiClient={apiClient}
+              queueEngine={harness.engine}
+              notesStagingStore={harness.notesStagingStore}
+              isOffline={false}
+              onOpenNote={jest.fn()}
+              notify={jest.fn()}
+            />
+            <ScratchpadView
+              testID="workbench-scratchpad-hidden"
+              surface="workbench"
+              visible={false}
+              apiClient={apiClient}
+              queueEngine={harness.engine}
+              notesStagingStore={harness.notesStagingStore}
+              isOffline={false}
+              onOpenNote={jest.fn()}
+              notify={jest.fn()}
+            />
+          </View>
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    await waitFor(() => {
+      expect(mockMarkdownDomByKey.get('scratchpad:notes')).toBeDefined();
+      expect(mockMarkdownDomByKey.get('scratchpad:workbench')).toBeDefined();
+    });
+
+    // Visible Notes Scratchpad has newer pending debounced edits; hidden Workbench holds stale text.
+    await act(async () => {
+      mockMarkdownDomByKey
+        .get('scratchpad:notes')!
+        .setPendingDebounced('Shared base\nNewer edit from Notes');
+      mockMarkdownDomByKey
+        .get('scratchpad:workbench')!
+        .setPendingDebounced('Shared base\nStale hidden text');
+    });
+
+    await fireEvent.press(screen.getByTestId('dogfood-ota-update-banner-press'));
+    await waitFor(() => {
+      expect(updates.reloadAsync).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      await harness.engine.flush();
+    });
+    const putRequests = harness.requests.filter(
+      (req) => req.method === 'PUT' && req.url.includes('/api/v1/notes/scratchpad'),
+    );
+    expect(putRequests.length).toBeGreaterThanOrEqual(1);
+    expect((putRequests[putRequests.length - 1]!.body as { content?: string }).content).toBe(
+      'Shared base\nNewer edit from Notes',
+    );
+  });
+
+  it('1b. MailComposerHost: protects a close-triggered in-flight save without duplicate POSTs and prompts if it fails', async () => {
+    const closeSaveDeferred = createDeferred<Response>();
+    let draftPostCount = 0;
+    let allowRecovery = false;
+    const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const { url, method } = await readFetchRequest(input, init);
+      if (url.includes('/api/v1/mail/drafts') && (method === 'POST' || method === 'PUT')) {
+        draftPostCount += 1;
+        if (draftPostCount === 1) {
+          return closeSaveDeferred.promise;
+        }
+        if (!allowRecovery) {
+          return json({ title: 'Still failing' }, 500);
+        }
+        return json(
+          {
+            id: 'drf-closed-1',
+            etag: '"drf-closed-etag-1"',
+            account_id: 'acc-1',
+            subject: 'Closing draft',
+          },
+          200,
+        );
+      }
+      return json({}, 200);
+    });
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.com',
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    const { controller, updates } = await createReadyOta();
+    const qc = makeQueryClient();
+
+    await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <RootProviders queryClient={qc} authSession={makeSignedInSession()} apiClient={apiClient}>
+          <DogfoodOtaUpdateBanner controller={controller} />
+          <MailComposerHost
+            apiClient={apiClient}
+            initialBootstrap={MAIL_BOOTSTRAP}
+            autosaveDelayMs={60_000}
+          />
+          <ToastHost />
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    await act(async () => {
+      openComposer({ mode: 'new' });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('composer-subject-input')).toBeTruthy();
+    });
+
+    await fireEvent.changeText(screen.getByTestId('composer-subject-input'), 'Closing draft');
+    // Close composer -> triggers async persistDraftNow while presentation transitions to 'closed'
+    await fireEvent.press(screen.getByTestId('composer-close-button'));
+
+    await waitFor(() => {
+      expect(draftPostCount).toBe(1);
+    });
+    expect(sharedDirtyDraftRegistry.hasDirtyDrafts()).toBe(true);
+
+    // Tap update banner while close-triggered save is still in flight -> must await it, NOT issue a duplicate POST!
+    await fireEvent.press(screen.getByTestId('dogfood-ota-update-banner-press'));
+    expect(draftPostCount).toBe(1);
+
+    // Resolve the in-flight save with a 500 error -> MUST open ConfirmSheet, NOT reload silently!
+    await act(async () => {
+      closeSaveDeferred.resolve(json({ title: 'Server down' }, 500));
+      await closeSaveDeferred.promise;
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('dogfood-ota-reload-confirm')).toBeTruthy();
+    });
+    expect(draftPostCount).toBe(1);
+    expect(updates.reloadAsync).not.toHaveBeenCalled();
+
+    // Cancel confirm, let server recover, and tap banner again -> retries once and reloads cleanly!
+    await fireEvent.press(screen.getByTestId('dogfood-ota-reload-confirm-cancel'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('dogfood-ota-reload-confirm')).toBeNull();
+    });
+
+    allowRecovery = true;
+    await fireEvent.press(screen.getByTestId('dogfood-ota-update-banner-press'));
+    await waitFor(() => {
+      expect(draftPostCount).toBe(2);
+      expect(updates.reloadAsync).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('1c. MailComposerHost: awaits an already-running autosave during flush without issuing a duplicate concurrent PUT/POST', async () => {
+    const autosaveDeferred = createDeferred<Response>();
+    let draftPostCount = 0;
+    const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const { url, method } = await readFetchRequest(input, init);
+      if (url.includes('/api/v1/mail/drafts') && (method === 'POST' || method === 'PUT')) {
+        draftPostCount += 1;
+        return autosaveDeferred.promise;
+      }
+      return json({}, 200);
+    });
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.com',
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    const { controller, updates } = await createReadyOta();
+    const qc = makeQueryClient();
+
+    await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <RootProviders queryClient={qc} authSession={makeSignedInSession()} apiClient={apiClient}>
+          <DogfoodOtaUpdateBanner controller={controller} />
+          <MailComposerHost
+            apiClient={apiClient}
+            initialBootstrap={MAIL_BOOTSTRAP}
+            autosaveDelayMs={10}
+          />
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    await act(async () => {
+      openComposer({ mode: 'new' });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('composer-subject-input')).toBeTruthy();
+    });
+
+    await fireEvent.changeText(screen.getByTestId('composer-subject-input'), 'In-flight autosave');
+    await waitFor(() => {
+      expect(draftPostCount).toBe(1);
+    });
+
+    // Tap reload while autosave is in flight -> awaits the existing request, zero duplicate POSTs!
+    await fireEvent.press(
+      screen.getByTestId('dogfood-ota-update-banner-press', { includeHiddenElements: true }),
+    );
+    expect(draftPostCount).toBe(1);
+
+    await act(async () => {
+      autosaveDeferred.resolve(
+        json(
+          {
+            id: 'drf-auto-1',
+            etag: '"drf-auto-etag-1"',
+            account_id: 'acc-1',
+            subject: 'In-flight autosave',
+          },
+          200,
+        ),
+      );
+      await autosaveDeferred.promise;
+    });
+
+    await waitFor(() => {
+      expect(updates.reloadAsync).toHaveBeenCalledTimes(1);
+    });
+    expect(draftPostCount).toBe(1);
+  });
+
+  it('4b. TaskDetailPane: failed description error on Task 1 does not leak onto Task 2 when switching tasks on tablet', async () => {
+    const task1 = makeTask({ id: 'task-1', title: 'First task', description: 'Desc 1' });
+    const task2 = makeTask({ id: 'task-2', task_number: 2, ref: 'T-02', title: 'Second task', description: 'Desc 2' });
+
+    const apiClient = {
+      GET: jest.fn(async () => ({ data: task1, response: json(task1, 200) })),
+      PATCH: jest.fn(async () => ({
+        data: undefined,
+        error: { detail: 'Description failed' },
+        response: json({ detail: 'Description failed' }, 500),
+      })),
+    } as unknown as OutpostApiClient;
+
+    const { controller, updates } = await createReadyOta();
+    const qc = makeQueryClient();
+
+    const view = await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <RootProviders queryClient={qc} authSession={makeSignedInSession()} apiClient={apiClient}>
+          <DogfoodOtaUpdateBanner controller={controller} />
+          <TaskDetailPane
+            task={task1}
+            today="2026-12-20"
+            timezone="UTC"
+            apiClient={apiClient}
+            isOffline={false}
+          />
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    // Open description editor on Task 1, edit, and tap Done -> save fails with 500
+    await fireEvent.press(screen.getByTestId('task-detail-description-view-body-pressable'));
+    await waitFor(() => {
+      expect(mockMarkdownDomByKey.get('task-1:2')).toBeDefined();
+    });
+    await act(async () => {
+      mockMarkdownDomByKey.get('task-1:2')!.setPendingDebounced('Broken description edit');
+    });
+    await fireEvent.press(screen.getByTestId('md-sheet-done'));
+
+    await waitFor(() => {
+      expect(sharedDirtyDraftRegistry.hasDirtyDrafts()).toBe(true);
+    });
+
+    // Switch tablet detail pane to clean Task 2 -> Task 1's description error must NOT leak!
+    await view.rerender(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <RootProviders queryClient={qc} authSession={makeSignedInSession()} apiClient={apiClient}>
+          <DogfoodOtaUpdateBanner controller={controller} />
+          <TaskDetailPane
+            task={task2}
+            today="2026-12-20"
+            timezone="UTC"
+            apiClient={apiClient}
+            isOffline={false}
+          />
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    expect(sharedDirtyDraftRegistry.hasDirtyDrafts()).toBe(false);
+    await fireEvent.press(screen.getByTestId('dogfood-ota-update-banner-press'));
+    await waitFor(() => {
+      expect(updates.reloadAsync).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('4c. TaskDetailPane: catches failed Task title save during reload flush and retries cleanly on recovery', async () => {
+    let failPatch = true;
+    const savedTitles: string[] = [];
+    const task = makeTask({ id: 'task-title-1', title: 'Initial title' });
+
+    const apiClient = {
+      GET: jest.fn(async () => ({ data: task, response: json(task, 200) })),
+      PATCH: jest.fn(async (_path: string, opts?: { body?: { title?: string } }) => {
+        if (failPatch) {
+          return {
+            data: undefined,
+            error: { detail: 'Title save rejected' },
+            response: json({ detail: 'Title save rejected' }, 500),
+          };
+        }
+        const nextTitle = opts?.body?.title ?? task.title;
+        savedTitles.push(nextTitle);
+        const updated = { ...task, title: nextTitle, etag: '"task-title-etag-2"', version: 2 };
+        return { data: updated, response: json(updated, 200) };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const { controller, updates } = await createReadyOta();
+    const qc = makeQueryClient();
+
+    await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <RootProviders queryClient={qc} authSession={makeSignedInSession()} apiClient={apiClient}>
+          <DogfoodOtaUpdateBanner controller={controller} />
+          <TaskDetailPane
+            task={task}
+            today="2026-12-20"
+            timezone="UTC"
+            apiClient={apiClient}
+            isOffline={false}
+          />
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    await fireEvent.changeText(screen.getByTestId('task-detail-title-input'), 'Renamed title');
+
+    // First reload attempt: title PATCH fails with 500 -> ConfirmSheet MUST block silent reload!
+    await fireEvent.press(screen.getByTestId('dogfood-ota-update-banner-press'));
+    await waitFor(() => {
+      expect(screen.getByTestId('dogfood-ota-reload-confirm')).toBeTruthy();
+    });
+    expect(screen.getByText(/Task title/)).toBeTruthy();
+    expect(updates.reloadAsync).not.toHaveBeenCalled();
+
+    await fireEvent.press(screen.getByTestId('dogfood-ota-reload-confirm-cancel'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('dogfood-ota-reload-confirm')).toBeNull();
+    });
+
+    // Server recovers -> second reload attempt retries failed title save and reloads cleanly!
+    failPatch = false;
+    await fireEvent.press(screen.getByTestId('dogfood-ota-update-banner-press'));
+    await waitFor(() => {
+      expect(savedTitles).toContain('Renamed title');
+      expect(updates.reloadAsync).toHaveBeenCalledTimes(1);
+    });
   });
 });

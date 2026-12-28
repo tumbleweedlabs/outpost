@@ -398,4 +398,114 @@ describe('Dirty-draft registry and guarded OTA reload coordinator', () => {
     expect(result).toEqual({ status: 'cancelled' });
     expect(updates.reloadAsync).not.toHaveBeenCalled();
   });
+
+  it('prefers active participants over inactive duplicates sharing a dedupeKey and still flushes a lone inactive mirror', async () => {
+    const registry = createDirtyDraftRegistry();
+    const visibleFlush = jest.fn(async () => ({ label: 'Scratchpad', dirty: false }));
+    const hiddenFlush = jest.fn(async () => ({ label: 'Scratchpad', dirty: false }));
+
+    const unregisterVisible = registry.register({
+      id: 'scratchpad-notes',
+      host: 'scratchpad',
+      dedupeKey: 'scratchpad',
+      active: true,
+      getStatus: () => ({ label: 'Scratchpad', dirty: false }),
+      flushBeforeReload: visibleFlush,
+    });
+    registry.register({
+      id: 'scratchpad-workbench',
+      host: 'scratchpad',
+      dedupeKey: 'scratchpad',
+      active: false,
+      getStatus: () => ({ label: 'Scratchpad', dirty: false }),
+      flushBeforeReload: hiddenFlush,
+    });
+
+    await registry.flushAndCollectDirtyDrafts();
+    expect(visibleFlush).toHaveBeenCalledTimes(1);
+    expect(hiddenFlush).not.toHaveBeenCalled();
+
+    // Once the visible mirror unmounts, the lone inactive mirror still flushes its shared session.
+    unregisterVisible();
+    await registry.flushAndCollectDirtyDrafts();
+    expect(hiddenFlush).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires confirmation instead of reloading silently when new edits arrive during an async flush', async () => {
+    const { controller, updates } = await createReadyController();
+    const registry = createDirtyDraftRegistry();
+    const slowFlush = createDeferred<{ label: string; dirty: boolean }>();
+    let fastEditorDirty = false;
+
+    registry.register({
+      id: 'note-fast',
+      host: 'note_editor',
+      getStatus: () => ({
+        label: 'Note "Live"',
+        dirty: fastEditorDirty,
+        reason: fastEditorDirty ? 'Unsaved changes' : null,
+      }),
+      flushBeforeReload: async () => ({ label: 'Note "Live"', dirty: false }),
+    });
+    registry.register({
+      id: 'mail-slow',
+      host: 'mail_composer',
+      getStatus: () => ({ label: 'Mail draft', dirty: false }),
+      flushBeforeReload: () => slowFlush.promise,
+    });
+
+    const pending = prepareGuardedUpdateReload({
+      controller,
+      registry,
+      gates: { isAuthenticated: () => true, isAppLockOverlayActive: () => false },
+    });
+
+    // User types into Note "Live" while Mail draft's slow network flush is still awaiting!
+    fastEditorDirty = true;
+    slowFlush.resolve({ label: 'Mail draft', dirty: false });
+
+    const result = await pending;
+    expect(updates.reloadAsync).not.toHaveBeenCalled();
+    expect(result.status).toBe('needs_confirmation');
+    if (result.status === 'needs_confirmation') {
+      expect(result.dirtyDrafts.map((item) => item.label)).toEqual(['Note "Live"']);
+    }
+  });
+
+  it('cancels banner-initiated reload when dismissed mid-flush, while Settings reload still applies a dismissed update', async () => {
+    const { controller, updates } = await createReadyController();
+    const registry = createDirtyDraftRegistry();
+    const flushDeferred = createDeferred<{ label: string; dirty: boolean }>();
+
+    registry.register({
+      id: 'note-1',
+      host: 'note_editor',
+      getStatus: () => ({ label: 'Note', dirty: false }),
+      flushBeforeReload: () => flushDeferred.promise,
+    });
+
+    const bannerPending = prepareGuardedUpdateReload({
+      controller,
+      registry,
+      gates: { isAuthenticated: () => true, isAppLockOverlayActive: () => false },
+      abortIfBannerDismissed: true,
+    });
+
+    // User dismisses the banner while async flush is still in flight
+    controller.dismissPendingUpdate();
+    flushDeferred.resolve({ label: 'Note', dirty: false });
+
+    expect(await bannerPending).toEqual({ status: 'cancelled' });
+    expect(updates.reloadAsync).not.toHaveBeenCalled();
+
+    // User Settings ("Reload to apply update", abortIfBannerDismissed=false) still reloads!
+    registry.reset();
+    const settingsResult = await prepareGuardedUpdateReload({
+      controller,
+      registry,
+      gates: { isAuthenticated: () => true, isAppLockOverlayActive: () => false },
+    });
+    expect(settingsResult).toEqual({ status: 'reloaded' });
+    expect(updates.reloadAsync).toHaveBeenCalledTimes(1);
+  });
 });

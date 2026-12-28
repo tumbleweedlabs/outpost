@@ -27,11 +27,19 @@ export interface PrepareGuardedUpdateReloadOptions {
   readonly controller: DogfoodOtaController | null | undefined;
   readonly registry?: DirtyDraftRegistry;
   readonly gates: ReloadSafetyGates;
+  /**
+   * When `true` (banner-initiated reloads), dismissing the pending update banner
+   * while an async draft flush is running cancels the reload instead of calling
+   * `Updates.reloadAsync()`. Leave `false` (default) for Settings' explicit reload
+   * button so users can still apply an update after dismissing the top banner.
+   */
+  readonly abortIfBannerDismissed?: boolean;
 }
 
 export interface ConfirmGuardedUpdateReloadOptions {
   readonly controller: DogfoodOtaController | null | undefined;
   readonly gates: ReloadSafetyGates;
+  readonly abortIfBannerDismissed?: boolean;
 }
 
 export interface RequestGuardedUpdateReloadOptions extends PrepareGuardedUpdateReloadOptions {
@@ -69,6 +77,26 @@ function isControllerReloadReady(controller: DogfoodOtaController | null | undef
   }
   const snap = controller.getSnapshot();
   return snap.enabled && snap.status === 'ready';
+}
+
+function isBannerDismissed(controller: DogfoodOtaController | null | undefined): boolean {
+  return Boolean(controller?.getSnapshot().isDismissed);
+}
+
+function mergeDirtyDrafts(
+  primary: readonly DirtyDraftSummaryItem[],
+  secondary: readonly DirtyDraftSummaryItem[],
+): readonly DirtyDraftSummaryItem[] {
+  const byKey = new Map<string, DirtyDraftSummaryItem>();
+  for (const item of [...primary, ...secondary]) {
+    const existing = byKey.get(item.dedupeKey);
+    if (!existing) {
+      byKey.set(item.dedupeKey, item);
+    } else if (!existing.reason && item.reason) {
+      byKey.set(item.dedupeKey, { ...existing, reason: item.reason });
+    }
+  }
+  return [...byKey.values()];
 }
 
 function formatLabelList(labels: readonly string[]): string {
@@ -118,6 +146,7 @@ export async function prepareGuardedUpdateReload({
   controller,
   registry = sharedDirtyDraftRegistry,
   gates,
+  abortIfBannerDismissed = false,
 }: PrepareGuardedUpdateReloadOptions): Promise<GuardedReloadResult> {
   const preBlocked = checkGates(gates);
   if (preBlocked) {
@@ -126,11 +155,14 @@ export async function prepareGuardedUpdateReload({
   if (!isControllerReloadReady(controller)) {
     return { status: 'not_ready' };
   }
+  if (abortIfBannerDismissed && isBannerDismissed(controller)) {
+    return { status: 'cancelled' };
+  }
 
-  const dirtyDrafts = await registry.flushAndCollectDirtyDrafts();
+  const flushedDirtyDrafts = await registry.flushAndCollectDirtyDrafts();
 
-  // Critical post-flush race guard: App Lock or sign-out may have activated
-  // while editor WebView flushes or saves were awaiting.
+  // Critical post-flush race guard: App Lock, sign-out, banner dismissal, or
+  // brand-new keystrokes may have happened while editor flushes were awaiting.
   const postFlushBlocked = checkGates(gates);
   if (postFlushBlocked) {
     return postFlushBlocked;
@@ -138,7 +170,13 @@ export async function prepareGuardedUpdateReload({
   if (!isControllerReloadReady(controller)) {
     return { status: 'not_ready' };
   }
+  if (abortIfBannerDismissed && isBannerDismissed(controller)) {
+    return { status: 'cancelled' };
+  }
 
+  // Re-check live dirty state synchronously so edits typed during a slow async
+  // flush are never silently discarded by reloadAsync().
+  const dirtyDrafts = mergeDirtyDrafts(flushedDirtyDrafts, registry.getDirtyDrafts());
   if (dirtyDrafts.length > 0) {
     return { status: 'needs_confirmation', dirtyDrafts };
   }
@@ -161,6 +199,7 @@ export async function prepareGuardedUpdateReload({
 export async function confirmGuardedUpdateReload({
   controller,
   gates,
+  abortIfBannerDismissed = false,
 }: ConfirmGuardedUpdateReloadOptions): Promise<GuardedReloadResult> {
   // Critical post-confirmation race guard: never call Updates.reloadAsync()
   // if App Lock or authentication state changed while the confirm sheet was open.
@@ -170,6 +209,9 @@ export async function confirmGuardedUpdateReload({
   }
   if (!isControllerReloadReady(controller)) {
     return { status: 'not_ready' };
+  }
+  if (abortIfBannerDismissed && isBannerDismissed(controller)) {
+    return { status: 'cancelled' };
   }
 
   const reloaded = await controller!.reloadToApplyUpdate();
@@ -191,9 +233,15 @@ export async function requestGuardedUpdateReload({
   controller,
   registry = sharedDirtyDraftRegistry,
   gates,
+  abortIfBannerDismissed = false,
   confirmDiscard,
 }: RequestGuardedUpdateReloadOptions): Promise<GuardedReloadResult> {
-  const prepared = await prepareGuardedUpdateReload({ controller, registry, gates });
+  const prepared = await prepareGuardedUpdateReload({
+    controller,
+    registry,
+    gates,
+    abortIfBannerDismissed,
+  });
   if (prepared.status !== 'needs_confirmation') {
     return prepared;
   }
@@ -203,5 +251,5 @@ export async function requestGuardedUpdateReload({
     return { status: 'cancelled' };
   }
 
-  return confirmGuardedUpdateReload({ controller, gates });
+  return confirmGuardedUpdateReload({ controller, gates, abortIfBannerDismissed });
 }

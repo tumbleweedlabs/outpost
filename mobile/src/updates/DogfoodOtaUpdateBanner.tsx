@@ -81,6 +81,7 @@ export function DogfoodOtaUpdateBanner({
     appLockOverlayActive: explicitAppLockOverlayActive,
     isAuthenticated: explicitIsAuthenticated,
     confirmTestID,
+    abortIfBannerDismissed: true,
   });
 
   const shouldRenderBanner = Boolean(
@@ -97,6 +98,11 @@ export function DogfoodOtaUpdateBanner({
   }
 
   const isFlat = effectiveSurface === 'flat';
+  const bannerMessage = guardedReload.isFlushing
+    ? 'Saving changes before reload…'
+    : guardedReload.busy
+      ? 'Reloading…'
+      : 'Update ready — Tap to reload';
 
   return (
     <View
@@ -119,14 +125,10 @@ export function DogfoodOtaUpdateBanner({
           tone="info"
           compact
           icon={RefreshCw}
-          message={
-            guardedReload.busy
-              ? 'Saving changes before reload…'
-              : 'Update ready — Tap to reload'
-          }
+          message={bannerMessage}
           onPress={() => void guardedReload.requestReload()}
           disabled={guardedReload.busy}
-          pressAccessibilityLabel="Update ready — Tap to reload"
+          pressAccessibilityLabel={bannerMessage}
           onDismiss={() => controller.dismissPendingUpdate()}
           dismissAccessibilityLabel="Dismiss update notice"
         />
