@@ -1746,8 +1746,8 @@ test_verified_docs_and_dynamic_scripts_coverage() {
         out=$("$script" --list main 2>&1)
         assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
         git clean -fdq
-    done < <(cd "$root" && find scripts -type f | LC_ALL=C sort)
-    ((discovered >= 20)) || fail "expected to discover >= 20 files under scripts/, got $discovered"
+    done < <(git -C "$root" ls-files -- scripts/ | LC_ALL=C sort)
+    ((discovered >= 20)) || fail "expected to discover >= 20 tracked files under scripts/, got $discovered"
 
     # 8. Representative standalone scripts (including newly added scripts/refresh-ci-weights)
     #    run ci-contract-scripts without warning and skip unrelated heavy checks.
