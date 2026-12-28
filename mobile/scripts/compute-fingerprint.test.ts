@@ -470,15 +470,15 @@ describe('mobile/scripts/compute-fingerprint.mjs & shared fingerprint.config.js'
     // must fail loudly with non-zero exit instead of printing a bogus hash!
     const missingCertEnv: NodeJS.ProcessEnv = {
       ...minimalDogfoodEnv,
+      OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG: '1',
       OUTPOST_MOBILE_OTA_CERT_PATH: './certs/nonexistent-certificate.pem',
     };
-    delete missingCertEnv.OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG;
     const missingCertProc = spawnSync(process.execPath, [SCRIPT_PATH, '--platform', 'ios'], {
       encoding: 'utf8',
       env: missingCertEnv,
     });
     expect(missingCertProc.status).toBe(1);
-    expect(missingCertProc.stderr).toMatch(/certificate/i);
+    expect(missingCertProc.stderr).toMatch(/certificate not found/i);
 
     const brokenAmbientEnv: NodeJS.ProcessEnv = {
       ...minimalDogfoodEnv,

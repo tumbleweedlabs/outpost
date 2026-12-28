@@ -693,7 +693,7 @@ extract_workflow_job_block() {
 
 extract_workflow_step_script() {
     local wf=$1 job=$2 step_name=$3 block
-    block=$(extract_workflow_job_block "$wf" "$job")
+    block=$(extract_workflow_job_block "$wf" "$job") || return
     awk -v step="$step_name" '
         $0 ~ "^[[:space:]]*-[[:space:]]*name:[[:space:]]*" step "[[:space:]]*$" { found=1; next }
         found && /^[[:space:]]*run:[[:space:]]*\|[[:space:]]*$/ { in_run=1; next }

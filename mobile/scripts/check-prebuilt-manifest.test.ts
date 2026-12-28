@@ -2654,7 +2654,7 @@ exec ${JSON.stringify(process.execPath)} "$@"
       );
       expect(cliDefaultProdCertMismatch.status).toBe(1);
       expect(cliDefaultProdCertMismatch.stderr).toMatch(
-        /does not match expected certificate PEM|certificate\.pem/i,
+        /does not match expected certificate PEM/,
       );
 
       // Explicit nonexistent --expected-cert-path fails loudly instead of skipping cert verification.
@@ -2684,7 +2684,9 @@ exec ${JSON.stringify(process.execPath)} "$@"
         { encoding: 'utf8' },
       );
       expect(cliMissingExpectedCert.status).toBe(1);
-      expect(cliMissingExpectedCert.stderr).toMatch(/missing-certificate\.pem|certificate/i);
+      expect(cliMissingExpectedCert.stderr).toMatch(
+        /certificate not found at .*missing-certificate\.pem/,
+      );
 
       // Missing EXUpdates.bundle/fingerprint fails archive check
       fs.unlinkSync(path.join(dogfoodApp, 'EXUpdates.bundle', 'fingerprint'));
