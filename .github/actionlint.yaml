@@ -2,6 +2,12 @@
 # to queue up to 100 pending runs in FIFO order, but actionlint 1.7.12 does not yet
 # recognize the `queue` key. Scope this ignore strictly to workflows that use it.
 paths:
+  .github/workflows/ci.yml:
+    ignore:
+      - unexpected key "queue" for "concurrency" section
   .github/workflows/publish-release.yml:
+    ignore:
+      - unexpected key "queue" for "concurrency" section
+  .github/workflows/updates-release.yml:
     ignore:
       - unexpected key "queue" for "concurrency" section
