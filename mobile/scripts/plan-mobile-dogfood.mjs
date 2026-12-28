@@ -5,6 +5,14 @@ import path from 'node:path';
 import { URL, pathToFileURL } from 'node:url';
 import { TextDecoder } from 'node:util';
 
+import {
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  getDeliveryStates,
+  getFingerprints,
+  normalizeServiceOrigin,
+  parseRetryAfterMs,
+} from './updates-client.mjs';
+
 export const PLATFORMS = Object.freeze(['ios', 'android']);
 export const FORCE_NATIVE_VALUES = Object.freeze(['none', 'ios', 'android', 'both']);
 export const DEFAULT_RENEWAL_DAYS = 60;
@@ -458,7 +466,7 @@ async function verifyShaViaCiRuns({
   }
 
   const sortedRuns = [...runs].sort(compareRunsNewestFirst);
-  let lastFailure = null;
+  let newestFailure = null;
   for (const run of sortedRuns) {
     const runId = normalizePositiveInt(run?.id);
     const runAttempt = normalizePositiveInt(run?.run_attempt);
@@ -484,18 +492,18 @@ async function verifyShaViaCiRuns({
         verification,
       };
     }
-    if (lastFailure === null) {
-      lastFailure = verification;
+    if (newestFailure === null) {
+      newestFailure = verification;
     }
   }
 
   return {
     ok: false,
-    reasonCode: lastFailure ? lastFailure.reasonCode : 'ci_run_not_found',
-    reason: lastFailure
-      ? lastFailure.reason
+    reasonCode: newestFailure ? newestFailure.reasonCode : 'ci_run_not_found',
+    reason: newestFailure
+      ? newestFailure.reason
       : `No substantive green CI run found for commit ${sha.slice(0, 7)}.`,
-    verification: lastFailure,
+    verification: newestFailure,
   };
 }
 
@@ -912,6 +920,10 @@ function planSinglePlatform({
     normalizeNonNegativeInt(fingerprintRecord?.buildNumber),
     normalizeNonNegativeInt(deliveryStateRecord?.buildNumber),
   );
+  // Both POST /api/publish and PUT /api/fingerprints/{platform} atomically advance
+  // delivery-state/{platform}.deliverySequence monotonically alongside their own
+  // commit (internal/updates/doc.go), so deliverySequence + 1 is always strictly
+  // greater than lastPublishSequence.
   const nextPublishSequence = normalizeNonNegativeInt(deliveryStateRecord?.deliverySequence) + 1;
   const nextNativeSequence = normalizeNonNegativeInt(fingerprintRecord?.nativeSequence) + 1;
 
@@ -1129,6 +1141,28 @@ function planSinglePlatform({
   });
 }
 
+function computeOtaCreatedAt(nowMs, fingerprints, deliveryState) {
+  let latestStoredMs = Number.NEGATIVE_INFINITY;
+  for (const platform of PLATFORMS) {
+    const uploadedRaw = fingerprints?.[platform]?.uploadedAt;
+    if (typeof uploadedRaw === 'string' && uploadedRaw.trim() !== '') {
+      const parsed = Date.parse(uploadedRaw.trim());
+      if (Number.isFinite(parsed) && parsed > latestStoredMs) {
+        latestStoredMs = parsed;
+      }
+    }
+    const updatedRaw = deliveryState?.[platform]?.updatedAt;
+    if (typeof updatedRaw === 'string' && updatedRaw.trim() !== '') {
+      const parsed = Date.parse(updatedRaw.trim());
+      if (Number.isFinite(parsed) && parsed > latestStoredMs) {
+        latestStoredMs = parsed;
+      }
+    }
+  }
+  const effectiveMs = Number.isFinite(latestStoredMs) ? Math.max(nowMs, latestStoredMs + 1000) : nowMs;
+  return new Date(effectiveMs).toISOString();
+}
+
 /**
  * Pure per-platform mobile dogfood delivery planner.
  */
@@ -1221,11 +1255,13 @@ export function planMobileDogfood({
   const otaPlatforms = platformPlans.filter((p) => p.action === 'ota').map((p) => p.platform);
   const nativePlatforms = platformPlans.filter((p) => p.action === 'native').map((p) => p.platform);
   const skippedPlatforms = platformPlans.filter((p) => p.action === 'skip').map((p) => p.platform);
+  const otaCreatedAt = computeOtaCreatedAt(nowMs, fingerprints, deliveryState);
 
   return {
     candidateSha: normSha,
     shortSha: normSha.slice(0, 7),
     evaluatedAt: new Date(nowMs).toISOString(),
+    otaCreatedAt,
     renewalWindowDays: renewalDays,
     forceNative,
     forceOta,
@@ -1400,6 +1436,25 @@ function parseNextLinkHeader(linkHeader, expectedOrigin) {
   return null;
 }
 
+async function defaultSleep(ms) {
+  await new Promise((resolve) => globalThis.setTimeout(resolve, ms));
+}
+
+function isRetryableGitHubStatus(status) {
+  return status === 408 || status === 429 || (status >= 500 && status <= 599);
+}
+
+function buildTimeoutSignal(timeoutMs, callerSignal) {
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new PlannerError(
+      'INVALID_INPUT',
+      `Invalid timeoutMs "${String(timeoutMs)}": expected a positive finite number.`,
+    );
+  }
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
+}
+
 export function createGitHubCiAdapter({
   repo = DEFAULT_REPO,
   token = '',
@@ -1407,6 +1462,14 @@ export function createGitHubCiAdapter({
   workflowPath = DEFAULT_CI_WORKFLOW_PATH,
   branch = DEFAULT_BRANCH,
   fetchImpl = globalThis.fetch,
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+  signal,
+  maxAttempts = 4,
+  baseDelayMs = 500,
+  maxDelayMs = 15_000,
+  sleep = defaultSleep,
+  nowMs = () => Date.now(),
+  warn = (msg) => console.error(msg),
 } = {}) {
   const trimmedRepo = String(repo).trim();
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmedRepo)) {
@@ -1426,24 +1489,67 @@ export function createGitHubCiAdapter({
       : {}),
   };
 
+  function computeRetryDelayMs(attempt, retryAfterHeader) {
+    const retryAfterMs = parseRetryAfterMs(retryAfterHeader, nowMs(), maxDelayMs);
+    if (retryAfterMs !== null) {
+      return retryAfterMs;
+    }
+    return Math.min(baseDelayMs * 2 ** Math.max(0, attempt - 1), maxDelayMs);
+  }
+
   async function fetchJson(url, { allow404 = false } = {}) {
-    const response = await fetchImpl(url, { method: 'GET', headers });
-    const bodyText = await response.text();
-    if (allow404 && response.status === 404) {
-      return { data: null, link: null };
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      let response;
+      let bodyText = '';
+      try {
+        response = await fetchImpl(url, {
+          method: 'GET',
+          headers,
+          signal: buildTimeoutSignal(timeoutMs, signal),
+        });
+        bodyText = await response.text();
+      } catch (err) {
+        if (signal?.aborted || attempt >= maxAttempts) {
+          throw new Error(
+            `GitHub API GET ${url} failed after ${attempt} attempt(s): ${err instanceof Error ? err.message : String(err)}`,
+            { cause: err },
+          );
+        }
+        const delayMs = computeRetryDelayMs(attempt, null);
+        warn(
+          `plan-mobile-dogfood: GitHub API GET ${url} network error on attempt ${attempt}/${maxAttempts} (${err instanceof Error ? err.message : String(err)}); retrying in ${delayMs}ms.`,
+        );
+        await sleep(delayMs);
+        continue;
+      }
+
+      if (allow404 && response.status === 404) {
+        return { data: null, link: null };
+      }
+      if (!response.ok) {
+        if (isRetryableGitHubStatus(response.status) && attempt < maxAttempts) {
+          const retryAfter = response.headers?.get?.('retry-after') ?? null;
+          const delayMs = computeRetryDelayMs(attempt, retryAfter);
+          warn(
+            `plan-mobile-dogfood: GitHub API GET ${url} returned HTTP ${response.status} on attempt ${attempt}/${maxAttempts}; retrying in ${delayMs}ms.`,
+          );
+          await sleep(delayMs);
+          continue;
+        }
+        throw new Error(`GitHub API GET ${url} failed with HTTP ${response.status}: ${sanitizeSingleLine(bodyText)}`);
+      }
+      let data;
+      try {
+        data = JSON.parse(bodyText);
+      } catch (err) {
+        throw new Error(
+          `GitHub API GET ${url} returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      return { data, link: response.headers?.get?.('link') ?? null };
     }
-    if (!response.ok) {
-      throw new Error(`GitHub API GET ${url} failed with HTTP ${response.status}: ${sanitizeSingleLine(bodyText)}`);
-    }
-    let data;
-    try {
-      data = JSON.parse(bodyText);
-    } catch (err) {
-      throw new Error(
-        `GitHub API GET ${url} returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    return { data, link: response.headers?.get?.('link') ?? null };
+
+    throw new Error(`GitHub API GET ${url} exhausted retries unexpectedly`);
   }
 
   return {
@@ -1483,71 +1589,58 @@ export function createGitHubCiAdapter({
   };
 }
 
-function normalizeUpdatesOrigin(rawBaseUrl, allowInsecureHttp = false) {
-  if (typeof rawBaseUrl !== 'string' || rawBaseUrl.trim() === '') {
-    throw new PlannerError('INVALID_INPUT', 'Updates baseUrl is required.');
-  }
-  const parsed = new URL(rawBaseUrl.trim());
-  if (parsed.protocol === 'http:') {
-    if (!allowInsecureHttp) {
-      throw new PlannerError(
-        'INVALID_INPUT',
-        `Updates baseUrl "${rawBaseUrl}" must use https (pass allowInsecureHttp only for local tests).`,
-      );
-    }
-  } else if (parsed.protocol !== 'https:') {
-    throw new PlannerError('INVALID_INPUT', `Unsupported updates baseUrl scheme "${parsed.protocol}".`);
-  }
-  if (parsed.search || parsed.hash) {
-    throw new PlannerError('INVALID_INPUT', 'Updates baseUrl must not include query string or fragment.');
-  }
-  if (parsed.pathname !== '/' && parsed.pathname !== '') {
-    throw new PlannerError('INVALID_INPUT', `Updates baseUrl must point to the service root (got "${parsed.pathname}").`);
-  }
-  return parsed.origin;
-}
-
 export function createUpdatesStateAdapter({
   baseUrl,
   token,
   allowInsecureHttp = false,
   fetchImpl = globalThis.fetch,
+  timeoutMs,
+  signal,
+  maxAttempts,
+  baseDelayMs,
+  maxDelayMs,
+  sleep,
+  nowMs,
+  warn,
 } = {}) {
-  const origin = normalizeUpdatesOrigin(baseUrl, allowInsecureHttp);
+  let origin;
+  try {
+    origin = normalizeServiceOrigin(baseUrl, allowInsecureHttp);
+  } catch (err) {
+    throw new PlannerError('INVALID_INPUT', err instanceof Error ? err.message : String(err));
+  }
   if (typeof token !== 'string' || token.trim() === '') {
     throw new PlannerError('INVALID_INPUT', 'Updates Bearer token is required.');
   }
-  const bearer = token.trim();
+  const clientOpts = {
+    baseUrl: origin,
+    token: token.trim(),
+    allowInsecureHttp,
+    fetchImpl,
+    timeoutMs,
+    signal,
+    maxAttempts,
+    baseDelayMs,
+    maxDelayMs,
+    sleep,
+    nowMs,
+    warn,
+  };
 
-  async function fetchState(endpoint) {
-    const url = `${origin}${endpoint}`;
-    const response = await fetchImpl(url, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${bearer}` },
-    });
-    const bodyText = await response.text();
-    if (!response.ok) {
-      throw new Error(`Updates API GET ${endpoint} failed with HTTP ${response.status}: ${sanitizeSingleLine(bodyText)}`);
+  async function ensureRecordMap(promise, endpoint) {
+    const parsed = await promise;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`Updates API GET ${endpoint} returned invalid JSON: expected JSON object`);
     }
-    try {
-      const parsed = JSON.parse(bodyText);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('expected JSON object');
-      }
-      return parsed;
-    } catch (err) {
-      throw new Error(
-        `Updates API GET ${endpoint} returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+    return parsed;
   }
 
   return {
     getFingerprints() {
-      return fetchState('/api/fingerprints');
+      return ensureRecordMap(getFingerprints(clientOpts), '/api/fingerprints');
     },
     getDeliveryStates() {
-      return fetchState('/api/delivery-state');
+      return ensureRecordMap(getDeliveryStates(clientOpts), '/api/delivery-state');
     },
   };
 }
@@ -1594,6 +1687,7 @@ export function formatPlanGitHubOutputs(plan) {
     ['candidate_sha', plan.candidateSha],
     ['short_sha', plan.shortSha],
     ['evaluated_at', plan.evaluatedAt],
+    ['ota_created_at', plan.otaCreatedAt],
     ['should_deliver_any', plan.shouldDeliverAny ? 'true' : 'false'],
     ['should_publish_ota', plan.otaPlatforms.length > 0 ? 'true' : 'false'],
     ['ota_platforms', plan.otaPlatforms.join(',')],
@@ -1627,6 +1721,7 @@ export function formatPlanMarkdownSummary(plan) {
     '',
     `- **Candidate:** \`${plan.candidateSha}\` (\`${plan.shortSha}\`)`,
     `- **Evaluated At:** \`${plan.evaluatedAt}\` (renewal window: ${plan.renewalWindowDays} days)`,
+    `- **OTA Created At:** \`${plan.otaCreatedAt}\``,
     `- **Force Flags:** \`force_native=${plan.forceNative}\`, \`force_ota=${plan.forceOta}\``,
     `- **Min Build Number Floor:** \`${plan.minBuildNumber}\``,
     '',
@@ -1873,7 +1968,7 @@ async function runCli(argv) {
   }
 
   if (opts.command === 'select-candidate') {
-    const git = opts.repo ? createGitAdapter(opts.repo) : undefined;
+    const git = createGitAdapter(opts.repo ?? '.');
     let ci;
     if (opts.ciRunJson) {
       const runDoc = readJsonFile(opts.ciRunJson, '--ci-run-json');
@@ -1908,7 +2003,7 @@ async function runCli(argv) {
       mode: opts.mode,
       ci,
       git,
-      mainRef: opts.mainRef ?? (git ? 'origin/main' : undefined),
+      mainRef: opts.mainRef ?? 'origin/main',
       candidateSha: opts.candidateSha,
       runId: opts.runId !== undefined ? parsePositiveIntArg(opts.runId, '--run-id') : undefined,
       runAttempt:

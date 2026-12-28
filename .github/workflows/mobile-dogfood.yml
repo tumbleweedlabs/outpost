@@ -306,6 +306,7 @@ jobs:
     outputs:
       should_deliver_any: ${{ steps.plan.outputs.should_deliver_any }}
       should_publish_ota: ${{ steps.plan.outputs.should_publish_ota }}
+      ota_created_at: ${{ steps.plan.outputs.ota_created_at }}
       ota_platforms: ${{ steps.plan.outputs.ota_platforms }}
       native_platforms: ${{ steps.plan.outputs.native_platforms }}
       should_build_ios_native: ${{ steps.plan.outputs.should_build_ios_native }}
@@ -443,6 +444,7 @@ jobs:
           ENABLE_MOBILE_DOGFOOD: ${{ vars.ENABLE_MOBILE_DOGFOOD }}
           DRY_RUN_MODE: ${{ needs.select.outputs.dry_run }}
           CANDIDATE_SHA: ${{ needs.select.outputs.sha }}
+          OTA_CREATED_AT: ${{ needs.plan.outputs.ota_created_at }}
           OTA_PLATFORMS: ${{ needs.plan.outputs.ota_platforms }}
           IOS_FINGERPRINT: ${{ needs.plan.outputs.ios_fingerprint }}
           IOS_NEXT_PUBLISH_SEQUENCE: ${{ needs.plan.outputs.ios_next_publish_sequence }}
@@ -475,9 +477,9 @@ jobs:
             exit 1
           fi
 
-          created_at=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$CANDIDATE_SHA")
-          if [[ ! $created_at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
-            echo "Failed to resolve UTC RFC 3339 commit timestamp for $CANDIDATE_SHA (got '$created_at')." >&2
+          created_at="${OTA_CREATED_AT:-}"
+          if [[ ! $created_at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$ ]]; then
+            echo "Invalid or missing ota_created_at from plan job (got '$created_at')." >&2
             exit 1
           fi
 

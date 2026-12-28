@@ -182,6 +182,8 @@ make_fake_main_repo() {
     local dir=$1
     mkdir -p "$dir/mobile/scripts" "$dir/docs"
     cp "$root/mobile/scripts/plan-mobile-dogfood.mjs" "$dir/mobile/scripts/plan-mobile-dogfood.mjs"
+    cp "$root/mobile/scripts/updates-client.mjs" "$dir/mobile/scripts/updates-client.mjs"
+    cp "$root/mobile/scripts/ota-signer.mjs" "$dir/mobile/scripts/ota-signer.mjs"
     git -C "$dir" init -q -b main
     git -C "$dir" config user.email test@example.test
     git -C "$dir" config user.name Test
@@ -332,14 +334,18 @@ test_mobile_dogfood_workflow_structure_and_guards() {
     assert_contains "$plan_job" "--profile dogfood"
     assert_contains "$plan_job" "--json"
     assert_contains "$plan_job" "mobile/scripts/plan-mobile-dogfood.mjs plan"
+    assert_contains "$plan_job" "ota_created_at: \${{ steps.plan.outputs.ota_created_at }}"
     assert_contains "$plan_job" "mobile/scripts/compute-build-number.mjs"
     assert_contains "$plan_job" "--channel dogfood"
     assert_contains "$plan_job" "--min-build-number"
 
     # publish-ota exports public Expo config + bundle on ubuntu-latest, derives deterministic
-    # update ID + commit timestamp, signs offline with --expo-client-file, and publishes via
-    # updates-client.mjs publish with Idempotency-Key + publishSequence + --expo-client-file.
+    # update ID, consumes strictly monotonic ota_created_at from plan (never git commit date),
+    # signs offline with --expo-client-file, and publishes via updates-client.mjs publish with
+    # Idempotency-Key + publishSequence + --expo-client-file.
     assert_contains "$ota_job" "runs-on: ubuntu-latest"
+    assert_contains "$ota_job" "OTA_CREATED_AT: \${{ needs.plan.outputs.ota_created_at }}"
+    assert_not_contains "$ota_job" "git show -s --format=%cd"
     assert_contains "$ota_job" "OUTPOST_MOBILE_DOGFOOD_OTA: \"1\""
     assert_contains "$ota_job" "OUTPOST_MOBILE_BUILD_CHANNEL: dogfood"
     assert_contains "$ota_job" "npx expo config --type public --json"
@@ -640,14 +646,14 @@ EOF
         --platform ios --runtime-version "$ios_fp" --git-sha "$sha" --publish-sequence 7)
 
     # 1. publish-ota dry_run=true calls expo config + expo export + ota-signer.mjs sign with
-    # --expo-client-file, --update-id, and --created-at; never calls updates-client.mjs publish.
+    # --expo-client-file, --update-id, and --created-at from OTA_CREATED_AT; never calls updates-client.mjs publish.
     : >"$log"
     (
         cd "$work"
         PATH="$fake_bin:$PATH" FAKE_LOG="$log" \
             RUNNER_TEMP="$work/tmp" GITHUB_RUN_ID="777" \
             ENABLE_MOBILE_DOGFOOD=true DRY_RUN_MODE=true \
-            CANDIDATE_SHA="$sha" OTA_PLATFORMS="ios,android" \
+            CANDIDATE_SHA="$sha" OTA_CREATED_AT="2026-03-02T01:02:03.000Z" OTA_PLATFORMS="ios,android" \
             IOS_FINGERPRINT="$ios_fp" IOS_NEXT_PUBLISH_SEQUENCE="3" \
             ANDROID_FINGERPRINT="$and_fp" ANDROID_NEXT_PUBLISH_SEQUENCE="5" \
             APP_VARIANT=production OUTPOST_MOBILE_DOGFOOD_OTA=1 \
@@ -667,20 +673,20 @@ EOF
     assert_contains "$out" "--expo-client-file $work/tmp/expo-client-ios.json"
     assert_contains "$out" "--expo-client-file $work/tmp/expo-client-android.json"
     assert_contains "$out" "--update-id $expected_ios_id"
-    assert_contains "$out" "--created-at 2026-03-01T12:34:56Z"
+    assert_contains "$out" "--created-at 2026-03-02T01:02:03.000Z"
     assert_not_contains "$out" "updates-client.mjs publish"
     [[ -s "$work/tmp/expo-client-ios.json" ]] || fail "expo-client-ios.json was not written"
     [[ -s "$work/tmp/expo-client-android.json" ]] || fail "expo-client-android.json was not written"
 
     # 2. publish-ota live calls updates-client.mjs publish with deterministic --update-id,
-    # --created-at, --expo-client-file, and Idempotency-Key.
+    # --created-at from OTA_CREATED_AT, --expo-client-file, and Idempotency-Key.
     : >"$log"
     (
         cd "$work"
         PATH="$fake_bin:$PATH" FAKE_LOG="$log" \
             RUNNER_TEMP="$work/tmp" GITHUB_RUN_ID="888" \
             ENABLE_MOBILE_DOGFOOD=true DRY_RUN_MODE=false \
-            CANDIDATE_SHA="$sha" OTA_PLATFORMS="ios" \
+            CANDIDATE_SHA="$sha" OTA_CREATED_AT="2026-03-02T01:02:03.000Z" OTA_PLATFORMS="ios" \
             IOS_FINGERPRINT="$ios_fp" IOS_NEXT_PUBLISH_SEQUENCE="7" \
             ANDROID_FINGERPRINT="$and_fp" ANDROID_NEXT_PUBLISH_SEQUENCE="1" \
             APP_VARIANT=production OUTPOST_MOBILE_DOGFOOD_OTA=1 \
@@ -695,10 +701,32 @@ EOF
     assert_contains "$out" "mobile/scripts/updates-client.mjs publish"
     assert_contains "$out" "--publish-sequence 7"
     assert_contains "$out" "--update-id $expected_ios_live_id"
-    assert_contains "$out" "--created-at 2026-03-01T12:34:56Z"
+    assert_contains "$out" "--created-at 2026-03-02T01:02:03.000Z"
     assert_contains "$out" "--expo-client-file $work/tmp/expo-client-ios.json"
     assert_contains "$out" "--idempotency-key dogfood-ota-888-ios-7-${sha:0:12}"
     assert_contains "$out" "--certificate-file mobile/certs/certificate.pem"
+
+    # 2b. publish-ota fails closed if OTA_CREATED_AT is missing or malformed.
+    local bad_ts status
+    for bad_ts in "" "not-a-timestamp" "2026-03-02T01:02:03+02:00"; do
+        status=0
+        (
+            cd "$work"
+            PATH="$fake_bin:$PATH" FAKE_LOG="$log" \
+                RUNNER_TEMP="$work/tmp" GITHUB_RUN_ID="889" \
+                ENABLE_MOBILE_DOGFOOD=true DRY_RUN_MODE=true \
+                CANDIDATE_SHA="$sha" OTA_CREATED_AT="$bad_ts" OTA_PLATFORMS="ios" \
+                IOS_FINGERPRINT="$ios_fp" IOS_NEXT_PUBLISH_SEQUENCE="7" \
+                ANDROID_FINGERPRINT="$and_fp" ANDROID_NEXT_PUBLISH_SEQUENCE="1" \
+                APP_VARIANT=production OUTPOST_MOBILE_DOGFOOD_OTA=1 \
+                OUTPOST_MOBILE_BUILD_CHANNEL=dogfood OUTPOST_MOBILE_GIT_SHA="$sha" \
+                OUTPOST_UPDATES_BASE_URL="https://updates.outpost.tumbleweedlabs.com" \
+                OUTPOST_OTA_SIGNING_PRIVATE_KEY_PEM="fake-key" \
+                OUTPOST_UPDATES_PUBLISH_TOKEN="" \
+                bash -euo pipefail -c "$ota_script" >/dev/null 2>&1
+        ) || status=$?
+        ((status != 0)) || fail "publish-ota accepted invalid OTA_CREATED_AT='$bad_ts'"
+    done
 
     # 3. Dedicated register-ios & register-android jobs call updates-client.mjs put-fingerprint cleanly.
     : >"$log"

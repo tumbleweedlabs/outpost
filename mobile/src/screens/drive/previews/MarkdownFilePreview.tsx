@@ -410,7 +410,7 @@ export function MarkdownFilePreview({
         return { label: driveMarkdownLabel, dirty: false };
       }
       if (snap.status === 'conflict') {
-        return { label: driveMarkdownLabel, dirty: true, reason: 'Changed somewhere else' };
+        return { label: driveMarkdownLabel, dirty: true, reason: 'Changed on another device' };
       }
       if (snap.status === 'failed') {
         return { label: driveMarkdownLabel, dirty: true, reason: snap.error ?? 'Not saved' };

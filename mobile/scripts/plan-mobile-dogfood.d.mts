@@ -2,6 +2,7 @@ import type {
   DeliveryStateRecord,
   FingerprintRecord,
   PlatformRecordMap,
+  RetryOptions,
 } from './updates-client.mjs';
 
 export type DogfoodPlatform = 'ios' | 'android';
@@ -231,6 +232,7 @@ export interface MobileDogfoodPlan {
   readonly candidateSha: string;
   readonly shortSha: string;
   readonly evaluatedAt: string;
+  readonly otaCreatedAt: string;
   readonly renewalWindowDays: number;
   readonly forceNative: ForceNativeMode;
   readonly forceOta: boolean;
@@ -262,21 +264,23 @@ export interface UpdatesStateAdapter {
 
 export function createGitAdapter(repoDir: string): GitAdapter;
 
-export function createGitHubCiAdapter(options: {
-  readonly repo?: string;
-  readonly token?: string;
-  readonly apiBaseUrl?: string;
-  readonly workflowPath?: string;
-  readonly branch?: string;
-  readonly fetchImpl?: typeof globalThis.fetch;
-}): CiAdapter;
+export function createGitHubCiAdapter(
+  options: RetryOptions & {
+    readonly repo?: string;
+    readonly token?: string;
+    readonly apiBaseUrl?: string;
+    readonly workflowPath?: string;
+    readonly branch?: string;
+  },
+): CiAdapter;
 
-export function createUpdatesStateAdapter(options: {
-  readonly baseUrl: string;
-  readonly token: string;
-  readonly allowInsecureHttp?: boolean;
-  readonly fetchImpl?: typeof globalThis.fetch;
-}): UpdatesStateAdapter;
+export function createUpdatesStateAdapter(
+  options: RetryOptions & {
+    readonly baseUrl: string;
+    readonly token: string;
+    readonly allowInsecureHttp?: boolean;
+  },
+): UpdatesStateAdapter;
 
 export function formatCandidateGitHubOutputs(result: SelectVerifiedCandidateResult): string;
 export function formatCandidateMarkdownSummary(result: SelectVerifiedCandidateResult): string;

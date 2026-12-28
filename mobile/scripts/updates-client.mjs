@@ -67,7 +67,7 @@ async function defaultSleep(ms) {
   await new Promise((resolve) => globalThis.setTimeout(resolve, ms));
 }
 
-function normalizeServiceOrigin(rawBaseUrl, allowInsecureHttp = false) {
+export function normalizeServiceOrigin(rawBaseUrl, allowInsecureHttp = false) {
   if (typeof rawBaseUrl !== 'string' || rawBaseUrl.trim().length === 0) {
     throw new Error('baseUrl is required');
   }

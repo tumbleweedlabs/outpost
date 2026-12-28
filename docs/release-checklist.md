@@ -325,6 +325,11 @@ git tag -a mobile-vX.Y.Z-beta.N <verified-sha> -m "Outpost Mobile vX.Y.Z-beta.N"
 git push origin mobile-vX.Y.Z-beta.N
 ```
 
+After a formal `mobile-vX.Y.Z` release is approved on the App Store, bump
+`"version"` in `mobile/package.json` on `main` (for example `0.1.0` → `0.1.1`
+or `0.2.0`) so subsequent `mobile-dogfood` iOS uploads and 60-day TestFlight
+renewals never hit Apple's `ITMS-90062` duplicate-marketing-version rejection.
+
 ## Restore from an Outpost backup
 
 The release workflow's drill restores archives on a throwaway machine. This
