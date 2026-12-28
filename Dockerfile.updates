@@ -1,0 +1,33 @@
+FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie AS go-build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd/outpost-updates/ ./cmd/outpost-updates/
+COPY internal/updates/ ./internal/updates/
+ARG TARGETOS
+ARG TARGETARCH
+RUN GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
+    go build -mod=readonly -trimpath -buildvcs=false -o /outpost-updates ./cmd/outpost-updates \
+    && mkdir -p /rootfs/etc /rootfs/var/lib/outpost-updates \
+    && chmod 0700 /rootfs/var/lib/outpost-updates \
+    && printf 'outpost:x:10001:10001:Outpost Updates:/var/lib/outpost-updates:/sbin/nologin\n' > /rootfs/etc/passwd \
+    && printf 'outpost:x:10001:\n' > /rootfs/etc/group
+
+FROM scratch
+LABEL org.opencontainers.image.title="Outpost Updates" \
+      org.opencontainers.image.source="https://github.com/tumbleweedlabs/outpost" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+COPY --from=go-build /rootfs/etc/passwd /rootfs/etc/group /etc/
+COPY --from=go-build --chown=10001:10001 /rootfs/var/lib/outpost-updates /var/lib/outpost-updates
+COPY LICENSE NOTICE /usr/share/doc/outpost/
+COPY --from=go-build /usr/local/go/LICENSE /usr/local/go/PATENTS /usr/share/doc/outpost/go-toolchain/
+COPY --from=go-build /outpost-updates /usr/local/bin/outpost-updates
+
+ENV OUTPOST_UPDATES_LISTEN=0.0.0.0:8080 \
+    OUTPOST_UPDATES_DATA_DIR=/var/lib/outpost-updates
+# Documents the internal container HTTP listener port for reverse proxies
+# (Coolify/Traefik); do not publish a host port in production deployments.
+EXPOSE 8080
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/outpost-updates"]
+CMD ["serve"]
