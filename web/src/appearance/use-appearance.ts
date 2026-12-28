@@ -189,3 +189,22 @@ export function attachAppearanceListeners(): () => void {
 export function useAppearance() {
   useEffect(() => attachAppearanceListeners(), []);
 }
+
+/**
+ * Applies server appearance preferences whenever `theme`, `mode`, `surface`, or
+ * browser sync opt-in actually changes — ignoring new `prefs` object references
+ * from unrelated preference updates (such as Date & time or Mail settings).
+ */
+export function useSyncServerAppearance(
+  prefs: Record<keyof Appearance, string> | undefined,
+) {
+  const appearanceSyncEnabled = useAppearanceSyncEnabled();
+  const theme = prefs?.theme;
+  const mode = prefs?.mode;
+  const surface = prefs?.surface;
+  useEffect(() => {
+    if (theme !== undefined && mode !== undefined && surface !== undefined) {
+      applyServerAppearance({ theme, mode, surface });
+    }
+  }, [theme, mode, surface, appearanceSyncEnabled]);
+}

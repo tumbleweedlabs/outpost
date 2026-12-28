@@ -868,12 +868,15 @@ test.describe('Settings at desktop size', () => {
     await expect(weekStartSelect).toHaveValue('monday');
     await expect(previewDateTime).toHaveText('2026-12-09, 14:30');
 
-    // Resetting to browser auto-detect clears calendar_timezone cleanly.
+    // Resetting to browser auto-detect clears calendar_timezone cleanly without
+    // re-applying unrelated appearance attributes to <html> (#1498).
+    await setAppearanceInPage(page, { surface: 'hybrid', mode: 'dark' });
     patch = waitPrefPatch();
     await page.getByTestId('date-time-zone-reset').click();
     await patch;
     await expect(zoneInput).toHaveValue(/Browser auto-detect/);
     await expect(page.getByTestId('date-time-zone-reset')).toHaveCount(0);
+    await expectAppearanceInPage(page, { surface: 'hybrid', mode: 'dark' });
 
     // Renders cleanly without horizontal overflow across all 3 Surface styles and Light/Dark modes.
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
