@@ -466,17 +466,19 @@ describe('mobile/scripts/compute-fingerprint.mjs & shared fingerprint.config.js'
     expect(conflictProc.status).toBe(1);
     expect(conflictProc.stderr).toMatch(/conflicts with APP_VARIANT/i);
 
-    // 3. Broken app.config.ts evaluation (e.g., dogfood OTA without cert or ambient dogfood without gitSha)
+    // 3. Broken app.config.ts evaluation (e.g., dogfood OTA pointing at a missing cert or ambient dogfood without gitSha)
     // must fail loudly with non-zero exit instead of printing a bogus hash!
-    const missingCertEnv: NodeJS.ProcessEnv = { ...minimalDogfoodEnv };
-    delete missingCertEnv.OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG;
-    delete missingCertEnv.OUTPOST_MOBILE_OTA_CERT_PATH;
+    const missingCertEnv: NodeJS.ProcessEnv = {
+      ...minimalDogfoodEnv,
+      OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG: '1',
+      OUTPOST_MOBILE_OTA_CERT_PATH: './certs/nonexistent-certificate.pem',
+    };
     const missingCertProc = spawnSync(process.execPath, [SCRIPT_PATH, '--platform', 'ios'], {
       encoding: 'utf8',
       env: missingCertEnv,
     });
     expect(missingCertProc.status).toBe(1);
-    expect(missingCertProc.stderr).toMatch(/certificate/i);
+    expect(missingCertProc.stderr).toMatch(/certificate not found/i);
 
     const brokenAmbientEnv: NodeJS.ProcessEnv = {
       ...minimalDogfoodEnv,
