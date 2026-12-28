@@ -220,6 +220,8 @@ test_passes_on_real_repo() {
     local out
     out=$("$script" 2>&1)
     assert_contains "$out" "Drive packaging pin parity check passed"
+    assert_contains "$out" ".github/workflows/ci.yml"
+    assert_contains "$out" ".github/workflows/nightly-flake.yml"
 }
 
 make_drive_fallback_fixture() {

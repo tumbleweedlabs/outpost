@@ -36,7 +36,7 @@ This table is the checked-in capacity plan verified by `scripts/test-mobile-comp
 | npm (`web/package-lock.json`, Linux) | `ci.yml`, `nightly-flake.yml`, `nightly-perf.yml`, `release.yml` | Lockfile-keyed (`actions/setup-node@v6` `cache: npm`) | 0.15 GB | Single shared web npm cache on Linux |
 | npm (`mobile/package-lock.json`, Linux + macOS) | `ci.yml`, `nightly-flake.yml`, `mobile-release.yml`, `release.yml` | Lockfile-keyed (`actions/setup-node@v6` `cache: npm`) | 0.35 GB | ~0.18 GB Linux + ~0.17 GB macOS |
 | npm combined (`web` + `mobile` lockfiles) | `mobile-e2e.yml` (`maestro-android`, `maestro-ios`) | Lockfile-keyed (`actions/setup-node@v6` `cache: npm`) | 0.40 GB | ~0.20 GB Linux + ~0.20 GB macOS (#1518) |
-| Android Gradle (`setup-java` `cache: gradle`) | `ci.yml`, `mobile-e2e.yml`, `mobile-release.yml` | Gradle dependency key (`actions/setup-java@v5`) | 0.45 GB | Shared across Android native & Maestro jobs |
+| Android Gradle (`setup-java` `cache: gradle`) | `ci.yml`, `nightly-flake.yml`, `mobile-e2e.yml`, `mobile-release.yml` | Gradle dependency key (`actions/setup-java@v5`) | 0.45 GB | Shared across Android native & Maestro jobs |
 | CocoaPods downloads (`cocoapods-macOS-*`) | `mobile-e2e.yml` (`maestro-ios`) | Native-input hash outside `mobile/ios/` (`actions/cache@v6`) | 0.35 GB | `~/Library/Caches/CocoaPods` + trunk specs (#1518) |
 | Maestro CLI (`maestro-cli-*`) | `mobile-e2e.yml` (`maestro-android`, `maestro-ios`) | Pinned `MAESTRO_VERSION` (`actions/cache@v6`) | 0.15 GB | Linux + macOS CLI archives |
 | Playwright headless-shell (`playwright-Linux-*`) | `nightly-perf.yml` (`web-perf` only) | Lockfile-keyed (`actions/cache@v6`, `main` nightly) | 0.18 GB | Retired from `ci.yml` + `nightly-flake.yml` by #1521 |
