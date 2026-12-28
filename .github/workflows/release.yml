@@ -163,6 +163,12 @@ jobs:
             exit 1
           fi
           echo "Verified embedded version: $got"
+      - name: Install go-licenses
+        run: |
+          tools_dir="${RUNNER_TEMP}/go-tools"
+          mkdir -p "$tools_dir"
+          GOBIN="$tools_dir" go install github.com/google/go-licenses/v2@v2.0.1
+          echo "OUTPOST_GO_LICENSES_BIN=${tools_dir}/go-licenses" >> "$GITHUB_ENV"
       - name: Verify licenses and generated notices
         run: |
           make check-licenses
@@ -175,38 +181,38 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  image:
-    name: Build multi-arch Docker image
+  # Build linux/amd64 and linux/arm64 natively in parallel without QEMU, pushing
+  # architecture-specific digests to GHCR, then assemble and verify the unified
+  # multi-arch candidate index in the canonical `image` job below.
+  image-amd64:
+    name: Build Docker image (linux/amd64)
     needs: prepare
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
       packages: write
     outputs:
       digest: ${{ steps.build.outputs.digest }}
-      ref: ${{ needs.prepare.outputs.image }}@${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.checkout_ref }}
           persist-credentials: false
-      - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push multi-arch candidate manifest
+      - name: Build and push linux/amd64 image by digest
         id: build
         uses: docker/build-push-action@v7
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
+          platforms: linux/amd64
           provenance: false
-          tags: ${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.candidate_tag }}
+          outputs: type=image,name=${{ needs.prepare.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           build-args: OUTPOST_VERSION=${{ needs.prepare.outputs.version }}
           labels: |
             org.opencontainers.image.title=Outpost
@@ -214,12 +220,105 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
             org.opencontainers.image.licenses=Apache-2.0
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=release-amd64
+          cache-to: type=gha,mode=max,scope=release-amd64
+
+  image-arm64:
+    name: Build Docker image (linux/arm64)
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push linux/arm64 image by digest
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/arm64
+          provenance: false
+          outputs: type=image,name=${{ needs.prepare.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          build-args: OUTPOST_VERSION=${{ needs.prepare.outputs.version }}
+          labels: |
+            org.opencontainers.image.title=Outpost
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha,scope=release-arm64
+          cache-to: type=gha,mode=max,scope=release-arm64
+
+  image:
+    name: Merge multi-arch Docker image
+    needs: [prepare, image-amd64, image-arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.merge.outputs.digest }}
+      ref: ${{ needs.prepare.outputs.image }}@${{ steps.merge.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Merge architecture digests into multi-arch candidate index
+        id: merge
+        env:
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          CANDIDATE_TAG: ${{ needs.prepare.outputs.candidate_tag }}
+          AMD64_DIGEST: ${{ needs.image-amd64.outputs.digest }}
+          ARM64_DIGEST: ${{ needs.image-arm64.outputs.digest }}
+        run: |
+          for d in "$AMD64_DIGEST" "$ARM64_DIGEST"; do
+            if [[ ! $d =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "Invalid architecture image digest: '$d'" >&2
+              exit 1
+            fi
+          done
+          if [[ $AMD64_DIGEST == "$ARM64_DIGEST" ]]; then
+            echo "linux/amd64 and linux/arm64 digests are identical: '$AMD64_DIGEST'" >&2
+            exit 1
+          fi
+          meta="$RUNNER_TEMP/image-index-metadata.json"
+          docker buildx imagetools create \
+            --tag "${IMAGE}:${CANDIDATE_TAG}" \
+            --metadata-file "$meta" \
+            "${IMAGE}@${AMD64_DIGEST}" \
+            "${IMAGE}@${ARM64_DIGEST}"
+          digest=$(jq -er '.["containerimage.digest"] // .["containerimage.descriptor"].digest' "$meta")
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Unexpected merged multi-arch index digest: '$digest'" >&2
+            exit 1
+          fi
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+          echo "Merged multi-arch candidate index: ${IMAGE}:${CANDIDATE_TAG} (${digest})"
       - name: Verify pushed multi-arch manifest in GHCR
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE_DIGEST: ${{ steps.merge.outputs.digest }}
         run: |
           scripts/ghcr-manifest verify \
             --repo "$GITHUB_REPOSITORY" \

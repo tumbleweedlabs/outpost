@@ -606,6 +606,12 @@ jobs:
           path: ${{ runner.temp }}/ci-binaries
       - name: Extract prebuilt binaries and web bundle
         run: tar -xf "${RUNNER_TEMP}/ci-binaries/ci-binaries.tar"
+      - name: Install go-licenses
+        run: |
+          tools_dir="${RUNNER_TEMP}/go-tools"
+          mkdir -p "$tools_dir"
+          GOBIN="$tools_dir" go install github.com/google/go-licenses/v2@v2.0.1
+          echo "OUTPOST_GO_LICENSES_BIN=${tools_dir}/go-licenses" >> "$GITHUB_ENV"
       - run: npm --prefix web ci
       - run: make ci-contract-artifacts OUTPOST_PREBUILT=1
 
