@@ -190,7 +190,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-run-mobile-e2e lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -261,6 +261,29 @@ test-go-test-shard:
 # sharding, round-robin fallback, and bad-input rejection.
 test-e2e-shard:
 	scripts/e2e-shard.test.sh
+
+# Regenerates scripts/ci-weights/{go-app,go-drive,go-rest,e2e}.tsv deterministically
+# from recent GitHub Actions nightly Go JSON + green main/nightly Playwright JSON
+# reports (or local directories via ARTIFACTS_DIR / GO_DIR / E2E_DIR).
+refresh-ci-weights:
+	scripts/refresh-ci-weights \
+		$(if $(REPO),--repo "$(REPO)") \
+		$(if $(BRANCH),--branch "$(BRANCH)") \
+		$(if $(NIGHTLY_RUN_ID),--nightly-run-id "$(NIGHTLY_RUN_ID)") \
+		$(if $(CI_RUN_ID),--ci-run-id "$(CI_RUN_ID)") \
+		$(if $(E2E_SOURCE),--e2e-source "$(E2E_SOURCE)") \
+		$(if $(ARTIFACTS_DIR),--artifacts-dir "$(ARTIFACTS_DIR)") \
+		$(if $(GO_DIR),--go-dir "$(GO_DIR)") \
+		$(if $(E2E_DIR),--e2e-dir "$(E2E_DIR)") \
+		$(if $(OUT_DIR),--out-dir "$(OUT_DIR)") \
+		$(if $(GO_COUNT),--go-count "$(GO_COUNT)") \
+		$(REFRESH_CI_WEIGHTS_ARGS)
+
+# Verifies scripts/refresh-ci-weights against fixture Go -json reports
+# (including repeat-count normalization), Playwright JSON reports, and a
+# mocked gh CLI.
+test-refresh-ci-weights:
+	scripts/refresh-ci-weights.test.sh
 
 # Lints scripts/ci-plan and checks fail-closed CI planning, shadow vs enforce
 # PR selection, dynamic shard counts, non-empty matrices, and exact job sums.
@@ -426,7 +449,7 @@ ci-contract: ci-contract-checks
 CONTRACT_JOBS = $(shell (nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null) | awk '{n=int($$1); if (n<1) n=4; if (n>8) n=8; print n} END {if (NR==0) print 4}')
 ci-contract-scripts:
 	$(MAKE) -j$(CONTRACT_JOBS) check-interop-scripts \
-		test-go-test-shard test-e2e-shard test-ci-plan test-build-release test-ghcr-manifest \
+		test-go-test-shard test-e2e-shard test-refresh-ci-weights test-ci-plan test-build-release test-ghcr-manifest \
 		test-check-vulns test-check-api-break test-release-upgrade test-check-deploy \
 		test-check-binary test-check-new-tests test-pre-pr test-report-flakes \
 		test-report-perf-drift test-mobile-compat test-run-mobile-e2e
