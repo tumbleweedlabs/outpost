@@ -171,6 +171,7 @@ import json
 import math
 import os
 import re
+import statistics
 import subprocess
 import sys
 
@@ -184,9 +185,7 @@ FULL_GO_JOBS = 1 + FULL_GO_APP_SHARDS + FULL_GO_DRIVE_SHARDS + FULL_GO_REST_SHAR
 FULL_CONTRACT_JOBS = 9 + FULL_MOBILE_UNIT_SHARDS + FULL_E2E_SHARDS
 
 TARGET_GO_REST_SHARD_WEIGHT = 450.0
-DEFAULT_GO_PKG_WEIGHT = 20.0
 TARGET_E2E_SHARD_WEIGHT = 400.0
-DEFAULT_E2E_SPEC_WEIGHT = 35.0
 
 CROSS_PILLAR_E2E = (
     "drafts.e2e.ts",
@@ -519,6 +518,29 @@ def load_weights(path: str) -> dict[str, float]:
             if math.isfinite(val) and val >= 0.0:
                 weights[parts[0]] = val
     return weights
+
+
+def size_shards(
+    items: list[str],
+    weights: dict[str, float],
+    *,
+    target_weight: float,
+    max_shards: int,
+) -> int:
+    if not items:
+        return 0
+    if not weights:
+        return max(1, min(max_shards, len(items)))
+    median_weight = statistics.median(weights.values())
+    total_w = sum(weights.get(item, median_weight) for item in items)
+    return max(
+        1,
+        min(
+            max_shards,
+            len(items),
+            int(math.ceil(total_w / target_weight)),
+        ),
+    )
 
 
 def discover_e2e_specs(repo: str) -> list[str]:
@@ -1245,14 +1267,11 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             run_go_rest = True
             selected_go_rest_pkgs = affected_rest
             go_weights = load_weights(os.path.join(repo, "scripts", "ci-weights", "go-rest.tsv"))
-            total_w = sum(go_weights.get(pkg, DEFAULT_GO_PKG_WEIGHT) for pkg in selected_go_rest_pkgs)
-            go_rest_shards = max(
-                1,
-                min(
-                    FULL_GO_REST_SHARDS,
-                    len(selected_go_rest_pkgs),
-                    int(math.ceil(total_w / TARGET_GO_REST_SHARD_WEIGHT)),
-                ),
+            go_rest_shards = size_shards(
+                selected_go_rest_pkgs,
+                go_weights,
+                target_weight=TARGET_GO_REST_SHARD_WEIGHT,
+                max_shards=FULL_GO_REST_SHARDS,
             )
         else:
             run_go_rest = False
@@ -1295,14 +1314,11 @@ def compute_focused_pr_plan(repo: str, paths: list[str]) -> dict:
             else:
                 selected_e2e_specs = sorted(chosen)
                 e2e_weights = load_weights(os.path.join(repo, "scripts", "ci-weights", "e2e.tsv"))
-                total_e2e_w = sum(e2e_weights.get(sp, DEFAULT_E2E_SPEC_WEIGHT) for sp in selected_e2e_specs)
-                e2e_shards = max(
-                    1,
-                    min(
-                        FULL_E2E_SHARDS,
-                        len(selected_e2e_specs),
-                        int(math.ceil(total_e2e_w / TARGET_E2E_SHARD_WEIGHT)),
-                    ),
+                e2e_shards = size_shards(
+                    selected_e2e_specs,
+                    e2e_weights,
+                    target_weight=TARGET_E2E_SHARD_WEIGHT,
+                    max_shards=FULL_E2E_SHARDS,
                 )
 
     return make_suite_plan(

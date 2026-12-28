@@ -191,36 +191,51 @@ want_s3=$(printf '%s\n' Example_golf TestCharlie TestDelta)
 w_ran=$("$script" --weights="$scratch/pkg-weights.tsv" ./pkg/ 1/3 -v 2>/dev/null | sed -n -E 's/^=== RUN +([^[:space:]/]+)$/\1/p' | LC_ALL=C sort -u)
 [[ $w_ran == "$want_s1" ]] || fail "weighted slice 1/3 ran '$(echo "$w_ran" | tr '\n' ' ')', want '$(echo "$want_s1" | tr '\n' ' ')'"
 
-# Empty weights file (all unmeasured) falls back deterministically to exact round-robin.
+# No-manifest (--weights omitted) and empty weights file both fall back
+# deterministically to exact alphabetical round-robin.
+want_rr=(
+    ""
+    "$(printf '%s\n' Example_golf TestAlphabet TestDelta)"
+    "$(printf '%s\n' FuzzFoxtrot TestBravo TestEcho)"
+    "$(printf '%s\n' TestAlpha TestCharlie TestÉclair)"
+)
 printf '# comment only\n\n' >"$scratch/empty-weights.tsv"
 for i in 1 2 3; do
     rr_out=$("$script" --list ./pkg/ "$i/3" | LC_ALL=C sort)
     empty_w_out=$("$script" --list --weights "$scratch/empty-weights.tsv" ./pkg/ "$i/3" | LC_ALL=C sort)
     [[ $empty_w_out == "$rr_out" ]] || fail "empty weights slice $i/3 diverged from round-robin"
+    [[ $rr_out == "${want_rr[$i]}" ]] || fail "no-manifest round-robin slice $i/3 got '$(echo "$rr_out" | tr '\n' ' ')', want '$(echo "${want_rr[$i]}" | tr '\n' ' ')'"
 done
 
 # Partial weights file (mix of measured, unmeasured, and stale deleted test names):
-# every test still lands in exactly one shard and unmeasured tests start at the lightest shard.
+# unmeasured tests inherit the manifest median (100.0 from [20, 100, 999.5]) and
+# tie-break alphabetically alongside equal-weight measured tests.
 cat >"$scratch/partial-weights.tsv" <<'TSV'
 TestDeletedOld	999.5
 TestAlpha	100
 TestBravo	20
 TSV
-p_all=""
-for i in 1 2 3; do
-    p_slice=$("$script" --list --weights "$scratch/partial-weights.tsv" ./pkg/ "$i/3")
-    p_all+="$p_slice"$'\n'
-done
+p_s1=$("$script" --list --weights "$scratch/partial-weights.tsv" ./pkg/ 1/3)
+p_s2=$("$script" --list --weights "$scratch/partial-weights.tsv" ./pkg/ 2/3)
+p_s3=$("$script" --list --weights "$scratch/partial-weights.tsv" ./pkg/ 3/3)
+p_all="$p_s1"$'\n'"$p_s2"$'\n'"$p_s3"$'\n'
 p_sorted=$(printf '%s' "$p_all" | sed '/^$/d' | LC_ALL=C sort)
 [[ $p_sorted == "$want" ]] || fail "partial weights 3 slices missed or duplicated tests: $(echo "$p_sorted" | tr '\n' ' ')"
 p_count=$(printf '%s' "$p_all" | sed '/^$/d' | wc -l | tr -d ' ')
 [[ $p_count == "9" ]] || fail "partial weights 3 slices emitted $p_count entries, expected 9"
-# Shard 3 had load 0 after measured [TestAlpha=100 -> 1, TestBravo=20 -> 2],
-# so the first unmeasured test (Example_golf) lands in shard 3.
-p_s3=$("$script" --list --weights "$scratch/partial-weights.tsv" ./pkg/ 3/3)
-[[ $p_s3 == *"Example_golf"* ]] || fail "expected first unmeasured test Example_golf in lightest shard 3/3, got: $p_s3"
+# Expected LPT with median=100.0 across 3 shards:
+#   100s alphabetically: Example_golf->1, FuzzFoxtrot->2, TestAlpha->3,
+#     TestAlphabet->1, TestCharlie->2, TestDelta->3, TestEcho->1, TestÉclair->2
+#   20: TestBravo->3 (load 200 < 300)
+want_p_s1=$(printf '%s\n' Example_golf TestAlphabet TestEcho)
+want_p_s2=$(printf '%s\n' FuzzFoxtrot TestCharlie TestÉclair)
+want_p_s3=$(printf '%s\n' TestAlpha TestBravo TestDelta)
+[[ $p_s1 == "$want_p_s1" ]] || fail "partial weights shard 1/3 got '$(echo "$p_s1" | tr '\n' ' ')', want '$(echo "$want_p_s1" | tr '\n' ' ')'"
+[[ $p_s2 == "$want_p_s2" ]] || fail "partial weights shard 2/3 got '$(echo "$p_s2" | tr '\n' ' ')', want '$(echo "$want_p_s2" | tr '\n' ' ')'"
+[[ $p_s3 == "$want_p_s3" ]] || fail "partial weights shard 3/3 got '$(echo "$p_s3" | tr '\n' ' ')', want '$(echo "$want_p_s3" | tr '\n' ' ')'"
 
-# Equal weights tie-break deterministically by sorted name and spread evenly across shards.
+# Equal weights (median=10.0) give all measured and unmeasured tests the same
+# weight and tie-break deterministically in alphabetical order across shards.
 cat >"$scratch/equal-weights.tsv" <<'TSV'
 TestAlpha	10
 TestBravo	10
@@ -231,8 +246,28 @@ eq1=$("$script" --list --weights "$scratch/equal-weights.tsv" ./pkg/ 1/2)
 eq2=$("$script" --list --weights "$scratch/equal-weights.tsv" ./pkg/ 2/2)
 eq_all=$(printf '%s\n%s\n' "$eq1" "$eq2" | sed '/^$/d' | LC_ALL=C sort)
 [[ $eq_all == "$want" ]] || fail "equal weights 2 slices missed or duplicated tests"
-[[ $eq1 == *"TestAlpha"* && $eq2 == *"TestBravo"* && $eq1 == *"TestCharlie"* && $eq2 == *"TestDelta"* ]] || \
-    fail "equal weights tie-breaking was not deterministic: s1=($eq1) s2=($eq2)"
+want_eq1=$(printf '%s\n' Example_golf TestAlpha TestBravo TestDelta TestÉclair)
+want_eq2=$(printf '%s\n' FuzzFoxtrot TestAlphabet TestCharlie TestEcho)
+[[ $eq1 == "$want_eq1" ]] || fail "equal weights shard 1/2 got '$(echo "$eq1" | tr '\n' ' ')', want '$(echo "$want_eq1" | tr '\n' ' ')'"
+[[ $eq2 == "$want_eq2" ]] || fail "equal weights shard 2/2 got '$(echo "$eq2" | tr '\n' ' ')', want '$(echo "$want_eq2" | tr '\n' ' ')'"
+
+# Even-count manifest median in --packages mode balances unmeasured packages
+# against heavy measured packages instead of dealing them round-robin:
+# manifest [10, 40, 60, 100] -> median 50.0.
+# LPT for alpha(100), bravo(50), charlie(50), pkg(10) across 2 shards:
+#   alpha(100)->1, bravo(50)->2, charlie(50)->2, pkg(10)->1 (tie at 100, fewer items)
+cat >"$scratch/pkgs-median-weights.tsv" <<'TSV'
+example.test/shard/alpha	100
+example.test/shard/stale1	60
+example.test/shard/stale2	40
+example.test/shard/pkg	10
+TSV
+pm1=$("$script" --packages --list --exclude /skipme --weights "$scratch/pkgs-median-weights.tsv" 1/2)
+pm2=$("$script" --packages --list --exclude /skipme --weights "$scratch/pkgs-median-weights.tsv" 2/2)
+want_pm1=$(printf '%s\n' example.test/shard/alpha example.test/shard/pkg)
+want_pm2=$(printf '%s\n' example.test/shard/bravo example.test/shard/charlie)
+[[ $pm1 == "$want_pm1" ]] || fail "median package shard 1/2 got '$(echo "$pm1" | tr '\n' ' ')', want '$(echo "$want_pm1" | tr '\n' ' ')'"
+[[ $pm2 == "$want_pm2" ]] || fail "median package shard 2/2 got '$(echo "$pm2" | tr '\n' ' ')', want '$(echo "$want_pm2" | tr '\n' ' ')'"
 
 # Package-level weighted sharding breaks up round-robin hotspots (alpha=200 + charlie=190
 # would both land in RR slice 1/2, whereas LPT puts them in separate slices).

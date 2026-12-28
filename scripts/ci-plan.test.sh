@@ -1160,6 +1160,122 @@ EOF
     "$script" --check-e2e-coverage --repo "$root" >/dev/null || fail "real repo E2E coverage check failed"
 }
 
+test_dynamic_shard_sizing_uses_manifest_median_and_no_manifest_fallback() {
+    local repo="$scratch/$current"
+    new_repo "$repo"
+    local base_sha out
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+
+    # 1. E2E high even-count median (250.0 from [100, 200, 300, 400]):
+    #    2 newly added specs + 7 cross-pillar specs = 9 unmeasured specs
+    #    -> 9 * 250 = 2250 -> ceil(2250/400) = 6 shards
+    #    (old fixed default 35.0 would have produced ceil(315/400) = 1 shard).
+    cat >"$repo/scripts/ci-weights/e2e.tsv" <<'EOF'
+e2e/notes.e2e.ts	100.0
+e2e/calendar.e2e.ts	200.0
+e2e/mail.e2e.ts	300.0
+e2e/drive.e2e.ts	400.0
+EOF
+    git -C "$repo" add scripts/ci-weights/e2e.tsv
+    git -C "$repo" commit -q -m "set high-median e2e weights"
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+
+    printf "test('new b', () => {});\n" >"$repo/web/e2e/brand-new-b.e2e.ts"
+    printf "test('new a', () => {});\n" >"$repo/web/e2e/brand-new-a.e2e.ts"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "add two unmeasured e2e specs"
+
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "e2e high median"
+    assert_eq "$(kv "$out" e2e_specs)" \
+        "e2e/brand-new-a.e2e.ts,e2e/brand-new-b.e2e.ts,e2e/drafts.e2e.ts,e2e/pillar-switcher.e2e.ts,e2e/shell-rail.e2e.ts,e2e/ui-kit.e2e.ts,e2e/unified-search.e2e.ts,e2e/universal-create.e2e.ts,e2e/workspace-header.e2e.ts" \
+        "e2e_specs sorted alphabetically"
+    assert_eq "$(kv "$out" e2e_shards)" "6" "9 unmeasured specs at median 250s -> ceil(2250/400)=6 shards"
+    assert_eq "$(kv "$out" e2e_matrix)" "[1,2,3,4,5,6]"
+
+    # 2. E2E low odd-count median (10.0 from [5, 10, 20]):
+    #    6 newly added specs + 7 cross-pillar specs = 13 unmeasured specs
+    #    -> 13 * 10 = 130 <= 400 -> 1 shard
+    #    (old fixed default 35.0 would have produced ceil(455/400) = 2 shards).
+    git -C "$repo" reset -q --hard "$base_sha"
+    cat >"$repo/scripts/ci-weights/e2e.tsv" <<'EOF'
+e2e/notes.e2e.ts	5.0
+e2e/calendar.e2e.ts	10.0
+e2e/mail.e2e.ts	20.0
+EOF
+    git -C "$repo" add scripts/ci-weights/e2e.tsv
+    git -C "$repo" commit -q -m "set low-median e2e weights"
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+
+    local idx
+    for idx in 01 02 03 04 05 06; do
+        printf "test('new %s', () => {});\n" "$idx" >"$repo/web/e2e/unmeasured-${idx}.e2e.ts"
+    done
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "add 6 unmeasured e2e specs"
+
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "e2e low median"
+    assert_eq "$(kv "$out" e2e_shards)" "1" "13 unmeasured specs at median 10s -> ceil(130/400)=1 shard"
+    assert_eq "$(kv "$out" e2e_matrix)" "[1]"
+
+    # 3. Go-rest even-count median (250.0 from [100, 200, 300, 400]):
+    #    4 unmeasured affected packages (auditaction, tasks, tasksconsumer, taskstop)
+    #    -> 4 * 250 = 1000 -> ceil(1000/450) = 3 shards
+    #    (old fixed default 20.0 would have produced ceil(80/450) = 1 shard).
+    git -C "$repo" reset -q --hard "$base_sha"
+    cat >"$repo/scripts/ci-weights/go-rest.tsv" <<'EOF'
+example.test/outpost/internal/unrelated	100.0
+example.test/outpost/internal/contacts	200.0
+example.test/outpost/internal/mail	300.0
+example.test/outpost/internal/stale	400.0
+EOF
+    git -C "$repo" add scripts/ci-weights/go-rest.tsv
+    git -C "$repo" commit -q -m "set high-median go-rest weights"
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+
+    printf 'package tasks\nfunc Value() int { return 9 }\n' >"$repo/internal/tasks/tasks.go"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "touch tasks with unmeasured go-rest pkgs"
+
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "go-rest high median"
+    assert_eq "$(kv "$out" go_rest_packages)" \
+        "example.test/outpost/internal/auditaction,example.test/outpost/internal/tasks,example.test/outpost/internal/tasksconsumer,example.test/outpost/internal/taskstop" \
+        "go_rest_packages sorted alphabetically"
+    assert_eq "$(kv "$out" go_rest_shards)" "3" "4 unmeasured packages at median 250s -> ceil(1000/450)=3 shards"
+    assert_eq "$(kv "$out" go_rest_matrix)" "[1,2,3]"
+
+    # 4. No-manifest fallback: missing e2e.tsv and empty go-rest.tsv size shards
+    #    fail-closed to min(FULL_*_SHARDS, len(selected)) for round-robin.
+    git -C "$repo" reset -q --hard "$base_sha"
+    rm -f "$repo/scripts/ci-weights/e2e.tsv"
+    printf '# empty manifest\n\n' >"$repo/scripts/ci-weights/go-rest.tsv"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "remove e2e manifest and empty go-rest manifest"
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+
+    printf "test('nm a', () => {});\n" >"$repo/web/e2e/no-manifest-a.e2e.ts"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "add spec without e2e manifest"
+
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "e2e missing manifest fallback"
+    # 1 new spec + 7 cross-pillar specs = 8 specs -> min(10, 8) = 8 shards.
+    assert_eq "$(kv "$out" e2e_shards)" "8" "missing e2e manifest falls back to min(FULL_E2E_SHARDS, 8)=8 shards"
+    assert_eq "$(kv "$out" e2e_matrix)" "[1,2,3,4,5,6,7,8]"
+
+    git -C "$repo" reset -q --hard "$base_sha"
+    printf 'package tasks\nfunc Value() int { return 10 }\n' >"$repo/internal/tasks/tasks.go"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "touch tasks with empty go-rest manifest"
+
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "go-rest empty manifest fallback"
+    assert_eq "$(kv "$out" go_rest_shards)" "4" "empty go-rest manifest falls back to min(FULL_GO_REST_SHARDS, 4)=4 shards"
+    assert_eq "$(kv "$out" go_rest_matrix)" "[1,2,3,4]"
+}
+
 lint
 run_case test_docs_only_pr_push_and_ci_verified_docs
 run_case test_push_to_main_workflow_dispatch_and_unresolvable_base_always_full
@@ -1168,6 +1284,7 @@ run_case test_single_pillar_go_pr_keeps_full_go_app_and_narrows_go_rest
 run_case test_single_pillar_mobile_pr_variants
 run_case test_single_pillar_drive_and_scripts_prs
 run_case test_shared_plumbing_and_unmapped_paths_fail_closed
+run_case test_dynamic_shard_sizing_uses_manifest_median_and_no_manifest_fallback
 run_case test_outputs_json_and_cli_validation
 
 if ((failures > 0)); then
