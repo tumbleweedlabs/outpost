@@ -20,8 +20,10 @@ import {
   buildProtocolV1Manifest,
   buildSignedOtaBundle,
   computeAssetDigests,
+  deriveDeterministicUpdateId,
   formatExpoSignatureHeader,
   inferAssetContentType,
+  isValidRfc3339Timestamp,
   parseExpoSignatureHeader,
   signManifestBytes,
   verifyManifestSignature,
@@ -105,10 +107,21 @@ function createExportFixture(rootDir: string, platform: 'ios' | 'android' = 'ios
 describe('mobile/scripts/ota-signer.mjs', () => {
   it('uses Node built-ins only with zero mobile/node_modules imports', () => {
     const source = fs.readFileSync(SCRIPT_PATH, 'utf8');
-    const importMatches = [...source.matchAll(/^\s*import\s+[\s\S]*?from\s+['"]([^'"]+)['"]/gm)];
-    expect(importMatches.length).toBeGreaterThan(0);
-    for (const match of importMatches) {
-      expect(match[1]).toMatch(/^node:/);
+    const staticFromImports = [
+      ...source.matchAll(/^\s*(?:import|export)\s+[\s\S]*?\sfrom\s+['"]([^'"]+)['"]/gm),
+    ].map((m) => m[1] ?? '');
+    const bareSideEffectImports = [...source.matchAll(/^\s*import\s+['"]([^'"]+)['"]/gm)].map(
+      (m) => m[1] ?? '',
+    );
+    const dynamicImportCalls = [...source.matchAll(/\bimport\s*\(([^)]*)\)/g)];
+    expect(staticFromImports.length).toBeGreaterThan(0);
+    for (const specifier of [...staticFromImports, ...bareSideEffectImports]) {
+      expect(specifier).toMatch(/^node:/);
+    }
+    for (const call of dynamicImportCalls) {
+      const literalMatch = /^\s*['"]([^'"]+)['"]\s*$/.exec(call[1] ?? '');
+      expect(literalMatch).not.toBeNull();
+      expect(literalMatch?.[1]).toMatch(/^node:/);
     }
     expect(source).not.toMatch(/\brequire\s*\(/);
   });
@@ -347,6 +360,199 @@ describe('mobile/scripts/ota-signer.mjs', () => {
     expect(inferAssetContentType('unknown-ext')).toBe('application/octet-stream');
   });
 
+  it('validates strict RFC 3339 timestamps, safe asset extensions, deterministic update IDs, and certificate validity/key usage', () => {
+    // Strict RFC 3339 validation
+    expect(isValidRfc3339Timestamp('2026-03-01T12:00:00Z')).toBe(true);
+    expect(isValidRfc3339Timestamp('2026-03-01T12:00:00.123456789Z')).toBe(true);
+    expect(isValidRfc3339Timestamp('2026-03-01T12:00:00-08:00')).toBe(true);
+    for (const badTs of [
+      '2026-03-01',
+      '2026-03-01 12:00:00Z',
+      '2026-03-01T12:00:00',
+      '2026-02-31T12:00:00Z',
+      '2026-03-01t12:00:00z',
+      'not-a-timestamp',
+    ]) {
+      expect(isValidRfc3339Timestamp(badTs)).toBe(false);
+    }
+
+    // Deterministic UUIDv5-style derivation is stable for identical inputs and varies on any tuple field
+    const id1 = deriveDeterministicUpdateId({
+      platform: 'ios',
+      runtimeVersion: 'fp-ios-v1',
+      gitSha: TEST_GIT_SHA,
+      publishSequence: 5,
+    });
+    const id2 = deriveDeterministicUpdateId({
+      platform: 'ios',
+      runtimeVersion: 'fp-ios-v1',
+      gitSha: TEST_GIT_SHA,
+      publishSequence: 5,
+    });
+    const idOtherSeq = deriveDeterministicUpdateId({
+      platform: 'ios',
+      runtimeVersion: 'fp-ios-v1',
+      gitSha: TEST_GIT_SHA,
+      publishSequence: 6,
+    });
+    const idOtherPlat = deriveDeterministicUpdateId({
+      platform: 'android',
+      runtimeVersion: 'fp-ios-v1',
+      gitSha: TEST_GIT_SHA,
+      publishSequence: 5,
+    });
+    expect(id1).toBe(id2);
+    expect(id1).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(id1).not.toBe(idOtherSeq);
+    expect(id1).not.toBe(idOtherPlat);
+
+    const cliId = execFileSync(
+      process.execPath,
+      [
+        SCRIPT_PATH,
+        'derive-update-id',
+        '--platform',
+        'ios',
+        '--runtime-version',
+        'fp-ios-v1',
+        '--git-sha',
+        TEST_GIT_SHA,
+        '--publish-sequence',
+        '5',
+      ],
+      { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', NODE_ENV: 'test', NODE_PATH: '' } },
+    ).trim();
+    expect(cliId).toBe(id1);
+
+    // Rejects non-RFC3339 createdAt and unsafe fileExtension in export metadata
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'outpost-ota-strict-'));
+    try {
+      createExportFixture(tmpDir, 'ios');
+      expect(() =>
+        buildProtocolV1Manifest({
+          exportDir: tmpDir,
+          platform: 'ios',
+          runtimeVersion: 'fp-ios-v1',
+          baseUrl: 'https://updates.outpost.tumbleweedlabs.com',
+          gitSha: TEST_GIT_SHA,
+          publishSequence: 1,
+          createdAt: '2026-03-01',
+        }),
+      ).toThrow(/RFC 3339/i);
+
+      // Default updateId uses deriveDeterministicUpdateId
+      const defaultBuilt = buildProtocolV1Manifest({
+        exportDir: tmpDir,
+        platform: 'ios',
+        runtimeVersion: 'fp-ios-v1',
+        baseUrl: 'https://updates.outpost.tumbleweedlabs.com',
+        gitSha: TEST_GIT_SHA,
+        publishSequence: 5,
+        createdAt: TEST_CREATED_AT,
+      });
+      expect(defaultBuilt.manifest.id).toBe(id1);
+
+      // Unsafe asset fileExtension rejected
+      const badExtDir = fs.mkdtempSync(path.join(os.tmpdir(), 'outpost-ota-badext-'));
+      try {
+        createExportFixture(badExtDir, 'ios');
+        const metaPath = path.join(badExtDir, 'metadata.json');
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
+          fileMetadata: { ios: { assets: { path: string; ext: string }[] } };
+        };
+        meta.fileMetadata.ios.assets[0] = {
+          path: meta.fileMetadata.ios.assets[0]?.path ?? '',
+          ext: 'png?foo=bar',
+        };
+        fs.writeFileSync(metaPath, JSON.stringify(meta));
+        expect(() =>
+          buildProtocolV1Manifest({
+            exportDir: badExtDir,
+            platform: 'ios',
+            runtimeVersion: 'fp-ios-v1',
+            baseUrl: 'https://updates.outpost.tumbleweedlabs.com',
+            gitSha: TEST_GIT_SHA,
+            publishSequence: 1,
+          }),
+        ).toThrow(/Invalid asset file extension/i);
+      } finally {
+        fs.rmSync(badExtDir, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // Certificate validity date checks (not-yet-valid and expired) via injectable nowMs
+    const { privateKeyPEM, certificatePEM } = createSdk58TestKeyAndCert();
+    const manifestBytes = Buffer.from('{"test":true}', 'utf8');
+    const signed = signManifestBytes({ manifestBytes, privateKeyPem: privateKeyPEM });
+    const cert = new crypto.X509Certificate(certificatePEM);
+    const validFromMs = Date.parse(cert.validFrom);
+    const validToMs = Date.parse(cert.validTo);
+
+    expect(() =>
+      verifyManifestSignature({
+        manifestBytes,
+        signatureHeader: signed.signatureHeader,
+        certificatePem: certificatePEM,
+        nowMs: validFromMs - 60_000,
+      }),
+    ).toThrow(/not valid until/i);
+
+    expect(() =>
+      verifyManifestSignature({
+        manifestBytes,
+        signatureHeader: signed.signatureHeader,
+        certificatePem: certificatePEM,
+        nowMs: validToMs + 60_000,
+      }),
+    ).toThrow(/expired/i);
+
+    // Certificate missing digitalSignature key usage is rejected
+    const noKuDir = fs.mkdtempSync(path.join(os.tmpdir(), 'outpost-ota-noku-'));
+    try {
+      const noKuKey = path.join(noKuDir, 'key.pem');
+      const noKuCert = path.join(noKuDir, 'cert.pem');
+      execFileSync(
+        'openssl',
+        [
+          'req',
+          '-x509',
+          '-newkey',
+          'rsa:2048',
+          '-nodes',
+          '-keyout',
+          noKuKey,
+          '-out',
+          noKuCert,
+          '-days',
+          '365',
+          '-subj',
+          '/CN=NoKeyUsageTest',
+          '-addext',
+          'basicConstraints=critical,CA:FALSE',
+          '-addext',
+          'keyUsage=critical,keyEncipherment',
+          '-addext',
+          'extendedKeyUsage=critical,codeSigning',
+        ],
+        { stdio: 'pipe' },
+      );
+      const noKuKeyPem = fs.readFileSync(noKuKey, 'utf8');
+      const noKuCertPem = fs.readFileSync(noKuCert, 'utf8');
+      const noKuSig = signManifestBytes({ manifestBytes, privateKeyPem: noKuKeyPem });
+      expect(() =>
+        verifyManifestSignature({
+          manifestBytes,
+          signatureHeader: noKuSig.signatureHeader,
+          certificatePem: noKuCertPem,
+        }),
+      ).toThrow(/digitalSignature/i);
+    } finally {
+      fs.rmSync(noKuDir, { recursive: true, force: true });
+    }
+  });
+
   it('supports CLI offline signing without mobile/node_modules', () => {
     const { privateKeyPEM, certificatePEM } = createSdk58TestKeyAndCert();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'outpost-ota-cli-'));
@@ -459,6 +665,7 @@ describe('mobile/scripts/ota-signer.mjs', () => {
       signatureHeader: golden.expoSignatureHeader,
       certificatePem: golden.certificatePem,
       expectedKeyId: golden.keyId,
+      nowMs: Date.parse('2026-06-01T00:00:00Z'),
     });
     expect(verified).toEqual({
       valid: true,
@@ -476,6 +683,7 @@ describe('mobile/scripts/ota-signer.mjs', () => {
         signatureHeader: golden.expoSignatureHeader,
         certificatePem: golden.certificatePem,
         expectedKeyId: golden.keyId,
+        nowMs: Date.parse('2026-06-01T00:00:00Z'),
       }).valid,
     ).toBe(false);
 

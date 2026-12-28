@@ -118,6 +118,7 @@ export interface BuildSignedOtaBundleOptions extends BuildProtocolV1ManifestOpti
   readonly privateKeyPem: string | Buffer;
   readonly certificatePem?: string | Buffer;
   readonly keyId?: string;
+  readonly nowMs?: number;
 }
 
 export interface SignedOtaBundle extends BuiltProtocolV1Manifest {
@@ -131,7 +132,15 @@ export function isValidSha256Hex(value: unknown): value is string;
 export function isValidGitSha(value: unknown): value is string;
 export function isValidUuid(value: unknown): value is string;
 export function isValidIdempotencyKey(value: unknown): value is string;
+export function isValidRfc3339Timestamp(value: unknown): value is string;
 export function isValidRuntimeVersion(value: unknown): value is string;
+
+export function deriveDeterministicUpdateId(options: {
+  readonly platform: OtaPlatform;
+  readonly runtimeVersion: string;
+  readonly gitSha: string;
+  readonly publishSequence: number;
+}): string;
 
 export function inferAssetContentType(ext: string): string;
 export function computeAssetDigests(buffer: Buffer | Uint8Array | string): AssetDigests;
@@ -156,6 +165,7 @@ export function verifyManifestSignature(options: {
   readonly signatureHeader: string;
   readonly certificatePem: string | Buffer;
   readonly expectedKeyId?: string;
+  readonly nowMs?: number;
 }): VerifyManifestSignatureResult;
 
 export function loadExportMetadata(options: {

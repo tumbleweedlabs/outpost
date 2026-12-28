@@ -250,11 +250,13 @@ docs_only_jobs = [
 
 code_run = mk_run(1001, 1, code_sha)
 docs_run = mk_run(1002, 1, docs_sha)
+ref_suffix_run = mk_run(1003, 1, code_sha, wf_path=".github/workflows/ci.yml@main")
 
 state = {
     "runs_by_id": {
         "1001": code_run,
         "1002": docs_run,
+        "1003": ref_suffix_run,
     },
     "runs_by_sha": {
         code_sha: [code_run],
@@ -263,6 +265,7 @@ state = {
     "attempt_jobs": {
         "1001:1": substantive_green_jobs,
         "1002:1": docs_only_jobs,
+        "1003:1": substantive_green_jobs,
     },
     "requests": [],
 }
@@ -274,13 +277,15 @@ PY
 test_mobile_dogfood_workflow_structure_and_guards() {
     [[ -f $dogfood_wf ]] || fail "missing $dogfood_wf"
 
-    local body select_job plan_job ota_job ios_job android_job
+    local body select_job plan_job ota_job ios_job register_ios_job android_job register_android_job
     body=$(cat "$dogfood_wf")
     select_job=$(extract_job_block "$dogfood_wf" "select")
     plan_job=$(extract_job_block "$dogfood_wf" "plan")
     ota_job=$(extract_job_block "$dogfood_wf" "publish-ota")
     ios_job=$(extract_job_block "$dogfood_wf" "build-ios")
+    register_ios_job=$(extract_job_block "$dogfood_wf" "register-ios")
     android_job=$(extract_job_block "$dogfood_wf" "build-android")
+    register_android_job=$(extract_job_block "$dogfood_wf" "register-android")
 
     # Triggers: workflow_run (CI on main), weekly schedule, workflow_dispatch inputs.
     assert_contains "$body" "workflow_run:"
@@ -312,7 +317,7 @@ test_mobile_dogfood_workflow_structure_and_guards() {
     # Every delivery job runs inside branch-locked mobile-dogfood environment,
     # checks out the exact verified substantive SHA, and enforces default-off gate.
     local job_block
-    for job_block in "$plan_job" "$ota_job" "$ios_job" "$android_job"; do
+    for job_block in "$plan_job" "$ota_job" "$ios_job" "$register_ios_job" "$android_job" "$register_android_job"; do
         [[ -n $job_block ]] || fail "missing expected mobile-dogfood job"
         assert_contains "$job_block" "environment: mobile-dogfood"
         assert_contains "$job_block" "vars.ENABLE_MOBILE_DOGFOOD == 'true'"
@@ -331,20 +336,26 @@ test_mobile_dogfood_workflow_structure_and_guards() {
     assert_contains "$plan_job" "--channel dogfood"
     assert_contains "$plan_job" "--min-build-number"
 
-    # publish-ota exports on ubuntu-latest, signs offline with certificate verification,
-    # and publishes via updates-client.mjs publish with Idempotency-Key + publishSequence.
+    # publish-ota exports public Expo config + bundle on ubuntu-latest, derives deterministic
+    # update ID + commit timestamp, signs offline with --expo-client-file, and publishes via
+    # updates-client.mjs publish with Idempotency-Key + publishSequence + --expo-client-file.
     assert_contains "$ota_job" "runs-on: ubuntu-latest"
     assert_contains "$ota_job" "OUTPOST_MOBILE_DOGFOOD_OTA: \"1\""
     assert_contains "$ota_job" "OUTPOST_MOBILE_BUILD_CHANNEL: dogfood"
+    assert_contains "$ota_job" "npx expo config --type public --json"
     assert_contains "$ota_job" "npx expo export --platform"
+    assert_contains "$ota_job" "mobile/scripts/ota-signer.mjs derive-update-id"
     assert_contains "$ota_job" "mobile/scripts/ota-signer.mjs sign"
     assert_contains "$ota_job" "mobile/scripts/updates-client.mjs publish"
+    assert_contains "$ota_job" "--expo-client-file"
+    assert_contains "$ota_job" "--update-id"
+    assert_contains "$ota_job" "--created-at"
     assert_contains "$ota_job" "--certificate-file mobile/certs/certificate.pem"
     assert_contains "$ota_job" "--publish-sequence"
     assert_contains "$ota_job" "--idempotency-key"
 
     # build-ios builds signed native dogfood binary on macos-26, targets Dogfood group,
-    # skips Maestro E2E, and registers fingerprint ONLY in a separate step after upload.
+    # skips Maestro E2E, and splits fingerprint registration into dedicated register-ios job.
     assert_contains "$ios_job" "runs-on: macos-26"
     assert_contains "$ios_job" "OUTPOST_MOBILE_DOGFOOD_OTA: \"1\""
     assert_contains "$ios_job" "OUTPOST_MOBILE_BUILD_CHANNEL: dogfood"
@@ -354,40 +365,44 @@ test_mobile_dogfood_workflow_structure_and_guards() {
     assert_contains "$ios_job" "OUTPOST_IOS_ASC_MAX_WAIT_MS:"
     assert_contains "$ios_job" "mobile/scripts/release-ios.sh"
     assert_contains "$ios_job" "--channel dogfood"
+    assert_contains "$ios_job" "uploaded_at:"
     assert_not_contains "$ios_job" "mobile-e2e.yml"
     assert_not_contains "$ios_job" "run-mobile-e2e"
-    assert_contains "$ios_job" "mobile/scripts/updates-client.mjs put-fingerprint"
-    assert_contains "$ios_job" "--platform ios"
-    # Fingerprint registration must appear AFTER release-ios.sh in build-ios.
-    python3 -I - "$ios_job" <<'PY' || fail "build-ios must register fingerprint strictly after release-ios.sh"
-import sys
-text = sys.argv[1]
-idx_upload = text.find("mobile/scripts/release-ios.sh")
-idx_put = text.find("mobile/scripts/updates-client.mjs put-fingerprint")
-assert idx_upload > 0 and idx_put > idx_upload, f"upload={idx_upload}, put={idx_put}"
-PY
+    assert_not_contains "$ios_job" "updates-client.mjs put-fingerprint"
 
-    # build-android builds signed native dogfood .aab on ubuntu-latest, targets Play internal,
-    # skips Maestro E2E, and registers fingerprint ONLY in a separate step after upload.
+    assert_contains "$register_ios_job" "runs-on: ubuntu-latest"
+    assert_contains "$register_ios_job" "needs: [select, plan, build-ios]"
+    assert_contains "$register_ios_job" "needs.build-ios.result == 'success'"
+    assert_contains "$register_ios_job" "needs.select.outputs.dry_run != 'true'"
+    assert_contains "$register_ios_job" "inputs.dry_run != true"
+    assert_contains "$register_ios_job" "mobile/scripts/updates-client.mjs put-fingerprint"
+    assert_contains "$register_ios_job" "--platform ios"
+
+    # build-android builds signed native dogfood .aab on ubuntu-latest, passes APPLE_TEAM_ID
+    # and --skip-unit-tests, targets Play internal, skips Maestro E2E, and splits fingerprint
+    # registration into dedicated register-android job.
     assert_contains "$android_job" "runs-on: ubuntu-latest"
     assert_contains "$android_job" "OUTPOST_MOBILE_DOGFOOD_OTA: \"1\""
     assert_contains "$android_job" "OUTPOST_MOBILE_BUILD_CHANNEL: dogfood"
     assert_contains "$android_job" "OUTPOST_MOBILE_EXPECTED_RUNTIME_VERSION:"
     assert_contains "$android_job" "OUTPOST_MOBILE_MIN_BUILD_NUMBER:"
+    assert_contains "$android_job" "APPLE_TEAM_ID: \${{ vars.APPLE_TEAM_ID }}"
     assert_contains "$android_job" "GOOGLE_PLAY_TRACK: internal"
     assert_contains "$android_job" "mobile/scripts/release-android.sh"
+    assert_contains "$android_job" "--skip-unit-tests"
+    assert_contains "$android_job" "uploaded_at:"
     assert_not_contains "$android_job" "--channel dogfood"
     assert_not_contains "$android_job" "mobile-e2e.yml"
     assert_not_contains "$android_job" "run-mobile-e2e"
-    assert_contains "$android_job" "mobile/scripts/updates-client.mjs put-fingerprint"
-    assert_contains "$android_job" "--platform android"
-    python3 -I - "$android_job" <<'PY' || fail "build-android must register fingerprint strictly after release-android.sh"
-import sys
-text = sys.argv[1]
-idx_upload = text.find("mobile/scripts/release-android.sh")
-idx_put = text.find("mobile/scripts/updates-client.mjs put-fingerprint")
-assert idx_upload > 0 and idx_put > idx_upload, f"upload={idx_upload}, put={idx_put}"
-PY
+    assert_not_contains "$android_job" "updates-client.mjs put-fingerprint"
+
+    assert_contains "$register_android_job" "runs-on: ubuntu-latest"
+    assert_contains "$register_android_job" "needs: [select, plan, build-android]"
+    assert_contains "$register_android_job" "needs.build-android.result == 'success'"
+    assert_contains "$register_android_job" "needs.select.outputs.dry_run != 'true'"
+    assert_contains "$register_android_job" "inputs.dry_run != true"
+    assert_contains "$register_android_job" "mobile/scripts/updates-client.mjs put-fingerprint"
+    assert_contains "$register_android_job" "--platform android"
 }
 
 test_mobile_dogfood_select_script_execution() {
@@ -455,6 +470,21 @@ test_mobile_dogfood_select_script_execution() {
     assert_eq "$(get_out sha)" "$code_sha" "verified SHA mismatch"
     assert_eq "$(get_out ci_run_id)" "1001" "verified run ID mismatch"
     assert_eq "$(get_out ci_run_attempt)" "1" "verified run attempt mismatch"
+
+    # 2b. Substantive green workflow_run with @ref suffix in workflow_run.path -> eligible=true.
+    run_select \
+        EVENT_NAME=workflow_run \
+        GITHUB_REF=refs/heads/main \
+        GITHUB_REPOSITORY=tumbleweedlabs/outpost \
+        IS_FORK=false \
+        ENABLE_MOBILE_DOGFOOD=true \
+        WR_ID=1003 WR_RUN_ATTEMPT=1 WR_HEAD_SHA="$code_sha" WR_HEAD_BRANCH=main \
+        WR_EVENT=push WR_WORKFLOW_ID=4242 WR_WORKFLOW_NAME=CI \
+        WR_WORKFLOW_PATH=.github/workflows/ci.yml@main \
+        WR_REPO=tumbleweedlabs/outpost WR_HEAD_REPO=tumbleweedlabs/outpost >/dev/null
+    assert_eq "$(get_out eligible)" "true" "workflow_run.path with @main suffix must be eligible"
+    assert_eq "$(get_out sha)" "$code_sha" "verified SHA mismatch for @main workflow path"
+    assert_eq "$(get_out ci_run_id)" "1003" "verified run ID mismatch for @main workflow path"
 
     # 3. Docs-only workflow_run -> skips cleanly (exit 0, eligible=false).
     run_select \
@@ -554,39 +584,63 @@ test_mobile_dogfood_select_script_execution() {
 test_mobile_dogfood_publish_and_register_scripts() {
     local ota_script ios_reg_script android_reg_script
     ota_script=$(extract_step_script "$dogfood_wf" "publish-ota" "Export, sign offline, and publish OTA bundles")
-    ios_reg_script=$(extract_step_script "$dogfood_wf" "build-ios" "Register iOS native fingerprint after TestFlight upload")
-    android_reg_script=$(extract_step_script "$dogfood_wf" "build-android" "Register Android native fingerprint after Google Play upload")
+    ios_reg_script=$(extract_step_script "$dogfood_wf" "register-ios" "Register iOS native fingerprint after TestFlight upload")
+    android_reg_script=$(extract_step_script "$dogfood_wf" "register-android" "Register Android native fingerprint after Google Play upload")
     [[ -n $ota_script ]] || fail "could not extract publish-ota step script"
-    [[ -n $ios_reg_script ]] || fail "could not extract build-ios fingerprint registration script"
-    [[ -n $android_reg_script ]] || fail "could not extract build-android fingerprint registration script"
+    [[ -n $ios_reg_script ]] || fail "could not extract register-ios fingerprint registration script"
+    [[ -n $android_reg_script ]] || fail "could not extract register-android fingerprint registration script"
 
     local work="$scratch/dogfood-scripts"
     local fake_bin="$work/bin"
     local log="$work/calls.log"
-    mkdir -p "$work/mobile/certs" "$fake_bin"
+    local real_node
+    real_node=$(command -v node)
+    mkdir -p "$work/mobile/certs" "$work/mobile/scripts" "$work/tmp" "$fake_bin"
     printf 'fake-cert\n' >"$work/mobile/certs/certificate.pem"
+    cp "$root/mobile/scripts/ota-signer.mjs" "$work/mobile/scripts/ota-signer.mjs"
     : >"$log"
+
+    git -C "$work" init -q -b main
+    git -C "$work" config user.email test@example.test
+    git -C "$work" config user.name Test
+    git -C "$work" config commit.gpgsign false
+    git -C "$work" add mobile/certs/certificate.pem mobile/scripts/ota-signer.mjs
+    GIT_AUTHOR_DATE="2026-03-01T12:34:56Z" GIT_COMMITTER_DATE="2026-03-01T12:34:56Z" \
+        git -C "$work" commit -q -m "seed dogfood commit"
+    local sha
+    sha=$(git -C "$work" rev-parse HEAD)
 
     cat >"$fake_bin/npx" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'npx PWD=%s OTA=%s CH=%s SHA=%s %s\n' \
     "$PWD" "${OUTPOST_MOBILE_DOGFOOD_OTA:-}" "${OUTPOST_MOBILE_BUILD_CHANNEL:-}" "${OUTPOST_MOBILE_GIT_SHA:-}" "$*" >>"$FAKE_LOG"
+if [[ "${1:-}" == "expo" && "${2:-}" == "config" ]]; then
+    printf '{"name":"Outpost","slug":"outpost","version":"0.1.0"}\n'
+fi
 EOF
     chmod +x "$fake_bin/npx"
 
-    cat >"$fake_bin/node" <<'EOF'
+    cat >"$fake_bin/node" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-printf 'node %s\n' "$*" >>"$FAKE_LOG"
+printf 'node %s\n' "\$*" >>"\$FAKE_LOG"
+if [[ "\${1:-}" == "mobile/scripts/ota-signer.mjs" && "\${2:-}" == "derive-update-id" ]]; then
+    exec "$real_node" "\$@"
+fi
 EOF
     chmod +x "$fake_bin/node"
 
-    local sha="1111111111111111111111111111111111111111"
     local ios_fp="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     local and_fp="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    local expected_ios_id expected_ios_live_id
+    expected_ios_id=$("$real_node" "$root/mobile/scripts/ota-signer.mjs" derive-update-id \
+        --platform ios --runtime-version "$ios_fp" --git-sha "$sha" --publish-sequence 3)
+    expected_ios_live_id=$("$real_node" "$root/mobile/scripts/ota-signer.mjs" derive-update-id \
+        --platform ios --runtime-version "$ios_fp" --git-sha "$sha" --publish-sequence 7)
 
-    # 1. publish-ota dry_run=true calls expo export + ota-signer.mjs sign, never updates-client.mjs publish.
+    # 1. publish-ota dry_run=true calls expo config + expo export + ota-signer.mjs sign with
+    # --expo-client-file, --update-id, and --created-at; never calls updates-client.mjs publish.
     : >"$log"
     (
         cd "$work"
@@ -605,12 +659,21 @@ EOF
     )
     local out
     out=$(cat "$log")
+    assert_contains "$out" "expo config --type public --json"
     assert_contains "$out" "expo export --platform ios"
     assert_contains "$out" "expo export --platform android"
+    assert_contains "$out" "mobile/scripts/ota-signer.mjs derive-update-id"
     assert_contains "$out" "mobile/scripts/ota-signer.mjs sign"
+    assert_contains "$out" "--expo-client-file $work/tmp/expo-client-ios.json"
+    assert_contains "$out" "--expo-client-file $work/tmp/expo-client-android.json"
+    assert_contains "$out" "--update-id $expected_ios_id"
+    assert_contains "$out" "--created-at 2026-03-01T12:34:56Z"
     assert_not_contains "$out" "updates-client.mjs publish"
+    [[ -s "$work/tmp/expo-client-ios.json" ]] || fail "expo-client-ios.json was not written"
+    [[ -s "$work/tmp/expo-client-android.json" ]] || fail "expo-client-android.json was not written"
 
-    # 2. publish-ota live calls updates-client.mjs publish with deterministic Idempotency-Key & sequence.
+    # 2. publish-ota live calls updates-client.mjs publish with deterministic --update-id,
+    # --created-at, --expo-client-file, and Idempotency-Key.
     : >"$log"
     (
         cd "$work"
@@ -628,12 +691,16 @@ EOF
             bash -euo pipefail -c "$ota_script" >/dev/null
     )
     out=$(cat "$log")
+    assert_contains "$out" "expo config --type public --json"
     assert_contains "$out" "mobile/scripts/updates-client.mjs publish"
     assert_contains "$out" "--publish-sequence 7"
-    assert_contains "$out" "--idempotency-key dogfood-ota-888-ios-7-111111111111"
+    assert_contains "$out" "--update-id $expected_ios_live_id"
+    assert_contains "$out" "--created-at 2026-03-01T12:34:56Z"
+    assert_contains "$out" "--expo-client-file $work/tmp/expo-client-ios.json"
+    assert_contains "$out" "--idempotency-key dogfood-ota-888-ios-7-${sha:0:12}"
     assert_contains "$out" "--certificate-file mobile/certs/certificate.pem"
 
-    # 3. iOS & Android fingerprint registration steps call updates-client.mjs put-fingerprint cleanly.
+    # 3. Dedicated register-ios & register-android jobs call updates-client.mjs put-fingerprint cleanly.
     : >"$log"
     (
         cd "$work"
@@ -643,6 +710,7 @@ EOF
             OUTPOST_UPDATES_PUBLISH_TOKEN="fake-pub-tok" \
             FINGERPRINT="$ios_fp" BUILD_NUMBER="40000100" \
             NATIVE_GIT_SHA="$sha" NATIVE_SEQUENCE="2" \
+            UPLOADED_AT="2026-03-01T13:00:00Z" \
             bash -euo pipefail -c "$ios_reg_script" >/dev/null
         PATH="$fake_bin:$PATH" FAKE_LOG="$log" GITHUB_RUN_ID="999" \
             ENABLE_MOBILE_DOGFOOD=true \
@@ -650,13 +718,12 @@ EOF
             OUTPOST_UPDATES_PUBLISH_TOKEN="fake-pub-tok" \
             FINGERPRINT="$and_fp" BUILD_NUMBER="40000100" \
             NATIVE_GIT_SHA="$sha" NATIVE_SEQUENCE="4" \
+            UPLOADED_AT="2026-03-01T13:05:00Z" \
             bash -euo pipefail -c "$android_reg_script" >/dev/null
     )
     out=$(cat "$log")
-    assert_contains "$out" "mobile/scripts/updates-client.mjs put-fingerprint --base-url https://updates.outpost.tumbleweedlabs.com --platform ios --fingerprint $ios_fp --build-number 40000100 --native-git-sha $sha"
-    assert_contains "$out" "--native-sequence 2 --idempotency-key dogfood-native-999-ios-2-40000100"
-    assert_contains "$out" "mobile/scripts/updates-client.mjs put-fingerprint --base-url https://updates.outpost.tumbleweedlabs.com --platform android --fingerprint $and_fp --build-number 40000100 --native-git-sha $sha"
-    assert_contains "$out" "--native-sequence 4 --idempotency-key dogfood-native-999-android-4-40000100"
+    assert_contains "$out" "mobile/scripts/updates-client.mjs put-fingerprint --base-url https://updates.outpost.tumbleweedlabs.com --platform ios --fingerprint $ios_fp --build-number 40000100 --native-git-sha $sha --uploaded-at 2026-03-01T13:00:00Z --native-sequence 2 --idempotency-key dogfood-native-999-ios-2-40000100"
+    assert_contains "$out" "mobile/scripts/updates-client.mjs put-fingerprint --base-url https://updates.outpost.tumbleweedlabs.com --platform android --fingerprint $and_fp --build-number 40000100 --native-git-sha $sha --uploaded-at 2026-03-01T13:05:00Z --native-sequence 4 --idempotency-key dogfood-native-999-android-4-40000100"
 }
 
 test_mobile_release_workflow_alignment_and_guards() {
@@ -671,12 +738,13 @@ test_mobile_release_workflow_alignment_and_guards() {
     ios_job=$(extract_job_block "$release_wf" "release-ios")
     android_job=$(extract_job_block "$release_wf" "release-android")
 
-    # Obsolete Play Internal and 2147483647 ceiling descriptions must be updated.
+    # Obsolete Play Internal, 2147483647 ceiling, and separate prepare-upload gate must be absent.
     assert_not_contains "$body" "2147483647"
     assert_not_contains "$body" "Google Play Internal"
     assert_contains "$body" "2100000000"
     assert_contains "$body" "Release Candidates"
     assert_contains "$body" "Closed Testing"
+    [[ -z $upload_prep_job ]] || fail "prepare-upload job must be removed to avoid double manual approval on mobile-release"
 
     # Explicit OUTPOST_MOBILE_DOGFOOD_OTA=0 across prebuild, archive, and upload jobs.
     local job_block
@@ -685,34 +753,28 @@ test_mobile_release_workflow_alignment_and_guards() {
         assert_contains "$job_block" "OUTPOST_MOBILE_BUILD_CHANNEL: release"
     done
 
-    # Pre-approval prepare validates explicit build_number override with --channel release,
-    # never allocating an auto build number before manual approval.
+    # Pre-approval prepare validates explicit build_number override with --channel release
+    # AND validates GOOGLE_PLAY_RELEASE_TRACK fail-fast before pre-signing checks/approval.
     assert_contains "$prepare_job" "compute-build-number.mjs --channel release"
     assert_contains "$prepare_job" "build_number_override:"
+    assert_contains "$prepare_job" "GOOGLE_PLAY_RELEASE_TRACK: \${{ vars.GOOGLE_PLAY_RELEASE_TRACK }}"
+    assert_contains "$prepare_job" "upload-google-play.mjs"
 
-    # Post-approval prepare-upload runs behind mobile-release environment under a shared
-    # tag-independent concurrency group and gates on all 6 pre-signing checks.
-    [[ -n $upload_prep_job ]] || fail "missing prepare-upload job in $release_wf"
-    assert_contains "$upload_prep_job" "environment: mobile-release"
-    assert_contains "$upload_prep_job" "group: mobile-release-upload"
-    assert_contains "$upload_prep_job" "cancel-in-progress: false"
-    assert_contains "$upload_prep_job" "queue: max"
-    assert_contains "$upload_prep_job" "compute-build-number.mjs --channel release"
-    assert_contains "$upload_prep_job" "upload-google-play.mjs"
-    assert_contains "$upload_prep_job" "needs.mobile-checks.result == 'success'"
-    assert_contains "$upload_prep_job" "needs.ios-native-checks.result == 'success'"
-    assert_contains "$upload_prep_job" "needs.android-native-checks.result == 'success'"
-    assert_contains "$upload_prep_job" "needs.mobile-integration.result == 'success'"
-    assert_contains "$upload_prep_job" "needs.mobile-compat.result == 'success'"
-    assert_contains "$upload_prep_job" "needs.mobile-e2e.result == 'success'"
-
-    # release-ios and release-android share the exact post-approval build_number,
-    # use tag-independent upload concurrency groups, and target Release Candidates + Closed Testing.
+    # release-ios and release-android depend directly on all pre-signing checks (single approval
+    # click on mobile-release), allocate odd build numbers post-approval inside their serialized
+    # upload concurrency groups, and target Release Candidates + Closed Testing.
     for job_block in "$ios_job" "$android_job"; do
         assert_contains "$job_block" "environment: mobile-release"
-        assert_contains "$job_block" "prepare-upload"
-        assert_contains "$job_block" "needs.prepare-upload.result == 'success'"
-        assert_contains "$job_block" "OUTPOST_MOBILE_BUILD_NUMBER: \${{ needs.prepare-upload.outputs.build_number }}"
+        assert_not_contains "$job_block" "prepare-upload"
+        assert_contains "$job_block" "needs.prepare.result == 'success'"
+        assert_contains "$job_block" "needs.mobile-checks.result == 'success'"
+        assert_contains "$job_block" "needs.ios-native-checks.result == 'success'"
+        assert_contains "$job_block" "needs.android-native-checks.result == 'success'"
+        assert_contains "$job_block" "needs.mobile-integration.result == 'success'"
+        assert_contains "$job_block" "needs.mobile-compat.result == 'success'"
+        assert_contains "$job_block" "needs.mobile-e2e.result == 'success'"
+        assert_contains "$job_block" "BUILD_NUMBER_OVERRIDE: \${{ needs.prepare.outputs.build_number_override }}"
+        assert_contains "$job_block" "compute-build-number.mjs --channel release"
         assert_not_contains "$job_block" "mobile-release-ios-\${{ needs.prepare.outputs.tag }}"
         assert_not_contains "$job_block" "mobile-release-android-\${{ needs.prepare.outputs.tag }}"
         assert_contains "$job_block" "queue: max"
@@ -744,11 +806,13 @@ PY
 }
 
 test_mobile_release_prepare_and_upload_scripts_execution() {
-    local prepare_script upload_script
+    local prepare_script ios_release_script android_release_script
     prepare_script=$(extract_step_script "$release_wf" "prepare" "Resolve tag, version, and validate overrides")
-    upload_script=$(extract_step_script "$release_wf" "prepare-upload" "Allocate post-approval release build number and validate Play track")
+    ios_release_script=$(extract_step_script "$release_wf" "release-ios" "Build, sign, and upload iOS build via mobile/scripts/release-ios.sh")
+    android_release_script=$(extract_step_script "$release_wf" "release-android" "Build, sign with upload key, and upload Android .aab via mobile/scripts/release-android.sh")
     [[ -n $prepare_script ]] || fail "could not extract prepare step script from $release_wf"
-    [[ -n $upload_script ]] || fail "could not extract prepare-upload step script from $release_wf"
+    [[ -n $ios_release_script ]] || fail "could not extract release-ios step script from $release_wf"
+    [[ -n $android_release_script ]] || fail "could not extract release-android step script from $release_wf"
 
     local gh_out="$scratch/release-prepare.out"
     local pkg_ver
@@ -769,78 +833,85 @@ test_mobile_release_prepare_and_upload_scripts_execution() {
         awk -F= -v k="$1" '$1 == k { val = substr($0, length(k) + 2) } END { print val }' "$gh_out"
     }
 
-    # 1. Tag push mobile-v<pkg_ver> leaves build_number_override empty (post-approval allocation).
+    # 1. Tag push mobile-v<pkg_ver> validates GOOGLE_PLAY_RELEASE_TRACK fail-fast and leaves
+    # build_number_override empty for post-approval allocation in release-ios / release-android.
     run_prepare \
         EVENT_NAME=push REF_TYPE=tag REF_NAME="mobile-v${pkg_ver}" \
         INPUT_TAG="" INPUT_PUBLISH="" INPUT_SIGN_ONLY="" INPUT_SKIP_E2E="" \
         INPUT_BUILD_NUMBER="" INPUT_ENABLE_FILTERING="" INPUT_ENABLE_MAIL_CLIENT="" \
-        INPUT_ANDROID_RELEASE_STATUS="" >/dev/null
+        INPUT_ANDROID_RELEASE_STATUS="" GOOGLE_PLAY_RELEASE_TRACK="alpha" >/dev/null
     assert_eq "$(get_out publish)" "true" "tag push must set publish=true"
     assert_eq "$(get_out build_number_override)" "" "tag push must defer auto build number allocation to post-approval"
 
-    # 2. Explicit odd release build_number override <= 2100000000 is validated early.
+    # 2. Live publish rejects missing, internal, production, or beta Play release tracks in prepare.
+    local bad_track status
+    for bad_track in "" "internal" "production" "beta"; do
+        status=0
+        run_prepare \
+            EVENT_NAME=push REF_TYPE=tag REF_NAME="mobile-v${pkg_ver}" \
+            INPUT_TAG="" INPUT_PUBLISH="" INPUT_SIGN_ONLY="" INPUT_SKIP_E2E="" \
+            INPUT_BUILD_NUMBER="" INPUT_ENABLE_FILTERING="" INPUT_ENABLE_MAIL_CLIENT="" \
+            INPUT_ANDROID_RELEASE_STATUS="" GOOGLE_PLAY_RELEASE_TRACK="$bad_track" >/dev/null 2>&1 || status=$?
+        ((status != 0)) || fail "prepare accepted forbidden/missing Play release track '$bad_track' for live publish"
+    done
+
+    # 3. sign_only=true allows unset GOOGLE_PLAY_RELEASE_TRACK and validates explicit odd override early.
     run_prepare \
         EVENT_NAME=workflow_dispatch REF_TYPE=branch REF_NAME=main \
         INPUT_TAG="" INPUT_PUBLISH=false INPUT_SIGN_ONLY=true INPUT_SKIP_E2E=true \
         INPUT_BUILD_NUMBER="40000101" INPUT_ENABLE_FILTERING=true INPUT_ENABLE_MAIL_CLIENT=false \
-        INPUT_ANDROID_RELEASE_STATUS=draft >/dev/null
+        INPUT_ANDROID_RELEASE_STATUS=draft GOOGLE_PLAY_RELEASE_TRACK="" >/dev/null
     assert_eq "$(get_out build_number_override)" "40000101" "valid odd release override must pass"
     assert_eq "$(get_out enable_ios_notification_filtering)" "1" "notification filtering override must pass"
     assert_eq "$(get_out enable_ios_mail_client)" "0" "mail client override must pass"
     assert_eq "$(get_out android_release_status)" "draft" "draft android_release_status must pass"
 
-    # 3. Even build_number override (dogfood parity) and > 2100000000 ceiling fail early.
-    local bad_bn status
+    # 4. Even build_number override (dogfood parity) and > 2100000000 ceiling fail early.
+    local bad_bn
     for bad_bn in "40000100" "2100000001" "2147483647" "0"; do
         status=0
         run_prepare \
             EVENT_NAME=workflow_dispatch REF_TYPE=branch REF_NAME=main \
             INPUT_TAG="" INPUT_PUBLISH=false INPUT_SIGN_ONLY=true INPUT_SKIP_E2E=false \
             INPUT_BUILD_NUMBER="$bad_bn" INPUT_ENABLE_FILTERING=manifest INPUT_ENABLE_MAIL_CLIENT=manifest \
-            INPUT_ANDROID_RELEASE_STATUS=completed >/dev/null 2>&1 || status=$?
+            INPUT_ANDROID_RELEASE_STATUS=completed GOOGLE_PLAY_RELEASE_TRACK="" >/dev/null 2>&1 || status=$?
         ((status != 0)) || fail "prepare accepted invalid release build_number '$bad_bn'"
     done
 
-    # 4. Post-approval prepare-upload allocates a live odd build number and validates Closed Testing RC track.
-    local up_out="$scratch/release-upload.out"
-    run_upload_prep() {
-        : >"$up_out"
-        (
-            cd "$root"
-            env "$@" GITHUB_OUTPUT="$up_out" bash -euo pipefail -c "$upload_script"
-        )
-    }
+    # 5. Post-approval release-ios and release-android allocate live odd build numbers and honor overrides.
+    local rel_work="$scratch/release-upload-exec"
+    local rel_log="$rel_work/calls.log"
+    mkdir -p "$rel_work/mobile/scripts"
+    cp "$root/mobile/scripts/compute-build-number.mjs" "$rel_work/mobile/scripts/compute-build-number.mjs"
+    cat >"$rel_work/mobile/scripts/release-ios.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'ios bn=%s args=%s\n' "${OUTPOST_MOBILE_BUILD_NUMBER:-}" "$*" >>"$REL_LOG"
+EOF
+    cat >"$rel_work/mobile/scripts/release-android.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'android bn=%s args=%s\n' "${OUTPOST_MOBILE_BUILD_NUMBER:-}" "$*" >>"$REL_LOG"
+EOF
+    chmod +x "$rel_work/mobile/scripts/release-ios.sh" "$rel_work/mobile/scripts/release-android.sh"
 
-    run_upload_prep \
-        PUBLISH=true SIGN_ONLY=false \
-        BUILD_NUMBER_OVERRIDE="" \
-        GOOGLE_PLAY_RELEASE_TRACK="alpha" \
-        ANDROID_RELEASE_STATUS="completed" >/dev/null
-    local allocated
-    allocated=$(awk -F= '$1 == "build_number" { print $2 }' "$up_out")
-    [[ $allocated =~ ^[1-9][0-9]*$ ]] || fail "prepare-upload emitted invalid build_number '$allocated'"
-    ((allocated > 40000000 && allocated <= 2100000000 && allocated % 2 == 1)) ||
-        fail "allocated release build_number '$allocated' must be odd in (40000000, 2100000000]"
-
-    # 5. Live publish rejects missing, internal, production, or beta Play release tracks.
-    local bad_track
-    for bad_track in "" "internal" "production" "beta"; do
-        status=0
-        run_upload_prep \
-            PUBLISH=true SIGN_ONLY=false \
-            BUILD_NUMBER_OVERRIDE="" \
-            GOOGLE_PLAY_RELEASE_TRACK="$bad_track" \
-            ANDROID_RELEASE_STATUS="completed" >/dev/null 2>&1 || status=$?
-        ((status != 0)) || fail "prepare-upload accepted forbidden/missing Play release track '$bad_track' for live publish"
-    done
-
-    # 6. sign_only=true allows unset GOOGLE_PLAY_RELEASE_TRACK while still allocating an odd build number.
-    run_upload_prep \
-        PUBLISH=false SIGN_ONLY=true \
-        BUILD_NUMBER_OVERRIDE="40000501" \
-        GOOGLE_PLAY_RELEASE_TRACK="" \
-        ANDROID_RELEASE_STATUS="draft" >/dev/null
-    assert_eq "$(awk -F= '$1 == "build_number" { print $2 }' "$up_out")" "40000501" "sign_only must honor validated override"
+    : >"$rel_log"
+    (
+        cd "$rel_work"
+        REL_LOG="$rel_log" BUILD_NUMBER_OVERRIDE="" SIGN_ONLY=false \
+            OUTPOST_IOS_TESTFLIGHT_GROUP="Release Candidates" \
+            bash -euo pipefail -c "$ios_release_script" >/dev/null
+        REL_LOG="$rel_log" BUILD_NUMBER_OVERRIDE="40000501" SIGN_ONLY=true \
+            bash -euo pipefail -c "$android_release_script" >/dev/null
+    )
+    local ios_bn android_bn
+    ios_bn=$(awk '$1 == "ios" { sub(/^bn=/, "", $2); print $2 }' "$rel_log")
+    android_bn=$(awk '$1 == "android" { sub(/^bn=/, "", $2); print $2 }' "$rel_log")
+    [[ $ios_bn =~ ^[1-9][0-9]*$ ]] || fail "release-ios allocated invalid build_number '$ios_bn'"
+    ((ios_bn > 40000000 && ios_bn <= 2100000000 && ios_bn % 2 == 1)) ||
+        fail "release-ios build_number '$ios_bn' must be odd in (40000000, 2100000000]"
+    assert_eq "$android_bn" "40000501" "release-android must honor validated BUILD_NUMBER_OVERRIDE"
+    assert_contains "$(cat "$rel_log")" "android bn=40000501 args=--skip-unit-tests --dry-run"
 }
 
 run test_mobile_dogfood_workflow_structure_and_guards

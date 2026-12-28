@@ -11,12 +11,15 @@ import {
   isValidGitSha,
   isValidIdempotencyKey,
   isValidPlatform,
+  isValidRfc3339Timestamp,
   isValidRuntimeVersion,
   isValidSha256Hex,
   isValidUuid,
 } from './ota-signer.mjs';
 
 export const RETRYABLE_HTTP_STATUSES = Object.freeze([408, 429, 500, 502, 503, 504]);
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_PUBLISH_TIMEOUT_MS = 120_000;
 const RETRYABLE_STATUS_SET = new Set(RETRYABLE_HTTP_STATUSES);
 const DELIVERY_KINDS = new Set(['ota', 'native']);
 
@@ -127,6 +130,18 @@ function parseJsonResponse(bodyText, stepName) {
   }
 }
 
+function buildRequestSignal(timeoutMs, callerSignal, defaultTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
+  const effectiveTimeoutMs = timeoutMs ?? defaultTimeoutMs;
+  if (typeof effectiveTimeoutMs !== 'number' || !Number.isFinite(effectiveTimeoutMs) || effectiveTimeoutMs <= 0) {
+    throw new Error(`Invalid timeoutMs "${String(effectiveTimeoutMs)}": expected a positive finite number`);
+  }
+  const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
+  if (callerSignal) {
+    return AbortSignal.any([callerSignal, timeoutSignal]);
+  }
+  return timeoutSignal;
+}
+
 async function requestJsonWithRetry(
   stepName,
   requestFn,
@@ -138,6 +153,7 @@ async function requestJsonWithRetry(
     nowMs = () => Date.now(),
     warn = (msg) => console.error(msg),
     allow404 = false,
+    signal,
   } = {},
 ) {
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -147,7 +163,7 @@ async function requestJsonWithRetry(
       response = await requestFn();
       bodyText = await response.text();
     } catch (err) {
-      if (attempt >= maxAttempts) {
+      if (signal?.aborted || attempt >= maxAttempts) {
         throw new UpdatesClientError(
           `${stepName} failed after ${attempt} attempt(s): ${err instanceof Error ? err.message : String(err)}`,
           { cause: err },
@@ -165,11 +181,14 @@ async function requestJsonWithRetry(
       return parseJsonResponse(bodyText, stepName);
     }
 
-    if (allow404 && response.status === 404) {
+    const { errorCode, detail } = parseErrorBody(bodyText);
+
+    if (allow404 && response.status === 404 && errorCode === 'not_found') {
       return null;
     }
 
-    if (RETRYABLE_STATUS_SET.has(response.status) && attempt < maxAttempts) {
+    const isNonRetryable503 = response.status === 503 && errorCode === 'certificate_invalid';
+    if (RETRYABLE_STATUS_SET.has(response.status) && !isNonRetryable503 && attempt < maxAttempts) {
       const retryAfter = response.headers?.get?.('retry-after') ?? null;
       const delayMs = computeBackoffMs(attempt, baseDelayMs, maxDelayMs, retryAfter, nowMs());
       warn(
@@ -179,7 +198,6 @@ async function requestJsonWithRetry(
       continue;
     }
 
-    const { errorCode, detail } = parseErrorBody(bodyText);
     const codeSuffix = errorCode ? ` (${errorCode})` : '';
     throw new UpdatesClientError(
       `${stepName} failed with HTTP ${response.status}${codeSuffix}: ${detail || 'empty response'}`,
@@ -301,6 +319,8 @@ export async function publishUpdate({
   idempotencyKey,
   allowInsecureHttp = false,
   fetchImpl = globalThis.fetch,
+  timeoutMs,
+  signal,
   maxAttempts,
   baseDelayMs,
   maxDelayMs,
@@ -334,6 +354,8 @@ export async function publishUpdate({
     () =>
       fetchImpl(`${origin}/api/publish`, {
         method: 'POST',
+        redirect: 'error',
+        signal: buildRequestSignal(timeoutMs, signal, DEFAULT_PUBLISH_TIMEOUT_MS),
         headers: {
           Authorization: `Bearer ${bearer}`,
           'Content-Type': multipart.contentType,
@@ -341,7 +363,7 @@ export async function publishUpdate({
         },
         body: multipart.body,
       }),
-    { maxAttempts, baseDelayMs, maxDelayMs, sleep, nowMs, warn },
+    { maxAttempts, baseDelayMs, maxDelayMs, sleep, nowMs, warn, signal },
   );
 }
 
@@ -363,6 +385,8 @@ export async function publishExportedUpdate({
   idempotencyKey,
   allowInsecureHttp = false,
   fetchImpl = globalThis.fetch,
+  timeoutMs,
+  signal,
   maxAttempts,
   baseDelayMs,
   maxDelayMs,
@@ -394,6 +418,8 @@ export async function publishExportedUpdate({
     idempotencyKey,
     allowInsecureHttp,
     fetchImpl,
+    timeoutMs,
+    signal,
     maxAttempts,
     baseDelayMs,
     maxDelayMs,
@@ -408,6 +434,8 @@ export async function getFingerprints({
   token,
   allowInsecureHttp = false,
   fetchImpl = globalThis.fetch,
+  timeoutMs,
+  signal,
   maxAttempts,
   baseDelayMs,
   maxDelayMs,
@@ -422,11 +450,13 @@ export async function getFingerprints({
     () =>
       fetchImpl(`${origin}/api/fingerprints`, {
         method: 'GET',
+        redirect: 'error',
+        signal: buildRequestSignal(timeoutMs, signal),
         headers: {
           Authorization: `Bearer ${bearer}`,
         },
       }),
-    { maxAttempts, baseDelayMs, maxDelayMs, sleep, nowMs, warn },
+    { maxAttempts, baseDelayMs, maxDelayMs, sleep, nowMs, warn, signal },
   );
 }
 
@@ -436,6 +466,8 @@ export async function getFingerprint({
   platform,
   allowInsecureHttp = false,
   fetchImpl = globalThis.fetch,
+  timeoutMs,
+  signal,
   maxAttempts,
   baseDelayMs,
   maxDelayMs,
@@ -453,11 +485,13 @@ export async function getFingerprint({
     () =>
       fetchImpl(`${origin}/api/fingerprints/${platform}`, {
         method: 'GET',
+        redirect: 'error',
+        signal: buildRequestSignal(timeoutMs, signal),
         headers: {
           Authorization: `Bearer ${bearer}`,
         },
       }),
-    { maxAttempts, baseDelayMs, maxDelayMs, sleep, nowMs, warn, allow404: true },
+    { maxAttempts, baseDelayMs, maxDelayMs, sleep, nowMs, warn, allow404: true, signal },
   );
 }
 
@@ -473,6 +507,8 @@ export async function putFingerprint({
   idempotencyKey,
   allowInsecureHttp = false,
   fetchImpl = globalThis.fetch,
+  timeoutMs,
+  signal,
   maxAttempts,
   baseDelayMs,
   maxDelayMs,
@@ -495,8 +531,8 @@ export async function putFingerprint({
   if (!Number.isSafeInteger(nativeSequence) || nativeSequence <= 0) {
     throw new Error(`Invalid nativeSequence "${String(nativeSequence)}": expected positive integer`);
   }
-  if (uploadedAt !== undefined && (typeof uploadedAt !== 'string' || Number.isNaN(Date.parse(uploadedAt)))) {
-    throw new Error(`Invalid uploadedAt "${String(uploadedAt)}": expected ISO-8601 timestamp`);
+  if (uploadedAt !== undefined && !isValidRfc3339Timestamp(uploadedAt)) {
+    throw new Error(`Invalid uploadedAt "${String(uploadedAt)}": expected strict RFC 3339 timestamp`);
   }
 
   const origin = normalizeServiceOrigin(baseUrl, allowInsecureHttp);
@@ -523,6 +559,8 @@ export async function putFingerprint({
     () =>
       fetchImpl(`${origin}/api/fingerprints/${platform}`, {
         method: 'PUT',
+        redirect: 'error',
+        signal: buildRequestSignal(timeoutMs, signal),
         headers: {
           Authorization: `Bearer ${bearer}`,
           'Content-Type': 'application/json',
@@ -530,7 +568,7 @@ export async function putFingerprint({
         },
         body,
       }),
-    { maxAttempts, baseDelayMs, maxDelayMs, sleep, nowMs, warn },
+    { maxAttempts, baseDelayMs, maxDelayMs, sleep, nowMs, warn, signal },
   );
 }
 
@@ -539,6 +577,8 @@ export async function getDeliveryStates({
   token,
   allowInsecureHttp = false,
   fetchImpl = globalThis.fetch,
+  timeoutMs,
+  signal,
   maxAttempts,
   baseDelayMs,
   maxDelayMs,
@@ -553,11 +593,13 @@ export async function getDeliveryStates({
     () =>
       fetchImpl(`${origin}/api/delivery-state`, {
         method: 'GET',
+        redirect: 'error',
+        signal: buildRequestSignal(timeoutMs, signal),
         headers: {
           Authorization: `Bearer ${bearer}`,
         },
       }),
-    { maxAttempts, baseDelayMs, maxDelayMs, sleep, nowMs, warn },
+    { maxAttempts, baseDelayMs, maxDelayMs, sleep, nowMs, warn, signal },
   );
 }
 
@@ -567,6 +609,8 @@ export async function getDeliveryState({
   platform,
   allowInsecureHttp = false,
   fetchImpl = globalThis.fetch,
+  timeoutMs,
+  signal,
   maxAttempts,
   baseDelayMs,
   maxDelayMs,
@@ -584,11 +628,13 @@ export async function getDeliveryState({
     () =>
       fetchImpl(`${origin}/api/delivery-state/${platform}`, {
         method: 'GET',
+        redirect: 'error',
+        signal: buildRequestSignal(timeoutMs, signal),
         headers: {
           Authorization: `Bearer ${bearer}`,
         },
       }),
-    { maxAttempts, baseDelayMs, maxDelayMs, sleep, nowMs, warn, allow404: true },
+    { maxAttempts, baseDelayMs, maxDelayMs, sleep, nowMs, warn, allow404: true, signal },
   );
 }
 
@@ -606,6 +652,8 @@ export async function putDeliveryState({
   idempotencyKey,
   allowInsecureHttp = false,
   fetchImpl = globalThis.fetch,
+  timeoutMs,
+  signal,
   maxAttempts,
   baseDelayMs,
   maxDelayMs,
@@ -634,8 +682,8 @@ export async function putDeliveryState({
   if (buildNumber !== undefined && (!Number.isSafeInteger(buildNumber) || buildNumber < 0)) {
     throw new Error(`Invalid buildNumber "${String(buildNumber)}": expected non-negative integer`);
   }
-  if (updatedAt !== undefined && (typeof updatedAt !== 'string' || Number.isNaN(Date.parse(updatedAt)))) {
-    throw new Error(`Invalid updatedAt "${String(updatedAt)}": expected ISO-8601 timestamp`);
+  if (updatedAt !== undefined && !isValidRfc3339Timestamp(updatedAt)) {
+    throw new Error(`Invalid updatedAt "${String(updatedAt)}": expected strict RFC 3339 timestamp`);
   }
 
   const origin = normalizeServiceOrigin(baseUrl, allowInsecureHttp);
@@ -664,6 +712,8 @@ export async function putDeliveryState({
     () =>
       fetchImpl(`${origin}/api/delivery-state/${platform}`, {
         method: 'PUT',
+        redirect: 'error',
+        signal: buildRequestSignal(timeoutMs, signal),
         headers: {
           Authorization: `Bearer ${bearer}`,
           'Content-Type': 'application/json',
@@ -671,7 +721,7 @@ export async function putDeliveryState({
         },
         body,
       }),
-    { maxAttempts, baseDelayMs, maxDelayMs, sleep, nowMs, warn },
+    { maxAttempts, baseDelayMs, maxDelayMs, sleep, nowMs, warn, signal },
   );
 }
 
@@ -938,6 +988,18 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+function isMainModule(metaUrl) {
+  if (!process.argv[1]) {
+    return false;
+  }
+  const resolved = path.resolve(process.argv[1]);
+  try {
+    return metaUrl === pathToFileURL(fs.realpathSync(resolved)).href;
+  } catch {
+    return metaUrl === pathToFileURL(resolved).href;
+  }
+}
+
+if (isMainModule(import.meta.url)) {
   void main();
 }

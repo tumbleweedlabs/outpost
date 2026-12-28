@@ -19,12 +19,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/updates"
 )
+
+var strictExpoSignatureHeaderRE = regexp.MustCompile(`^sig="([A-Za-z0-9+/]+={0,2})", keyid="main", alg="rsa-v1_5-sha256"$`)
 
 type expoSDK58GoldenFixture struct {
 	SchemaVersion                   int    `json:"schemaVersion"`
@@ -124,26 +128,109 @@ func verifyExpoSDK58ManifestResponse(
 		t.Fatalf("expected single manifest part, got extra part=%v err=%v", extraPart, err)
 	}
 
-	// Verify strict SFV String encoding (no :base64: byte sequence), keyid, alg, and RSA-SHA256.
-	parsed, err := updates.ParseSignatureHeader(sigHeader)
+	// Independently validate strict SFV String encoding (no :base64: byte sequence),
+	// keyid, alg, and RSA-SHA256 without relying solely on updates.ParseSignatureHeader.
+	sigMatch := strictExpoSignatureHeaderRE.FindStringSubmatch(sigHeader)
+	if sigMatch == nil {
+		t.Fatalf("expo-signature %q does not match strict SDK 58 SFV format", sigHeader)
+	}
+	if golden.KeyID != "main" || golden.Alg != "rsa-v1_5-sha256" {
+		t.Fatalf("unexpected golden keyId=%q alg=%q", golden.KeyID, golden.Alg)
+	}
+	sigBytes, err := base64.StdEncoding.DecodeString(sigMatch[1])
 	if err != nil {
-		t.Fatalf("ParseSignatureHeader(%q): %v", sigHeader, err)
+		t.Fatalf("base64 decode expo-signature sig: %v", err)
 	}
-	if parsed.KeyID != golden.KeyID {
-		t.Fatalf("signature keyid = %q, want %q", parsed.KeyID, golden.KeyID)
-	}
-	if parsed.Alg != golden.Alg {
-		t.Fatalf("signature alg = %q, want %q", parsed.Alg, golden.Alg)
+	if base64.StdEncoding.EncodeToString(sigBytes) != sigMatch[1] {
+		t.Fatalf("expo-signature sig is not canonical base64: %q", sigMatch[1])
 	}
 	if cert.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
 		t.Fatalf("certificate missing digitalSignature key usage")
 	}
 	digest := sha256.Sum256(manifestBytes)
-	if err := rsa.VerifyPKCS1v15(pubKey, crypto.SHA256, digest[:], parsed.SignatureBytes); err != nil {
+	if err := rsa.VerifyPKCS1v15(pubKey, crypto.SHA256, digest[:], sigBytes); err != nil {
 		t.Fatalf("RSA-SHA256 signature verification failed: %v", err)
 	}
 
+	assertManifestMatchesGoldenSchema(t, manifestBytes, []byte(golden.ManifestJSON))
+
 	return manifestBytes, sigHeader
+}
+
+func jsonTypeTag(v any) string {
+	switch v.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "bool"
+	case float64:
+		return "number"
+	case string:
+		return "string"
+	case []any:
+		return "array"
+	case map[string]any:
+		return "object"
+	default:
+		return "unknown"
+	}
+}
+
+func sortedMapKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func assertJSONObjectSchemaMatches(t *testing.T, pathPrefix string, got, want map[string]any) {
+	t.Helper()
+	gotKeys := sortedMapKeys(got)
+	wantKeys := sortedMapKeys(want)
+	if strings.Join(gotKeys, ",") != strings.Join(wantKeys, ",") {
+		t.Fatalf("%s keys = %v, want %v", pathPrefix, gotKeys, wantKeys)
+	}
+	for _, k := range wantKeys {
+		gv := got[k]
+		wv := want[k]
+		gt := jsonTypeTag(gv)
+		wt := jsonTypeTag(wv)
+		if gt != wt {
+			t.Fatalf("%s.%s JSON type = %s, want %s", pathPrefix, k, gt, wt)
+		}
+		switch wt {
+		case "object":
+			assertJSONObjectSchemaMatches(t, pathPrefix+"."+k, gv.(map[string]any), wv.(map[string]any))
+		case "array":
+			gArr := gv.([]any)
+			wArr := wv.([]any)
+			if len(wArr) > 0 {
+				if wantElem, ok := wArr[0].(map[string]any); ok {
+					for i, elem := range gArr {
+						gotElem, ok := elem.(map[string]any)
+						if !ok {
+							t.Fatalf("%s.%s[%d] JSON type = %s, want object", pathPrefix, k, i, jsonTypeTag(elem))
+						}
+						assertJSONObjectSchemaMatches(t, pathPrefix+"."+k+"[]", gotElem, wantElem)
+					}
+				}
+			}
+		}
+	}
+}
+
+func assertManifestMatchesGoldenSchema(t *testing.T, servedManifestBytes, goldenManifestBytes []byte) {
+	t.Helper()
+	var got, want map[string]any
+	if err := json.Unmarshal(servedManifestBytes, &got); err != nil {
+		t.Fatalf("unmarshal served manifest for schema check: %v", err)
+	}
+	if err := json.Unmarshal(goldenManifestBytes, &want); err != nil {
+		t.Fatalf("unmarshal golden manifest for schema check: %v", err)
+	}
+	assertJSONObjectSchemaMatches(t, "manifest", got, want)
 }
 
 func assertExpoSDK58NoUpdateResponse(t *testing.T, resp *http.Response, golden expoSDK58GoldenFixture) {
@@ -171,9 +258,10 @@ func assertExpoSDK58NoUpdateResponse(t *testing.T, resp *http.Response, golden e
 func runNodeBuiltinScript(t *testing.T, nodeBin string, scriptPath string, extraEnv []string, args ...string) ([]byte, error) {
 	t.Helper()
 	cmdArgs := append([]string{scriptPath}, args...)
-	cmd := exec.Command(nodeBin, cmdArgs...)
-	// Explicitly run with a minimal environment and empty NODE_PATH so the
-	// scripts are proven to work in Go CI without mobile/node_modules.
+	cmd := exec.CommandContext(t.Context(), nodeBin, cmdArgs...)
+	cmd.Dir = filepath.Dir(scriptPath)
+	// Explicitly run with a minimal environment and empty NODE_PATH from an
+	// isolated directory so the scripts are proven to work without mobile/node_modules.
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + t.TempDir(),
@@ -182,6 +270,19 @@ func runNodeBuiltinScript(t *testing.T, nodeBin string, scriptPath string, extra
 	env = append(env, extraEnv...)
 	cmd.Env = env
 	return cmd.CombinedOutput()
+}
+
+func copyFileToTempDir(t *testing.T, srcPath, dstDir string) string {
+	t.Helper()
+	raw, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", srcPath, err)
+	}
+	dstPath := filepath.Join(dstDir, filepath.Base(srcPath))
+	if err := os.WriteFile(dstPath, raw, 0o600); err != nil {
+		t.Fatalf("write %s: %v", dstPath, err)
+	}
+	return dstPath
 }
 
 func TestExpoSDK58GoldenFixture(t *testing.T) {
@@ -240,18 +341,27 @@ func TestNodeGoExpoInterop(t *testing.T) {
 		t.Fatalf("node binary is required for Go<->Node interop test: %v", err)
 	}
 
-	updatesClientScript, err := filepath.Abs(filepath.Join("..", "..", "mobile", "scripts", "updates-client.mjs"))
+	// Copy ota-signer.mjs and updates-client.mjs into an isolated temp directory
+	// so Node truly cannot resolve mobile/node_modules via upward directory lookup.
+	isolatedScriptsDir := t.TempDir()
+	srcUpdatesClient, err := filepath.Abs(filepath.Join("..", "..", "mobile", "scripts", "updates-client.mjs"))
 	if err != nil {
 		t.Fatalf("resolve updates-client.mjs: %v", err)
 	}
-	otaSignerScript, err := filepath.Abs(filepath.Join("..", "..", "mobile", "scripts", "ota-signer.mjs"))
+	srcOtaSigner, err := filepath.Abs(filepath.Join("..", "..", "mobile", "scripts", "ota-signer.mjs"))
 	if err != nil {
 		t.Fatalf("resolve ota-signer.mjs: %v", err)
 	}
+	otaSignerScript := copyFileToTempDir(t, srcOtaSigner, isolatedScriptsDir)
+	updatesClientScript := copyFileToTempDir(t, srcUpdatesClient, isolatedScriptsDir)
 
 	golden := loadExpoSDK58Golden(t)
 	clk := newTestClock(time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC))
-	privKey, certPEM := newTestCertAndKeyWithWindow(t, clk.Now().Add(-time.Hour), clk.Now().Add(365*24*time.Hour))
+	notAfterBase := clk.Now()
+	if realNow := time.Now().UTC(); realNow.After(notAfterBase) {
+		notAfterBase = realNow
+	}
+	privKey, certPEM := newTestCertAndKeyWithWindow(t, clk.Now().Add(-time.Hour), notAfterBase.Add(365*24*time.Hour))
 	cert, pubKey, err := updates.ParseCodeSigningCertificatePEM(certPEM)
 	if err != nil {
 		t.Fatalf("ParseCodeSigningCertificatePEM: %v", err)
@@ -516,6 +626,9 @@ func TestNodeGoExpoInterop(t *testing.T) {
 		gotB64URL := base64.RawURLEncoding.EncodeToString(sum[:])
 		if gotB64URL != a.Hash {
 			t.Fatalf("asset %s hash mismatch: got %q want %q", a.URL, gotB64URL, a.Hash)
+		}
+		if gotMD5 := md5Hex(gotBytes); gotMD5 != a.Key {
+			t.Fatalf("asset %s key (MD5) mismatch: got %q want %q", a.URL, gotMD5, a.Key)
 		}
 		gotHex := hex.EncodeToString(sum[:])
 		wantBytes, ok := expectedBlobs[gotHex]

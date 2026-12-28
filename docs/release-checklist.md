@@ -269,12 +269,14 @@ The **Mobile Release** workflow (`.github/workflows/mobile-release.yml`) builds,
 verifies, signs, and uploads Outpost mobile release candidates (iOS / iPadOS
 and Android) from a `mobile-v*` tag with `OUTPOST_MOBILE_DOGFOOD_OTA=0` (OTA
 updater compiled out, no update-server URLs or signing certificates, no
-phone-home). After manual approval in the `mobile-release` GitHub Environment,
-it allocates one shared odd build number post-approval under the
-`mobile-release-upload` FIFO queue and uploads to TestFlight Internal
-(`Release Candidates` group) and the configured Google Play Closed Testing RC
-track (`vars.GOOGLE_PLAY_RELEASE_TRACK`, for example `alpha` — never `internal`
-or `production`).
+phone-home). After one manual approval in the `mobile-release` GitHub
+Environment, `release-ios` and `release-android` each allocate an odd release
+build number (or honor a validated explicit `build_number` override)
+post-approval inside their serialized upload FIFO queues
+(`mobile-release-upload-ios` and `mobile-release-upload-android`) and upload to
+TestFlight Internal (`Release Candidates` group) and the configured Google Play
+Closed Testing RC track (`vars.GOOGLE_PLAY_RELEASE_TRACK`, for example `alpha`
+— never `internal` or `production`, validated fail-fast in `prepare`).
 
 Daily-driver `main` dogfooding runs separately via
 `.github/workflows/mobile-dogfood.yml` on the single production-identity

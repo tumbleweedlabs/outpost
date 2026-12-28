@@ -88,10 +88,21 @@ function jsonResponse(status: number, body: unknown, headers: Record<string, str
 describe('mobile/scripts/updates-client.mjs', () => {
   it('uses Node built-ins and ./ota-signer.mjs only with zero mobile/node_modules imports', () => {
     const source = fs.readFileSync(SCRIPT_PATH, 'utf8');
-    const importMatches = [...source.matchAll(/^\s*import\s+[\s\S]*?from\s+['"]([^'"]+)['"]/gm)];
-    expect(importMatches.length).toBeGreaterThan(0);
-    for (const match of importMatches) {
-      expect(match[1]).toMatch(/^(node:|\.\/ota-signer\.mjs$)/);
+    const staticFromImports = [
+      ...source.matchAll(/^\s*(?:import|export)\s+[\s\S]*?\sfrom\s+['"]([^'"]+)['"]/gm),
+    ].map((m) => m[1] ?? '');
+    const bareSideEffectImports = [...source.matchAll(/^\s*import\s+['"]([^'"]+)['"]/gm)].map(
+      (m) => m[1] ?? '',
+    );
+    const dynamicImportCalls = [...source.matchAll(/\bimport\s*\(([^)]*)\)/g)];
+    expect(staticFromImports.length).toBeGreaterThan(0);
+    for (const specifier of [...staticFromImports, ...bareSideEffectImports]) {
+      expect(specifier).toMatch(/^(node:|\.\/ota-signer\.mjs$)/);
+    }
+    for (const call of dynamicImportCalls) {
+      const literalMatch = /^\s*['"]([^'"]+)['"]\s*$/.exec(call[1] ?? '');
+      expect(literalMatch).not.toBeNull();
+      expect(literalMatch?.[1]).toMatch(/^(node:|\.\/ota-signer\.mjs$)/);
     }
     expect(source).not.toMatch(/\brequire\s*\(/);
   });
@@ -138,6 +149,8 @@ describe('mobile/scripts/updates-client.mjs', () => {
         attempt += 1;
         expect(String(input)).toBe('https://updates.outpost.tumbleweedlabs.com/api/publish');
         expect(init?.method).toBe('POST');
+        expect(init?.redirect).toBe('error');
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
         const headers = new Headers(init?.headers);
         seenAuthHeaders.push(headers.get('authorization') ?? '');
         seenIdempotencyKeys.push(headers.get('idempotency-key') ?? '');
@@ -202,9 +215,131 @@ describe('mobile/scripts/updates-client.mjs', () => {
         errorCode: 'stale_sequence',
       });
       expect(conflictAttempts).toBe(1);
+
+      // Non-retryable 503 certificate_invalid fails immediately without retrying
+      let certInvalidAttempts = 0;
+      await expect(
+        publishUpdate({
+          baseUrl: 'https://updates.outpost.tumbleweedlabs.com',
+          token: 'secret-token',
+          signedBundle: signed,
+          fetchImpl: async () => {
+            certInvalidAttempts += 1;
+            return jsonResponse(503, { error: 'certificate_invalid', message: 'cert expired' });
+          },
+          sleep: async () => {},
+          warn: () => {},
+        }),
+      ).rejects.toMatchObject({
+        name: 'UpdatesClientError',
+        status: 503,
+        errorCode: 'certificate_invalid',
+      });
+      expect(certInvalidAttempts).toBe(1);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('rejects non-not_found 404s, non-RFC3339 timestamps, and respects redirect/timeout/caller AbortSignal', async () => {
+    const baseOpts = {
+      baseUrl: 'https://updates.outpost.tumbleweedlabs.com',
+      token: 'state-token',
+      sleep: async () => {},
+      warn: () => {},
+    };
+
+    // Proxy HTML 404 must throw rather than silently returning null
+    await expect(
+      getFingerprint({
+        ...baseOpts,
+        platform: 'ios',
+        fetchImpl: async (_input, init) => {
+          expect(init?.redirect).toBe('error');
+          expect(init?.signal).toBeInstanceOf(AbortSignal);
+          return new Response('<html>404 Not Found</html>', {
+            status: 404,
+            headers: { 'content-type': 'text/html' },
+          });
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: 'UpdatesClientError',
+      status: 404,
+    });
+
+    // Plain-text 404 and JSON 404 with different error code must also throw on getDeliveryState
+    await expect(
+      getDeliveryState({
+        ...baseOpts,
+        platform: 'android',
+        fetchImpl: async () =>
+          new Response('404 page not found', {
+            status: 404,
+            headers: { 'content-type': 'text/plain' },
+          }),
+      }),
+    ).rejects.toMatchObject({
+      name: 'UpdatesClientError',
+      status: 404,
+    });
+
+    await expect(
+      getFingerprint({
+        ...baseOpts,
+        platform: 'ios',
+        fetchImpl: async () => jsonResponse(404, { error: 'route_missing', message: 'proxy 404' }),
+      }),
+    ).rejects.toMatchObject({
+      name: 'UpdatesClientError',
+      status: 404,
+      errorCode: 'route_missing',
+    });
+
+    // Strict RFC 3339 validation rejects date-only strings on uploadedAt and updatedAt
+    await expect(
+      putFingerprint({
+        ...baseOpts,
+        platform: 'ios',
+        fingerprint: 'fp-ios-1',
+        buildNumber: 40000002,
+        nativeGitSha: TEST_GIT_SHA,
+        uploadedAt: '2026-03-01',
+        nativeSequence: 1,
+        fetchImpl: async () => jsonResponse(200, {}),
+      }),
+    ).rejects.toThrow(/RFC 3339/i);
+
+    await expect(
+      putDeliveryState({
+        ...baseOpts,
+        platform: 'ios',
+        lastDeliveredGitSha: TEST_GIT_SHA,
+        lastDeliveredKind: 'ota',
+        deliverySequence: 2,
+        updatedAt: '2026-03-01',
+        fetchImpl: async () => jsonResponse(200, {}),
+      }),
+    ).rejects.toThrow(/RFC 3339/i);
+
+    // Caller-supplied AbortSignal aborts immediately without retrying
+    const controller = new AbortController();
+    controller.abort(new Error('caller cancelled'));
+    let abortAttempts = 0;
+    await expect(
+      getFingerprints({
+        ...baseOpts,
+        timeoutMs: 5000,
+        signal: controller.signal,
+        fetchImpl: async (_input, init) => {
+          abortAttempts += 1;
+          expect(init?.redirect).toBe('error');
+          expect(init?.signal?.aborted).toBe(true);
+          throw init?.signal?.reason ?? new Error('aborted');
+        },
+      }),
+    ).rejects.toThrow(/failed after 1 attempt/i);
+    expect(abortAttempts).toBe(1);
   });
 
   it('supports fingerprints and delivery-state CRUD with exact wire fields, 404 null handling, and Idempotency-Key retries', async () => {

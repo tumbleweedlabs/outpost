@@ -34,7 +34,7 @@ buildNumber = 40_000_000 + 2 * elapsedSeconds + parity
 - `parity` is `0` (`--channel dogfood`, even) or `1` (`--channel release`, odd), so simultaneous or back-to-back `mobile-dogfood` and `mobile-release` builds in the same second never collide, with no external runtime dependency for formal releases.
 - `MAX_BUILD_NUMBER = 2,100,000,000` enforces Google Play's 32-bit `versionCode` ceiling (~32.6 years of headroom past `2025-01-01`, through 2057) on both computed numbers and `OUTPOST_MOBILE_BUILD_NUMBER` overrides.
 - `--min-build-number <int>` high-water floor: `mobile-dogfood.yml` passes the stored platform high-water build number from `GET /api/fingerprints`; if clock skew or retries produce a computed value `<= minBuildNumber`, the allocator advances to the next higher integer with matching channel parity. Stale `OUTPOST_MOBILE_BUILD_NUMBER` overrides (`<= minBuildNumber`) or wrong-parity overrides fail fast.
-- Post-approval release allocation: `mobile-release.yml` defers automatic build-number allocation to the post-approval `prepare-upload` job under the serialized `mobile-release-upload` FIFO queue (`queue: max`), so delayed maintainer approval never produces a stale build number and iOS + Android share one exact odd integer.
+- Post-approval release allocation: `mobile-release.yml` validates any explicit `build_number` override and `vars.GOOGLE_PLAY_RELEASE_TRACK` fail-fast in `prepare`, then defers automatic odd build-number allocation to the post-approval `release-ios` and `release-android` jobs inside their serialized platform upload FIFO queues (`mobile-release-upload-ios` / `mobile-release-upload-android`, `queue: max`) behind a single `mobile-release` approval click so delayed maintainer approval never produces a stale build number.
 
 ---
 
@@ -100,10 +100,10 @@ Pushing a `mobile-vX.Y.Z` tag (or running `.github/workflows/mobile-release.yml`
    - Runs `mobile/scripts/check-prebuilt-manifest.mjs` with `OUTPOST_MOBILE_DOGFOOD_OTA=0` and `OUTPOST_REQUIRE_TEAM_ID=1` on both platforms — verifying no OTA leakage into native `Expo.plist` / Android manifests / archived public config, no banned Android permissions, `OutpostFirebaseMessagingService` priority `0`, Firebase config presence, allowed `UIBackgroundModes`, and App Group / Keychain Access Group parity across all enabled targets.
    - Runs the live TLS Node integration suite (`npm --prefix mobile run test:integration`), the `ADR-0037` app-edge compatibility check (`scripts/test-mobile-compat.sh --edge app`), and Maestro E2E on both Android KVM and iOS Simulator (unless `skip_e2e=true` on manual dispatch).
 2. **Manual approval gate (`mobile-release` Environment) & signing/upload:**
-   - Before approving, confirm all pre-signing gates passed, `mobile-vX.Y.Z` matches `mobile/package.json` and [`mobile/CHANGELOG.md`](../CHANGELOG.md), and the tagged commit is the intended `main` commit.
-   - `prepare-upload` allocates one shared odd build number post-approval under `mobile-release-upload` (`queue: max`) and validates `vars.GOOGLE_PLAY_RELEASE_TRACK`.
-   - `release-ios` runs `mobile/scripts/release-ios.sh --channel release --testflight-group "Release Candidates"` (`OUTPOST_MOBILE_DOGFOOD_OTA=0`, `app-store-connect` export, ephemeral Keychain deleted on exit).
-   - `release-android` runs `mobile/scripts/release-android.sh` (`OUTPOST_MOBILE_DOGFOOD_OTA=0`, upload keystore only, configured Closed Testing RC track in `vars.GOOGLE_PLAY_RELEASE_TRACK`, preserving `completed|draft` status).
+   - Before approving, confirm all pre-signing gates passed, `mobile-vX.Y.Z` matches `mobile/package.json` and [`mobile/CHANGELOG.md`](../CHANGELOG.md), and the tagged commit is the intended `main` commit. (`prepare` already validated `vars.GOOGLE_PLAY_RELEASE_TRACK` fail-fast before pre-signing checks.)
+   - One approval click on `mobile-release` releases both `release-ios` and `release-android`, each allocating an odd release build number (or honoring the validated `build_number` override) post-approval inside its serialized platform upload queue (`mobile-release-upload-ios` / `mobile-release-upload-android`, `queue: max`):
+     - `release-ios` runs `mobile/scripts/release-ios.sh --channel release --testflight-group "Release Candidates"` (`OUTPOST_MOBILE_DOGFOOD_OTA=0`, `app-store-connect` export, ephemeral Keychain deleted on exit).
+     - `release-android` runs `mobile/scripts/release-android.sh` (`OUTPOST_MOBILE_DOGFOOD_OTA=0`, upload keystore only, configured Closed Testing RC track in `vars.GOOGLE_PLAY_RELEASE_TRACK`, preserving `completed|draft` status).
    - Neither job creates a GitHub Release; `.github/workflows/publish-release.yml` rejects non-`v*` tags.
 
 ---
