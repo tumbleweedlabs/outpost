@@ -692,8 +692,9 @@ extract_workflow_job_block() {
 }
 
 extract_workflow_step_script() {
-    local wf=$1 job=$2 step_name=$3
-    extract_workflow_job_block "$wf" "$job" | awk -v step="$step_name" '
+    local wf=$1 job=$2 step_name=$3 block
+    block=$(extract_workflow_job_block "$wf" "$job")
+    awk -v step="$step_name" '
         $0 ~ "^[[:space:]]*-[[:space:]]*name:[[:space:]]*" step "[[:space:]]*$" { found=1; next }
         found && /^[[:space:]]*run:[[:space:]]*\|[[:space:]]*$/ { in_run=1; next }
         found && /^[[:space:]]*-[[:space:]]*(name|uses|run):/ && !in_run { exit }
@@ -704,7 +705,7 @@ extract_workflow_step_script() {
             if (RLENGTH < indent) { exit }
             print substr($0, indent + 1)
         }
-    '
+    ' <<<"$block"
 }
 
 test_ci_workflow_vps_edge_contracts_and_dispatch_gate() {
