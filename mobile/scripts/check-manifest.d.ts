@@ -61,6 +61,8 @@ export function validateConfigMatrix(
 
 export function validateDomEditorAssetBundling(mobileRoot: string): string[];
 
+export function validateFingerprintAndNativeCompat(mobileRoot: string): string[];
+
 export function validateStandaloneDependencies(mobileRoot: string): string[];
 
 export function validateGoogleServicesConfig(options: {

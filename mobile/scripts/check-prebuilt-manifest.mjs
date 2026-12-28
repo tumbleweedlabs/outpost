@@ -7,7 +7,9 @@
  * `.entitlements` for main app + `OutpostNotificationService`, optional
  * `project.pbxproj` Team ID) artifacts written by `expo prebuild`.
  */
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -15,6 +17,8 @@ import plugins from '../plugins/index.js';
 
 const {
   ANDROID_BLOCKED_PERMISSIONS,
+  ANDROID_BUILD_CHANNEL_META_KEY,
+  ANDROID_BUILD_CHANNEL_STRING_NAME,
   ANDROID_FIREBASE_MESSAGING_ACTION,
   ANDROID_GOOGLE_SERVICES_CLASSPATH,
   ANDROID_GOOGLE_SERVICES_DEST_RELATIVE_PATH,
@@ -22,22 +26,54 @@ const {
   ANDROID_GWP_ASAN_MODE,
   ANDROID_IMPORT_MIME_TYPES,
   ANDROID_MAILTO_INTENT_ACTIONS,
+  ANDROID_NATIVE_GIT_SHA_META_KEY,
+  ANDROID_NATIVE_GIT_SHA_STRING_NAME,
   ANDROID_PUSH_SERVICE_NAME,
   ANDROID_PUSH_SERVICE_PRIORITY,
   ANDROID_REQUIRED_PERMISSIONS,
   ANDROID_WEBCAL_SCHEMES,
   APPLE_TEAM_ID_PATTERN,
+  DEFAULT_DOGFOOD_CERT_RELATIVE_PATH,
+  DEFAULT_DOGFOOD_UPDATES_URL,
+  DOGFOOD_CODE_SIGNING_METADATA,
+  FULL_GIT_SHA_PATTERN,
+  GIT_SHA_PATTERN,
   IOS_ALLOWED_BACKGROUND_MODES,
   IOS_BACKGROUND_TASK_IDENTIFIERS,
+  IOS_BUILD_CHANNEL_PLIST_KEY,
   IOS_EXTENSION_KEYS,
   IOS_IMPORT_DOCUMENT_TYPES,
   IOS_MAIL_CLIENT_ENTITLEMENT,
+  IOS_NATIVE_GIT_SHA_PLIST_KEY,
   IOS_NOTIFICATION_FILTERING_ENTITLEMENT,
+  OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG_ENV,
+  OUTPOST_MOBILE_DOGFOOD_OTA_ENV,
+  OUTPOST_MOBILE_GIT_SHA_ENV,
+  OUTPOST_MOBILE_OTA_CERT_PATH_ENV,
+  OUTPOST_MOBILE_UPDATES_URL_ENV,
+  TEST_DOGFOOD_CERT_RELATIVE_PATH,
   loadIdentityManifest,
   resolveIdentity,
   resolveVariantName,
+  validateCodeSigningCertificatePem,
   validateGoogleServicesJson,
 } = plugins;
+
+const DEFAULT_MOBILE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const FINGERPRINT_RUNTIME_VERSION_SENTINEL = 'file:fingerprint';
+const EXPECTED_RUNTIME_VERSION_PATTERN = /^[0-9a-f]{40}$/;
+const ANDROID_UPDATES_META_KEYS = Object.freeze({
+  ENABLED: 'expo.modules.updates.ENABLED',
+  CHECK_ON_LAUNCH: 'expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH',
+  LAUNCH_WAIT_MS: 'expo.modules.updates.EXPO_UPDATES_LAUNCH_WAIT_MS',
+  UPDATE_URL: 'expo.modules.updates.EXPO_UPDATE_URL',
+  CODE_SIGNING_CERTIFICATE: 'expo.modules.updates.CODE_SIGNING_CERTIFICATE',
+  CODE_SIGNING_METADATA: 'expo.modules.updates.CODE_SIGNING_METADATA',
+  RUNTIME_VERSION: 'expo.modules.updates.EXPO_RUNTIME_VERSION',
+  DISABLE_ANTI_BRICKING_MEASURES: 'expo.modules.updates.DISABLE_ANTI_BRICKING_MEASURES',
+  REQUEST_HEADERS: 'expo.modules.updates.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY',
+});
+const ANDROID_RUNTIME_VERSION_STRING_NAME = 'expo_runtime_version';
 
 const IOS_EXTENSION_RULES = Object.freeze({
   notificationServiceExtension: {
@@ -462,9 +498,575 @@ function arraysEqual(a, b) {
   return a.length === b.length && a.every((v, idx) => v === b[idx]);
 }
 
+function normalizePem(pem) {
+  return String(pem).replace(/\r\n/g, '\n').trim();
+}
+
+function expectedBuildChannel(variant, dogfoodOtaEnabled) {
+  if (variant === 'development') {
+    return 'development';
+  }
+  return dogfoodOtaEnabled ? 'dogfood' : 'release';
+}
+
+function validateExpectedRuntimeVersionFormat(expectedRuntimeVersion, contextLabel) {
+  if (expectedRuntimeVersion === undefined) {
+    return [];
+  }
+  if (
+    typeof expectedRuntimeVersion !== 'string' ||
+    !EXPECTED_RUNTIME_VERSION_PATTERN.test(expectedRuntimeVersion)
+  ) {
+    return [
+      `${contextLabel} expectedRuntimeVersion must be a 40-character lowercase hexadecimal fingerprint hash (got ${JSON.stringify(expectedRuntimeVersion)})`,
+    ];
+  }
+  return [];
+}
+
+function loadTestCertNormalizedPem(mobileRoot = DEFAULT_MOBILE_ROOT) {
+  const testCertPath = path.resolve(mobileRoot, TEST_DOGFOOD_CERT_RELATIVE_PATH);
+  if (!fs.existsSync(testCertPath)) {
+    return null;
+  }
+  try {
+    return normalizePem(fs.readFileSync(testCertPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function validateEmbeddedCodeSigningCertPem(
+  pem,
+  contextLabel,
+  { allowTestOtaConfig = false, expectedCertificatePem, mobileRoot = DEFAULT_MOBILE_ROOT } = {},
+) {
+  const errors = [];
+  if (typeof pem !== 'string' || pem.trim().length === 0) {
+    errors.push(`${contextLabel} must embed a non-empty code-signing certificate PEM`);
+    return errors;
+  }
+
+  let cert;
+  try {
+    cert = validateCodeSigningCertificatePem(pem, contextLabel);
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : String(error));
+    return errors;
+  }
+
+  const normalizedPem = normalizePem(pem);
+  const testCertNorm = loadTestCertNormalizedPem(mobileRoot);
+  const isTestCert =
+    /NOT FOR PRODUCTION/i.test(cert.subject) ||
+    (testCertNorm !== null && normalizedPem === testCertNorm);
+  if (isTestCert && !allowTestOtaConfig) {
+    errors.push(
+      `${contextLabel} embeds test code-signing certificate ("${cert.subject}"); refusing without ${OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG_ENV}=1`,
+    );
+  }
+
+  if (typeof expectedCertificatePem === 'string' && expectedCertificatePem.trim().length > 0) {
+    if (normalizedPem !== normalizePem(expectedCertificatePem)) {
+      errors.push(`${contextLabel} embedded code-signing certificate does not match expected certificate PEM`);
+    }
+  }
+
+  return errors;
+}
+
+function validateDogfoodUpdatesUrlValue(
+  rawUrl,
+  contextLabel,
+  { allowTestOtaConfig = false, expectedUpdatesUrl = DEFAULT_DOGFOOD_UPDATES_URL } = {},
+) {
+  const errors = [];
+  if (typeof rawUrl !== 'string' || rawUrl.trim().length === 0) {
+    errors.push(`${contextLabel} must set a non-empty HTTPS updates URL`);
+    return errors;
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    errors.push(`${contextLabel} has invalid updates URL "${rawUrl}"`);
+    return errors;
+  }
+  if (parsed.protocol !== 'https:' || !parsed.hostname) {
+    errors.push(`${contextLabel} updates URL must use HTTPS (got "${rawUrl}")`);
+  }
+  if (parsed.username || parsed.password) {
+    errors.push(`${contextLabel} updates URL must not embed credentials (got "${rawUrl}")`);
+  }
+  if (rawUrl !== expectedUpdatesUrl) {
+    errors.push(`${contextLabel} updates URL ("${rawUrl}") !== expected "${expectedUpdatesUrl}"`);
+  }
+  if (rawUrl !== DEFAULT_DOGFOOD_UPDATES_URL && !allowTestOtaConfig) {
+    errors.push(
+      `${contextLabel} non-default updates URL ("${rawUrl}") requires ${OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG_ENV}=1`,
+    );
+  }
+  return errors;
+}
+
+function validateSigningMetadataObject(metadata, contextLabel) {
+  const errors = [];
+  if (!isPlainObject(metadata)) {
+    errors.push(`${contextLabel} must be an object with keyid and alg`);
+    return errors;
+  }
+  if (metadata.keyid !== DOGFOOD_CODE_SIGNING_METADATA.keyid) {
+    errors.push(
+      `${contextLabel} keyid ("${String(metadata.keyid)}") !== expected "${DOGFOOD_CODE_SIGNING_METADATA.keyid}"`,
+    );
+  }
+  if (metadata.alg !== DOGFOOD_CODE_SIGNING_METADATA.alg) {
+    errors.push(
+      `${contextLabel} alg ("${String(metadata.alg)}") !== expected "${DOGFOOD_CODE_SIGNING_METADATA.alg}"`,
+    );
+  }
+  return errors;
+}
+
+function validateNativeGitShaValue(
+  actualSha,
+  contextLabel,
+  { dogfoodOtaEnabled = false, expectedGitSha } = {},
+) {
+  const errors = [];
+  const hasActual = typeof actualSha === 'string' && actualSha.trim().length > 0;
+  const normalizedExpected =
+    typeof expectedGitSha === 'string' && expectedGitSha.trim().length > 0
+      ? expectedGitSha.trim().toLowerCase()
+      : null;
+
+  if (dogfoodOtaEnabled) {
+    if (!hasActual) {
+      errors.push(`${contextLabel} is required (40-character hex commit SHA) on dogfood OTA builds`);
+      return errors;
+    }
+    const trimmed = actualSha.trim();
+    if (!FULL_GIT_SHA_PATTERN.test(trimmed)) {
+      errors.push(
+        `${contextLabel} ("${trimmed}") must be a full 40-character hexadecimal commit SHA on dogfood OTA builds`,
+      );
+    } else if (normalizedExpected && trimmed.toLowerCase() !== normalizedExpected) {
+      errors.push(
+        `${contextLabel} ("${trimmed.toLowerCase()}") !== expected "${normalizedExpected}"`,
+      );
+    }
+    return errors;
+  }
+
+  if (normalizedExpected) {
+    if (!hasActual) {
+      errors.push(`${contextLabel} is missing (expected "${normalizedExpected}")`);
+    } else if (actualSha.trim().toLowerCase() !== normalizedExpected) {
+      errors.push(
+        `${contextLabel} ("${actualSha.trim().toLowerCase()}") !== expected "${normalizedExpected}"`,
+      );
+    }
+  } else if (hasActual && !GIT_SHA_PATTERN.test(actualSha.trim())) {
+    errors.push(`${contextLabel} ("${actualSha.trim()}") must be 7-40 hexadecimal characters`);
+  }
+
+  return errors;
+}
+
+export function parseAndroidStringsXml(xml) {
+  const doc = parseXmlDocument(xml);
+  const resourcesNode = doc.children.find((c) => c.tag === 'resources');
+  if (!resourcesNode) {
+    throw new Error('Android strings.xml is missing <resources> root element.');
+  }
+  const result = {};
+  for (const child of resourcesNode.children) {
+    if (child.tag === 'string' && typeof child.attrs.name === 'string') {
+      result[child.attrs.name] = child.text;
+    }
+  }
+  return result;
+}
+
+export function validateAndroidStringsXml(
+  xml,
+  {
+    variant = 'production',
+    dogfoodOtaEnabled = false,
+    expectedGitSha,
+    expectedRuntimeVersion,
+  } = {},
+) {
+  const contextLabel = `${variant} Android strings.xml`;
+  let strings;
+  try {
+    strings = parseAndroidStringsXml(xml);
+  } catch (error) {
+    return [
+      `${contextLabel} parse error: ${error instanceof Error ? error.message : String(error)}`,
+    ];
+  }
+
+  const errors = [];
+  if (dogfoodOtaEnabled && variant !== 'production') {
+    errors.push(`${contextLabel} cannot enable dogfood OTA on variant "${variant}"`);
+  }
+
+  const expectedChannel = expectedBuildChannel(variant, dogfoodOtaEnabled);
+  const actualChannel = strings[ANDROID_BUILD_CHANNEL_STRING_NAME];
+  if (actualChannel !== expectedChannel) {
+    errors.push(
+      `${contextLabel} string "${ANDROID_BUILD_CHANNEL_STRING_NAME}" ("${String(actualChannel)}") !== expected "${expectedChannel}"`,
+    );
+  }
+
+  errors.push(
+    ...validateNativeGitShaValue(
+      strings[ANDROID_NATIVE_GIT_SHA_STRING_NAME],
+      `${contextLabel} string "${ANDROID_NATIVE_GIT_SHA_STRING_NAME}"`,
+      { dogfoodOtaEnabled, expectedGitSha },
+    ),
+  );
+
+  const hasRuntimeVersion = Object.prototype.hasOwnProperty.call(
+    strings,
+    ANDROID_RUNTIME_VERSION_STRING_NAME,
+  );
+  const runtimeVersionVal = strings[ANDROID_RUNTIME_VERSION_STRING_NAME];
+  if (!dogfoodOtaEnabled) {
+    if (hasRuntimeVersion) {
+      errors.push(
+        `${contextLabel} must not define "${ANDROID_RUNTIME_VERSION_STRING_NAME}" when dogfood OTA is disabled (got "${String(runtimeVersionVal)}")`,
+      );
+    }
+  } else {
+    if (!hasRuntimeVersion || typeof runtimeVersionVal !== 'string' || runtimeVersionVal.trim() === '') {
+      errors.push(
+        `${contextLabel} must define non-empty "${ANDROID_RUNTIME_VERSION_STRING_NAME}" when dogfood OTA is enabled`,
+      );
+    } else if (
+      expectedRuntimeVersion &&
+      runtimeVersionVal.trim() !== FINGERPRINT_RUNTIME_VERSION_SENTINEL &&
+      runtimeVersionVal.trim() !== expectedRuntimeVersion
+    ) {
+      errors.push(
+        `${contextLabel} "${ANDROID_RUNTIME_VERSION_STRING_NAME}" ("${runtimeVersionVal.trim()}") !== expected "${expectedRuntimeVersion}"`,
+      );
+    }
+  }
+
+  return errors;
+}
+
+function getAndroidAppMetaDataMap(appNode) {
+  const map = new Map();
+  for (const child of appNode.children) {
+    if (child.tag !== 'meta-data') {
+      continue;
+    }
+    const name = child.attrs['android:name'];
+    if (!name) {
+      continue;
+    }
+    const value =
+      child.attrs['android:value'] !== undefined
+        ? child.attrs['android:value']
+        : child.attrs['android:resource'];
+    map.set(name, value);
+  }
+  return map;
+}
+
+function resolveAndroidStringRef(rawValue, stringsMap) {
+  if (typeof rawValue !== 'string') {
+    return { value: rawValue, resolvedFromStrings: false, missingStringRef: null };
+  }
+  if (rawValue.startsWith('@string/')) {
+    const key = rawValue.slice('@string/'.length);
+    if (stringsMap) {
+      if (Object.prototype.hasOwnProperty.call(stringsMap, key)) {
+        return { value: stringsMap[key], resolvedFromStrings: true, missingStringRef: null };
+      }
+      return { value: undefined, resolvedFromStrings: false, missingStringRef: key };
+    }
+  }
+  return { value: rawValue, resolvedFromStrings: false, missingStringRef: null };
+}
+
+export function extractAndroidRuntimeVersion({
+  manifestXml,
+  stringsXml,
+  fingerprintFileContents,
+} = {}) {
+  const errors = [];
+  if (typeof manifestXml !== 'string' || manifestXml.trim().length === 0) {
+    return { runtimeVersion: null, source: null, errors: ['AndroidManifest.xml is required'] };
+  }
+  let doc;
+  try {
+    doc = parseXmlDocument(manifestXml);
+  } catch (error) {
+    return {
+      runtimeVersion: null,
+      source: null,
+      errors: [
+        `AndroidManifest.xml parse error: ${error instanceof Error ? error.message : String(error)}`,
+      ],
+    };
+  }
+  const manifestNode = doc.children.find((c) => c.tag === 'manifest');
+  const appNode = manifestNode?.children.find((c) => c.tag === 'application');
+  if (!appNode) {
+    return {
+      runtimeVersion: null,
+      source: null,
+      errors: ['AndroidManifest.xml is missing <application> element'],
+    };
+  }
+
+  let stringsMap = null;
+  if (typeof stringsXml === 'string') {
+    try {
+      stringsMap = parseAndroidStringsXml(stringsXml);
+    } catch (error) {
+      return {
+        runtimeVersion: null,
+        source: null,
+        errors: [
+          `Android strings.xml parse error: ${error instanceof Error ? error.message : String(error)}`,
+        ],
+      };
+    }
+  }
+
+  const metaData = getAndroidAppMetaDataMap(appNode);
+  const rawRv = metaData.get(ANDROID_UPDATES_META_KEYS.RUNTIME_VERSION);
+  if (typeof rawRv !== 'string' || rawRv.trim() === '') {
+    return {
+      runtimeVersion: null,
+      source: null,
+      errors: [`AndroidManifest.xml is missing ${ANDROID_UPDATES_META_KEYS.RUNTIME_VERSION}`],
+    };
+  }
+
+  const resolved = resolveAndroidStringRef(rawRv, stringsMap);
+  if (resolved.missingStringRef) {
+    return {
+      runtimeVersion: null,
+      source: null,
+      errors: [
+        `AndroidManifest.xml ${ANDROID_UPDATES_META_KEYS.RUNTIME_VERSION} references missing @string/${resolved.missingStringRef}`,
+      ],
+    };
+  }
+  const value = typeof resolved.value === 'string' ? resolved.value.trim() : '';
+  if (!value) {
+    return {
+      runtimeVersion: null,
+      source: null,
+      errors: [`Android ${ANDROID_UPDATES_META_KEYS.RUNTIME_VERSION} resolved to empty string`],
+    };
+  }
+  if (value.startsWith('@string/')) {
+    return {
+      runtimeVersion: null,
+      source: null,
+      errors: [
+        `Android ${ANDROID_UPDATES_META_KEYS.RUNTIME_VERSION} ("${value}") requires strings.xml to resolve`,
+      ],
+    };
+  }
+  if (value === FINGERPRINT_RUNTIME_VERSION_SENTINEL) {
+    const trimmedFp =
+      typeof fingerprintFileContents === 'string' ? fingerprintFileContents.trim() : '';
+    if (!trimmedFp) {
+      errors.push(
+        `Android ${ANDROID_UPDATES_META_KEYS.RUNTIME_VERSION} is "${FINGERPRINT_RUNTIME_VERSION_SENTINEL}" but base/assets/fingerprint contents are missing or empty`,
+      );
+      return { runtimeVersion: null, source: null, errors };
+    }
+    return { runtimeVersion: trimmedFp, source: 'fingerprint-file', errors: [] };
+  }
+  return {
+    runtimeVersion: value,
+    source: resolved.resolvedFromStrings ? 'strings' : 'manifest',
+    errors: [],
+  };
+}
+
+export function validateIosExpoPlistXml(
+  xml,
+  {
+    variant = 'production',
+    dogfoodOtaEnabled = false,
+    allowTestOtaConfig = false,
+    expectedUpdatesUrl = DEFAULT_DOGFOOD_UPDATES_URL,
+    expectedCertificatePem,
+    expectedRuntimeVersion,
+    resolvedFingerprintFromFile,
+    isArchive = false,
+    mobileRoot = DEFAULT_MOBILE_ROOT,
+  } = {},
+) {
+  const contextLabel = `${variant} iOS Expo.plist`;
+  let plist;
+  try {
+    plist = parsePlistXml(xml);
+  } catch (error) {
+    return [
+      `${contextLabel} parse error: ${error instanceof Error ? error.message : String(error)}`,
+    ];
+  }
+  if (!isPlainObject(plist)) {
+    return [`${contextLabel} root element must be a <dict>`];
+  }
+
+  const errors = [];
+  if (dogfoodOtaEnabled && variant !== 'production') {
+    errors.push(`${contextLabel} cannot enable dogfood OTA on variant "${variant}"`);
+  }
+
+  if (!dogfoodOtaEnabled) {
+    if (plist.EXUpdatesEnabled !== false) {
+      errors.push(
+        `${contextLabel} must set EXUpdatesEnabled = false when dogfood OTA is disabled (got ${JSON.stringify(plist.EXUpdatesEnabled)})`,
+      );
+    }
+    if (plist.EXUpdatesCheckOnLaunch !== 'NEVER') {
+      errors.push(
+        `${contextLabel} must set EXUpdatesCheckOnLaunch = "NEVER" when dogfood OTA is disabled (got ${JSON.stringify(plist.EXUpdatesCheckOnLaunch)})`,
+      );
+    }
+    for (const forbiddenKey of [
+      'EXUpdatesURL',
+      'EXUpdatesCodeSigningCertificate',
+      'EXUpdatesCodeSigningMetadata',
+      'EXUpdatesRuntimeVersion',
+    ]) {
+      if (Object.prototype.hasOwnProperty.call(plist, forbiddenKey)) {
+        errors.push(
+          `${contextLabel} must not set ${forbiddenKey} when dogfood OTA is disabled`,
+        );
+      }
+    }
+    return errors;
+  }
+
+  // Dogfood OTA enabled
+  if (plist.EXUpdatesEnabled !== true) {
+    errors.push(
+      `${contextLabel} must set EXUpdatesEnabled = true when dogfood OTA is enabled (got ${JSON.stringify(plist.EXUpdatesEnabled)})`,
+    );
+  }
+  if (plist.EXUpdatesCheckOnLaunch !== 'ERROR_RECOVERY_ONLY') {
+    errors.push(
+      `${contextLabel} must set EXUpdatesCheckOnLaunch = "ERROR_RECOVERY_ONLY" (got ${JSON.stringify(plist.EXUpdatesCheckOnLaunch)})`,
+    );
+  }
+  if (plist.EXUpdatesLaunchWaitMs !== 0) {
+    errors.push(
+      `${contextLabel} must set EXUpdatesLaunchWaitMs = 0 (got ${JSON.stringify(plist.EXUpdatesLaunchWaitMs)})`,
+    );
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(plist, 'EXUpdatesDisableAntiBrickingMeasures') &&
+    plist.EXUpdatesDisableAntiBrickingMeasures !== false
+  ) {
+    errors.push(
+      `${contextLabel} must keep EXUpdatesDisableAntiBrickingMeasures absent or false (got ${JSON.stringify(plist.EXUpdatesDisableAntiBrickingMeasures)})`,
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(plist, 'EXUpdatesRequestHeaders')) {
+    if (
+      !isPlainObject(plist.EXUpdatesRequestHeaders) ||
+      Object.keys(plist.EXUpdatesRequestHeaders).length > 0
+    ) {
+      errors.push(
+        `${contextLabel} must keep EXUpdatesRequestHeaders absent or empty (got ${JSON.stringify(plist.EXUpdatesRequestHeaders)})`,
+      );
+    }
+  }
+
+  errors.push(...validateExpectedRuntimeVersionFormat(expectedRuntimeVersion, contextLabel));
+  if (isArchive && expectedRuntimeVersion === undefined) {
+    errors.push(
+      `${contextLabel} dogfood archive verification requires expectedRuntimeVersion (--expected-runtime-version)`,
+    );
+  }
+
+  errors.push(
+    ...validateDogfoodUpdatesUrlValue(plist.EXUpdatesURL, `${contextLabel} EXUpdatesURL`, {
+      allowTestOtaConfig,
+      expectedUpdatesUrl,
+    }),
+  );
+  errors.push(
+    ...validateEmbeddedCodeSigningCertPem(
+      plist.EXUpdatesCodeSigningCertificate,
+      `${contextLabel} EXUpdatesCodeSigningCertificate`,
+      {
+        allowTestOtaConfig,
+        expectedCertificatePem,
+        mobileRoot,
+      },
+    ),
+  );
+  errors.push(
+    ...validateSigningMetadataObject(
+      plist.EXUpdatesCodeSigningMetadata,
+      `${contextLabel} EXUpdatesCodeSigningMetadata`,
+    ),
+  );
+
+  const rawRuntimeVersion = plist.EXUpdatesRuntimeVersion;
+  if (typeof rawRuntimeVersion !== 'string' || rawRuntimeVersion.trim().length === 0) {
+    errors.push(`${contextLabel} must set non-empty EXUpdatesRuntimeVersion`);
+  } else {
+    const trimmedRv = rawRuntimeVersion.trim();
+    if (trimmedRv === FINGERPRINT_RUNTIME_VERSION_SENTINEL) {
+      const trimmedFp =
+        typeof resolvedFingerprintFromFile === 'string' ? resolvedFingerprintFromFile.trim() : '';
+      if (isArchive && !trimmedFp) {
+        errors.push(
+          `${contextLabel} EXUpdatesRuntimeVersion is "${FINGERPRINT_RUNTIME_VERSION_SENTINEL}" but archived EXUpdates.bundle/fingerprint is missing or empty`,
+        );
+      } else if (expectedRuntimeVersion) {
+        if (!trimmedFp) {
+          errors.push(
+            `${contextLabel} EXUpdatesRuntimeVersion is "${FINGERPRINT_RUNTIME_VERSION_SENTINEL}" and cannot be verified against expected "${expectedRuntimeVersion}" without EXUpdates.bundle/fingerprint`,
+          );
+        } else if (trimmedFp !== expectedRuntimeVersion) {
+          errors.push(
+            `${contextLabel} archived EXUpdatesRuntimeVersion ("${trimmedFp}") !== expected "${expectedRuntimeVersion}"`,
+          );
+        }
+      }
+    } else if (expectedRuntimeVersion && trimmedRv !== expectedRuntimeVersion) {
+      errors.push(
+        `${contextLabel} EXUpdatesRuntimeVersion ("${trimmedRv}") !== expected "${expectedRuntimeVersion}"`,
+      );
+    }
+  }
+
+  return errors;
+}
+
 export function validatePrebuiltAndroidManifestXml(
   xml,
-  { variant = 'production', isMergedManifest = false, applicationId } = {},
+  {
+    variant = 'production',
+    isMergedManifest = false,
+    applicationId,
+    dogfoodOtaEnabled = false,
+    allowTestOtaConfig = false,
+    expectedUpdatesUrl = DEFAULT_DOGFOOD_UPDATES_URL,
+    expectedCertificatePem,
+    expectedGitSha,
+    expectedRuntimeVersion,
+    stringsXml,
+    fingerprintFileContents,
+    mobileRoot = DEFAULT_MOBILE_ROOT,
+  } = {},
 ) {
   const errors = [];
   let doc;
@@ -735,6 +1337,237 @@ export function validatePrebuiltAndroidManifestXml(
     );
   }
 
+  // Expo Updates and Outpost build provenance <meta-data> checks
+  const metaContext = `${variant} ${isMergedManifest ? 'merged' : 'prebuilt'} AndroidManifest.xml`;
+  if (dogfoodOtaEnabled && variant !== 'production') {
+    errors.push(`${metaContext} cannot enable dogfood OTA on variant "${variant}"`);
+  }
+
+  let stringsMap = null;
+  if (typeof stringsXml === 'string') {
+    try {
+      stringsMap = parseAndroidStringsXml(stringsXml);
+    } catch (error) {
+      errors.push(
+        `${metaContext} strings.xml parse error: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  const metaData = getAndroidAppMetaDataMap(appNode);
+
+  // Build provenance: BUILD_CHANNEL & NATIVE_GIT_SHA
+  const expectedChannel = expectedBuildChannel(variant, dogfoodOtaEnabled);
+  const rawBuildChannel = metaData.get(ANDROID_BUILD_CHANNEL_META_KEY);
+  const expectedChannelRef = `@string/${ANDROID_BUILD_CHANNEL_STRING_NAME}`;
+  if (rawBuildChannel === undefined) {
+    errors.push(`${metaContext} is missing <meta-data android:name="${ANDROID_BUILD_CHANNEL_META_KEY}">`);
+  } else {
+    const resolvedChannel = resolveAndroidStringRef(rawBuildChannel, stringsMap);
+    if (resolvedChannel.missingStringRef) {
+      errors.push(
+        `${metaContext} ${ANDROID_BUILD_CHANNEL_META_KEY} references missing @string/${resolvedChannel.missingStringRef}`,
+      );
+    } else if (
+      resolvedChannel.value !== expectedChannel &&
+      !(stringsMap === null && resolvedChannel.value === expectedChannelRef)
+    ) {
+      errors.push(
+        `${metaContext} ${ANDROID_BUILD_CHANNEL_META_KEY} ("${String(resolvedChannel.value)}") !== expected "${expectedChannel}"`,
+      );
+    }
+  }
+
+  const rawNativeSha = metaData.get(ANDROID_NATIVE_GIT_SHA_META_KEY);
+  const expectedShaRef = `@string/${ANDROID_NATIVE_GIT_SHA_STRING_NAME}`;
+  if (rawNativeSha === undefined) {
+    if (dogfoodOtaEnabled || expectedGitSha) {
+      errors.push(
+        `${metaContext} is missing <meta-data android:name="${ANDROID_NATIVE_GIT_SHA_META_KEY}">`,
+      );
+    }
+  } else {
+    const resolvedSha = resolveAndroidStringRef(rawNativeSha, stringsMap);
+    if (resolvedSha.missingStringRef) {
+      errors.push(
+        `${metaContext} ${ANDROID_NATIVE_GIT_SHA_META_KEY} references missing @string/${resolvedSha.missingStringRef}`,
+      );
+    } else if (!(stringsMap === null && resolvedSha.value === expectedShaRef && !expectedGitSha)) {
+      errors.push(
+        ...validateNativeGitShaValue(
+          resolvedSha.value,
+          `${metaContext} ${ANDROID_NATIVE_GIT_SHA_META_KEY}`,
+          { dogfoodOtaEnabled, expectedGitSha },
+        ),
+      );
+    }
+  }
+
+  // Expo Updates <meta-data>
+  const enabledMeta = metaData.get(ANDROID_UPDATES_META_KEYS.ENABLED);
+  const checkOnLaunchMeta = metaData.get(ANDROID_UPDATES_META_KEYS.CHECK_ON_LAUNCH);
+  const launchWaitMeta = metaData.get(ANDROID_UPDATES_META_KEYS.LAUNCH_WAIT_MS);
+  const urlMeta = metaData.get(ANDROID_UPDATES_META_KEYS.UPDATE_URL);
+  const certMeta = metaData.get(ANDROID_UPDATES_META_KEYS.CODE_SIGNING_CERTIFICATE);
+  const signingMeta = metaData.get(ANDROID_UPDATES_META_KEYS.CODE_SIGNING_METADATA);
+  const runtimeVersionMeta = metaData.get(ANDROID_UPDATES_META_KEYS.RUNTIME_VERSION);
+
+  if (!dogfoodOtaEnabled) {
+    if (enabledMeta !== 'false') {
+      errors.push(
+        `${metaContext} must set ${ANDROID_UPDATES_META_KEYS.ENABLED}="false" when dogfood OTA is disabled (got "${String(enabledMeta)}")`,
+      );
+    }
+    if (checkOnLaunchMeta !== 'NEVER') {
+      errors.push(
+        `${metaContext} must set ${ANDROID_UPDATES_META_KEYS.CHECK_ON_LAUNCH}="NEVER" when dogfood OTA is disabled (got "${String(checkOnLaunchMeta)}")`,
+      );
+    }
+    for (const [labelKey, actualVal] of [
+      [ANDROID_UPDATES_META_KEYS.UPDATE_URL, urlMeta],
+      [ANDROID_UPDATES_META_KEYS.CODE_SIGNING_CERTIFICATE, certMeta],
+      [ANDROID_UPDATES_META_KEYS.CODE_SIGNING_METADATA, signingMeta],
+      [ANDROID_UPDATES_META_KEYS.RUNTIME_VERSION, runtimeVersionMeta],
+    ]) {
+      if (actualVal !== undefined) {
+        errors.push(`${metaContext} must not set ${labelKey} when dogfood OTA is disabled`);
+      }
+    }
+  } else {
+    if (enabledMeta !== 'true') {
+      errors.push(
+        `${metaContext} must set ${ANDROID_UPDATES_META_KEYS.ENABLED}="true" when dogfood OTA is enabled (got "${String(enabledMeta)}")`,
+      );
+    }
+    if (checkOnLaunchMeta !== 'ERROR_RECOVERY_ONLY') {
+      errors.push(
+        `${metaContext} must set ${ANDROID_UPDATES_META_KEYS.CHECK_ON_LAUNCH}="ERROR_RECOVERY_ONLY" (got "${String(checkOnLaunchMeta)}")`,
+      );
+    }
+    if (launchWaitMeta !== '0') {
+      errors.push(
+        `${metaContext} must set ${ANDROID_UPDATES_META_KEYS.LAUNCH_WAIT_MS}="0" (got "${String(launchWaitMeta)}")`,
+      );
+    }
+    const disableAntiBrickingMeta = metaData.get(
+      ANDROID_UPDATES_META_KEYS.DISABLE_ANTI_BRICKING_MEASURES,
+    );
+    if (disableAntiBrickingMeta !== undefined && disableAntiBrickingMeta !== 'false') {
+      errors.push(
+        `${metaContext} must keep ${ANDROID_UPDATES_META_KEYS.DISABLE_ANTI_BRICKING_MEASURES} absent or "false" (got "${String(disableAntiBrickingMeta)}")`,
+      );
+    }
+    const requestHeadersMeta = metaData.get(ANDROID_UPDATES_META_KEYS.REQUEST_HEADERS);
+    if (requestHeadersMeta !== undefined) {
+      let parsedHeaders;
+      try {
+        parsedHeaders = JSON.parse(requestHeadersMeta);
+      } catch (error) {
+        errors.push(
+          `${metaContext} ${ANDROID_UPDATES_META_KEYS.REQUEST_HEADERS} JSON parse error: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (
+        parsedHeaders !== undefined &&
+        (!isPlainObject(parsedHeaders) || Object.keys(parsedHeaders).length > 0)
+      ) {
+        errors.push(
+          `${metaContext} must keep ${ANDROID_UPDATES_META_KEYS.REQUEST_HEADERS} absent or empty "{}" (got ${JSON.stringify(parsedHeaders)})`,
+        );
+      }
+    }
+    errors.push(...validateExpectedRuntimeVersionFormat(expectedRuntimeVersion, metaContext));
+    errors.push(
+      ...validateDogfoodUpdatesUrlValue(urlMeta, `${metaContext} ${ANDROID_UPDATES_META_KEYS.UPDATE_URL}`, {
+        allowTestOtaConfig,
+        expectedUpdatesUrl,
+      }),
+    );
+
+    const resolvedCert = resolveAndroidStringRef(certMeta, stringsMap);
+    if (resolvedCert.missingStringRef) {
+      errors.push(
+        `${metaContext} ${ANDROID_UPDATES_META_KEYS.CODE_SIGNING_CERTIFICATE} references missing @string/${resolvedCert.missingStringRef}`,
+      );
+    } else {
+      errors.push(
+        ...validateEmbeddedCodeSigningCertPem(
+          resolvedCert.value,
+          `${metaContext} ${ANDROID_UPDATES_META_KEYS.CODE_SIGNING_CERTIFICATE}`,
+          {
+            allowTestOtaConfig,
+            expectedCertificatePem,
+            mobileRoot,
+          },
+        ),
+      );
+    }
+
+    if (typeof signingMeta !== 'string' || signingMeta.trim().length === 0) {
+      errors.push(
+        `${metaContext} is missing ${ANDROID_UPDATES_META_KEYS.CODE_SIGNING_METADATA}`,
+      );
+    } else {
+      let parsedSigningMeta;
+      try {
+        parsedSigningMeta = JSON.parse(signingMeta);
+      } catch (error) {
+        errors.push(
+          `${metaContext} ${ANDROID_UPDATES_META_KEYS.CODE_SIGNING_METADATA} JSON parse error: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (parsedSigningMeta !== undefined) {
+        errors.push(
+          ...validateSigningMetadataObject(
+            parsedSigningMeta,
+            `${metaContext} ${ANDROID_UPDATES_META_KEYS.CODE_SIGNING_METADATA}`,
+          ),
+        );
+      }
+    }
+
+    if (runtimeVersionMeta === undefined || String(runtimeVersionMeta).trim() === '') {
+      errors.push(`${metaContext} is missing ${ANDROID_UPDATES_META_KEYS.RUNTIME_VERSION}`);
+    } else {
+      const resolvedRv = resolveAndroidStringRef(runtimeVersionMeta, stringsMap);
+      if (resolvedRv.missingStringRef) {
+        errors.push(
+          `${metaContext} ${ANDROID_UPDATES_META_KEYS.RUNTIME_VERSION} references missing @string/${resolvedRv.missingStringRef}`,
+        );
+      } else {
+        const rvValue = typeof resolvedRv.value === 'string' ? resolvedRv.value.trim() : '';
+        if (rvValue === FINGERPRINT_RUNTIME_VERSION_SENTINEL) {
+          const fpValue =
+            typeof fingerprintFileContents === 'string' ? fingerprintFileContents.trim() : '';
+          if (expectedRuntimeVersion) {
+            if (!fpValue) {
+              errors.push(
+                `${metaContext} ${ANDROID_UPDATES_META_KEYS.RUNTIME_VERSION} is "${FINGERPRINT_RUNTIME_VERSION_SENTINEL}" and cannot verify parity against expected "${expectedRuntimeVersion}" without base/assets/fingerprint`,
+              );
+            } else if (fpValue !== expectedRuntimeVersion) {
+              errors.push(
+                `${metaContext} archived runtimeVersion ("${fpValue}") !== expected "${expectedRuntimeVersion}"`,
+              );
+            }
+          }
+        } else if (
+          rvValue.startsWith('@string/') &&
+          stringsMap === null
+        ) {
+          if (expectedRuntimeVersion) {
+            errors.push(
+              `${metaContext} ${ANDROID_UPDATES_META_KEYS.RUNTIME_VERSION} ("${rvValue}") cannot verify parity against expected "${expectedRuntimeVersion}" without strings.xml`,
+            );
+          }
+        } else if (expectedRuntimeVersion && rvValue !== expectedRuntimeVersion) {
+          errors.push(
+            `${metaContext} ${ANDROID_UPDATES_META_KEYS.RUNTIME_VERSION} ("${rvValue}") !== expected "${expectedRuntimeVersion}"`,
+          );
+        }
+      }
+    }
+  }
+
   return errors;
 }
 
@@ -743,10 +1576,57 @@ export function validatePrebuiltAndroidDir({
   identity,
   requireGoogleServices = false,
   mergedManifestPath,
+  stringsXmlPath,
+  fingerprintFilePath,
   shareModuleManifestPath,
   documentsProviderModuleManifestPath,
+  dogfoodOtaEnabled = false,
+  allowTestOtaConfig = false,
+  expectedUpdatesUrl = DEFAULT_DOGFOOD_UPDATES_URL,
+  expectedCertificatePem,
+  expectedGitSha,
+  expectedRuntimeVersion,
+  mobileRoot = DEFAULT_MOBILE_ROOT,
 }) {
   const errors = [];
+  const effectiveStringsPath =
+    stringsXmlPath ?? path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'strings.xml');
+  let stringsXml;
+  if (!fs.existsSync(effectiveStringsPath)) {
+    errors.push(`Prebuilt Android strings.xml not found at "${effectiveStringsPath}"`);
+  } else {
+    stringsXml = fs.readFileSync(effectiveStringsPath, 'utf8');
+    errors.push(
+      ...validateAndroidStringsXml(stringsXml, {
+        variant: identity.variant,
+        dogfoodOtaEnabled,
+        expectedGitSha,
+        expectedRuntimeVersion,
+      }),
+    );
+  }
+
+  let fingerprintFileContents;
+  if (fingerprintFilePath) {
+    if (!fs.existsSync(fingerprintFilePath)) {
+      errors.push(`Android fingerprint file not found at "${fingerprintFilePath}"`);
+    } else {
+      fingerprintFileContents = fs.readFileSync(fingerprintFilePath, 'utf8');
+    }
+  }
+
+  const otaManifestOpts = {
+    dogfoodOtaEnabled,
+    allowTestOtaConfig,
+    expectedUpdatesUrl,
+    expectedCertificatePem,
+    expectedGitSha,
+    expectedRuntimeVersion,
+    stringsXml,
+    fingerprintFileContents,
+    mobileRoot,
+  };
+
   const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
   if (!fs.existsSync(manifestPath)) {
     errors.push(`Prebuilt AndroidManifest.xml not found at "${manifestPath}"`);
@@ -756,6 +1636,7 @@ export function validatePrebuiltAndroidDir({
       ...validatePrebuiltAndroidManifestXml(xml, {
         variant: identity.variant,
         isMergedManifest: false,
+        ...otaManifestOpts,
       }),
     );
   }
@@ -798,6 +1679,7 @@ export function validatePrebuiltAndroidDir({
           variant: identity.variant,
           isMergedManifest: true,
           applicationId: identity.android.applicationId,
+          ...otaManifestOpts,
         }),
       );
     }
@@ -869,6 +1751,7 @@ function getEnabledIosExtensions(identity) {
 export function validatePrebuiltIosPlistAndEntitlements({
   mainInfoPlistXml,
   mainEntitlementsXml,
+  expoPlistXml,
   nseInfoPlistXml,
   nseEntitlementsXml,
   extensions,
@@ -877,6 +1760,14 @@ export function validatePrebuiltIosPlistAndEntitlements({
   expectNotificationFiltering,
   expectMailClient,
   pbxprojContents,
+  dogfoodOtaEnabled = false,
+  allowTestOtaConfig = false,
+  expectedUpdatesUrl = DEFAULT_DOGFOOD_UPDATES_URL,
+  expectedCertificatePem,
+  expectedGitSha,
+  expectedRuntimeVersion,
+  resolvedFingerprintFromFile,
+  mobileRoot = DEFAULT_MOBILE_ROOT,
 }) {
   const errors = [];
   const variant = identity.variant;
@@ -1107,6 +1998,20 @@ export function validatePrebuiltIosPlistAndEntitlements({
         `${variant} iOS main Info.plist must keep LSSupportsOpeningDocumentsInPlace = false`,
       );
     }
+
+    const expectedChannel = expectedBuildChannel(variant, dogfoodOtaEnabled);
+    if (mainInfo[IOS_BUILD_CHANNEL_PLIST_KEY] !== expectedChannel) {
+      errors.push(
+        `${variant} iOS main Info.plist ${IOS_BUILD_CHANNEL_PLIST_KEY} ("${String(mainInfo[IOS_BUILD_CHANNEL_PLIST_KEY])}") !== expected "${expectedChannel}"`,
+      );
+    }
+    errors.push(
+      ...validateNativeGitShaValue(
+        mainInfo[IOS_NATIVE_GIT_SHA_PLIST_KEY],
+        `${variant} iOS main Info.plist ${IOS_NATIVE_GIT_SHA_PLIST_KEY}`,
+        { dogfoodOtaEnabled, expectedGitSha },
+      ),
+    );
     const docTypes = Array.isArray(mainInfo.CFBundleDocumentTypes)
       ? mainInfo.CFBundleDocumentTypes
       : [];
@@ -1318,6 +2223,22 @@ export function validatePrebuiltIosPlistAndEntitlements({
     }
   }
 
+  if (typeof expoPlistXml === 'string') {
+    errors.push(
+      ...validateIosExpoPlistXml(expoPlistXml, {
+        variant,
+        dogfoodOtaEnabled,
+        allowTestOtaConfig,
+        expectedUpdatesUrl,
+        expectedCertificatePem,
+        expectedRuntimeVersion,
+        resolvedFingerprintFromFile,
+        isArchive: false,
+        mobileRoot,
+      }),
+    );
+  }
+
   return errors;
 }
 
@@ -1327,6 +2248,14 @@ export function validatePrebuiltIosDir({
   requireTeamId = false,
   expectNotificationFiltering,
   expectMailClient,
+  dogfoodOtaEnabled = false,
+  allowTestOtaConfig = false,
+  expectedUpdatesUrl = DEFAULT_DOGFOOD_UPDATES_URL,
+  expectedCertificatePem,
+  expectedGitSha,
+  expectedRuntimeVersion,
+  fingerprintFilePath,
+  mobileRoot = DEFAULT_MOBILE_ROOT,
 }) {
   const errors = [];
   const projectName = identity.displayName.replace(/\s+/g, '');
@@ -1352,11 +2281,17 @@ export function validatePrebuiltIosDir({
 
   const mainInfoPath = path.join(iosDir, projectName, 'Info.plist');
   const mainEntPath = path.join(iosDir, projectName, `${projectName}.entitlements`);
+  const supportingExpoPlistPath = path.join(iosDir, projectName, 'Supporting', 'Expo.plist');
+  const directExpoPlistPath = path.join(iosDir, projectName, 'Expo.plist');
+  const expoPlistPath = fs.existsSync(supportingExpoPlistPath)
+    ? supportingExpoPlistPath
+    : directExpoPlistPath;
   const pbxprojPath = path.join(iosDir, `${projectName}.xcodeproj`, 'project.pbxproj');
 
   const requiredFiles = [
     ['main Info.plist', mainInfoPath],
     ['main entitlements', mainEntPath],
+    ['Expo.plist', expoPlistPath],
   ];
   const extPaths = {};
   for (const { key, target, rule } of enabledExtensions) {
@@ -1375,6 +2310,15 @@ export function validatePrebuiltIosDir({
   for (const [label, filePath] of requiredFiles) {
     if (!fs.existsSync(filePath)) {
       errors.push(`Prebuilt iOS ${label} not found at "${filePath}"`);
+    }
+  }
+
+  let resolvedFingerprintFromFile;
+  if (fingerprintFilePath) {
+    if (!fs.existsSync(fingerprintFilePath)) {
+      errors.push(`iOS fingerprint file not found at "${fingerprintFilePath}"`);
+    } else {
+      resolvedFingerprintFromFile = fs.readFileSync(fingerprintFilePath, 'utf8');
     }
   }
 
@@ -1398,12 +2342,21 @@ export function validatePrebuiltIosDir({
     ...validatePrebuiltIosPlistAndEntitlements({
       mainInfoPlistXml: fs.readFileSync(mainInfoPath, 'utf8'),
       mainEntitlementsXml: fs.readFileSync(mainEntPath, 'utf8'),
+      expoPlistXml: fs.readFileSync(expoPlistPath, 'utf8'),
       extensions,
       identity,
       requireTeamId,
       expectNotificationFiltering,
       expectMailClient,
       pbxprojContents,
+      dogfoodOtaEnabled,
+      allowTestOtaConfig,
+      expectedUpdatesUrl,
+      expectedCertificatePem,
+      expectedGitSha,
+      expectedRuntimeVersion,
+      resolvedFingerprintFromFile,
+      mobileRoot,
     }),
   );
 
@@ -1422,7 +2375,16 @@ function isPlainObject(value) {
  */
 export function validateEmbeddedAppConfig(
   rawOrParsed,
-  { identity, platform = 'all', hostAppId, hostIdentityVariant } = {},
+  {
+    identity,
+    platform = 'all',
+    hostAppId,
+    hostIdentityVariant,
+    dogfoodOtaEnabled = false,
+    allowTestOtaConfig = false,
+    expectedUpdatesUrl = DEFAULT_DOGFOOD_UPDATES_URL,
+    expectedGitSha,
+  } = {},
 ) {
   const errors = [];
   if (!identity) {
@@ -1574,6 +2536,98 @@ export function validateEmbeddedAppConfig(
     }
   }
 
+  // Archived public config provenance & OTA checks (accounting for Expo
+  // stripping updates.codeSigningCertificate and updates.codeSigningMetadata
+  // from archived public app.config).
+  if (dogfoodOtaEnabled && identity.variant !== 'production') {
+    errors.push(`${label} cannot enable dogfood OTA on variant "${identity.variant}"`);
+  }
+
+  const expectedChannel = expectedBuildChannel(identity.variant, dogfoodOtaEnabled);
+  const outpostBuild = isPlainObject(extra.outpostBuild) ? extra.outpostBuild : null;
+  if (!outpostBuild) {
+    errors.push(`${label} is missing extra.outpostBuild object`);
+  } else {
+    if (outpostBuild.channel !== expectedChannel) {
+      errors.push(
+        `${label} extra.outpostBuild.channel ("${String(outpostBuild.channel)}") !== expected "${expectedChannel}"`,
+      );
+    }
+    if (outpostBuild.dogfoodOtaEnabled !== dogfoodOtaEnabled) {
+      errors.push(
+        `${label} extra.outpostBuild.dogfoodOtaEnabled (${String(outpostBuild.dogfoodOtaEnabled)}) !== expected ${String(dogfoodOtaEnabled)}`,
+      );
+    }
+    errors.push(
+      ...validateNativeGitShaValue(outpostBuild.gitSha, `${label} extra.outpostBuild.gitSha`, {
+        dogfoodOtaEnabled,
+        expectedGitSha,
+      }),
+    );
+  }
+
+  const updates = isPlainObject(parsed.updates) ? parsed.updates : null;
+  if (!dogfoodOtaEnabled) {
+    if (!updates || updates.enabled !== false) {
+      errors.push(
+        `${label} must set updates.enabled = false when dogfood OTA is disabled (got ${JSON.stringify(updates?.enabled)})`,
+      );
+    }
+    if (updates && updates.checkAutomatically !== undefined && updates.checkAutomatically !== 'NEVER') {
+      errors.push(
+        `${label} must set updates.checkAutomatically = "NEVER" when dogfood OTA is disabled (got ${JSON.stringify(updates.checkAutomatically)})`,
+      );
+    }
+    if (updates && Object.prototype.hasOwnProperty.call(updates, 'url')) {
+      errors.push(`${label} must not contain updates.url when dogfood OTA is disabled`);
+    }
+    if (updates && Object.prototype.hasOwnProperty.call(updates, 'codeSigningCertificate')) {
+      errors.push(
+        `${label} must not contain updates.codeSigningCertificate when dogfood OTA is disabled`,
+      );
+    }
+    if (updates && Object.prototype.hasOwnProperty.call(updates, 'codeSigningMetadata')) {
+      errors.push(
+        `${label} must not contain updates.codeSigningMetadata when dogfood OTA is disabled`,
+      );
+    }
+    if (Object.prototype.hasOwnProperty.call(parsed, 'runtimeVersion')) {
+      errors.push(`${label} must not set runtimeVersion when dogfood OTA is disabled`);
+    }
+  } else {
+    if (!updates || updates.enabled !== true) {
+      errors.push(
+        `${label} must set updates.enabled = true when dogfood OTA is enabled (got ${JSON.stringify(updates?.enabled)})`,
+      );
+    } else {
+      errors.push(
+        ...validateDogfoodUpdatesUrlValue(updates.url, `${label} updates.url`, {
+          allowTestOtaConfig,
+          expectedUpdatesUrl,
+        }),
+      );
+      if (updates.checkAutomatically !== 'ON_ERROR_RECOVERY') {
+        errors.push(
+          `${label} must set updates.checkAutomatically = "ON_ERROR_RECOVERY" (got ${JSON.stringify(updates.checkAutomatically)})`,
+        );
+      }
+      if (updates.fallbackToCacheTimeout !== 0) {
+        errors.push(
+          `${label} must set updates.fallbackToCacheTimeout = 0 (got ${JSON.stringify(updates.fallbackToCacheTimeout)})`,
+        );
+      }
+    }
+    const rv = parsed.runtimeVersion;
+    const hasValidRuntimeVersion =
+      (typeof rv === 'string' && rv.trim().length > 0) ||
+      (isPlainObject(rv) && rv.policy === 'fingerprint');
+    if (!hasValidRuntimeVersion) {
+      errors.push(
+        `${label} must set runtimeVersion (string or { policy: "fingerprint" }) when dogfood OTA is enabled`,
+      );
+    }
+  }
+
   return errors;
 }
 
@@ -1583,6 +2637,10 @@ export function validateEmbeddedAppConfigFile({
   platform = 'all',
   hostAppId,
   hostIdentityVariant,
+  dogfoodOtaEnabled = false,
+  allowTestOtaConfig = false,
+  expectedUpdatesUrl = DEFAULT_DOGFOOD_UPDATES_URL,
+  expectedGitSha,
 }) {
   if (!embeddedConfigPath || typeof embeddedConfigPath !== 'string') {
     return ['Embedded app.config path is required'];
@@ -1614,10 +2672,14 @@ export function validateEmbeddedAppConfigFile({
     platform,
     hostAppId,
     hostIdentityVariant,
+    dogfoodOtaEnabled,
+    allowTestOtaConfig,
+    expectedUpdatesUrl,
+    expectedGitSha,
   });
 }
 
-function findIosEmbeddedAppConfigs(rootDir) {
+function findFilesInBundle(rootDir, predicate) {
   const matches = [];
   const walk = (dir) => {
     let entries;
@@ -1630,11 +2692,7 @@ function findIosEmbeddedAppConfigs(rootDir) {
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(fullPath);
-      } else if (
-        entry.isFile() &&
-        entry.name === 'app.config' &&
-        path.basename(dir) === 'EXConstants.bundle'
-      ) {
+      } else if (entry.isFile() && predicate(fullPath, entry.name, dir)) {
         matches.push(fullPath);
       }
     }
@@ -1643,78 +2701,472 @@ function findIosEmbeddedAppConfigs(rootDir) {
   return matches.sort();
 }
 
+function findIosEmbeddedAppConfigs(rootDir) {
+  return findFilesInBundle(
+    rootDir,
+    (_fullPath, name, dir) => name === 'app.config' && path.basename(dir) === 'EXConstants.bundle',
+  );
+}
+
+function findIosExpoPlists(appBundlePath) {
+  const candidates = [
+    path.join(appBundlePath, 'Expo.plist'),
+    path.join(appBundlePath, 'Supporting', 'Expo.plist'),
+  ];
+  return candidates.filter((candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
+}
+
+function findIosUpdatesFingerprintFiles(appBundlePath) {
+  return findFilesInBundle(
+    appBundlePath,
+    (_fullPath, name, dir) =>
+      name === 'fingerprint' &&
+      (path.basename(dir) === 'EXUpdates.bundle' ||
+        path.basename(path.dirname(path.dirname(dir))) === 'EXUpdates.bundle'),
+  );
+}
+
+export function extractIosArchivedRuntimeVersion({
+  appBundlePath,
+  expoPlistPath,
+  fingerprintFilePath,
+} = {}) {
+  const errors = [];
+  let resolvedExpoPlistPath = expoPlistPath;
+  if (!resolvedExpoPlistPath && appBundlePath) {
+    const plists = findIosExpoPlists(appBundlePath);
+    if (plists.length === 0) {
+      return {
+        runtimeVersion: null,
+        source: null,
+        errors: [`Archived iOS .app bundle at "${appBundlePath}" is missing Expo.plist`],
+      };
+    }
+    if (plists.length > 1) {
+      return {
+        runtimeVersion: null,
+        source: null,
+        errors: [
+          `Archived iOS .app bundle at "${appBundlePath}" contains ambiguous Expo.plist files: ${plists.join(', ')}`,
+        ],
+      };
+    }
+    resolvedExpoPlistPath = plists[0];
+  }
+  if (!resolvedExpoPlistPath || !fs.existsSync(resolvedExpoPlistPath)) {
+    return {
+      runtimeVersion: null,
+      source: null,
+      errors: [`iOS Expo.plist not found at "${String(resolvedExpoPlistPath)}"`],
+    };
+  }
+
+  let plist;
+  try {
+    plist = parsePlistXml(fs.readFileSync(resolvedExpoPlistPath, 'utf8'));
+  } catch (error) {
+    return {
+      runtimeVersion: null,
+      source: null,
+      errors: [
+        `iOS Expo.plist parse error: ${error instanceof Error ? error.message : String(error)}`,
+      ],
+    };
+  }
+
+  const rawRv = isPlainObject(plist) ? plist.EXUpdatesRuntimeVersion : undefined;
+  if (typeof rawRv !== 'string' || rawRv.trim().length === 0) {
+    return {
+      runtimeVersion: null,
+      source: null,
+      errors: ['iOS Expo.plist is missing EXUpdatesRuntimeVersion'],
+    };
+  }
+  const trimmedRv = rawRv.trim();
+  if (trimmedRv !== FINGERPRINT_RUNTIME_VERSION_SENTINEL) {
+    return { runtimeVersion: trimmedRv, source: 'plist', errors: [] };
+  }
+
+  let resolvedFpPath = fingerprintFilePath;
+  if (!resolvedFpPath && appBundlePath) {
+    const fpFiles = findIosUpdatesFingerprintFiles(appBundlePath);
+    if (fpFiles.length === 0) {
+      errors.push(
+        `Archived iOS .app bundle at "${appBundlePath}" is missing EXUpdates.bundle/fingerprint required by EXUpdatesRuntimeVersion="${FINGERPRINT_RUNTIME_VERSION_SENTINEL}"`,
+      );
+      return { runtimeVersion: null, source: null, errors };
+    }
+    if (fpFiles.length > 1) {
+      errors.push(
+        `Archived iOS .app bundle at "${appBundlePath}" contains ambiguous EXUpdates.bundle/fingerprint files: ${fpFiles.join(', ')}`,
+      );
+      return { runtimeVersion: null, source: null, errors };
+    }
+    resolvedFpPath = fpFiles[0];
+  }
+
+  if (!resolvedFpPath || !fs.existsSync(resolvedFpPath)) {
+    errors.push(`EXUpdates.bundle/fingerprint not found at "${String(resolvedFpPath)}"`);
+    return { runtimeVersion: null, source: null, errors };
+  }
+  const fpContents = fs.readFileSync(resolvedFpPath, 'utf8').trim();
+  if (!fpContents) {
+    errors.push(`EXUpdates.bundle/fingerprint at "${resolvedFpPath}" is empty`);
+    return { runtimeVersion: null, source: null, errors };
+  }
+  return { runtimeVersion: fpContents, source: 'fingerprint-file', errors: [] };
+}
+
 /**
  * Validates an archived iOS `.app` bundle's embedded `EXConstants.bundle/app.config`
- * layout (failing if missing or ambiguous) and contents against resolved identity
- * and host binary metadata.
+ * layout (failing if missing or ambiguous), native `Expo.plist` code-signing &
+ * OTA settings, `Info.plist` provenance keys, and archived `EXUpdatesRuntimeVersion`
+ * fingerprint parity.
  */
 export function validateIosArchivedAppBundle({
   appBundlePath,
   identity,
   hostAppId,
   hostIdentityVariant,
+  dogfoodOtaEnabled = false,
+  allowTestOtaConfig = false,
+  expectedUpdatesUrl = DEFAULT_DOGFOOD_UPDATES_URL,
+  expectedCertificatePem,
+  expectedGitSha,
+  expectedRuntimeVersion,
+  mobileRoot = DEFAULT_MOBILE_ROOT,
 }) {
   if (!appBundlePath || typeof appBundlePath !== 'string' || !fs.existsSync(appBundlePath)) {
     return [`Archived iOS .app bundle not found at "${String(appBundlePath)}"`];
   }
+  const errors = [];
+  errors.push(
+    ...validateExpectedRuntimeVersionFormat(
+      expectedRuntimeVersion,
+      'Archived iOS .app bundle',
+    ),
+  );
+  if (dogfoodOtaEnabled && expectedRuntimeVersion === undefined) {
+    errors.push(
+      'Dogfood archived iOS .app bundle verification requires expectedRuntimeVersion (--expected-runtime-version)',
+    );
+  }
   const matches = findIosEmbeddedAppConfigs(appBundlePath);
   if (matches.length === 0) {
-    return [`Archived iOS .app bundle at "${appBundlePath}" is missing EXConstants.bundle/app.config`];
-  }
-  if (matches.length > 1) {
-    return [
+    errors.push(`Archived iOS .app bundle at "${appBundlePath}" is missing EXConstants.bundle/app.config`);
+  } else if (matches.length > 1) {
+    errors.push(
       `Archived iOS .app bundle at "${appBundlePath}" contains ambiguous EXConstants.bundle/app.config files (${matches.length}): ${matches.join(', ')}`,
-    ];
+    );
+  } else {
+    errors.push(
+      ...validateEmbeddedAppConfigFile({
+        embeddedConfigPath: matches[0],
+        identity,
+        platform: 'ios',
+        hostAppId,
+        hostIdentityVariant,
+        dogfoodOtaEnabled,
+        allowTestOtaConfig,
+        expectedUpdatesUrl,
+        expectedGitSha,
+      }),
+    );
   }
-  return validateEmbeddedAppConfigFile({
-    embeddedConfigPath: matches[0],
-    identity,
-    platform: 'ios',
-    hostAppId,
-    hostIdentityVariant,
-  });
+
+  // Native Info.plist provenance check
+  const infoPlistPath = path.join(appBundlePath, 'Info.plist');
+  if (!fs.existsSync(infoPlistPath)) {
+    errors.push(`Archived iOS .app bundle at "${appBundlePath}" is missing Info.plist`);
+  } else {
+    try {
+      const infoPlist = parsePlistXml(fs.readFileSync(infoPlistPath, 'utf8'));
+      if (!isPlainObject(infoPlist)) {
+        errors.push(`Archived iOS Info.plist at "${infoPlistPath}" root element must be a <dict>`);
+      } else {
+        const expectedChannel = expectedBuildChannel(identity.variant, dogfoodOtaEnabled);
+        if (infoPlist[IOS_BUILD_CHANNEL_PLIST_KEY] !== expectedChannel) {
+          errors.push(
+            `Archived iOS Info.plist ${IOS_BUILD_CHANNEL_PLIST_KEY} ("${String(infoPlist[IOS_BUILD_CHANNEL_PLIST_KEY])}") !== expected "${expectedChannel}"`,
+          );
+        }
+        errors.push(
+          ...validateNativeGitShaValue(
+            infoPlist[IOS_NATIVE_GIT_SHA_PLIST_KEY],
+            `Archived iOS Info.plist ${IOS_NATIVE_GIT_SHA_PLIST_KEY}`,
+            { dogfoodOtaEnabled, expectedGitSha },
+          ),
+        );
+      }
+    } catch (error) {
+      errors.push(
+        `Archived iOS Info.plist parse error: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  // Native Expo.plist & EXUpdates.bundle/fingerprint check
+  const expoPlists = findIosExpoPlists(appBundlePath);
+  const fpFiles = findIosUpdatesFingerprintFiles(appBundlePath);
+  if (!dogfoodOtaEnabled && fpFiles.length > 0) {
+    errors.push(
+      `Non-dogfood archived iOS .app bundle must not contain EXUpdates.bundle/fingerprint (${fpFiles.join(', ')})`,
+    );
+  }
+
+  if (expoPlists.length === 0) {
+    errors.push(`Archived iOS .app bundle at "${appBundlePath}" is missing Expo.plist`);
+  } else if (expoPlists.length > 1) {
+    errors.push(
+      `Archived iOS .app bundle at "${appBundlePath}" contains ambiguous Expo.plist files: ${expoPlists.join(', ')}`,
+    );
+  } else {
+    let resolvedFingerprintFromFile;
+    if (fpFiles.length === 1) {
+      resolvedFingerprintFromFile = fs.readFileSync(fpFiles[0], 'utf8').trim();
+    } else if (fpFiles.length > 1) {
+      errors.push(
+        `Archived iOS .app bundle at "${appBundlePath}" contains ambiguous EXUpdates.bundle/fingerprint files: ${fpFiles.join(', ')}`,
+      );
+    }
+    errors.push(
+      ...validateIosExpoPlistXml(fs.readFileSync(expoPlists[0], 'utf8'), {
+        variant: identity.variant,
+        dogfoodOtaEnabled,
+        allowTestOtaConfig,
+        expectedUpdatesUrl,
+        expectedCertificatePem,
+        expectedRuntimeVersion,
+        resolvedFingerprintFromFile,
+        isArchive: true,
+        mobileRoot,
+      }),
+    );
+  }
+
+  return errors;
 }
 
 /**
  * Validates Android `.aab` ZIP entry names for embedded `base/assets/app.config`
- * (failing if missing or ambiguous across modules) and optionally validates the
- * extracted `app.config` file.
+ * (and `base/assets/fingerprint` for dogfood OTA builds), optionally validates
+ * the extracted `app.config` and `fingerprint` files against expected runtime
+ * fingerprint parity.
  */
 export function validateAndroidAabEmbeddedConfigEntries({
   entries,
   embeddedConfigPath,
+  fingerprintFilePath,
   identity,
   hostAppId,
+  dogfoodOtaEnabled = false,
+  allowTestOtaConfig = false,
+  expectedUpdatesUrl = DEFAULT_DOGFOOD_UPDATES_URL,
+  expectedGitSha,
+  expectedRuntimeVersion,
 }) {
-  const matching = (Array.isArray(entries) ? entries : [])
+  const errors = [];
+  errors.push(
+    ...validateExpectedRuntimeVersionFormat(expectedRuntimeVersion, 'Android .aab archive'),
+  );
+  if (dogfoodOtaEnabled && expectedRuntimeVersion === undefined) {
+    errors.push(
+      'Dogfood Android .aab archive verification requires expectedRuntimeVersion (--expected-runtime-version)',
+    );
+  }
+  const entryList = Array.isArray(entries) ? entries : [];
+  const matching = entryList
     .filter((entry) => typeof entry === 'string' && /(^|\/)assets\/app\.config$/.test(entry))
     .sort();
   if (matching.length === 0) {
-    return ['Android .aab archive is missing base/assets/app.config'];
-  }
-  if (matching.length > 1 || matching[0] !== 'base/assets/app.config') {
-    return [
+    errors.push('Android .aab archive is missing base/assets/app.config');
+  } else if (matching.length > 1 || matching[0] !== 'base/assets/app.config') {
+    errors.push(
       `Android .aab archive has ambiguous or unexpected embedded app.config entries (${matching.length}): ${matching.join(', ')}`,
+    );
+  }
+
+  const fpEntries = entryList
+    .filter((entry) => typeof entry === 'string' && /(^|\/)assets\/fingerprint$/.test(entry))
+    .sort();
+  if (!dogfoodOtaEnabled) {
+    if (fpEntries.length > 0) {
+      errors.push(
+        `Non-dogfood Android .aab archive must not contain assets/fingerprint (${fpEntries.join(', ')})`,
+      );
+    }
+  } else if (fpEntries.length === 0) {
+    errors.push('Dogfood Android .aab archive is missing base/assets/fingerprint');
+  } else if (fpEntries.length > 1 || fpEntries[0] !== 'base/assets/fingerprint') {
+    errors.push(
+      `Dogfood Android .aab archive has ambiguous or unexpected fingerprint entries (${fpEntries.length}): ${fpEntries.join(', ')}`,
+    );
+  }
+
+  if (embeddedConfigPath !== undefined) {
+    errors.push(
+      ...validateEmbeddedAppConfigFile({
+        embeddedConfigPath,
+        identity,
+        platform: 'android',
+        hostAppId,
+        dogfoodOtaEnabled,
+        allowTestOtaConfig,
+        expectedUpdatesUrl,
+        expectedGitSha,
+      }),
+    );
+  }
+
+  if (fingerprintFilePath !== undefined) {
+    if (!fs.existsSync(fingerprintFilePath)) {
+      errors.push(`Android extracted fingerprint file not found at "${fingerprintFilePath}"`);
+    } else {
+      const actualFp = fs.readFileSync(fingerprintFilePath, 'utf8').trim();
+      if (!actualFp) {
+        errors.push(`Android extracted fingerprint file at "${fingerprintFilePath}" is empty`);
+      } else if (expectedRuntimeVersion && actualFp !== expectedRuntimeVersion) {
+        errors.push(
+          `Android archived base/assets/fingerprint ("${actualFp}") !== expected runtimeVersion "${expectedRuntimeVersion}"`,
+        );
+      }
+    }
+  } else if (dogfoodOtaEnabled) {
+    errors.push(
+      'Dogfood Android .aab archive verification requires fingerprintFilePath to verify base/assets/fingerprint parity',
+    );
+  }
+
+  return errors;
+}
+
+/**
+ * Inspects an Android `.aab` ZIP archive directly via `unzip`, validating its
+ * ZIP entries (`base/assets/app.config` and `base/assets/fingerprint`), embedded
+ * public `app.config`, and exact runtime fingerprint parity.
+ */
+export function validateAndroidAabArchive({
+  aabPath,
+  identity,
+  hostAppId,
+  dogfoodOtaEnabled = false,
+  allowTestOtaConfig = false,
+  expectedUpdatesUrl = DEFAULT_DOGFOOD_UPDATES_URL,
+  expectedGitSha,
+  expectedRuntimeVersion,
+}) {
+  if (!aabPath || typeof aabPath !== 'string' || !fs.existsSync(aabPath)) {
+    return [`Android .aab archive not found at "${String(aabPath)}"`];
+  }
+  let rawEntries;
+  try {
+    rawEntries = execFileSync('unzip', ['-Z1', aabPath], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (error) {
+    return [
+      `Unable to list entries of Android .aab archive "${aabPath}": ${error instanceof Error ? error.message : String(error)}`,
     ];
   }
-  if (embeddedConfigPath !== undefined) {
-    return validateEmbeddedAppConfigFile({
+  const entries = rawEntries
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'outpost-aab-check-'));
+  try {
+    let embeddedConfigPath;
+    if (entries.includes('base/assets/app.config')) {
+      embeddedConfigPath = path.join(tmpDir, 'app.config');
+      const configBytes = execFileSync('unzip', ['-p', aabPath, 'base/assets/app.config'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      fs.writeFileSync(embeddedConfigPath, configBytes);
+    }
+
+    let fingerprintFilePath;
+    if (entries.includes('base/assets/fingerprint')) {
+      fingerprintFilePath = path.join(tmpDir, 'fingerprint');
+      const fpBytes = execFileSync('unzip', ['-p', aabPath, 'base/assets/fingerprint'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      fs.writeFileSync(fingerprintFilePath, fpBytes);
+    }
+
+    return validateAndroidAabEmbeddedConfigEntries({
+      entries,
       embeddedConfigPath,
+      fingerprintFilePath,
       identity,
-      platform: 'android',
       hostAppId,
+      dogfoodOtaEnabled,
+      allowTestOtaConfig,
+      expectedUpdatesUrl,
+      expectedGitSha,
+      expectedRuntimeVersion,
     });
+  } catch (error) {
+    return [
+      `Unable to extract entries from Android .aab archive "${aabPath}": ${error instanceof Error ? error.message : String(error)}`,
+    ];
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-  return [];
+}
+
+function resolveExpectedCertificatePem({
+  mobileRoot,
+  dogfoodOtaEnabled,
+  requireCertMaterial,
+  expectedCertPath,
+  env,
+}) {
+  if (!dogfoodOtaEnabled || !requireCertMaterial) {
+    return { pem: undefined, errors: [] };
+  }
+  const rawPath =
+    typeof expectedCertPath === 'string' && expectedCertPath.trim().length > 0
+      ? expectedCertPath.trim()
+      : typeof env?.[OUTPOST_MOBILE_OTA_CERT_PATH_ENV] === 'string' &&
+          env[OUTPOST_MOBILE_OTA_CERT_PATH_ENV].trim().length > 0
+        ? env[OUTPOST_MOBILE_OTA_CERT_PATH_ENV].trim()
+        : null;
+  if (rawPath) {
+    const absPath = path.isAbsolute(rawPath) ? rawPath : path.resolve(mobileRoot, rawPath);
+    if (!fs.existsSync(absPath)) {
+      return {
+        pem: undefined,
+        errors: [`Expected code-signing certificate not found at "${absPath}"`],
+      };
+    }
+    return { pem: fs.readFileSync(absPath, 'utf8'), errors: [] };
+  }
+  const defaultPath = path.resolve(mobileRoot, DEFAULT_DOGFOOD_CERT_RELATIVE_PATH);
+  if (fs.existsSync(defaultPath)) {
+    return { pem: fs.readFileSync(defaultPath, 'utf8'), errors: [] };
+  }
+  return {
+    pem: undefined,
+    errors: [
+      `Expected dogfood code-signing certificate not found at "${defaultPath}". ` +
+        `Commit mobile/certs/certificate.pem or pass --expected-cert-path / ${OUTPOST_MOBILE_OTA_CERT_PATH_ENV} ` +
+        `(with ${OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG_ENV}=1 for test fixtures).`,
+    ],
+  };
 }
 
 export function checkPrebuiltManifests({
-  mobileRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
+  mobileRoot = DEFAULT_MOBILE_ROOT,
   iosDir,
   androidDir,
   mergedManifestPath,
+  stringsXmlPath,
+  expoPlistPath,
+  fingerprintFilePath,
   embeddedConfigPath,
   iosAppBundlePath,
+  aabPath,
   hostAppId,
   hostIdentityVariant,
   platform = 'all',
@@ -1723,6 +3175,13 @@ export function checkPrebuiltManifests({
   requireGoogleServices,
   expectNotificationFiltering,
   expectMailClient,
+  dogfoodOtaEnabled,
+  allowTestOtaConfig,
+  expectedUpdatesUrl,
+  expectedCertPath,
+  expectedCertificatePem,
+  expectedGitSha,
+  expectedRuntimeVersion,
   env = process.env,
 } = {}) {
   if (platform !== 'all' && platform !== 'ios' && platform !== 'android') {
@@ -1740,13 +3199,75 @@ export function checkPrebuiltManifests({
     expectNotificationFiltering ?? identity.entitlements.iosNotificationFiltering;
   const effectiveExpectMailClient = expectMailClient ?? identity.entitlements.iosMailClient;
 
+  const effectiveDogfoodOta =
+    dogfoodOtaEnabled ?? env[OUTPOST_MOBILE_DOGFOOD_OTA_ENV] === '1';
+  const effectiveAllowTestOtaConfig =
+    allowTestOtaConfig ?? env[OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG_ENV] === '1';
+  const effectiveExpectedUpdatesUrl =
+    expectedUpdatesUrl ??
+    (typeof env[OUTPOST_MOBILE_UPDATES_URL_ENV] === 'string' &&
+    env[OUTPOST_MOBILE_UPDATES_URL_ENV].trim().length > 0
+      ? env[OUTPOST_MOBILE_UPDATES_URL_ENV].trim()
+      : DEFAULT_DOGFOOD_UPDATES_URL);
+  const effectiveExpectedGitSha =
+    expectedGitSha ??
+    (typeof env[OUTPOST_MOBILE_GIT_SHA_ENV] === 'string' &&
+    env[OUTPOST_MOBILE_GIT_SHA_ENV].trim().length > 0
+      ? env[OUTPOST_MOBILE_GIT_SHA_ENV].trim()
+      : undefined);
+
   const errors = [];
-  const hasEmbeddedOnlyTarget = Boolean(embeddedConfigPath || iosAppBundlePath);
+  if (effectiveDogfoodOta && resolvedVariant !== 'production') {
+    errors.push(
+      `Dogfood OTA (${OUTPOST_MOBILE_DOGFOOD_OTA_ENV}=1) is forbidden on APP_VARIANT="${resolvedVariant}"`,
+    );
+  }
+  errors.push(
+    ...validateExpectedRuntimeVersionFormat(expectedRuntimeVersion, 'checkPrebuiltManifests'),
+  );
+
+  const hasArchiveTarget = Boolean(
+    embeddedConfigPath || iosAppBundlePath || aabPath || fingerprintFilePath,
+  );
+  const hasArchiveOrStandaloneTarget = Boolean(hasArchiveTarget || expoPlistPath);
   const runPrebuiltDirChecks =
-    !hasEmbeddedOnlyTarget ||
+    !hasArchiveOrStandaloneTarget ||
     iosDir !== undefined ||
     androidDir !== undefined ||
     mergedManifestPath !== undefined;
+
+  if (effectiveDogfoodOta && hasArchiveTarget && expectedRuntimeVersion === undefined) {
+    errors.push(
+      'Dogfood archive verification requires --expected-runtime-version (40-char lowercase hex fingerprint)',
+    );
+  }
+
+  const checksNativeCert = Boolean(
+    runPrebuiltDirChecks || expoPlistPath || iosAppBundlePath,
+  );
+
+  let effectiveExpectedCertPem = expectedCertificatePem;
+  if (effectiveExpectedCertPem === undefined) {
+    const resolvedCert = resolveExpectedCertificatePem({
+      mobileRoot,
+      dogfoodOtaEnabled: effectiveDogfoodOta,
+      requireCertMaterial: checksNativeCert,
+      expectedCertPath,
+      env,
+    });
+    effectiveExpectedCertPem = resolvedCert.pem;
+    errors.push(...resolvedCert.errors);
+  }
+
+  const sharedOtaOpts = {
+    dogfoodOtaEnabled: effectiveDogfoodOta,
+    allowTestOtaConfig: effectiveAllowTestOtaConfig,
+    expectedUpdatesUrl: effectiveExpectedUpdatesUrl,
+    expectedCertificatePem: effectiveExpectedCertPem,
+    expectedGitSha: effectiveExpectedGitSha,
+    expectedRuntimeVersion,
+    mobileRoot,
+  };
 
   if (runPrebuiltDirChecks && (platform === 'all' || platform === 'android')) {
     errors.push(
@@ -1755,6 +3276,8 @@ export function checkPrebuiltManifests({
         identity,
         requireGoogleServices: effectiveRequireGoogleServices,
         mergedManifestPath,
+        stringsXmlPath,
+        fingerprintFilePath,
         shareModuleManifestPath: path.join(
           mobileRoot,
           'modules',
@@ -1773,6 +3296,7 @@ export function checkPrebuiltManifests({
           'main',
           'AndroidManifest.xml',
         ),
+        ...sharedOtaOpts,
       }),
     );
   }
@@ -1785,8 +3309,29 @@ export function checkPrebuiltManifests({
         requireTeamId: effectiveRequireTeamId,
         expectNotificationFiltering: effectiveExpectFiltering,
         expectMailClient: effectiveExpectMailClient,
+        fingerprintFilePath,
+        ...sharedOtaOpts,
       }),
     );
+  }
+
+  if (expoPlistPath) {
+    if (!fs.existsSync(expoPlistPath)) {
+      errors.push(`iOS Expo.plist not found at "${expoPlistPath}"`);
+    } else {
+      const resolvedFp =
+        fingerprintFilePath && fs.existsSync(fingerprintFilePath)
+          ? fs.readFileSync(fingerprintFilePath, 'utf8').trim()
+          : undefined;
+      errors.push(
+        ...validateIosExpoPlistXml(fs.readFileSync(expoPlistPath, 'utf8'), {
+          variant: identity.variant,
+          ...sharedOtaOpts,
+          resolvedFingerprintFromFile: resolvedFp,
+          isArchive: Boolean(fingerprintFilePath || expectedRuntimeVersion),
+        }),
+      );
+    }
   }
 
   if (iosAppBundlePath) {
@@ -1796,6 +3341,22 @@ export function checkPrebuiltManifests({
         identity,
         hostAppId,
         hostIdentityVariant,
+        ...sharedOtaOpts,
+      }),
+    );
+  }
+
+  if (aabPath) {
+    errors.push(
+      ...validateAndroidAabArchive({
+        aabPath,
+        identity,
+        hostAppId,
+        dogfoodOtaEnabled: effectiveDogfoodOta,
+        allowTestOtaConfig: effectiveAllowTestOtaConfig,
+        expectedUpdatesUrl: effectiveExpectedUpdatesUrl,
+        expectedGitSha: effectiveExpectedGitSha,
+        expectedRuntimeVersion,
       }),
     );
   }
@@ -1808,8 +3369,52 @@ export function checkPrebuiltManifests({
         platform,
         hostAppId,
         hostIdentityVariant,
+        dogfoodOtaEnabled: effectiveDogfoodOta,
+        allowTestOtaConfig: effectiveAllowTestOtaConfig,
+        expectedUpdatesUrl: effectiveExpectedUpdatesUrl,
+        expectedGitSha: effectiveExpectedGitSha,
       }),
     );
+    if (effectiveDogfoodOta && platform === 'android' && !aabPath && !fingerprintFilePath) {
+      errors.push(
+        'Dogfood Android --embedded-config verification requires --fingerprint-file to assert runtimeVersion parity',
+      );
+    }
+    if (fingerprintFilePath && !runPrebuiltDirChecks) {
+      if (!fs.existsSync(fingerprintFilePath)) {
+        errors.push(`Fingerprint file not found at "${fingerprintFilePath}"`);
+      } else {
+        const actualFp = fs.readFileSync(fingerprintFilePath, 'utf8').trim();
+        if (!actualFp) {
+          errors.push(`Fingerprint file at "${fingerprintFilePath}" is empty`);
+        } else if (!effectiveDogfoodOta) {
+          errors.push(
+            `Non-dogfood build must not include archived fingerprint file ("${fingerprintFilePath}")`,
+          );
+        } else if (expectedRuntimeVersion && actualFp !== expectedRuntimeVersion) {
+          errors.push(
+            `Archived fingerprint ("${actualFp}") !== expected runtimeVersion "${expectedRuntimeVersion}"`,
+          );
+        }
+      }
+    }
+  } else if (fingerprintFilePath && !runPrebuiltDirChecks && !expoPlistPath && !aabPath) {
+    if (!fs.existsSync(fingerprintFilePath)) {
+      errors.push(`Fingerprint file not found at "${fingerprintFilePath}"`);
+    } else {
+      const actualFp = fs.readFileSync(fingerprintFilePath, 'utf8').trim();
+      if (!actualFp) {
+        errors.push(`Fingerprint file at "${fingerprintFilePath}" is empty`);
+      } else if (!effectiveDogfoodOta) {
+        errors.push(
+          `Non-dogfood build must not include archived fingerprint file ("${fingerprintFilePath}")`,
+        );
+      } else if (expectedRuntimeVersion && actualFp !== expectedRuntimeVersion) {
+        errors.push(
+          `Archived fingerprint ("${actualFp}") !== expected runtimeVersion "${expectedRuntimeVersion}"`,
+        );
+      }
+    }
   }
 
   return {
@@ -1823,27 +3428,37 @@ function usage() {
     'Usage: node mobile/scripts/check-prebuilt-manifest.mjs [options]',
     '',
     'Options:',
-    '  --platform <all|ios|android>     Platform(s) to validate (default: all)',
-    '  --variant <production|development>  App variant (default: APP_VARIANT or development)',
-    '  --mobile-root <path>             Path to mobile/ directory',
-    '  --ios-dir <path>                 Path to prebuilt ios/ directory',
-    '  --android-dir <path>             Path to prebuilt android/ directory',
-    '  --merged-manifest <path>         Optional Gradle merged AndroidManifest.xml to validate',
-    '  --embedded-config <path>         Validate packaged Expo app.config (EXConstants.bundle/app.config or base/assets/app.config)',
-    '  --ios-app-bundle <path>          Validate archived iOS .app bundle contains exactly one valid EXConstants.bundle/app.config',
-    '  --host-app-id <id>               Host app native CFBundleIdentifier / applicationId to cross-check with --embedded-config',
-    '  --host-variant <variant>         Optional host Info.plist OutpostIdentityVariant to cross-check with --embedded-config',
-    '  --require-team-id                Require Apple Team ID (or OUTPOST_REQUIRE_TEAM_ID=1)',
-    '  --require-google-services        Require Firebase google-services.json + Gradle plugin (or OUTPOST_REQUIRE_GOOGLE_SERVICES=1)',
-    '  --expect-notification-filtering  Require iOS notification filtering entitlement (default: manifest or OUTPOST_ENABLE_IOS_NOTIFICATION_FILTERING)',
-    '  --expect-mail-client             Require iOS mail-client entitlement & mailto URL type (default: manifest or OUTPOST_ENABLE_IOS_MAIL_CLIENT)',
-    '  -h, --help                       Show this help text',
+    '  --platform <all|ios|android>       Platform(s) to validate (default: all)',
+    '  --variant <production|development> App variant (default: APP_VARIANT or development)',
+    '  --mobile-root <path>               Path to mobile/ directory',
+    '  --ios-dir <path>                   Path to prebuilt ios/ directory',
+    '  --android-dir <path>               Path to prebuilt android/ directory',
+    '  --merged-manifest <path>           Optional Gradle merged AndroidManifest.xml to validate',
+    '  --strings-xml <path>               Optional Android strings.xml to pair with --merged-manifest',
+    '  --expo-plist <path>                Optional standalone iOS Expo.plist to validate',
+    '  --fingerprint-file <path>          Optional archived fingerprint file (EXUpdates.bundle/fingerprint or base/assets/fingerprint)',
+    '  --embedded-config <path>           Validate packaged Expo app.config (EXConstants.bundle/app.config or base/assets/app.config)',
+    '  --ios-app-bundle <path>            Validate archived iOS .app bundle (EXConstants.bundle/app.config, Info.plist, Expo.plist, EXUpdates.bundle/fingerprint)',
+    '  --aab <path>                       Validate packaged Android .aab ZIP archive (base/assets/app.config and base/assets/fingerprint)',
+    '  --host-app-id <id>                 Host app native CFBundleIdentifier / applicationId to cross-check with --embedded-config / --aab',
+    '  --host-variant <variant>           Optional host Info.plist OutpostIdentityVariant to cross-check with --embedded-config',
+    '  --dogfood-ota                      Expect dogfood OTA enabled (or OUTPOST_MOBILE_DOGFOOD_OTA=1)',
+    '  --allow-test-ota-config            Permit test certificate / non-default URL (or OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG=1)',
+    '  --expected-runtime-version <hash>  Assert exact parity of archived EXUpdatesRuntimeVersion / fingerprint (40-char lowercase hex)',
+    '  --expected-git-sha <sha>           Assert exact native commit SHA provenance (or OUTPOST_MOBILE_GIT_SHA)',
+    '  --expected-updates-url <url>       Expected dogfood updates URL (or OUTPOST_MOBILE_UPDATES_URL)',
+    '  --expected-cert-path <path>        Expected code-signing certificate PEM path (or OUTPOST_MOBILE_OTA_CERT_PATH)',
+    '  --require-team-id                  Require Apple Team ID (or OUTPOST_REQUIRE_TEAM_ID=1)',
+    '  --require-google-services          Require Firebase google-services.json + Gradle plugin (or OUTPOST_REQUIRE_GOOGLE_SERVICES=1)',
+    '  --expect-notification-filtering    Require iOS notification filtering entitlement (default: manifest or OUTPOST_ENABLE_IOS_NOTIFICATION_FILTERING)',
+    '  --expect-mail-client               Require iOS mail-client entitlement & mailto URL type (default: manifest or OUTPOST_ENABLE_IOS_MAIL_CLIENT)',
+    '  -h, --help                         Show this help text',
   ].join('\n');
 }
 
 function requireArgValue(argv, index, flag) {
   const value = argv[index + 1];
-  if (value === undefined || value.startsWith('--')) {
+  if (value === undefined || value.startsWith('--') || value.trim() === '') {
     throw new Error(`Missing value for ${flag}`);
   }
   return value;
@@ -1882,6 +3497,18 @@ function parseCliArgs(argv) {
         opts.mergedManifestPath = path.resolve(requireArgValue(argv, i, arg));
         i += 1;
         break;
+      case '--strings-xml':
+        opts.stringsXmlPath = path.resolve(requireArgValue(argv, i, arg));
+        i += 1;
+        break;
+      case '--expo-plist':
+        opts.expoPlistPath = path.resolve(requireArgValue(argv, i, arg));
+        i += 1;
+        break;
+      case '--fingerprint-file':
+        opts.fingerprintFilePath = path.resolve(requireArgValue(argv, i, arg));
+        i += 1;
+        break;
       case '--embedded-config':
         opts.embeddedConfigPath = path.resolve(requireArgValue(argv, i, arg));
         i += 1;
@@ -1890,12 +3517,38 @@ function parseCliArgs(argv) {
         opts.iosAppBundlePath = path.resolve(requireArgValue(argv, i, arg));
         i += 1;
         break;
+      case '--aab':
+        opts.aabPath = path.resolve(requireArgValue(argv, i, arg));
+        i += 1;
+        break;
       case '--host-app-id':
         opts.hostAppId = requireArgValue(argv, i, arg);
         i += 1;
         break;
       case '--host-variant':
         opts.hostIdentityVariant = requireArgValue(argv, i, arg);
+        i += 1;
+        break;
+      case '--dogfood-ota':
+        opts.dogfoodOtaEnabled = true;
+        break;
+      case '--allow-test-ota-config':
+        opts.allowTestOtaConfig = true;
+        break;
+      case '--expected-runtime-version':
+        opts.expectedRuntimeVersion = requireArgValue(argv, i, arg);
+        i += 1;
+        break;
+      case '--expected-git-sha':
+        opts.expectedGitSha = requireArgValue(argv, i, arg);
+        i += 1;
+        break;
+      case '--expected-updates-url':
+        opts.expectedUpdatesUrl = requireArgValue(argv, i, arg);
+        i += 1;
+        break;
+      case '--expected-cert-path':
+        opts.expectedCertPath = requireArgValue(argv, i, arg);
         i += 1;
         break;
       case '--require-team-id':
