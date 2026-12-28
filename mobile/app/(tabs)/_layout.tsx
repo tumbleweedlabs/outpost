@@ -28,6 +28,10 @@ import {
 } from '../../src/screens/search';
 import { setTabFocused } from '../../src/sync';
 import { useTheme } from '../../src/theme';
+import {
+  DogfoodOtaUpdateBanner,
+  useShouldShowDogfoodOtaUpdateBanner,
+} from '../../src/updates';
 
 type TabsComponentProps = React.ComponentProps<typeof Tabs>;
 type TabsLayoutRenderer = NonNullable<TabsComponentProps['layout']>;
@@ -202,14 +206,23 @@ export default function TabsLayout() {
   const bannerDismissed = dismissedBannerKey === sessionBannerKey;
   const showCompatibilityBanner =
     !bannerDismissed && resolveSignedInCompatibilityNotice(authState) !== null;
+  const showDogfoodUpdateBanner = useShouldShowDogfoodOtaUpdateBanner();
 
-  const topBanner = useMemo(
-    () =>
-      showCompatibilityBanner ? (
-        <SignedInCompatibilityBanner onDismiss={() => setDismissedBannerKey(sessionBannerKey)} />
-      ) : null,
-    [sessionBannerKey, showCompatibilityBanner],
-  );
+  const topBanner = useMemo(() => {
+    if (!showCompatibilityBanner && !showDogfoodUpdateBanner) {
+      return null;
+    }
+    return (
+      <>
+        {showCompatibilityBanner ? (
+          <SignedInCompatibilityBanner
+            onDismiss={() => setDismissedBannerKey(sessionBannerKey)}
+          />
+        ) : null}
+        {showDogfoodUpdateBanner ? <DogfoodOtaUpdateBanner /> : null}
+      </>
+    );
+  }, [sessionBannerKey, showCompatibilityBanner, showDogfoodUpdateBanner]);
 
   const screenOptions = useMemo<TabsScreenOptions>(
     () => ({

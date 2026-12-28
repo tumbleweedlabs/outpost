@@ -16,6 +16,7 @@ import type { PendingChangesEngine } from '@/queue/engine';
 import type { DurableNotesStagingStore } from '@/storage';
 import { HairlineDivider } from '@/surfaces';
 import { useTheme } from '@/theme';
+import { useDirtyDraftGuard, type DirtyDraftStatus } from '@/updates';
 
 import { NoteConflictSheet } from './NoteConflictSheet';
 import type { NotesEditorWidth } from './NoteEditorPane';
@@ -220,6 +221,53 @@ export function ScratchpadView({
   const maxWidth = layout.isPhone || isWorkbench ? undefined : WIDTHS[editorWidth];
   const radius = effectiveSurface === 'flat' ? radii.xs : radii.sm;
   const ready = snapshot.loadState === 'ready' || snapshot.content.length > 0;
+
+  const evaluateScratchpadDirtyStatus = useCallback((snap: ScratchpadSnapshot): DirtyDraftStatus => {
+    if (snap.conflict !== null || snap.status === 'conflict') {
+      return { label: 'Scratchpad', dirty: true, reason: 'Changed on another device' };
+    }
+    if (snap.status === 'failed') {
+      return { label: 'Scratchpad', dirty: true, reason: snap.error || 'Not saved' };
+    }
+    if (snap.status === 'dirty') {
+      return { label: 'Scratchpad', dirty: true, reason: 'Unsaved changes' };
+    }
+    if (snap.promoting) {
+      return { label: 'Scratchpad', dirty: true, reason: 'Saving as Note' };
+    }
+    return { label: 'Scratchpad', dirty: false };
+  }, []);
+
+  useDirtyDraftGuard({
+    host: 'scratchpad',
+    dedupeKey: 'scratchpad',
+    enabled: Boolean(session),
+    getStatus: () =>
+      session
+        ? evaluateScratchpadDirtyStatus(session.getSnapshot())
+        : { label: 'Scratchpad', dirty: false },
+    flushBeforeReload: async () => {
+      if (!session) {
+        return { label: 'Scratchpad', dirty: false };
+      }
+      if (ready && editorRef.current) {
+        try {
+          const markdown = await editorRef.current.flushMarkdown();
+          if (markdown !== undefined && markdown !== session.getSnapshot().content) {
+            handleChange(markdown);
+          }
+        } catch {
+          return { label: 'Scratchpad', dirty: true, reason: 'Could not read Scratchpad' };
+        }
+      }
+      try {
+        await session.flush();
+      } catch {
+        return { label: 'Scratchpad', dirty: true, reason: 'Could not save Scratchpad' };
+      }
+      return evaluateScratchpadDirtyStatus(session.getSnapshot());
+    },
+  });
 
   // A focus request that arrives while the Scratchpad is still loading waits for the editor
   // to mount instead of being dropped.
