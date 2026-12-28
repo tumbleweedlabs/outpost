@@ -163,6 +163,12 @@ jobs:
             exit 1
           fi
           echo "Verified embedded version: $got"
+      - name: Install go-licenses
+        run: |
+          tools_dir="${RUNNER_TEMP}/go-tools"
+          mkdir -p "$tools_dir"
+          GOBIN="$tools_dir" go install github.com/google/go-licenses/v2@v2.0.1
+          echo "OUTPOST_GO_LICENSES_BIN=${tools_dir}/go-licenses" >> "$GITHUB_ENV"
       - name: Verify licenses and generated notices
         run: |
           make check-licenses

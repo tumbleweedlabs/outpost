@@ -1130,13 +1130,24 @@ test_ci_build_binaries_artifact_and_prebuilt_targets() {
     assert_contains "$contract_web_job" "npm --prefix web ci"
     assert_contains "$contract_web_job" "make ci-contract-web"
 
-    # contract-checks consumes ci-binaries and runs only prebuilt-artifact checks.
+    # contract-checks consumes ci-binaries, installs go-licenses once, and runs only prebuilt-artifact checks.
     assert_contains "$contract_job" "needs: [plan, build-binaries]"
     assert_contains "$contract_job" "actions/download-artifact@v8"
     assert_contains "$contract_job" "name: ci-binaries"
+    assert_contains "$contract_job" "github.com/google/go-licenses/v2@v2.0.1"
+    assert_contains "$contract_job" "OUTPOST_GO_LICENSES_BIN="
     assert_contains "$contract_job" "make ci-contract-artifacts OUTPOST_PREBUILT=1"
     assert_not_contains "$contract_job" "make ci-contract-checks"
     assert_not_contains "$contract_job" "make oasdiff"
+
+    # release.yml binaries job also installs go-licenses once and reuses it across check-licenses and check-notices.
+    local release_wf="$root/.github/workflows/release.yml"
+    local release_binaries_job
+    release_binaries_job=$(extract_job_block "$release_wf" "binaries")
+    assert_contains "$release_binaries_job" "github.com/google/go-licenses/v2@v2.0.1"
+    assert_contains "$release_binaries_job" "OUTPOST_GO_LICENSES_BIN="
+    assert_contains "$release_binaries_job" "make check-licenses"
+    assert_contains "$release_binaries_job" "make check-notices"
 
     # all-contract validates every split job strictly against plan outputs and stays fork-PR safe.
     assert_contains "$all_contract_job" "if: \${{ always() }}"
@@ -1246,11 +1257,11 @@ EOF
     assert_contains "$flake_out" "Flaky test: infra/e2e/1/10"
     assert_not_contains "$flake_out" "infra/build-binaries"
 
-    # Scrub MAKEFLAGS/MFLAGS/MAKEOVERRIDES/OUTPOST_PREBUILT so running this test
+    # Scrub MAKEFLAGS/MFLAGS/MAKEOVERRIDES/OUTPOST_PREBUILT/OUTPOST_GO_LICENSES_BIN so running this test
     # under `make ci-contract-checks OUTPOST_PREBUILT=1` cannot leak parent flags
     # into sub-make assertions.
     clean_make() {
-        env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u OUTPOST_PREBUILT make "$@"
+        env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u OUTPOST_PREBUILT -u OUTPOST_GO_LICENSES_BIN make "$@"
     }
 
     # Makefile default mode (no OUTPOST_PREBUILT) always builds from source.
@@ -1466,7 +1477,26 @@ PY
     ((status != 0)) || fail "verify-prebuilt-web should fail when bundle-modules.json is missing"
 
     printf '{"chunks":{},"modules":{}}\n' >"$tmp_dir/web/build/.vite/bundle-modules.json"
+    status=0
+    clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-web >/dev/null 2>&1 || status=$?
+    ((status != 0)) || fail "verify-prebuilt-web should fail when third-party-licenses.json is missing"
+
+    printf '[{"name":"react","version":"19.3.1","identifier":"MIT"}]\n' >"$tmp_dir/web/build/.vite/third-party-licenses.json"
     clean_make -f "$mf" -C "$tmp_dir" verify-prebuilt-web >/dev/null
+
+    # Makefile go-licenses targets reuse OUTPOST_GO_LICENSES_BIN when set and fall back to go run when unset.
+    local dry_lic_default dry_lic_prebuilt
+    dry_lic_default=$(clean_make -f "$mf" -n check-licenses)
+    assert_contains "$dry_lic_default" "go run github.com/google/go-licenses/v2@v2.0.1 check"
+
+    dry_lic_prebuilt=$(clean_make -f "$mf" -n check-licenses OUTPOST_GO_LICENSES_BIN=/tmp/fake-go-licenses)
+    assert_contains "$dry_lic_prebuilt" 'CGO_ENABLED=0 "/tmp/fake-go-licenses" check'
+    assert_contains "$dry_lic_prebuilt" 'CGO_ENABLED=0 GOFLAGS=-tags=webui "/tmp/fake-go-licenses" check'
+    assert_not_contains "$dry_lic_prebuilt" "go run github.com/google/go-licenses/v2@v2.0.1"
+
+    status=0
+    clean_make -f "$mf" -C "$tmp_dir" check-licenses-push-relay OUTPOST_GO_LICENSES_BIN="$tmp_dir/missing-go-licenses" >/dev/null 2>&1 || status=$?
+    ((status != 0)) || fail "check-licenses-push-relay should fail closed when OUTPOST_GO_LICENSES_BIN is missing"
 
     # Tar round-trip preserves executable bits and hidden web/build/.vite files.
     tar -C "$tmp_dir" -cf "$scratch/ci-binaries.tar" \
