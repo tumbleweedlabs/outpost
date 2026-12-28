@@ -2627,8 +2627,9 @@ exec ${JSON.stringify(process.execPath)} "$@"
       );
       expect(cliPass.status).toBe(0);
 
-      // Omitting --expected-cert-path when certs/certificate.pem does not exist fails loudly (m1)
-      const cliMissingExpectedCert = spawnSync(
+      // Omitting --expected-cert-path defaults to committed mobile/certs/certificate.pem,
+      // which rejects a bundle embedded with the test fixture cert (m1).
+      const cliDefaultProdCertMismatch = spawnSync(
         process.execPath,
         [
           SCRIPT_PATH,
@@ -2651,8 +2652,41 @@ exec ${JSON.stringify(process.execPath)} "$@"
         ],
         { encoding: 'utf8' },
       );
+      expect(cliDefaultProdCertMismatch.status).toBe(1);
+      expect(cliDefaultProdCertMismatch.stderr).toMatch(
+        /does not match expected certificate PEM/,
+      );
+
+      // Explicit nonexistent --expected-cert-path fails loudly instead of skipping cert verification.
+      const cliMissingExpectedCert = spawnSync(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--platform',
+          'ios',
+          '--variant',
+          'production',
+          '--ios-app-bundle',
+          dogfoodApp,
+          '--host-app-id',
+          'com.tumbleweedlabs.outpost',
+          '--host-variant',
+          'production',
+          '--dogfood-ota',
+          '--allow-test-ota-config',
+          '--expected-cert-path',
+          path.join(MOBILE_ROOT, 'certs', 'missing-certificate.pem'),
+          '--expected-git-sha',
+          SAMPLE_DOGFOOD_GIT_SHA,
+          '--expected-runtime-version',
+          SAMPLE_RUNTIME_FINGERPRINT,
+        ],
+        { encoding: 'utf8' },
+      );
       expect(cliMissingExpectedCert.status).toBe(1);
-      expect(cliMissingExpectedCert.stderr).toMatch(/certificate\.pem/i);
+      expect(cliMissingExpectedCert.stderr).toMatch(
+        /certificate not found at .*missing-certificate\.pem/,
+      );
 
       // Missing EXUpdates.bundle/fingerprint fails archive check
       fs.unlinkSync(path.join(dogfoodApp, 'EXUpdates.bundle', 'fingerprint'));
