@@ -41,6 +41,9 @@ const (
 	DefaultMaxMetadataBytes int64 = 64 << 10
 	// DefaultMaxAssetsPerPublish caps unique assets per publish.
 	DefaultMaxAssetsPerPublish = 500
+
+	shortEndpointDeadline = 30 * time.Second
+	bulkEndpointDeadline  = 10 * time.Minute
 )
 
 // ServerConfig configures the Expo Updates Protocol v1 HTTP server.
@@ -161,20 +164,49 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}, nil
 }
 
-// ServeHTTP dispatches incoming requests directly without ServeMux path-cleaning redirects.
+// ServeHTTP dispatches incoming requests directly without ServeMux path-cleaning redirects
+// and applies per-endpoint read/write deadlines via http.ResponseController.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rawPath := r.URL.EscapedPath()
 	switch {
 	case rawPath == "/healthz":
+		applyEndpointDeadlines(w, shortEndpointDeadline, shortEndpointDeadline)
 		s.handleHealthz(w, r)
 	case rawPath == "/api/manifest":
+		applyEndpointDeadlines(w, shortEndpointDeadline, shortEndpointDeadline)
 		s.handleManifest(w, r)
 	case rawPath == "/api/publish":
+		applyEndpointDeadlines(w, bulkEndpointDeadline, bulkEndpointDeadline)
 		s.handlePublish(w, r)
+	case rawPath == "/api/fingerprints":
+		applyEndpointDeadlines(w, shortEndpointDeadline, shortEndpointDeadline)
+		s.handleFingerprintsCollection(w, r)
+	case strings.HasPrefix(rawPath, "/api/fingerprints/"):
+		applyEndpointDeadlines(w, shortEndpointDeadline, shortEndpointDeadline)
+		s.handleFingerprintPlatform(w, r, strings.TrimPrefix(rawPath, "/api/fingerprints/"))
+	case rawPath == "/api/delivery-state":
+		applyEndpointDeadlines(w, shortEndpointDeadline, shortEndpointDeadline)
+		s.handleDeliveryStatesCollection(w, r)
+	case strings.HasPrefix(rawPath, "/api/delivery-state/"):
+		applyEndpointDeadlines(w, shortEndpointDeadline, shortEndpointDeadline)
+		s.handleDeliveryStatePlatform(w, r, strings.TrimPrefix(rawPath, "/api/delivery-state/"))
 	case strings.HasPrefix(rawPath, "/api/assets/"):
+		applyEndpointDeadlines(w, shortEndpointDeadline, bulkEndpointDeadline)
 		s.handleAsset(w, r, strings.TrimPrefix(rawPath, "/api/assets/"))
 	default:
+		applyEndpointDeadlines(w, shortEndpointDeadline, shortEndpointDeadline)
 		writeJSONError(w, http.StatusNotFound, "not_found", "endpoint not found")
+	}
+}
+
+func applyEndpointDeadlines(w http.ResponseWriter, readTimeout, writeTimeout time.Duration) {
+	rc := http.NewResponseController(w)
+	now := time.Now()
+	if readTimeout > 0 {
+		_ = rc.SetReadDeadline(now.Add(readTimeout))
+	}
+	if writeTimeout > 0 {
+		_ = rc.SetWriteDeadline(now.Add(writeTimeout))
 	}
 }
 
@@ -713,4 +745,393 @@ func writeJSONError(w http.ResponseWriter, status int, code, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(errorBody{Error: code, Message: msg})
+}
+
+func (s *Server) requireBearer(w http.ResponseWriter, r *http.Request) bool {
+	if s.authorizeBearer(r) {
+		return true
+	}
+	w.Header().Set("WWW-Authenticate", `Bearer realm="outpost-updates"`)
+	writeJSONError(w, http.StatusUnauthorized, "unauthorized", "invalid or missing bearer token")
+	return false
+}
+
+func decodeStrictJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) bool {
+	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
+		mt, _, err := mime.ParseMediaType(ct)
+		if err != nil || mt != "application/json" {
+			writeJSONError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
+			return false
+		}
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum allowed size")
+			return false
+		}
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "failed to decode request JSON")
+		return false
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "request body must contain a single JSON object")
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleFingerprintsCollection(w http.ResponseWriter, r *http.Request) {
+	if !s.requireBearer(w, r) {
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only GET and HEAD are supported")
+		return
+	}
+	fps, err := s.store.GetFingerprints(r.Context())
+	if err != nil {
+		s.logger.Error("get fingerprints failed", "err", err)
+		writeJSONError(w, http.StatusInternalServerError, "internal_error", "failed to load fingerprints")
+		return
+	}
+	if fps == nil {
+		fps = make(map[Platform]FingerprintRecord)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_ = json.NewEncoder(w).Encode(fps)
+}
+
+type putFingerprintPayload struct {
+	Platform       Platform `json:"platform,omitempty"`
+	Fingerprint    string   `json:"fingerprint"`
+	BuildNumber    int64    `json:"buildNumber"`
+	NativeGitSHA   string   `json:"nativeGitSha"`
+	UploadedAt     string   `json:"uploadedAt,omitempty"`
+	NativeSequence int64    `json:"nativeSequence"`
+}
+
+type putFingerprintResponse struct {
+	Status         string        `json:"status"`
+	Platform       Platform      `json:"platform"`
+	Fingerprint    string        `json:"fingerprint"`
+	BuildNumber    int64         `json:"buildNumber"`
+	NativeGitSHA   string        `json:"nativeGitSha"`
+	UploadedAt     time.Time     `json:"uploadedAt"`
+	NativeSequence int64         `json:"nativeSequence"`
+	DeliveryState  DeliveryState `json:"deliveryState"`
+	Deduplicated   bool          `json:"deduplicated,omitempty"`
+}
+
+func (s *Server) handleFingerprintPlatform(w http.ResponseWriter, r *http.Request, rawPlatform string) {
+	if !s.requireBearer(w, r) {
+		return
+	}
+	platform := Platform(rawPlatform)
+	if !platform.Valid() {
+		writeJSONError(w, http.StatusBadRequest, "invalid_platform", "platform must be ios or android")
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		rec, err := s.store.GetFingerprint(r.Context(), platform)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeJSONError(w, http.StatusNotFound, "not_found", "fingerprint not found for platform")
+				return
+			}
+			s.logger.Error("get fingerprint failed", "platform", platform, "err", err)
+			writeJSONError(w, http.StatusInternalServerError, "internal_error", "failed to load fingerprint")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodHead {
+			return
+		}
+		_ = json.NewEncoder(w).Encode(rec)
+
+	case http.MethodPut:
+		idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+		if idempotencyKey != "" && !ValidIdempotencyKey(idempotencyKey) {
+			writeJSONError(w, http.StatusBadRequest, "invalid_idempotency_key", "Idempotency-Key must be 1-128 chars of [A-Za-z0-9._:-]")
+			return
+		}
+
+		var body putFingerprintPayload
+		if !decodeStrictJSONBody(w, r, s.maxMetadataBytes, &body) {
+			return
+		}
+		if body.Platform != "" && body.Platform != platform {
+			writeJSONError(w, http.StatusBadRequest, "platform_mismatch", "body platform does not match URL path platform")
+			return
+		}
+		if !validRuntimeVersion(body.Fingerprint) {
+			writeJSONError(w, http.StatusBadRequest, "invalid_fingerprint", "fingerprint is required and must be a safe identifier")
+			return
+		}
+		if body.BuildNumber <= 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid_build_number", "buildNumber must be > 0")
+			return
+		}
+		if !ValidGitSHA(body.NativeGitSHA) {
+			writeJSONError(w, http.StatusBadRequest, "invalid_git_sha", "nativeGitSha must be a 40- or 64-char lowercase hex commit SHA")
+			return
+		}
+		if body.NativeSequence <= 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid_sequence", "nativeSequence must be > 0")
+			return
+		}
+
+		var uploadedAtPtr *time.Time
+		rawUploadedAt := strings.TrimSpace(body.UploadedAt)
+		if rawUploadedAt != "" {
+			parsed, err := time.Parse(time.RFC3339Nano, rawUploadedAt)
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid_uploaded_at", "uploadedAt must be RFC3339/ISO-8601")
+				return
+			}
+			utc := parsed.UTC()
+			if utc.After(s.now().UTC().Add(MaxFutureUploadedAtSkew)) {
+				writeJSONError(w, http.StatusBadRequest, "invalid_uploaded_at", "uploadedAt cannot be more than 15 minutes in the future")
+				return
+			}
+			uploadedAtPtr = &utc
+		}
+
+		res, err := s.store.PutFingerprint(r.Context(), PutFingerprintRequest{
+			Platform:       platform,
+			Fingerprint:    body.Fingerprint,
+			BuildNumber:    body.BuildNumber,
+			NativeGitSHA:   body.NativeGitSHA,
+			UploadedAt:     uploadedAtPtr,
+			RawUploadedAt:  rawUploadedAt,
+			NativeSequence: body.NativeSequence,
+			IdempotencyKey: idempotencyKey,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrStaleSequence):
+				writeJSONError(w, http.StatusConflict, "stale_sequence", err.Error())
+			case errors.Is(err, ErrRegressingBuildNumber):
+				writeJSONError(w, http.StatusConflict, "regressing_build_number", err.Error())
+			case errors.Is(err, ErrIdempotencyConflict):
+				writeJSONError(w, http.StatusConflict, "idempotency_conflict", err.Error())
+			default:
+				s.logger.Error("put fingerprint failed", "platform", platform, "err", err)
+				writeJSONError(w, http.StatusInternalServerError, "internal_error", "failed to persist fingerprint")
+			}
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(putFingerprintResponse{
+			Status:         "updated",
+			Platform:       res.Fingerprint.Platform,
+			Fingerprint:    res.Fingerprint.Fingerprint,
+			BuildNumber:    res.Fingerprint.BuildNumber,
+			NativeGitSHA:   res.Fingerprint.NativeGitSHA,
+			UploadedAt:     res.Fingerprint.UploadedAt,
+			NativeSequence: res.Fingerprint.NativeSequence,
+			DeliveryState:  res.DeliveryState,
+			Deduplicated:   res.Deduplicated,
+		})
+
+	default:
+		w.Header().Set("Allow", "GET, HEAD, PUT")
+		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only GET, HEAD, and PUT are supported")
+	}
+}
+
+func (s *Server) handleDeliveryStatesCollection(w http.ResponseWriter, r *http.Request) {
+	if !s.requireBearer(w, r) {
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only GET and HEAD are supported")
+		return
+	}
+	states, err := s.store.GetDeliveryStates(r.Context())
+	if err != nil {
+		s.logger.Error("get delivery states failed", "err", err)
+		writeJSONError(w, http.StatusInternalServerError, "internal_error", "failed to load delivery states")
+		return
+	}
+	if states == nil {
+		states = make(map[Platform]DeliveryState)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_ = json.NewEncoder(w).Encode(states)
+}
+
+type putDeliveryStatePayload struct {
+	Platform            Platform     `json:"platform,omitempty"`
+	LastDeliveredGitSHA string       `json:"lastDeliveredGitSha"`
+	LastDeliveredKind   DeliveryKind `json:"lastDeliveredKind"`
+	DeliverySequence    int64        `json:"deliverySequence"`
+	RuntimeVersion      string       `json:"runtimeVersion,omitempty"`
+	UpdateID            string       `json:"updateId,omitempty"`
+	BuildNumber         int64        `json:"buildNumber,omitempty"`
+	UpdatedAt           string       `json:"updatedAt,omitempty"`
+}
+
+type putDeliveryStateResponse struct {
+	Status              string       `json:"status"`
+	Platform            Platform     `json:"platform"`
+	LastDeliveredGitSHA string       `json:"lastDeliveredGitSha"`
+	LastDeliveredKind   DeliveryKind `json:"lastDeliveredKind"`
+	DeliverySequence    int64        `json:"deliverySequence"`
+	RuntimeVersion      string       `json:"runtimeVersion,omitempty"`
+	UpdateID            string       `json:"updateId,omitempty"`
+	BuildNumber         int64        `json:"buildNumber,omitempty"`
+	UpdatedAt           time.Time    `json:"updatedAt"`
+	Deduplicated        bool         `json:"deduplicated,omitempty"`
+}
+
+func (s *Server) handleDeliveryStatePlatform(w http.ResponseWriter, r *http.Request, rawPlatform string) {
+	if !s.requireBearer(w, r) {
+		return
+	}
+	platform := Platform(rawPlatform)
+	if !platform.Valid() {
+		writeJSONError(w, http.StatusBadRequest, "invalid_platform", "platform must be ios or android")
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		rec, err := s.store.GetDeliveryState(r.Context(), platform)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeJSONError(w, http.StatusNotFound, "not_found", "delivery state not found for platform")
+				return
+			}
+			s.logger.Error("get delivery state failed", "platform", platform, "err", err)
+			writeJSONError(w, http.StatusInternalServerError, "internal_error", "failed to load delivery state")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodHead {
+			return
+		}
+		_ = json.NewEncoder(w).Encode(rec)
+
+	case http.MethodPut:
+		idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+		if idempotencyKey != "" && !ValidIdempotencyKey(idempotencyKey) {
+			writeJSONError(w, http.StatusBadRequest, "invalid_idempotency_key", "Idempotency-Key must be 1-128 chars of [A-Za-z0-9._:-]")
+			return
+		}
+
+		var body putDeliveryStatePayload
+		if !decodeStrictJSONBody(w, r, s.maxMetadataBytes, &body) {
+			return
+		}
+		if body.Platform != "" && body.Platform != platform {
+			writeJSONError(w, http.StatusBadRequest, "platform_mismatch", "body platform does not match URL path platform")
+			return
+		}
+		if !ValidGitSHA(body.LastDeliveredGitSHA) {
+			writeJSONError(w, http.StatusBadRequest, "invalid_git_sha", "lastDeliveredGitSha must be a 40- or 64-char lowercase hex commit SHA")
+			return
+		}
+		if !body.LastDeliveredKind.Valid() {
+			writeJSONError(w, http.StatusBadRequest, "invalid_delivery_kind", "lastDeliveredKind must be ota or native")
+			return
+		}
+		if body.DeliverySequence <= 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid_sequence", "deliverySequence must be > 0")
+			return
+		}
+		if body.RuntimeVersion != "" && !validRuntimeVersion(body.RuntimeVersion) {
+			writeJSONError(w, http.StatusBadRequest, "invalid_runtime_version", "runtimeVersion must be a safe identifier")
+			return
+		}
+		if body.UpdateID != "" && !ValidUUID(body.UpdateID) {
+			writeJSONError(w, http.StatusBadRequest, "invalid_update_id", "updateId must be a valid UUID")
+			return
+		}
+		if body.BuildNumber < 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid_build_number", "buildNumber must be >= 0")
+			return
+		}
+
+		var updatedAtPtr *time.Time
+		rawUpdatedAt := strings.TrimSpace(body.UpdatedAt)
+		if rawUpdatedAt != "" {
+			parsed, err := time.Parse(time.RFC3339Nano, rawUpdatedAt)
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid_updated_at", "updatedAt must be RFC3339/ISO-8601")
+				return
+			}
+			utc := parsed.UTC()
+			updatedAtPtr = &utc
+		}
+
+		res, err := s.store.PutDeliveryState(r.Context(), PutDeliveryStateRequest{
+			Platform:            platform,
+			LastDeliveredGitSHA: body.LastDeliveredGitSHA,
+			LastDeliveredKind:   body.LastDeliveredKind,
+			DeliverySequence:    body.DeliverySequence,
+			RuntimeVersion:      body.RuntimeVersion,
+			UpdateID:            body.UpdateID,
+			BuildNumber:         body.BuildNumber,
+			UpdatedAt:           updatedAtPtr,
+			RawUpdatedAt:        rawUpdatedAt,
+			IdempotencyKey:      idempotencyKey,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrStaleSequence):
+				writeJSONError(w, http.StatusConflict, "stale_sequence", err.Error())
+			case errors.Is(err, ErrIdempotencyConflict):
+				writeJSONError(w, http.StatusConflict, "idempotency_conflict", err.Error())
+			default:
+				s.logger.Error("put delivery state failed", "platform", platform, "err", err)
+				writeJSONError(w, http.StatusInternalServerError, "internal_error", "failed to persist delivery state")
+			}
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(putDeliveryStateResponse{
+			Status:              "updated",
+			Platform:            res.DeliveryState.Platform,
+			LastDeliveredGitSHA: res.DeliveryState.LastDeliveredGitSHA,
+			LastDeliveredKind:   res.DeliveryState.LastDeliveredKind,
+			DeliverySequence:    res.DeliveryState.DeliverySequence,
+			RuntimeVersion:      res.DeliveryState.RuntimeVersion,
+			UpdateID:            res.DeliveryState.UpdateID,
+			BuildNumber:         res.DeliveryState.BuildNumber,
+			UpdatedAt:           res.DeliveryState.UpdatedAt,
+			Deduplicated:        res.Deduplicated,
+		})
+
+	default:
+		w.Header().Set("Allow", "GET, HEAD, PUT")
+		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only GET, HEAD, and PUT are supported")
+	}
 }

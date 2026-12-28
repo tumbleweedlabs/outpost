@@ -45,6 +45,22 @@ func TestUpdatesImportBoundaries(t *testing.T) {
 		}
 	})
 
+	t.Run("cmd/outpost-updates only imports Go stdlib and internal/updates", func(t *testing.T) {
+		t.Parallel()
+		self := outpostModulePrefix + "cmd/outpost-updates"
+		allowed := outpostModulePrefix + "internal/updates"
+		deps := goListDeps(t, self)
+		for _, dep := range deps {
+			if dep == self || dep == allowed {
+				continue
+			}
+			first, _, _ := strings.Cut(dep, "/")
+			if strings.Contains(first, ".") {
+				t.Errorf("cmd/outpost-updates must only import Go stdlib and internal/updates, found %s", dep)
+			}
+		}
+	})
+
 	t.Run("cmd/outpost never imports internal/updates", func(t *testing.T) {
 		t.Parallel()
 		deps := goListDeps(t, outpostModulePrefix+"cmd/outpost")
