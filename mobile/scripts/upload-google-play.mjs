@@ -7,6 +7,95 @@ import { pathToFileURL } from 'node:url';
 export const RETRYABLE_HTTP_STATUSES = Object.freeze([408, 429, 500, 502, 503, 504]);
 const RETRYABLE_STATUS_SET = new Set(RETRYABLE_HTTP_STATUSES);
 
+export const PLAY_UPLOAD_CHANNELS = Object.freeze(['dogfood', 'release']);
+export const DOGFOOD_PLAY_TRACK = 'internal';
+export const FORBIDDEN_RELEASE_PLAY_TRACKS = Object.freeze(['internal', 'production', 'beta']);
+export const PLAY_RELEASE_STATUSES = Object.freeze(['completed', 'draft']);
+
+const INVALID_TRACK_CHARS_PATTERN = /[\u0000-\u001f\u007f/\\?#%]/;
+
+function assertValidTrackName(track, label = 'Google Play track') {
+  if (typeof track !== 'string' || track.length === 0) {
+    throw new Error(`Missing required ${label}.`);
+  }
+  if (track.trim() !== track) {
+    throw new Error(`Invalid ${label} "${track}": must not have leading or trailing whitespace.`);
+  }
+  if (INVALID_TRACK_CHARS_PATTERN.test(track) || track.includes('..')) {
+    throw new Error(`Invalid ${label} "${track}": contains forbidden path or control characters.`);
+  }
+}
+
+export function validateGooglePlayReleaseStatus(releaseStatus) {
+  if (typeof releaseStatus !== 'string' || !PLAY_RELEASE_STATUSES.includes(releaseStatus)) {
+    throw new Error(
+      `Invalid Google Play releaseStatus "${String(releaseStatus)}": expected "completed" or "draft".`,
+    );
+  }
+  return releaseStatus;
+}
+
+export function validateGooglePlayChannelTrack({ channel, track, allowedReleaseTracks } = {}) {
+  if (typeof channel !== 'string' || !PLAY_UPLOAD_CHANNELS.includes(channel)) {
+    throw new Error(
+      `Invalid Google Play upload channel "${String(channel)}": expected "dogfood" or "release".`,
+    );
+  }
+
+  assertValidTrackName(track, 'Google Play track');
+
+  const loweredTrack = track.toLowerCase();
+  if (loweredTrack === 'production') {
+    throw new Error(
+      `Refusing forbidden Google Play "production" track (channel="${channel}", track="${track}").`,
+    );
+  }
+  if (loweredTrack === 'beta') {
+    throw new Error(
+      `Refusing forbidden Google Play Open Testing "beta" track (channel="${channel}", track="${track}"); use "internal" for dogfood or a Closed Testing RC track for release.`,
+    );
+  }
+
+  if (channel === 'dogfood') {
+    if (track !== DOGFOOD_PLAY_TRACK) {
+      throw new Error(
+        `Channel "dogfood" only allows Google Play track "${DOGFOOD_PLAY_TRACK}" (got "${track}").`,
+      );
+    }
+    return { channel, track };
+  }
+
+  if (loweredTrack === DOGFOOD_PLAY_TRACK) {
+    throw new Error(
+      `Refusing Google Play track "${track}" for channel "release": "${DOGFOOD_PLAY_TRACK}" is reserved strictly for dogfood builds; configure a Closed Testing RC track such as "alpha".`,
+    );
+  }
+
+  if (allowedReleaseTracks !== undefined) {
+    if (!Array.isArray(allowedReleaseTracks) || allowedReleaseTracks.length === 0) {
+      throw new Error(
+        'Configured release Closed Testing track allowlist must be a non-empty array of track names.',
+      );
+    }
+    for (const candidate of allowedReleaseTracks) {
+      assertValidTrackName(candidate, 'configured release track allowlist entry');
+      const loweredCandidate = candidate.toLowerCase();
+      if (FORBIDDEN_RELEASE_PLAY_TRACKS.includes(loweredCandidate)) {
+        throw new Error(
+          `Configured release track allowlist cannot contain forbidden track "${candidate}".`,
+        );
+      }
+    }
+    if (!allowedReleaseTracks.includes(track)) {
+      throw new Error(
+        `Google Play track "${track}" is not in the configured release Closed Testing track allowlist (${allowedReleaseTracks.join(', ')}).`,
+      );
+    }
+  }
+
+  return { channel, track };
+}
+
 export function parseRetryAfterMs(headerValue, nowMs = Date.now(), maxDelayMs = 60_000) {
   if (!headerValue || typeof headerValue !== 'string') {
     return null;
@@ -207,7 +296,9 @@ export async function uploadBundleToGooglePlay({
   serviceAccountPath,
   packageName,
   aabPath,
+  channel,
   track,
+  allowedReleaseTracks,
   releaseStatus,
   appVersion,
   expectedVersionCode,
@@ -220,9 +311,8 @@ export async function uploadBundleToGooglePlay({
   log = (msg) => console.log(msg),
   warn = (msg) => console.error(msg),
 }) {
-  if (track !== 'internal') {
-    throw new Error(`Refusing non-internal Google Play track "${track}"`);
-  }
+  validateGooglePlayChannelTrack({ channel, track, allowedReleaseTracks });
+  validateGooglePlayReleaseStatus(releaseStatus);
 
   const sa = JSON.parse(fs.readFileSync(serviceAccountPath, 'utf8'));
   if (!sa.client_email || !sa.private_key) {
@@ -435,61 +525,168 @@ export async function uploadBundleToGooglePlay({
   }
 
   log(
-    `release-android.sh: uploaded ${packageName} ${appVersion} (${uploadedVersionCode}) to Google Play ${track} track (status=${releaseStatus}).`,
+    `release-android.sh: uploaded ${packageName} ${appVersion} (${uploadedVersionCode}) to Google Play ${track} track (channel=${channel}, status=${releaseStatus}).`,
   );
   return {
     editId,
     packageName,
     appVersion,
     versionCode: uploadedVersionCode,
+    channel,
     track,
     releaseStatus,
   };
+}
+
+function usage() {
+  return [
+    'Usage:',
+    '  upload-google-play.mjs --service-account <path> --package-name <id> --aab <path> \\',
+    '    --channel <dogfood|release> --track <track> [--allowed-release-track <track>] \\',
+    '    --release-status <completed|draft> --app-version <version> --expected-version-code <int>',
+    '  upload-google-play.mjs --validate-only --channel <dogfood|release> --track <track> \\',
+    '    [--allowed-release-track <track>] [--release-status <completed|draft>]',
+    '',
+    'Channel-to-track allowlist:',
+    '  dogfood -> internal (strictly)',
+    '  release -> configured Closed Testing RC track (e.g. alpha; forbids internal, beta, and production)',
+  ].join('\n');
+}
+
+function parseCliArgs(argv) {
+  const opts = {
+    validateOnly: false,
+    help: false,
+    allowedReleaseTracks: undefined,
+  };
+  const singleValueFlags = {
+    '--service-account': 'serviceAccountPath',
+    '--package-name': 'packageName',
+    '--aab': 'aabPath',
+    '--channel': 'channel',
+    '--track': 'track',
+    '--release-status': 'releaseStatus',
+    '--app-version': 'appVersion',
+    '--expected-version-code': 'expectedVersionCode',
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') {
+      opts.help = true;
+      continue;
+    }
+    if (arg === '--validate-only') {
+      opts.validateOnly = true;
+      continue;
+    }
+
+    const eqIndex = arg.indexOf('=');
+    const flag = eqIndex >= 0 ? arg.slice(0, eqIndex) : arg;
+    const inlineValue = eqIndex >= 0 ? arg.slice(eqIndex + 1) : undefined;
+
+    if (flag === '--allowed-release-track') {
+      let value = inlineValue;
+      if (value === undefined) {
+        if (i + 1 >= argv.length || argv[i + 1].startsWith('--')) {
+          throw new Error('Missing value for --allowed-release-track');
+        }
+        value = argv[i + 1];
+        i += 1;
+      }
+      if (!opts.allowedReleaseTracks) {
+        opts.allowedReleaseTracks = [];
+      }
+      opts.allowedReleaseTracks.push(value);
+      continue;
+    }
+
+    const prop = singleValueFlags[flag];
+    if (prop) {
+      if (opts[prop] !== undefined) {
+        throw new Error(`Duplicate argument: ${flag}`);
+      }
+      let value = inlineValue;
+      if (value === undefined) {
+        if (i + 1 >= argv.length || argv[i + 1].startsWith('--')) {
+          throw new Error(`Missing value for ${flag}`);
+        }
+        value = argv[i + 1];
+        i += 1;
+      }
+      opts[prop] = value;
+      continue;
+    }
+
+    throw new Error(`Unexpected argument: ${arg}`);
+  }
+
+  return opts;
 }
 
 const isMainModule =
   process.argv[1] && pathToFileURL(fs.realpathSync(process.argv[1])).href === import.meta.url;
 
 async function main() {
-  const [
-    serviceAccountPath,
-    packageName,
-    aabPath,
-    track,
-    releaseStatus,
-    appVersion,
-    expectedVersionCode,
-  ] = process.argv.slice(2);
+  let opts;
+  try {
+    opts = parseCliArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    console.error(usage());
+    process.exit(2);
+  }
 
-  if (
-    !serviceAccountPath ||
-    !packageName ||
-    !aabPath ||
-    !track ||
-    !releaseStatus ||
-    !appVersion ||
-    !expectedVersionCode
-  ) {
-    console.error(
-      'Usage: upload-google-play.mjs <serviceAccountPath> <packageName> <aabPath> <track> <releaseStatus> <appVersion> <expectedVersionCode>',
-    );
+  if (opts.help) {
+    console.log(usage());
+    return;
+  }
+
+  if (opts.validateOnly) {
+    validateGooglePlayChannelTrack({
+      channel: opts.channel,
+      track: opts.track,
+      allowedReleaseTracks: opts.allowedReleaseTracks,
+    });
+    if (opts.releaseStatus !== undefined) {
+      validateGooglePlayReleaseStatus(opts.releaseStatus);
+    }
+    return;
+  }
+
+  const requiredFlags = [
+    ['--service-account', opts.serviceAccountPath],
+    ['--package-name', opts.packageName],
+    ['--aab', opts.aabPath],
+    ['--channel', opts.channel],
+    ['--track', opts.track],
+    ['--release-status', opts.releaseStatus],
+    ['--app-version', opts.appVersion],
+    ['--expected-version-code', opts.expectedVersionCode],
+  ];
+  const missing = requiredFlags.filter(([, value]) => value === undefined).map(([flag]) => flag);
+  if (missing.length > 0) {
+    console.error(`Missing required option(s): ${missing.join(', ')}`);
+    console.error(usage());
     process.exit(2);
   }
 
   await uploadBundleToGooglePlay({
-    serviceAccountPath,
-    packageName,
-    aabPath,
-    track,
-    releaseStatus,
-    appVersion,
-    expectedVersionCode,
+    serviceAccountPath: opts.serviceAccountPath,
+    packageName: opts.packageName,
+    aabPath: opts.aabPath,
+    channel: opts.channel,
+    track: opts.track,
+    allowedReleaseTracks: opts.allowedReleaseTracks,
+    releaseStatus: opts.releaseStatus,
+    appVersion: opts.appVersion,
+    expectedVersionCode: opts.expectedVersionCode,
   });
 }
 
 if (isMainModule) {
   main().catch((err) => {
-    console.error(err);
+    console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   });
 }

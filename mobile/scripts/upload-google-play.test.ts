@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,6 +8,8 @@ import path from 'node:path';
 import {
   parseRetryAfterMs,
   uploadBundleToGooglePlay,
+  validateGooglePlayChannelTrack,
+  validateGooglePlayReleaseStatus,
 } from './upload-google-play.mjs';
 
 interface MockResponseInit {
@@ -122,6 +125,7 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
       serviceAccountPath,
       packageName: 'org.tumbleweedlabs.outpost',
       aabPath,
+      channel: 'dogfood',
       track: 'internal',
       releaseStatus: 'completed',
       appVersion: '0.1.0-beta.8',
@@ -141,6 +145,7 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
       packageName: 'org.tumbleweedlabs.outpost',
       appVersion: '0.1.0-beta.8',
       versionCode: '29972276',
+      channel: 'dogfood',
       track: 'internal',
       releaseStatus: 'completed',
     });
@@ -148,7 +153,7 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
     expect(delays).toEqual([2_000, 4_000]);
     expect(warnings).toHaveLength(2);
     expect(logs).toEqual([
-      'release-android.sh: uploaded org.tumbleweedlabs.outpost 0.1.0-beta.8 (29972276) to Google Play internal track (status=completed).',
+      'release-android.sh: uploaded org.tumbleweedlabs.outpost 0.1.0-beta.8 (29972276) to Google Play internal track (channel=dogfood, status=completed).',
     ]);
     expect(calls).toHaveLength(7);
   });
@@ -200,6 +205,7 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
       serviceAccountPath,
       packageName: 'org.tumbleweedlabs.outpost',
       aabPath,
+      channel: 'dogfood',
       track: 'internal',
       releaseStatus: 'completed',
       appVersion: '0.1.0-beta.8',
@@ -259,6 +265,7 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
         serviceAccountPath,
         packageName: 'org.tumbleweedlabs.outpost',
         aabPath,
+        channel: 'dogfood',
         track: 'internal',
         releaseStatus: 'completed',
         appVersion: '0.1.0-beta.8',
@@ -299,6 +306,7 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
         serviceAccountPath,
         packageName: 'org.tumbleweedlabs.outpost',
         aabPath,
+        channel: 'dogfood',
         track: 'internal',
         releaseStatus: 'completed',
         appVersion: '0.1.0-beta.8',
@@ -316,20 +324,186 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
     expect(delays).toEqual([9_000]);
   });
 
-  it('refuses non-internal tracks before making any network calls', async () => {
-    const fetchImpl = jest.fn();
-    await expect(
-      uploadBundleToGooglePlay({
-        serviceAccountPath,
-        packageName: 'org.tumbleweedlabs.outpost',
-        aabPath,
-        track: 'production',
-        releaseStatus: 'completed',
-        appVersion: '0.1.0-beta.8',
-        expectedVersionCode: '29972276',
-        fetchImpl: fetchImpl as unknown as typeof globalThis.fetch,
+  it('enforces the channel-to-track allowlist and rejects forbidden or mismatched pairs before any network calls', async () => {
+    expect(validateGooglePlayChannelTrack({ channel: 'dogfood', track: 'internal' })).toEqual({
+      channel: 'dogfood',
+      track: 'internal',
+    });
+    expect(validateGooglePlayChannelTrack({ channel: 'release', track: 'alpha' })).toEqual({
+      channel: 'release',
+      track: 'alpha',
+    });
+    expect(
+      validateGooglePlayChannelTrack({
+        channel: 'release',
+        track: 'release-candidates',
+        allowedReleaseTracks: ['release-candidates'],
       }),
-    ).rejects.toThrow(/Refusing non-internal Google Play track "production"/);
+    ).toEqual({
+      channel: 'release',
+      track: 'release-candidates',
+    });
+    expect(validateGooglePlayReleaseStatus('completed')).toBe('completed');
+    expect(validateGooglePlayReleaseStatus('draft')).toBe('draft');
+
+    const rejectedCases: {
+      readonly label: string;
+      readonly channel: unknown;
+      readonly track: unknown;
+      readonly allowedReleaseTracks?: readonly string[];
+      readonly releaseStatus?: string;
+      readonly pattern: RegExp;
+    }[] = [
+      {
+        label: 'dogfood -> production',
+        channel: 'dogfood',
+        track: 'production',
+        pattern: /production/i,
+      },
+      {
+        label: 'release -> production',
+        channel: 'release',
+        track: 'production',
+        pattern: /production/i,
+      },
+      {
+        label: 'release -> Production (case-insensitive)',
+        channel: 'release',
+        track: 'Production',
+        pattern: /production/i,
+      },
+      {
+        label: 'release -> production even if placed in allowedReleaseTracks',
+        channel: 'release',
+        track: 'production',
+        allowedReleaseTracks: ['production'],
+        pattern: /production/i,
+      },
+      {
+        label: 'release -> beta (open testing)',
+        channel: 'release',
+        track: 'beta',
+        pattern: /beta/i,
+      },
+      {
+        label: 'dogfood -> beta',
+        channel: 'dogfood',
+        track: 'beta',
+        pattern: /beta/i,
+      },
+      {
+        label: 'release -> internal',
+        channel: 'release',
+        track: 'internal',
+        pattern: /internal/i,
+      },
+      {
+        label: 'release -> Internal (case-insensitive)',
+        channel: 'release',
+        track: 'Internal',
+        pattern: /internal/i,
+      },
+      {
+        label: 'release -> internal even if placed in allowedReleaseTracks',
+        channel: 'release',
+        track: 'internal',
+        allowedReleaseTracks: ['internal'],
+        pattern: /internal/i,
+      },
+      {
+        label: 'dogfood -> alpha',
+        channel: 'dogfood',
+        track: 'alpha',
+        pattern: /dogfood.*internal/i,
+      },
+      {
+        label: 'dogfood -> custom closed testing track',
+        channel: 'dogfood',
+        track: 'release-candidates',
+        pattern: /dogfood.*internal/i,
+      },
+      {
+        label: 'missing channel',
+        channel: undefined,
+        track: 'internal',
+        pattern: /channel/i,
+      },
+      {
+        label: 'empty channel',
+        channel: '',
+        track: 'internal',
+        pattern: /channel/i,
+      },
+      {
+        label: 'unknown channel (development)',
+        channel: 'development',
+        track: 'internal',
+        pattern: /channel/i,
+      },
+      {
+        label: 'missing track for release',
+        channel: 'release',
+        track: '',
+        pattern: /track/i,
+      },
+      {
+        label: 'missing track for dogfood',
+        channel: 'dogfood',
+        track: '',
+        pattern: /track/i,
+      },
+      {
+        label: 'untrimmed track',
+        channel: 'dogfood',
+        track: ' internal ',
+        pattern: /track/i,
+      },
+      {
+        label: 'path traversal track',
+        channel: 'release',
+        track: '../production',
+        pattern: /track/i,
+      },
+      {
+        label: 'release track not in configured allowlist',
+        channel: 'release',
+        track: 'alpha',
+        allowedReleaseTracks: ['release-candidates'],
+        pattern: /allowlist/i,
+      },
+      {
+        label: 'empty configured allowlist',
+        channel: 'release',
+        track: 'alpha',
+        allowedReleaseTracks: [],
+        pattern: /allowlist/i,
+      },
+      {
+        label: 'invalid releaseStatus',
+        channel: 'release',
+        track: 'alpha',
+        releaseStatus: 'inProgress',
+        pattern: /releaseStatus|status/i,
+      },
+    ];
+
+    const fetchImpl = jest.fn();
+    for (const tc of rejectedCases) {
+      await expect(
+        uploadBundleToGooglePlay({
+          serviceAccountPath,
+          packageName: 'org.tumbleweedlabs.outpost',
+          aabPath,
+          channel: tc.channel as 'dogfood' | 'release',
+          track: tc.track as string,
+          allowedReleaseTracks: tc.allowedReleaseTracks,
+          releaseStatus: tc.releaseStatus ?? 'completed',
+          appVersion: '0.1.0-beta.8',
+          expectedVersionCode: '29972276',
+          fetchImpl: fetchImpl as unknown as typeof globalThis.fetch,
+        }),
+      ).rejects.toThrow(tc.pattern);
+    }
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -382,6 +556,7 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
       serviceAccountPath,
       packageName: 'org.tumbleweedlabs.outpost',
       aabPath,
+      channel: 'dogfood',
       track: 'internal',
       releaseStatus: 'completed',
       appVersion: '0.1.0-beta.9',
@@ -439,6 +614,7 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
       serviceAccountPath,
       packageName: 'org.tumbleweedlabs.outpost',
       aabPath,
+      channel: 'dogfood',
       track: 'internal',
       releaseStatus: 'completed',
       appVersion: '0.1.0-beta.9',
@@ -497,6 +673,7 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
         serviceAccountPath,
         packageName: 'org.tumbleweedlabs.outpost',
         aabPath,
+        channel: 'dogfood',
         track: 'internal',
         releaseStatus: 'completed',
         appVersion: '0.1.0-beta.9',
@@ -510,5 +687,184 @@ describe('mobile/scripts/upload-google-play.mjs', () => {
     ).rejects.toThrow(/Failed to commit Play edit \(503\): UNAVAILABLE/);
 
     expect(commitAttempts).toBe(3);
+  });
+
+  it('uploads formal release builds to a configured Closed Testing RC track with draft status passthrough and commit retry verification', async () => {
+    let editCounter = 0;
+    let commitAttempts = 0;
+    let putTrackBody: Record<string, unknown> | null = null;
+    const deletedEdits: string[] = [];
+
+    const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target === 'https://oauth2.googleapis.com/token') {
+        return makeResponse({ status: 200, body: { access_token: 'tok-rc' } });
+      }
+      if (target.endsWith('/edits') && init?.method === 'POST') {
+        editCounter += 1;
+        return makeResponse({ status: 200, body: { id: `edit-${editCounter}` } });
+      }
+      if (target.includes('/edits/edit-1/bundles?uploadType=media')) {
+        return makeResponse({ status: 200, body: { versionCode: 40000101 } });
+      }
+      if (target.endsWith('/edits/edit-1/tracks/release-candidates') && init?.method === 'PUT') {
+        putTrackBody = JSON.parse(String(init.body));
+        return makeResponse({ status: 200, body: {} });
+      }
+      if (target.endsWith('/edits/edit-1:commit') && init?.method === 'POST') {
+        commitAttempts += 1;
+        if (commitAttempts === 1) {
+          return makeResponse({ status: 503, body: 'UNAVAILABLE' });
+        }
+        return makeResponse({ status: 400, body: 'Edit already committed' });
+      }
+      if (target.endsWith('/edits/edit-2/tracks/release-candidates') && init?.method === 'GET') {
+        return makeResponse({
+          status: 200,
+          body: {
+            track: 'release-candidates',
+            releases: [{ status: 'draft', versionCodes: ['40000101'] }],
+          },
+        });
+      }
+      if (target.endsWith('/edits/edit-2') && init?.method === 'DELETE') {
+        deletedEdits.push('edit-2');
+        return makeResponse({ status: 204, body: '' });
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${target}`);
+    }) as typeof globalThis.fetch;
+
+    const logs: string[] = [];
+    const result = await uploadBundleToGooglePlay({
+      serviceAccountPath,
+      packageName: 'com.tumbleweedlabs.outpost',
+      aabPath,
+      channel: 'release',
+      track: 'release-candidates',
+      allowedReleaseTracks: ['release-candidates'],
+      releaseStatus: 'draft',
+      appVersion: '1.2.0-rc.1',
+      expectedVersionCode: '40000101',
+      fetchImpl,
+      sleep: async () => {},
+      log: (msg) => logs.push(msg),
+      warn: () => {},
+    });
+
+    expect(putTrackBody).toEqual({
+      track: 'release-candidates',
+      releases: [
+        {
+          name: '1.2.0-rc.1 (40000101)',
+          versionCodes: ['40000101'],
+          status: 'draft',
+        },
+      ],
+    });
+    expect(result).toEqual({
+      editId: 'edit-1',
+      packageName: 'com.tumbleweedlabs.outpost',
+      appVersion: '1.2.0-rc.1',
+      versionCode: '40000101',
+      channel: 'release',
+      track: 'release-candidates',
+      releaseStatus: 'draft',
+    });
+    expect(deletedEdits).toEqual(['edit-2']);
+    expect(logs).toEqual([
+      'release-android.sh: uploaded com.tumbleweedlabs.outpost 1.2.0-rc.1 (40000101) to Google Play release-candidates track (channel=release, status=draft).',
+    ]);
+  });
+
+  it('validates channel, track, allowlist, and status via CLI flags and rejects missing or legacy positional args', () => {
+    const scriptPath = path.resolve(__dirname, 'upload-google-play.mjs');
+    const runCli = (args: string[]) =>
+      spawnSync(process.execPath, [scriptPath, ...args], { encoding: 'utf8' });
+
+    const okDogfood = runCli([
+      '--validate-only',
+      '--channel',
+      'dogfood',
+      '--track',
+      'internal',
+      '--release-status',
+      'completed',
+    ]);
+    expect(okDogfood.status).toBe(0);
+
+    const okRelease = runCli([
+      '--validate-only',
+      '--channel',
+      'release',
+      '--track',
+      'alpha',
+      '--allowed-release-track',
+      'alpha',
+      '--release-status',
+      'draft',
+    ]);
+    expect(okRelease.status).toBe(0);
+
+    const badReleaseInternal = runCli([
+      '--validate-only',
+      '--channel',
+      'release',
+      '--track',
+      'internal',
+      '--release-status',
+      'completed',
+    ]);
+    expect(badReleaseInternal.status).toBe(1);
+    expect(badReleaseInternal.stderr).toMatch(/internal/i);
+
+    const badProduction = runCli([
+      '--validate-only',
+      '--channel',
+      'release',
+      '--track',
+      'production',
+      '--release-status',
+      'completed',
+    ]);
+    expect(badProduction.status).toBe(1);
+    expect(badProduction.stderr).toMatch(/production/i);
+
+    const badDogfoodAlpha = runCli([
+      '--validate-only',
+      '--channel',
+      'dogfood',
+      '--track',
+      'alpha',
+      '--release-status',
+      'completed',
+    ]);
+    expect(badDogfoodAlpha.status).toBe(1);
+    expect(badDogfoodAlpha.stderr).toMatch(/dogfood/i);
+
+    const badAllowlistMismatch = runCli([
+      '--validate-only',
+      '--channel',
+      'release',
+      '--track',
+      'alpha',
+      '--allowed-release-track',
+      'release-candidates',
+      '--release-status',
+      'completed',
+    ]);
+    expect(badAllowlistMismatch.status).toBe(1);
+    expect(badAllowlistMismatch.stderr).toMatch(/allowlist/i);
+
+    const legacyPositional = runCli([
+      serviceAccountPath,
+      'com.tumbleweedlabs.outpost',
+      aabPath,
+      'internal',
+      'completed',
+      '1.0.0',
+      '40000101',
+    ]);
+    expect(legacyPositional.status).toBe(2);
+    expect(legacyPositional.stderr).toMatch(/--channel/);
   });
 });
