@@ -3378,5 +3378,84 @@ with zipfile.ZipFile(out, 'w') as zf:
       });
       expect(leakedReleaseErrs.some((e) => e.includes('fingerprint'))).toBe(true);
     });
+
+    it('reads binary Info.plist and Expo.plist compiled inside real Xcode .app archives', () => {
+      if (process.platform !== 'darwin') {
+        return;
+      }
+      const tmp = makeTempDir('outpost-bplist-archive-');
+      const prodIdentity = resolveIdentity(manifest, 'production', {});
+      const appDir = path.join(tmp, 'Outpost.app');
+      fs.mkdirSync(path.join(appDir, 'EXConstants.bundle'), { recursive: true });
+      fs.mkdirSync(path.join(appDir, 'EXUpdates.bundle'), { recursive: true });
+
+      const infoXmlPath = path.join(appDir, 'Info.plist');
+      fs.writeFileSync(
+        infoXmlPath,
+        `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>OutpostBuildChannel</key><string>dogfood</string>
+  <key>OutpostNativeGitSha</key><string>${SAMPLE_DOGFOOD_GIT_SHA}</string>
+</dict></plist>`,
+      );
+      const expoXmlPath = path.join(appDir, 'Expo.plist');
+      fs.writeFileSync(
+        expoXmlPath,
+        buildValidIosExpoPlistXml({
+          dogfoodOta: true,
+          certificatePem: TEST_CERT_PEM,
+          runtimeVersion: 'file:fingerprint',
+        }),
+      );
+      // Convert both plists to real Apple binary plist (`bplist00`), matching xcodebuild output.
+      expect(spawnSync('plutil', ['-convert', 'binary1', infoXmlPath], { encoding: 'utf8' }).status).toBe(0);
+      expect(spawnSync('plutil', ['-convert', 'binary1', expoXmlPath], { encoding: 'utf8' }).status).toBe(0);
+      expect(fs.readFileSync(infoXmlPath).subarray(0, 8).toString('ascii')).toBe('bplist00');
+      expect(fs.readFileSync(expoXmlPath).subarray(0, 8).toString('ascii')).toBe('bplist00');
+
+      fs.writeFileSync(
+        path.join(appDir, 'EXUpdates.bundle', 'fingerprint'),
+        `${SAMPLE_RUNTIME_FINGERPRINT}\n`,
+      );
+      fs.writeFileSync(
+        path.join(appDir, 'EXConstants.bundle', 'app.config'),
+        JSON.stringify({
+          name: 'Outpost',
+          slug: 'outpost',
+          scheme: prodIdentity.oauth.scheme,
+          ios: { bundleIdentifier: prodIdentity.ios.bundleIdentifier },
+          android: { package: prodIdentity.android.applicationId },
+          runtimeVersion: { policy: 'fingerprint' },
+          updates: {
+            enabled: true,
+            url: 'https://updates.outpost.tumbleweedlabs.com/api/manifest',
+            checkAutomatically: 'ON_ERROR_RECOVERY',
+            fallbackToCacheTimeout: 0,
+          },
+          extra: {
+            outpostIdentity: prodIdentity,
+            outpostBuild: {
+              channel: 'dogfood',
+              dogfoodOtaEnabled: true,
+              gitSha: SAMPLE_DOGFOOD_GIT_SHA,
+            },
+          },
+        }),
+      );
+
+      expect(
+        validateIosArchivedAppBundle({
+          appBundlePath: appDir,
+          identity: prodIdentity,
+          hostAppId: prodIdentity.ios.bundleIdentifier,
+          dogfoodOtaEnabled: true,
+          allowTestOtaConfig: true,
+          expectedCertificatePem: TEST_CERT_PEM,
+          expectedGitSha: SAMPLE_DOGFOOD_GIT_SHA,
+          expectedRuntimeVersion: SAMPLE_RUNTIME_FINGERPRINT,
+        }),
+      ).toEqual([]);
+    });
   });
 });

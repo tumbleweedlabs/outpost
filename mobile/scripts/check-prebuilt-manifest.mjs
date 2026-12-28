@@ -2708,6 +2708,23 @@ function findIosEmbeddedAppConfigs(rootDir) {
   );
 }
 
+const BINARY_PLIST_MAGIC = 'bplist00';
+
+/**
+ * Reads an iOS `.plist` file as XML text. Real `xcodebuild` archives compile
+ * `Info.plist` and `Expo.plist` to Apple binary plist (`bplist00`), so convert
+ * binary plists transparently via `plutil -convert xml1 -o -`.
+ */
+function readPlistXmlFile(filePath) {
+  const raw = fs.readFileSync(filePath);
+  if (raw.length >= BINARY_PLIST_MAGIC.length && raw.subarray(0, BINARY_PLIST_MAGIC.length).toString('ascii') === BINARY_PLIST_MAGIC) {
+    return execFileSync('plutil', ['-convert', 'xml1', '-o', '-', filePath], {
+      encoding: 'utf8',
+    });
+  }
+  return raw.toString('utf8');
+}
+
 function findIosExpoPlists(appBundlePath) {
   const candidates = [
     path.join(appBundlePath, 'Expo.plist'),
@@ -2763,7 +2780,7 @@ export function extractIosArchivedRuntimeVersion({
 
   let plist;
   try {
-    plist = parsePlistXml(fs.readFileSync(resolvedExpoPlistPath, 'utf8'));
+    plist = parsePlistXml(readPlistXmlFile(resolvedExpoPlistPath));
   } catch (error) {
     return {
       runtimeVersion: null,
@@ -2880,7 +2897,7 @@ export function validateIosArchivedAppBundle({
     errors.push(`Archived iOS .app bundle at "${appBundlePath}" is missing Info.plist`);
   } else {
     try {
-      const infoPlist = parsePlistXml(fs.readFileSync(infoPlistPath, 'utf8'));
+      const infoPlist = parsePlistXml(readPlistXmlFile(infoPlistPath));
       if (!isPlainObject(infoPlist)) {
         errors.push(`Archived iOS Info.plist at "${infoPlistPath}" root element must be a <dict>`);
       } else {
@@ -2930,7 +2947,7 @@ export function validateIosArchivedAppBundle({
       );
     }
     errors.push(
-      ...validateIosExpoPlistXml(fs.readFileSync(expoPlists[0], 'utf8'), {
+      ...validateIosExpoPlistXml(readPlistXmlFile(expoPlists[0]), {
         variant: identity.variant,
         dogfoodOtaEnabled,
         allowTestOtaConfig,
@@ -3324,7 +3341,7 @@ export function checkPrebuiltManifests({
           ? fs.readFileSync(fingerprintFilePath, 'utf8').trim()
           : undefined;
       errors.push(
-        ...validateIosExpoPlistXml(fs.readFileSync(expoPlistPath, 'utf8'), {
+        ...validateIosExpoPlistXml(readPlistXmlFile(expoPlistPath), {
           variant: identity.variant,
           ...sharedOtaOpts,
           resolvedFingerprintFromFile: resolvedFp,
