@@ -2,15 +2,18 @@ name: Publish release
 
 # Verifies a published GitHub Release via the GitHub Releases API, promotes
 # whole-number non-prereleases (`vX.Y.Z`) to both `:stable` and `:release` in
-# GHCR under one shared concurrency queue, verifies published pre-releases in
-# GHCR without moving `:stable` or `:release`, and optionally notifies a
+# GHCR under one shared FIFO concurrency queue, verifies published pre-releases
+# in GHCR without moving `:stable` or `:release`, and optionally notifies a
 # private ops repository via `repository_dispatch`. It runs when a GitHub
-# Release is published, and by hand for a release that already exists. It never
-# runs on a PR or a push.
+# Release is published, and by hand (`workflow_dispatch`) for a release that
+# already exists (including if a whole-number pre-release is later unmarked as
+# pre-release). It never runs on a PR or a push.
 #
 # Nothing is rebuilt or loaded from a tarball: `.github/workflows/release.yml`
 # already pushed the multi-arch manifest (`linux/amd64`, `linux/arm64`) under
-# `<tag>`. Unpublished drafts fail closed. The dispatch job emits an
+# `<tag>`. Unpublished drafts fail closed. Moving `:stable`/`:release` backwards
+# to a lower semver than current `:stable` is refused unless `allow_downgrade`
+# is explicitly set on `workflow_dispatch`. The dispatch job emits an
 # `outpost-release` repository_dispatch event when OPS_DISPATCH_TOKEN is
 # configured, and skips cleanly on forks or unconfigured repositories.
 on:
@@ -22,6 +25,11 @@ on:
         description: The release to publish, as its tag (for example v1.0.0 or v1.0.0-rc.1)
         required: true
         type: string
+      allow_downgrade:
+        description: Allow moving :stable and :release to a lower semver than current :stable
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -56,11 +64,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ ! $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || [[ $TAG == v0.0.0-dev.* ]]; then
-            echo "'$TAG' is not a release tag like v1.0.0 or v1.0.0-rc.1" >&2
-            exit 1
-          fi
-
           err_file=$(mktemp)
           trap 'rm -f -- "$err_file"' EXIT
           if ! release_json=$(gh api \
@@ -115,27 +118,33 @@ jobs:
     needs: classify
     if: needs.classify.outputs.promote_aliases == 'true'
     runs-on: ubuntu-latest
-    # Single shared queue across all whole-number releases so concurrent
+    # Single shared FIFO queue across all whole-number releases so concurrent
     # publications never interleave `:stable` and `:release` onto different
-    # digests. `queue: max` is omitted while actionlint rejects it.
+    # digests or displace pending releases.
     concurrency:
       group: publish-release-aliases
       cancel-in-progress: false
+      queue: max
     timeout-minutes: 10
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.promote.outputs.digest }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # Pin <tag>'s verified multi-arch manifest digest, promote both :stable
-      # and :release to that exact digest with bounded retry on transient
-      # failures, and confirm all three refs resolve to the same digest.
+      # Pin <tag>'s verified multi-arch manifest digest, refuse moving :stable
+      # backwards unless allow_downgrade=true, promote both :stable and
+      # :release to that exact digest with bounded retry on transient failures,
+      # and confirm all three refs resolve to the same digest.
       - name: Promote verified multi-arch manifest to :stable and :release
+        id: promote
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ needs.classify.outputs.tag }}
+          ALLOW_DOWNGRADE: ${{ inputs.allow_downgrade == true }}
         run: |
           if [[ ! $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Refusing to promote :stable/:release for non-whole-number tag '$TAG'" >&2
@@ -146,6 +155,20 @@ jobs:
           retry_delay=${PROMOTE_RETRY_DELAY_SECONDS:-2}
           [[ $max_attempts =~ ^[1-9][0-9]*$ ]] || { echo "invalid PROMOTE_MAX_ATTEMPTS '$max_attempts'" >&2; exit 1; }
           [[ $retry_delay =~ ^[0-9]+$ ]] || { echo "invalid PROMOTE_RETRY_DELAY_SECONDS '$retry_delay'" >&2; exit 1; }
+
+          semver_lt() {
+            local a=$1 b=$2
+            local a_maj a_min a_pat b_maj b_min b_pat
+            IFS='.' read -r a_maj a_min a_pat <<<"$a"
+            IFS='.' read -r b_maj b_min b_pat <<<"$b"
+            if ((10#$a_maj != 10#$b_maj)); then
+              ((10#$a_maj < 10#$b_maj))
+            elif ((10#$a_min != 10#$b_min)); then
+              ((10#$a_min < 10#$b_min))
+            else
+              ((10#$a_pat < 10#$b_pat))
+            fi
+          }
 
           info=$(scripts/ghcr-manifest inspect \
             --repo "$GITHUB_REPOSITORY" \
@@ -160,6 +183,25 @@ jobs:
           if [[ $exists != true ]]; then
             echo "Verified multi-arch manifest for '$TAG' does not exist in GHCR" >&2
             exit 1
+          fi
+
+          current_stable=$(scripts/ghcr-manifest inspect \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref stable \
+            --platforms linux/amd64,linux/arm64 \
+            --json)
+          if [[ $(jq -r '.exists' <<<"$current_stable") == true ]]; then
+            current_ver=$(jq -r '.annotations["org.opencontainers.image.version"] // empty' <<<"$current_stable")
+            current_ver=${current_ver#v}
+            target_ver=${TAG#v}
+            if [[ $current_ver =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && semver_lt "$target_ver" "$current_ver"; then
+              if [[ ${ALLOW_DOWNGRADE:-false} == true ]]; then
+                echo "Allowing explicit downgrade of :stable/:release from v$current_ver to $TAG" >&2
+              else
+                echo "Refusing to downgrade :stable/:release from v$current_ver to $TAG (re-run publish-release.yml via workflow_dispatch with allow_downgrade=true to override)" >&2
+                exit 1
+              fi
+            fi
           fi
 
           promote_alias() {
@@ -212,6 +254,7 @@ jobs:
             echo "Alias digest verification failed for '$TAG': expected=$digest tag=$tag_digest stable=$stable_digest release=$release_digest" >&2
             exit 1
           fi
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
           echo "Verified ghcr.io/${GITHUB_REPOSITORY,,} ($TAG, :stable, :release) all resolve to $digest (linux/amd64,linux/arm64)"
 
   verify-prerelease:
@@ -228,20 +271,34 @@ jobs:
     permissions:
       contents: read
       packages: read
+    outputs:
+      digest: ${{ steps.verify.outputs.digest }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Verify pre-release multi-arch manifest in GHCR
+        id: verify
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ needs.classify.outputs.tag }}
         run: |
-          scripts/ghcr-manifest verify \
+          info=$(scripts/ghcr-manifest inspect \
             --repo "$GITHUB_REPOSITORY" \
             --ref "$TAG" \
-            --platforms linux/amd64,linux/arm64
-          echo "Verified pre-release ghcr.io/${GITHUB_REPOSITORY,,}:$TAG without modifying :stable or :release"
+            --platforms linux/amd64,linux/arm64 \
+            --json)
+          exists=$(jq -r '.exists' <<<"$info")
+          digest=$(jq -er '.digest | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' <<<"$info") || {
+            echo "Verified multi-arch manifest for pre-release '$TAG' was not found in GHCR" >&2
+            exit 1
+          }
+          if [[ $exists != true ]]; then
+            echo "Verified multi-arch manifest for pre-release '$TAG' does not exist in GHCR" >&2
+            exit 1
+          fi
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+          echo "Verified pre-release ghcr.io/${GITHUB_REPOSITORY,,}:$TAG ($digest) without modifying :stable or :release"
 
   dispatch:
     name: Notify private ops repository
@@ -259,16 +316,30 @@ jobs:
         env:
           OPS_DISPATCH_TOKEN: ${{ secrets.OPS_DISPATCH_TOKEN }}
           TAG: ${{ needs.classify.outputs.tag }}
+          DIGEST: ${{ needs.promote-aliases.outputs.digest || needs.verify-prerelease.outputs.digest }}
+          IS_PRERELEASE: ${{ needs.classify.outputs.is_prerelease }}
         run: |
           if [[ -z $OPS_DISPATCH_TOKEN ]]; then
             echo "OPS_DISPATCH_TOKEN is not configured; skipping private ops dispatch"
             exit 0
           fi
-          jq -nc --arg tag "$TAG" '{event_type: "outpost-release", client_payload: {tag: $tag}}' | \
+          if [[ ! $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Refusing to dispatch outpost-release for '$TAG' without a verified digest (got '$DIGEST')" >&2
+            exit 1
+          fi
+          if [[ $IS_PRERELEASE != true && $IS_PRERELEASE != false ]]; then
+            echo "Refusing to dispatch outpost-release for '$TAG' with invalid is_prerelease='$IS_PRERELEASE'" >&2
+            exit 1
+          fi
+          jq -nc \
+            --arg tag "$TAG" \
+            --arg digest "$DIGEST" \
+            --argjson is_prerelease "$IS_PRERELEASE" \
+            '{event_type: "outpost-release", client_payload: {tag: $tag, digest: $digest, is_prerelease: $is_prerelease}}' | \
             GH_TOKEN="$OPS_DISPATCH_TOKEN" gh api \
               --method POST \
               --header "Accept: application/vnd.github+json" \
               --header "X-GitHub-Api-Version: 2022-11-28" \
               repos/tumbleweedlabs/outpost-ops/dispatches \
               --input -
-          echo "Dispatched outpost-release for $TAG to tumbleweedlabs/outpost-ops"
+          echo "Dispatched outpost-release for $TAG ($DIGEST, is_prerelease=$IS_PRERELEASE) to tumbleweedlabs/outpost-ops"

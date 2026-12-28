@@ -329,7 +329,7 @@ reset_state() {
 }
 
 seed_multi_arch_with_children() {
-    local repo=$1 tag=$2 label=$3
+    local repo=$1 tag=$2 label=$3 version_ann=${4:-}
     local cfg_amd64 cfg_arm64 m_amd64 m_arm64 d_amd64 d_arm64 idx
     cfg_amd64=$(seed_blob "{\"architecture\":\"amd64\",\"os\":\"linux\",\"label\":\"$label-amd64\"}")
     cfg_arm64=$(seed_blob "{\"architecture\":\"arm64\",\"os\":\"linux\",\"label\":\"$label-arm64\"}")
@@ -347,9 +347,10 @@ seed_multi_arch_with_children() {
     }')
     d_amd64=$(seed_manifest "$repo" "child-$label-amd64" "application/vnd.oci.image.manifest.v1+json" "$m_amd64")
     d_arm64=$(seed_manifest "$repo" "child-$label-arm64" "application/vnd.oci.image.manifest.v1+json" "$m_arm64")
-    idx=$(jq -nc --arg amd "$d_amd64" --arg arm "$d_arm64" '{
+    idx=$(jq -nc --arg amd "$d_amd64" --arg arm "$d_arm64" --arg ver "$version_ann" '{
         schemaVersion: 2,
         mediaType: "application/vnd.oci.image.index.v1+json",
+        annotations: (if $ver != "" then {"org.opencontainers.image.version": $ver} else {} end),
         manifests: [
             {
                 mediaType: "application/vnd.oci.image.manifest.v1+json",
@@ -1052,21 +1053,16 @@ esac
 EOF
     chmod +x "$fake_bin/gh"
 
-    # 1. Invalid tags (including v0.0.0-dev.*) fail before any API call.
+    # 1. Invalid tags (including v0.0.0-dev.*) fail in Check the tag before any API call.
     : >"$gh_log"
     local bad
     for bad in "mobile-v1.0.0" "push-relay-v1.0.0" "v1.0" "v0.0.0-dev.abc1234" ""; do
         if out=$(PATH="$fake_bin:$PATH" FAKE_GH_LOG="$gh_log" FAKE_GH_MODE=published_whole FAKE_API_TAG="$bad" \
             GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="$bad" GITHUB_OUTPUT="$gh_out" \
-            bash -euo pipefail -c "$check_script" 2>&1); then
-            fail "Check the tag accepted invalid tag '$bad'"
+            bash -euo pipefail -c "$check_script"$'\n'"$classify_script" 2>&1); then
+            fail "classify job accepted invalid tag '$bad'"
         fi
         assert_contains "$out" "is not a release tag"
-        if out=$(PATH="$fake_bin:$PATH" FAKE_GH_LOG="$gh_log" FAKE_GH_MODE=published_whole FAKE_API_TAG="$bad" \
-            GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="$bad" GITHUB_OUTPUT="$gh_out" \
-            bash -euo pipefail -c "$classify_script" 2>&1); then
-            fail "classify step accepted invalid tag '$bad'"
-        fi
     done
     [[ ! -s $gh_log ]] || fail "gh API was called for invalid tag: $(cat "$gh_log")"
 
@@ -1121,15 +1117,23 @@ EOF
 
 test_publish_release_workflow_promotes_stable_and_release_serialized_with_retry() {
     local wf="$root/.github/workflows/publish-release.yml"
+    local release_wf="$root/.github/workflows/release.yml"
     [[ -f $wf ]] || fail "missing $wf"
+    [[ -f $release_wf ]] || fail "missing $release_wf"
 
-    local promote_job promote_script group_line
+    # Confirm release.yml attaches org.opencontainers.image.version on the OCI index
+    # so publish-release.yml can enforce monotonic :stable/:release upgrades.
+    assert_contains "$(cat "$release_wf")" "index:org.opencontainers.image.version="
+
+    local promote_job promote_script group_line promote_out="$scratch/promote-output"
     promote_job=$(extract_workflow_job_block "$wf" "promote-aliases")
     [[ -n $promote_job ]] || fail "missing promote-aliases job in $wf"
     assert_contains "$promote_job" "needs: classify"
     assert_contains "$promote_job" "if: needs.classify.outputs.promote_aliases == 'true'"
     assert_contains "$promote_job" "packages: write"
     assert_contains "$promote_job" "cancel-in-progress: false"
+    assert_contains "$promote_job" "queue: max"
+    assert_contains "$promote_job" "digest: \${{ steps.promote.outputs.digest }}"
 
     group_line=$(grep -E '^[[:space:]]+group:' <<<"$promote_job" || true)
     [[ -n $group_line ]] || fail "promote-aliases job is missing a concurrency group"
@@ -1142,19 +1146,26 @@ test_publish_release_workflow_promotes_stable_and_release_serialized_with_retry(
     [[ -n $promote_script ]] || fail "could not extract promote step from promote-aliases job in $wf"
 
     # 1. Whole-number guard rejects pre-release tags defensively even if invoked directly.
+    : >"$promote_out"
     if out=$(cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.2.3-rc.1" \
-        PROMOTE_RETRY_DELAY_SECONDS=0 bash -euo pipefail -c "$promote_script" 2>&1); then
+        GITHUB_OUTPUT="$promote_out" ALLOW_DOWNGRADE=false PROMOTE_RETRY_DELAY_SECONDS=0 \
+        bash -euo pipefail -c "$promote_script" 2>&1); then
         fail "promote-aliases step accepted pre-release tag v1.2.3-rc.1"
     fi
     assert_contains "$out" "non-whole-number"
 
-    # 2. Whole-number multi-arch release promotes both :stable and :release to the exact same digest.
+    # 2. Whole-number multi-arch release promotes both :stable and :release to the exact same digest
+    # and emits the verified digest output.
     reset_state
     local dgst_123 stable_d release_d
-    dgst_123=$(seed_multi_arch_with_children "tumbleweedlabs/outpost" "v1.2.3" "v123")
+    dgst_123=$(seed_multi_arch_with_children "tumbleweedlabs/outpost" "v1.2.3" "v123" "1.2.3")
+    : >"$promote_out"
     out=$(cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.2.3" \
-        PROMOTE_RETRY_DELAY_SECONDS=0 bash -euo pipefail -c "$promote_script")
+        GITHUB_OUTPUT="$promote_out" ALLOW_DOWNGRADE=false PROMOTE_RETRY_DELAY_SECONDS=0 \
+        bash -euo pipefail -c "$promote_script")
     assert_contains "$out" "$dgst_123"
+    [[ $(awk -F= '$1 == "digest" { print $2 }' "$promote_out") == "$dgst_123" ]] ||
+        fail "promote-aliases did not emit digest=$dgst_123: $(cat "$promote_out")"
     stable_d=$("$script" inspect --repo "tumbleweedlabs/outpost" --ref stable --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
     release_d=$("$script" inspect --repo "tumbleweedlabs/outpost" --ref release --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
     [[ $stable_d == "$dgst_123" && $release_d == "$dgst_123" ]] ||
@@ -1171,13 +1182,15 @@ test_publish_release_workflow_promotes_stable_and_release_serialized_with_retry(
     }')
     seed_manifest "tumbleweedlabs/outpost" "v1.2.4" "application/vnd.oci.image.manifest.v1+json" "$single_m" >/dev/null
     if out=$(cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.2.4" \
-        PROMOTE_RETRY_DELAY_SECONDS=0 bash -euo pipefail -c "$promote_script" 2>&1); then
+        GITHUB_OUTPUT="$promote_out" ALLOW_DOWNGRADE=false PROMOTE_RETRY_DELAY_SECONDS=0 \
+        bash -euo pipefail -c "$promote_script" 2>&1); then
         fail "promote-aliases accepted single-arch tag v1.2.4"
     fi
     assert_contains "$out" "not a multi-arch manifest index"
 
     if out=$(cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.2.5" \
-        PROMOTE_RETRY_DELAY_SECONDS=0 bash -euo pipefail -c "$promote_script" 2>&1); then
+        GITHUB_OUTPUT="$promote_out" ALLOW_DOWNGRADE=false PROMOTE_RETRY_DELAY_SECONDS=0 \
+        bash -euo pipefail -c "$promote_script" 2>&1); then
         fail "promote-aliases accepted missing tag v1.2.5"
     fi
 
@@ -1188,7 +1201,7 @@ test_publish_release_workflow_promotes_stable_and_release_serialized_with_retry(
 
     # 4. Transient partial second-write failure on :release retries safely and converges both aliases.
     local dgst_130
-    dgst_130=$(seed_multi_arch_with_children "tumbleweedlabs/outpost" "v1.3.0" "v130")
+    dgst_130=$(seed_multi_arch_with_children "tumbleweedlabs/outpost" "v1.3.0" "v130" "1.3.0")
     python3 - "$state_file" <<'PY'
 import json, sys
 with open(sys.argv[1], "r", encoding="utf-8") as f:
@@ -1197,7 +1210,9 @@ s["fail_put_counts"] = {"release": 1}
 with open(sys.argv[1], "w", encoding="utf-8") as f:
     json.dump(s, f)
 PY
+    : >"$promote_out"
     out=$(cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.3.0" \
+        GITHUB_OUTPUT="$promote_out" ALLOW_DOWNGRADE=false \
         PROMOTE_MAX_ATTEMPTS=3 PROMOTE_RETRY_DELAY_SECONDS=0 \
         bash -euo pipefail -c "$promote_script" 2>&1)
     assert_contains "$out" "Retrying GHCR promotion of :release"
@@ -1206,10 +1221,56 @@ PY
     [[ $stable_d == "$dgst_130" && $release_d == "$dgst_130" ]] ||
         fail "transient retry did not converge stable ($stable_d) and release ($release_d) to $dgst_130"
 
-    # 5. Persistent partial second-write failure on :release fails closed, and a subsequent re-run
-    # idempotently skips re-PUTting :stable and converges :release cleanly.
-    local dgst_140 stable_puts_before stable_puts_after
-    dgst_140=$(seed_multi_arch_with_children "tumbleweedlabs/outpost" "v1.4.0" "v140")
+    # 5. Monotonic semver guard: when v1.3.0 is live on :stable, v1.2.9 is refused
+    # unless ALLOW_DOWNGRADE=true; identical-version re-runs (v1.3.0 == v1.3.0)
+    # and numeric upgrades (v1.10.0 > v1.9.9) are allowed.
+    local dgst_129 dgst_199 dgst_1100
+    dgst_129=$(seed_multi_arch_with_children "tumbleweedlabs/outpost" "v1.2.9" "v129" "1.2.9")
+    if out=$(cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.2.9" \
+        GITHUB_OUTPUT="$promote_out" ALLOW_DOWNGRADE=false PROMOTE_RETRY_DELAY_SECONDS=0 \
+        bash -euo pipefail -c "$promote_script" 2>&1); then
+        fail "promote-aliases allowed downgrading :stable from v1.3.0 to v1.2.9 without allow_downgrade=true"
+    fi
+    assert_contains "$out" "Refusing to downgrade :stable/:release from v1.3.0 to v1.2.9"
+    stable_d=$("$script" inspect --repo "tumbleweedlabs/outpost" --ref stable --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
+    release_d=$("$script" inspect --repo "tumbleweedlabs/outpost" --ref release --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
+    [[ $stable_d == "$dgst_130" && $release_d == "$dgst_130" ]] ||
+        fail "rejected downgrade unexpectedly moved stable ($stable_d) or release ($release_d)"
+
+    # Identical-version re-run is always allowed.
+    : >"$promote_out"
+    cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.3.0" \
+        GITHUB_OUTPUT="$promote_out" ALLOW_DOWNGRADE=false PROMOTE_RETRY_DELAY_SECONDS=0 \
+        bash -euo pipefail -c "$promote_script" >/dev/null
+
+    # Explicit ALLOW_DOWNGRADE=true allows moving backwards to v1.2.9.
+    : >"$promote_out"
+    out=$(cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.2.9" \
+        GITHUB_OUTPUT="$promote_out" ALLOW_DOWNGRADE=true PROMOTE_RETRY_DELAY_SECONDS=0 \
+        bash -euo pipefail -c "$promote_script" 2>&1)
+    assert_contains "$out" "Allowing explicit downgrade"
+    stable_d=$("$script" inspect --repo "tumbleweedlabs/outpost" --ref stable --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
+    release_d=$("$script" inspect --repo "tumbleweedlabs/outpost" --ref release --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
+    [[ $stable_d == "$dgst_129" && $release_d == "$dgst_129" ]] ||
+        fail "explicit downgrade did not move stable ($stable_d) and release ($release_d) to $dgst_129"
+
+    # Numeric semver comparison: v1.9.9 -> v1.10.0 is an upgrade, not a downgrade.
+    dgst_199=$(seed_multi_arch_with_children "tumbleweedlabs/outpost" "v1.9.9" "v199" "1.9.9")
+    dgst_1100=$(seed_multi_arch_with_children "tumbleweedlabs/outpost" "v1.10.0" "v1100" "1.10.0")
+    cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.9.9" \
+        GITHUB_OUTPUT="$promote_out" ALLOW_DOWNGRADE=false PROMOTE_RETRY_DELAY_SECONDS=0 \
+        bash -euo pipefail -c "$promote_script" >/dev/null
+    cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.10.0" \
+        GITHUB_OUTPUT="$promote_out" ALLOW_DOWNGRADE=false PROMOTE_RETRY_DELAY_SECONDS=0 \
+        bash -euo pipefail -c "$promote_script" >/dev/null
+    stable_d=$("$script" inspect --repo "tumbleweedlabs/outpost" --ref stable --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
+    [[ $stable_d == "$dgst_1100" && $dgst_199 != "$dgst_1100" ]] ||
+        fail "v1.10.0 upgrade over v1.9.9 failed (stable=$stable_d)"
+
+    # 6. Persistent partial second-write failure on :release fails closed, and a subsequent re-run
+    # (same version v1.11.0 == v1.11.0 on :stable) idempotently skips re-PUTting :stable and converges :release cleanly.
+    local dgst_1110 stable_puts_before stable_puts_after
+    dgst_1110=$(seed_multi_arch_with_children "tumbleweedlabs/outpost" "v1.11.0" "v1110" "1.11.0")
     python3 - "$state_file" <<'PY'
 import json, sys
 with open(sys.argv[1], "r", encoding="utf-8") as f:
@@ -1218,13 +1279,14 @@ s["fail_put_counts"] = {"release": 10}
 with open(sys.argv[1], "w", encoding="utf-8") as f:
     json.dump(s, f)
 PY
-    if out=$(cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.4.0" \
+    if out=$(cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.11.0" \
+        GITHUB_OUTPUT="$promote_out" ALLOW_DOWNGRADE=false \
         PROMOTE_MAX_ATTEMPTS=2 PROMOTE_RETRY_DELAY_SECONDS=0 \
         bash -euo pipefail -c "$promote_script" 2>&1); then
         fail "promote-aliases succeeded despite persistent :release PUT failure"
     fi
     assert_contains "$out" "Failed to promote :release"
-    assert_contains "$out" ":stable already points at $dgst_140"
+    assert_contains "$out" ":stable already points at $dgst_1110"
 
     stable_puts_before=$(jq '[.puts[] | select(.ref == "stable")] | length' "$state_file")
     python3 - "$state_file" <<'PY'
@@ -1235,7 +1297,9 @@ s["fail_put_counts"] = {}
 with open(sys.argv[1], "w", encoding="utf-8") as f:
     json.dump(s, f)
 PY
-    cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.4.0" \
+    : >"$promote_out"
+    cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.11.0" \
+        GITHUB_OUTPUT="$promote_out" ALLOW_DOWNGRADE=false \
         PROMOTE_MAX_ATTEMPTS=2 PROMOTE_RETRY_DELAY_SECONDS=0 \
         bash -euo pipefail -c "$promote_script" >/dev/null
     stable_puts_after=$(jq '[.puts[] | select(.ref == "stable")] | length' "$state_file")
@@ -1243,20 +1307,21 @@ PY
         fail "re-run after partial failure redundantly PUT :stable ($stable_puts_before -> $stable_puts_after)"
     stable_d=$("$script" inspect --repo "tumbleweedlabs/outpost" --ref stable --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
     release_d=$("$script" inspect --repo "tumbleweedlabs/outpost" --ref release --platforms linux/amd64,linux/arm64 --json | jq -r '.digest')
-    [[ $stable_d == "$dgst_140" && $release_d == "$dgst_140" ]] ||
-        fail "re-run did not converge stable ($stable_d) and release ($release_d) to $dgst_140"
+    [[ $stable_d == "$dgst_1110" && $release_d == "$dgst_1110" ]] ||
+        fail "re-run did not converge stable ($stable_d) and release ($release_d) to $dgst_1110"
 }
 
 test_publish_release_workflow_verifies_prerelease_without_moving_aliases_and_dispatches() {
     local wf="$root/.github/workflows/publish-release.yml"
     [[ -f $wf ]] || fail "missing $wf"
 
-    local verify_job dispatch_job verify_script dispatch_script
+    local verify_job dispatch_job verify_script dispatch_script verify_out="$scratch/verify-output"
     verify_job=$(extract_workflow_job_block "$wf" "verify-prerelease")
     [[ -n $verify_job ]] || fail "missing verify-prerelease job in $wf"
     assert_contains "$verify_job" "needs: classify"
     assert_contains "$verify_job" "if: needs.classify.outputs.promote_aliases == 'false'"
     assert_contains "$verify_job" "packages: read"
+    assert_contains "$verify_job" "digest: \${{ steps.verify.outputs.digest }}"
     if [[ $verify_job == *"packages: write"* ]]; then
         fail "verify-prerelease job must not request packages: write"
     fi
@@ -1272,6 +1337,8 @@ test_publish_release_workflow_verifies_prerelease_without_moving_aliases_and_dis
     assert_contains "$dispatch_job" "needs.promote-aliases.result == 'success'"
     assert_contains "$dispatch_job" "needs.verify-prerelease.result == 'success'"
     assert_contains "$dispatch_job" "TAG: \${{ needs.classify.outputs.tag }}"
+    assert_contains "$dispatch_job" "DIGEST: \${{ needs.promote-aliases.outputs.digest || needs.verify-prerelease.outputs.digest }}"
+    assert_contains "$dispatch_job" "IS_PRERELEASE: \${{ needs.classify.outputs.is_prerelease }}"
     assert_contains "$dispatch_job" "permissions: {}"
 
     verify_script=$(extract_workflow_step_script "$wf" "verify-prerelease" "Verify pre-release multi-arch manifest in GHCR")
@@ -1283,16 +1350,19 @@ test_publish_release_workflow_verifies_prerelease_without_moving_aliases_and_dis
     # :stable and :release must remain untouched and zero PUTs must occur.
     reset_state
     local dgst_123 dgst_rc puts_before puts_after stable_d release_d
-    dgst_123=$(seed_multi_arch_with_children "tumbleweedlabs/outpost" "v1.2.3" "v123")
+    dgst_123=$(seed_multi_arch_with_children "tumbleweedlabs/outpost" "v1.2.3" "v123" "1.2.3")
     "$script" promote --repo "tumbleweedlabs/outpost" --source "$dgst_123" --target stable --platforms linux/amd64,linux/arm64 >/dev/null
     "$script" promote --repo "tumbleweedlabs/outpost" --source "$dgst_123" --target release --platforms linux/amd64,linux/arm64 >/dev/null
-    dgst_rc=$(seed_multi_arch_with_children "tumbleweedlabs/outpost" "v1.3.0-rc.1" "v130rc1")
+    dgst_rc=$(seed_multi_arch_with_children "tumbleweedlabs/outpost" "v1.3.0-rc.1" "v130rc1" "1.3.0-rc.1")
 
     puts_before=$(jq '.puts | length' "$state_file")
+    : >"$verify_out"
     out=$(cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.3.0-rc.1" \
-        bash -euo pipefail -c "$verify_script")
+        GITHUB_OUTPUT="$verify_out" bash -euo pipefail -c "$verify_script")
     assert_contains "$out" "v1.3.0-rc.1"
     assert_contains "$out" "$dgst_rc"
+    [[ $(awk -F= '$1 == "digest" { print $2 }' "$verify_out") == "$dgst_rc" ]] ||
+        fail "verify-prerelease did not emit digest=$dgst_rc: $(cat "$verify_out")"
     puts_after=$(jq '.puts | length' "$state_file")
     [[ $puts_after == "$puts_before" ]] || fail "verify-prerelease unexpectedly wrote manifests ($puts_before -> $puts_after)"
 
@@ -1303,18 +1373,19 @@ test_publish_release_workflow_verifies_prerelease_without_moving_aliases_and_dis
 
     # 2. Missing or single-arch pre-release fails verification.
     if out=$(cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.3.0-rc.9" \
-        bash -euo pipefail -c "$verify_script" 2>&1); then
+        GITHUB_OUTPUT="$verify_out" bash -euo pipefail -c "$verify_script" 2>&1); then
         fail "verify-prerelease accepted missing tag v1.3.0-rc.9"
     fi
     seed_manifest "tumbleweedlabs/outpost" "v1.3.0-rc.2" "application/vnd.oci.image.manifest.v1+json" "$SINGLE_MANIFEST" >/dev/null
     if out=$(cd "$root" && GITHUB_REPOSITORY="tumbleweedlabs/outpost" TAG="v1.3.0-rc.2" \
-        bash -euo pipefail -c "$verify_script" 2>&1); then
+        GITHUB_OUTPUT="$verify_out" bash -euo pipefail -c "$verify_script" 2>&1); then
         fail "verify-prerelease accepted single-arch tag v1.3.0-rc.2"
     fi
     assert_contains "$out" "not a multi-arch manifest index"
 
-    # 3. Dispatch skips cleanly when OPS_DISPATCH_TOKEN is unset and emits
-    # outpost-release for both whole-number and pre-release tags when set.
+    # 3. Dispatch skips cleanly when OPS_DISPATCH_TOKEN is unset, fails closed on
+    # missing/invalid digest, and emits outpost-release with tag, digest, and
+    # boolean is_prerelease for both whole-number and pre-release tags.
     local fake_bin="$scratch/fake-gh-dispatch" dispatch_log="$scratch/dispatch.log"
     mkdir -p "$fake_bin"
     cat >"$fake_bin/gh" <<'EOF'
@@ -1326,22 +1397,39 @@ EOF
     chmod +x "$fake_bin/gh"
 
     : >"$dispatch_log"
-    out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" OPS_DISPATCH_TOKEN="" TAG="v1.3.0-rc.1" \
+    out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" OPS_DISPATCH_TOKEN="" \
+        TAG="v1.3.0-rc.1" DIGEST="$dgst_rc" IS_PRERELEASE="true" \
         bash -euo pipefail -c "$dispatch_script")
     assert_contains "$out" "skipping private ops dispatch"
     [[ ! -s $dispatch_log ]] || fail "dispatch called gh when OPS_DISPATCH_TOKEN was empty"
 
-    local tag
-    for tag in "v1.2.3" "v1.3.0-rc.1"; do
-        : >"$dispatch_log"
-        out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" OPS_DISPATCH_TOKEN="ops-secret" TAG="$tag" \
-            bash -euo pipefail -c "$dispatch_script")
-        assert_contains "$out" "Dispatched outpost-release for $tag"
-        assert_contains "$(cat "$dispatch_log")" "TOKEN=ops-secret"
-        assert_contains "$(cat "$dispatch_log")" "repos/tumbleweedlabs/outpost-ops/dispatches"
-        assert_contains "$(cat "$dispatch_log")" "\"event_type\":\"outpost-release\""
-        assert_contains "$(cat "$dispatch_log")" "\"tag\":\"$tag\""
-    done
+    if out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" OPS_DISPATCH_TOKEN="ops-secret" \
+        TAG="v1.2.3" DIGEST="" IS_PRERELEASE="false" \
+        bash -euo pipefail -c "$dispatch_script" 2>&1); then
+        fail "dispatch succeeded with empty DIGEST"
+    fi
+    assert_contains "$out" "without a verified digest"
+
+    : >"$dispatch_log"
+    out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" OPS_DISPATCH_TOKEN="ops-secret" \
+        TAG="v1.2.3" DIGEST="$dgst_123" IS_PRERELEASE="false" \
+        bash -euo pipefail -c "$dispatch_script")
+    assert_contains "$out" "Dispatched outpost-release for v1.2.3"
+    assert_contains "$(cat "$dispatch_log")" "TOKEN=ops-secret"
+    assert_contains "$(cat "$dispatch_log")" "repos/tumbleweedlabs/outpost-ops/dispatches"
+    assert_contains "$(cat "$dispatch_log")" "\"event_type\":\"outpost-release\""
+    assert_contains "$(cat "$dispatch_log")" "\"tag\":\"v1.2.3\""
+    assert_contains "$(cat "$dispatch_log")" "\"digest\":\"$dgst_123\""
+    assert_contains "$(cat "$dispatch_log")" "\"is_prerelease\":false"
+
+    : >"$dispatch_log"
+    out=$(PATH="$fake_bin:$PATH" DISPATCH_LOG="$dispatch_log" OPS_DISPATCH_TOKEN="ops-secret" \
+        TAG="v1.3.0-rc.1" DIGEST="$dgst_rc" IS_PRERELEASE="true" \
+        bash -euo pipefail -c "$dispatch_script")
+    assert_contains "$out" "Dispatched outpost-release for v1.3.0-rc.1"
+    assert_contains "$(cat "$dispatch_log")" "\"tag\":\"v1.3.0-rc.1\""
+    assert_contains "$(cat "$dispatch_log")" "\"digest\":\"$dgst_rc\""
+    assert_contains "$(cat "$dispatch_log")" "\"is_prerelease\":true"
 }
 
 lint

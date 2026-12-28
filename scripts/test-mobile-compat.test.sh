@@ -696,6 +696,7 @@ test_publish_release_workflow_rejects_non_server_tags() {
     assert_contains "$classify_job" "releases/tags/\$TAG"
     assert_contains "$promote_job" "group: publish-release-aliases"
     assert_contains "$promote_job" "cancel-in-progress: false"
+    assert_contains "$promote_job" "queue: max"
     assert_contains "$verify_job" "packages: read"
     assert_not_contains "$verify_job" "packages: write"
 }
