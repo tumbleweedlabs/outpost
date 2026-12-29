@@ -113,8 +113,9 @@ func TestOccurrenceRSVPTransportAndWireReadyPushHTTP(t *testing.T) {
 		}
 
 		// 2b. While both occurrence declines are queued, a non-decline edit on
-		//     another occurrence (Apr 26 tentative) merges via noteDAVPut and
-		//     MUST preserve occurrence_rsvp_json and both baked RSVP comments.
+		//     another occurrence (Apr 26 tentative) merges through Calendar's
+		//     outbound composition and MUST preserve occurrence_rsvp_json and
+		//     both baked RSVP comments.
 		const apr26 = "2027-04-26T14:00:00Z"
 		latest = f.event(t, series.ID)
 		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{

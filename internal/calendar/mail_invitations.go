@@ -257,7 +257,7 @@ func (s *Service) respondToEmailInvitationTx(ctx context.Context, q *sqlcgen.Que
 				return nil
 			}
 			if trashed.row.TrashKind == TrashKindOccurrence && inv.RecurrenceID != "" && synced != nil {
-				return s.outbox.OnEventDeclineTx(ctx, q, synced.row, EventDeclinePushOptions{
+				return s.queueEventDeclineTx(ctx, q, synced.row, eventDeclinePushOptions{
 					Notify:       decline.shouldNotify(),
 					Comment:      strings.TrimSpace(decline.Comment),
 					ToTrash:      true,
@@ -277,7 +277,7 @@ func (s *Service) respondToEmailInvitationTx(ctx context.Context, q *sqlcgen.Que
 				Ical:        trashed.row.Ical,
 				Summary:     trashed.row.Summary,
 			}
-			return s.outbox.OnEventDeclineTx(ctx, q, synthetic, EventDeclinePushOptions{
+			return s.queueEventDeclineTx(ctx, q, synthetic, eventDeclinePushOptions{
 				Notify:  decline.shouldNotify(),
 				Comment: strings.TrimSpace(decline.Comment),
 				ToTrash: true,

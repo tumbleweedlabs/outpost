@@ -208,7 +208,7 @@ func TestCalendarTrashProviderMirrorSkipsTrashAndSyncedRestoreReassignsUID(t *te
 	}
 
 	// 2. User delete on synced Calendar queues outbox delete AND enters Trash.
-	// Restoring after the delete pushed (HasPendingEventDeleteTx == false) assigns a fresh UID
+	// Restoring after the delete pushed (EventOutboxState.HasPendingDelete == false) assigns a fresh UID
 	// and queues an outbox upsert without triggering organizer emails.
 	var syncedEvt sqlcgen.CalendarEvent
 	err = h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -248,8 +248,8 @@ func TestCalendarTrashProviderMirrorSkipsTrashAndSyncedRestoreReassignsUID(t *te
 	if !strings.Contains(restored.Row.Ical, "UID:"+restored.Row.Uid) {
 		t.Fatalf("expected rewritten UID in restored iCalendar payload")
 	}
-	if len(h.outbox.calls) != 1 || h.outbox.calls[0].op != "upsert" {
-		t.Fatalf("expected 1 outbox upsert call on restore, got %+v", h.outbox.calls)
+	if len(h.outbox.calls) != 1 || h.outbox.calls[0].op != string(calendar.EventPushPut) {
+		t.Fatalf("expected 1 outbox put call on restore, got %+v", h.outbox.calls)
 	}
 }
 

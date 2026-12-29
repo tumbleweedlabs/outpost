@@ -870,7 +870,7 @@ func TestSyncedDeclineEdgeCasesHTTP(t *testing.T) {
 			t.Fatalf("already-declined delete should not queue a new push, got writes: %+v", f.provider.written()[writesBefore:])
 		}
 		// Now organizer edits remotely and backoff expires -> 412 + pull MUST NOT
-		// resurrect a duplicate live event beside Trash because OnEventTrashDeclinedLocalTx
+		// resurrect a duplicate live event beside Trash because UpdateEventTrashLinkTx(ToTrash)
 		// marked the existing queued PUT is_decline = TRUE!
 		f.provider.put("home", "retrying-del.ics", caldavReceivedInvite("retry-del@other.test", "Retry Already Declined (Edited)", "20270603", "NEEDS-ACTION"))
 		job := f.connectionJob(t, f.connectionID)

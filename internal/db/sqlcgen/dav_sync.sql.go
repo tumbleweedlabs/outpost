@@ -885,6 +885,46 @@ func (q *Queries) GetDAVCollectionForCalendar(ctx context.Context, arg GetDAVCol
 	return i, err
 }
 
+const getDAVCollectionForCalendarAny = `-- name: GetDAVCollectionForCalendarAny :one
+SELECT id, connection_id, workspace_id, pillar, href, remote_name, remote_color, remote_writable, available, calendar_id, sync_token, ctag, state, detail, allow_empty, name_preference, color_preference, address_book_id, read_only FROM dav_collections
+WHERE workspace_id = ? AND calendar_id = ?
+`
+
+type GetDAVCollectionForCalendarAnyParams struct {
+	WorkspaceID string         `json:"workspace_id"`
+	CalendarID  sql.NullString `json:"calendar_id"`
+}
+
+// The followed collection behind a Calendar regardless of whether the account
+// currently grants write access, used to read queued/failed sync badges even
+// after a read-only re-auth.
+func (q *Queries) GetDAVCollectionForCalendarAny(ctx context.Context, arg GetDAVCollectionForCalendarAnyParams) (DavCollection, error) {
+	row := q.db.QueryRowContext(ctx, getDAVCollectionForCalendarAny, arg.WorkspaceID, arg.CalendarID)
+	var i DavCollection
+	err := row.Scan(
+		&i.ID,
+		&i.ConnectionID,
+		&i.WorkspaceID,
+		&i.Pillar,
+		&i.Href,
+		&i.RemoteName,
+		&i.RemoteColor,
+		&i.RemoteWritable,
+		&i.Available,
+		&i.CalendarID,
+		&i.SyncToken,
+		&i.Ctag,
+		&i.State,
+		&i.Detail,
+		&i.AllowEmpty,
+		&i.NamePreference,
+		&i.ColorPreference,
+		&i.AddressBookID,
+		&i.ReadOnly,
+	)
+	return i, err
+}
+
 const getDAVConnection = `-- name: GetDAVConnection :one
 SELECT sc.id, sc.workspace_id, sc.kind, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
     d.provider, d.account_label, d.server_url, d.origin, d.auth_kind, d.oauth_application_id,
@@ -1059,45 +1099,6 @@ type GetDAVPushParams struct {
 
 func (q *Queries) GetDAVPush(ctx context.Context, arg GetDAVPushParams) (DavPush, error) {
 	row := q.db.QueryRowContext(ctx, getDAVPush, arg.CollectionID, arg.Href)
-	var i DavPush
-	err := row.Scan(
-		&i.CollectionID,
-		&i.Href,
-		&i.WorkspaceID,
-		&i.ConnectionID,
-		&i.EventID,
-		&i.Op,
-		&i.BaseEtag,
-		&i.Ical,
-		&i.Summary,
-		&i.Revision,
-		&i.Attempts,
-		&i.NextAttemptAt,
-		&i.Error,
-		&i.UpdatedAt,
-		&i.Overrides,
-		&i.ItemKind,
-		&i.CreateSent,
-		&i.Notify,
-		&i.Comment,
-		&i.IsDecline,
-		&i.RecurrenceID,
-		&i.OccurrenceRsvpJson,
-	)
-	return i, err
-}
-
-const getDAVPushForEvent = `-- name: GetDAVPushForEvent :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent, notify, comment, is_decline, recurrence_id, occurrence_rsvp_json FROM dav_pushes WHERE workspace_id = ? AND event_id = ? AND item_kind = 'event' ORDER BY updated_at DESC LIMIT 1
-`
-
-type GetDAVPushForEventParams struct {
-	WorkspaceID string `json:"workspace_id"`
-	EventID     string `json:"event_id"`
-}
-
-func (q *Queries) GetDAVPushForEvent(ctx context.Context, arg GetDAVPushForEventParams) (DavPush, error) {
-	row := q.db.QueryRowContext(ctx, getDAVPushForEvent, arg.WorkspaceID, arg.EventID)
 	var i DavPush
 	err := row.Scan(
 		&i.CollectionID,
