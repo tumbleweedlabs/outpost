@@ -30,6 +30,7 @@ public final class FileProviderService: @unchecked Sendable {
   public let trashHoldCoordinator: FileProviderTrashHoldCoordinating?
   public let backgroundUploader: FileProviderBackgroundUploader
   public let simpleUploadThresholdBytes: Int64
+  public let tusChunkSizeBytes: Int
   public let jobPollMaxDurationSeconds: TimeInterval
   public let jobPollScheduleSeconds: [TimeInterval]
   private let localDeviceName: @Sendable () -> String
@@ -50,6 +51,7 @@ public final class FileProviderService: @unchecked Sendable {
     profile: OutpostClientProfile? = nil,
     protocolRevision: Int = FileProviderConstants.defaultProtocolRevision,
     simpleUploadThresholdBytes: Int64 = FileProviderConstants.simpleUploadThresholdBytes,
+    tusChunkSizeBytes: Int = FileProviderTusUploadRequest.defaultChunkSizeBytes,
     jobPollMaxDurationSeconds: TimeInterval = FileProviderConstants.jobPollMaxDurationSeconds,
     jobPollScheduleSeconds: [TimeInterval] = FileProviderConstants.jobPollScheduleSeconds,
     localDeviceName: (@Sendable () -> String)? = nil,
@@ -87,6 +89,7 @@ public final class FileProviderService: @unchecked Sendable {
     }
     self.backgroundUploader = backgroundUploader
     self.simpleUploadThresholdBytes = simpleUploadThresholdBytes
+    self.tusChunkSizeBytes = max(1, tusChunkSizeBytes)
     self.jobPollMaxDurationSeconds = jobPollMaxDurationSeconds
     self.jobPollScheduleSeconds = jobPollScheduleSeconds
     self.localDeviceName = localDeviceName ?? {
@@ -2730,6 +2733,13 @@ public final class FileProviderService: @unchecked Sendable {
   /// Explicitly confirms a held offline Trash mutation after the User approves revoking
   /// its active Share Links so the next replay sends `POST /api/v1/drive/trash`.
   public func confirmHeldTrash(mutationId: String) throws {
+    if let existing = stateStore.pendingMutation(id: mutationId), existing.kind == .itemTrash {
+      let holdConflictId = FileProviderConflictHandoffStore.deterministicConflictId(
+        from: existing.idempotencyKey,
+        suffix: "\(FileProviderConflictMutationKind.itemTrash.rawValue)|\(FileProviderConflictKind.trashConflict.rawValue)"
+      )
+      _ = try? conflictHandoffStore.removeConflict(conflictId: holdConflictId)
+    }
     _ = try stateStore.updatePendingMutation(id: mutationId) { current in
       guard current.kind == .itemTrash else { return current }
       return current.withConfirmedActiveShareCount(
@@ -2741,6 +2751,13 @@ public final class FileProviderService: @unchecked Sendable {
 
   /// Cancels a held offline Trash mutation so the item remains untouched on the server.
   public func cancelHeldTrash(mutationId: String) {
+    if let existing = stateStore.pendingMutation(id: mutationId), existing.kind == .itemTrash {
+      let holdConflictId = FileProviderConflictHandoffStore.deterministicConflictId(
+        from: existing.idempotencyKey,
+        suffix: "\(FileProviderConflictMutationKind.itemTrash.rawValue)|\(FileProviderConflictKind.trashConflict.rawValue)"
+      )
+      _ = try? conflictHandoffStore.removeConflict(conflictId: holdConflictId)
+    }
     stateStore.removePendingMutation(id: mutationId)
   }
 
@@ -2802,6 +2819,18 @@ public final class FileProviderService: @unchecked Sendable {
     temporaryDirectoryURL: URL,
     progress: Progress? = nil
   ) -> FileProviderReplaySummary {
+    replayPendingMutations(
+      temporaryDirectoryURL: temporaryDirectoryURL,
+      progress: progress,
+      skipMutationIds: []
+    )
+  }
+
+  internal func replayPendingMutations(
+    temporaryDirectoryURL: URL,
+    progress: Progress? = nil,
+    skipMutationIds: Set<String>
+  ) -> FileProviderReplaySummary {
     // In `.drive` mode macOS `fileproviderd` owns the durable APFS pending queue;
     // the iOS `pending-saves/` replay path is completely disabled (`ADR-0039`).
     guard profile == .mobile else {
@@ -2816,7 +2845,8 @@ public final class FileProviderService: @unchecked Sendable {
     do {
       let result = replayPendingMutationsLocked(
         temporaryDirectoryURL: temporaryDirectoryURL,
-        progress: progress
+        progress: progress,
+        skipMutationIds: skipMutationIds
       )
       summary = result
       parentsToRefresh = result.refreshedParentIds
@@ -2833,14 +2863,18 @@ public final class FileProviderService: @unchecked Sendable {
 
   private func replayPendingMutationsLocked(
     temporaryDirectoryURL: URL,
-    progress: Progress?
+    progress: Progress?,
+    skipMutationIds: Set<String> = []
   ) -> FileProviderReplaySummary {
     let initialSnapshot = stateStore.listPendingMutations()
     guard !initialSnapshot.isEmpty else {
       return FileProviderReplaySummary()
     }
     guard let context = try? requireWriteEnabled() else {
-      return FileProviderReplaySummary(retainedOfflineIds: initialSnapshot.map(\.id))
+      return FileProviderReplaySummary(
+        retainedOfflineIds: initialSnapshot.map(\.id),
+        stoppedForTransientFailure: true
+      )
     }
 
     let preconditionsSupported = supportsMutationPreconditions()
@@ -2852,8 +2886,35 @@ public final class FileProviderService: @unchecked Sendable {
     var retainedOfflineIds: [String] = []
     var discardedMismatchedIds: [String] = []
     var refreshedParents: Set<String> = []
+    var retryableBusyOrJobIds: [String] = []
+    var heldCapabilityIds: [String] = []
+    var terminalRetainedIds: [String] = []
     var blockedMutationIds: Set<String> = []
     var blockedItemIds: Set<String> = []
+
+    // Prevent follow-up queued mutations on items with a pending hand-off Sync Conflict
+    // envelope still present in `conflictHandoffStore` from overtaking it across replay
+    // passes before the main app ingests the envelope.
+    let heldTrashKeys = Set(
+      initialSnapshot
+        .filter { $0.kind == .itemTrash && $0.heldForActiveShareLinks }
+        .map { "\($0.itemId)|\($0.idempotencyKey)" }
+    )
+    for envelope in conflictHandoffStore.listConflictEnvelopes() {
+      guard envelope.conflictKind != .trashImpactHold else { continue }
+      guard FileProviderInstanceURLResolver.normalizeOrigin(envelope.instanceUrl) == currentOrigin,
+            !activeUserId.isEmpty,
+            envelope.userId == activeUserId else {
+        continue
+      }
+      if envelope.conflictKind == .trashConflict
+        && envelope.mutationKind == .itemTrash
+        && heldTrashKeys.contains("\(envelope.itemId)|\(envelope.idempotencyKey)")
+      {
+        continue
+      }
+      blockedItemIds.insert(envelope.itemId)
+    }
 
     for (index, snapshotEntry) in initialSnapshot.enumerated() {
       // Re-read the latest persisted mutation so causal ID/ETag/name/parent rewrites
@@ -2868,6 +2929,14 @@ public final class FileProviderService: @unchecked Sendable {
       guard mutOrigin == currentOrigin && userMatches else {
         stateStore.removePendingMutation(id: mutation.id, expectedIdempotencyKey: mutation.idempotencyKey)
         discardedMismatchedIds.append(mutation.id)
+        continue
+      }
+
+      // Already deferred in this drain pass -> retain without blocking unrelated items.
+      if skipMutationIds.contains(mutation.id) {
+        retainedOfflineIds.append(mutation.id)
+        blockedMutationIds.insert(mutation.id)
+        blockedItemIds.insert(mutation.itemId)
         continue
       }
 
@@ -2887,6 +2956,7 @@ public final class FileProviderService: @unchecked Sendable {
         && !preconditionsSupported
       {
         retainedOfflineIds.append(mutation.id)
+        heldCapabilityIds.append(mutation.id)
         blockedMutationIds.insert(mutation.id)
         blockedItemIds.insert(mutation.itemId)
         continue
@@ -2968,8 +3038,14 @@ public final class FileProviderService: @unchecked Sendable {
         if let refreshParent {
           refreshedParents.insert(refreshParent)
         }
-      case .retainedOffline:
+      case .retainedRetryableInDrain:
         retainedOfflineIds.append(mutation.id)
+        retryableBusyOrJobIds.append(mutation.id)
+        blockedMutationIds.insert(mutation.id)
+        blockedItemIds.insert(mutation.itemId)
+      case .retainedTerminal:
+        retainedOfflineIds.append(mutation.id)
+        terminalRetainedIds.append(mutation.id)
         blockedMutationIds.insert(mutation.id)
         blockedItemIds.insert(mutation.itemId)
       case .stopTransient, .stopUnauthenticated:
@@ -2985,7 +3061,11 @@ public final class FileProviderService: @unchecked Sendable {
           heldShareLinkIds: heldShareLinkIds,
           retainedOfflineIds: retainedOfflineIds,
           discardedMismatchedIds: discardedMismatchedIds,
-          refreshedParentIds: refreshedParents.sorted()
+          refreshedParentIds: refreshedParents.sorted(),
+          retryableBusyOrJobIds: retryableBusyOrJobIds,
+          heldCapabilityIds: heldCapabilityIds,
+          terminalRetainedIds: terminalRetainedIds,
+          stoppedForTransientFailure: true
         )
       case .discardedTerminal:
         stateStore.removePendingMutation(id: mutation.id, expectedIdempotencyKey: mutation.idempotencyKey)
@@ -3001,7 +3081,11 @@ public final class FileProviderService: @unchecked Sendable {
       heldShareLinkIds: heldShareLinkIds,
       retainedOfflineIds: retainedOfflineIds,
       discardedMismatchedIds: discardedMismatchedIds,
-      refreshedParentIds: refreshedParents.sorted()
+      refreshedParentIds: refreshedParents.sorted(),
+      retryableBusyOrJobIds: retryableBusyOrJobIds,
+      heldCapabilityIds: heldCapabilityIds,
+      terminalRetainedIds: terminalRetainedIds,
+      stoppedForTransientFailure: false
     )
   }
 
@@ -3009,7 +3093,8 @@ public final class FileProviderService: @unchecked Sendable {
     case succeeded(refreshParent: String?)
     case handedOffConflict(extraConflictIds: [String] = [], refreshParent: String?)
     case heldShareLink(refreshParent: String?)
-    case retainedOffline
+    case retainedRetryableInDrain
+    case retainedTerminal
     case stopTransient
     case stopUnauthenticated
     case discardedTerminal
@@ -3236,14 +3321,14 @@ public final class FileProviderService: @unchecked Sendable {
       return .stopUnauthenticated
     } catch ReplayControlError.storageJobConflict {
       // Skip ONLY this busy item and its dependents so independent subtrees complete.
-      return .retainedOffline
+      return .retainedRetryableInDrain
     } catch let error where isTransientStopError(error) {
       // Abort the drain pass on network errors, 408, 429, and 5xx (other than trash/impact 501).
       return .stopTransient
     } catch {
       // Never silently destroy a user's queued bytes or mutations on unexpected/non-retryable
       // errors (403, 413, 422, local I/O): retain in queue and skip only this subtree.
-      return .retainedOffline
+      return .retainedTerminal
     }
   }
 
@@ -3305,7 +3390,7 @@ public final class FileProviderService: @unchecked Sendable {
     }
 
     if isStorageJobConflict(response) {
-      return .retainedOffline
+      return .retainedRetryableInDrain
     }
 
     if isNameCollision409(response) {
@@ -3391,6 +3476,7 @@ public final class FileProviderService: @unchecked Sendable {
         fileName: mutation.name,
         parentId: resolvedParent,
         byteSize: byteSize,
+        chunkSizeBytes: tusChunkSizeBytes,
         collision: nil,
         ifMatch: nil,
         idempotencyKey: mutation.idempotencyKey,
@@ -3416,8 +3502,8 @@ public final class FileProviderService: @unchecked Sendable {
         )
         return .succeeded(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
       case .scheduled:
-        return .retainedOffline
-      case .nameCollision, .versionConflict:
+        return .retainedTerminal
+      case .nameCollision(let currentETag), .versionConflict(let currentETag):
         // Offline fileCreate omits If-Match so servers emit `.nameCollision`; fall back to
         // `resolveFileCreateCollision` if a server or stub ever reports `.versionConflict`,
         // mirroring the simple-upload `409 || 412` path below.
@@ -3426,11 +3512,12 @@ public final class FileProviderService: @unchecked Sendable {
           resolvedParent: resolvedParent,
           payloadURL: payloadURL,
           existingNameHint: nil,
+          fallbackServerETag: currentETag,
           temporaryDirectoryURL: temporaryDirectoryURL,
           context: context
         )
       case .storageJobConflict:
-        return .retainedOffline
+        return .retainedRetryableInDrain
       case .unauthenticated:
         if !authStore.getSignInMarker().signedIn {
           clearStateIfMobile()
@@ -3476,16 +3563,18 @@ public final class FileProviderService: @unchecked Sendable {
     }
 
     if isStorageJobConflict(response) {
-      return .retainedOffline
+      return .retainedRetryableInDrain
     }
 
     if isNameCollision409(response) || isVersionConflict412(response) {
       let problem = try? JSONDecoder().decode(ProblemDetailsDTO.self, from: response.body)
+      let fallbackETag = problem?.etag ?? problem?.currentETag ?? response.headerValue("ETag")
       return try resolveFileCreateCollision(
         mutation: mutation,
         resolvedParent: resolvedParent,
         payloadURL: payloadURL,
         existingNameHint: problem?.existingName,
+        fallbackServerETag: fallbackETag,
         temporaryDirectoryURL: temporaryDirectoryURL,
         context: context
       )
@@ -3499,6 +3588,7 @@ public final class FileProviderService: @unchecked Sendable {
     resolvedParent: String?,
     payloadURL: URL,
     existingNameHint: String?,
+    fallbackServerETag: String? = nil,
     temporaryDirectoryURL: URL,
     context: FileProviderAuthHelper.AuthenticatedContext
   ) throws -> SingleReplayResult {
@@ -3585,7 +3675,7 @@ public final class FileProviderService: @unchecked Sendable {
         idempotencyKey: mutation.idempotencyKey,
         remoteItem: remoteItem,
         remoteFileURL: downloadedServerURL,
-        overrideServerETag: downloadedETag,
+        overrideServerETag: downloadedETag ?? remoteItem.writeETag ?? fallbackServerETag,
         context: context
       )
       let extraIds = try handOffStrandedDependents(
@@ -3615,7 +3705,7 @@ public final class FileProviderService: @unchecked Sendable {
       idempotencyKey: mutation.idempotencyKey,
       remoteItem: remoteItem,
       remoteFileURL: nil,
-      overrideServerETag: nil,
+      overrideServerETag: remoteItem?.writeETag ?? fallbackServerETag,
       context: context
     )
     let extraIds = try handOffStrandedDependents(
@@ -3757,7 +3847,7 @@ public final class FileProviderService: @unchecked Sendable {
     // Large (>5 MiB) `tus` upload still running asynchronously -> keep queued so downstream
     // steps wait for the updated ETag and any later 412/failure still reaches conflict hand-off!
     if outcome.tusScheduledTransferId != nil {
-      return .retainedOffline
+      return .retainedTerminal
     }
 
     if case .handedOffConflict = outcome.conflictResolution {
@@ -3865,7 +3955,7 @@ public final class FileProviderService: @unchecked Sendable {
     }
 
     if isStorageJobConflict(response) {
-      return .retainedOffline
+      return .retainedRetryableInDrain
     }
 
     if isVersionConflict412(response) {
@@ -3904,7 +3994,21 @@ public final class FileProviderService: @unchecked Sendable {
       if response.statusCode == 404 || response.statusCode == 410 {
         remoteItem = nil
       } else {
-        remoteItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
+        let problem = try? JSONDecoder().decode(ProblemDetailsDTO.self, from: response.body)
+        let isAlreadyExists = problem?.code == nil || problem?.code == "already_exists" || problem?.code == "name_conflict"
+        if isAlreadyExists,
+           let colliding = try findRemoteItemByName(
+             parentId: resolvedParent,
+             name: mutation.name,
+             existingNameHint: problem?.existingName,
+             context: context
+           ),
+           colliding.id != serverId
+        {
+          remoteItem = colliding
+        } else {
+          remoteItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
+        }
       }
       _ = try handOffStructuralConflict(
         conflictKind: conflictKind,
@@ -3912,7 +4016,7 @@ public final class FileProviderService: @unchecked Sendable {
         itemId: serverId,
         isFolder: mutation.isFolder,
         itemName: mutation.name,
-        parentId: remoteItem?.parentId ?? resolvedParent,
+        parentId: resolvedParent ?? (remoteItem?.id == serverId ? remoteItem?.parentId : nil),
         destinationId: nil,
         previousName: mutation.previousName,
         baseWriteETag: mutation.baseWriteETag,
@@ -4011,7 +4115,7 @@ public final class FileProviderService: @unchecked Sendable {
     }
 
     if isStorageJobConflict(response) {
-      return .retainedOffline
+      return .retainedRetryableInDrain
     }
 
     if isVersionConflict412(response) {
@@ -4050,7 +4154,21 @@ public final class FileProviderService: @unchecked Sendable {
       if response.statusCode == 404 || response.statusCode == 410 {
         remoteItem = nil
       } else {
-        remoteItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
+        let problem = try? JSONDecoder().decode(ProblemDetailsDTO.self, from: response.body)
+        let isAlreadyExists = problem?.code == nil || problem?.code == "already_exists" || problem?.code == "name_conflict"
+        if isAlreadyExists,
+           let colliding = try findRemoteItemByName(
+             parentId: resolvedDest,
+             name: mutation.name,
+             existingNameHint: problem?.existingName,
+             context: context
+           ),
+           colliding.id != serverId
+        {
+          remoteItem = colliding
+        } else {
+          remoteItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
+        }
       }
       _ = try handOffStructuralConflict(
         conflictKind: conflictKind,
@@ -4058,7 +4176,7 @@ public final class FileProviderService: @unchecked Sendable {
         itemId: serverId,
         isFolder: mutation.isFolder,
         itemName: mutation.name,
-        parentId: remoteItem?.parentId ?? mutation.parentId,
+        parentId: mutation.parentId ?? (remoteItem?.id == serverId ? remoteItem?.parentId : nil),
         destinationId: resolvedDest,
         previousName: nil,
         baseWriteETag: mutation.baseWriteETag,
@@ -4110,7 +4228,7 @@ public final class FileProviderService: @unchecked Sendable {
     case .stopTransient:
       return .stopTransient
     case .retainItem:
-      return .retainedOffline
+      return .retainedTerminal
     case .proceed(let activeShareCount, _):
       if activeShareCount > mutation.confirmedActiveShareCount {
         // Hold in stateStore AND surface to the main app via the shared conflict hand-off
@@ -4199,7 +4317,7 @@ public final class FileProviderService: @unchecked Sendable {
     }
 
     if isStorageJobConflict(response) {
-      return .retainedOffline
+      return .retainedRetryableInDrain
     }
 
     if isVersionConflict412(response) {
@@ -4368,14 +4486,14 @@ public final class FileProviderService: @unchecked Sendable {
         if mutation.jobMissingRetries > 0 {
           _ = try? stateStore.updatePendingMutation(id: mutation.id) { $0.withJobMissingRetries(0) }
         }
-        return .retainedOffline
+        return .retainedRetryableInDrain
 
       case .missing:
         // Preserve `job_id` across up to 3 lookup retries before reconciling against live state.
         let nextRetries = mutation.jobMissingRetries + 1
         if nextRetries < Self.maxMissingJobLookupRetries {
           _ = try stateStore.updatePendingMutation(id: mutation.id) { $0.withJobMissingRetries(nextRetries) }
-          return .retainedOffline
+          return .retainedRetryableInDrain
         }
         return try reconcileMissingS3JobAgainstLiveState(
           mutation: mutation,
@@ -4519,7 +4637,7 @@ public final class FileProviderService: @unchecked Sendable {
 
       // 3. Non-conflict failure: dead `job_id` is already cleared and `Idempotency-Key` rotated;
       //    retain as retryable for the next pass without blocking unrelated subtrees.
-      return .retainedOffline
+      return .retainedTerminal
     }
   }
 
@@ -4589,12 +4707,16 @@ public final class FileProviderService: @unchecked Sendable {
       break
     }
 
-    // Not confirmed applied -> clear `job_id`, rotate `Idempotency-Key`, and retain retryable.
+    // Not confirmed applied -> refresh cached metadata from live server, clear `job_id`,
+    // rotate `Idempotency-Key`, and retain retryable for the next drain trigger.
+    if let remote {
+      stateStore.saveWriteETags(from: [remote], updatedAt: clock())
+    }
     let rotatedKey = generateId()
     _ = try stateStore.updatePendingMutation(id: mutation.id) {
       $0.withClearedJobAndRotatedKey(rotatedKey)
     }
-    return .retainedOffline
+    return .retainedTerminal
   }
 
   // MARK: - S3 202 Accepted Bounded Job Polling
@@ -4695,6 +4817,7 @@ public final class FileProviderService: @unchecked Sendable {
         fileName: fileName,
         parentId: parentId,
         byteSize: byteSize,
+        chunkSizeBytes: tusChunkSizeBytes,
         collision: collision,
         ifMatch: nil,
         idempotencyKey: idempotencyKey,
@@ -4986,6 +5109,7 @@ public final class FileProviderService: @unchecked Sendable {
         fileName: fileName,
         parentId: parentId,
         byteSize: byteSize,
+        chunkSizeBytes: tusChunkSizeBytes,
         collision: "replace",
         ifMatch: ifMatch,
         idempotencyKey: idempotencyKey,

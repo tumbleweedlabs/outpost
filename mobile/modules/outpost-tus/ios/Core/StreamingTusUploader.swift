@@ -1422,7 +1422,8 @@ public final class StreamingTusUploader: @unchecked Sendable {
     let info = TransferHTTP.errorInfo(
       status: response.statusCode,
       body: response.body,
-      fallbackCode: "upload_failed"
+      fallbackCode: "upload_failed",
+      etagHeader: response.headerValue("ETag")
     )
     if response.statusCode == 401 {
       return .unauthenticated

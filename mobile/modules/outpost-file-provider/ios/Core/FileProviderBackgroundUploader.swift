@@ -66,10 +66,14 @@ public enum FileProviderTusUploadOutcome: Equatable, Sendable {
   case completed(itemId: String, etag: String?)
   case scheduled(transferId: String)
   case versionConflict(currentETag: String?)
-  case nameCollision
+  case nameCollision(currentETag: String?)
   case storageJobConflict(String)
   case unauthenticated
   case offline(String)
+
+  public static var nameCollision: FileProviderTusUploadOutcome {
+    .nameCollision(currentETag: nil)
+  }
 }
 
 public protocol FileProviderBackgroundUploader: Sendable {
@@ -281,7 +285,7 @@ public final class StreamingTusFileProviderUploader: FileProviderBackgroundUploa
         status: info.httpStatus,
         code: info.code,
         message: info.message,
-        currentETag: nil,
+        currentETag: info.etag,
         defaultUnmappedToOffline: false
       )
     } catch StreamingTusUploadError.appTooOld(let message) {
@@ -314,7 +318,7 @@ public final class StreamingTusFileProviderUploader: FileProviderBackgroundUploa
     }
     if status == 409 {
       if code == "already_exists" || code == "name_conflict" {
-        return .nameCollision
+        return .nameCollision(currentETag: currentETag)
       }
       if code == "storage_job_conflict" {
         return .storageJobConflict(message)
@@ -326,7 +330,7 @@ public final class StreamingTusFileProviderUploader: FileProviderBackgroundUploa
     }
     if status == nil {
       if code == "already_exists" || code == "name_conflict" {
-        return .nameCollision
+        return .nameCollision(currentETag: currentETag)
       }
       if code == "storage_job_conflict" {
         return .storageJobConflict(message)
@@ -502,12 +506,13 @@ public final class FileProviderTusEventDispatcher: @unchecked Sendable {
       let code = (errorInfo?["code"] as? String) ?? ""
       let status = errorInfo?["httpStatus"] as? Int
       let message = (errorInfo?["message"] as? String) ?? "Upload failed."
+      let currentETag = (errorInfo?["etag"] as? String) ?? (errorInfo?["currentETag"] as? String)
       do {
         let outcome = try StreamingTusFileProviderUploader.mapTusHTTPFailure(
           status: status,
           code: code,
           message: message,
-          currentETag: nil,
+          currentETag: currentETag,
           defaultUnmappedToOffline: true
         )
         return .success(outcome)

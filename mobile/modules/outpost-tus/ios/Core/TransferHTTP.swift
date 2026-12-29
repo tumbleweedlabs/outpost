@@ -83,10 +83,17 @@ public enum TransferHTTP {
   }
 
   /// Builds a `TransferErrorInfo` from an HTTP failure, preferring the RFC 9457
-  /// problem `code` (e.g. `name_conflict`, `upload_offset_mismatch`).
-  public static func errorInfo(status: Int, body: Data?, fallbackCode: String) -> TransferErrorInfo {
+  /// problem `code` (e.g. `already_exists`, `upload_offset_mismatch`) and preserving
+  /// any conflict `current_etag` / `etag` payload field or response `ETag` header.
+  public static func errorInfo(
+    status: Int,
+    body: Data?,
+    fallbackCode: String,
+    etagHeader: String? = nil
+  ) -> TransferErrorInfo {
     var code = fallbackCode
     var message = "Request failed with HTTP \(status)"
+    var etag: String?
     if let body,
        let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] {
       if let problemCode = json["code"] as? String, !problemCode.isEmpty {
@@ -95,6 +102,15 @@ public enum TransferHTTP {
       if let detail = (json["detail"] as? String) ?? (json["title"] as? String), !detail.isEmpty {
         message = detail
       }
+      if let rawETag = (json["current_etag"] as? String) ?? (json["etag"] as? String) {
+        let trimmed = rawETag.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+          etag = trimmed
+        }
+      }
+    }
+    if etag == nil, let headerETag = etagHeader?.trimmingCharacters(in: .whitespacesAndNewlines), !headerETag.isEmpty {
+      etag = headerETag
     }
     if status == 401 {
       code = "unauthorized"
@@ -105,7 +121,7 @@ public enum TransferHTTP {
       && (code == fallbackCode || code == "not_found") {
       code = "upload_session_expired"
     }
-    return TransferErrorInfo(code: code, message: message, httpStatus: status)
+    return TransferErrorInfo(code: code, message: message, httpStatus: status, etag: etag)
   }
 
   /// Which request of a `tus` upload failed.

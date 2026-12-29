@@ -614,6 +614,10 @@ public struct FileProviderReplaySummary: Equatable, Sendable {
   public let retainedOfflineIds: [String]
   public let discardedMismatchedIds: [String]
   public let refreshedParentIds: [String]
+  public let retryableBusyOrJobIds: [String]
+  public let heldCapabilityIds: [String]
+  public let terminalRetainedIds: [String]
+  public let stoppedForTransientFailure: Bool
 
   public init(
     succeededIds: [String] = [],
@@ -621,7 +625,11 @@ public struct FileProviderReplaySummary: Equatable, Sendable {
     heldShareLinkIds: [String] = [],
     retainedOfflineIds: [String] = [],
     discardedMismatchedIds: [String] = [],
-    refreshedParentIds: [String] = []
+    refreshedParentIds: [String] = [],
+    retryableBusyOrJobIds: [String] = [],
+    heldCapabilityIds: [String] = [],
+    terminalRetainedIds: [String] = [],
+    stoppedForTransientFailure: Bool = false
   ) {
     self.succeededIds = succeededIds
     self.handedOffConflictIds = handedOffConflictIds
@@ -629,6 +637,10 @@ public struct FileProviderReplaySummary: Equatable, Sendable {
     self.retainedOfflineIds = retainedOfflineIds
     self.discardedMismatchedIds = discardedMismatchedIds
     self.refreshedParentIds = refreshedParentIds
+    self.retryableBusyOrJobIds = retryableBusyOrJobIds
+    self.heldCapabilityIds = heldCapabilityIds
+    self.terminalRetainedIds = terminalRetainedIds
+    self.stoppedForTransientFailure = stoppedForTransientFailure
   }
 }
 
