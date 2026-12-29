@@ -1021,7 +1021,7 @@ test_drive_compat_workflow_guards_pinning_and_security() {
     local uses_line ref
     while IFS= read -r uses_line; do
         ref=$(printf '%s' "$uses_line" | sed -E 's/^[[:space:]-]*uses:[[:space:]]*//; s/[[:space:]]*#.*$//')
-        [[ $ref =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$ ]] ||
+        [[ $ref =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$ ]] ||
             fail "unpinned action in drive-compat.yml: '$ref' (must pin to 40-char commit SHA)"
     done < <(grep -E '^[[:space:]-]*uses:[[:space:]]*' "$wf")
 
