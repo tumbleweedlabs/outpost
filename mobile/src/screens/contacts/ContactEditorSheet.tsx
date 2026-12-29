@@ -14,7 +14,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react-native';
-import React, { useCallback, useContext, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,

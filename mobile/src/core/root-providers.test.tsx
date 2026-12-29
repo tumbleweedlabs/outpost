@@ -6,7 +6,7 @@ import { createOutpostClient } from '@outpost/api-client';
 import { focusManager, onlineManager, QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import * as Application from 'expo-application';
-import React, { useEffect } from 'react';
+import { useEffect } from 'react';
 import { Appearance, AppState, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 

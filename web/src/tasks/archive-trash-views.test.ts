@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -15,8 +12,6 @@ import {
   partitionUndoTargets,
   runBatchedRequests,
 } from './archive-trash-views';
-
-const tasksDir = dirname(fileURLToPath(import.meta.url));
 
 function makePagination(overrides: Partial<PagedList> = {}): PagedList {
   return {

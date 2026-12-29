@@ -22,7 +22,6 @@ import {
 import { dispatchFixedKeys } from '../shortcuts/fixed-keys';
 import { isEditingTarget, useShortcutCardGuard } from '../shortcuts/use-shortcuts';
 import { shellNavigationProps } from './chrome';
-import { useShellState } from './state';
 import './shortcut-card.css';
 
 interface FixedShortcut {

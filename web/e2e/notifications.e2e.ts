@@ -562,7 +562,6 @@ test('configures Workspace-wide Badge style and Tasks desktop notifications with
 
   // Top-level Badges section appears above Calendar, Mail, and Tasks with Dot first (checked by default).
   const badgesSection = page.locator('#badge-settings');
-  const calendarSection = page.locator('#calendar-reminders');
   const tasksSection = page.locator('#tasks-notifications');
   await expect(badgesSection.getByRole('heading', { name: 'Badges', exact: true })).toBeVisible();
   await expect(tasksSection.getByRole('heading', { name: 'Tasks', exact: true })).toBeVisible();

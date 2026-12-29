@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { Extension, getExtensionField, getSchema, Node, sortExtensions } from '@tiptap/core';
 import { history, undo } from '@tiptap/pm/history';
 import { keymap } from '@tiptap/pm/keymap';

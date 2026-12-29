@@ -8,7 +8,6 @@ import {
   Upload,
   X,
 } from 'lucide-react-native';
-import React from 'react';
 import {
   ActivityIndicator,
   Pressable,

@@ -12,7 +12,7 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react-native';
-import React, { useMemo } from 'react';
+import { useMemo } from 'react';
 
 import { BulkActionBar, type BulkActionItem } from '@/surfaces';
 

@@ -1,5 +1,4 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import React from 'react';
 
 import type { DriveFolderHref } from '@/navigation';
 import type { PendingChangesEngine } from '@/queue/engine';

@@ -12,7 +12,6 @@ import {
   useState,
   type DragEvent,
   type MutableRefObject,
-  type ReactNode,
   type Ref,
   type RefObject,
 } from 'react';

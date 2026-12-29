@@ -11,7 +11,7 @@ import {
   Upload,
   type LucideIcon,
 } from 'lucide-react-native';
-import React, { useContext } from 'react';
+import { useContext } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useOptionalCoreRuntime } from '@/core';

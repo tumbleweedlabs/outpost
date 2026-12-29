@@ -1207,7 +1207,6 @@ describe('Slice 5: CalendarScreen end-to-end wiring + 3 tablet Surface styles & 
   ])(
     'renders concrete distinct Surface style & Phone look tokens for $label',
     async ({
-      surface,
       mode,
       width,
       height,
