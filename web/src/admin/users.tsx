@@ -462,12 +462,14 @@ function AddUserDialog({ adminID, smtpConfigured, smtpLoaded, smtpPending, close
         <label>
           <input type="radio" name={choiceName} checked={mode === 'invite'}
             onChange={() => { setMode('invite'); action.clearError(); }} disabled={!canInvite} />
-          <span><strong>Create invite link</strong><small>They choose their own password.</small></span>
+          <strong>Create invite link</strong>
+          <small>They choose their own password.</small>
         </label>
         <label>
           <input type="radio" name={choiceName} checked={mode === 'password'}
             onChange={() => { setMode('password'); action.clearError(); }} />
-          <span><strong>Create with a password</strong><small>You set it and tell them.</small></span>
+          <strong>Create with a password</strong>
+          <small>You set it and tell them.</small>
         </label>
       </fieldset>
       {!canInvite && <p className="muted">Invite links need password sign-in, which is off under Sign-in & security.</p>}
@@ -526,7 +528,7 @@ function CreateInviteForm({ adminID, canInvite, smtpConfigured, smtpLoaded, smtp
         };
         void action.run(() => (assignment ? stepUp(createInvite) : createInvite()));
       })}>
-      <Field name="email" label="Their email" type="email" maxLength={254} required autoFocus
+      <Field name="email" label="Their email" type="email" maxLength={254} required focusOnMount
         onChange={() => action.clearError()} />
       {smtpConfigured && (
         <label className="check-field admin-users-email-check">

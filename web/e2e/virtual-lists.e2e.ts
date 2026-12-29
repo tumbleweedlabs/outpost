@@ -72,11 +72,11 @@ test.describe('Virtualized Email list and Mail search results (#1400)', () => {
     const listEnd = listPane.locator('.mail-list-end');
 
     // Load all 3 pages (50 -> 100 -> 120) via scroll pagination sentinel.
-    await expect(messageList).toHaveAttribute('aria-rowcount', '50');
+    await expect(messageList).toHaveAttribute('data-row-count', '50');
     await listEnd.scrollIntoViewIfNeeded();
-    await expect(messageList).toHaveAttribute('aria-rowcount', '100');
+    await expect(messageList).toHaveAttribute('data-row-count', '100');
     await listEnd.scrollIntoViewIfNeeded();
-    await expect(messageList).toHaveAttribute('aria-rowcount', '120');
+    await expect(messageList).toHaveAttribute('data-row-count', '120');
     await expect(listEnd).toHaveText('No more mail');
 
     // Scroll back to top and assert DOM node ceiling (<= 1,500) + virtualization + ARIA posinset.
@@ -123,10 +123,10 @@ test.describe('Virtualized Email list and Mail search results (#1400)', () => {
     const stickyKey = stickyCheck!.key!;
     await listPane.getByTestId(`mail-group-toggle-${stickyKey}`).click();
     await expect(listPane.getByTestId(`mail-group-toggle-${stickyKey}`)).toHaveAttribute('aria-expanded', 'false');
-    const collapsedRowCount = Number(await messageList.getAttribute('aria-rowcount'));
+    const collapsedRowCount = Number(await messageList.getAttribute('data-row-count'));
     expect(collapsedRowCount).toBeLessThan(120);
     await listPane.getByTestId(`mail-group-toggle-${stickyKey}`).click();
-    await expect(messageList).toHaveAttribute('aria-rowcount', '120');
+    await expect(messageList).toHaveAttribute('data-row-count', '120');
 
     // Comfortable density re-measures variable row heights with zero overlapping rows and zero gaps.
     await listPane.getByRole('button', { name: 'Row density' }).click();
@@ -215,14 +215,14 @@ test.describe('Virtualized Email list and Mail search results (#1400)', () => {
     await searchInput.press('Enter');
     const searchResults = mailApp.getByTestId('mail-search-results');
     const searchList = searchResults.locator('ul.mail-message-list');
-    await expect(searchList).toHaveAttribute('aria-rowcount', /\d+/);
+    await expect(searchList).toHaveAttribute('data-row-count', /\d+/);
     const searchEnd = searchResults.locator('.mail-list-end');
     await searchEnd.scrollIntoViewIfNeeded();
-    await expect.poll(async () => Number(await searchList.getAttribute('aria-rowcount'))).toBeGreaterThanOrEqual(50);
+    await expect.poll(async () => Number(await searchList.getAttribute('data-row-count'))).toBeGreaterThanOrEqual(50);
     const searchMetrics = await page.evaluate(() => ({
       totalNodes: document.querySelectorAll('*').length,
       renderedRows: document.querySelectorAll('[data-activity-state="visible"] [data-testid="mail-search-results"] li.mail-row-item').length,
-      ariaRowCount: Number(document.querySelector('[data-activity-state="visible"] [data-testid="mail-search-results"] ul.mail-message-list')?.getAttribute('aria-rowcount') ?? '0'),
+      ariaRowCount: Number(document.querySelector('[data-activity-state="visible"] [data-testid="mail-search-results"] ul.mail-message-list')?.getAttribute('data-row-count') ?? '0'),
     }));
     expect(searchMetrics.ariaRowCount).toBeGreaterThanOrEqual(50);
     expect(searchMetrics.renderedRows).toBeGreaterThan(0);
@@ -252,7 +252,7 @@ test.describe('Virtualized Email list and Mail search results (#1400)', () => {
     // Clear search and verify all 3 Surface styles in Light & Dark modes + Phone look.
     await searchInput.fill('');
     await searchInput.press('Enter');
-    await expect(messageList).toHaveAttribute('aria-rowcount', '120');
+    await expect(messageList).toHaveAttribute('data-row-count', '120');
 
     const seenSurfaceStyles = new Set<string>();
     for (const mode of ['light', 'dark'] as const) {
@@ -557,7 +557,7 @@ test.describe('Virtualized Tasks Board & List (#1401)', () => {
     const inboxCards = inboxColEl.locator('.tasks-column-cards');
     const inboxList = inboxCards.locator('[role="list"]');
 
-    await expect(inboxList).toHaveAttribute('aria-rowcount', '60');
+    await expect(inboxList).toHaveAttribute('data-row-count', '60');
     await expect(inboxList.locator('[role="listitem"][aria-posinset="1"]')).toBeVisible();
 
     const boardMetrics = await page.evaluate(() => ({
@@ -886,7 +886,7 @@ test.describe('Virtualized Drive Table & Grid (#1401)', () => {
 
     const grid = driveApp.getByRole('list', { name: 'VirtDrive grid' });
     await expect(grid).toBeVisible();
-    await expect(grid).toHaveAttribute('aria-rowcount', '120');
+    await expect(grid).toHaveAttribute('data-row-count', '120');
     await expect(grid.locator('.drive-card[aria-posinset="1"]')).toBeVisible();
 
     const gridMetrics = await page.evaluate(() => ({

@@ -267,7 +267,7 @@ export function QuickAddSuggestionsPopover({
         : 'Tag suggestions';
 
   return (
-    <ul
+    <div
       id={listboxID}
       role="listbox"
       aria-label={popupAriaLabel}
@@ -277,10 +277,11 @@ export function QuickAddSuggestionsPopover({
       {suggestions.map((option, idx) => {
         const selected = idx === Math.min(activeIndex, suggestions.length - 1);
         return (
-          <li
+          <div
             key={option.key}
             id={`${listboxID}-${option.key}`}
             role="option"
+            tabIndex={-1}
             aria-selected={selected}
             className="tasks-tag-suggest-option"
             data-active={selected || undefined}
@@ -323,9 +324,9 @@ export function QuickAddSuggestionsPopover({
                 )}
               </>
             )}
-          </li>
+          </div>
         );
       })}
-    </ul>
+    </div>
   );
 }

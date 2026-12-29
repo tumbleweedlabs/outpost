@@ -760,10 +760,10 @@ function ConflictDetail({ conflict, userID, resolved }: { conflict: Conflict; us
         <summary>{event ? 'Raw iCalendar' : 'Raw vCard'}</summary>
         <h3>Provider version (showing in Outpost)</h3>
         {doc.remote_icalendar
-          ? <pre className="sync-conflict-raw" tabIndex={0} aria-label="Provider version">{doc.remote_icalendar}</pre>
+          ? <pre className="sync-conflict-raw" aria-label="Provider version">{doc.remote_icalendar}</pre>
           : <p>The provider deleted this {noun}.</p>}
         <h3>{deleted ? 'Your version (you deleted it)' : 'Your version (not sent)'}</h3>
-        <pre className="sync-conflict-raw" tabIndex={0} aria-label="Your version">{doc.local_icalendar}</pre>
+        <pre className="sync-conflict-raw" aria-label="Your version">{doc.local_icalendar}</pre>
       </details>
       {!doc.writable && <p>Outpost may not change this provider {event ? 'Calendar' : 'Address Book'}, so it cannot overwrite
         the provider's version. Allow changes to the {event ? 'Calendar' : 'Address Book'}
@@ -815,7 +815,7 @@ function ChangedFields({ conflict }: { conflict: ConflictDocument }) {
     return <p>{conflict.kind === 'event' ? 'No event fields differ. Compare the raw iCalendar below.'
       : 'No Contact fields differ. Compare the raw vCard below.'}</p>;
   }
-  return <div className="sync-conflict-table" role="region" tabIndex={0} aria-labelledby={captionID}>
+  return <div className="sync-conflict-table" role="region" aria-labelledby={captionID}>
     <table>
       <caption id={captionID}>What changed</caption>
       <thead>

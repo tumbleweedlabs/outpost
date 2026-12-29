@@ -1026,6 +1026,7 @@ export function AdminAIMCPCardContent({
                   type="checkbox"
                   role="switch"
                   aria-label="MCP Access Tokens"
+                  aria-checked={resource.access_tokens_enabled}
                   checked={resource.access_tokens_enabled}
                   disabled={tokensAction.pending || loadingDialog !== null}
                   data-testid="admin-mcp-access-tokens-toggle"

@@ -266,6 +266,7 @@ function LocationLookupLoaded({
             type="checkbox"
             role="switch"
             data-testid="location-lookup-switch"
+            aria-checked={draft.enabled}
             checked={draft.enabled}
             disabled={enabledLocked || state.savePending}
             onChange={(event) => void controller.toggleEnabled(event.currentTarget.checked)}

@@ -135,21 +135,27 @@ export function RecipientSuggestions({ listID, label, items, active, onHover, on
   onPick: (item: RecipientSuggestion) => void;
 }) {
   return (
-    <ul id={listID} role="listbox" aria-label={`${label} suggestions`} className="compose-suggestions"
+    <div id={listID} role="listbox" aria-label={`${label} suggestions`} className="compose-suggestions"
       hidden={items.length === 0}>
       {items.map((item, index) => {
         const Icon = item.source === 'contact' ? BookUser : Clock;
         return (
           // The input keeps focus, so the option only needs pointer handling;
           // keyboard users move through the list from the input.
-          <li key={item.address} id={suggestionOptionID(listID, index)} role="option"
+          <div key={item.address} id={suggestionOptionID(listID, index)} role="option" tabIndex={-1}
             aria-selected={index === active} className="compose-suggestion"
             data-source={item.source}
             onPointerMove={() => onHover(index)}
             // Keep focus in the input, so picking does not first commit the
             // typed text through the input's blur.
             onMouseDown={(event) => event.preventDefault()}
-            onClick={() => onPick(item)}>
+            onClick={() => onPick(item)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onPick(item);
+              }
+            }}>
             <Icon size={14} aria-hidden="true" className="compose-suggestion-icon" />
             <span className="compose-suggestion-text">
               {item.name && <span className="compose-suggestion-name">{item.name}</span>}
@@ -158,9 +164,9 @@ export function RecipientSuggestions({ listID, label, items, active, onHover, on
             <span className="compose-suggestion-source">
               {item.source === 'contact' ? item.address_book || 'Contact' : 'Recent'}
             </span>
-          </li>
+          </div>
         );
       })}
-    </ul>
+    </div>
   );
 }

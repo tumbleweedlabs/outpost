@@ -15,6 +15,7 @@ import {
   type Ref,
 } from 'react';
 import { formatSize } from '../../drive/format-size';
+import { useContainerKeyDown } from '../../lib/use-container-key-down';
 import type { ComposeInlineImage } from './drafts';
 import {
   activePresetForWidth,
@@ -415,7 +416,7 @@ export function InlineImageBar({
     }
   };
 
-  const onPresetKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+  const onPresetKeyDown = (event: globalThis.KeyboardEvent) => {
     const rtl = presetGroupRef.current ? getComputedStyle(presetGroupRef.current).direction === 'rtl' : false;
     let direction: 'prev' | 'next' | 'first' | 'last' | null = null;
     if (event.key === 'ArrowRight') direction = rtl ? 'prev' : 'next';
@@ -431,6 +432,7 @@ export function InlineImageBar({
     applyPreset(next.key);
     presetButtonRefs.current[next.key]?.focus();
   };
+  const setPresetGroupRef = useContainerKeyDown<HTMLDivElement>(onPresetKeyDown, presetGroupRef);
 
   if (!visible || !selected) return null;
 
@@ -446,6 +448,7 @@ export function InlineImageBar({
       ref={hostRef}
       popover="manual"
       role="toolbar"
+      tabIndex={-1}
       aria-label="Inline image sizing"
       className="compose-inline-image-bar"
       data-testid="compose-inline-image-bar"
@@ -456,11 +459,10 @@ export function InlineImageBar({
     >
       <div className="compose-inline-image-bar-row">
         <div
-          ref={presetGroupRef}
+          ref={setPresetGroupRef}
           role="group"
           aria-label="Image size"
           className="compose-inline-image-presets"
-          onKeyDown={onPresetKeyDown}
         >
           {INLINE_IMAGE_PRESETS.map((preset) => {
             const disabled = isPresetDisabled(preset.key, naturalWidth);

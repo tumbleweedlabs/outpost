@@ -845,7 +845,8 @@ export function useMailTriage({
       });
   }
 
-  function startMailDrag(e: DragEvent, row: ListRow) {
+  function startMailDrag(e: DragEvent | globalThis.DragEvent, row: ListRow) {
+    if (!e.dataTransfer) return;
     const rows = resolveDraggedMailRows(row, rowSelection.isSelected(row.id), selectedRows);
     e.dataTransfer.effectAllowed = 'copyMove';
     e.dataTransfer.setData(MAIL_ROWS_DRAG_TYPE, rows.map((r) => r.id).join(','));

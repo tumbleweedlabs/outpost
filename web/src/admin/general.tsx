@@ -14,6 +14,7 @@ import { ActionError, Field, useAction } from '../account/controls';
 import { useStepUp } from '../account/step-up';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { showToast } from '../components/ui/toast';
+import { useAutoFocus } from '../lib/use-auto-focus';
 import { HTTPSProxyDiagnosticNotice } from './notices';
 import { adminLocationLookupKey, applyLocationLookupDisabledCache } from './location-lookup-queries';
 import { LocationLookupSection } from './location-lookup-section';
@@ -241,7 +242,7 @@ export function General({ userID }: { userID: string }) {
             await save({ instance_name: next });
             showToast({ message: 'Name saved' });
           }}>
-          <Field label="Name" name="instance_name" defaultValue={String(name.value)} maxLength={128} required autoFocus />
+          <Field label="Name" name="instance_name" defaultValue={String(name.value)} maxLength={128} required focusOnMount />
         </EditSettingDialog>
       )}
       {dialog === 'lifetime' && shareLifetime && (
@@ -272,7 +273,7 @@ export function General({ userID }: { userID: string }) {
             defaultValue={String(sharedDeviceIdle.value)}
             hint="Between 5 and 120 minutes. Shared device sessions always sign out after 8 hours."
             required
-            autoFocus
+            focusOnMount
           />
         </EditSettingDialog>
       )}
@@ -378,7 +379,7 @@ function SharesSwitch({ on, save }: { on: boolean; save: (patch: Patch) => Promi
   return (
     <>
       <label className="admin-switch">
-        <input type="checkbox" role="switch" checked={on} disabled={action.pending} aria-describedby={errorID}
+        <input type="checkbox" role="switch" aria-checked={on} checked={on} disabled={action.pending} aria-describedby={errorID}
           onChange={(event) => (event.currentTarget.checked ? turnOn() : setConfirming(true))} />
         <span className="sr-only">Share links</span>
       </label>
@@ -402,7 +403,7 @@ function DKIMDNSSwitch({ on, save }: { on: boolean; save: (patch: Patch) => Prom
   return (
     <>
       <label className="admin-switch">
-        <input type="checkbox" role="switch" data-testid="mail-dkim-dns-switch" checked={on} disabled={action.pending} aria-describedby={errorID}
+        <input type="checkbox" role="switch" data-testid="mail-dkim-dns-switch" aria-checked={on} checked={on} disabled={action.pending} aria-describedby={errorID}
           onChange={(event) => {
             const next = event.currentTarget.checked;
             void action.run(async () => {
@@ -423,7 +424,7 @@ function WebPushSwitch({ on, save }: { on: boolean; save: (patch: Patch) => Prom
   return (
     <>
       <label className="admin-switch">
-        <input type="checkbox" role="switch" data-testid="web-push-switch" checked={on} disabled={action.pending} aria-describedby={errorID}
+        <input type="checkbox" role="switch" data-testid="web-push-switch" aria-checked={on} checked={on} disabled={action.pending} aria-describedby={errorID}
           onChange={(event) => {
             const next = event.currentTarget.checked;
             void action.run(async () => {
@@ -444,7 +445,7 @@ function BrowserCacheSwitch({ on, save }: { on: boolean; save: (patch: Patch) =>
   return (
     <>
       <label className="admin-switch">
-        <input type="checkbox" role="switch" data-testid="browser-cache-switch" checked={on} disabled={action.pending} aria-describedby={errorID}
+        <input type="checkbox" role="switch" data-testid="browser-cache-switch" aria-checked={on} checked={on} disabled={action.pending} aria-describedby={errorID}
           onChange={(event) => {
             const next = event.currentTarget.checked;
             void action.run(async () => {
@@ -465,7 +466,7 @@ function ExternalLookupsSwitch({ on, save }: { on: boolean; save: (patch: Patch)
   return (
     <>
       <label className="admin-switch">
-        <input type="checkbox" role="switch" data-testid="external-lookups-switch" checked={on} disabled={action.pending} aria-describedby={errorID}
+        <input type="checkbox" role="switch" data-testid="external-lookups-switch" aria-checked={on} checked={on} disabled={action.pending} aria-describedby={errorID}
           onChange={(event) => {
             const next = event.currentTarget.checked;
             void action.run(async () => {
@@ -518,6 +519,7 @@ const presets = [[0, 'No limit'], [24, '1 day'], [168, '7 days'], [720, '30 days
 function LifetimeDialog({ hours, close, save }: { hours: number; close: () => void; save: (hours: number) => Promise<void> }) {
   const preset = presets.some(([value]) => value === hours);
   const [choice, setChoice] = useState(preset ? String(hours) : 'custom');
+  const amountRef = useAutoFocus<HTMLInputElement>(choice === 'custom');
   const startDays = hours % 24 === 0;
   return (
     <EditSettingDialog title="Share links expire after" testID="share-lifetime-dialog" close={close}
@@ -541,7 +543,7 @@ function LifetimeDialog({ hours, close, save }: { hours: number; close: () => vo
       {choice === 'custom' && (
         <div className="admin-size-inputs">
           <label className="sr-only" htmlFor="share-lifetime-amount">Amount</label>
-          <input id="share-lifetime-amount" name="amount" type="number" min={1} step={1} required autoFocus
+          <input ref={amountRef} id="share-lifetime-amount" name="amount" type="number" min={1} step={1} required
             defaultValue={hours > 0 ? String(startDays ? hours / 24 : hours) : '14'} />
           <select name="unit" aria-label="Unit" defaultValue={hours > 0 && !startDays ? 'hours' : 'days'}>
             <option value="hours">hours</option>

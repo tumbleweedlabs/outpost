@@ -414,19 +414,19 @@ describe('SwipeableRow markup and Wave-2 API contracts', () => {
     expect(liHtml.startsWith('<li ')).toBe(true);
 
     const trHtml = renderToStaticMarkup(
-      <table role="table">
-        <tbody role="rowgroup">
+      <table>
+        <tbody>
           <SwipeableRow as="tr" rowId="drv_1" role="row" leftActions={leftActions}>
-            <td role="cell">Budget.pdf</td>
-            <td role="cell">24 KB</td>
+            <td>Budget.pdf</td>
+            <td>24 KB</td>
           </SwipeableRow>
         </tbody>
       </table>,
     );
     expect(trHtml).toContain('<tr ');
     expect(trHtml).toContain('role="row"');
-    expect(trHtml).toContain('<td role="cell">Budget.pdf</td>');
-    expect(trHtml).toContain('<td role="cell">24 KB</td>');
+    expect(trHtml).toContain('<td>Budget.pdf</td>');
+    expect(trHtml).toContain('<td>24 KB</td>');
     expect(trHtml).toContain('swipeable-row-tray-cell');
   });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, Ellipsis, Link2, Mail, MapPin, Pencil, Trash2, X } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -17,6 +17,7 @@ import { TimeCombobox } from '../components/ui/time-combobox';
 import { clockTimeToMinutes } from '../lib/clock-time';
 import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../components/ui/use-phone-native-dialog';
 import { useIsPhone } from '../lib/phone';
+import { useContainerKeyDown } from '../lib/use-container-key-down';
 import { createPhoneCreateBaseline, resolveEventDialogBackAction } from './event-back-action';
 import { LocationAutocomplete, type LocationAutocompleteHandle } from './location-autocomplete';
 import { appendDismissedTitleLocationKey, mergeDismissedTitleLocationKeys } from './location-logic';
@@ -1106,7 +1107,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     openAction(action);
   });
   // The Delete and Backspace keys delete the event being read.
-  function deleteKey(key: KeyboardEvent<HTMLElement>) {
+  function deleteKey(key: globalThis.KeyboardEvent) {
     if ((key.key !== 'Delete' && key.key !== 'Backspace') || key.defaultPrevented || key.altKey || key.ctrlKey || key.metaKey) return;
     if (mode !== 'details' || readOnly || staleSelection || pending) return;
     if (key.target instanceof HTMLElement && key.target.closest('input, textarea, select, [contenteditable="true"]')) return;
@@ -1117,6 +1118,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       actionStarted.current = false;
     }
   }
+  const readKeyRef = useContainerKeyDown<HTMLDivElement>(deleteKey);
 
   function dismiss() {
     if (pending) return;
@@ -1906,7 +1908,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     <>
       <Sheet title={title} testID="calendar-event-popover" phoneForm="sheet" close={(reason) => popoverClosed(false, reason)}
         initialFocus={undefined} finalFocus={() => false} trailing={readActions}>
-        <div className="calendar-event-read" onKeyDown={deleteKey}>{readBody}</div>
+        <div ref={readKeyRef} className="calendar-event-read">{readBody}</div>
       </Sheet>
       {replaceDraftDialog}
     </>
@@ -1922,7 +1924,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
         {quickForm ? <>
           <h2 id={id} ref={heading} tabIndex={-1} className="sr-only">{title}</h2>
           {quickForm}
-        </> : <div className="calendar-event-read" onKeyDown={deleteKey}>
+        </> : <div ref={readKeyRef} className="calendar-event-read">
           <div className="calendar-event-popover-head">
             <h2 id={id} ref={heading} tabIndex={-1}>{title}</h2>
             {readActions}

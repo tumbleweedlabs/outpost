@@ -7,6 +7,7 @@ import { Dialog } from '../components/ui/dialog';
 import { ListEnd } from '../components/ui/list-end';
 import { closeToast, showToast } from '../components/ui/toast';
 import { claimSharedToastToken, isLatestSharedToastToken } from '../lib/optimistic';
+import { useAutoFocus } from '../lib/use-auto-focus';
 import { DriveFolderPicker } from '../drive/folder-picker';
 import { useListing, type Item } from '../drive/listing';
 import { runDriveAction } from '../drive/organize';
@@ -491,6 +492,22 @@ function MoveBranch({ folder, nav, top, ancestors }: {
     }
   }
 
+  const labelRef = useRef<HTMLLabelElement | null>(null);
+  const dblClickRef = useRef({ allowed, nav, folder, ancestors });
+  useEffect(() => {
+    dblClickRef.current = { allowed, nav, folder, ancestors };
+  }, [allowed, nav, folder, ancestors]);
+  useEffect(() => {
+    const label = labelRef.current;
+    if (!label) return;
+    const handleDoubleClick = () => {
+      const { allowed: isAllowed, nav: currentNav, folder: currentFolder, ancestors: currentAncestors } = dblClickRef.current;
+      if (isAllowed && !currentNav.pending) currentNav.confirm(currentFolder, currentAncestors);
+    };
+    label.addEventListener('dblclick', handleDoubleClick);
+    return () => label.removeEventListener('dblclick', handleDoubleClick);
+  }, []);
+
   return (
     <li>
       <div className="notes-tree-row notes-move-row" data-current={current || undefined} data-unavailable={(!allowed && !current) || undefined}>
@@ -499,7 +516,7 @@ function MoveBranch({ folder, nav, top, ancestors }: {
           onClick={() => nav.toggle(folder, !expanded)}>
           <ChevronRight size={14} aria-hidden="true" />
         </button>
-        <label className="notes-folder-button" onDoubleClick={() => { if (allowed && !nav.pending) nav.confirm(folder, ancestors); }}>
+        <label ref={labelRef} className="notes-folder-button">
           <input type="radio" name="note-move-destination" className="notes-move-radio" value={folder.id}
             data-dirty-ignore=""
             checked={nav.selected === folder.id} disabled={!allowed || nav.pending}
@@ -536,6 +553,7 @@ function MoveNewFolder({ userID, parent, disabled, onCreated }: {
   const [name, setName] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+  const inputRef = useAutoFocus<HTMLInputElement>(editing);
 
   async function create() {
     const value = name.trim();
@@ -566,7 +584,7 @@ function MoveNewFolder({ userID, parent, disabled, onCreated }: {
   return (
     <form className="notes-new-folder-form" onSubmit={(event) => { event.preventDefault(); void create(); }}>
       <FolderPlus size={15} aria-hidden="true" />
-      <input autoFocus aria-label={`New folder name in ${parent.name}`} value={name} placeholder={`Folder name in ${parent.name}`}
+      <input ref={inputRef} aria-label={`New folder name in ${parent.name}`} value={name} placeholder={`Folder name in ${parent.name}`}
         maxLength={255} disabled={pending} aria-invalid={Boolean(error) || undefined}
         onChange={(event) => { setName(event.currentTarget.value); setError(''); }}
         onKeyDown={(event) => {

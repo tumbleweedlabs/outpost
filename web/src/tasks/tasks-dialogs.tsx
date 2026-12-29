@@ -105,17 +105,18 @@ export function MakeSubtaskDialog({
         {candidates.length === 0 ? (
           <p className="tasks-nest-empty">No matching parent tasks.</p>
         ) : (
-          <ul
+          <div
             id={listboxID}
             className="tasks-nest-list"
             role="listbox"
             aria-label="Parent task candidates"
           >
             {candidates.map((candidate, idx) => (
-              <li
+              <div
                 key={candidate.id}
                 id={`${optionPrefix}-${candidate.id}`}
                 role="option"
+                tabIndex={-1}
                 aria-selected={idx === clampedIdx}
                 aria-disabled={pending || undefined}
                 className="tasks-nest-option"
@@ -125,15 +126,21 @@ export function MakeSubtaskDialog({
                 onClick={() => {
                   if (!pending) onPick(candidate);
                 }}
+                onKeyDown={(event) => {
+                  if ((event.key === 'Enter' || event.key === ' ') && !pending) {
+                    event.preventDefault();
+                    onPick(candidate);
+                  }
+                }}
               >
                 <span className="tasks-nest-option-ref">{candidate.ref}</span>
                 <span className="tasks-nest-option-title">{candidate.title}</span>
                 <span className="tasks-nest-option-col">
                   {columnNameByID.get(candidate.column_id) ?? ''}
                 </span>
-              </li>
+              </div>
             ))}
-          </ul>
+          </div>
         )}
       </div>
     </Dialog>

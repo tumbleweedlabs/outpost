@@ -19,6 +19,7 @@ import {
   safeObserveElementRect,
   useActivityVirtualizerMeasure,
 } from '../lib/virtual-list';
+import { useAutoFocus } from '../lib/use-auto-focus';
 import type { Task, TaskCardSlots, TaskColumn, TaskWaitingOn } from './api/types';
 import { Card } from './card';
 import {
@@ -392,6 +393,22 @@ export function BoardColumn({
     );
   }, [armedRef]);
 
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const renameCallbacksRef = useRef({ onStartRename, column });
+  useEffect(() => {
+    renameCallbacksRef.current = { onStartRename, column };
+  }, [onStartRename, column]);
+  useAutoFocus(renaming, renameInputRef);
+  useEffect(() => {
+    const heading = headingRef.current;
+    if (!heading || renaming) return;
+    const handleDoubleClick = () => {
+      renameCallbacksRef.current.onStartRename(renameCallbacksRef.current.column);
+    };
+    heading.addEventListener('dblclick', handleDoubleClick);
+    return () => heading.removeEventListener('dblclick', handleDoubleClick);
+  }, [renaming]);
+
   return (
     <section
       ref={columnRef}
@@ -412,7 +429,6 @@ export function BoardColumn({
             data-testid="tasks-column-rename-input"
             aria-label={`Rename ${column.name}`}
             maxLength={120}
-            autoFocus
             value={renameValue}
             onFocus={(event) => event.currentTarget.select()}
             onChange={(event) => onChangeRename(event.target.value)}
@@ -432,8 +448,8 @@ export function BoardColumn({
           />
         ) : (
           <h2
+            ref={headingRef}
             title="Double-click to rename, drag to reorder"
-            onDoubleClick={() => onStartRename(column)}
           >
             {column.name}
           </h2>
@@ -523,7 +539,7 @@ export function BoardColumn({
             className="tasks-column-cards-inner"
             role="list"
             aria-label={`${column.name} tasks`}
-            aria-rowcount={cards.length}
+            data-row-count={cards.length}
             data-virtualized="true"
             style={{ height: `${totalSize}px` }}
           >

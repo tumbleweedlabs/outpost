@@ -549,8 +549,7 @@ function MailVirtualSearchListBody<TScrollElement extends Element | Window>({
         <ul
           ref={listRef}
           className="mail-message-list"
-          role="list"
-          aria-rowcount={hits.length}
+          data-row-count={hits.length}
           data-density={density}
           data-selecting={selecting ? '' : undefined}
           data-virtualized="true"
@@ -597,6 +596,10 @@ function MailVirtualSearchListBody<TScrollElement extends Element | Window>({
                 data-message-id={hit.id}
                 data-unread={hit.is_read ? 'false' : 'true'}
                 aria-current={selectedID === hit.id ? 'true' : undefined}
+                onFocus={() => setFocusedRowID(hit.id)}
+                onBlur={(event) => {
+                  if (!listRef.current?.contains(event.relatedTarget as Node | null)) setFocusedRowID(null);
+                }}
                 onClick={() => onSelect(hit.id)}
               >
                 {showAccountTag && msgAccount && (
@@ -659,16 +662,6 @@ function MailVirtualSearchListBody<TScrollElement extends Element | Window>({
                   left: 0,
                   width: '100%',
                   transform: `translateY(${offsetY}px)`,
-                }}
-                onFocus={(e) => {
-                  extraRowProps?.onFocus?.(e);
-                  setFocusedRowID(hit.id);
-                }}
-                onBlur={(e) => {
-                  extraRowProps?.onBlur?.(e);
-                  if (!listRef.current?.contains(e.relatedTarget as Node | null)) {
-                    setFocusedRowID(null);
-                  }
                 }}
               >
                 {swipeProps ? (

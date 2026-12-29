@@ -197,7 +197,7 @@ test('long gap with no timer ticks (sleep/Wayland workspace) updates independent
   await page.keyboard.press('n');
   const dialog = page.getByRole('dialog', { name: 'New event' });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('button', { name: /Start date/i })).toContainText(/Mar 29, 2027|29 Mar 2027|2027-03-29/);
+  await expect(dialog.getByRole('combobox', { name: /Start date/i })).toContainText(/Mar 29, 2027|29 Mar 2027|2027-03-29/);
   await expect(dialog.getByRole('combobox', { name: 'Start time', exact: true })).toHaveValue('10:00');
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 });

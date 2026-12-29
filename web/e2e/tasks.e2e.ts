@@ -360,8 +360,8 @@ test('Tasks Board bounds viewport height so only Columns scroll on desktop (with
   await page.goto('/tasks');
   const inboxCards = page.getByTestId('tasks-column-inbox').locator('.tasks-column-cards');
   const todoCards = page.getByTestId('tasks-column-to-do').locator('.tasks-column-cards');
-  await expect(inboxCards.locator('[role="list"]')).toHaveAttribute('aria-rowcount', '16');
-  await expect(todoCards.locator('[role="list"]')).toHaveAttribute('aria-rowcount', '16');
+  await expect(inboxCards.locator('[role="list"]')).toHaveAttribute('data-row-count', '16');
+  await expect(todoCards.locator('[role="list"]')).toHaveAttribute('data-row-count', '16');
   await expect(inboxCards.locator('.task-card').first()).toBeVisible();
   await expect(todoCards.locator('.task-card').first()).toBeVisible();
 

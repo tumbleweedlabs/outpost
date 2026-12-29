@@ -245,7 +245,7 @@ function SMTPDialog({ settings, adminEmail, locked, save, close }: {
                 <small className="muted" id={signInID + '-hint'}>{signInLocked ? lockText : 'Most mail services ask for a username and password.'}</small>
               </span>
               <span className="admin-switch">
-                <input type="checkbox" role="switch" checked={signIn} disabled={signInLocked}
+                <input type="checkbox" role="switch" aria-checked={signIn} checked={signIn} disabled={signInLocked}
                   aria-labelledby={signInID + '-label'} aria-describedby={signInID + '-hint'}
                   onChange={(event) => setSignIn(event.currentTarget.checked)} />
               </span>

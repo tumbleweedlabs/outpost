@@ -130,7 +130,7 @@ describe('Tasks Board & List virtualization, ARIA, DOM ceiling, and keyboard/mul
 
     // Preserves .tasks-column for surface-manifest checks.
     expect((html.match(/class="tasks-column"/g) ?? []).length).toBe(4);
-    expect(html).toContain('aria-rowcount="150"');
+    expect(html).toContain('data-row-count="150"');
     expect(html).toContain('aria-posinset="1"');
     expect(html).toContain('aria-setsize="150"');
     expect(html).toContain('data-selected="true"');

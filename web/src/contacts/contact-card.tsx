@@ -348,7 +348,7 @@ export function RawVCardDialog({ userID, contactID, finalFocus, close }: {
       <div className="contact-vcard-body">
         {source.isPending && <p role="status">Loading vCard…</p>}
         {source.isError && <p role="alert">{source.error.message}</p>}
-        {source.isSuccess && <pre role="region" aria-label="vCard source" tabIndex={0}><code>{source.data.vcard}</code></pre>}
+        {source.isSuccess && <pre role="region" aria-label="vCard source"><code>{source.data.vcard}</code></pre>}
       </div>
     </Dialog>
   );

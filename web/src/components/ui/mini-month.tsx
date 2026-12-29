@@ -231,6 +231,7 @@ export function MiniMonth({
           />
         </div>
       </div>
+      {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-to-interactive-role -- WAI-ARIA APG Date Picker Dialog uses <table role="grid"> */}
       <table ref={grid} role="grid" aria-labelledby={headingId}>
         <thead>
           <tr>

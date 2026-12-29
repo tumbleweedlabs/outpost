@@ -283,6 +283,21 @@ export function SendToast({ userID, notice }: { userID: string; notice: SendNoti
     );
   }
 
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const handleFocusIn = () => setFocused(true);
+    const handleFocusOut = (event: FocusEvent) => {
+      if (!el.contains(event.relatedTarget as Node | null)) setFocused(false);
+    };
+    el.addEventListener('focusin', handleFocusIn);
+    el.addEventListener('focusout', handleFocusOut);
+    return () => {
+      el.removeEventListener('focusin', handleFocusIn);
+      el.removeEventListener('focusout', handleFocusOut);
+    };
+  }, []);
+
   return (
     <div
       ref={ref}
@@ -292,10 +307,6 @@ export function SendToast({ userID, notice }: { userID: string; notice: SendNoti
       className="compose-notice"
       data-state={state}
       data-testid="compose-notice"
-      onFocus={() => setFocused(true)}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
-      }}
     >
       {body}
       <span className="sr-only" role="status">

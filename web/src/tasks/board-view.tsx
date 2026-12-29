@@ -12,6 +12,7 @@ import {
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionController } from '../components/selection';
 import { useAppActivityContext } from '../shell/app-activity-context';
+import { useAutoFocus } from '../lib/use-auto-focus';
 import type { Task, TaskCardSlots, TaskColumn, TaskWaitingOn } from './api/types';
 import { BoardColumn, type ColumnCardScroller } from './board-column';
 import { dropLines } from './drag';
@@ -110,6 +111,7 @@ export function Board({
   const renameInputRef = useRef<HTMLInputElement | null>(null);
 
   const [addingColumn, setAddingColumn] = useState(false);
+  const newColumnInputRef = useAutoFocus<HTMLInputElement>(addingColumn);
   const [newColumnName, setNewColumnName] = useState('');
   const [creatingColumn, setCreatingColumn] = useState(false);
 
@@ -312,8 +314,8 @@ export function Board({
           }}
         >
           <input
+            ref={newColumnInputRef}
             type="text"
-            autoFocus
             maxLength={120}
             disabled={creatingColumn}
             placeholder="Stage name…"

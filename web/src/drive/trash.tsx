@@ -135,7 +135,7 @@ export function DriveTrash({ userID, title, readOnly = false, compact = false }:
       </>}
       {query.isSuccess && items.length === 0 && !query.hasNextPage && <p>Trash is empty.</p>}
       {items.length > 0 && (
-        <div className="drive-table-scroll" tabIndex={0} role="region" aria-label="Trashed items">
+        <div className="drive-table-scroll" role="region" aria-label="Trashed items">
           {compact ? (
             <table className="drive-table drive-trash-table" data-compact="" aria-label="Trashed items">
               <thead className="drive-compact-head">
@@ -182,7 +182,7 @@ export function DriveTrash({ userID, title, readOnly = false, compact = false }:
                       <th scope="row"><span className="drive-item-name"><Icon size={16} aria-label={item.kind} /><bdi>{item.original_path}</bdi></span></th>
                       <td>{formatSize(item.size_bytes)}</td>
                       <td><time dateTime={item.expires_at} title={formatDateTime(item.expires_at, dateTimePrefs, { style: 'medium' }) || item.expires_at}>{timeRemaining(expires)}</time></td>
-                      <td><div className="drive-trash-actions">
+                      <td aria-label="Actions"><div className="drive-trash-actions">
                         <button type="button" className="secondary-button" disabled={busy}
                           onClick={() => void restore(item)}>Restore</button>
                         <button type="button" className="secondary-button" disabled={busy}

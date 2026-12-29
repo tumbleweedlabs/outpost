@@ -290,7 +290,7 @@ describe('mail list virtualization model & DOM ceiling', () => {
     const renderedRowCount = (html.match(/class="mail-row-item"/g) ?? []).length;
     expect(renderedRowCount).toBeGreaterThan(0);
     expect(renderedRowCount).toBeLessThan(30);
-    expect(html).toContain('aria-rowcount="500"');
+    expect(html).toContain('data-row-count="500"');
     expect(html).toContain('aria-posinset="1"');
     expect(html).toContain('aria-setsize="500"');
     expect(html).toContain('data-testid="mail-group-toggle-pinned"');
@@ -360,7 +360,7 @@ describe('mail list virtualization model & DOM ceiling', () => {
     const renderedRowCount = (html.match(/class="mail-row-item"/g) ?? []).length;
     expect(renderedRowCount).toBeGreaterThan(0);
     expect(renderedRowCount).toBeLessThan(30);
-    expect(html).toContain('aria-rowcount="500"');
+    expect(html).toContain('data-row-count="500"');
     expect(html).toContain('aria-posinset="1"');
     expect(html).toContain('aria-setsize="500"');
     expect(countElements(html)).toBeLessThan(1500);

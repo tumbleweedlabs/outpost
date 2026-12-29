@@ -1091,7 +1091,6 @@ export function AdminJobs({ userID }: { userID: string }) {
 
         <div
           className="admin-jobs-table-wrap"
-          tabIndex={0}
           role="region"
           aria-labelledby="jobs-list-title"
         >

@@ -74,12 +74,10 @@ function SharedDeviceOption({
           aria-describedby={hintId}
           onChange={(event) => onChange(event.currentTarget.checked)}
         />
-        <span className="shared-device-copy">
-          <strong>Shared device</strong>
-          <small id={hintId}>
-            Don’t store local cache or drafts in this browser, and sign out automatically when idle or closed.
-          </small>
-        </span>
+        <strong className="shared-device-title">Shared device</strong>
+        <small id={hintId} className="shared-device-hint">
+          Don’t store local cache or drafts in this browser, and sign out automatically when idle or closed.
+        </small>
       </label>
     </div>
   );
@@ -117,7 +115,7 @@ export function Login({ next }: { next: string }) {
             }));
             finishSignIn(result.redirect_to);
           }))}>
-          <VerificationField key={String(recovery)} recovery={recovery} autoFocus />
+          <VerificationField key={String(recovery)} recovery={recovery} focusOnMount />
           <ActionError error={action.error} />
           <SubmitButton pending={action.pending}>Verify code</SubmitButton>
           <button className="text-button" type="button" disabled={action.pending}

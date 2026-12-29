@@ -396,21 +396,21 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
 
   const table = compact ? (
     <SwipeableListProvider>
-      <div className="drive-table-scroll" role="region" aria-label="Drive search results" tabIndex={0}>
-        <table className="drive-table drive-search-table" role="table" data-compact="" data-selecting={selecting || undefined} data-selectable={!!selection || undefined}>
+      <div className="drive-table-scroll" role="region" aria-label="Drive search results">
+        <table className="drive-table drive-search-table" data-compact="" data-selecting={selecting || undefined} data-selectable={!!selection || undefined}>
           <caption className="sr-only">Drive search results</caption>
-          <thead role="rowgroup" className="drive-compact-head">
-            <tr role="row">
-              <th scope="col" role="columnheader">Name</th>
-              <th scope="col" role="columnheader"><span className="sr-only">Actions</span></th>
+          <thead className="drive-compact-head">
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col"><span className="sr-only">Actions</span></th>
             </tr>
           </thead>
-          <tbody role="rowgroup">
+          <tbody>
             {hits.map((hit) => {
               const interaction = hit.in_trash ? undefined : selection;
               const cells = (
                 <>
-                  <th scope="row" role="rowheader" className="drive-compact-cell">
+                  <th scope="row" className="drive-compact-cell">
                     {nameCell(hit, hitName(hit))}
                     <span className="drive-row-meta drive-search-path">{pathLink(hit)}</span>
                     {hit.tags && hit.tags.length > 0 && (
@@ -423,7 +423,7 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
                       />
                     )}
                   </th>
-                  <td role="cell" className="drive-compact-end">
+                  <td className="drive-compact-end">
                     {interaction && (
                       <DriveRowMenu
                         item={hit}
@@ -437,7 +437,7 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
                 </>
               );
               if (hit.in_trash) {
-                return <tr key={hit.id} role="row">{cells}</tr>;
+                return <tr key={hit.id}>{cells}</tr>;
               }
               const swipe = buildDriveRowSwipeActions({
                 item: hit,
@@ -455,7 +455,6 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
                   as="tr"
                   rowId={hit.id}
                   resetKey={`${selectionKey}:${hit.id}`}
-                  role="row"
                   leftActions={swipe.leftActions}
                   rightActions={swipe.rightActions}
                   enabled={swipe.enabled}
@@ -471,37 +470,37 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
     </SwipeableListProvider>
   ) : (
     <SwipeableListProvider>
-      <div className="drive-table-scroll" role="region" aria-label="Drive search results" tabIndex={0}>
-        <table className="drive-table drive-search-table" role="table" data-selectable={!!selection || undefined}>
+      <div className="drive-table-scroll" role="region" aria-label="Drive search results">
+        <table className="drive-table drive-search-table" data-selectable={!!selection || undefined}>
           <caption className="sr-only">Drive search results</caption>
-          <thead role="rowgroup">
-            <tr role="row">
-              <th scope="col" role="columnheader">Name</th>
-              <th scope="col" role="columnheader">Folder</th>
-              <th scope="col" role="columnheader">Kind</th>
-              <th scope="col" role="columnheader">Size</th>
-              <th scope="col" role="columnheader">{hits[0]?.in_trash ? 'Expires' : 'Modified'}</th>
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">Folder</th>
+              <th scope="col">Kind</th>
+              <th scope="col">Size</th>
+              <th scope="col">{hits[0]?.in_trash ? 'Expires' : 'Modified'}</th>
             </tr>
           </thead>
-          <tbody role="rowgroup">
+          <tbody>
             {hits.map((hit) => {
               const interaction = hit.in_trash ? undefined : selection;
               const cells = (
                 <>
-                  <th scope="row" role="rowheader">
+                  <th scope="row">
                     {nameCell(hit, hitName(hit))}
                     {hit.body_snippet && (
                       <p className="drive-search-snippet"><bdi><HighlightedTextView value={hit.body_snippet} /></bdi></p>
                     )}
                   </th>
-                  <td role="cell" className="drive-search-path">{pathLink(hit)}</td>
-                  <td role="cell">{hitKindLabel(hit)}</td>
-                  <td role="cell">{hit.kind === 'file' || hit.in_trash ? formatSize(hit.size_bytes) : null}</td>
-                  <td role="cell">{listTime(hit.in_trash ? hit.expires_at : hit.modified_at)}</td>
+                  <td className="drive-search-path">{pathLink(hit)}</td>
+                  <td>{hitKindLabel(hit)}</td>
+                  <td>{hit.kind === 'file' || hit.in_trash ? formatSize(hit.size_bytes) : null}</td>
+                  <td>{listTime(hit.in_trash ? hit.expires_at : hit.modified_at)}</td>
                 </>
               );
               if (hit.in_trash) {
-                return <tr key={hit.id} role="row">{cells}</tr>;
+                return <tr key={hit.id}>{cells}</tr>;
               }
               const swipe = buildDriveRowSwipeActions({
                 item: hit,

@@ -1064,7 +1064,6 @@ export function MCPQuickSetup({
                       className="mcp-snippet-pre"
                       role="region"
                       aria-label={client.snippetLabel}
-                      tabIndex={0}
                       data-testid={`mcp-snippet-code-${client.id}`}
                     >
                       <code>{client.snippet}</code>

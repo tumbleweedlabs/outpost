@@ -2,6 +2,8 @@ import type { DragEvent } from 'react';
 import type { components } from '../api/schema';
 import type { AddressBook } from './contact-bulk-dialog';
 
+export type ContactDragEvent = DragEvent | globalThis.DragEvent;
+
 type Summary = components['schemas']['ContactSummary'];
 type GroupSummary = components['schemas']['GroupSummary'];
 
@@ -133,8 +135,9 @@ export function isContactDrag(event: DragEvent): boolean {
   return Array.from(event.dataTransfer.types).includes(CONTACTS_DRAG_TYPE);
 }
 
-export function attachContactDragBadge(event: DragEvent, contacts: readonly DraggedContact[]) {
-  if (typeof document === 'undefined' || typeof event.dataTransfer.setDragImage !== 'function' || contacts.length === 0) {
+export function attachContactDragBadge(event: ContactDragEvent, contacts: readonly DraggedContact[]) {
+  const transfer = event.dataTransfer;
+  if (typeof document === 'undefined' || !transfer || typeof transfer.setDragImage !== 'function' || contacts.length === 0) {
     return;
   }
   const badge = document.createElement('div');
@@ -155,7 +158,8 @@ export function attachContactDragBadge(event: DragEvent, contacts: readonly Drag
   requestAnimationFrame(() => badge.remove());
 }
 
-export function writeContactDragPayload(event: DragEvent, payload: ContactDragPayload) {
+export function writeContactDragPayload(event: ContactDragEvent, payload: ContactDragPayload) {
+  if (!event.dataTransfer) return;
   event.dataTransfer.effectAllowed = 'copyMove';
   event.dataTransfer.setData(CONTACTS_DRAG_TYPE, JSON.stringify(payload));
   event.dataTransfer.setData(
@@ -167,8 +171,8 @@ export function writeContactDragPayload(event: DragEvent, payload: ContactDragPa
   attachContactDragBadge(event, payload.contacts);
 }
 
-export function readContactDragPayload(event: DragEvent): ContactDragPayload | null {
-  const raw = event.dataTransfer.getData(CONTACTS_DRAG_TYPE);
+export function readContactDragPayload(event: ContactDragEvent): ContactDragPayload | null {
+  const raw = event.dataTransfer?.getData(CONTACTS_DRAG_TYPE);
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<ContactDragPayload>;

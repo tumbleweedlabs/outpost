@@ -313,7 +313,6 @@ export function AdminLogs() {
         <div
           ref={viewportRef}
           className="admin-logs-viewport"
-          tabIndex={0}
           role="region"
           aria-labelledby="logs-title"
           data-testid="logs-viewport"
@@ -324,7 +323,7 @@ export function AdminLogs() {
           ) : visibleLogs.length === 0 ? (
             <p className="muted">No log lines match these filters.</p>
           ) : (
-            <ol className="admin-logs-list" role="list">
+            <ol className="admin-logs-list">
               {visibleLogs.map((entry) => {
                 const attrText = formatLogAttrs(entry.attrs);
                 return (

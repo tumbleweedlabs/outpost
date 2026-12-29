@@ -262,7 +262,7 @@ function SignatureForm({
         autoComplete="off"
         maxLength={100}
         required
-        autoFocus
+        focusOnMount
         defaultValue={signature?.name ?? ''}
         placeholder="e.g. Work, Personal, Support"
         aria-invalid={validationError ? 'true' : undefined}
