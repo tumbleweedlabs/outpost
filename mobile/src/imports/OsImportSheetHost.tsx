@@ -1,6 +1,6 @@
 import { isAPIError, newIdempotencyKey, type OutpostApiClient } from '@outpost/api-client';
 import { QueryClientContext } from '@tanstack/react-query';
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { WritableCalendarPicker } from '../calendar-primitives/WritableCalendarPicker';

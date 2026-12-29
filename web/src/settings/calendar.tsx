@@ -320,7 +320,7 @@ export function CalendarSettings({ userID }: { userID: string }) {
             />
           </div>
         </div>
-        {change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
+        {calendarsSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
       </section>
 
       <section

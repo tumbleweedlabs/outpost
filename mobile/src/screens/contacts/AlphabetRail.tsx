@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics';
-import React, { useCallback, useEffect, useMemo, useState, type ComponentRef } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ComponentRef } from 'react';
 import {
   PanResponder,
   Pressable,

@@ -19,7 +19,7 @@ import {
   Pencil,
   X,
 } from 'lucide-react-native';
-import React, {
+import {
   forwardRef,
   useCallback,
   useEffect,

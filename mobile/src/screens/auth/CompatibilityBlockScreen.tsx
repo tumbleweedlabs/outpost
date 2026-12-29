@@ -1,5 +1,4 @@
 import { ArrowUpCircle, RefreshCw, ServerOff } from 'lucide-react-native';
-import React from 'react';
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 

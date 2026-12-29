@@ -10,7 +10,7 @@ import {
   ExternalLink,
   KeyRound,
 } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { MOBILE_CAPABILITIES, type CapabilitySource } from '@/auth';

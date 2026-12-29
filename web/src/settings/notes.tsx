@@ -1,7 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
-import { requireData } from '../api/result';
 import { requireDriveData } from '../realtime/drive-seq';
 import { Dialog } from '../components/ui/dialog';
 import { SettingName, SwitchRow } from '../components/ui/switch-row';

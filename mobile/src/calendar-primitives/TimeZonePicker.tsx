@@ -1,5 +1,5 @@
 import { Check, ChevronDown, Globe, Search, X } from 'lucide-react-native';
-import React, { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Pressable,
   StyleSheet,

@@ -14,7 +14,6 @@ import {
   readEditorScroll,
   writeEditorScroll,
   type ScrollAnchor,
-  type ScrollOffsets,
 } from '@outpost/notes-editor-core';
 
 export {

@@ -2,7 +2,7 @@ import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-q
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
-import { APIError, checkResponse, requireData } from '../api/result';
+import { APIError, requireData } from '../api/result';
 import { hasVisibleElement } from '../lib/overlay-selectors';
 import type { components } from '../api/schema';
 import { Ellipsis, Plus, Users, X } from 'lucide-react';

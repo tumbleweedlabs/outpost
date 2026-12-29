@@ -1,6 +1,5 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import React from 'react';
 import { Dimensions } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 

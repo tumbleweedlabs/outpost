@@ -1,7 +1,7 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import type { QueryClient } from '@tanstack/react-query';
 import { Check, ChevronDown, CircleAlert } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,

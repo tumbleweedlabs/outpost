@@ -1,7 +1,6 @@
 import { createOutpostClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import React from 'react';
 import { Dimensions, Platform, StyleSheet, Text } from 'react-native';
 import * as GestureHandler from 'react-native-gesture-handler';
 import * as Reanimated from 'react-native-reanimated';
@@ -306,7 +305,7 @@ describe('Drive native previews', () => {
       item: a,
       siblings: [a, notes, b],
       env,
-      route: (method, path) =>
+      route: (_method, path) =>
         path === '/api/v1/drive/items/itm_a/metadata'
           ? json(metadataFor(a, { handler: 'image', category: 'image', display_preview_supported: true }))
           : undefined,
@@ -1321,7 +1320,7 @@ describe('Drive native previews', () => {
       env,
       isAvailableOffline: false,
       itemActions,
-      route: (method, path) =>
+      route: (_method, path) =>
         path === '/api/v1/drive/items/itm_txt/metadata'
           ? json(metadataFor(note, { handler: 'text', category: 'text' }))
           : undefined,
@@ -1381,7 +1380,7 @@ describe('Drive native previews', () => {
         onShareLink: jest.fn(),
         sharingAvailable: false,
       },
-      route: (method, path) =>
+      route: (_method, path) =>
         path === '/api/v1/drive/items/itm_big/metadata'
           ? json(metadataFor(file, { handler: 'text', category: 'text' }))
           : undefined,
