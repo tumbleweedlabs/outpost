@@ -842,8 +842,9 @@ test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3() {
     assert_contains "$ios_job" "retention-days: 7"
     assert_contains "$ios_job" "failure()"
 
-    # Verify both Android and iOS Maestro jobs cache web + mobile npm lockfiles,
-    # and iOS caches CocoaPods downloads safely around clean Expo prebuild keyed
+    # Verify both Android and iOS Maestro jobs reuse ci.yml's mobile npm lockfile
+    # cache (avoiding duplicate ~674 MB combined web+mobile npm caches), and iOS
+    # caches CocoaPods downloads safely around clean Expo prebuild keyed
     # strictly on native inputs without caching Xcode DerivedData.
     python3 -I - "$android_job" "$ios_job" <<'PY' || fail "mobile-e2e.yml caching contract verification failed"
 import re
@@ -893,7 +894,7 @@ for label, job_text in (("maestro-android", android_job), ("maestro-ios", ios_jo
         dep_paths = set(block_lines)
     else:
         dep_paths = {first_val.strip("'\"")}
-    expected_deps = {"web/package-lock.json", "mobile/package-lock.json"}
+    expected_deps = {"mobile/package-lock.json"}
     if dep_paths != expected_deps:
         raise AssertionError(
             f"{label}: expected setup-node cache-dependency-path {sorted(expected_deps)}, got {sorted(dep_paths)}"
@@ -1274,6 +1275,7 @@ must_not_match = [
     "report-main-flakes",
     "vps-edge-build",
     "vps-edge-promote",
+    "prune-ci-caches",
     "mobile-unit",
     "mobile-native-tests",
     "contract-checks-extra",
@@ -1478,6 +1480,7 @@ must_not_match = [
     "build-binaries",
     "e2e (1/10)",
     "report-main-flakes",
+    "prune-ci-caches",
 ]
 
 for name in must_match:
@@ -2795,6 +2798,128 @@ expected_savers = {
 assert savers_by_family == expected_savers, (
     f"Go cache saver uniqueness mismatch:\n  got:      {savers_by_family}\n  expected: {expected_savers}"
 )
+
+# Verify every main rolling GOCACHE saver invokes scripts/gocache-trim prepare
+# BEFORE its Go command, invokes scripts/gocache-trim prune AFTER its Go command,
+# and guards WILL_SAVE_GOCACHE with the matching main-only/cache-hit condition.
+rolling_saver_contracts = {
+    "go-vet": (
+        "make ci-go-vet",
+        ("github.ref == 'refs/heads/main'", "steps.cache-build.outputs.cache-hit != 'true'"),
+    ),
+    "go-app": (
+        "make ci-go-app",
+        ("github.ref == 'refs/heads/main'", "matrix.slice == 1", "steps.cache-build.outputs.cache-hit != 'true'"),
+    ),
+    "build-binaries": (
+        "make build-binary",
+        ("github.ref == 'refs/heads/main'", "steps.cache-build.outputs.cache-hit != 'true'"),
+    ),
+    "vps-edge-build": (
+        "go build -trimpath -buildvcs=false -tags webui",
+        ("steps.cache-build.outputs.cache-hit != 'true'",),
+    ),
+}
+for saver_job, (go_cmd, cond_tokens) in rolling_saver_contracts.items():
+    jb = workflows["ci.yml"][saver_job]
+    idx_prep = jb.find("scripts/gocache-trim prepare")
+    idx_cmd = jb.find(go_cmd)
+    idx_prune = jb.find("scripts/gocache-trim prune")
+    assert idx_prep != -1 and idx_cmd != -1 and idx_prune != -1, (
+        f"ci.yml:{saver_job}: missing prepare/cmd/prune sequence ({idx_prep}, {idx_cmd}, {idx_prune})"
+    )
+    assert idx_prep < idx_cmd < idx_prune, (
+        f"ci.yml:{saver_job}: expected prepare ({idx_prep}) < {go_cmd!r} ({idx_cmd}) < prune ({idx_prune})"
+    )
+    m_will = re.search(r"^\s+WILL_SAVE_GOCACHE:\s*(.+)$", jb, re.MULTILINE)
+    assert m_will, f"ci.yml:{saver_job}: missing WILL_SAVE_GOCACHE env guard"
+    for tok in cond_tokens:
+        assert tok in m_will.group(1), (
+            f"ci.yml:{saver_job}: WILL_SAVE_GOCACHE ({m_will.group(1)!r}) missing {tok!r}"
+        )
+
+# Verify go-vet cleans stale modules on main go.sum misses so go-mod-Linux-* stays bounded.
+go_vet_block = workflows["ci.yml"]["go-vet"]
+m_will_mod = re.search(r"^\s+WILL_SAVE_MOD:\s*(.+)$", go_vet_block, re.MULTILINE)
+assert m_will_mod, "ci.yml:go-vet: missing WILL_SAVE_MOD env guard"
+assert "github.ref == 'refs/heads/main'" in m_will_mod.group(1) and "steps.cache-mod.outputs.cache-hit != 'true'" in m_will_mod.group(1), (
+    f"ci.yml:go-vet: WILL_SAVE_MOD guard mismatch: {m_will_mod.group(1)!r}"
+)
+assert go_vet_block.find("go clean -modcache") < go_vet_block.find("make ci-go-vet"), (
+    "ci.yml:go-vet: go clean -modcache must run before make ci-go-vet"
+)
+
+# Verify main-only prune-ci-caches job exists, stays main-only and non-fork,
+# grants actions: write at job level, runs with continue-on-error, and invokes scripts/prune-ci-caches.
+assert "prune-ci-caches" in workflows["ci.yml"], "ci.yml: missing prune-ci-caches job"
+prune_job = workflows["ci.yml"]["prune-ci-caches"]
+for needle in (
+    "github.event_name == 'push'",
+    "github.ref == 'refs/heads/main'",
+    "github.repository == 'tumbleweedlabs/outpost'",
+    "actions: write",
+    "continue-on-error: true",
+    "scripts/prune-ci-caches",
+    "--prune-closed-prs",
+):
+    assert needle in prune_job, f"ci.yml:prune-ci-caches missing {needle!r}"
+
+# Verify ZERO Linux (ubuntu-*) jobs across all workflows leave built-in
+# actions/setup-go caching enabled (retiring duplicate setup-go-Linux-* caches),
+# and drive-compat.yml reuses drive-checks' Rust cache read-only.
+import glob
+import os
+wf_dir = os.path.dirname(ci_path)
+for wf_file in sorted(glob.glob(os.path.join(wf_dir, "*.yml"))):
+    wf_base = os.path.basename(wf_file)
+    wf_jobs = parse_jobs(wf_file)
+    for jname, jblock in wf_jobs.items():
+        m_run = re.search(r"^\s+runs-on:\s*(.+)$", jblock, re.MULTILINE)
+        runner = m_run.group(1).strip() if m_run else ""
+        for step in parse_steps(jblock):
+            if "ubuntu" in runner.lower() and "uses: actions/setup-go@" in step:
+                assert re.search(r"^\s+cache:\s*false\s*$", step, re.MULTILINE), (
+                    f"{wf_base}:{jname}: Linux setup-go step must set cache: false "
+                    "(restore go-mod-Linux-* read-only instead of duplicating setup-go-Linux-*)"
+                )
+            if wf_base == "drive-compat.yml" and "uses: Swatinem/rust-cache@" in step:
+                assert re.search(r"^\s+shared-key:\s*drive-checks\s*$", step, re.MULTILINE), (
+                    f"drive-compat.yml:{jname}: rust-cache must set shared-key: drive-checks"
+                )
+                assert re.search(r'^\s+save-if:\s*"?false"?\s*$', step, re.MULTILINE), (
+                    f"drive-compat.yml:{jname}: rust-cache must set save-if: \"false\" (restore-only)"
+                )
+
+# Cross-check every cache family in .github/ci-cache-budget.md that claims
+# `prune-ci-caches` retention against SINGLE_FAMILY_PREFIXES in scripts/prune-ci-caches.
+repo_root = os.path.dirname(os.path.dirname(wf_dir))
+prune_script_text = open(os.path.join(repo_root, "scripts", "prune-ci-caches"), encoding="utf-8").read()
+m_prefixes = re.search(r"SINGLE_FAMILY_PREFIXES\s*=\s*\((.*?)\)", prune_script_text, re.DOTALL)
+assert m_prefixes, "scripts/prune-ci-caches: missing SINGLE_FAMILY_PREFIXES"
+configured_prefixes = re.findall(r'"([^"]+)"', m_prefixes.group(1))
+budget_text = open(os.path.join(repo_root, ".github", "ci-cache-budget.md"), encoding="utf-8").read()
+for line in budget_text.splitlines():
+    if "prune-ci-caches" not in line or not line.strip().startswith("|"):
+        continue
+    cells = [c.strip() for c in line.strip().strip("|").split("|")]
+    if len(cells) < 5:
+        continue
+    col0 = cells[0]
+    m_key = re.search(r"`([A-Za-z0-9._-]+)-\*`", col0)
+    if m_key:
+        expected_prefix = m_key.group(1) + "-"
+        assert any(p.startswith(expected_prefix) for p in configured_prefixes), (
+            f"ci-cache-budget.md row {col0!r} claims prune-ci-caches retention, "
+            f"but no prefix starting with {expected_prefix!r} is in scripts/prune-ci-caches"
+        )
+    elif "Swatinem/rust-cache" in col0:
+        assert "v0-rust-drive-checks-Linux-x64-" in configured_prefixes, (
+            "scripts/prune-ci-caches missing v0-rust-drive-checks-Linux-x64-"
+        )
+    elif "setup-java" in col0:
+        assert "setup-java-Linux-x64-gradle-" in configured_prefixes, (
+            "scripts/prune-ci-caches missing setup-java-Linux-x64-gradle-"
+        )
 PY
 
     # Verify the repo-wide 10 GB cache capacity budget table accounts for every
