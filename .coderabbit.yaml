@@ -1,0 +1,280 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+early_access: false
+
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  high_level_summary_in_walkthrough: false
+  collapse_walkthrough: true
+  changed_files_summary: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  assess_linked_issues: false
+  related_issues: false
+  related_prs: false
+  suggested_labels: false
+  suggested_reviewers: false
+  poem: false
+  in_progress_fortune: false
+  review_status: true
+  commit_status: false
+  abort_on_close: true
+
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 8
+    base_branches:
+      - "main"
+    ignore_title_keywords:
+      - "WIP"
+      - "DO NOT MERGE"
+      - "chore(format)"
+
+  finishing_touches:
+    docstrings:
+      enabled: false
+    unit_tests:
+      enabled: false
+    simplify:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+
+  # Keep large ADR-0024 spec PRs well below CodeRabbit's 500-file skip threshold
+  # and focus review budget on hand-written code. `!`-only entries exclude listed
+  # globs while keeping all other paths included.
+  path_filters:
+    - "!api/openapi.json"
+    - "!packages/api-client/src/schema.d.ts"
+    - "!packages/design-tokens/src/generated.ts"
+    - "!internal/db/sqlcgen/**"
+    - "!docs/configuration.md"
+    - "!NOTICE"
+    - "!notices/**"
+    - "!CHANGELOG.md"
+    - "!**/package-lock.json"
+    - "!**/bun.lock*"
+    - "!**/Cargo.lock"
+    - "!go.sum"
+    - "!testdata/**"
+    - "!**/testdata/**"
+    - "!web/dist/**"
+    - "!web/build/**"
+    - "!**/*.png"
+    - "!**/*.jpg"
+    - "!**/*.jpeg"
+    - "!**/*.webp"
+    - "!**/*.gif"
+    - "!**/*.svg"
+    - "!**/*.ico"
+    - "!**/*.woff"
+    - "!**/*.woff2"
+    - "!**/*.ttf"
+    - "!**/*.otf"
+
+  path_instructions:
+    - path: "{cmd,internal}/**/*.go"
+      instructions: |
+        Enforce Outpost Go server invariants (ADRs 0001, 0002, 0003, 0006, 0027):
+        - Pure-Go build (`CGO_ENABLED=0`): flag any cgo import (`import "C"`), CGO build tag, or GPL/AGPL dependency (Apache-2.0 repo; GPL tools like ffmpeg/poppler must run only as isolated CLI subprocesses).
+        - SQLite single-writer discipline (`outpost.db` WAL via `modernc.org/sqlite`): flag any `sql.Rows` not closed via `defer rows.Close()`, write transactions holding long I/O or network calls, or unbounded queries missing pagination/limits.
+        - Multi-user `workspace_id` isolation: every Workspace-owned SQL query, cache key, SSE event, and Storage Backend path MUST be scoped by the authenticated user's `workspace_id`. Flag any lookup by raw item ID without a `workspace_id` check (IDOR risk).
+        - Domain Write Origin & Provider Outbox (ADR-0027): Calendar and Contacts mutations must pass an explicit `Origin` and enqueue outbound provider sync inside the same SQLite transaction via `ProviderOutbox` so mirrored updates never echo back.
+        - Credentials & secrets (ADR-0002): external credentials must be AEAD-encrypted via DEK wrapped by the Instance Master Key; never log tokens, passwords, or raw email/note bodies; high-impact security/Admin mutations require Step-up Re-authentication.
+
+    - path: "internal/httpapi/**/*.go"
+      instructions: |
+        Enforce Outpost HTTP API & contract invariants (ADR-0013, ADR-0037, ADR-0039):
+        - `/api/v1` is strictly additive after v1.0.0: flag removed/renamed fields, narrowed enums, changed status codes, or newly required request fields.
+        - Public Share Link routes (`/api/v1/public/shares/{token}/...`) must NEVER leak `workspace_id`, user PII, device attribution, or `content_sha256`.
+        - Mutations that support offline replay or client retries must preserve `If-Match` ETag preconditions and idempotency semantics.
+
+    - path: "internal/db/migrations/**/*.sql"
+      instructions: |
+        Enforce Outpost SQLite migration invariants (ADR-0003, ADR-0025):
+        - SQLite dialect only (no Postgres-only syntax).
+        - Workspace-owned tables must carry `workspace_id` and `ON DELETE CASCADE` foreign keys where appropriate.
+        - Verify migrations are safe on existing production databases (nullable or defaulted `ADD COLUMN`, idempotent index creation, no destructive data loss without explicit backfill).
+
+    - path: "web/src/**/*.{ts,tsx,css}"
+      instructions: |
+        Enforce Outpost Web UI invariants (ADR-0008, ADR-0038, ADR-0040):
+        - React 19 `<Activity>` keep-alive: any `:has(...)` CSS rule on `:root`, `.workspace`, or `.workspace-main` must positively scope App content selectors under `[data-activity-state="visible"]` (except allowlisted shell chrome).
+        - Phone look (`data-surface="phone"`): never write raw `@media (max-width: 767px)` / `width < 768px` queries in CSS or TS outside `web/src/lib/phone.ts`; never mix `[data-surface="phone"]` with `inset`/`hybrid` Surface styles.
+        - Never register `window` `unload` listeners (breaks bfcache; use `pagehide`/`freeze`).
+        - Shared Device Sessions must never persist Workspace data to `localStorage` or IndexedDB.
+        - Follow React Rules of Hooks (no hooks after early returns or inside conditions/try-catch) and keep reversible delete labels as "Move to Trash" with Undo.
+
+    - path: "mobile/{app,src}/**/*.{ts,tsx}"
+      instructions: |
+        Enforce Outpost Mobile invariants (ADR-0035, ADR-0036, ADR-0037, ADR-0038):
+        - Shared Primitive Rule (ADR-0038): flag raw React Native `Modal`, `ActionSheetIOS`, or `Alert.alert` outside the documented allowlist in `mobile/eslint-rules/no-raw-primitives.js`.
+        - Native tablets lock to Flat Architectural (`effectiveSurface` from `useTheme()`); never read raw desktop `surface`/`desktopSurface` outside Settings sync.
+        - Every `FlatList`/`SectionList`/`VirtualizedList` must pass `removeClippedSubviews={false}` after any JSX spread (Android Fabric crash #1103).
+        - Keep cold-startup `app/(tabs)/_layout.tsx` free of eager CodeMirror/Lezer or heavy detail pane static imports.
+
+    - path: "drive/**/*.rs"
+      instructions: |
+        Enforce Outpost Drive Rust invariants (ADR-0001, ADR-0039):
+        - `#![forbid(unsafe_code)]`, zero `.unwrap()` / `.expect()` in non-test code (propagated via `thiserror`).
+        - Never evict `Available Offline` items during automatic cache cleanup; block single-item `Free Up Space` when unsent `Pending Changes` exist.
+        - Keep IPC sockets per-user `0600` and preserve zero-knowledge/least-privilege TLS (never disable certificate verification; use explicit custom CA roots).
+
+    - path: "drive/tray/ui/**/*.{js,html,css}"
+      instructions: |
+        Enforce Tauri v2 Offline Manager UI security (ADR-0039):
+        - Never use `innerHTML`, `outerHTML`, `insertAdjacentHTML`, inline scripts, or `eval` (strict CSP `default-src 'self'`).
+        - Use exact `GLOSSARY.md` terms (`Available Offline`, `Free Up Space`, `Pending Changes`, `Sync Conflict`).
+
+  # Schema V2 enables all 59 built-in tools by default. Enable ONLY the four
+  # complementary security, workflow, and container analyzers not already run
+  # by CI, and explicitly disable every other default-on Schema V2 tool.
+  tools:
+    # Enabled complementary analyzers (4)
+    gitleaks:
+      enabled: true
+    semgrep:
+      enabled: true
+    zizmor:
+      enabled: true
+    hadolint:
+      enabled: true
+
+    # Explicitly disabled Schema V2 default-on tools (55)
+    actionlint:
+      enabled: false
+    ast-grep:
+      enabled: false
+    biome:
+      enabled: false
+    blinter:
+      enabled: false
+    brakeman:
+      enabled: false
+    buf:
+      enabled: false
+    checkmake:
+      enabled: false
+    checkov:
+      enabled: false
+    circleci:
+      enabled: false
+    clang:
+      enabled: false
+    clippy:
+      enabled: false
+    cppcheck:
+      enabled: false
+    detekt:
+      enabled: false
+    dotenvLint:
+      enabled: false
+    emberTemplateLint:
+      enabled: false
+    eslint:
+      enabled: false
+    fbinfer:
+      enabled: false
+    flake8:
+      enabled: false
+    fortitudeLint:
+      enabled: false
+    github-checks:
+      enabled: false
+    golangci-lint:
+      enabled: false
+    htmlhint:
+      enabled: false
+    languagetool:
+      enabled: false
+    luacheck:
+      enabled: false
+    markdownlint:
+      enabled: false
+    oasdiff:
+      enabled: false
+    opengrep:
+      enabled: false
+    osvScanner:
+      enabled: false
+    oxc:
+      enabled: false
+    phpcs:
+      enabled: false
+    phpmd:
+      enabled: false
+    phpstan:
+      enabled: false
+    pmd:
+      enabled: false
+    presidio:
+      enabled: false
+    prismaLint:
+      enabled: false
+    psscriptanalyzer:
+      enabled: false
+    pylint:
+      enabled: false
+    reactDoctor:
+      enabled: false
+    regal:
+      enabled: false
+    rubocop:
+      enabled: false
+    ruff:
+      enabled: false
+    shellcheck:
+      enabled: false
+    shopifyThemeCheck:
+      enabled: false
+    skillspector:
+      enabled: false
+    smartyLint:
+      enabled: false
+    sqlfluff:
+      enabled: false
+    squawk:
+      enabled: false
+    stylelint:
+      enabled: false
+    swiftlint:
+      enabled: false
+    tflint:
+      enabled: false
+    trivy:
+      enabled: false
+    trufflehog:
+      enabled: false
+    vale:
+      enabled: false
+    verilator:
+      enabled: false
+    yamllint:
+      enabled: false
+
+chat:
+  auto_reply: true
+  art: false
+
+knowledge_base:
+  opt_out: false
+  web_search:
+    enabled: false
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "GLOSSARY.md"
+  learnings:
+    scope: "local"
+  issues:
+    scope: "local"
+  pull_requests:
+    scope: "local"
