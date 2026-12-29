@@ -1,5 +1,5 @@
 const { defineConfig } = require('eslint/config');
-const expoConfig = require('eslint-config-expo/flat');
+const expoConfig = require('@outpost/mobile-eslint-compat/flat');
 const noRemoveClippedSubviews = require('./eslint-rules/no-remove-clipped-subviews');
 const noRawPrimitives = require('./eslint-rules/no-raw-primitives');
 
@@ -54,6 +54,6 @@ module.exports = defineConfig([
     },
   },
   {
-    ignores: ['.expo/**', 'android/**', 'dist/**', 'ios/**', 'node_modules/**'],
+    ignores: ['.expo/**', 'android/**', 'compat/**', 'dist/**', 'ios/**', 'node_modules/**'],
   },
 ]);

@@ -12,6 +12,10 @@
     "noUncheckedIndexedAccess": true,
     "verbatimModuleSyntax": true,
     "jsx": "react-jsx",
+    "types": [
+      "node",
+      "vite/client"
+    ],
     "skipLibCheck": true,
     "paths": {
       "@outpost/mail-composer-core": [

@@ -1,0 +1,13 @@
+{
+  "name": "@outpost/web-openapi-compat",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Isolated TypeScript 5.9.3 compatibility boundary for openapi-typescript@7.13.0 while web/ compiles with Go-native typescript@7.1.2.",
+  "bin": {
+    "openapi-typescript": "./bin.mjs"
+  },
+  "dependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}
