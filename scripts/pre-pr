@@ -41,14 +41,16 @@ base with <base-ref> (default: origin/main):
   6. go test (affected packages + direct reverse-dependents, excluding ./internal/app;
      always includes ./internal/db/... when internal/db/migrations/ changed)
   7. go test ./internal/app cross-cutting contract tests (if ./internal/app affected)
-  8. make ci-mobile-checks / ci-mobile-static (ci-mobile-checks if mobile/*, packages/*, or shared appearance palettes changed; ci-mobile-static if only .oxlintrc.json/.oxfmtrc.json/.editorconfig changed)
+  8. make ci-mobile-checks / ci-mobile-static (ci-mobile-checks if mobile/*, packages/*, testdata/drive-offline-contract/*, or shared appearance palettes changed; ci-mobile-static if only .oxlintrc.json/.oxfmtrc.json/.editorconfig changed)
   9. swift test (affected mobile/modules/*/ios packages on macOS; expands to all iOS Swift
      packages when shared Swift modules outpost-auth-store, outpost-tus, or Packages/* change)
-  10. npm --prefix mobile run test:integration (if mobile/*, packages/api-client/*, or
+  10. Android Gradle JVM unit tests (affected mobile/modules/*/android :testDebugUnitTest targets
+      when JDK, Android SDK, and mobile/android/gradlew are present; warns with prebuild hint and skips otherwise)
+  11. npm --prefix mobile run test:integration (if mobile/*, packages/api-client/*, or
       server auth/sync/httpapi packages changed and mobile/node_modules is present)
-  11. make ci-drive-checks (if drive/*, docs/outpost-drive-install.md, or Drive-facing auth/protocol/CI files changed)
-  12. Affected Playwright E2E specs (reusing the binary built by ci-contract-artifacts when it passed)
-  13. scripts/check-new-tests --fast --no-build <base-ref>
+  12. make ci-drive-checks (if drive/*, docs/outpost-drive-install.md, testdata/drive-offline-contract/*, or Drive-facing auth/protocol/CI files changed)
+  13. Affected Playwright E2E specs (reusing the binary built by ci-contract-artifacts when it passed)
+  14. scripts/check-new-tests --fast --no-build <base-ref>
 
 Options:
   --list      Print the planned steps and targets, then exit without running.
@@ -153,6 +155,8 @@ mobile_integration_selected=0
 drive_selected=0
 mobile_swift_all=0
 raw_mobile_swift_pkgs=()
+mobile_android_all=0
+raw_mobile_android_tasks=()
 
 add_e2e_patterns() {
     local had_nullglob=0 pat match
@@ -202,6 +206,7 @@ expand_full_coverage() {
     mobile_integration_selected=1
     drive_selected=1
     mobile_swift_all=1
+    mobile_android_all=1
 }
 
 is_shell_shebang() {
@@ -393,6 +398,16 @@ while IFS= read -r file; do
                         raw_mobile_swift_pkgs+=("mobile/modules/${mod_name}/ios")
                     fi
                     ;;
+                mobile/modules/outpost-auth-store/android/* | mobile/modules/outpost-tus/android/* | mobile/modules/outpost-background-refresh/android/*)
+                    mobile_android_all=1
+                    ;;
+                mobile/modules/*/android/*)
+                    mod_rest=${file#mobile/modules/}
+                    mod_name=${mod_rest%%/*}
+                    if [[ -d "mobile/modules/${mod_name}/android/src/test" ]]; then
+                        raw_mobile_android_tasks+=(":${mod_name}:testDebugUnitTest")
+                    fi
+                    ;;
             esac
             ;;
         web/e2e/instance.ts | web/e2e/global-setup.ts | web/e2e/fake-oidc.ts | web/e2e/tls.ts | web/e2e/tls.test.ts | web/playwright.config.ts)
@@ -573,6 +588,17 @@ while IFS= read -r file; do
                     ;;
             esac
             ;;
+        testdata/drive-offline-contract/*)
+            contract_scripts_selected=1
+            drive_selected=1
+            mobile_selected=1
+            if [[ -f mobile/modules/outpost-file-provider/ios/Package.swift ]] && grep -q '\.macOS(' mobile/modules/outpost-file-provider/ios/Package.swift; then
+                raw_mobile_swift_pkgs+=("mobile/modules/outpost-file-provider/ios")
+            fi
+            if [[ -d mobile/modules/outpost-documents-provider/android/src/test ]]; then
+                raw_mobile_android_tasks+=(":outpost-documents-provider:testDebugUnitTest")
+            fi
+            ;;
         testdata/*)
             ;;
         # Unmapped Go packages under internal/ or cmd/ fail closed to full coverage.
@@ -690,7 +716,11 @@ elif ((has_go_candidates)) && [[ -f go.mod ]]; then
             dir = ""
             pkg_only = 0
             is_go_candidate = 0
-            if (index(f, "testdata/") == 1) {
+            if (index(f, "testdata/drive-offline-contract/") == 1) {
+                dir = "./internal/httpapi"
+                pkg_only = 1
+                is_go_candidate = 1
+            } else if (index(f, "testdata/") == 1) {
                 dir = "."
                 pkg_only = 1
                 is_go_candidate = 1
@@ -877,6 +907,70 @@ if [[ $(uname -s) == "Darwin" ]] && command -v swift >/dev/null 2>&1; then
     can_run_mobile_swift=1
 fi
 
+mobile_android_tasks=()
+if ((mobile_android_all)); then
+    had_android_nullglob=0
+    shopt -q nullglob && had_android_nullglob=1
+    shopt -s nullglob
+    for android_test_dir in mobile/modules/*/android/src/test; do
+        [[ -d $android_test_dir ]] || continue
+        mod_rest=${android_test_dir#mobile/modules/}
+        mod_name=${mod_rest%%/*}
+        raw_mobile_android_tasks+=(":${mod_name}:testDebugUnitTest")
+    done
+    ((had_android_nullglob)) || shopt -u nullglob
+fi
+if ((${#raw_mobile_android_tasks[@]} > 0)); then
+    while IFS= read -r task; do
+        [[ -n $task ]] || continue
+        mobile_android_tasks+=("$task")
+    done < <(printf '%s\n' "${raw_mobile_android_tasks[@]}" | LC_ALL=C sort -u)
+fi
+
+can_run_mobile_android=0
+android_missing_summary=""
+if ((${#mobile_android_tasks[@]} > 0)); then
+    has_jdk=0
+    if [[ -n ${JAVA_HOME:-} ]]; then
+        if [[ -x "$JAVA_HOME/bin/java" ]] && "$JAVA_HOME/bin/java" -version >/dev/null 2>&1; then
+            has_jdk=1
+        fi
+    elif command -v java >/dev/null 2>&1 && java -version >/dev/null 2>&1; then
+        has_jdk=1
+    fi
+
+    has_android_sdk=0
+    if [[ -n ${ANDROID_HOME:-} && -d $ANDROID_HOME ]]; then
+        has_android_sdk=1
+    elif [[ -n ${ANDROID_SDK_ROOT:-} && -d $ANDROID_SDK_ROOT ]]; then
+        has_android_sdk=1
+    elif [[ -f mobile/android/local.properties ]]; then
+        sdk_dir_val=$(awk '/^[[:space:]]*sdk\.dir[[:space:]]*=/ { sub(/^[[:space:]]*sdk\.dir[[:space:]]*=[[:space:]]*/, ""); sub(/[[:space:]\r]*$/, ""); val=$0 } END { print val }' mobile/android/local.properties)
+        if [[ -n $sdk_dir_val && -d $sdk_dir_val ]]; then
+            has_android_sdk=1
+        fi
+    fi
+
+    has_android_gradlew=0
+    if [[ -x mobile/android/gradlew ]]; then
+        has_android_gradlew=1
+    fi
+
+    android_missing_reasons=()
+    ((has_jdk)) || android_missing_reasons+=("JDK")
+    ((has_android_sdk)) || android_missing_reasons+=("Android SDK (ANDROID_HOME/ANDROID_SDK_ROOT or mobile/android/local.properties)")
+    ((has_android_gradlew)) || android_missing_reasons+=("mobile/android/gradlew")
+
+    if ((${#android_missing_reasons[@]} == 0)); then
+        can_run_mobile_android=1
+    else
+        for reason in "${android_missing_reasons[@]}"; do
+            android_missing_summary="${android_missing_summary:+${android_missing_summary}, }${reason}"
+        done
+        warn "skipping local Android JVM unit tests (missing ${android_missing_summary}); run 'cd mobile && npx expo prebuild --platform android --no-install' after installing JDK and Android SDK to enable them locally (CI mobile-native-android runs the wired Android module suites)."
+    fi
+fi
+
 # -----------------------------------------------------------------------------
 # 3. Print planned steps up front.
 # -----------------------------------------------------------------------------
@@ -935,6 +1029,15 @@ if ((${#mobile_swift_pkgs[@]} > 0)); then
     fi
 else
     printf '  [mob-swift]  (skip: no affected iOS Swift packages)\n'
+fi
+if ((${#mobile_android_tasks[@]} > 0)); then
+    if ((can_run_mobile_android)); then
+        printf '  [mob-android] (cd mobile/android && ./gradlew --no-daemon %s)\n' "${mobile_android_tasks[*]}"
+    else
+        printf "  [mob-android] (skip: missing %s; run 'cd mobile && npx expo prebuild --platform android --no-install')\n" "$android_missing_summary"
+    fi
+else
+    printf '  [mob-android] (skip: no affected Android JVM modules)\n'
 fi
 if ((mobile_integration_selected)); then
     if [[ -d mobile/node_modules ]]; then
@@ -1094,6 +1197,15 @@ if ((${#mobile_swift_pkgs[@]} > 0 && can_run_mobile_swift)); then
         record_pass "mobile-swift  (${#mobile_swift_pkgs[@]} package(s))"
     else
         record_fail "mobile-swift  (${swift_failed} of ${#mobile_swift_pkgs[@]} package(s) failed)"
+    fi
+fi
+
+if ((${#mobile_android_tasks[@]} > 0 && can_run_mobile_android)); then
+    printf '\n=== [mob-android] (cd mobile/android && ./gradlew --no-daemon %s)\n' "${mobile_android_tasks[*]}"
+    if (cd mobile/android && APP_VARIANT=production OUTPOST_MOBILE_DOGFOOD_OTA=0 ./gradlew --no-daemon "${mobile_android_tasks[@]}"); then
+        record_pass "mobile-android  (${#mobile_android_tasks[@]} module(s))"
+    else
+        record_fail "mobile-android  (${#mobile_android_tasks[@]} module(s))"
     fi
 fi
 

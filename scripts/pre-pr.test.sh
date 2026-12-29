@@ -2268,6 +2268,291 @@ check-new-tests --fast --no-build main"
     git reset -q --hard main
 }
 
+test_drive_offline_contract_and_android_jvm_step() {
+    new_repo
+    git checkout -q main
+    mkdir -p \
+        internal/httpapi \
+        testdata/drive-offline-contract/vectors \
+        mobile/modules/outpost-file-provider/ios/Core \
+        mobile/modules/outpost-push/ios/Core \
+        mobile/modules/outpost-documents-provider/android/src/test \
+        mobile/modules/outpost-auth-store/android/src/test \
+        mobile/modules/outpost-push/android/src/test \
+        mobile/modules/outpost-keyboard-shortcuts/android/src/main
+    printf 'package httpapi\n\nfunc Register() {}\n' >internal/httpapi/api.go
+    printf '%s\n' "{\"\$schema\":\"https://json-schema.org/draft/2020-12/schema\"}" >testdata/drive-offline-contract/schema.json
+    printf '# Offline Drive Contract\n' >testdata/drive-offline-contract/README.md
+    printf '{"id":"01-temp-id","tier":"core_replay"}\n' >testdata/drive-offline-contract/vectors/01-temp-id.json
+    printf '{"name":"mobile"}\n' >mobile/package.json
+    printf '// swift-tools-version: 5.9\nplatforms: [.macOS(.v13), .iOS(.v16)]\n' >mobile/modules/outpost-file-provider/ios/Package.swift
+    printf '// swift-tools-version: 5.9\nplatforms: [.macOS(.v13), .iOS(.v16)]\n' >mobile/modules/outpost-push/ios/Package.swift
+    printf 'class DocsTest\n' >mobile/modules/outpost-documents-provider/android/src/test/DocsTest.kt
+    printf 'class AuthTest\n' >mobile/modules/outpost-auth-store/android/src/test/AuthTest.kt
+    printf 'class PushTest\n' >mobile/modules/outpost-push/android/src/test/PushTest.kt
+    printf 'class Keys\n' >mobile/modules/outpost-keyboard-shortcuts/android/src/main/Keys.kt
+    commit "seed drive offline contract and android modules"
+    git checkout -q -B branch main
+    stub_tools
+
+    # Verify real repo .gitignore ignores Gradle module build output so running
+    # local Android JVM tests cannot pollute subsequent pre-pr runs or git status.
+    git -C "$root" check-ignore -q mobile/modules/outpost-auth-store/android/build/outputs/marker || \
+        fail "real repo .gitignore must ignore mobile/modules/*/android/build/"
+
+    # Mirror repo .gitignore for generated mobile/android, module Gradle build
+    # directories, and mobile/node_modules so prebuilt fixtures stay ignored.
+    cat >>"$t/.git/info/exclude" <<'EOF'
+/mobile/android/
+/mobile/modules/*/android/build/
+/mobile/node_modules/
+/fake-jdk/
+/fake-android-sdk/
+EOF
+
+    mkdir -p "$t/fake-jdk/bin" "$t/fake-android-sdk" "$t/mobile/node_modules"
+    cat >"$t/fake-jdk/bin/java" <<'EOF'
+#!/usr/bin/env bash
+echo 'openjdk version "17.0.10"' >&2
+exit 0
+EOF
+    chmod +x "$t/fake-jdk/bin/java"
+
+    install_stub_gradlew() {
+        mkdir -p "$t/mobile/android"
+        cat >"$t/mobile/android/gradlew" <<EOF
+#!/usr/bin/env bash
+echo "gradlew APP_VARIANT=\${APP_VARIANT:-} OUTPOST_MOBILE_DOGFOOD_OTA=\${OUTPOST_MOBILE_DOGFOOD_OTA:-} \$*" >>"$t/calls.log"
+mkdir -p "$t/mobile/modules/outpost-auth-store/android/build/intermediates"
+printf 'compiled\n' >"$t/mobile/modules/outpost-auth-store/android/build/intermediates/marker"
+if [[ -n \${FAIL_GRADLEW:-} ]]; then
+    exit 1
+fi
+exit 0
+EOF
+        chmod +x "$t/mobile/android/gradlew"
+    }
+
+    local out calls status
+
+    # 1. Vector-only diff with JDK + Android SDK + prebuilt mobile/android/gradlew present:
+    #    selects ./internal/httpapi (NOT full Go), ci-go-vet, ci-contract-scripts, ci-drive-checks,
+    #    ci-mobile-checks, swift test for outpost-file-provider/ios, and :outpost-documents-provider:testDebugUnitTest.
+    install_stub_gradlew
+    printf '\n' >>testdata/drive-offline-contract/vectors/01-temp-id.json
+
+    out=$(
+        JAVA_HOME="$t/fake-jdk" \
+        ANDROID_HOME="$t/fake-android-sdk" \
+        ANDROID_SDK_ROOT="" \
+        STUB_UNAME_S=Darwin \
+        PATH="$t/bin:$PATH" \
+        "$script" --list main 2>&1
+    )
+    assert_not_contains "$out" "WARNING:"
+    assert_contains "$(plan_line "$out" "vet")" "make ci-go-vet"
+    assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+    assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+    assert_contains "$(plan_line "$out" "artifacts")" "(skip: no build/artifact contract changes)"
+    assert_contains "$(plan_line "$out" "oasdiff")" "(skip: no API/OpenAPI changes)"
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/httpapi"
+    assert_not_contains "$(plan_line "$out" "go-test")" "./internal/backup"
+    assert_not_contains "$(plan_line "$out" "go-test")" "./internal/tasks"
+    assert_contains "$(plan_line "$out" "go-app")" "(skip: ./internal/app not affected)"
+    assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
+    assert_contains "$(plan_line "$out" "mob-swift")" "mobile/modules/outpost-file-provider/ios"
+    assert_not_contains "$(plan_line "$out" "mob-swift")" "mobile/modules/outpost-push/ios"
+    assert_contains "$(plan_line "$out" "mob-android")" ":outpost-documents-provider:testDebugUnitTest"
+    assert_not_contains "$(plan_line "$out" "mob-android")" ":outpost-push:testDebugUnitTest"
+    assert_contains "$(plan_line "$out" "mobile-int")" "(skip: mobile integration not affected)"
+    assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+    assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
+
+    : >"$t/calls.log"
+    out=$(
+        JAVA_HOME="$t/fake-jdk" \
+        ANDROID_HOME="$t/fake-android-sdk" \
+        ANDROID_SDK_ROOT="" \
+        STUB_UNAME_S=Darwin \
+        PATH="$t/bin:$PATH" \
+        "$script" main 2>&1
+    )
+    calls=$(cat "$t/calls.log")
+    assert_contains "$calls" "make ci-go-vet"
+    assert_contains "$calls" "make ci-contract-scripts"
+    assert_contains "$calls" "go test -race -gcflags=modernc.org/...=-d=checkptr=0 ./internal/httpapi"
+    assert_contains "$calls" "make ci-mobile-checks"
+    assert_contains "$calls" "swift test --package-path mobile/modules/outpost-file-provider/ios"
+    assert_contains "$calls" "gradlew APP_VARIANT=production OUTPOST_MOBILE_DOGFOOD_OTA=0 --no-daemon :outpost-documents-provider:testDebugUnitTest"
+    assert_contains "$calls" "make ci-drive-checks"
+    assert_contains "$calls" "check-new-tests --fast --no-build main"
+    assert_not_contains "$calls" "make ci-contract-web"
+    assert_not_contains "$calls" "make ci-contract-artifacts"
+    assert_not_contains "$calls" "make build-binary"
+    assert_not_contains "$calls" "make oasdiff"
+    assert_not_contains "$calls" "test:integration"
+    assert_not_contains "$calls" "test:e2e"
+    assert_contains "$out" "PASS  mobile-android  (1 module(s))"
+    assert_contains "$out" "Result: PASS (8 of 8 steps passed)"
+
+    # Subsequent --list after Gradle writes mobile/modules/*/android/build/ outputs must
+    # keep the exact vector-only selection (not fan out to all modules or mobile-int).
+    [[ -f "$t/mobile/modules/outpost-auth-store/android/build/intermediates/marker" ]] || \
+        fail "expected stub gradlew to write module build output"
+    out=$(
+        JAVA_HOME="$t/fake-jdk" \
+        ANDROID_HOME="$t/fake-android-sdk" \
+        ANDROID_SDK_ROOT="" \
+        STUB_UNAME_S=Darwin \
+        PATH="$t/bin:$PATH" \
+        "$script" --list main 2>&1
+    )
+    assert_not_contains "$out" "WARNING:"
+    assert_contains "$(plan_line "$out" "mob-android")" ":outpost-documents-provider:testDebugUnitTest"
+    assert_not_contains "$(plan_line "$out" "mob-android")" ":outpost-auth-store:testDebugUnitTest"
+    assert_not_contains "$(plan_line "$out" "mob-android")" ":outpost-push:testDebugUnitTest"
+    assert_contains "$(plan_line "$out" "mobile-int")" "(skip: mobile integration not affected)"
+
+    # Failing Android Gradle step records FAIL without aborting remaining steps.
+    : >"$t/calls.log"
+    status=0
+    out=$(
+        FAIL_GRADLEW=1 \
+        JAVA_HOME="$t/fake-jdk" \
+        ANDROID_HOME="$t/fake-android-sdk" \
+        ANDROID_SDK_ROOT="" \
+        STUB_UNAME_S=Darwin \
+        PATH="$t/bin:$PATH" \
+        "$script" main 2>&1
+    ) || status=$?
+    ((status != 0)) || fail "expected non-zero exit when Android gradlew fails"
+    assert_contains "$out" "FAIL  mobile-android  (1 module(s))"
+    assert_contains "$out" "PASS  ci-drive-checks"
+    assert_contains "$out" "Result: FAIL (1 of 8 steps failed)"
+
+    # 2. mobile/android/local.properties sdk.dir satisfies Android SDK detection even when
+    #    ANDROID_HOME and ANDROID_SDK_ROOT are both unset.
+    printf 'sdk.dir=%s\n' "$t/fake-android-sdk" >"$t/mobile/android/local.properties"
+    out=$(
+        JAVA_HOME="$t/fake-jdk" \
+        ANDROID_HOME="" \
+        ANDROID_SDK_ROOT="" \
+        STUB_UNAME_S=Darwin \
+        PATH="$t/bin:$PATH" \
+        "$script" --list main 2>&1
+    )
+    assert_not_contains "$out" "WARNING:"
+    assert_contains "$(plan_line "$out" "mob-android")" ":outpost-documents-provider:testDebugUnitTest"
+    rm -f "$t/mobile/android/local.properties"
+
+    # 3a. Missing Android SDK warns with prebuild hint and skips gracefully without failing.
+    : >"$t/calls.log"
+    out=$(
+        JAVA_HOME="$t/fake-jdk" \
+        ANDROID_HOME="" \
+        ANDROID_SDK_ROOT="" \
+        STUB_UNAME_S=Darwin \
+        PATH="$t/bin:$PATH" \
+        "$script" main 2>&1
+    )
+    assert_contains "$out" "WARNING:"
+    assert_contains "$out" "Android SDK"
+    assert_contains "$out" "cd mobile && npx expo prebuild --platform android --no-install"
+    assert_contains "$(plan_line "$out" "mob-android")" "(skip:"
+    assert_not_contains "$(cat "$t/calls.log")" "gradlew"
+    assert_contains "$out" "Result: PASS (7 of 7 steps passed)"
+
+    # 3b. Missing JDK warns with prebuild hint and skips gracefully without failing.
+    : >"$t/calls.log"
+    out=$(
+        JAVA_HOME="$t/missing-jdk" \
+        ANDROID_HOME="$t/fake-android-sdk" \
+        ANDROID_SDK_ROOT="" \
+        STUB_UNAME_S=Darwin \
+        PATH="$t/bin:$PATH" \
+        "$script" main 2>&1
+    )
+    assert_contains "$out" "WARNING:"
+    assert_contains "$out" "JDK"
+    assert_contains "$out" "cd mobile && npx expo prebuild --platform android --no-install"
+    assert_contains "$(plan_line "$out" "mob-android")" "(skip:"
+    assert_not_contains "$(cat "$t/calls.log")" "gradlew"
+    assert_contains "$out" "Result: PASS (7 of 7 steps passed)"
+
+    # 3c. Unprebuilt (missing mobile/android/gradlew) warns with prebuild hint, skips gracefully,
+    #     and stays strictly non-mutating (never creates mobile/android).
+    rm -rf "$t/mobile/android"
+    : >"$t/calls.log"
+    out=$(
+        JAVA_HOME="$t/fake-jdk" \
+        ANDROID_HOME="$t/fake-android-sdk" \
+        ANDROID_SDK_ROOT="" \
+        STUB_UNAME_S=Darwin \
+        PATH="$t/bin:$PATH" \
+        "$script" main 2>&1
+    )
+    assert_contains "$out" "WARNING:"
+    assert_contains "$out" "mobile/android/gradlew"
+    assert_contains "$out" "cd mobile && npx expo prebuild --platform android --no-install"
+    assert_contains "$(plan_line "$out" "mob-android")" "(skip:"
+    assert_not_contains "$(cat "$t/calls.log")" "gradlew"
+    assert_contains "$out" "Result: PASS (7 of 7 steps passed)"
+    [[ ! -e "$t/mobile/android" ]] || fail "pre-pr must remain non-mutating and not create mobile/android"
+
+    git checkout -q -- testdata/drive-offline-contract/vectors/01-temp-id.json
+
+    # 4. Direct Android module edits: leaf module selects only itself; shared module fans out
+    #    to all modules with android/src/test; module without src/test skips cleanly with no warning.
+    install_stub_gradlew
+    printf '// push edit\n' >>mobile/modules/outpost-push/android/src/test/PushTest.kt
+    out=$(
+        JAVA_HOME="$t/fake-jdk" \
+        ANDROID_HOME="$t/fake-android-sdk" \
+        ANDROID_SDK_ROOT="" \
+        PATH="$t/bin:$PATH" \
+        "$script" --list main 2>&1
+    )
+    assert_not_contains "$out" "WARNING:"
+    assert_contains "$(plan_line "$out" "mob-android")" ":outpost-push:testDebugUnitTest"
+    assert_not_contains "$(plan_line "$out" "mob-android")" ":outpost-documents-provider:testDebugUnitTest"
+    git checkout -q -- mobile/modules/outpost-push/android/src/test/PushTest.kt
+
+    printf '// shared auth edit\n' >>mobile/modules/outpost-auth-store/android/src/test/AuthTest.kt
+    out=$(
+        JAVA_HOME="$t/fake-jdk" \
+        ANDROID_HOME="$t/fake-android-sdk" \
+        ANDROID_SDK_ROOT="" \
+        PATH="$t/bin:$PATH" \
+        "$script" --list main 2>&1
+    )
+    assert_not_contains "$out" "WARNING:"
+    assert_contains "$(plan_line "$out" "mob-android")" ":outpost-auth-store:testDebugUnitTest"
+    assert_contains "$(plan_line "$out" "mob-android")" ":outpost-documents-provider:testDebugUnitTest"
+    assert_contains "$(plan_line "$out" "mob-android")" ":outpost-push:testDebugUnitTest"
+    assert_not_contains "$(plan_line "$out" "mob-android")" ":outpost-keyboard-shortcuts:testDebugUnitTest"
+    git checkout -q -- mobile/modules/outpost-auth-store/android/src/test/AuthTest.kt
+
+    printf '// no-test module edit\n' >>mobile/modules/outpost-keyboard-shortcuts/android/src/main/Keys.kt
+    out=$(
+        JAVA_HOME="$t/missing-jdk" \
+        ANDROID_HOME="" \
+        ANDROID_SDK_ROOT="" \
+        PATH="$t/bin:$PATH" \
+        "$script" --list main 2>&1
+    )
+    assert_not_contains "$out" "WARNING:"
+    assert_contains "$(plan_line "$out" "mob-android")" "(skip: no affected Android JVM modules)"
+    git checkout -q -- mobile/modules/outpost-keyboard-shortcuts/android/src/main/Keys.kt
+
+    # 5. Other root testdata/* files outside testdata/drive-offline-contract/ still fail closed to full Go.
+    mkdir -p testdata/other
+    printf 'fixture\n' >testdata/other/sample.txt
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
+    assert_contains "$(plan_line "$out" "go-app")" "./internal/app"
+    rm -rf testdata/other
+}
+
 lint
 run test_go_changes_and_direct_reverse_deps
 run test_test_only_reverse_deps
@@ -2290,6 +2575,7 @@ run test_targeted_e2e_repeat_and_override
 run test_spec_1530_cd_and_updates_mappings
 run test_verified_docs_and_dynamic_scripts_coverage
 run test_spec_1528_hygiene_tray_script_and_linter_routing
+run test_drive_offline_contract_and_android_jvm_step
 wait_all
 
 if ((failures > 0)); then
