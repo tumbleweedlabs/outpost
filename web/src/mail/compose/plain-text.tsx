@@ -12,6 +12,7 @@ import {
   type SyntheticEvent,
 } from 'react';
 import { applyShortcodeReplacement, findShortcodeTrigger, useEmojiShortcodeMenu } from '../../components/emoji';
+import { useAutoFocus } from '../../lib/use-auto-focus';
 import { FloatingEmojiShortcodeMenu, measureTextareaCaretRect, type AnchorRect } from './compose-emoji';
 import { signatureSeparator, signatureTextToHTML } from './signature';
 
@@ -110,7 +111,7 @@ export function PlainTextSwitch({ checked, onChange, disabled }: {
 }) {
   return (
     <label className="compose-plain-switch">
-      <input type="checkbox" role="switch" checked={checked} disabled={disabled}
+      <input type="checkbox" role="switch" aria-checked={checked} checked={checked} disabled={disabled}
         onChange={(event) => onChange(event.currentTarget.checked)} />
       <span>Plain text</span>
     </label>
@@ -123,6 +124,7 @@ export function PlainTextWarning({ images, onConfirm, onCancel }: {
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const keepRef = useAutoFocus<HTMLButtonElement>();
   return (
     <div className="compose-plain-warning" role="alert" data-testid="compose-plain-warning">
       <p>
@@ -131,7 +133,7 @@ export function PlainTextWarning({ images, onConfirm, onCancel }: {
           : 'Plain text removes the formatting from this message.'}
       </p>
       <button type="button" className="secondary-button" onClick={onConfirm}>Switch to plain text</button>
-      <button type="button" className="secondary-button" autoFocus onClick={onCancel}>Keep formatting</button>
+      <button ref={keepRef} type="button" className="secondary-button" onClick={onCancel}>Keep formatting</button>
     </div>
   );
 }
@@ -172,14 +174,14 @@ export interface PlainTextBodyHandle {
 }
 
 // The body in plain-text mode: a plain text box, sent as text/plain only.
-export function PlainTextBody({ ref, value, initialSelection, onChange, onSubmit, labelledBy, autoFocus }: {
+export function PlainTextBody({ ref, value, initialSelection, onChange, onSubmit, labelledBy, focusOnMount }: {
   ref?: Ref<PlainTextBodyHandle>;
   value: string;
   initialSelection?: { from: number; to: number } | null;
   onChange: (text: string) => void;
   onSubmit: () => void;
   labelledBy: string;
-  autoFocus?: boolean;
+  focusOnMount?: boolean;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const latestValueRef = useRef(value);
@@ -187,7 +189,7 @@ export function PlainTextBody({ ref, value, initialSelection, onChange, onSubmit
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const initialSelectionRef = useRef(initialSelection ?? null);
-  const autoFocusRef = useRef(Boolean(autoFocus));
+  const autoFocusRef = useRef(Boolean(focusOnMount));
   const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
   const pendingCaretRef = useRef<number | null>(null);
   const skipNextChangeRef = useRef(false);
@@ -362,12 +364,10 @@ export function PlainTextBody({ ref, value, initialSelection, onChange, onSubmit
         className="compose-plain-body"
         value={value}
         aria-labelledby={labelledBy}
-        aria-expanded={shortcode.isOpen ? true : undefined}
         aria-controls={shortcode.isOpen ? shortcode.menuId : undefined}
         aria-activedescendant={shortcode.activeOptionId}
         data-testid="compose-plain-body"
         placeholder="Write your message"
-        autoFocus={autoFocus}
         spellCheck
         onChange={handleChange}
         onCompositionEnd={handleCompositionEnd}

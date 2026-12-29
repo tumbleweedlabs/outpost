@@ -284,7 +284,7 @@ function PublicFolderListing({
             }} />
           )}
           {items.length > 0 && (
-            <ul className="public-share-entries" role="list" aria-label="Shared folder contents">
+            <ul className="public-share-entries" aria-label="Shared folder contents">
               {items.map((item) => (
                 <li key={item.path}>
                   <a

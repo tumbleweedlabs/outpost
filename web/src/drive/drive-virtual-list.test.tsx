@@ -126,7 +126,7 @@ describe('Drive Table & Grid virtualization, ARIA, DOM ceiling, and keyboard/mul
     });
 
     expect(html).toContain('class="drive-table-scroll"');
-    expect(html).toContain('role="table"');
+    expect(html).toContain('<table');
     expect(html).toContain('aria-label="Reports list"');
     expect(html).toContain('aria-rowcount="502"');
     expect(html).toContain('aria-posinset="1"');
@@ -184,7 +184,7 @@ describe('Drive Table & Grid virtualization, ARIA, DOM ceiling, and keyboard/mul
 
     expect(html).toContain('role="list"');
     expect(html).toContain('aria-label="Reports grid"');
-    expect(html).toContain('aria-rowcount="500"');
+    expect(html).toContain('data-row-count="500"');
     expect(html).toContain('role="listitem"');
     expect(html).toContain('aria-posinset="1"');
     expect(html).toContain('aria-setsize="500"');
@@ -268,10 +268,10 @@ describe('Drive Table & Grid virtualization, ARIA, DOM ceiling, and keyboard/mul
       compact: false,
     });
     expect(desktopHtml).toContain('draggable="true"');
-    expect(desktopHtml).toContain('role="table"');
-    expect(desktopHtml).toContain('role="rowgroup"');
-    expect(desktopHtml).toContain('role="row"');
-    expect(desktopHtml).toContain('role="cell"');
+    expect(desktopHtml).toContain('<table');
+    expect(desktopHtml).toContain('<tbody');
+    expect(desktopHtml).toContain('<tr ');
+    expect(desktopHtml).toContain('<td');
 
     // Read-only and touch multi-select disable row swipes.
     const readOnlyHtml = renderDriveEntries({ items: [normal], layout: 'list', compact: true, readOnly: true });

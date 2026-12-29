@@ -172,6 +172,9 @@ describe('DatePicker', () => {
         onChange={() => {}}
       />,
     );
+    expect(html).toContain('role="combobox"');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('aria-haspopup="dialog"');
     expect(html).toContain('aria-invalid="true"');
     expect(html).toContain('role="alert"');
     expect(html).toContain('data-testid="end-date-error"');

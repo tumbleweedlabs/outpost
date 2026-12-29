@@ -206,7 +206,7 @@ test('loads older Inbox mail on scroll without skipping or repeating rows when n
   const messageList = listPane.locator('ul.mail-message-list');
   await expect(listPane.getByRole('heading', { name: 'Inbox', level: 2, exact: true })).toBeVisible();
   await expect(listEnd).toHaveText('Loading older mail…');
-  await expect(messageList).toHaveAttribute('aria-rowcount', '50');
+  await expect(messageList).toHaveAttribute('data-row-count', '50');
   await expect(listPane.getByRole('button', { name: /Load more/ })).toHaveCount(0);
 
   // Hold the first request for the second page, so new mail arrives while
@@ -242,7 +242,7 @@ test('loads older Inbox mail on scroll without skipping or repeating rows when n
   await expect(syncResp).toBeOK();
   // Wait for the list to show it: a refresh that lands while the next page
   // is loading drops that page, and the end of the list asks for it again.
-  await expect(messageList).toHaveAttribute('aria-rowcount', '53');
+  await expect(messageList).toHaveAttribute('data-row-count', '53');
 
   // The list asks again by itself and reaches the end, with no click.
   await expect(listEnd).toHaveText('No more mail');
@@ -313,7 +313,7 @@ test('keeps the loaded Inbox rows when older mail fails to load, and loads it on
   const messageList = listPane.locator('ul.mail-message-list');
   await expect(listPane.getByRole('heading', { name: 'Inbox', level: 2, exact: true })).toBeVisible();
   await expect(listEnd).toHaveText('Loading older mail…');
-  await expect(messageList).toHaveAttribute('aria-rowcount', '50');
+  await expect(messageList).toHaveAttribute('data-row-count', '50');
 
   // Every request for the second page fails until the test lets it through.
   let failing = true;
@@ -327,11 +327,11 @@ test('keeps the loaded Inbox rows when older mail fails to load, and loads it on
 
   await listEnd.scrollIntoViewIfNeeded();
   await expect(listEnd).toContainText('Older mail could not be loaded.');
-  await expect(messageList).toHaveAttribute('aria-rowcount', '50');
+  await expect(messageList).toHaveAttribute('data-row-count', '50');
 
   failing = false;
   await listEnd.getByRole('button', { name: 'Try again' }).click();
-  await expect(messageList).toHaveAttribute('aria-rowcount', '52');
+  await expect(messageList).toHaveAttribute('data-row-count', '52');
   await expect(listEnd).toHaveText('No more mail');
 });
 

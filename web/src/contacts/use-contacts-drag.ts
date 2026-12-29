@@ -14,6 +14,7 @@ import {
   readContactDragPayload,
   resolveDraggedContacts,
   writeContactDragPayload,
+  type ContactDragEvent,
   type ContactDragPayload,
   type ContactDropController,
   type DraggedContact,
@@ -111,7 +112,7 @@ export function useContactsDrag({
 
   useEffect(() => () => dropFetchAbortRef.current?.abort(), []);
 
-  function startListDrag(event: DragEvent, row: ContactSummary) {
+  function startListDrag(event: ContactDragEvent, row: ContactSummary) {
     if (phone || busy || assignmentGroupID || !activeBook) {
       event.preventDefault();
       return;
@@ -133,7 +134,7 @@ export function useContactsDrag({
     writeContactDragPayload(event, payload);
   }
 
-  function startSearchDrag(event: DragEvent, hit: { id: string; addressBookID: string; name: string }) {
+  function startSearchDrag(event: ContactDragEvent, hit: { id: string; addressBookID: string; name: string }) {
     if (phone || busy) {
       event.preventDefault();
       return;

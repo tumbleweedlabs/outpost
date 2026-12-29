@@ -340,7 +340,7 @@ export function ScheduleMenu({
   };
 
   const menuItemsContent = (
-    <div role="menu" aria-labelledby={triggerID} onKeyDown={onMenuKeyDown}>
+    <div role="menu" tabIndex={-1} aria-labelledby={triggerID} onKeyDown={onMenuKeyDown}>
       <p className="mail-schedule-heading">
         {currentDeliverAt
           ? `Scheduled for ${formatScheduledTime(new Date(currentDeliverAt), zone, dateTimePrefs)}`

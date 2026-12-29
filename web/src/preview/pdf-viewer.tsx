@@ -604,7 +604,6 @@ export function PDFViewer({
         data-testid="preview-pdf-scroller"
         role="region"
         aria-label="PDF pages"
-        tabIndex={0}
       >
         <div className="preview-pdf-pages" style={{ gap: `${PAGE_GAP_PX}px` }}>
           {pageNumbers.map((pageNumber) => {

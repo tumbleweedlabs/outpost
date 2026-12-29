@@ -485,6 +485,7 @@ export function PushDevicesSection({
                         type="checkbox"
                         role="switch"
                         className="ui-switch"
+                        aria-checked={effectiveEnabled}
                         checked={effectiveEnabled}
                         disabled={action.pending}
                         aria-busy={rowBusy || undefined}

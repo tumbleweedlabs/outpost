@@ -395,6 +395,7 @@ export function LocationAutocompleteDropdown({
                       key={`${item.source}-${flatIndex}-${item.value}-${item.retrieve?.place_id ?? ''}`}
                       id={`${listboxId}-opt-${flatIndex}`}
                       role="option"
+                      tabIndex={-1}
                       aria-selected={highlighted}
                       data-highlighted={highlighted ? '' : undefined}
                       data-source={item.source}
@@ -404,6 +405,12 @@ export function LocationAutocompleteDropdown({
                         event.preventDefault();
                       }}
                       onClick={() => onSelect(item)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          onSelect(item);
+                        }
+                      }}
                     >
                       <SuggestionIcon source={item.source} />
                       <span className="calendar-location-option-text">

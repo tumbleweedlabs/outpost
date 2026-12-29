@@ -442,6 +442,7 @@ export function MobilePushSection({
                   type="checkbox"
                   role="switch"
                   data-testid="mobile-push-switch"
+                  aria-checked={currentState.status === 'enabled'}
                   checked={currentState.status === 'enabled'}
                   disabled={action.pending}
                   aria-describedby={switchErrorID}

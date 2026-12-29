@@ -32,6 +32,7 @@ import {
   type RefObject,
 } from 'react';
 import { Popover } from '../ui/popover';
+import { useContainerKeyDown } from '../../lib/use-container-key-down';
 import {
   applySkinTone,
   EMOJI_CATEGORIES,
@@ -199,13 +200,14 @@ export function EmojiPickerPanel({
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
   }, []);
 
-  const handlePanelKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+  const handlePanelKeyDown = useCallback((event: globalThis.KeyboardEvent) => {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
       onClose?.();
     }
   }, [onClose]);
+  const panelRef = useContainerKeyDown<HTMLDivElement>(handlePanelKeyDown);
 
   const handleSearchKeyDown = useCallback((event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown' && items.length > 0) {
@@ -335,7 +337,7 @@ export function EmojiPickerPanel({
   }, [handleSelectTone]);
 
   return (
-    <div className="emoji-picker" data-testid="emoji-picker" onKeyDown={handlePanelKeyDown}>
+    <div ref={panelRef} className="emoji-picker" data-testid="emoji-picker">
       <div className="emoji-picker-search-row">
         <Search size={14} strokeWidth={1.75} className="emoji-picker-search-icon" aria-hidden="true" />
         <input
@@ -414,6 +416,7 @@ export function EmojiPickerPanel({
             </p>
             <div
               role="grid"
+              tabIndex={-1}
               aria-labelledby={sectionHeadingId}
               className="emoji-picker-grid"
               onKeyDown={handleGridKeyDown}

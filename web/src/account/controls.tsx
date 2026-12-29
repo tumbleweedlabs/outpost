@@ -1,6 +1,6 @@
 import { useMutation } from '@tanstack/react-query';
 import { Eye, EyeOff } from 'lucide-react';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, InputHTMLAttributes, ReactNode, Ref, SelectHTMLAttributes } from 'react';
 import { Tip } from '../components/ui/icon-button';
 import './secret-field.css';
@@ -41,21 +41,32 @@ export function value(data: FormData, name: string) {
   return typeof entry === 'string' ? entry : '';
 }
 
-type FieldProps = InputHTMLAttributes<HTMLInputElement> & {
+type FieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'autoFocus'> & {
   label: string; name: string; hint?: string; testID?: string; ref?: Ref<HTMLInputElement>;
+  /** Focus the input when mounted via effect rather than the HTML `autoFocus` attribute. */
+  focusOnMount?: boolean;
   /** A class for the whole field, and a control placed after its input (SecretField's eye button). */
   fieldClass?: string; after?: ReactNode;
 };
 
-export function Field({ label, name, hint, id, testID, fieldClass, after, ...input }: FieldProps) {
+export function Field({ label, name, hint, id, testID, ref, focusOnMount = false, fieldClass, after, ...input }: FieldProps) {
   const fallbackID = useId();
   const fieldID = id ?? fallbackID;
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (focusOnMount) inputRef.current?.focus();
+  }, [focusOnMount]);
+  const setRef = (node: HTMLInputElement | null) => {
+    inputRef.current = node;
+    if (typeof ref === 'function') ref(node);
+    else if (ref) ref.current = node;
+  };
   const descriptions = [hint ? fieldID + '-hint' : undefined, input['aria-describedby']].filter(Boolean).join(' ');
   return (
     <div className={'account-field' + (fieldClass ? ' ' + fieldClass : '')}>
       <label htmlFor={fieldID}>{label}</label>
       {hint && <small id={fieldID + '-hint'}>{hint}</small>}
-      <input {...input} id={fieldID} name={name} data-testid={testID ?? name}
+      <input {...input} ref={setRef} id={fieldID} name={name} data-testid={testID ?? name}
         aria-describedby={descriptions || undefined} />
       {after}
     </div>
@@ -148,11 +159,11 @@ export function newAccount(data: FormData, prefix = '') {
   };
 }
 
-export function VerificationField({ recovery = false, autoFocus = false }: { recovery?: boolean; autoFocus?: boolean }) {
+export function VerificationField({ recovery = false, focusOnMount = false }: { recovery?: boolean; focusOnMount?: boolean }) {
   return recovery
-    ? <Field label="Recovery code" name="recovery_code" autoComplete="off" autoCapitalize="none" spellCheck={false} required autoFocus={autoFocus} />
+    ? <Field label="Recovery code" name="recovery_code" autoComplete="off" autoCapitalize="none" spellCheck={false} required focusOnMount={focusOnMount} />
     : <Field label="Authenticator code" name="totp_code" inputMode="numeric" autoComplete="one-time-code"
-        pattern="[0-9]{6}" maxLength={6} required autoFocus={autoFocus} />;
+        pattern="[0-9]{6}" maxLength={6} required focusOnMount={focusOnMount} />;
 }
 
 export function ActionError({ error }: { error: Error | null }) {

@@ -18,6 +18,7 @@ import { TimeCombobox } from '../../components/ui/time-combobox';
 import { isValidCivilDate } from '../../lib/civil-date';
 import { clockTimeToMinutes, formatClockTimeValue, normalizeClockTimeValue } from '../../lib/clock-time';
 import { useDateTimePreferences } from '../../lib/date-time';
+import { useAutoFocus } from '../../lib/use-auto-focus';
 import type { MailDraftCalendarInvite } from './drafts';
 import './invite-strip.css';
 
@@ -287,12 +288,13 @@ export function InviteRemoveWarning({ onConfirm, onCancel }: {
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const keepRef = useAutoFocus<HTMLButtonElement>();
   return (
     <div className="compose-invite-warning" role="alert" data-testid="compose-invite-remove-warning">
       <p>Remove this meeting invite? Its time, location, and invite details will be cleared from this draft.</p>
       <div className="compose-invite-warning-actions">
         <button type="button" className="secondary-button" onClick={onConfirm}>Remove invite</button>
-        <button type="button" className="secondary-button" autoFocus onClick={onCancel}>Keep invite</button>
+        <button ref={keepRef} type="button" className="secondary-button" onClick={onCancel}>Keep invite</button>
       </div>
     </div>
   );

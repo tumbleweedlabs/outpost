@@ -901,8 +901,7 @@ function ListGroupSection({
         </h2>
       )}
       <ul
-        role="list"
-        aria-rowcount={visibleRows.length}
+        data-row-count={visibleRows.length}
         style={{ top: `${headerHeight}px`, height: `${ulHeight}px` }}
       >
         {rowVItems.map(({ vItem, item }) => (

@@ -6,6 +6,7 @@ import { profileQuery } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { showToast } from '../components/ui/toast';
+import { useAutoFocus } from '../lib/use-auto-focus';
 import { ProfilePhoto } from './profile-photo';
 import './profile.css';
 
@@ -19,6 +20,7 @@ export function ProfileSettings({ user: initial }: { user: User }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const editButton = useRef<HTMLButtonElement>(null);
+  const draftInputRef = useAutoFocus<HTMLInputElement>(editing);
   // Enter keeps focus on the row; leaving the field lets focus go where it went.
   const refocus = useRef(false);
   // Esc puts the old name back; the blur that follows must not save it.
@@ -78,12 +80,12 @@ export function ProfileSettings({ user: initial }: { user: User }) {
           <div className="profile-row" id="display-name">
             <span className="profile-label">Display name</span>
             {editing ? (
-              <form className="profile-edit" onSubmit={submit}
-                onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel(); } }}>
-                <input aria-label="Display name" value={draft} maxLength={128} autoFocus autoComplete="name"
+              <form className="profile-edit" onSubmit={submit}>
+                <input ref={draftInputRef} aria-label="Display name" value={draft} maxLength={128} autoComplete="name"
                   enterKeyHint="done" readOnly={save.isPending}
                   aria-invalid={save.error ? true : undefined} aria-describedby={save.error ? 'display-name-error' : 'display-name-hint'}
                   onChange={(event) => setDraft(event.currentTarget.value)}
+                  onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel(); } }}
                   onBlur={() => { if (!cancelled.current) commit(false); }} />
                 <small id="display-name-hint" className="muted profile-edit-hint">
                   {save.isPending ? 'Saving…' : 'Enter to save · Esc to cancel'}

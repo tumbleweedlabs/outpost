@@ -261,6 +261,7 @@ export function SplitPane({
         <div
           className={joinClasses('split-pane-separator', separatorClassName)}
           role="separator"
+          // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- WAI-ARIA 1.2 focusable separator (window splitter) is an interactive widget
           tabIndex={0}
           aria-label={separatorLabel}
           aria-controls={primaryID}

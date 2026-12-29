@@ -15,6 +15,7 @@ import { TimeCombobox } from '../../components/ui/time-combobox';
 import { showToast } from '../../components/ui/toast';
 import { PHONE_OVERLAY_CLASSES } from '../../lib/overlay-history';
 import { useIsPhone } from '../../lib/phone';
+import { useAutoFocus } from '../../lib/use-auto-focus';
 import { normalizeTaskClockTime } from '../api/format';
 import { toTaskLinkInputs } from '../api/links';
 import { useCreateTask } from '../api/mutations';
@@ -64,6 +65,7 @@ export function NewTaskDialogBody({
   };
   const createTask = useCreateTask(userID);
   const [title, setTitle] = useState('');
+  const titleInputRef = useAutoFocus<HTMLInputElement>();
   const [description, setDescription] = useState('');
   const [selectedColID, setSelectedColID] = useState(columnID);
   const [priority, setPriority] = useState<Task['priority']>('none');
@@ -210,8 +212,8 @@ export function NewTaskDialogBody({
         <div className="task-dialog-main">
           <div className="task-dialog-title-row">
             <input
+              ref={titleInputRef}
               type="text"
-              autoFocus
               className="task-dialog-title"
               data-testid="task-dialog-title"
               aria-label="Title"

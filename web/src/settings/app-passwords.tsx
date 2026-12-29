@@ -49,7 +49,7 @@ export function CreateAppPasswordDialog({ userID, close, finalFocus }: {
           }));
         })}>
         <p className="muted">Each device gets its own password, so you can sign one out without the others.</p>
-        <Field name="label" label="Device name" placeholder="e.g. Jane's iPhone" maxLength={128} required autoFocus />
+        <Field name="label" label="Device name" placeholder="e.g. Jane's iPhone" maxLength={128} required focusOnMount />
         <SelectField label="Access" name="access">
           <option value="read_write">Read and write</option>
           <option value="read_only">Read only</option>
@@ -134,7 +134,7 @@ function AppPasswordRow({ password, refresh }: { password: AppPassword; refresh:
             await refresh();
             setRenaming(false);
           }))}>
-          <Field label="Device name" name="label" defaultValue={password.label} maxLength={128} required autoFocus />
+          <Field label="Device name" name="label" defaultValue={password.label} maxLength={128} required focusOnMount />
           <ActionError error={action.error} />
           <div className="calendar-event-actions">
             <button type="button" className="secondary-button" disabled={action.pending} onClick={() => setRenaming(false)}>Cancel</button>

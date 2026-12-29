@@ -604,7 +604,7 @@ export function DraftsView({
           </div>
         ) : (
           <SwipeableListProvider>
-            <ul className="drafts-list" role="list" data-selecting={selecting ? '' : undefined}>
+            <ul className="drafts-list" data-selecting={selecting ? '' : undefined}>
               {items.map((item) => (
                 <DraftRow
                   key={item.id}

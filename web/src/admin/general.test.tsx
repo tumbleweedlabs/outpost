@@ -218,7 +218,8 @@ describe('Admin General Privacy & optional external calls', () => {
     expect(html).toContain('data-testid="location-lookup-row"');
     expect(html).toContain('Outside location lookup');
     expect(html).toContain('data-testid="location-lookup-switch"');
-    expect(html).not.toMatch(/data-testid="location-lookup-switch"[^>]*checked/);
+    expect(html).toMatch(/data-testid="location-lookup-switch"[^>]*aria-checked="false"/);
+    expect(html).not.toMatch(/data-testid="location-lookup-switch"[^>]*\schecked=""/);
     expect(html).toContain('Off. Calendar only suggests local Contacts addresses and past events.');
 
     const onlyLocationOnHtml = renderGeneral(
@@ -639,7 +640,8 @@ describe('Admin General Privacy & optional external calls', () => {
       </QueryClientProvider>,
     );
     expect(afterDisableHtml).toContain('Off. Calendar only suggests local Contacts addresses and past events.');
-    expect(afterDisableHtml).not.toMatch(/data-testid="location-lookup-switch"[^>]*checked/);
+    expect(afterDisableHtml).toMatch(/data-testid="location-lookup-switch"[^>]*aria-checked="false"/);
+    expect(afterDisableHtml).not.toMatch(/data-testid="location-lookup-switch"[^>]*\schecked=""/);
   });
 
   it('exercises interactive switch immediate-save, unsaved-enable staging + Disable-all draft reset, stale Test-lookup race guard, key-removal warning, and aria-invalid field errors', async () => {

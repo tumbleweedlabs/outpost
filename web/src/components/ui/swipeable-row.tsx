@@ -1288,7 +1288,7 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
   if (as === 'tr') {
     return (
       <tr {...(sharedRootProps as HTMLAttributes<HTMLTableRowElement>)}>
-        <td className="swipeable-row-tray-cell" role="presentation" aria-hidden={!isTrayOpen}>
+        <td className="swipeable-row-tray-cell" aria-hidden={!isTrayOpen}>
           {trayElement}
         </td>
         {children}

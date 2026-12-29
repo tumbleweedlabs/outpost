@@ -902,17 +902,15 @@ export function AIBuiltInPanel({
                       disabled={modelFileLocked}
                       onChange={() => onSelectModelFile(item.filename)}
                     />
-                    <span className="admin-ai-installed-meta">
-                      <span className="admin-ai-installed-name">
-                        <span>{item.filename}</span>
-                        {item.active && (
-                          <span className="admin-ai-badge" data-tone="ok">
-                            Active
-                          </span>
-                        )}
-                      </span>
-                      <span className="admin-ai-installed-size">{formatBytes(item.size_bytes)}</span>
+                    <span className="admin-ai-installed-name">
+                      {item.filename}
+                      {item.active && (
+                        <span className="admin-ai-badge" data-tone="ok">
+                          Active
+                        </span>
+                      )}
                     </span>
+                    <span className="admin-ai-installed-size">{formatBytes(item.size_bytes)}</span>
                   </label>
                   <button
                     type="button"
@@ -1422,10 +1420,8 @@ export function AdminAI({ userID }: { userID: string }) {
                         setDraft((prev) => ({ ...prev, mode: choice.value }));
                       }}
                     />
-                    <span className="admin-ai-mode-copy">
-                      <strong>{choice.title}</strong>
-                      <small>{choice.description}</small>
-                    </span>
+                    <strong className="admin-ai-mode-title">{choice.title}</strong>
+                    <small className="admin-ai-mode-description">{choice.description}</small>
                   </label>
                 );
               })}

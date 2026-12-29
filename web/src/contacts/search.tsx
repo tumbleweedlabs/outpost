@@ -1,6 +1,7 @@
 import { useInfiniteQuery, skipToken } from '@tanstack/react-query';
-import { Fragment, useEffect, useRef, useState, type DragEvent } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { HighlightedTextView, splitHighlightedSegments, type HighlightedText } from '../components/ui/highlighted-text';
+import type { ContactDragEvent } from './contact-drag';
 import { useBookGroups } from './contact-groups';
 import { avatarLook } from './contact-list';
 import { ContactAvatar } from './contact-photo';
@@ -128,7 +129,7 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, allB
   disabled: boolean;
   canDrag?: boolean;
   draggingIDs?: ReadonlySet<string>;
-  onDragStart?: (event: DragEvent, hit: { id: string; addressBookID: string; name: string }) => void;
+  onDragStart?: (event: ContactDragEvent, hit: { id: string; addressBookID: string; name: string }) => void;
   onDragEnd?: () => void;
   onSelect: (id: string, book: string, trashed?: boolean, addressBookTrashID?: string) => void;
   onShowing: (showing: boolean) => void;
@@ -228,12 +229,14 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, allB
           const line = hitLine(hit.snippet, hit.emails ?? [], hit.organization, name);
           const draggable = canDrag && !disabled && !hit.trashed;
           return (
-            <li
+            <ContactSearchHitItem
               key={hit.id}
-              data-contact-id={hit.id}
-              data-dragging={draggingIDs?.has(hit.id) ? 'true' : undefined}
+              hitID={hit.id}
+              addressBookID={hit.address_book_id}
+              name={name}
+              dragging={Boolean(draggingIDs?.has(hit.id))}
               draggable={draggable}
-              onDragStart={draggable && onDragStart ? (event) => onDragStart(event, { id: hit.id, addressBookID: hit.address_book_id, name }) : undefined}
+              onDragStart={onDragStart}
               onDragEnd={onDragEnd}
             >
               <button type="button" disabled={disabled} aria-current={selected === hit.id || undefined}
@@ -256,7 +259,7 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, allB
                   )}
                 </span>
               </button>
-            </li>
+            </ContactSearchHitItem>
           );
         })}
         {ready && (
@@ -269,5 +272,60 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, allB
         )}
       </ul>}
     </search>
+  );
+}
+
+function ContactSearchHitItem({
+  hitID,
+  addressBookID,
+  name,
+  dragging,
+  draggable,
+  onDragStart,
+  onDragEnd,
+  children,
+}: {
+  hitID: string;
+  addressBookID: string;
+  name: string;
+  dragging: boolean;
+  draggable: boolean;
+  onDragStart?: (event: ContactDragEvent, hit: { id: string; addressBookID: string; name: string }) => void;
+  onDragEnd?: () => void;
+  children: React.ReactNode;
+}) {
+  const itemRef = useRef<HTMLLIElement | null>(null);
+  const handlersRef = useRef({ hitID, addressBookID, name, onDragStart, onDragEnd });
+  useEffect(() => {
+    handlersRef.current = { hitID, addressBookID, name, onDragStart, onDragEnd };
+  }, [hitID, addressBookID, name, onDragStart, onDragEnd]);
+
+  useEffect(() => {
+    const el = itemRef.current;
+    if (!el || !draggable) return;
+    const handleDragStart = (event: globalThis.DragEvent) => {
+      const { hitID: id, addressBookID: bookID, name: label, onDragStart: start } = handlersRef.current;
+      start?.(event, { id, addressBookID: bookID, name: label });
+    };
+    const handleDragEnd = () => {
+      handlersRef.current.onDragEnd?.();
+    };
+    el.addEventListener('dragstart', handleDragStart);
+    el.addEventListener('dragend', handleDragEnd);
+    return () => {
+      el.removeEventListener('dragstart', handleDragStart);
+      el.removeEventListener('dragend', handleDragEnd);
+    };
+  }, [draggable]);
+
+  return (
+    <li
+      ref={itemRef}
+      data-contact-id={hitID}
+      data-dragging={dragging ? 'true' : undefined}
+      draggable={draggable}
+    >
+      {children}
+    </li>
   );
 }

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { Dialog } from '../components/ui/dialog';
 import { Sheet } from '../components/ui/sheet';
@@ -63,6 +63,7 @@ export function ContactsDialogs({
   const { activeBook, addressBooks, destinations, sourceBook, syncedSource, writableSource } = data;
   const { busy, bulk, merge, followingDeleteChoice, setFollowingDeleteChoice, deleteContacts, finishDeleteContacts } = mutations;
   const groupScope = { userID, bookID: activeBook };
+  const cancelFollowingDeleteRef = useRef<HTMLButtonElement | null>(null);
 
   return (
     <>
@@ -103,6 +104,7 @@ export function ContactsDialogs({
         <Dialog
           title={`Move ${followingDeleteChoice.contact.name} to Trash?`}
           testID="contact-delete-following-dialog"
+          initialFocus={cancelFollowingDeleteRef}
           close={() => setFollowingDeleteChoice(undefined)}
         >
           <div className="confirm-dialog-body">
@@ -113,9 +115,9 @@ export function ContactsDialogs({
             </p>
             <div className="confirm-dialog-actions">
               <button
+                ref={cancelFollowingDeleteRef}
                 type="button"
                 className="secondary-button"
-                autoFocus
                 onClick={() => setFollowingDeleteChoice(undefined)}
               >
                 Cancel

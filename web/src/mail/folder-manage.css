@@ -124,7 +124,7 @@
     max-block-size: min(20rem, 50dvh);
   }
 
-  .mail-move-picker-list ul {
+  .mail-move-picker-list :is(ul, [role="listbox"], [role="group"]) {
     @apply m-0 flex flex-col p-0;
     list-style: none;
   }

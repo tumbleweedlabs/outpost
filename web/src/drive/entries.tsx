@@ -2,6 +2,8 @@ import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, Ellipsis, Star } from 'lucide-react';
 import {
   useCallback,
+  useEffect,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -324,6 +326,19 @@ function VirtualizedDriveTable({
 
   const virtualItems = virtualizer.getVirtualItems();
   const totalSize = virtualizer.getTotalSize();
+  const sortableDescID = useId();
+
+  useEffect(() => {
+    const tbody = tbodyRef.current;
+    if (!tbody) return;
+    const handleFocusOut = (event: FocusEvent) => {
+      if (!tbody.contains(event.relatedTarget as Node | null)) {
+        setFocusedID(null);
+      }
+    };
+    tbody.addEventListener('focusout', handleFocusOut);
+    return () => tbody.removeEventListener('focusout', handleFocusOut);
+  }, []);
 
   function sortState(column: DriveSort) {
     if (sort === column) return order === 'asc' ? 'ascending' as const : 'descending' as const;
@@ -331,8 +346,8 @@ function VirtualizedDriveTable({
 
   function header(column: DriveSort, text: string) {
     return (
-      <th scope="col" role="columnheader" aria-sort={sortState(column)} className="drive-sort-header">
-        <button type="button" aria-description="Sortable"
+      <th scope="col" aria-sort={sortState(column)} className="drive-sort-header">
+        <button type="button" aria-describedby={sortableDescID}
           onClick={() => setSort(column, sort === column ? (order === 'asc' ? 'desc' : 'asc') : defaultOrder(column))}>
           {text}
           <span className="drive-sort-icon" aria-hidden="true">
@@ -345,10 +360,10 @@ function VirtualizedDriveTable({
 
   return (
     <SwipeableListProvider>
-      <div className="drive-table-scroll" role="region" aria-label={label + ' contents'} tabIndex={0}>
+      <div className="drive-table-scroll" role="region" aria-label={label + ' contents'}>
+        <span id={sortableDescID} className="sr-only">Sortable</span>
         <table
           className="drive-table"
-          role="table"
           aria-label={label + ' list'}
           aria-rowcount={items.length + 1 + (draft ? 1 : 0)}
           data-virtualized="true"
@@ -356,31 +371,25 @@ function VirtualizedDriveTable({
           data-selecting={compact && selection.touchMode ? true : undefined}
         >
           <caption className="sr-only">{label} list</caption>
-          <thead role="rowgroup" className={compact ? 'drive-compact-head' : undefined}>
+          <thead className={compact ? 'drive-compact-head' : undefined}>
             {compact ? (
-              <tr role="row" aria-rowindex={1}>
-                <th scope="col" role="columnheader">Name</th>
-                <th scope="col" role="columnheader"><span className="sr-only">Actions</span></th>
+              <tr aria-rowindex={1}>
+                <th scope="col">Name</th>
+                <th scope="col"><span className="sr-only">Actions</span></th>
               </tr>
             ) : (
-              <tr role="row" aria-rowindex={1}>
+              <tr aria-rowindex={1}>
                 {header('name', 'Name')}
                 {header('type', 'Kind')}
                 {header('size', 'Size')}
                 {header('modified', 'Modified')}
-                <th scope="col" role="columnheader"><span className="sr-only">Actions</span></th>
+                <th scope="col"><span className="sr-only">Actions</span></th>
               </tr>
             )}
           </thead>
           <tbody
             ref={tbodyRef}
-            role="rowgroup"
             style={{ height: `${totalSize}px` }}
-            onBlur={(event) => {
-              if (!tbodyRef.current?.contains(event.relatedTarget as Node | null)) {
-                setFocusedID(null);
-              }
-            }}
           >
             {virtualItems.map((vItem) => {
               const entry = model.items[vItem.index];
@@ -393,29 +402,27 @@ function VirtualizedDriveTable({
                     key={entry.key}
                     ref={virtualizer.measureElement}
                     data-index={vItem.index}
-                    role="row"
                     aria-rowindex={2}
                     className="drive-draft"
                     style={{ transform: `translateY(${offsetY}px)` }}
                   >
-                    <td role="cell" className="drive-compact-cell">{draft}</td>
-                    <td role="cell" className="drive-compact-end" />
+                    <td className="drive-compact-cell">{draft}</td>
+                    <td className="drive-compact-end"><span className="sr-only">No actions</span></td>
                   </tr>
                 ) : (
                   <tr
                     key={entry.key}
                     ref={virtualizer.measureElement}
                     data-index={vItem.index}
-                    role="row"
                     aria-rowindex={2}
                     className="drive-draft"
                     style={{ transform: `translateY(${offsetY}px)` }}
                   >
-                    <td role="cell">{draft}</td>
-                    <td role="cell" className="drive-kind-cell">{fileKindLabel('folder')}</td>
-                    <td role="cell" />
-                    <td role="cell" />
-                    <td role="cell" />
+                    <td>{draft}</td>
+                    <td className="drive-kind-cell">{fileKindLabel('folder')}</td>
+                    <td><span className="sr-only">No size</span></td>
+                    <td><span className="sr-only">Not yet saved</span></td>
+                    <td><span className="sr-only">No actions</span></td>
                   </tr>
                 );
               }
@@ -446,7 +453,6 @@ function VirtualizedDriveTable({
                     containerRef={virtualizer.measureElement}
                     data-index={vItem.index}
                     data-last-row={isLast ? 'true' : undefined}
-                    role="row"
                     aria-rowindex={rowIndex}
                     aria-posinset={itemIndex + 1}
                     aria-setsize={items.length}
@@ -457,7 +463,7 @@ function VirtualizedDriveTable({
                     {...entryProps(item)}
                     onFocus={() => setFocusedID(item.id)}
                   >
-                    <td role="cell" className="drive-compact-cell">
+                    <td className="drive-compact-cell">
                       {renderName(item)}
                       <span className="drive-row-meta">
                         {sizeLabel(item)}{sizeLabel(item) && item.modified_at && ' · '}
@@ -473,7 +479,7 @@ function VirtualizedDriveTable({
                         />
                       )}
                     </td>
-                    <td role="cell" className="drive-compact-end">
+                    <td className="drive-compact-end">
                       <DriveRowMenu item={item} selectedIds={selection.selectedIds} setSingle={selection.setSingle} actions={contextActions} release={releaseAfterMenu} />
                     </td>
                   </SwipeableRow>
@@ -489,7 +495,6 @@ function VirtualizedDriveTable({
                   containerRef={virtualizer.measureElement}
                   data-index={vItem.index}
                   data-last-row={isLast ? 'true' : undefined}
-                  role="row"
                   aria-rowindex={rowIndex}
                   aria-posinset={itemIndex + 1}
                   aria-setsize={items.length}
@@ -500,7 +505,7 @@ function VirtualizedDriveTable({
                   {...entryProps(item)}
                   onFocus={() => setFocusedID(item.id)}
                 >
-                  <td role="cell">
+                  <td>
                     <div className="drive-row-name-cell">
                       {renderName(item)}
                       {item.id !== editingID && item.tags && item.tags.length > 0 && (
@@ -514,10 +519,10 @@ function VirtualizedDriveTable({
                       )}
                     </div>
                   </td>
-                  <td role="cell" className="drive-kind-cell">{fileKindLabel(fileKind(item))}</td>
-                  <td role="cell">{sizeLabel(item)}</td>
-                  <td role="cell">{listTime(item.modified_at)}</td>
-                  <td role="cell">
+                  <td className="drive-kind-cell">{fileKindLabel(fileKind(item))}</td>
+                  <td>{sizeLabel(item)}</td>
+                  <td>{listTime(item.modified_at)}</td>
+                  <td>
                     <div className="drive-row-end">
                       {star(item)}
                       <DriveRowMenu item={item} selectedIds={selection.selectedIds} setSingle={selection.setSingle} actions={contextActions} />
@@ -674,20 +679,36 @@ function VirtualizedDriveGrid({
   const virtualItems = virtualizer.getVirtualItems();
   const totalSize = virtualizer.getTotalSize() + (compact ? DRIVE_PHONE_GRID_TOP_OFFSET_PX : 0);
 
+  useEffect(() => {
+    const grid = gridRef.current;
+    if (!grid) return;
+    const handleFocusIn = (event: FocusEvent) => {
+      const card = (event.target as Element | null)?.closest<HTMLElement>('[data-drive-item]');
+      const id = card?.dataset.driveItem;
+      if (id) setFocusedID(id);
+    };
+    const handleFocusOut = (event: FocusEvent) => {
+      if (!grid.contains(event.relatedTarget as Node | null)) {
+        setFocusedID(null);
+      }
+    };
+    grid.addEventListener('focusin', handleFocusIn);
+    grid.addEventListener('focusout', handleFocusOut);
+    return () => {
+      grid.removeEventListener('focusin', handleFocusIn);
+      grid.removeEventListener('focusout', handleFocusOut);
+    };
+  }, []);
+
   return (
     <div
       ref={gridRef}
       role="list"
       className="drive-grid"
       aria-label={label + ' grid'}
-      aria-rowcount={items.length}
+      data-row-count={items.length}
       data-virtualized="true"
       style={{ height: `${totalSize}px` }}
-      onBlur={(event) => {
-        if (!gridRef.current?.contains(event.relatedTarget as Node | null)) {
-          setFocusedID(null);
-        }
-      }}
     >
       {virtualItems.map((vRow) => {
         const row = model.rows[vRow.index];
@@ -716,7 +737,6 @@ function VirtualizedDriveGrid({
                   aria-setsize={items.length}
                   className="drive-card"
                   {...entryProps(cell.item)}
-                  onFocus={() => setFocusedID(cell.item.id)}
                 >
                   <div className="drive-card-actions">
                     {star(cell.item)}

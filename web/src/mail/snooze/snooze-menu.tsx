@@ -192,7 +192,7 @@ export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function
   };
 
   const menuItemsContent = (
-    <div role="menu" aria-labelledby={triggerID} onKeyDown={onMenuKeyDown}>
+    <div role="menu" tabIndex={-1} aria-labelledby={triggerID} onKeyDown={onMenuKeyDown}>
       {snoozedUntil ? (
         <p className="mail-snooze-current">Snoozed until {formatWakeAt(new Date(snoozedUntil), zone, dateTimePrefs)}</p>
       ) : (

@@ -7,6 +7,7 @@ import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import { Dialog } from '../components/ui/dialog';
 import { HighlightedTextView, type HighlightedText } from '../components/ui/highlighted-text';
 import { ListEnd } from '../components/ui/list-end';
+import { useAutoFocus } from '../lib/use-auto-focus';
 import { isIndexing, useListing, type Breadcrumb, type Item } from './listing';
 import { searchDriveRequest, type SearchResults } from './search';
 import { canTransferTo } from './transfer';
@@ -41,6 +42,7 @@ export function DriveFolderPicker({ userID, pending, error, confirmLabel, invali
   const heading = useRef<HTMLHeadingElement>(null);
   const queryClient = useQueryClient();
   const [creating, setCreating] = useState(false);
+  const newFolderInputRef = useAutoFocus<HTMLInputElement>(creating);
   const [createPending, setCreatePending] = useState(false);
   const [createError, setCreateError] = useState('');
   const nameID = useId();
@@ -99,7 +101,7 @@ export function DriveFolderPicker({ userID, pending, error, confirmLabel, invali
         <form className="drive-picker-new" onSubmit={(event) => void createFolder(event)}>
           <div className="account-field">
             <label htmlFor={nameID}>New folder name</label>
-            <input id={nameID} name="name" required autoComplete="off" autoFocus disabled={createPending} />
+            <input ref={newFolderInputRef} id={nameID} name="name" required autoComplete="off" disabled={createPending} />
           </div>
           {createError && <p className="drive-error" role="alert">{createError}</p>}
           <div className="account-actions">
@@ -500,25 +502,33 @@ export function DriveMoveFilterDialog({
         {!hasInitialError && !waitingForFilter && (options.length > 0 || query.hasNextPage || query.isFetchNextPageError) && (
           <div className="drive-move-filter-scroll">
             {options.length > 0 && (
-              <ul id={listID} role="listbox" aria-label="Folders" className="drive-move-filter-list">
+              <div id={listID} role="listbox" aria-label="Folders" className="drive-move-filter-list">
                 {options.map((option) => {
                   const disabled = option.reason !== null;
                   const selected = !disabled && option.key === activeOption?.key;
+                  const activateOption = () => {
+                    if (pending) return;
+                    if (disabled) {
+                      setRefusalNotice(reasonMessage[option.reason!]);
+                    } else {
+                      void choose(option);
+                    }
+                  };
                   return (
-                    <li
+                    <div
                       key={option.key}
                       id={optionID(option)}
                       role="option"
+                      tabIndex={-1}
                       className="drive-move-filter-option"
                       aria-selected={selected}
                       aria-disabled={disabled || undefined}
                       onMouseMove={() => { if (!disabled) setActiveKey(option.key); }}
-                      onClick={() => {
-                        if (pending) return;
-                        if (disabled) {
-                          setRefusalNotice(reasonMessage[option.reason!]);
-                        } else {
-                          void choose(option);
+                      onClick={activateOption}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          activateOption();
                         }
                       }}
                     >
@@ -536,10 +546,10 @@ export function DriveMoveFilterDialog({
                       {disabled && option.reason && (
                         <span className="drive-move-filter-reason">{reasonBadge[option.reason]}</span>
                       )}
-                    </li>
+                    </div>
                   );
                 })}
-              </ul>
+              </div>
             )}
             <ListEnd
               list={{

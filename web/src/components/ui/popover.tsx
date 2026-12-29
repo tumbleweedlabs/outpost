@@ -28,6 +28,7 @@ interface PopoverProps {
   /** Where focus returns when it closes. Defaults to the trigger, or what had focus before. */
   finalFocus?: RefObject<HTMLElement | null> | ((closeType: string) => void | boolean | HTMLElement | null);
   testID?: string;
+  popupID?: string;
   className?: string;
   /** Additional semantic data attributes spread onto the popup element. */
   popupProps?: Readonly<Record<`data-${string}`, string | undefined>>;
@@ -61,6 +62,7 @@ export function Popover({
   initialFocus,
   finalFocus,
   testID,
+  popupID,
   className,
   popupProps,
   dirty,
@@ -156,6 +158,7 @@ export function Popover({
           >
             <BasePopover.Popup
               ref={setPopupEl}
+              id={popupID}
               className={(isPhone ? 'dialog popover phone-overlay-sheet' : 'popover') + (className ? ' ' + className : '')}
               data-phone-form={isPhone ? 'sheet' : undefined}
               aria-label={title ? undefined : label}

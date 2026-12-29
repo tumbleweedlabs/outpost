@@ -1,5 +1,5 @@
 import { AlertTriangle, ChevronDown, ChevronUp, Filter, GripVertical, Play, Plus } from 'lucide-react';
-import { type CSSProperties, type DragEvent, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { EmptyState } from '../components/ui/empty-state';
 import { showToast } from '../components/ui/toast';
@@ -28,7 +28,7 @@ import './mail-rules.css';
 
 const MAIL_RULE_DRAG_TYPE = 'application/x-outpost-mail-rule';
 
-function isMailRuleDrag(event: Pick<DragEvent, 'dataTransfer'>): boolean {
+function isMailRuleDrag(event: { dataTransfer: DataTransfer | null }): boolean {
   return Array.from(event.dataTransfer?.types ?? []).includes(MAIL_RULE_DRAG_TYPE);
 }
 
@@ -154,6 +154,75 @@ export function MailRules({ userID }: { userID: string }) {
     );
   }
 
+  const [rulesListNode, setRulesListNode] = useState<HTMLOListElement | null>(null);
+  const dndStateRef = useRef({ canReorder, dragRuleID, ruleIDs, updateDropTarget, clearDrag, commitOrder });
+  useEffect(() => {
+    dndStateRef.current = { canReorder, dragRuleID, ruleIDs, updateDropTarget, clearDrag, commitOrder };
+  });
+
+  useEffect(() => {
+    if (!rulesListNode) return;
+    const findRuleItem = (target: EventTarget | null) =>
+      target instanceof Element ? target.closest<HTMLLIElement>('li.mail-rule-item[data-rule-id]') : null;
+    const handleDragOver = (e: DragEvent) => {
+      const { canReorder: enabled, dragRuleID: stateDragID, ruleIDs: ids, updateDropTarget: setDrop } = dndStateRef.current;
+      if (!enabled || !isMailRuleDrag(e)) return;
+      const item = findRuleItem(e.target);
+      const targetID = item?.dataset.ruleId;
+      if (!item || !targetID) return;
+      const sourceID = dragRuleIDRef.current ?? stateDragID ?? e.dataTransfer?.getData(MAIL_RULE_DRAG_TYPE) ?? '';
+      if (!sourceID) return;
+      const rect = item.getBoundingClientRect();
+      const placement: AccountDropPlacement = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+      const next = computeAccountReorder(ids, sourceID, targetID, placement);
+      if (!next) {
+        if (dropTargetRef.current?.ruleID === targetID) setDrop(null);
+        return;
+      }
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      setDrop({ ruleID: targetID, placement });
+    };
+    const handleDragLeave = (e: DragEvent) => {
+      if (!isMailRuleDrag(e)) return;
+      const item = findRuleItem(e.target);
+      const targetID = item?.dataset.ruleId;
+      if (!item || !targetID) return;
+      if (e.relatedTarget instanceof Node && item.contains(e.relatedTarget)) return;
+      if (dropTargetRef.current?.ruleID === targetID) dndStateRef.current.updateDropTarget(null);
+    };
+    const handleDrop = (e: DragEvent) => {
+      const { canReorder: enabled, dragRuleID: stateDragID, ruleIDs: ids, clearDrag: clear, commitOrder: commit } = dndStateRef.current;
+      if (!enabled || !isMailRuleDrag(e)) return;
+      const item = findRuleItem(e.target);
+      const targetID = item?.dataset.ruleId;
+      if (!item || !targetID) return;
+      const sourceID = dragRuleIDRef.current ?? stateDragID ?? e.dataTransfer?.getData(MAIL_RULE_DRAG_TYPE) ?? '';
+      const remembered = dropTargetRef.current?.ruleID === targetID ? dropTargetRef.current.placement : undefined;
+      clear();
+      if (!sourceID) return;
+      const rect = item.getBoundingClientRect();
+      const placement: AccountDropPlacement =
+        e.clientY === 0 && remembered
+          ? remembered
+          : e.clientY < rect.top + rect.height / 2
+            ? 'before'
+            : 'after';
+      const next = computeAccountReorder(ids, sourceID, targetID, placement);
+      if (!next) return;
+      e.preventDefault();
+      commit(next, sourceID);
+    };
+    rulesListNode.addEventListener('dragover', handleDragOver);
+    rulesListNode.addEventListener('dragleave', handleDragLeave);
+    rulesListNode.addEventListener('drop', handleDrop);
+    return () => {
+      rulesListNode.removeEventListener('dragover', handleDragOver);
+      rulesListNode.removeEventListener('dragleave', handleDragLeave);
+      rulesListNode.removeEventListener('drop', handleDrop);
+    };
+  }, [rulesListNode]);
+
   return (
     <section
       id="mail-rules"
@@ -210,7 +279,7 @@ export function MailRules({ userID }: { userID: string }) {
       )}
 
       {rules.length > 0 && (
-        <ol className="mail-rules-list" aria-label="Mail rules">
+        <ol ref={setRulesListNode} className="mail-rules-list" aria-label="Mail rules">
           {rules.map((rule, index) => {
             const account = rule.mail_account_id ? accountsByID.get(rule.mail_account_id) : undefined;
             const dropPos = dropTarget?.ruleID === rule.id ? dropTarget.placement : undefined;
@@ -231,48 +300,6 @@ export function MailRules({ userID }: { userID: string }) {
                 data-disabled={!rule.enabled ? 'true' : undefined}
                 data-dragging={isDragging ? 'true' : undefined}
                 data-drop-position={dropPos}
-                onDragOver={(e) => {
-                  if (!canReorder || !isMailRuleDrag(e)) return;
-                  const sourceID =
-                    dragRuleIDRef.current ?? dragRuleID ?? e.dataTransfer.getData(MAIL_RULE_DRAG_TYPE);
-                  if (!sourceID) return;
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const placement: AccountDropPlacement =
-                    e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-                  const next = computeAccountReorder(ruleIDs, sourceID, rule.id, placement);
-                  if (!next) {
-                    if (dropTargetRef.current?.ruleID === rule.id) updateDropTarget(null);
-                    return;
-                  }
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  updateDropTarget({ ruleID: rule.id, placement });
-                }}
-                onDragLeave={(e) => {
-                  if (!isMailRuleDrag(e)) return;
-                  if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
-                  if (dropTargetRef.current?.ruleID === rule.id) updateDropTarget(null);
-                }}
-                onDrop={(e) => {
-                  if (!canReorder || !isMailRuleDrag(e)) return;
-                  const sourceID =
-                    dragRuleIDRef.current ?? dragRuleID ?? e.dataTransfer.getData(MAIL_RULE_DRAG_TYPE);
-                  const remembered =
-                    dropTargetRef.current?.ruleID === rule.id ? dropTargetRef.current.placement : undefined;
-                  clearDrag();
-                  if (!sourceID) return;
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const placement: AccountDropPlacement =
-                    e.clientY === 0 && remembered
-                      ? remembered
-                      : e.clientY < rect.top + rect.height / 2
-                        ? 'before'
-                        : 'after';
-                  const next = computeAccountReorder(ruleIDs, sourceID, rule.id, placement);
-                  if (!next) return;
-                  e.preventDefault();
-                  commitOrder(next, sourceID);
-                }}
               >
                 <div className="mail-rule-row">
                   <div className="mail-rule-order-controls">
@@ -383,6 +410,7 @@ export function MailRules({ userID }: { userID: string }) {
                       type="checkbox"
                       role="switch"
                       className="ui-switch"
+                      aria-checked={rule.enabled}
                       checked={rule.enabled}
                       disabled={togglingID === rule.id}
                       aria-busy={togglingID === rule.id || undefined}

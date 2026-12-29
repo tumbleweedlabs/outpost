@@ -1,11 +1,12 @@
 import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
 import { ChevronDown, ListFilter, X } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { APIError } from '../api/result';
 import { DatePicker } from '../components/ui/date-picker';
 import { HighlightedTextView } from '../components/ui/highlighted-text';
 import { IconButton } from '../components/ui/icon-button';
 import { ListEnd } from '../components/ui/list-end';
+import { useContainerKeyDown } from '../lib/use-container-key-down';
 import { registerSearchFocusFirstResult } from '../shell/search-adapter';
 import { useShellState } from '../shell/state';
 import { calendarColor } from './color';
@@ -126,15 +127,16 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
   const rangeLabel = start && through && (start === through ? dateLabel(start) : dateLabel(start) + ' – ' + dateLabel(through));
 
   // Up and Down move between results, so checking the next match is one key.
-  function onListKey(event: KeyboardEvent<HTMLElement>) {
+  function onListKey(event: KeyboardEvent, container: HTMLUListElement) {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-    const picks = [...event.currentTarget.querySelectorAll<HTMLElement>('.calendar-search-pick')];
+    const picks = [...container.querySelectorAll<HTMLElement>('.calendar-search-pick')];
     const at = picks.indexOf(document.activeElement as HTMLElement);
     if (at < 0) return;
     event.preventDefault();
     if (event.key === 'ArrowUp' && at === 0) useShellState.getState().focusHeaderSearch('calendar', { open: false });
     else picks[Math.min(picks.length - 1, Math.max(0, at + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus();
   }
+  const resultsListRef = useContainerKeyDown<HTMLUListElement>(onListKey);
 
   // A repeating row reads "Weekdays 9 AM · next Thu, Dec 3", with "next" kept beside its date.
   function pick(hit: CalendarSearchHit, repeat?: { label: string; withTime: boolean }) {
@@ -229,7 +231,7 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
       </p>}
       {pages?.some((page) => page.incomplete) && <p role="status">Some imported series may be incomplete in this period.</p>}
       {pages && hits.length === 0 && !results.hasNextPage && !results.isFetchNextPageError && <p role="status">No matching events</p>}
-      {groups.length > 0 && <ul className="calendar-search-results" aria-label="Matching events" onKeyDown={onListKey}>
+      {groups.length > 0 && <ul ref={resultsListRef} className="calendar-search-results" aria-label="Matching events">
         {groups.map(({ id, hits: [first, ...rest] }) => {
           if (rest.length === 0) return <li key={hitKey(first!)}>{pick(first!)}{meta(first!)}</li>;
           const series = [first!, ...rest];

@@ -417,12 +417,26 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
     setOpen(!open);
   }
 
+  const trayAsideRef = useRef<HTMLElement | null>(null);
+  const toggleRef = useRef(toggle);
+  toggleRef.current = toggle;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && e.target instanceof Node && trayAsideRef.current?.contains(e.target)) {
+        e.stopPropagation();
+        toggleRef.current();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open]);
+
   return (
     <Uploads.Provider value={controls}>
       {children}
       <span className="sr-only" role="status">{announcement}</span>
-      {showTray && <aside className="upload-tray" aria-label="Activity and uploads"
-        onKeyDown={(event) => { if (event.key === 'Escape' && open) { event.stopPropagation(); toggle(); } }}>
+      {showTray && <aside ref={trayAsideRef} className="upload-tray" aria-label="Activity and uploads">
         <button ref={trayToggle} className="upload-tray-toggle" type="button" onClick={toggle}
           aria-label="Activity & Uploads" aria-expanded={open} aria-controls={panelID}>
           <Upload size={16} aria-hidden="true" />

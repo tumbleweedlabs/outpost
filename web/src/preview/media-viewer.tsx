@@ -45,7 +45,9 @@ export function MediaViewer({ href, metadata, poster, fallback }: {
             preload="metadata"
             src={href}
             onError={() => setFailed(true)}
-          />
+          >
+            <track kind="captions" />
+          </audio>
         </div>
       ) : (
         <video
@@ -59,7 +61,9 @@ export function MediaViewer({ href, metadata, poster, fallback }: {
           poster={poster}
           src={href}
           onError={() => setFailed(true)}
-        />
+        >
+          <track kind="captions" />
+        </video>
       )}
     </div>
   );

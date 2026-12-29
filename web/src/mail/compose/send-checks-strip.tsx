@@ -108,7 +108,7 @@ function MissingRecipientPicker({ candidateName, matches, disabled, onPick }: Mi
         <p id={headingID} className="compose-send-check-picker-heading">
           Add {candidateName} to Cc
         </p>
-        <div role="menu" aria-labelledby={headingID} className="compose-send-check-picker-list" onKeyDown={onMenuKeyDown}>
+        <div role="menu" tabIndex={-1} aria-labelledby={headingID} className="compose-send-check-picker-list" onKeyDown={onMenuKeyDown}>
           {matches.map((item) => {
             const Icon = item.source === 'contact' ? BookUser : Clock;
             return (

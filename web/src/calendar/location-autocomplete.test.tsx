@@ -397,4 +397,26 @@ describe('LocationAutocompleteDropdown markup', () => {
     expect(html).not.toContain('calendar-location-attribution');
     expect(html).not.toContain('Suggestions from');
   });
+
+  it('renders focusable option items with keyboard Enter/Space selection', () => {
+    const item: CalendarLocationSuggestion = {
+      source: 'past_event',
+      value: 'Victrola Coffee Roasters',
+      label: 'Victrola Coffee Roasters',
+    };
+    const onSelect = vi.fn();
+    const html = renderToStaticMarkup(
+      <LocationAutocompleteDropdown
+        listboxId="loc-list"
+        items={[item]}
+        activeIndex={0}
+        retrieving={false}
+        outsideEnabled={false}
+        providerAttribution={null}
+        onSelect={onSelect}
+      />,
+    );
+
+    expect(html).toContain('role="option" tabindex="-1" aria-selected="true"');
+  });
 });

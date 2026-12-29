@@ -1,7 +1,7 @@
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
 import { ChevronLeft, Clock, Download, Ellipsis, HardDrive, FolderInput, Library, Link2, Star, Tag, Trash2, X } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type Ref } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import { requireDriveData } from '../realtime/drive-seq';
@@ -13,6 +13,7 @@ import { Menu, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../com
 import { Sheet } from '../components/ui/sheet';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { showToast } from '../components/ui/toast';
+import { useContainerKeyDown } from '../lib/use-container-key-down';
 
 /** Drive's trash and move toasts share one id, so the newest replaces the last. */
 const driveUndoToast = 'drive-undo';
@@ -565,8 +566,8 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
    * the focused item, and Ctrl+A selects everything. F2 renames the selected
    * item (Delete/Backspace Trash flows through the `drive.trash` shortcut).
    */
-  function onListKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+  function onListKeyDown(event: KeyboardEvent, container: HTMLDivElement) {
+    if (event.defaultPrevented || event.isComposing) return;
     const target = event.target as HTMLElement;
     const row = target.closest<HTMLElement>('[data-drive-item]');
     const onList = target.matches('.drive-table-scroll, .drive-entry-list');
@@ -596,7 +597,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
         return;
       }
       if (direction === 'home' || direction === 'end') return;
-      const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-drive-item]')].filter((each) => each.checkVisibility());
+      const rows = [...container.querySelectorAll<HTMLElement>('[data-drive-item]')].filter((each) => each.checkVisibility());
       let next: HTMLElement | undefined;
       if (row) {
         next = rows[nearestInDirection(row.getBoundingClientRect(), rows.map((each) => each.getBoundingClientRect()), direction)];
@@ -638,7 +639,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   }
 
   /** Escape in the results, with nothing selected, clears the search and returns focus to Workspace search. */
-  function onSearchListKeyDown(event: KeyboardEvent<HTMLElement>) {
+  function onSearchListKeyDown(event: KeyboardEvent, container: HTMLDivElement) {
     if (event.key === 'Escape' && selectedItems.length === 0
       && !(event.target as HTMLElement).closest('input:not([type="checkbox"]), select, textarea, [role="menu"], dialog')) {
       event.preventDefault();
@@ -646,8 +647,19 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
       useShellState.getState().focusHeaderSearch('drive', { open: false });
       return;
     }
-    onListKeyDown(event);
+    onListKeyDown(event, container);
   }
+  const setSearchListRef = useContainerKeyDown<HTMLDivElement>(onSearchListKeyDown, listContainerRef);
+  const setEntriesListRef = useContainerKeyDown<HTMLDivElement>(onListKeyDown, listContainerRef);
+  const [viewsSheetNode, setViewsSheetNode] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!viewsSheetNode) return;
+    const handleClick = (event: MouseEvent) => {
+      if ((event.target as Element | null)?.closest('a')) setViewsOpen(false);
+    };
+    viewsSheetNode.addEventListener('click', handleClick);
+    return () => viewsSheetNode.removeEventListener('click', handleClick);
+  }, [viewsSheetNode]);
 
   function startRename(item: Item) {
     setNotice('');
@@ -1589,7 +1601,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
         <p className="drive-notice" role="status">{notice}</p>
         </>}
         {searchActive ? (
-          <div ref={listContainerRef} className="drive-search-list" onKeyDown={onSearchListKeyDown}>
+          <div ref={setSearchListRef} className="drive-search-list">
             <DriveSearchResults results={searchResults} selection={selectableSearch ? selection : undefined}
               contextActions={itemActions} renderName={(item, name) => renderItemName(item, name, <FileIcon item={item} size={16} />)} onSortChange={updateSearchSort}
               compact={phone} releaseAfterMenu={phone ? releaseAfterMenu : undefined}
@@ -1622,7 +1634,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
           </>
         )}
         <div className="drive-content" data-inspector={detailsOpen || undefined}>
-          <div ref={listContainerRef} className="drive-entries" onKeyDown={onListKeyDown}>
+          <div ref={setEntriesListRef} className="drive-entries">
             {showListing && (items.length > 0 || draftFolder ? (
               <DriveEntries items={items} label={label} layout={layout} sort={sort} order={order}
                 view={view === 'recent' || view === 'starred' ? view : undefined}
@@ -1694,7 +1706,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
           }} />}
         {phone && viewsOpen && <Sheet title="Drive" testID="drive-views" close={() => setViewsOpen(false)}>
           {/* Choosing a place closes the sheet. */}
-          <div className="drive-views-sheet" onClick={(event) => { if ((event.target as Element).closest('a')) setViewsOpen(false); }}>
+          <div ref={setViewsSheetNode} className="drive-views-sheet">
             {viewsNav}
             <div className="sidebar-settings-footer">{settingsFooter}</div>
           </div>
