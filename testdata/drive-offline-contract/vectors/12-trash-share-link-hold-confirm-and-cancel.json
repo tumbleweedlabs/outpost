@@ -1,0 +1,333 @@
+{
+  "metadata": {
+    "id": "12-trash-share-link-hold-confirm-and-cancel",
+    "title": "Active Share Link Trash hold, confirm revocation, and cancel keep",
+    "description": "Before sending POST /api/v1/drive/trash, every client must call POST /api/v1/drive/trash/impact. Items with active Share Links pause in held_share_link with the surfaced active_share_count while unrelated subtrees continue syncing. Confirming the hold completes Move to Trash (revoking Share Links); cancelling discards the queued Trash without deleting the item.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000001201",
+        "parent_id": null,
+        "name": "shared-confirm.txt",
+        "kind": "file",
+        "size_bytes": 23,
+        "path": "shared-confirm.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:confirm-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "447c5f7c61a134ea858c72a144f161a8f9ab924a8875231c5df801bf772ec5ae"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001202",
+        "parent_id": null,
+        "name": "shared-cancel.txt",
+        "kind": "file",
+        "size_bytes": 22,
+        "path": "shared-cancel.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:cancel-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "d2cf16b1242db49c2e2f6df42b3b31917861fc2e37ae1a31a93781ee9ac05591"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_trash_confirm",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000001201",
+        "parent_id": null,
+        "name": "shared-confirm.txt",
+        "base_write_etag": "\"v1:confirm-1\"",
+        "base_content_sha256": "447c5f7c61a134ea858c72a144f161a8f9ab924a8875231c5df801bf772ec5ae"
+      },
+      {
+        "id": "chg_trash_cancel",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000001202",
+        "parent_id": null,
+        "name": "shared-cancel.txt",
+        "base_write_etag": "\"v1:cancel-1\"",
+        "base_content_sha256": "d2cf16b1242db49c2e2f6df42b3b31917861fc2e37ae1a31a93781ee9ac05591"
+      },
+      {
+        "id": "chg_unrelated_folder",
+        "op": "create_folder",
+        "item_id": "tmp_folder_unrelated",
+        "parent_id": null,
+        "name": "Unrelated"
+      }
+    ]
+  },
+  "scripted_server": {
+    "bindings": {
+      "tmp_folder_unrelated": "itm_0195a000000070008000000000001203"
+    },
+    "stubs": [
+      {
+        "id": "impact_confirm",
+        "repeat": true,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001201"
+            ]
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "active_share_count": 2,
+            "affected_item_count": 1
+          }
+        }
+      },
+      {
+        "id": "impact_cancel",
+        "repeat": true,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001202"
+            ]
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "active_share_count": 1,
+            "affected_item_count": 1
+          }
+        }
+      },
+      {
+        "id": "create_unrelated_folder",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/folders",
+          "body_json": {
+            "name": "Unrelated"
+          }
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "{{tmp_folder_unrelated}}",
+            "name": "Unrelated",
+            "kind": "folder",
+            "size_bytes": 0,
+            "path": "Unrelated",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "trash_confirm_ok",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001201"
+            ]
+          }
+        },
+        "respond": {
+          "status": 204,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          }
+        }
+      },
+      {
+        "id": "trash_cancel_forbidden",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001202"
+            ]
+          }
+        },
+        "respond": {
+          "status": 204,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          }
+        }
+      }
+    ]
+  },
+  "actions": [
+    {
+      "type": "drain_until_quiescent",
+      "expect": {
+        "must_call": [
+          {
+            "stub_id": "impact_confirm",
+            "calls": 1
+          },
+          {
+            "stub_id": "impact_cancel",
+            "calls": 1
+          },
+          {
+            "stub_id": "create_unrelated_folder",
+            "calls": 1
+          }
+        ],
+        "must_not_call": [
+          {
+            "method": "POST",
+            "path": "/api/v1/drive/trash"
+          }
+        ],
+        "expect_no_conflicts": true,
+        "change_outcomes": [
+          {
+            "change_id": "chg_trash_confirm",
+            "status": "held_share_link"
+          },
+          {
+            "change_id": "chg_trash_cancel",
+            "status": "held_share_link"
+          },
+          {
+            "change_id": "chg_unrelated_folder",
+            "status": "completed"
+          }
+        ],
+        "share_link_holds": [
+          {
+            "item_id": "itm_0195a000000070008000000000001201",
+            "state": "held",
+            "active_share_count": 2
+          },
+          {
+            "item_id": "itm_0195a000000070008000000000001202",
+            "state": "held",
+            "active_share_count": 1
+          }
+        ]
+      }
+    },
+    {
+      "type": "confirm_share_link_hold",
+      "item_id": "itm_0195a000000070008000000000001201"
+    },
+    {
+      "type": "cancel_share_link_hold",
+      "item_id": "itm_0195a000000070008000000000001202"
+    },
+    {
+      "type": "drain_until_quiescent"
+    }
+  ],
+  "expected": {
+    "request_order": [
+      {
+        "before": "impact_confirm",
+        "after": "trash_confirm_ok"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "impact_confirm",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "impact_cancel",
+        "calls": 1
+      },
+      {
+        "stub_id": "create_unrelated_folder",
+        "calls": 1
+      },
+      {
+        "stub_id": "trash_confirm_ok",
+        "calls": 1
+      },
+      {
+        "stub_id": "trash_cancel_forbidden",
+        "calls": 0
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_present",
+        "stub_id": "trash_confirm_ok",
+        "header": "Idempotency-Key"
+      },
+      {
+        "kind": "json_field_equals",
+        "stub_id": "trash_confirm_ok",
+        "path": "expected_write_etag.itm_0195a000000070008000000000001201",
+        "value": "\"v1:confirm-1\""
+      }
+    ],
+    "expect_no_conflicts": true,
+    "change_outcomes": [
+      {
+        "change_id": "chg_trash_confirm",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_trash_cancel",
+        "status": "discarded"
+      },
+      {
+        "change_id": "chg_unrelated_folder",
+        "status": "completed"
+      }
+    ],
+    "share_link_holds": [
+      {
+        "item_id": "itm_0195a000000070008000000000001201",
+        "state": "confirmed_revoked"
+      },
+      {
+        "item_id": "itm_0195a000000070008000000000001202",
+        "state": "cancelled_kept"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000001201",
+        "trashed": true
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000001202",
+        "trashed": false,
+        "write_etag": "\"v1:cancel-1\""
+      },
+      {
+        "logical_id": "tmp_folder_unrelated",
+        "server_id": "itm_0195a000000070008000000000001203",
+        "parent_id": null,
+        "name": "Unrelated",
+        "kind": "folder"
+      }
+    ]
+  }
+}

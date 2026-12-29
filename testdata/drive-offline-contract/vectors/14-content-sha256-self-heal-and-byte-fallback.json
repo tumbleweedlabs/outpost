@@ -1,0 +1,571 @@
+{
+  "metadata": {
+    "id": "14-content-sha256-self-heal-and-byte-fallback",
+    "title": "Self-heal identical edits and creates via content_sha256 fast-path and byte fallback",
+    "description": "When an edit 412 or create 409 matches the server's newer content, every client must self-heal via content_sha256 with zero /download request, chaining the server's write_etag into dependent mutations, and fall back to downloading and hashing remote bytes only when content_sha256 is absent.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000001401",
+        "parent_id": null,
+        "name": "report.txt",
+        "kind": "file",
+        "size_bytes": 13,
+        "path": "report.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:report-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "25269d2168c1569b8fb12934475dd7aa072ce62a4e217ab0848ffa9e3cc75f4a"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001402",
+        "parent_id": null,
+        "name": "legacy.txt",
+        "kind": "file",
+        "size_bytes": 13,
+        "path": "legacy.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:legacy-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "report_v2",
+        "content_utf8": "report v2 identical on both sides",
+        "content_sha256": "18403c6b5052f9936d7d6b1ca84ca34d752f14b05d2669571576a5948c608a77",
+        "mime_type": "text/plain"
+      },
+      {
+        "ref": "legacy_v2",
+        "content_utf8": "legacy v2 identical without server sha",
+        "content_sha256": "7c5c5d168bcb954c5e11350b4ecb29f9857320d5df1cad2eb414022dc14a35cd",
+        "mime_type": "text/plain"
+      },
+      {
+        "ref": "dup_v1",
+        "content_utf8": "created identically on both devices",
+        "content_sha256": "41843c4f40737ef891882aa512dca9a727187a1da39afc37b74d3e2cf4fc5187",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_edit_sha_heal",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000001401",
+        "parent_id": null,
+        "name": "report.txt",
+        "staged_file_ref": "report_v2",
+        "base_write_etag": "\"v1:report-1\"",
+        "base_content_sha256": "25269d2168c1569b8fb12934475dd7aa072ce62a4e217ab0848ffa9e3cc75f4a"
+      },
+      {
+        "id": "chg_rename_after_sha_heal",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000001401",
+        "parent_id": null,
+        "previous_name": "report.txt",
+        "name": "report-final.txt"
+      },
+      {
+        "id": "chg_edit_byte_heal",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000001402",
+        "parent_id": null,
+        "name": "legacy.txt",
+        "staged_file_ref": "legacy_v2",
+        "base_write_etag": "\"v1:legacy-1\""
+      },
+      {
+        "id": "chg_create_sha_heal",
+        "op": "create_file",
+        "item_id": "tmp_file_dup",
+        "parent_id": null,
+        "name": "sync-dup.txt",
+        "staged_file_ref": "dup_v1"
+      }
+    ]
+  },
+  "scripted_server": {
+    "bindings": {
+      "tmp_file_dup": "itm_0195a000000070008000000000001403"
+    },
+    "stubs": [
+      {
+        "id": "edit_sha_412",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "report.txt",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "ETag": "\"v1:report-remote\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "The existing file changed. Choose how to handle the latest version.",
+            "existing_name": "report.txt",
+            "etag": "\"v1:report-remote\"",
+            "updated_at": "2026-12-01T11:30:00Z"
+          }
+        }
+      },
+      {
+        "id": "get_sha_after_rename",
+        "after_stub": "rename_after_sha_heal",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001401"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001401",
+            "name": "report-final.txt",
+            "kind": "file",
+            "size_bytes": 33,
+            "path": "report-final.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:02Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:report-renamed\"",
+            "content_sha256": "18403c6b5052f9936d7d6b1ca84ca34d752f14b05d2669571576a5948c608a77"
+          }
+        }
+      },
+      {
+        "id": "get_sha_live",
+        "after_stub": "edit_sha_412",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001401"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001401",
+            "name": "report.txt",
+            "kind": "file",
+            "size_bytes": 33,
+            "path": "report.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:report-remote\"",
+            "content_sha256": "18403c6b5052f9936d7d6b1ca84ca34d752f14b05d2669571576a5948c608a77"
+          }
+        }
+      },
+      {
+        "id": "get_sha_before_412",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001401"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001401",
+            "name": "report.txt",
+            "kind": "file",
+            "size_bytes": 13,
+            "path": "report.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:report-1\"",
+            "content_sha256": "25269d2168c1569b8fb12934475dd7aa072ce62a4e217ab0848ffa9e3cc75f4a"
+          }
+        }
+      },
+      {
+        "id": "rename_after_sha_heal",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001401",
+          "body_json": {
+            "name": "report-final.txt"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001401",
+            "name": "report-final.txt",
+            "kind": "file",
+            "size_bytes": 33,
+            "path": "report-final.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:02Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:report-renamed\"",
+            "content_sha256": "18403c6b5052f9936d7d6b1ca84ca34d752f14b05d2669571576a5948c608a77"
+          }
+        }
+      },
+      {
+        "id": "edit_byte_412",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "legacy.txt",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "ETag": "\"v1:legacy-remote\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "The existing file changed. Choose how to handle the latest version.",
+            "existing_name": "legacy.txt",
+            "etag": "\"v1:legacy-remote\"",
+            "updated_at": "2026-12-01T11:35:00Z"
+          }
+        }
+      },
+      {
+        "id": "get_byte_live_no_sha",
+        "after_stub": "edit_byte_412",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001402"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001402",
+            "name": "legacy.txt",
+            "kind": "file",
+            "size_bytes": 38,
+            "path": "legacy.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:legacy-remote\""
+          }
+        }
+      },
+      {
+        "id": "get_byte_before_412",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001402"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001402",
+            "name": "legacy.txt",
+            "kind": "file",
+            "size_bytes": 13,
+            "path": "legacy.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:legacy-1\""
+          }
+        }
+      },
+      {
+        "id": "download_byte_fallback",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001402/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:legacy-remote\"",
+            "X-Outpost-Write-ETag": "\"v1:legacy-remote\""
+          },
+          "body_raw": "legacy v2 identical without server sha"
+        }
+      },
+      {
+        "id": "create_dup_409",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "sync-dup.txt"
+          }
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "ETag": "\"v1:dup-remote\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:already_exists",
+            "title": "Conflict",
+            "status": 409,
+            "code": "already_exists",
+            "detail": "An item with this name already exists in the destination.",
+            "existing_name": "sync-dup.txt",
+            "etag": "\"v1:dup-remote\"",
+            "updated_at": "2026-12-01T11:40:00Z"
+          }
+        }
+      },
+      {
+        "id": "list_root_for_dup",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "X-Outpost-Latest-Seq": "1"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000001401",
+                "name": "report.txt",
+                "kind": "file",
+                "size_bytes": 33,
+                "path": "report.txt",
+                "starred": false,
+                "hidden": false,
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:report-remote\"",
+                "content_sha256": "18403c6b5052f9936d7d6b1ca84ca34d752f14b05d2669571576a5948c608a77"
+              },
+              {
+                "id": "itm_0195a000000070008000000000001402",
+                "name": "legacy.txt",
+                "kind": "file",
+                "size_bytes": 38,
+                "path": "legacy.txt",
+                "starred": false,
+                "hidden": false,
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:legacy-remote\""
+              },
+              {
+                "id": "{{tmp_file_dup}}",
+                "name": "sync-dup.txt",
+                "kind": "file",
+                "size_bytes": 35,
+                "path": "sync-dup.txt",
+                "starred": false,
+                "hidden": false,
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:dup-remote\"",
+                "content_sha256": "41843c4f40737ef891882aa512dca9a727187a1da39afc37b74d3e2cf4fc5187"
+              }
+            ],
+            "breadcrumbs": [],
+            "next_cursor": "",
+            "has_more": false
+          }
+        }
+      },
+      {
+        "id": "get_dup_live",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/{{tmp_file_dup}}"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "{{tmp_file_dup}}",
+            "name": "sync-dup.txt",
+            "kind": "file",
+            "size_bytes": 35,
+            "path": "sync-dup.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:dup-remote\"",
+            "content_sha256": "41843c4f40737ef891882aa512dca9a727187a1da39afc37b74d3e2cf4fc5187"
+          }
+        }
+      }
+    ]
+  },
+  "expected": {
+    "request_order": [
+      {
+        "before": "edit_sha_412",
+        "after": "get_sha_live"
+      },
+      {
+        "before": "get_sha_live",
+        "after": "rename_after_sha_heal"
+      },
+      {
+        "before": "edit_byte_412",
+        "after": "download_byte_fallback"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "edit_sha_412",
+        "calls": 1
+      },
+      {
+        "stub_id": "get_sha_live",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "rename_after_sha_heal",
+        "calls": 1
+      },
+      {
+        "stub_id": "edit_byte_412",
+        "calls": 1
+      },
+      {
+        "stub_id": "get_byte_live_no_sha",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "download_byte_fallback",
+        "calls": 1
+      },
+      {
+        "stub_id": "create_dup_409",
+        "calls": 1
+      },
+      {
+        "stub_id": "list_root_for_dup",
+        "min_calls": 1
+      }
+    ],
+    "must_not_call": [
+      {
+        "method": "GET",
+        "path": "/api/v1/drive/items/itm_0195a000000070008000000000001401/download"
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/drive/items/itm_0195a000000070008000000000001403/download"
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_equals",
+        "stub_id": "edit_sha_412",
+        "header": "If-Match",
+        "value": "\"v1:report-1\""
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "rename_after_sha_heal",
+        "header": "If-Match",
+        "value": "\"v1:report-remote\""
+      }
+    ],
+    "expect_no_conflicts": true,
+    "change_outcomes": [
+      {
+        "change_id": "chg_edit_sha_heal",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_rename_after_sha_heal",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_edit_byte_heal",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_create_sha_heal",
+        "status": "completed"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000001401",
+        "name": "report-final.txt",
+        "write_etag": "\"v1:report-renamed\"",
+        "content_sha256": "18403c6b5052f9936d7d6b1ca84ca34d752f14b05d2669571576a5948c608a77"
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000001402",
+        "name": "legacy.txt",
+        "write_etag": "\"v1:legacy-remote\"",
+        "content_sha256": "7c5c5d168bcb954c5e11350b4ecb29f9857320d5df1cad2eb414022dc14a35cd"
+      },
+      {
+        "logical_id": "tmp_file_dup",
+        "server_id": "itm_0195a000000070008000000000001403",
+        "name": "sync-dup.txt",
+        "write_etag": "\"v1:dup-remote\"",
+        "content_sha256": "41843c4f40737ef891882aa512dca9a727187a1da39afc37b74d3e2cf4fc5187"
+      }
+    ]
+  }
+}

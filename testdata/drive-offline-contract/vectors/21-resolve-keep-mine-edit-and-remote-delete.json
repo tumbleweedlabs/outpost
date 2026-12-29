@@ -1,0 +1,480 @@
+{
+  "metadata": {
+    "id": "21-resolve-keep-mine-edit-and-remote-delete",
+    "title": "Keep mine conflict resolution for file edit 412 and edit-vs-remote-delete",
+    "description": "Scoped strictly to file edit version_conflict and edit_vs_remote_delete: Keep mine rotates Idempotency-Key and overwrites the file using the latest server write_etag on 412, or recreates the file in the surviving parent without If-Match after 412/GET 404 edit_vs_remote_delete.",
+    "tier": "conflict_resolution",
+    "device_name": "ThinkPad X1",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000002110",
+        "parent_id": null,
+        "name": "Projects",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Projects",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000002101",
+        "parent_id": null,
+        "name": "budget.md",
+        "kind": "file",
+        "size_bytes": 9,
+        "path": "budget.md",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:budget-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "436390fd22457e0aab9a156dc4511b2791d7a33014ed8ac4d1802858b2e38b3e"
+      },
+      {
+        "id": "itm_0195a000000070008000000000002102",
+        "parent_id": "itm_0195a000000070008000000000002110",
+        "name": "notes.md",
+        "kind": "file",
+        "size_bytes": 8,
+        "path": "Projects/notes.md",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:notes-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "1cca8feecd1a78cb52bc6df70c870068223a6f62fa3c51a435c00538254bc3d0"
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "budget_local",
+        "content_utf8": "budget v2 local mine",
+        "content_sha256": "5d4652ff8c4500b4b17bf7cf591492b84586c8d00464447c2e836e46edf9cd68",
+        "mime_type": "text/plain"
+      },
+      {
+        "ref": "notes_local",
+        "content_utf8": "notes v2 edited before remote delete",
+        "content_sha256": "4b619a30fabf72567e82c7ad84848292aac98c9ae2d7b63c9f84abebaf9059dc",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_edit_budget",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000002101",
+        "parent_id": null,
+        "name": "budget.md",
+        "staged_file_ref": "budget_local",
+        "base_write_etag": "\"v1:budget-1\"",
+        "base_content_sha256": "436390fd22457e0aab9a156dc4511b2791d7a33014ed8ac4d1802858b2e38b3e"
+      },
+      {
+        "id": "chg_edit_notes",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000002102",
+        "parent_id": "itm_0195a000000070008000000000002110",
+        "name": "notes.md",
+        "staged_file_ref": "notes_local",
+        "base_write_etag": "\"v1:notes-1\"",
+        "base_content_sha256": "1cca8feecd1a78cb52bc6df70c870068223a6f62fa3c51a435c00538254bc3d0"
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "edit_budget_412",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "budget.md",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "ETag": "\"v1:budget-remote\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "The existing file changed. Choose how to handle the latest version.",
+            "existing_name": "budget.md",
+            "etag": "\"v1:budget-remote\"",
+            "updated_at": "2026-12-01T11:15:00Z"
+          }
+        }
+      },
+      {
+        "id": "edit_budget_keep_mine",
+        "after_stub": "edit_budget_412",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "budget.md",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"v1:budget-mine\""
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002101",
+            "name": "budget.md",
+            "kind": "file",
+            "size_bytes": 20,
+            "path": "budget.md",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:05Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:budget-mine\"",
+            "etag": "\"v1:budget-mine\"",
+            "content_sha256": "5d4652ff8c4500b4b17bf7cf591492b84586c8d00464447c2e836e46edf9cd68"
+          }
+        }
+      },
+      {
+        "id": "get_budget_after_keep_mine",
+        "after_stub": "edit_budget_keep_mine",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002101"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002101",
+            "name": "budget.md",
+            "kind": "file",
+            "size_bytes": 20,
+            "path": "budget.md",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:budget-mine\"",
+            "content_sha256": "5d4652ff8c4500b4b17bf7cf591492b84586c8d00464447c2e836e46edf9cd68"
+          }
+        }
+      },
+      {
+        "id": "get_budget_remote",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002101"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002101",
+            "name": "budget.md",
+            "kind": "file",
+            "size_bytes": 24,
+            "path": "budget.md",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:budget-remote\"",
+            "content_sha256": "99c76d2d84499cb2b47a8e4e728d6d6ee55c7f16f81ed07d58323b330852d88b",
+            "last_modified_device_name": "Office Desktop",
+            "last_modified_source": "desktop"
+          }
+        }
+      },
+      {
+        "id": "download_budget_remote",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002101/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:budget-remote\"",
+            "X-Outpost-Write-ETag": "\"v1:budget-remote\""
+          },
+          "body_raw": "budget v2 remote version"
+        }
+      },
+      {
+        "id": "edit_notes_deleted_412",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000002110",
+            "name": "notes.md",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "The existing file changed. Choose how to handle the latest version."
+          }
+        }
+      },
+      {
+        "id": "get_notes_404",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002102"
+        },
+        "respond": {
+          "status": 404,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:not_found",
+            "title": "Not Found",
+            "status": 404,
+            "code": "not_found",
+            "detail": "Drive item not found"
+          }
+        }
+      },
+      {
+        "id": "get_projects_parent",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002110"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002110",
+            "name": "Projects",
+            "kind": "folder",
+            "size_bytes": 0,
+            "path": "Projects",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "recreate_notes_keep_mine",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000002110",
+            "name": "notes.md"
+          }
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"v1:notes-recreated\""
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002103",
+            "name": "notes.md",
+            "kind": "file",
+            "size_bytes": 36,
+            "path": "Projects/notes.md",
+            "starred": false,
+            "hidden": false,
+            "parent_id": "itm_0195a000000070008000000000002110",
+            "modified_at": "2026-12-01T12:00:06Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:notes-recreated\"",
+            "etag": "\"v1:notes-recreated\"",
+            "content_sha256": "4b619a30fabf72567e82c7ad84848292aac98c9ae2d7b63c9f84abebaf9059dc"
+          }
+        }
+      }
+    ]
+  },
+  "actions": [
+    {
+      "type": "drain_until_quiescent",
+      "expect": {
+        "change_outcomes": [
+          {
+            "change_id": "chg_edit_budget",
+            "status": "conflict"
+          },
+          {
+            "change_id": "chg_edit_notes",
+            "status": "conflict"
+          }
+        ],
+        "conflicts": [
+          {
+            "item_id": "itm_0195a000000070008000000000002101",
+            "kind": "version_conflict",
+            "state": "staged",
+            "remote_write_etag": "\"v1:budget-remote\"",
+            "last_modified_device_name": "Office Desktop",
+            "last_modified_source": "desktop"
+          },
+          {
+            "item_id": "itm_0195a000000070008000000000002102",
+            "kind": "edit_vs_remote_delete",
+            "state": "staged"
+          }
+        ]
+      }
+    },
+    {
+      "type": "resolve_conflict",
+      "item_id": "itm_0195a000000070008000000000002101",
+      "resolution": "keep_mine"
+    },
+    {
+      "type": "resolve_conflict",
+      "item_id": "itm_0195a000000070008000000000002102",
+      "resolution": "keep_mine"
+    },
+    {
+      "type": "drain_until_quiescent"
+    }
+  ],
+  "expected": {
+    "request_order": [
+      {
+        "before": "edit_budget_412",
+        "after": "edit_budget_keep_mine"
+      },
+      {
+        "before": "get_notes_404",
+        "after": "recreate_notes_keep_mine"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "edit_budget_412",
+        "calls": 1
+      },
+      {
+        "stub_id": "edit_budget_keep_mine",
+        "calls": 1
+      },
+      {
+        "stub_id": "edit_notes_deleted_412",
+        "min_calls": 0,
+        "max_calls": 1
+      },
+      {
+        "stub_id": "get_notes_404",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "recreate_notes_keep_mine",
+        "calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_equals",
+        "stub_id": "edit_budget_412",
+        "header": "If-Match",
+        "value": "\"v1:budget-1\""
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "edit_budget_keep_mine",
+        "header": "If-Match",
+        "value": "\"v1:budget-remote\""
+      },
+      {
+        "kind": "idempotency_key_rotated",
+        "first_stub_id": "edit_budget_412",
+        "second_stub_id": "edit_budget_keep_mine"
+      },
+      {
+        "kind": "header_absent",
+        "stub_id": "recreate_notes_keep_mine",
+        "header": "If-Match"
+      },
+      {
+        "kind": "header_present",
+        "stub_id": "recreate_notes_keep_mine",
+        "header": "Idempotency-Key"
+      }
+    ],
+    "change_outcomes": [
+      {
+        "change_id": "chg_edit_budget",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_edit_notes",
+        "status": "completed"
+      }
+    ],
+    "conflicts": [
+      {
+        "item_id": "itm_0195a000000070008000000000002101",
+        "kind": "version_conflict",
+        "state": "resolved"
+      },
+      {
+        "item_id": "itm_0195a000000070008000000000002102",
+        "kind": "edit_vs_remote_delete",
+        "state": "resolved"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000002101",
+        "name": "budget.md",
+        "write_etag": "\"v1:budget-mine\"",
+        "content_sha256": "5d4652ff8c4500b4b17bf7cf591492b84586c8d00464447c2e836e46edf9cd68"
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000002103",
+        "parent_id": "itm_0195a000000070008000000000002110",
+        "name": "notes.md",
+        "write_etag": "\"v1:notes-recreated\"",
+        "content_sha256": "4b619a30fabf72567e82c7ad84848292aac98c9ae2d7b63c9f84abebaf9059dc"
+      }
+    ]
+  }
+}

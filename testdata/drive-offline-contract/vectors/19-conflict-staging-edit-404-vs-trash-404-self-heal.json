@@ -1,0 +1,394 @@
+{
+  "metadata": {
+    "id": "19-conflict-staging-edit-404-vs-trash-404-self-heal",
+    "title": "Edit 404 stages edit_vs_remote_delete while Trash 404 self-heals when confirmed absent",
+    "description": "An offline file edit hitting 404 not_found must stage edit_vs_remote_delete (preserving local bytes and blocking dependent mutations). By contrast, Move to Trash hitting 404 on trash/impact self-heals as already deleted once live GET confirms 404, and Trash hitting 404 on POST /api/v1/drive/trash likewise self-heals with zero conflict.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000001910",
+        "parent_id": null,
+        "name": "Docs",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Docs",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000001901",
+        "parent_id": "itm_0195a000000070008000000000001910",
+        "name": "draft.md",
+        "kind": "file",
+        "size_bytes": 26,
+        "path": "Docs/draft.md",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:draft-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "48926e3575c815904fd8427ce8812ddde64dbc2c5595a337db233430fe05cc0f"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001902",
+        "parent_id": null,
+        "name": "gone-impact.txt",
+        "kind": "file",
+        "size_bytes": 21,
+        "path": "gone-impact.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:gone-a\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "10555d87208c42e050381cfc6b09f0578f4afafeb44d46749d408c1ff59b7802"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001903",
+        "parent_id": null,
+        "name": "gone-delete.txt",
+        "kind": "file",
+        "size_bytes": 22,
+        "path": "gone-delete.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:gone-b\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "293daaafbb20f3ae5104e022059d946298a32e808b8ea26eba17511b093f72ef"
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "draft_v2",
+        "content_utf8": "important offline edits to preserve",
+        "content_sha256": "c73258c43aa10aa5bbe627cb530dcf9dd5f0193e3563cc937d13992c04f2dc28",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_edit_404",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000001901",
+        "parent_id": "itm_0195a000000070008000000000001910",
+        "name": "draft.md",
+        "staged_file_ref": "draft_v2",
+        "base_write_etag": "\"v1:draft-1\"",
+        "base_content_sha256": "48926e3575c815904fd8427ce8812ddde64dbc2c5595a337db233430fe05cc0f"
+      },
+      {
+        "id": "chg_rename_after_edit_404",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000001901",
+        "parent_id": "itm_0195a000000070008000000000001910",
+        "previous_name": "draft.md",
+        "name": "draft-renamed.md"
+      },
+      {
+        "id": "chg_trash_impact_404_gone",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000001902",
+        "parent_id": null,
+        "name": "gone-impact.txt",
+        "base_write_etag": "\"v1:gone-a\"",
+        "base_content_sha256": "10555d87208c42e050381cfc6b09f0578f4afafeb44d46749d408c1ff59b7802"
+      },
+      {
+        "id": "chg_trash_delete_404_gone",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000001903",
+        "parent_id": null,
+        "name": "gone-delete.txt",
+        "base_write_etag": "\"v1:gone-b\"",
+        "base_content_sha256": "293daaafbb20f3ae5104e022059d946298a32e808b8ea26eba17511b093f72ef"
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "edit_draft_404",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000001910",
+            "name": "draft.md",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 404,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:not_found",
+            "title": "Not Found",
+            "status": 404,
+            "code": "not_found",
+            "detail": "Drive item not found"
+          }
+        }
+      },
+      {
+        "id": "get_draft_404",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001901"
+        },
+        "respond": {
+          "status": 404,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:not_found",
+            "title": "Not Found",
+            "status": 404,
+            "code": "not_found",
+            "detail": "Drive item not found"
+          }
+        }
+      },
+      {
+        "id": "get_docs_parent_404",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001910"
+        },
+        "respond": {
+          "status": 404,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:not_found",
+            "title": "Not Found",
+            "status": 404,
+            "code": "not_found",
+            "detail": "Drive item not found"
+          }
+        }
+      },
+      {
+        "id": "impact_gone_404",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001902"
+            ]
+          }
+        },
+        "respond": {
+          "status": 404,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:not_found",
+            "title": "Not Found",
+            "status": 404,
+            "code": "not_found",
+            "detail": "Share Link or Drive item not found"
+          }
+        }
+      },
+      {
+        "id": "get_gone_impact_404",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001902"
+        },
+        "respond": {
+          "status": 404,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:not_found",
+            "title": "Not Found",
+            "status": 404,
+            "code": "not_found",
+            "detail": "Drive item not found"
+          }
+        }
+      },
+      {
+        "id": "trash_gone_impact_forbidden",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001902"
+            ]
+          }
+        },
+        "respond": {
+          "status": 204,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          }
+        }
+      },
+      {
+        "id": "impact_gone_delete_zero",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001903"
+            ]
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "active_share_count": 0,
+            "affected_item_count": 0
+          }
+        }
+      },
+      {
+        "id": "trash_gone_delete_404",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001903"
+            ]
+          }
+        },
+        "respond": {
+          "status": 404,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:not_found",
+            "title": "Not Found",
+            "status": 404,
+            "code": "not_found",
+            "detail": "Drive item not found"
+          }
+        }
+      },
+      {
+        "id": "get_gone_delete_404",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001903"
+        },
+        "respond": {
+          "status": 404,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:not_found",
+            "title": "Not Found",
+            "status": 404,
+            "code": "not_found",
+            "detail": "Drive item not found"
+          }
+        }
+      }
+    ]
+  },
+  "expected": {
+    "request_order": [
+      {
+        "before": "impact_gone_404",
+        "after": "get_gone_impact_404"
+      },
+      {
+        "before": "impact_gone_delete_zero",
+        "after": "trash_gone_delete_404"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "edit_draft_404",
+        "min_calls": 0,
+        "max_calls": 1
+      },
+      {
+        "stub_id": "impact_gone_404",
+        "calls": 1
+      },
+      {
+        "stub_id": "get_gone_impact_404",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "trash_gone_impact_forbidden",
+        "calls": 0
+      },
+      {
+        "stub_id": "impact_gone_delete_zero",
+        "calls": 1
+      },
+      {
+        "stub_id": "trash_gone_delete_404",
+        "calls": 1
+      }
+    ],
+    "must_not_call": [
+      {
+        "method": "PATCH",
+        "path": "/api/v1/drive/items/itm_0195a000000070008000000000001901"
+      }
+    ],
+    "change_outcomes": [
+      {
+        "change_id": "chg_edit_404",
+        "status": "conflict"
+      },
+      {
+        "change_id": "chg_rename_after_edit_404",
+        "status": "blocked_by_conflict"
+      },
+      {
+        "change_id": "chg_trash_impact_404_gone",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_trash_delete_404_gone",
+        "status": "completed"
+      }
+    ],
+    "conflicts": [
+      {
+        "item_id": "itm_0195a000000070008000000000001901",
+        "kind": "edit_vs_remote_delete",
+        "state": "staged"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000001902",
+        "trashed": true
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000001903",
+        "trashed": true
+      }
+    ]
+  }
+}

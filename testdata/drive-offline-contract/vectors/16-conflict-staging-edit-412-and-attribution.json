@@ -1,0 +1,289 @@
+{
+  "metadata": {
+    "id": "16-conflict-staging-edit-412-and-attribution",
+    "title": "File edit 412 version_conflict stages conflict with device attribution",
+    "description": "When an offline file edit receives 412 version_conflict and live server bytes diverge from both base and local content, every client stages a version_conflict preserving last_modified_device_name and last_modified_source, blocks dependent changes on that file, and finishes independent subtrees.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000001601",
+        "parent_id": null,
+        "name": "Proposals",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Proposals",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000001602",
+        "parent_id": "itm_0195a000000070008000000000001601",
+        "name": "roadmap.md",
+        "kind": "file",
+        "size_bytes": 15,
+        "path": "Proposals/roadmap.md",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:roadmap-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "5234674ed9ae155e3794374847f8e6ac0a00d4badc77587813b2505e5a1f1b60"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001603",
+        "parent_id": null,
+        "name": "Notes",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Notes",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000001604",
+        "parent_id": "itm_0195a000000070008000000000001603",
+        "name": "todo.txt",
+        "kind": "file",
+        "size_bytes": 7,
+        "path": "Notes/todo.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:todo-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "2912f5c5ae7000b3ab769809def8a2125b9b2f01ea1ca7569de21071520e896f"
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "roadmap_local",
+        "content_utf8": "roadmap v2 edited offline",
+        "content_sha256": "0fafedcf67106d64a1433c97bbc222648b0bb56751344f024824d922f303f078",
+        "mime_type": "text/plain"
+      },
+      {
+        "ref": "todo_local",
+        "content_utf8": "todo v2 independent",
+        "content_sha256": "379c734b5593da1e52b7f716ce909a4b08b36d7d0ecdb8b7edc914848522e5e9",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_edit_roadmap",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000001602",
+        "parent_id": "itm_0195a000000070008000000000001601",
+        "name": "roadmap.md",
+        "staged_file_ref": "roadmap_local",
+        "base_write_etag": "\"v1:roadmap-1\"",
+        "base_content_sha256": "5234674ed9ae155e3794374847f8e6ac0a00d4badc77587813b2505e5a1f1b60"
+      },
+      {
+        "id": "chg_rename_roadmap_blocked",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000001602",
+        "parent_id": "itm_0195a000000070008000000000001601",
+        "previous_name": "roadmap.md",
+        "name": "roadmap-q1.md"
+      },
+      {
+        "id": "chg_edit_todo_independent",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000001604",
+        "parent_id": "itm_0195a000000070008000000000001603",
+        "name": "todo.txt",
+        "staged_file_ref": "todo_local",
+        "base_write_etag": "\"v1:todo-1\"",
+        "base_content_sha256": "2912f5c5ae7000b3ab769809def8a2125b9b2f01ea1ca7569de21071520e896f"
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "edit_roadmap_412",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000001601",
+            "name": "roadmap.md",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "ETag": "\"v1:roadmap-remote\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "The existing file changed. Choose how to handle the latest version.",
+            "existing_name": "roadmap.md",
+            "etag": "\"v1:roadmap-remote\"",
+            "updated_at": "2026-12-01T11:40:00Z"
+          }
+        }
+      },
+      {
+        "id": "get_roadmap_live",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001602"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001602",
+            "name": "roadmap.md",
+            "kind": "file",
+            "size_bytes": 35,
+            "path": "Proposals/roadmap.md",
+            "starred": false,
+            "hidden": false,
+            "parent_id": "itm_0195a000000070008000000000001601",
+            "modified_at": "2026-12-01T11:40:00Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:roadmap-remote\"",
+            "content_sha256": "7a26cb9678df02ff8d049f174253552b8f92d361905ab2a56a2a2f59eb711821",
+            "last_modified_device_name": "iPhone 16 Pro",
+            "last_modified_source": "mobile"
+          }
+        }
+      },
+      {
+        "id": "download_roadmap_live",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001602/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:roadmap-remote\"",
+            "X-Outpost-Write-ETag": "\"v1:roadmap-remote\""
+          },
+          "body_raw": "roadmap v2 edited remotely on phone"
+        }
+      },
+      {
+        "id": "edit_todo_ok",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000001603",
+            "name": "todo.txt",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"v1:todo-2\""
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001604",
+            "name": "todo.txt",
+            "kind": "file",
+            "size_bytes": 19,
+            "path": "Notes/todo.txt",
+            "starred": false,
+            "hidden": false,
+            "parent_id": "itm_0195a000000070008000000000001603",
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:todo-2\"",
+            "etag": "\"v1:todo-2\"",
+            "content_sha256": "379c734b5593da1e52b7f716ce909a4b08b36d7d0ecdb8b7edc914848522e5e9"
+          }
+        }
+      }
+    ]
+  },
+  "expected": {
+    "must_call": [
+      {
+        "stub_id": "edit_roadmap_412",
+        "calls": 1
+      },
+      {
+        "stub_id": "get_roadmap_live",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "edit_todo_ok",
+        "calls": 1
+      }
+    ],
+    "must_not_call": [
+      {
+        "method": "PATCH",
+        "path": "/api/v1/drive/items/itm_0195a000000070008000000000001602"
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_equals",
+        "stub_id": "edit_roadmap_412",
+        "header": "If-Match",
+        "value": "\"v1:roadmap-1\""
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "edit_todo_ok",
+        "header": "If-Match",
+        "value": "\"v1:todo-1\""
+      }
+    ],
+    "change_outcomes": [
+      {
+        "change_id": "chg_edit_roadmap",
+        "status": "conflict"
+      },
+      {
+        "change_id": "chg_rename_roadmap_blocked",
+        "status": "blocked_by_conflict"
+      },
+      {
+        "change_id": "chg_edit_todo_independent",
+        "status": "completed"
+      }
+    ],
+    "conflicts": [
+      {
+        "item_id": "itm_0195a000000070008000000000001602",
+        "kind": "version_conflict",
+        "state": "staged",
+        "remote_write_etag": "\"v1:roadmap-remote\"",
+        "last_modified_device_name": "iPhone 16 Pro",
+        "last_modified_source": "mobile"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000001604",
+        "parent_id": "itm_0195a000000070008000000000001603",
+        "name": "todo.txt",
+        "write_etag": "\"v1:todo-2\"",
+        "content_sha256": "379c734b5593da1e52b7f716ce909a4b08b36d7d0ecdb8b7edc914848522e5e9"
+      }
+    ]
+  }
+}
