@@ -1,5 +1,4 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import { useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { Check, ChevronDown, ChevronUp, CircleAlert, Clock } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -10,7 +9,7 @@ import {
   combineWallDateTime,
   formatWallTime,
 } from '@/calendar-primitives';
-import { useOptionalCoreRuntime } from '@/core';
+import { useOptionalCoreRuntime, useOptionalQueryClient } from '@/core';
 import {
   shadowTokenToStyle,
   SurfaceCard,
@@ -37,14 +36,6 @@ import {
 
 export interface TasksSettingsScreenProps {
   readonly apiClient?: OutpostApiClient | null;
-}
-
-function useOptionalQueryClient() {
-  try {
-    return useQueryClient();
-  } catch {
-    return null;
-  }
 }
 
 /**

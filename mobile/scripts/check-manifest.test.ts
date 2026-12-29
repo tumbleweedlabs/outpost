@@ -63,12 +63,9 @@ describe('check-manifest drift guard', () => {
   it('rejects missing pushRelay.url, disabled notificationServiceExtension, disabled shareExtension, disabled fileProviderExtension, or non-hyphenated extension bundle IDs', () => {
     const drifted = cloneManifest() as unknown as Record<string, unknown>;
     (drifted.pushRelay as Record<string, unknown>).url = null;
-    const prodTargets = (
-      (drifted.variants as Record<string, Record<string, unknown>>).production?.ios as Record<
-        string,
-        unknown
-      >
-    ).targets as Record<string, Record<string, unknown>>;
+    const prodIos = (drifted.variants as Record<string, Record<string, unknown>>).production
+      ?.ios as Record<string, unknown> | undefined;
+    const prodTargets = prodIos?.targets as Record<string, Record<string, unknown>>;
     prodTargets.notificationServiceExtension!.enabled = false;
     prodTargets.shareExtension!.enabled = false;
     prodTargets.fileProviderExtension!.enabled = false;

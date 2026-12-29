@@ -1,5 +1,5 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import { hashKey, QueryObserver, useQueryClient } from '@tanstack/react-query';
+import { hashKey, QueryObserver } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import * as WebBrowser from 'expo-web-browser';
 import {
@@ -48,6 +48,7 @@ import {
 import {
   useOptionalCoreRuntime,
   useOptionalMobileRuntime,
+  useOptionalQueryClient,
   usePullToRefresh,
   type AuthSessionProvider,
 } from '@/core';
@@ -369,14 +370,6 @@ export function formatLocalReminderCategoriesSummary(
     return `${enabled[0]} and ${enabled[1]}`;
   }
   return `${enabled[0]}, ${enabled[1]}, and ${enabled[2]}`;
-}
-
-function useOptionalQueryClient() {
-  try {
-    return useQueryClient();
-  } catch {
-    return null;
-  }
 }
 
 export const NOTIFICATION_BADGE_MODE_OPTIONS: readonly {

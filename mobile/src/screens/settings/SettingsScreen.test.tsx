@@ -43,14 +43,12 @@ function setMockAppVersionMetadata(metadata: {
   readonly marketingVersion: string | null;
   readonly buildNumber: string | null;
 }) {
-  Object.defineProperty(Application, 'nativeApplicationVersion', {
-    configurable: true,
-    value: metadata.marketingVersion,
-  });
-  Object.defineProperty(Application, 'nativeBuildVersion', {
-    configurable: true,
-    value: metadata.buildNumber,
-  });
+  const mutableApplication = Application as {
+    nativeApplicationVersion: string | null;
+    nativeBuildVersion: string | null;
+  };
+  mutableApplication.nativeApplicationVersion = metadata.marketingVersion;
+  mutableApplication.nativeBuildVersion = metadata.buildNumber;
 }
 
 function createDisabledUpdatesAdapter(): DogfoodOtaUpdatesAdapter {

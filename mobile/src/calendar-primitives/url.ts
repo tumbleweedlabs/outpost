@@ -1,3 +1,13 @@
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Strictly validates that a Calendar conference, event, or location URL uses HTTPS
  * with no control characters, whitespace, or embedded credentials.
@@ -5,7 +15,7 @@
 export function safeHttpsCalendarUrl(raw?: string | null): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  if (!trimmed || /[\x00-\x1f\x7f\s]/.test(trimmed)) return null;
+  if (!trimmed || /\s/.test(trimmed) || hasAsciiControlChar(trimmed)) return null;
   if (!/^https:\/\/[^/\\]/i.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);

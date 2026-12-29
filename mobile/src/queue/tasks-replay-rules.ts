@@ -906,11 +906,12 @@ function awaitWithSignal(promise: Promise<void>, signal: AbortSignal): Promise<v
   }
   return new Promise<void>((resolve) => {
     const onAbort = () => resolve();
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.finally(() => {
+    const onSettled = () => {
       signal.removeEventListener('abort', onAbort);
       resolve();
-    });
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(onSettled, onSettled);
   });
 }
 

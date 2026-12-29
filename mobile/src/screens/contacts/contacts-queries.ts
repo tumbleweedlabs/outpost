@@ -1976,9 +1976,19 @@ export function computeSquarePhotoCrop(width: number, height: number): SquarePho
   };
 }
 
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isValidEmailAddress(raw: string): boolean {
   const trimmed = raw.trim();
-  return EMAIL_LIKE_RE.test(trimmed) && !/[\u0000-\u001f\u007f]/.test(trimmed);
+  return EMAIL_LIKE_RE.test(trimmed) && !hasAsciiControlChar(trimmed);
 }
 
 export function buildPhoneTelUrl(raw: string): string | null {
