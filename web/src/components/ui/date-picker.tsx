@@ -16,6 +16,7 @@ import {
   type DateFormat,
   type WeekStart,
 } from '../../lib/date-time';
+import { refreshNow, useToday } from '../../lib/use-now';
 import { MiniMonth } from './mini-month';
 import './menu.css';
 import { Popover } from './popover';
@@ -149,6 +150,7 @@ export interface DatePickerPanelProps {
   allowClear?: boolean;
   showWeekNumbers?: boolean;
   showTodayButton?: boolean;
+  getToday?: () => string;
   tabbableRef?: RefObject<HTMLButtonElement | null>;
   onSelect: (date: string) => void;
   onClear?: () => void;
@@ -166,6 +168,7 @@ export function DatePickerPanel({
   allowClear = false,
   showWeekNumbers = false,
   showTodayButton = false,
+  getToday,
   tabbableRef,
   onSelect,
   onClear,
@@ -205,6 +208,7 @@ export function DatePickerPanel({
       <MiniMonth
         date={selected}
         today={today}
+        getToday={getToday}
         weekStart={weekStart}
         dateFormat={dateFormat}
         min={minBound}
@@ -280,9 +284,12 @@ export function DatePicker({
   const activeDayRef = useRef<HTMLButtonElement>(null);
   const openRef = useRef(false);
 
+  const liveToday = useToday(prefs.timezone);
   const resolvedDateFormat = dateFormat ?? prefs.dateFormat;
   const resolvedWeekStart = weekStart ?? prefs.weekStart;
-  const resolvedToday = today && isValidCivilDate(today) ? today : todayKey(prefs);
+  const hasExplicitToday = Boolean(today && isValidCivilDate(today));
+  const resolvedToday = hasExplicitToday ? today! : liveToday;
+  const getFreshToday = hasExplicitToday ? undefined : () => todayKey(prefs, refreshNow());
   const selected = isValidCivilDate(value) ? value : '';
   const minBound = min && isValidCivilDate(min) ? min : undefined;
   const maxBound = max && isValidCivilDate(max) ? max : undefined;
@@ -396,6 +403,7 @@ export function DatePicker({
             allowClear={canClear}
             showWeekNumbers={showWeekNumbers}
             showTodayButton={showTodayButton}
+            getToday={getFreshToday}
             tabbableRef={activeDayRef}
             onSelect={handleSelect}
             onClear={() => handleClear(false)}

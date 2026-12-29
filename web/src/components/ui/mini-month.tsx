@@ -99,6 +99,8 @@ export interface MiniMonthProps {
   max?: string;
   /** Optional ref attached to the currently tabbable enabled day button (e.g. for Popover initialFocus). */
   tabbableRef?: RefObject<HTMLButtonElement | null>;
+  /** Optional imperative reader for today's date when the Today button is clicked. */
+  getToday?: () => string;
   showWeekNumbers?: boolean;
   showTodayButton?: boolean;
 }
@@ -112,6 +114,7 @@ export function MiniMonth({
   min,
   max,
   tabbableRef,
+  getToday,
   showWeekNumbers = false,
   showTodayButton = false,
 }: MiniMonthProps) {
@@ -210,8 +213,11 @@ export function MiniMonth({
               className="calendar-mini-today"
               disabled={todayDisabled}
               onClick={() => {
-                setBrowsing(browsingForTodayMonth(baseMonth, safeToday));
-                setFocused(safeToday);
+                const raw = getToday?.();
+                const targetToday = raw && isValidCivilDate(raw) ? raw : safeToday;
+                if (isDayDisabled(targetToday)) return;
+                setBrowsing(browsingForTodayMonth(baseMonth, targetToday));
+                setFocused(targetToday);
               }}
             >
               Today

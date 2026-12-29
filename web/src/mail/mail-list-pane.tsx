@@ -40,6 +40,7 @@ import { showToast } from '../components/ui/toast';
 import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
 import { hasCanonicalOperator, toggleOperatorToken } from '../shell/search-operators';
 import { useDateTimePreferences } from '../lib/date-time';
+import { useToday } from '../lib/use-now';
 import {
   buildStickyRangeExtractor,
   computeStickyPush,
@@ -186,6 +187,8 @@ export function MailListPane({
   } = view;
   const density = rowDensity.density;
   const dateTimePrefs = useDateTimePreferences(userID);
+  // Subscribe to local-midnight / wake rollovers so compact timestamps flip from time to date.
+  useToday(zone);
   const selectedRows = rowSelection.selectedItems;
   const skipContextFinalFocusRef = useRef(false);
   const toggleVIP = useToggleMailVIP(userID);

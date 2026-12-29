@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { preferencesQuery } from '../api/queries';
-import { msUntilNextMidnight, taskCountsQuery, useTasksTimezone } from './api/counts';
+import { useToday } from '../lib/use-now';
+import { taskCountsQuery, useTasksTimezone } from './api/counts';
 import './rail-badge.css';
 
 export type TasksBadgeMode = 'count' | 'dot' | 'off';
@@ -59,21 +60,21 @@ export function TasksRailBadge({
   const timezone = useTasksTimezone(userID);
   const { data } = useRailTaskCounts(userID, badgeMode);
   const active = badgeMode !== undefined && badgeMode !== 'off';
+  const today = useToday(timezone);
+  const lastSeenRef = useRef<{ userID: string; timezone: string; today: string }>({
+    userID,
+    timezone,
+    today,
+  });
 
   useEffect(() => {
-    if (!active) return;
-    let timer: number | undefined;
-    const schedule = () => {
-      timer = window.setTimeout(() => {
-        void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
-        schedule();
-      }, msUntilNextMidnight(timezone));
-    };
-    schedule();
-    return () => {
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
-  }, [active, queryClient, timezone, userID]);
+    const prev = lastSeenRef.current;
+    const sameContext = prev.userID === userID && prev.timezone === timezone;
+    lastSeenRef.current = { userID, timezone, today };
+    if (active && sameContext && prev.today !== today) {
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    }
+  }, [active, queryClient, timezone, today, userID]);
 
   const count = data?.today_count ?? 0;
   if (!active || count <= 0) {

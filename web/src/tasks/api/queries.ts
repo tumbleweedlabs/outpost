@@ -5,11 +5,12 @@ import {
   useQueryClient,
   type InfiniteData,
 } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { apiClient } from '../../api/client';
 import { requireData } from '../../api/result';
 import type { TimeFormat, WeekStart } from '../../calendar/dates';
 import { useDateTimePreferences } from '../../lib/date-time';
+import { useToday } from '../../lib/use-now';
 import type { TasksView } from '../search-params';
 import {
   invalidateTaskSurfaces,
@@ -18,7 +19,7 @@ import {
   taskPagedListKey,
   taskTagsKey,
 } from './cache';
-import { msUntilNextMidnight, todayDateString, useTasksTimezone } from './counts';
+import { useTasksTimezone } from './counts';
 import type {
   Task,
   TaskReminderItem,
@@ -36,28 +37,27 @@ export function useTasksCalendarPrefs(userID: string): {
 }
 
 /**
- * Returns today's YYYY-MM-DD date in timeZone and schedules a local-midnight
- * rollover timer so Today, Upcoming, and Board refresh cleanly across midnight.
+ * Returns today's YYYY-MM-DD date in timeZone from the shared wall-clock store
+ * and invalidates Task surfaces whenever the local date rolls over (including
+ * across midnight, sleep/wake, focus, and freeze/resume).
  */
 export function useLocalToday(userID: string, timeZone: string): string {
   const queryClient = useQueryClient();
-  const [today, setToday] = useState(() => todayDateString(timeZone));
+  const today = useToday(timeZone);
+  const lastSeenRef = useRef<{ userID: string; timeZone: string; today: string }>({
+    userID,
+    timeZone,
+    today,
+  });
 
   useEffect(() => {
-    setToday(todayDateString(timeZone));
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const schedule = () => {
-      timer = setTimeout(() => {
-        setToday(todayDateString(timeZone));
-        invalidateTaskSurfaces(queryClient, userID);
-        schedule();
-      }, msUntilNextMidnight(timeZone));
-    };
-    schedule();
-    return () => {
-      if (timer !== undefined) clearTimeout(timer);
-    };
-  }, [queryClient, timeZone, userID]);
+    const prev = lastSeenRef.current;
+    const sameContext = prev.userID === userID && prev.timeZone === timeZone;
+    lastSeenRef.current = { userID, timeZone, today };
+    if (sameContext && prev.today !== today) {
+      invalidateTaskSurfaces(queryClient, userID);
+    }
+  }, [queryClient, timeZone, today, userID]);
 
   return today;
 }
