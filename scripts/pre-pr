@@ -591,9 +591,11 @@ while IFS= read -r file; do
             scripts/check-repo-contracts* | scripts/check-root-hygiene* | \
             scripts/check-vulns* | \
             scripts/docs-screenshots | scripts/ghcr-manifest* | \
+            scripts/gocache-trim* | \
             scripts/interop/* | scripts/lint-scripts* | \
             scripts/mobile-cd-workflows.test.sh | scripts/plan-vps-edge* | \
-            scripts/pre-mobile-release | scripts/refresh-ci-weights* | \
+            scripts/pre-mobile-release | scripts/prune-ci-caches* | \
+            scripts/refresh-ci-weights* | \
             scripts/report-perf-drift* | scripts/restore-perf-history* | \
             scripts/run-mobile-e2e* | scripts/run-web-perf | \
             scripts/test-docker-prebuilt* | scripts/test-docker.sh | \

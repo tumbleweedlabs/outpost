@@ -105,6 +105,15 @@ export function ContactsPage({
   // DELETE /api/v1/address-books/{id} is in flight from refetching trashed
   // book/contact queries -> 404.
   const [trashedBookIDs, setTrashedBookIDs] = useState<ReadonlySet<string>>(() => new Set());
+  // Tracks the detached contact and prior selection for each Address Book moved
+  // to Trash so error rollback restores the view and error/Undo/Trash restore
+  // unmarks the contact from Zero-Wait warmup suppression.
+  const detachedBookContactsRef = useRef(
+    new Map<
+      string,
+      { contactID?: string; prevBookID: string; prevGroupID: string; prevContactID: string }
+    >(),
+  );
   const markBookTrashed = useCallback((id: string, trashed: boolean) => {
     setTrashedBookIDs((current) => {
       if (current.has(id) === trashed) return current;
@@ -114,6 +123,15 @@ export function ContactsPage({
       return next;
     });
   }, []);
+  const releaseDetachedBookContact = useCallback(
+    (id: string) => {
+      const entry = detachedBookContactsRef.current.get(id);
+      detachedBookContactsRef.current.delete(id);
+      if (entry?.contactID) markTrashed([entry.contactID], false);
+      return entry;
+    },
+    [markTrashed],
+  );
   // Trashed Contacts currently being restored, permanently deleted, or emptied.
   // Disabling trashDetailQuery immediately prevents SSE or post-mutation
   // invalidations from refetching /api/v1/contacts/trash/{id} -> 404 before
@@ -830,6 +848,7 @@ export function ContactsPage({
     },
     onSuccess: async (restored, id) => {
       markBookTrashed(id, false);
+      releaseDetachedBookContact(id);
       if (trashBookID === id) onSelectTrashBook?.('');
       queryClient.removeQueries({ queryKey: [...contactsRoot, 'trash-books', 'detail', id] });
       await queryClient.invalidateQueries({ queryKey: contactsRoot });
@@ -952,26 +971,41 @@ export function ContactsPage({
       }}
       deleting={(id) => {
         markBookTrashed(id, true);
-        if (card?.address_book_id === id) {
-          markTrashed([card.id], true);
+        const detachedContactID = card?.address_book_id === id ? card.id : undefined;
+        detachedBookContactsRef.current.set(id, {
+          contactID: detachedContactID,
+          prevBookID: bookID,
+          prevGroupID: groupID,
+          prevContactID: contactID,
+        });
+        if (detachedContactID) {
+          markTrashed([detachedContactID], true);
         }
-        if (id !== activeBook && id !== bookID) return;
-        selection.clear();
-        setGroupID('');
-        select('', '');
+        if (id === activeBook || id === bookID) {
+          selection.clear();
+          setGroupID('');
+          select('', '');
+        }
       }}
       deleteFailed={(id) => {
         markBookTrashed(id, false);
+        const prev = releaseDetachedBookContact(id);
+        if (prev) {
+          setGroupID(prev.prevGroupID);
+          select(prev.prevContactID, prev.prevBookID);
+        }
       }}
       restored={(id) => {
         markBookTrashed(id, false);
+        releaseDetachedBookContact(id);
       }}
       deleted={(id) => {
         markBookTrashed(id, false);
-        if (id !== activeBook) return;
-        selection.clear();
-        setGroupID('');
-        select('', '');
+        if (id === activeBook || id === bookID) {
+          selection.clear();
+          setGroupID('');
+          select('', '');
+        }
       }}
     />
   );

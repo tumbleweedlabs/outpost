@@ -113,7 +113,7 @@ type MailMessageDetail struct {
 	TextBody          string                 `json:"text_body"`
 	Attachments       []MailAttachmentMeta   `json:"attachments"`
 	BodyFetched       bool                   `json:"body_fetched"`
-	MayHaveInvitation bool                   `json:"may_have_invitation,omitempty" doc:"True when the message may carry a calendar invitation (a text/calendar or .ics part, or unknown MIME structure)."`
+	MayHaveInvitation *bool                  `json:"may_have_invitation,omitempty" doc:"True when the message may carry a calendar invitation (a text/calendar or .ics part, or unknown MIME structure)."`
 }
 
 // MailMessageSourceResource returns the parsed RFC 5322 headers and raw source for a message.
@@ -715,6 +715,8 @@ func messageSummaryFromRow(r sqlcgen.MailMessage) MailMessageSummary {
 }
 
 func messageDetailFromRow(r sqlcgen.MailMessage) MailMessageDetail {
+	attachments := decodeAttachmentSlice(r.AttachmentsJson)
+	mayHaveInvite := mayHaveCalendarPartFields(attachments, r.BodyStructureJson)
 	return MailMessageDetail{
 		MailMessageSummary: messageSummaryFromRow(r),
 		FromList:           decodeAddressSlice(r.FromJson),
@@ -727,9 +729,9 @@ func messageDetailFromRow(r sqlcgen.MailMessage) MailMessageDetail {
 		ListID:             r.ListID,
 		Flags:              decodeStringSlice(r.FlagsJson),
 		TextBody:           r.TextBody,
-		Attachments:        decodeAttachmentSlice(r.AttachmentsJson),
+		Attachments:        attachments,
 		BodyFetched:        r.BodyFetched != 0,
-		MayHaveInvitation:  mayHaveCalendarPart(r),
+		MayHaveInvitation:  &mayHaveInvite,
 	}
 }
 

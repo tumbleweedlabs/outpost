@@ -24,6 +24,7 @@ import { syncConnectionsKey } from '../settings/sync-queries';
 import type { AddressBook } from './contact-bulk-dialog';
 import { bookDropKey, type ContactDropController } from './contact-drag';
 import { ContactGroupSidebar } from './contact-groups';
+import { addressBookScopedQueryKeys } from './contacts-types';
 import { useHeldCount } from './held-deletes';
 
 type BookDialog = { kind: 'create' } | { kind: 'rename' | 'delete'; book: AddressBook };
@@ -149,14 +150,11 @@ export function AddressBookSidebar({
         };
       });
       deleting?.(book.id);
-      await Promise.all([
-        cache.cancelQueries({ queryKey: [...root, 'list', book.id] }),
-        cache.cancelQueries({ queryKey: [...root, 'groups', book.id] }),
-        cache.cancelQueries({ queryKey: [...root, 'memberships', book.id] }),
-      ]);
-      cache.removeQueries({ queryKey: [...root, 'list', book.id] });
-      cache.removeQueries({ queryKey: [...root, 'groups', book.id] });
-      cache.removeQueries({ queryKey: [...root, 'memberships', book.id] });
+      const scopedKeys = addressBookScopedQueryKeys(userID, book.id);
+      await Promise.all(scopedKeys.map((queryKey) => cache.cancelQueries({ queryKey })));
+      for (const queryKey of scopedKeys) {
+        cache.removeQueries({ queryKey });
+      }
       return { prevBooks };
     },
     onError: (_error, book, context) => {
@@ -167,9 +165,9 @@ export function AddressBookSidebar({
     },
     onSuccess: async (_, book) => {
       setDialog(undefined);
-      cache.removeQueries({ queryKey: [...root, 'list', book.id] });
-      cache.removeQueries({ queryKey: [...root, 'groups', book.id] });
-      cache.removeQueries({ queryKey: [...root, 'memberships', book.id] });
+      for (const queryKey of addressBookScopedQueryKeys(userID, book.id)) {
+        cache.removeQueries({ queryKey });
+      }
       await Promise.all([
         cache.invalidateQueries({ queryKey: [...root, 'books'] }),
         cache.invalidateQueries({ queryKey: [...root, 'trash-books'] }),

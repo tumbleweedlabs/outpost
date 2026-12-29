@@ -16,8 +16,8 @@ Options:
   --repo <owner/repo>          Repository in owner/name format (required)
   --ref <git-ref>              Target ref for prefix pruning (default: refs/heads/main)
   --keep <N>                   Newest generations to retain per active prefix (default: 1)
-  --min-idle-seconds <N>       Grace window for recently accessed superseded entries when
-                               a prefix has at most keep+1 entries (default: 60)
+  --min-idle-seconds <N>       Grace window for recently accessed superseded entries
+                               before deleting them (default: 60)
   --prune-closed-prs           Also delete caches on refs/pull/<n>/merge whose PR is closed
   --summary-file <path>        Append a Markdown summary table to <path>
   --dry-run                    Print planned deletions without deleting caches
@@ -206,6 +206,10 @@ def dedupe_caches_by_id(caches: list[dict]) -> list[dict]:
     return [by_id[cid] for cid in order]
 
 
+def is_not_found(stderr: str) -> bool:
+    return "HTTP 404" in stderr or "Not Found" in stderr
+
+
 def run_gh(args: list[str], retries: int = 3, retry_delay: float = 2.0) -> subprocess.CompletedProcess:
     proc = None
     for attempt in range(retries):
@@ -215,7 +219,7 @@ def run_gh(args: list[str], retries: int = 3, retry_delay: float = 2.0) -> subpr
             capture_output=True,
             check=False,
         )
-        if proc.returncode == 0 or "404" in proc.stderr or "Not Found" in proc.stderr:
+        if proc.returncode == 0 or is_not_found(proc.stderr):
             return proc
         if attempt + 1 < retries and retry_delay > 0:
             time.sleep(retry_delay * (attempt + 1))
@@ -328,7 +332,7 @@ def main() -> int:
             print(f"deleted id={cid} ({size_mb:.1f} MiB) key={key} reason={reason}")
             deleted_count += 1
             freed_bytes += size_bytes
-        elif "404" in del_proc.stderr or "Not Found" in del_proc.stderr:
+        elif is_not_found(del_proc.stderr):
             print(f"already gone id={cid} ({size_mb:.1f} MiB) key={key} reason={reason}")
             deleted_count += 1
             freed_bytes += size_bytes

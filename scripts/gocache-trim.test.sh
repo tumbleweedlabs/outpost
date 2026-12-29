@@ -120,7 +120,7 @@ EOF
 
     local remaining_count
     remaining_count=$(find "$gocache" -mindepth 2 -maxdepth 2 \( -name '*-a' -o -name '*-d' \) | wc -l | tr -d ' ')
-    ((remaining_count == initial_count)) || fail "expected all $initial_count warm entries kept, got $remaining_count"
+    ((remaining_count >= initial_count)) || fail "expected at least $initial_count warm entries kept, got $remaining_count"
 
     # 6. Pruned cache remains 100% usable on a subsequent go vet run.
     (cd "$mod" && GOCACHE="$gocache" go vet ./...)

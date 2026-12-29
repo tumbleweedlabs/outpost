@@ -4,6 +4,7 @@ import { getQuerySeq, parseLatestSeq, recordQuerySeqValue } from '../api/query-s
 import { withoutQueryPersistence } from '../cache/active-store';
 import { classifyQuerySnapshot } from '../cache/budget';
 import type { CacheApp, QuerySnapshot, UserCacheStore } from '../cache/types';
+import { addressBookScopedQueryKeys } from '../contacts/contacts-types';
 import { mailAccountsKey } from '../mail/accounts-query';
 import { mailFoldersKey, mailRulesKey } from '../mail/api';
 import { mailIdentitiesKey } from '../mail/identities';
@@ -501,11 +502,7 @@ function buildDeleteSpec(userID: string, change: SyncChangeItem): DeleteSpec | n
       return {
         app: 'contacts',
         entityType: 'address_book',
-        detailPrefixes: [
-          ['contacts', userID, 'list', id],
-          ['contacts', userID, 'groups', id],
-          ['contacts', userID, 'memberships', id],
-        ],
+        detailPrefixes: [...addressBookScopedQueryKeys(userID, id)],
         listPredicate: (qk) => qk[0] === 'contacts' && qk[1] === userID && qk[2] === 'books',
         itemMatches: (item) => item.id === id,
         etagPaths: [],
