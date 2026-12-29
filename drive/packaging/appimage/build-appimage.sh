@@ -181,33 +181,40 @@ fi
 
 mkdir -p "$appdir"
 
+# Portable file installer (GNU install -D is unavailable on BSD/macOS).
+install_file() {
+    local mode=$1 src=$2 dst=$3
+    mkdir -p "$(dirname "$dst")"
+    install -m "$mode" "$src" "$dst"
+}
+
 # 1. Entrypoint, top-level .desktop, icon, and .DirIcon required by the AppImage specification.
-install -Dm0755 "$script_dir/AppRun" "$appdir/AppRun"
-install -Dm0644 "$repo_root/drive/packaging/desktop/outpost-drive.desktop" \
+install_file 0755 "$script_dir/AppRun" "$appdir/AppRun"
+install_file 0644 "$repo_root/drive/packaging/desktop/outpost-drive.desktop" \
     "$appdir/outpost-drive.desktop"
-install -Dm0644 "$repo_root/drive/linux/icons/hicolor/scalable/apps/outpost-drive.svg" \
+install_file 0644 "$repo_root/drive/linux/icons/hicolor/scalable/apps/outpost-drive.svg" \
     "$appdir/outpost-drive.svg"
 ln -sfn "outpost-drive.svg" "$appdir/.DirIcon"
 
 # 2. Bundled CLI/daemon + lazy-spawned Offline Manager UI binaries.
-install -Dm0755 "$core_bin" "$appdir/usr/bin/outpost-drive"
-install -Dm0755 "$tray_bin" "$appdir/usr/bin/outpost-drive-ui"
+install_file 0755 "$core_bin" "$appdir/usr/bin/outpost-drive"
+install_file 0755 "$tray_bin" "$appdir/usr/bin/outpost-drive-ui"
 
 # 3. Desktop entry, systemd unit reference, hicolor icons, AppStream metadata, and license.
-install -Dm0644 "$repo_root/drive/packaging/desktop/outpost-drive.desktop" \
+install_file 0644 "$repo_root/drive/packaging/desktop/outpost-drive.desktop" \
     "$appdir/usr/share/applications/outpost-drive.desktop"
-install -Dm0644 "$repo_root/drive/packaging/systemd/outpost-drive.service" \
+install_file 0644 "$repo_root/drive/packaging/systemd/outpost-drive.service" \
     "$appdir/usr/lib/systemd/user/outpost-drive.service"
-install -Dm0644 "$script_dir/com.tumbleweedlabs.outpost-drive.appdata.xml" \
+install_file 0644 "$script_dir/com.tumbleweedlabs.outpost-drive.appdata.xml" \
     "$appdir/usr/share/metainfo/com.tumbleweedlabs.outpost-drive.appdata.xml"
-install -Dm0644 "$repo_root/LICENSE" \
+install_file 0644 "$repo_root/LICENSE" \
     "$appdir/usr/share/licenses/outpost-drive/LICENSE"
 
 icon_src="$repo_root/drive/linux/icons/hicolor/scalable"
 for category in apps emblems status; do
     for svg in "$icon_src/$category"/*.svg; do
         [[ -f $svg ]] || continue
-        install -Dm0644 "$svg" \
+        install_file 0644 "$svg" \
             "$appdir/usr/share/icons/hicolor/scalable/${category}/$(basename "$svg")"
     done
 done

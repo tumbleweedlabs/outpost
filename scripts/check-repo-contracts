@@ -1,0 +1,351 @@
+#!/usr/bin/env bash
+# Deterministic repository contract checks enforced by `make ci-contract-scripts`
+# (and by `make ci-go-vet` for --only go-tests, `make ci-mobile-static` for
+# --only mobile-modules):
+#   1. scripts:        Every scripts/*.test.sh is reachable from Makefile's ci-contract-scripts
+#                      (unless explicitly allowlisted with a reason).
+#   2. mobile-modules: Every mobile/modules/*/ios/Package.swift and mobile/modules/*/android/src/test
+#                      is wired into both .github/workflows/ci.yml and .github/workflows/mobile-release.yml
+#                      (unless explicitly allowlisted with a reason).
+#   3. go-tests:       AST check via scripts/check-go-test-hygiene.go banning unallowlisted
+#                      time.Sleep and context.WithTimeout-before-DB-open in *_test.go.
+#   4. pipefail:       Shell guard over scripts/* with `pipefail` banning pipelines into
+#                      awk blocks calling `exit`, and unguarded pipelines into `head` or
+#                      `grep -*q` / `--quiet` (which fail intermittently with SIGPIPE exit 141).
+set -euo pipefail
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+repo_root=$(cd -- "$script_dir/.." && pwd)
+only=""
+
+while (($# > 0)); do
+    case "$1" in
+        --root)
+            (($# >= 2)) || { echo "check-repo-contracts: --root requires a path" >&2; exit 2; }
+            repo_root=$2
+            shift 2
+            ;;
+        --only)
+            (($# >= 2)) || { echo "check-repo-contracts: --only requires scripts|mobile-modules|go-tests|pipefail" >&2; exit 2; }
+            only=$2
+            shift 2
+            ;;
+        -h|--help)
+            echo "Usage: scripts/check-repo-contracts [--root <dir>] [--only scripts|mobile-modules|go-tests|pipefail]"
+            exit 0
+            ;;
+        *)
+            echo "check-repo-contracts: unknown argument: $1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+case "$only" in
+    ""|scripts|mobile-modules|go-tests|pipefail) ;;
+    *)
+        echo "check-repo-contracts: invalid --only value '$only'" >&2
+        exit 2
+        ;;
+esac
+
+overall_status=0
+
+if [[ -z $only || $only != "go-tests" ]]; then
+    command -v python3 >/dev/null 2>&1 || {
+        echo "check-repo-contracts: python3 is required" >&2
+        exit 2
+    }
+    if ! python3 -I - "$repo_root" "$only" <<'PY'
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(sys.argv[1]).resolve()
+only = sys.argv[2]
+
+# Documented allowlists for pre-existing exceptions (keep empty wherever possible).
+SCRIPT_TEST_ALLOWLIST = {}
+
+# iOS SwiftPM packages whose Package.swift targets iOS-only (cannot run under headless macOS `swift test`).
+IOS_SWIFT_TEST_ALLOWLIST = {
+    "mail-html-webview": "iOS-only .iOS(.v16) WKWebView/UIKit simulator tests; cannot run via macOS swift test",
+}
+
+# Pre-existing Android module unit-test dirs not yet wired into ci.yml/mobile-release.yml.
+ANDROID_UNIT_TEST_ALLOWLIST = {
+    "mail-html-webview": "pre-existing module predating this contract check; wire separately",
+    "outpost-pdf-viewer": "pre-existing module predating this contract check; wire separately",
+}
+
+# Pre-existing short-output `| head` / `| grep -*q` sites in scripts/* predating this check.
+# Zero allowlist entries are permitted for `| awk ... exit`.
+LEGACY_PIPEFAIL_HEAD_GREP_ALLOWLIST = {
+    "scripts/check-binary": 1,
+    "scripts/check-new-tests": 3,
+    "scripts/go-test-shard.test.sh": 1,
+    "scripts/pre-mobile-release": 3,
+    "scripts/run-mobile-e2e.sh": 7,
+    "scripts/run-mobile-e2e.test.sh": 2,
+    "scripts/test-docker.sh": 7,
+}
+
+ALLOW_PIPEFAIL_DIRECTIVE = re.compile(r"outpost:allow-pipefail-early-exit:\s*\S")
+
+errors = []
+
+
+def check_script_tests():
+    mk_path = root / "Makefile"
+    if not mk_path.is_file():
+        errors.append("[scripts] missing Makefile")
+        return
+
+    raw_lines = mk_path.read_text(encoding="utf-8").splitlines()
+    joined = []
+    buf = ""
+    for line in raw_lines:
+        if buf:
+            buf += " " + line.lstrip()
+        else:
+            buf = line
+        if buf.endswith("\\"):
+            buf = buf[:-1]
+            continue
+        joined.append(buf)
+        buf = ""
+    if buf:
+        joined.append(buf)
+
+    deps = {}
+    recipes = {}
+    current_targets = []
+    target_re = re.compile(r"^([A-Za-z0-9_./ -]+):(?!=)(.*)$")
+    for line in joined:
+        if line.startswith("\t"):
+            for t in current_targets:
+                recipes.setdefault(t, []).append(line.strip())
+            continue
+        stripped = line.strip()
+        # Blank lines and comments inside a Makefile do not end a target's recipe in GNU make.
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = target_re.match(line)
+        if m:
+            lhs, rhs = m.group(1).strip(), m.group(2).strip()
+            if "=" in lhs:
+                current_targets = []
+                continue
+            current_targets = [t for t in lhs.split() if t and t != ".PHONY"]
+            rhs_tokens = [tok for tok in rhs.split() if not tok.startswith("#")]
+            for t in current_targets:
+                deps.setdefault(t, []).extend(rhs_tokens)
+                recipes.setdefault(t, [])
+        else:
+            current_targets = []
+
+    if "ci-contract-scripts" not in deps and "ci-contract-scripts" not in recipes:
+        errors.append("[scripts] Makefile is missing target ci-contract-scripts")
+        return
+
+    visited = set()
+    queue = ["ci-contract-scripts"]
+    wired_scripts = set()
+    script_ref_re = re.compile(r"(?<![A-Za-z0-9_./-])scripts/[A-Za-z0-9_.-]+\.test\.sh")
+
+    while queue:
+        tgt = queue.pop(0)
+        if tgt in visited:
+            continue
+        visited.add(tgt)
+        for dep in deps.get(tgt, []):
+            if dep in deps or dep in recipes:
+                queue.append(dep)
+        for cmd in recipes.get(tgt, []):
+            for ref in script_ref_re.findall(cmd):
+                wired_scripts.add(ref)
+            if "$(MAKE)" in cmd or "${MAKE}" in cmd:
+                tokens = cmd.replace("$(MAKE)", "").replace("${MAKE}", "").split()
+                for tok in tokens:
+                    if tok.startswith("-") or "=" in tok:
+                        continue
+                    if tok in deps or tok in recipes:
+                        queue.append(tok)
+
+    scripts_dir = root / "scripts"
+    if not scripts_dir.is_dir():
+        return
+    for p in sorted(scripts_dir.glob("*.test.sh")):
+        rel = p.relative_to(root).as_posix()
+        if rel in wired_scripts or rel in SCRIPT_TEST_ALLOWLIST:
+            continue
+        errors.append(
+            f"[scripts] {rel} is not reachable from Makefile target ci-contract-scripts; "
+            f"wire it into ci-contract-scripts (or add a documented allowlist entry in scripts/check-repo-contracts)"
+        )
+
+
+def check_mobile_modules():
+    modules_dir = root / "mobile" / "modules"
+    if not modules_dir.is_dir():
+        return
+    ci_path = root / ".github" / "workflows" / "ci.yml"
+    mr_path = root / ".github" / "workflows" / "mobile-release.yml"
+    if not ci_path.is_file() or not mr_path.is_file():
+        errors.append("[mobile-modules] missing .github/workflows/ci.yml or mobile-release.yml")
+        return
+
+    def uncommented_text(path: pathlib.Path) -> str:
+        return "\n".join(
+            ln for ln in path.read_text(encoding="utf-8").splitlines()
+            if not ln.lstrip().startswith("#")
+        )
+
+    ci_text = uncommented_text(ci_path)
+    mr_text = uncommented_text(mr_path)
+
+    for mod_dir in sorted(modules_dir.iterdir()):
+        if not mod_dir.is_dir():
+            continue
+        mod = mod_dir.name
+        ios_pkg = mod_dir / "ios" / "Package.swift"
+        if ios_pkg.is_file() and mod not in IOS_SWIFT_TEST_ALLOWLIST:
+            needle = f"swift test --package-path mobile/modules/{mod}/ios"
+            if needle not in ci_text:
+                errors.append(
+                    f"[mobile-modules] mobile/modules/{mod}/ios/Package.swift is missing `{needle}` in .github/workflows/ci.yml"
+                )
+            if needle not in mr_text:
+                errors.append(
+                    f"[mobile-modules] mobile/modules/{mod}/ios/Package.swift is missing `{needle}` in .github/workflows/mobile-release.yml"
+                )
+
+        android_tests = mod_dir / "android" / "src" / "test"
+        if android_tests.is_dir() and mod not in ANDROID_UNIT_TEST_ALLOWLIST:
+            needle = f":{mod}:testDebugUnitTest"
+            if needle not in ci_text:
+                errors.append(
+                    f"[mobile-modules] mobile/modules/{mod}/android/src/test is missing `{needle}` in .github/workflows/ci.yml"
+                )
+            if needle not in mr_text:
+                errors.append(
+                    f"[mobile-modules] mobile/modules/{mod}/android/src/test is missing `{needle}` in .github/workflows/mobile-release.yml"
+                )
+
+
+def is_bash_pipefail_script(path: pathlib.Path, text: str) -> bool:
+    first = text.splitlines()[0] if text.splitlines() else ""
+    if path.suffix in (".py", ".go", ".md", ".json", ".tsv"):
+        return False
+    if "bash" not in first and path.suffix != ".sh":
+        return False
+    return bool(re.search(r"^\s*set\s+-[a-zA-Z]*o\s+pipefail\b|^\s*set\s+-[a-zA-Z]*e[a-zA-Z]*o\s+pipefail\b", text, re.M))
+
+
+def check_pipefail_early_exits():
+    scripts_dir = root / "scripts"
+    if not scripts_dir.is_dir():
+        return
+
+    pipe_awk_re = re.compile(r"(?<!\|)\|\s*awk\b")
+    pipe_head_re = re.compile(r"(?<!\|)\|\s*head\b")
+    pipe_grepq_re = re.compile(r"(?<!\|)\|\s*grep\b[^\n|]*\s-(?:[a-zA-Z]*q[a-zA-Z]*|-quiet)\b")
+    head_guarded_re = re.compile(r"\|\s*head\b[^\n;]*\|\|\s*(?:true\b|:(?:\s|;|$))")
+    heredoc_re = re.compile(r"(?<!<)<<-?\s*['\"]([A-Za-z0-9_]+)['\"]")
+
+    for p in sorted(scripts_dir.iterdir()):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(root).as_posix()
+        if rel == "scripts/check-repo-contracts":
+            continue
+        text = p.read_text(encoding="utf-8", errors="ignore")
+        if not is_bash_pipefail_script(p, text):
+            continue
+
+        lines = text.splitlines()
+        head_grep_hits = []
+        in_heredoc_delim = None
+
+        for idx, line in enumerate(lines, 1):
+            stripped = line.strip()
+            if in_heredoc_delim is not None:
+                if stripped == in_heredoc_delim:
+                    in_heredoc_delim = None
+                continue
+            hd = heredoc_re.search(stripped)
+            if hd:
+                in_heredoc_delim = hd.group(1)
+                continue
+            if not stripped or stripped.startswith("#"):
+                continue
+
+            prev = lines[idx - 2] if idx >= 2 else ""
+            if ALLOW_PIPEFAIL_DIRECTIVE.search(line) or ALLOW_PIPEFAIL_DIRECTIVE.search(prev):
+                continue
+
+            awk_match = pipe_awk_re.search(line)
+            if awk_match:
+                # Inspect ONLY the awk portion (starting at `| awk`) across single or multi-line quotes.
+                awk_tail = line[awk_match.start():]
+                window_lines = [awk_tail]
+                quote_count = awk_tail.count("'")
+                look = idx
+                while quote_count % 2 == 1 and look < len(lines):
+                    window_lines.append(lines[look])
+                    quote_count += lines[look].count("'")
+                    look += 1
+                window = "\n".join(window_lines)
+                if re.search(r"\bexit\b", window):
+                    errors.append(
+                        f"[pipefail] {rel}:{idx}: pipeline into awk calling `exit` under pipefail risks SIGPIPE (exit 141); "
+                        f"buffer the producer into a variable and pass via here-string (<<<\"$var\") instead"
+                    )
+
+            has_unguarded_head = bool(pipe_head_re.search(stripped)) and not bool(head_guarded_re.search(stripped))
+            has_grepq = bool(pipe_grepq_re.search(stripped))
+            if has_unguarded_head or has_grepq:
+                head_grep_hits.append((idx, stripped))
+
+        allowed_count = LEGACY_PIPEFAIL_HEAD_GREP_ALLOWLIST.get(rel, 0)
+        if len(head_grep_hits) > allowed_count:
+            for idx, stripped in head_grep_hits:
+                errors.append(
+                    f"[pipefail] {rel}:{idx}: unguarded pipeline into `head` or `grep -q/--quiet` under pipefail risks SIGPIPE (exit 141); "
+                    f"buffer output into a variable and pass via here-string (<<<\"$var\"), or document with `# outpost:allow-pipefail-early-exit: <reason>`: {stripped}"
+                )
+
+
+if only in ("", "scripts"):
+    check_script_tests()
+if only in ("", "mobile-modules"):
+    check_mobile_modules()
+if only in ("", "pipefail"):
+    check_pipefail_early_exits()
+
+if errors:
+    for err in errors:
+        print(err, file=sys.stderr)
+    print(f"check-repo-contracts: {len(errors)} violation(s) found", file=sys.stderr)
+    sys.exit(1)
+PY
+    then
+        overall_status=1
+    fi
+fi
+
+if [[ -z $only || $only == "go-tests" ]]; then
+    command -v go >/dev/null 2>&1 || {
+        echo "check-repo-contracts: go is required for go-tests check" >&2
+        exit 2
+    }
+    if ! go run "$script_dir/check-go-test-hygiene.go" "$repo_root"; then
+        overall_status=1
+    fi
+fi
+
+if ((overall_status != 0)); then
+    exit "$overall_status"
+fi
+
+echo "check-repo-contracts: all checks passed"
