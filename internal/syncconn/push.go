@@ -96,26 +96,12 @@ func (s *Service) pushDAV(ctx context.Context, job jobs.Job, session *Session) e
 	return nil
 }
 
-// caldavPushIcal returns the iCalendar body uploaded via CalDAV PUT, adding an
-// RFC 5545 attendee RSVP COMMENT property on ONLY the targeted VEVENT when a
-// queued decline push carries a note, and stripping internal Outpost queued
-// notify transport properties before writing to the CalDAV server.
-func caldavPushIcal(push sqlcgen.DavPush) string {
-	if push.ItemKind != ItemEvent {
-		return push.Ical
-	}
-	raw := push.Ical
-	if strings.TrimSpace(push.Comment) != "" {
-		raw = calendar.WithCommentForOccurrence(raw, push.RecurrenceID, push.Comment)
-	}
-	return calendar.StripInternalRSVPProps(raw)
-}
-
 // sameSentObject reports whether remoteData already matches the local object
-// carried by push (including any CalDAV COMMENT for event pushes).
+// carried by push (including legacy CalDAV RSVP compatibility for pre-upgrade
+// rows).
 func sameSentObject(push sqlcgen.DavPush, remoteData string) bool {
 	if push.ItemKind == ItemEvent {
-		return SameRemote(push.ItemKind, remoteData, caldavPushIcal(push))
+		return SameRemote(push.ItemKind, remoteData, calendar.PrepareCalDAVPushICal(push.Ical, push.RecurrenceID, push.Comment, push.OccurrenceRsvpJson))
 	}
 	return SameRemote(push.ItemKind, remoteData, push.Ical)
 }
@@ -130,7 +116,11 @@ func sendPush(ctx context.Context, session *Session, collection sqlcgen.DavColle
 		var err error
 		opts := providersync.DAVWriteOptions{SuppressScheduleReply: !push.Notify}
 		if push.Op == PushPut {
-			result.ETag, err = client.PutWithOptions(ctx, push.Href, caldavPushIcal(push), push.BaseEtag, opts)
+			body := push.Ical
+			if push.ItemKind == ItemEvent {
+				body = calendar.PrepareCalDAVPushICal(push.Ical, push.RecurrenceID, push.Comment, push.OccurrenceRsvpJson)
+			}
+			result.ETag, err = client.PutWithOptions(ctx, push.Href, body, push.BaseEtag, opts)
 		} else {
 			err = client.DeleteWithOptions(ctx, push.Href, push.BaseEtag, opts)
 		}
@@ -692,8 +682,17 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 	// push finishes are all preserved on rebase and never treated as "accepted
 	// elsewhere" due to inherited master ACCEPTED status.
 	if occRID != "" {
+		decodedOcc := calendar.DecodeOccurrenceRSVP(sent.OccurrenceRsvpJson)
+		hasStructuredOcc := len(decodedOcc) > 0
+		sentOcc := queuedOccurrenceRSVP(sent, accountAddress)
 		pendingSet := map[string]bool{occRID: true}
 		pendingList := []string{occRID}
+		for _, rid := range sortedOccurrenceRSVPKeys(sentOcc) {
+			if !pendingSet[rid] {
+				pendingSet[rid] = true
+				pendingList = append(pendingList, rid)
+			}
+		}
 		if accountAddress != "" {
 			for _, rid := range calendar.DeclinedOverrideRecurrenceIDs(sent.Ical, accountAddress) {
 				if !pendingSet[rid] {
@@ -737,6 +736,44 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 			return refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, remoteETag, liveID.String)
 		}
 
+		survivingOcc := make(map[string]calendar.OccurrenceRSVPIntent, len(existingPending))
+		rebasedNotify := false
+		rebasedRID := ""
+		for _, rid := range existingPending {
+			intent, ok := sentOcc[rid]
+			if !ok {
+				// When occurrence_rsvp_json was populated, any declined override
+				// in sent.Ical outside sentOcc is an earlier already-synced
+				// decline — never inherit sent.Notify from a cancelled sibling.
+				if hasStructuredOcc {
+					continue
+				}
+				comment := calendar.RSVPCommentForOccurrence(sent.Ical, rid)
+				if rid == occRID && strings.TrimSpace(sent.Comment) != "" {
+					comment = strings.TrimSpace(sent.Comment)
+				}
+				intent = calendar.OccurrenceRSVPIntent{Notify: sent.Notify, Comment: comment}
+			}
+			survivingOcc[rid] = intent
+			if intent.Notify {
+				rebasedNotify = true
+			}
+			if rebasedRID == "" {
+				rebasedRID = rid
+			}
+		}
+		if rebasedRID == "" {
+			// Every occurrence in sentOcc was cancelled remotely, leaving only
+			// earlier already-synced declined occurrence(s) in existingPending.
+			rebasedRID = existingPending[0]
+			survivingOcc[rebasedRID] = calendar.OccurrenceRSVPIntent{
+				Notify:  false,
+				Comment: calendar.RSVPCommentForOccurrence(sent.Ical, rebasedRID),
+			}
+		}
+		rebasedComment := survivingOcc[rebasedRID].Comment
+		survivingOccJSON := calendar.EncodeOccurrenceRSVP(survivingOcc)
+
 		if reason != ConflictRejected && sent.Overrides < maxOverrides {
 			connectionReadOnly, err := q.GetDAVConnectionReadOnly(ctx, collection.ConnectionID)
 			if err != nil {
@@ -774,17 +811,13 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 						}
 						pushICal = recomposed
 					}
-					// Preserve any prior unsent occurrence RSVP comments and notify
-					// preferences from sent.Ical on pending occurrences (sent.RecurrenceID's
-					// comment is applied by caldavPushIcal from sent.Comment).
+					// Bake wire-ready RFC 5545 RSVP comments directly into
+					// pushICal for every surviving pending occurrence (including
+					// the primary occurrence).
 					for _, rid := range existingPending {
-						if prevNotify, hasPrevNotify := calendar.RSVPNotifyForOccurrence(sent.Ical, rid); hasPrevNotify {
-							pushICal = calendar.WithNotifyForOccurrence(pushICal, rid, prevNotify)
-						}
-						if rid == occRID {
-							continue
-						}
-						if prevComment := calendar.RSVPCommentForOccurrence(sent.Ical, rid); prevComment != "" {
+						if intent, ok := survivingOcc[rid]; ok {
+							pushICal = calendar.WithCommentForOccurrence(pushICal, rid, intent.Comment)
+						} else if prevComment := calendar.RSVPCommentForOccurrence(sent.Ical, rid); prevComment != "" {
 							pushICal = calendar.WithCommentForOccurrence(pushICal, rid, prevComment)
 						}
 					}
@@ -801,10 +834,10 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 						BaseEtag:           remoteETag,
 						Ical:               pushICal,
 						Summary:            livePayload.Summary,
-						Notify:             sent.Notify,
-						Comment:            sent.Comment,
-						RecurrenceID:       sent.RecurrenceID,
-						OccurrenceRsvpJson: sent.OccurrenceRsvpJson,
+						Notify:             rebasedNotify,
+						Comment:            rebasedComment,
+						RecurrenceID:       rebasedRID,
+						OccurrenceRsvpJson: survivingOccJSON,
 						Now:                nextAttempt,
 						CollectionID:       collection.ID,
 						Href:               sent.Href,
@@ -873,7 +906,7 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 			ID: conflictID, WorkspaceID: collection.WorkspaceID, ConnectionID: collection.ConnectionID, CollectionID: collection.ID,
 			Href: sent.Href, ItemKind: ItemEvent, EventID: conflictEventID, Summary: summary, Reason: reason, Detail: detail, LocalOp: sent.Op,
 			LocalIcal: sent.Ical, RemoteIcal: remoteRaw, RemoteEtag: remoteETag,
-			Notify: sent.Notify, Comment: sent.Comment, IsDecline: true, RecurrenceID: sent.RecurrenceID, OccurrenceRsvpJson: "{}", CreatedAt: s.Now(),
+			Notify: rebasedNotify, Comment: rebasedComment, IsDecline: true, RecurrenceID: rebasedRID, OccurrenceRsvpJson: survivingOccJSON, CreatedAt: s.Now(),
 		})
 	}
 
@@ -908,14 +941,15 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 				if sent.NextAttemptAt > nextAttempt {
 					nextAttempt = sent.NextAttemptAt
 				}
+				pushICal := calendar.WithCommentForOccurrence(rebased.Raw, "", strings.TrimSpace(sent.Comment))
 				overrides, err := q.RebaseDeclineDAVPush(ctx, sqlcgen.RebaseDeclineDAVPushParams{
 					BaseEtag:           remoteETag,
-					Ical:               rebased.Raw,
+					Ical:               pushICal,
 					Summary:            rebased.Summary,
 					Notify:             sent.Notify,
 					Comment:            sent.Comment,
 					RecurrenceID:       sent.RecurrenceID,
-					OccurrenceRsvpJson: sent.OccurrenceRsvpJson,
+					OccurrenceRsvpJson: "{}",
 					Now:                nextAttempt,
 					CollectionID:       collection.ID,
 					Href:               sent.Href,

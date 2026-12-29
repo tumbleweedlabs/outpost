@@ -252,36 +252,37 @@ func sameGooglePieces(a, b []providersync.GoogleEvent) bool {
 }
 
 func googleWriteOptionsForPush(push sqlcgen.DavPush) providersync.GoogleWriteOptions {
-	occMeta := calendar.OccurrenceRSVPOptions(push.Ical)
+	occMeta := calendar.DecodeOccurrenceRSVP(push.OccurrenceRsvpJson)
 	pushRID := calendar.NormalizeRecurrenceID(push.RecurrenceID)
-	if len(occMeta) == 0 && !(push.IsDecline && pushRID != "") {
+	if len(occMeta) == 0 {
+		if push.IsDecline && pushRID != "" {
+			suppress := !push.Notify
+			return providersync.GoogleWriteOptions{
+				// Non-declined steps co-queued on the same recurring series
+				// keep Google's normal sendUpdates=all while the declined
+				// occurrence uses its own SuppressUpdates and AttendeeComment.
+				SuppressUpdates: false,
+				OccurrenceOptions: map[string]providersync.GoogleOccurrenceWriteOptions{
+					pushRID: {
+						SuppressUpdates: &suppress,
+						AttendeeComment: strings.TrimSpace(push.Comment),
+					},
+				},
+			}
+		}
 		return providersync.GoogleWriteOptions{
 			SuppressUpdates: !push.Notify,
-			AttendeeComment: push.Comment,
+			AttendeeComment: strings.TrimSpace(push.Comment),
 			RecurrenceID:    push.RecurrenceID,
 		}
 	}
-	occOpts := make(map[string]providersync.GoogleOccurrenceWriteOptions, len(occMeta)+1)
+	occOpts := make(map[string]providersync.GoogleOccurrenceWriteOptions, len(occMeta))
 	for rid, meta := range occMeta {
-		opt := providersync.GoogleOccurrenceWriteOptions{
+		suppress := !meta.Notify
+		occOpts[rid] = providersync.GoogleOccurrenceWriteOptions{
+			SuppressUpdates: &suppress,
 			AttendeeComment: meta.Comment,
 		}
-		if meta.HasNotify {
-			suppress := !meta.Notify
-			opt.SuppressUpdates = &suppress
-		}
-		occOpts[rid] = opt
-	}
-	if push.IsDecline && pushRID != "" {
-		opt := occOpts[pushRID]
-		if trimmed := strings.TrimSpace(push.Comment); trimmed != "" {
-			opt.AttendeeComment = trimmed
-		}
-		if opt.SuppressUpdates == nil {
-			suppress := !push.Notify
-			opt.SuppressUpdates = &suppress
-		}
-		occOpts[pushRID] = opt
 	}
 	return providersync.GoogleWriteOptions{
 		// Non-declined steps co-queued on the same recurring series (for

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
@@ -51,59 +52,61 @@ func (s *Service) OnEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, even
 	if err != nil {
 		return err
 	}
+	trimmedComment := strings.TrimSpace(opts.Comment)
+	pushICal = calendar.WithCommentForOccurrence(pushICal, rid, trimmedComment)
 	notify := opts.Notify
+	var occRSVP map[string]calendar.OccurrenceRSVPIntent
 	if opts.ToTrash && rid != "" {
-		// Record this occurrence's exact notify preference on its queued
-		// override VEVENT so multi-occurrence Google Calendar pushes keep
-		// independent sendUpdates values per PATCH.
-		pushICal = calendar.WithNotifyForOccurrence(pushICal, rid, opts.Notify)
+		occRSVP = map[string]calendar.OccurrenceRSVPIntent{
+			rid: {Notify: opts.Notify, Comment: trimmedComment},
+		}
 		// If another unsent single-occurrence decline is already queued on
 		// this series, preserve its RSVP comment(s) and notify preference(s)
-		// inside the recomposed payload, and for CalDAV's single-PUT
-		// Schedule-Reply header never silently downgrade an earlier notify=true.
+		// in structured occurrence_rsvp_json and wire-ready pushICal, and for
+		// CalDAV's single-PUT Schedule-Reply header never silently downgrade an
+		// earlier notify=true on another still-declined occurrence.
 		if existing, perr := q.GetDAVPush(ctx, sqlcgen.GetDAVPushParams{CollectionID: collection.ID, Href: href}); perr == nil && existing.Op == PushPut && existing.IsDecline {
-			if existing.Notify {
-				notify = true
+			accountAddress, aerr := calendar.AccountAddressTx(ctx, q, event.WorkspaceID, event.CalendarID)
+			if aerr != nil {
+				return aerr
 			}
-			prevRID := calendar.NormalizeRecurrenceID(existing.RecurrenceID)
-			if prevRID != "" && prevRID != rid {
-				if strings.TrimSpace(existing.Comment) != "" {
-					pushICal = calendar.WithCommentForOccurrence(pushICal, prevRID, existing.Comment)
+			stillDeclined := map[string]bool{}
+			if accountAddress != "" {
+				for _, declinedRID := range calendar.DeclinedOverrideRecurrenceIDs(pushICal, accountAddress) {
+					stillDeclined[declinedRID] = true
 				}
-				prevNotify, hasPrevNotify := calendar.RSVPNotifyForOccurrence(existing.Ical, prevRID)
-				if !hasPrevNotify {
-					prevNotify = existing.Notify
-				}
-				pushICal = calendar.WithNotifyForOccurrence(pushICal, prevRID, prevNotify)
 			}
-			if accountAddress, aerr := calendar.AccountAddressTx(ctx, q, event.WorkspaceID, event.CalendarID); aerr == nil && accountAddress != "" {
-				for _, pendingRID := range calendar.DeclinedOverrideRecurrenceIDs(existing.Ical, accountAddress) {
-					if pendingRID == rid || pendingRID == prevRID {
-						continue
-					}
-					if prevComment := calendar.RSVPCommentForOccurrence(existing.Ical, pendingRID); prevComment != "" {
-						pushICal = calendar.WithCommentForOccurrence(pushICal, pendingRID, prevComment)
-					}
-					if prevNotify, hasPrevNotify := calendar.RSVPNotifyForOccurrence(existing.Ical, pendingRID); hasPrevNotify {
-						pushICal = calendar.WithNotifyForOccurrence(pushICal, pendingRID, prevNotify)
-					}
+			prevOcc := queuedOccurrenceRSVP(existing, accountAddress)
+			for _, prevRID := range sortedOccurrenceRSVPKeys(prevOcc) {
+				if prevRID == rid {
+					continue
 				}
+				if accountAddress != "" && !stillDeclined[prevRID] {
+					continue
+				}
+				intent := prevOcc[prevRID]
+				occRSVP[prevRID] = intent
+				if intent.Notify {
+					notify = true
+				}
+				pushICal = calendar.WithCommentForOccurrence(pushICal, prevRID, intent.Comment)
 			}
 		} else if perr != nil && !errors.Is(perr, sql.ErrNoRows) {
 			return perr
 		}
 	}
 	return s.savePush(ctx, q, collection, davPushSpec{
-		Href:         href,
-		EventID:      event.ID,
-		Op:           PushPut,
-		BaseEtag:     etag,
-		Ical:         pushICal,
-		Summary:      event.Summary,
-		Quiet:        !notify,
-		Comment:      strings.TrimSpace(opts.Comment),
-		IsDecline:    opts.ToTrash,
-		RecurrenceID: rid,
+		Href:           href,
+		EventID:        event.ID,
+		Op:             PushPut,
+		BaseEtag:       etag,
+		Ical:           pushICal,
+		Summary:        event.Summary,
+		Quiet:          !notify,
+		Comment:        trimmedComment,
+		IsDecline:      opts.ToTrash,
+		RecurrenceID:   rid,
+		OccurrenceRSVP: occRSVP,
 	})
 }
 
@@ -327,17 +330,62 @@ func davObjectFor(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.Da
 // false (notify = true) so normal creates, edits, and organizer deletes keep
 // provider notifications enabled unless explicitly silenced.
 type davPushSpec struct {
-	Href         string
-	ItemKind     string
-	EventID      string
-	Op           string
-	BaseEtag     string
-	Ical         string
-	Summary      string
-	Quiet        bool
-	Comment      string
-	IsDecline    bool
-	RecurrenceID string
+	Href           string
+	ItemKind       string
+	EventID        string
+	Op             string
+	BaseEtag       string
+	Ical           string
+	Summary        string
+	Quiet          bool
+	Comment        string
+	IsDecline      bool
+	RecurrenceID   string
+	OccurrenceRSVP map[string]calendar.OccurrenceRSVPIntent
+}
+
+// queuedOccurrenceRSVP extracts per-occurrence {notify, comment} intents from
+// an existing queued decline push. Post-upgrade rows store structured metadata
+// in occurrence_rsvp_json; pre-upgrade rows (occurrence_rsvp_json == "{}" or
+// empty) fall back cleanly to scalar (notify, comment, recurrence_id) plus any
+// existing RSVP comments on other declined overrides in existing.Ical.
+func queuedOccurrenceRSVP(existing sqlcgen.DavPush, accountAddress string) map[string]calendar.OccurrenceRSVPIntent {
+	if occ := calendar.DecodeOccurrenceRSVP(existing.OccurrenceRsvpJson); len(occ) > 0 {
+		return occ
+	}
+	out := map[string]calendar.OccurrenceRSVPIntent{}
+	prevRID := calendar.NormalizeRecurrenceID(existing.RecurrenceID)
+	if prevRID != "" {
+		comment := strings.TrimSpace(existing.Comment)
+		if comment == "" {
+			comment = calendar.RSVPCommentForOccurrence(existing.Ical, prevRID)
+		}
+		out[prevRID] = calendar.OccurrenceRSVPIntent{
+			Notify:  existing.Notify,
+			Comment: comment,
+		}
+	}
+	if accountAddress != "" {
+		for _, rid := range calendar.DeclinedOverrideRecurrenceIDs(existing.Ical, accountAddress) {
+			if _, seen := out[rid]; seen {
+				continue
+			}
+			out[rid] = calendar.OccurrenceRSVPIntent{
+				Notify:  existing.Notify,
+				Comment: calendar.RSVPCommentForOccurrence(existing.Ical, rid),
+			}
+		}
+	}
+	return out
+}
+
+func sortedOccurrenceRSVPKeys(m map[string]calendar.OccurrenceRSVPIntent) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 // recomposeSyncedEventICalTx builds the outbound provider iCalendar payload for
@@ -387,65 +435,38 @@ func (s *Service) noteDAVPut(ctx context.Context, q *sqlcgen.Queries, event sqlc
 				stillDeclined[rid] = true
 			}
 		}
+		prevOcc := queuedOccurrenceRSVP(existing, accountAddress)
 		prevRID := calendar.NormalizeRecurrenceID(existing.RecurrenceID)
-		type preservedDecline struct {
-			rid     string
-			notify  bool
-			comment string
-		}
-		var preserved []preservedDecline
-		seen := map[string]bool{}
+		ordered := make([]string, 0, len(prevOcc))
 		if prevRID != "" && stillDeclined[prevRID] {
-			prevNotify, hasPrevNotify := calendar.RSVPNotifyForOccurrence(existing.Ical, prevRID)
-			if !hasPrevNotify {
-				prevNotify = existing.Notify
-			}
-			prevComment := strings.TrimSpace(existing.Comment)
-			if prevComment == "" {
-				prevComment = calendar.RSVPCommentForOccurrence(existing.Ical, prevRID)
-			}
-			preserved = append(preserved, preservedDecline{
-				rid:     prevRID,
-				notify:  prevNotify,
-				comment: prevComment,
-			})
-			seen[prevRID] = true
-		}
-		if accountAddress != "" {
-			for _, pendingRID := range calendar.DeclinedOverrideRecurrenceIDs(existing.Ical, accountAddress) {
-				if seen[pendingRID] || !stillDeclined[pendingRID] {
-					continue
-				}
-				prevNotify, hasPrevNotify := calendar.RSVPNotifyForOccurrence(existing.Ical, pendingRID)
-				if !hasPrevNotify {
-					prevNotify = existing.Notify
-				}
-				preserved = append(preserved, preservedDecline{
-					rid:     pendingRID,
-					notify:  prevNotify,
-					comment: calendar.RSVPCommentForOccurrence(existing.Ical, pendingRID),
-				})
-				seen[pendingRID] = true
+			if _, ok := prevOcc[prevRID]; ok {
+				ordered = append(ordered, prevRID)
 			}
 		}
-		if len(preserved) > 0 {
-			primary := preserved[0]
-			anyNotify := primary.notify
-			pushICal = calendar.WithNotifyForOccurrence(pushICal, primary.rid, primary.notify)
-			for _, item := range preserved[1:] {
-				if item.notify {
+		for _, rid := range sortedOccurrenceRSVPKeys(prevOcc) {
+			if rid == prevRID || !stillDeclined[rid] {
+				continue
+			}
+			ordered = append(ordered, rid)
+		}
+		if len(ordered) > 0 {
+			occRSVP := make(map[string]calendar.OccurrenceRSVPIntent, len(ordered))
+			anyNotify := false
+			for _, rid := range ordered {
+				intent := prevOcc[rid]
+				occRSVP[rid] = intent
+				if intent.Notify {
 					anyNotify = true
 				}
-				if item.comment != "" {
-					pushICal = calendar.WithCommentForOccurrence(pushICal, item.rid, item.comment)
-				}
-				pushICal = calendar.WithNotifyForOccurrence(pushICal, item.rid, item.notify)
+				pushICal = calendar.WithCommentForOccurrence(pushICal, rid, intent.Comment)
 			}
+			primaryRID := ordered[0]
 			spec.Ical = pushICal
 			spec.Quiet = !anyNotify
-			spec.Comment = primary.comment
+			spec.Comment = occRSVP[primaryRID].Comment
 			spec.IsDecline = true
-			spec.RecurrenceID = primary.rid
+			spec.RecurrenceID = primaryRID
+			spec.OccurrenceRSVP = occRSVP
 		}
 	} else if perr != nil && !errors.Is(perr, sql.ErrNoRows) {
 		return perr
@@ -508,7 +529,7 @@ func (s *Service) savePush(ctx context.Context, q *sqlcgen.Queries, collection s
 		Comment:            spec.Comment,
 		IsDecline:          spec.IsDecline,
 		RecurrenceID:       spec.RecurrenceID,
-		OccurrenceRsvpJson: "{}",
+		OccurrenceRsvpJson: calendar.EncodeOccurrenceRSVP(spec.OccurrenceRSVP),
 		Now:                s.Now(),
 	}
 	if err := q.UpsertDAVPush(ctx, push); err != nil {
