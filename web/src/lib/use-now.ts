@@ -187,26 +187,22 @@ export function createNowClock(env: NowClockEnvironment): NowClock {
 }
 
 function browserClockEnvironment(): NowClockEnvironment {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return {
-      now: () => Date.now(),
-      setInterval: (cb, ms) => globalThis.setInterval(cb, ms),
-      clearInterval: (id) => globalThis.clearInterval(id as ReturnType<typeof globalThis.setInterval>),
-      setTimeout: (cb, ms) => globalThis.setTimeout(cb, ms),
-      clearTimeout: (id) => globalThis.clearTimeout(id as ReturnType<typeof globalThis.setTimeout>),
-    };
-  }
+  const hasDOM = typeof window !== 'undefined' && typeof document !== 'undefined';
   return {
     now: () => Date.now(),
-    setInterval: (cb, ms) => window.setInterval(cb, ms),
-    clearInterval: (id) => window.clearInterval(id as number),
-    setTimeout: (cb, ms) => window.setTimeout(cb, ms),
-    clearTimeout: (id) => window.clearTimeout(id as number),
-    addWindowListener: (type, cb) => window.addEventListener(type, cb),
-    removeWindowListener: (type, cb) => window.removeEventListener(type, cb),
-    addDocumentListener: (type, cb) => document.addEventListener(type, cb),
-    removeDocumentListener: (type, cb) => document.removeEventListener(type, cb),
-    isDocumentHidden: () => document.hidden,
+    setInterval: (cb, ms) => globalThis.setInterval(cb, ms),
+    clearInterval: (id) => globalThis.clearInterval(id as ReturnType<typeof globalThis.setInterval>),
+    setTimeout: (cb, ms) => globalThis.setTimeout(cb, ms),
+    clearTimeout: (id) => globalThis.clearTimeout(id as ReturnType<typeof globalThis.setTimeout>),
+    ...(hasDOM
+      ? {
+          addWindowListener: (type, cb) => window.addEventListener(type, cb),
+          removeWindowListener: (type, cb) => window.removeEventListener(type, cb),
+          addDocumentListener: (type, cb) => document.addEventListener(type, cb),
+          removeDocumentListener: (type, cb) => document.removeEventListener(type, cb),
+          isDocumentHidden: () => document.hidden,
+        }
+      : {}),
   };
 }
 
