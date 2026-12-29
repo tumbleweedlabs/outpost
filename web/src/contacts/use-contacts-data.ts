@@ -16,6 +16,7 @@ export interface UseContactsDataOptions {
   bookID: string;
   groupID: string;
   sort: ContactSort;
+  trashedBookIDs?: ReadonlySet<string>;
   onSelectContact: (contact: string) => void;
 }
 
@@ -27,6 +28,7 @@ export function useContactsData({
   bookID,
   groupID,
   sort,
+  trashedBookIDs,
   onSelectContact,
 }: UseContactsDataOptions) {
   const root = contactsQueryRoot(userID);
@@ -55,7 +57,10 @@ export function useContactsData({
       void fetchNextBooksPage({ cancelRefetch: false });
     }
   }, [hasMoreBooks, booksFetching, booksIsError, booksPageCount, fetchNextBooksPage]);
-  const addressBooks = books.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
+  const rawAddressBooks = books.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
+  const addressBooks = trashedBookIDs?.size
+    ? rawAddressBooks.filter(({ id }) => !trashedBookIDs.has(id))
+    : rawAddressBooks;
 
   const detail = useQuery({
     queryKey: [...root, 'card', contactID],
@@ -86,13 +91,14 @@ export function useContactsData({
   // A book deleted elsewhere drops out of the list; stop pointing at it.
   const knownBook =
     bookID &&
+    !trashedBookIDs?.has(bookID) &&
     (!books.isSuccess || books.hasNextPage || addressBooks.some(({ id }) => id === bookID))
       ? bookID
       : '';
+  const cardBookID =
+    card?.address_book_id && !trashedBookIDs?.has(card.address_book_id) ? card.address_book_id : '';
   const activeBook =
-    card?.address_book_id ||
-    knownBook ||
-    (contactID && detail.isPending ? '' : addressBooks[0]?.id || '');
+    cardBookID || knownBook || (contactID && detail.isPending ? '' : addressBooks[0]?.id || '');
   const groupScope = { userID, bookID: activeBook };
   const sourceBook = addressBooks.find(({ id }) => id === activeBook);
   const cardBook = card && addressBooks.find(({ id }) => id === card.address_book_id);

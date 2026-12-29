@@ -30,36 +30,57 @@ const (
 	WarnDriveProtocolRevision = 1
 )
 
-// MobileProtocolPolicy groups the server's current, minimum accepted, and
-// warn-below mobile protocol revisions so tests can inject custom policies
-// without mutating process globals.
-type MobileProtocolPolicy struct {
+// ClientProtocolPolicy groups the server's current, minimum accepted, and
+// warn-below protocol revisions for a first-party client track so tests can
+// inject custom policies without mutating process globals.
+type ClientProtocolPolicy struct {
 	Current int
 	Min     int
 	Warn    int
 }
 
+// Normalize fills non-positive fields from fallback and enforces the monotonic
+// invariant 1 <= Min <= Warn <= Current.
+func (p ClientProtocolPolicy) Normalize(fallback ClientProtocolPolicy) ClientProtocolPolicy {
+	if p.Current <= 0 {
+		p.Current = fallback.Current
+	}
+	if p.Current < 1 {
+		p.Current = 1
+	}
+	if p.Min <= 0 {
+		p.Min = fallback.Min
+	}
+	if p.Min < 1 {
+		p.Min = 1
+	}
+	if p.Min > p.Current {
+		p.Min = p.Current
+	}
+	if p.Warn <= 0 {
+		p.Warn = fallback.Warn
+	}
+	if p.Warn < p.Min {
+		p.Warn = p.Min
+	}
+	if p.Warn > p.Current {
+		p.Warn = p.Current
+	}
+	return p
+}
+
 // DefaultMobileProtocolPolicy returns the compiled-in mobile protocol policy.
-func DefaultMobileProtocolPolicy() MobileProtocolPolicy {
-	return MobileProtocolPolicy{
+func DefaultMobileProtocolPolicy() ClientProtocolPolicy {
+	return ClientProtocolPolicy{
 		Current: MobileProtocolRevision,
 		Min:     MinMobileProtocolRevision,
 		Warn:    WarnMobileProtocolRevision,
 	}
 }
 
-// DriveProtocolPolicy groups the server's current, minimum accepted, and
-// warn-below Outpost Drive protocol revisions so tests can inject custom
-// policies without mutating process globals.
-type DriveProtocolPolicy struct {
-	Current int
-	Min     int
-	Warn    int
-}
-
 // DefaultDriveProtocolPolicy returns the compiled-in Outpost Drive protocol policy.
-func DefaultDriveProtocolPolicy() DriveProtocolPolicy {
-	return DriveProtocolPolicy{
+func DefaultDriveProtocolPolicy() ClientProtocolPolicy {
+	return ClientProtocolPolicy{
 		Current: DriveProtocolRevision,
 		Min:     MinDriveProtocolRevision,
 		Warn:    WarnDriveProtocolRevision,

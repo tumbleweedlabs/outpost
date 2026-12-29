@@ -7,10 +7,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/version"
 )
 
 func TestGetMetaIsInitializedErrorFailsClosedWith503(t *testing.T) {
@@ -104,5 +106,29 @@ func TestGetMetaIsInitializedTrueAndFalse(t *testing.T) {
 				t.Fatalf("meta.Initialized = %v, want %v", meta.Initialized, wantInit)
 			}
 		})
+	}
+}
+
+// Mobile clients gate Wave 3 features on these names, and both discovery
+// endpoints return this list, so it must stay sorted and free of duplicates.
+func TestInstanceCapabilitiesSortedUniqueAndAdvertiseWave3(t *testing.T) {
+	t.Parallel()
+	caps := instanceCapabilities()
+	if !slices.IsSorted(caps) {
+		t.Fatalf("instanceCapabilities() = %v, want sorted", caps)
+	}
+	if compact := slices.Compact(slices.Clone(caps)); len(compact) != len(caps) {
+		t.Fatalf("instanceCapabilities() = %v, has duplicates", caps)
+	}
+	for _, want := range []string{"address_book_trash", "calendar_guest_status", "calendar_location_suggestions", "calendar_occurrence_batch", "calendar_response_idempotency", "calendar_rsvp_v2", "calendar_trash", "drive_content_sha256", "drive_device_attribution", "drive_folder_summary", "drive_mutation_preconditions", "drive_oauth", "drive_recursive_list", "drive_write_etag", "external_lookups_preference", "mail_html_inline_cid", "mail_view_summaries", "mobile_push", "notes_batch_content", "notes_recent_view", "pop3_trash_usage", "scratchpad_append", "task_waiting_on_email"} {
+		if !slices.Contains(caps, want) {
+			t.Fatalf("instanceCapabilities() = %v, missing %q", caps, want)
+		}
+	}
+	if version.MobileProtocolRevision != 1 {
+		t.Fatalf("MobileProtocolRevision = %d, want 1", version.MobileProtocolRevision)
+	}
+	if version.DriveProtocolRevision != 1 {
+		t.Fatalf("DriveProtocolRevision = %d, want 1", version.DriveProtocolRevision)
 	}
 }

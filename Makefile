@@ -190,7 +190,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup fmt lint ci-go ci-go-vet test-ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-lint ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version check-js-tool-versions test-check-js-tool-versions check-root-hygiene test-check-root-hygiene check-drive-offline-contract check-drive-packaging-pins test-drive-packaging-pins check-repo-contracts test-repo-contracts ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e lint-scripts test-lint-scripts lint-workflows preflight
+.PHONY: preflight-setup fmt lint ci-go ci-go-vet test-ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-lint ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version check-js-tool-versions test-check-js-tool-versions check-root-hygiene test-check-root-hygiene check-drive-offline-contract check-drive-packaging-pins test-drive-packaging-pins check-repo-contracts test-repo-contracts ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-gocache-trim test-prune-ci-caches test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e lint-scripts test-lint-scripts lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -519,6 +519,15 @@ lint-scripts:
 test-lint-scripts:
 	scripts/lint-scripts.test.sh
 
+# Exercises Go GOCACHE working-set pruning (prepare + prune) against real go vet.
+test-gocache-trim:
+	scripts/gocache-trim.test.sh
+
+# Exercises main-only superseded cache retention, retired prefix cleanup, and
+# closed-PR cache pruning in scripts/prune-ci-caches.
+test-prune-ci-caches:
+	scripts/prune-ci-caches.test.sh
+
 # Lints every GitHub Actions workflow under .github/workflows/.
 # Fails hard when CI is set; warns and skips locally only when actionlint is absent.
 lint-workflows:
@@ -552,7 +561,7 @@ ci-contract-scripts:
 	$(MAKE) -j$(CONTRACT_JOBS) lint-scripts lint-workflows test-lint-scripts test-ci-go-vet check-interop-scripts check-node-version test-check-node-version \
 		check-js-tool-versions test-check-js-tool-versions \
 		check-root-hygiene test-check-root-hygiene \
-		test-go-test-shard test-e2e-shard test-refresh-ci-weights test-ci-plan test-build-release test-ghcr-manifest \
+		test-go-test-shard test-e2e-shard test-refresh-ci-weights test-ci-plan test-gocache-trim test-prune-ci-caches test-build-release test-ghcr-manifest \
 		test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade \
 		test-check-deploy test-check-binary test-check-new-tests test-pre-pr test-report-flakes \
 		test-report-perf-drift test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e \

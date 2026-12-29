@@ -725,7 +725,13 @@ func (f *CIMDFetcher) Fetch(ctx context.Context, clientID string) (*CIMDMetadata
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxCIMDBodyBytes+1))
 	if err != nil {
+		if ctxErr := fetchCtx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, err
+	}
+	if ctxErr := fetchCtx.Err(); ctxErr != nil {
+		return nil, ctxErr
 	}
 	if len(body) > MaxCIMDBodyBytes {
 		return nil, ErrCIMDResponseTooLarge

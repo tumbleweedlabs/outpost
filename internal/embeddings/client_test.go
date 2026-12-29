@@ -262,11 +262,24 @@ func TestClientSeparateInteractiveAndBatchTimeouts(t *testing.T) {
 	}
 
 	// Verify real cancellation when an interactive request blocks until its context deadline expires.
+	// Warm the keep-alive connection via Probe first so a loaded -race scheduler
+	// cannot expire InteractiveTimeout before ServeHTTP even begins.
+	var stall atomic.Bool
+	handlerEntered := make(chan struct{}, 1)
 	handlerCanceled := make(chan struct{}, 1)
 	release := make(chan struct{})
 	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Drain request body so net/http's background reader detects client disconnect.
 		_, _ = io.Copy(io.Discard, r.Body)
+		if !stall.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[0.5,0.5]}]}`))
+			return
+		}
+		select {
+		case handlerEntered <- struct{}{}:
+		default:
+		}
 		select {
 		case <-r.Context().Done():
 			select {
@@ -284,7 +297,7 @@ func TestClientSeparateInteractiveAndBatchTimeouts(t *testing.T) {
 	slowClient, err := embeddings.NewClient(embeddings.ClientOptions{
 		BaseURL:            slowSrv.URL,
 		Model:              "embeddinggemma-300M-Q8_0",
-		InteractiveTimeout: 25 * time.Millisecond,
+		InteractiveTimeout: 200 * time.Millisecond,
 		BatchTimeout:       5 * time.Second,
 	})
 	if err != nil {
@@ -292,13 +305,25 @@ func TestClientSeparateInteractiveAndBatchTimeouts(t *testing.T) {
 	}
 	t.Cleanup(slowClient.CloseIdleConnections)
 
+	if dim, err := slowClient.Probe(t.Context()); err != nil || dim != 2 {
+		t.Fatalf("warmup Probe() = (%d, %v), want (2, nil)", dim, err)
+	}
+	stall.Store(true)
+
 	_, err = slowClient.EmbedQuery(t.Context(), "stalled query")
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("slow EmbedQuery error = %v, want context.DeadlineExceeded", err)
 	}
+	waitCtx, cancelWait := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelWait()
+	select {
+	case <-handlerEntered:
+	case <-waitCtx.Done():
+		t.Fatal("server handler never started before InteractiveTimeout expired")
+	}
 	select {
 	case <-handlerCanceled:
-	case <-t.Context().Done():
+	case <-waitCtx.Done():
 		t.Fatal("server handler never observed request cancellation")
 	}
 }

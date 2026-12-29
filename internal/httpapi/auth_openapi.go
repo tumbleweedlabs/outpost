@@ -52,8 +52,8 @@ func registerAuthProtocolOperations(api huma.API) {
 			authQuery("device_name", "Optional human-readable device name shown during consent and stored on the sign-in.", false),
 			authQuery("device_platform", "Optional client platform identifier (for example ios or android).", false),
 			authQuery("app_version", "Optional client app version string.", false),
-			authQuery(ParamMobileProtocolRevision, "Integer mobile protocol revision. Required for outpost-mobile (unless supplied via X-Outpost-Mobile-Protocol); optional for desktop, web, and MCP clients.", false),
-			authHeader(HeaderMobileProtocolRevision, "Optional integer mobile protocol revision header. Enforced for outpost-mobile when mobile_protocol_revision is omitted.", false),
+			authQuery(ParamMobileProtocolRevision, "Integer mobile protocol revision. Required for outpost-mobile (unless supplied via X-Outpost-Mobile-Protocol); checked pre-auth when present.", false),
+			authHeader(HeaderMobileProtocolRevision, "Optional integer mobile protocol revision header. Enforced pre-auth when present and required for outpost-mobile.", false),
 			authQuery(ParamDriveProtocolRevision, "Integer Outpost Drive protocol revision. Required for outpost-drive (unless supplied via X-Outpost-Drive-Protocol); checked pre-auth when present.", false),
 			authHeader(HeaderDriveProtocolRevision, "Optional integer Outpost Drive protocol revision header. Enforced pre-auth when present and required for outpost-drive.", false),
 		},
@@ -82,17 +82,17 @@ func registerAuthProtocolOperations(api huma.API) {
 	}
 	oauthTokenBody.Content["application/x-www-form-urlencoded"].Schema.Properties[ParamMobileProtocolRevision] = &huma.Schema{
 		Type:        "string",
-		Description: "Integer mobile protocol revision. Required for outpost-mobile (unless supplied via X-Outpost-Mobile-Protocol) and checked before token validation; optional for desktop and MCP clients.",
+		Description: "Integer mobile protocol revision. Enforced pre-auth when present and required for outpost-mobile before token validation (unless supplied via X-Outpost-Mobile-Protocol).",
 	}
 	oauthTokenBody.Content["application/x-www-form-urlencoded"].Schema.Properties[ParamDriveProtocolRevision] = &huma.Schema{
 		Type:        "string",
-		Description: "Integer Outpost Drive protocol revision. Required for outpost-drive (unless supplied via X-Outpost-Drive-Protocol) and checked before token validation.",
+		Description: "Integer Outpost Drive protocol revision. Enforced pre-auth when present and required for outpost-drive before token validation (unless supplied via X-Outpost-Drive-Protocol).",
 	}
 	oas.AddOperation(&huma.Operation{
 		OperationID: "oauthToken", Method: http.MethodPost, Path: auth.OAuthTokenPath, Tags: []string{"OAuth"},
 		Summary: "Exchange an authorization code or rotate a refresh token",
 		Parameters: []*huma.Param{
-			authHeader(HeaderMobileProtocolRevision, "Integer mobile protocol revision header. Enforced for outpost-mobile before token validation (unless supplied via mobile_protocol_revision); optional for desktop and MCP clients.", false),
+			authHeader(HeaderMobileProtocolRevision, "Integer mobile protocol revision header. Enforced pre-auth when present and required for outpost-mobile before token validation (unless supplied via mobile_protocol_revision).", false),
 			authHeader(HeaderDriveProtocolRevision, "Integer Outpost Drive protocol revision header. Enforced pre-auth when present and required for outpost-drive before token validation (unless supplied via drive_protocol_revision).", false),
 		},
 		RequestBody: oauthTokenBody,

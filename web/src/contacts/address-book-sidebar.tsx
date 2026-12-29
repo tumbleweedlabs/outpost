@@ -24,6 +24,7 @@ import { syncConnectionsKey } from '../settings/sync-queries';
 import type { AddressBook } from './contact-bulk-dialog';
 import { bookDropKey, type ContactDropController } from './contact-drag';
 import { ContactGroupSidebar } from './contact-groups';
+import { addressBookScopedQueryKeys } from './contacts-types';
 import { useHeldCount } from './held-deletes';
 
 type BookDialog = { kind: 'create' } | { kind: 'rename' | 'delete'; book: AddressBook };
@@ -50,6 +51,9 @@ export function AddressBookSidebar({
   selectTrash,
   addMembers,
   created,
+  deleting,
+  deleteFailed,
+  restored,
   deleted,
 }: {
   userID: string;
@@ -69,6 +73,9 @@ export function AddressBookSidebar({
   selectTrash: () => void;
   addMembers: (groupID: string) => void;
   created: (bookID: string) => void;
+  deleting?: (bookID: string) => void;
+  deleteFailed?: (bookID: string) => void;
+  restored?: (bookID: string) => void;
   deleted: (bookID: string) => void;
 }) {
   const navRef = useRef<HTMLElement>(null);
@@ -122,14 +129,17 @@ export function AddressBookSidebar({
           params: { path: { id: book.id } },
         }),
       ),
-    onSuccess: async (_, book) => {
-      setDialog(undefined);
-      // Drop the trashed Address Book from the cached books list and remove its
-      // scoped queries before invalidating so still-mounted hooks never refetch
-      // /address-books/{id}/contacts|index|groups -> 404 before switching books.
-      cache.setQueryData<
-        InfiniteData<{ items?: AddressBook[] | null; next_cursor?: string | null }>
-      >([...root, 'books'], (prev) => {
+    onMutate: async (book) => {
+      // Detach the Address Book and cancel/remove its scoped queries BEFORE
+      // sending DELETE so SSE contact/group/book delete events arriving while
+      // the request is in flight never refetch /address-books/{id}/* or
+      // /contacts/{id}/groups -> 404.
+      type BooksInfinite = InfiniteData<{
+        items?: AddressBook[] | null;
+        next_cursor?: string | null;
+      }>;
+      const prevBooks = cache.getQueryData<BooksInfinite>([...root, 'books']);
+      cache.setQueryData<BooksInfinite>([...root, 'books'], (prev) => {
         if (!prev) return prev;
         return {
           ...prev,
@@ -139,19 +149,32 @@ export function AddressBookSidebar({
           })),
         };
       });
-      void cache.cancelQueries({ queryKey: [...root, 'list', book.id] });
-      void cache.cancelQueries({ queryKey: [...root, 'groups', book.id] });
-      void cache.cancelQueries({ queryKey: [...root, 'memberships', book.id] });
-      cache.removeQueries({ queryKey: [...root, 'list', book.id] });
-      cache.removeQueries({ queryKey: [...root, 'groups', book.id] });
-      cache.removeQueries({ queryKey: [...root, 'memberships', book.id] });
-      deleted(book.id);
+      deleting?.(book.id);
+      const scopedKeys = addressBookScopedQueryKeys(userID, book.id);
+      await Promise.all(scopedKeys.map((queryKey) => cache.cancelQueries({ queryKey })));
+      for (const queryKey of scopedKeys) {
+        cache.removeQueries({ queryKey });
+      }
+      return { prevBooks };
+    },
+    onError: (_error, book, context) => {
+      if (context?.prevBooks !== undefined) {
+        cache.setQueryData([...root, 'books'], context.prevBooks);
+      }
+      deleteFailed?.(book.id);
+    },
+    onSuccess: async (_, book) => {
+      setDialog(undefined);
+      for (const queryKey of addressBookScopedQueryKeys(userID, book.id)) {
+        cache.removeQueries({ queryKey });
+      }
       await Promise.all([
         cache.invalidateQueries({ queryKey: [...root, 'books'] }),
         cache.invalidateQueries({ queryKey: [...root, 'trash-books'] }),
         cache.invalidateQueries({ queryKey: [...root, 'trash'] }),
         cache.invalidateQueries({ queryKey: [...root, 'search'] }),
       ]);
+      deleted(book.id);
       showToast({
         ...formatSingleTrashToast(book.name, 'address book'),
         action: {
@@ -164,6 +187,7 @@ export function AddressBookSidebar({
                     params: { path: { id: book.id } },
                   }),
                 );
+                restored?.(book.id);
                 await cache.invalidateQueries({ queryKey: root });
               } catch (failure) {
                 showToast({

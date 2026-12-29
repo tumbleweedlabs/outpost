@@ -44,6 +44,14 @@ export function contactsQueryRoot(userID: string): readonly ['contacts', string]
   return ['contacts', userID] as const;
 }
 
+export function addressBookScopedQueryKeys(userID: string, bookID: string) {
+  return [
+    ['contacts', userID, 'list', bookID] as const,
+    ['contacts', userID, 'groups', bookID] as const,
+    ['contacts', userID, 'memberships', bookID] as const,
+  ] as const;
+}
+
 export function isStale(error: Error | null): boolean {
   return error instanceof APIError && error.status === 412;
 }

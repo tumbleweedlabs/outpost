@@ -1268,7 +1268,7 @@ test_shared_plumbing_and_unmapped_paths_fail_closed() {
         "internal/httpapi/drive_files.go|false|false|true|true" \
         "internal/httpapi/devices_list.go|false|false|true|true" \
         "internal/httpapi/oauth_token.go|false|false|true|true" \
-        "internal/httpapi/mobile_protocol.go|false|false|true|true" \
+        "internal/httpapi/client_protocol.go|false|false|true|true" \
         "internal/httpapi/shares_public.go|false|false|true|true" \
         "internal/httpapi/meta.go|false|false|true|true" \
         "internal/httpapi/preferences.go|false|false|true|true" \

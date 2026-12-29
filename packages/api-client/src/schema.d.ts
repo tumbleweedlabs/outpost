@@ -11409,6 +11409,8 @@ export interface components {
             is_read: boolean;
             /** @description Normalized RFC 2919 List-Id header when present on the message. */
             list_id?: string;
+            /** @description True when the message may carry a calendar invitation (a text/calendar or .ics part, or unknown MIME structure). */
+            may_have_invitation?: boolean;
             message_id?: string;
             /** @description When the message was pinned inside Outpost (empty when not pinned). */
             pinned_at?: string;
@@ -48504,13 +48506,13 @@ export interface operations {
                 device_platform?: string;
                 /** @description Optional client app version string. */
                 app_version?: string;
-                /** @description Integer mobile protocol revision. Required for outpost-mobile (unless supplied via X-Outpost-Mobile-Protocol); optional for desktop, web, and MCP clients. */
+                /** @description Integer mobile protocol revision. Required for outpost-mobile (unless supplied via X-Outpost-Mobile-Protocol); checked pre-auth when present. */
                 mobile_protocol_revision?: string;
                 /** @description Integer Outpost Drive protocol revision. Required for outpost-drive (unless supplied via X-Outpost-Drive-Protocol); checked pre-auth when present. */
                 drive_protocol_revision?: string;
             };
             header?: {
-                /** @description Optional integer mobile protocol revision header. Enforced for outpost-mobile when mobile_protocol_revision is omitted. */
+                /** @description Optional integer mobile protocol revision header. Enforced pre-auth when present and required for outpost-mobile. */
                 "X-Outpost-Mobile-Protocol"?: string;
                 /** @description Optional integer Outpost Drive protocol revision header. Enforced pre-auth when present and required for outpost-drive. */
                 "X-Outpost-Drive-Protocol"?: string;
@@ -49189,7 +49191,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Integer mobile protocol revision header. Enforced for outpost-mobile before token validation (unless supplied via mobile_protocol_revision); optional for desktop and MCP clients. */
+                /** @description Integer mobile protocol revision header. Enforced pre-auth when present and required for outpost-mobile before token validation (unless supplied via mobile_protocol_revision). */
                 "X-Outpost-Mobile-Protocol"?: string;
                 /** @description Integer Outpost Drive protocol revision header. Enforced pre-auth when present and required for outpost-drive before token validation (unless supplied via drive_protocol_revision). */
                 "X-Outpost-Drive-Protocol"?: string;
@@ -49208,10 +49210,10 @@ export interface operations {
                     code_verifier?: string;
                     device_name?: string;
                     device_platform?: string;
-                    /** @description Integer Outpost Drive protocol revision. Required for outpost-drive (unless supplied via X-Outpost-Drive-Protocol) and checked before token validation. */
+                    /** @description Integer Outpost Drive protocol revision. Enforced pre-auth when present and required for outpost-drive before token validation (unless supplied via X-Outpost-Drive-Protocol). */
                     drive_protocol_revision?: string;
                     grant_type: string;
-                    /** @description Integer mobile protocol revision. Required for outpost-mobile (unless supplied via X-Outpost-Mobile-Protocol) and checked before token validation; optional for desktop and MCP clients. */
+                    /** @description Integer mobile protocol revision. Enforced pre-auth when present and required for outpost-mobile before token validation (unless supplied via X-Outpost-Mobile-Protocol). */
                     mobile_protocol_revision?: string;
                     redirect_uri?: string;
                     refresh_token?: string;
