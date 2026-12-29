@@ -3217,7 +3217,10 @@ public final class FileProviderService: @unchecked Sendable {
         return .succeeded(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
       case .scheduled:
         return .retainedOffline
-      case .conflict:
+      case .nameCollision, .versionConflict:
+        // Offline fileCreate omits If-Match so servers emit `.nameCollision`; fall back to
+        // `resolveFileCreateCollision` if a server or stub ever reports `.versionConflict`,
+        // mirroring the simple-upload `409 || 412` path below.
         return try resolveFileCreateCollision(
           mutation: mutation,
           resolvedParent: resolvedParent,
@@ -3226,6 +3229,8 @@ public final class FileProviderService: @unchecked Sendable {
           temporaryDirectoryURL: temporaryDirectoryURL,
           context: context
         )
+      case .storageJobConflict:
+        return .retainedOffline
       case .unauthenticated:
         clearStateIfMobile()
         return .stopUnauthenticated
@@ -4166,31 +4171,41 @@ public final class FileProviderService: @unchecked Sendable {
         protocolRevision: protocolRevision
       )
       let outcome = try backgroundUploader.uploadViaTus(tusRequest, progress: progress)
-      if profile == .drive, case .conflict = outcome {
-        let resolved = try resolveDriveCreateCollision(
+      switch outcome {
+      case .nameCollision:
+        if profile == .drive {
+          let resolved = try resolveDriveCreateCollision(
+            parentId: parentId,
+            fileName: fileName,
+            sourceURL: sourceURL,
+            existingNameHint: nil,
+            mayAlreadyExist: mayAlreadyExist,
+            idempotencyKey: idempotencyKey,
+            temporaryDirectoryURL: temporaryDirectoryURL ?? FileManager.default.temporaryDirectory,
+            context: context
+          )
+          return (resolved.item, nil, resolved.conflictResolution)
+        }
+        throw buildFilenameCollisionError(
           parentId: parentId,
-          fileName: fileName,
-          sourceURL: sourceURL,
+          name: fileName,
           existingNameHint: nil,
-          mayAlreadyExist: mayAlreadyExist,
-          idempotencyKey: idempotencyKey,
-          temporaryDirectoryURL: temporaryDirectoryURL ?? FileManager.default.temporaryDirectory,
           context: context
         )
-        return (resolved.item, nil, resolved.conflictResolution)
+      case .completed, .scheduled, .versionConflict, .storageJobConflict, .unauthenticated, .offline:
+        let handled = try handleTusOutcome(
+          outcome: outcome,
+          fallbackItemId: nil,
+          parentId: parentId,
+          fileName: fileName,
+          byteSize: byteSize,
+          context: context
+        )
+        if handled.tusScheduledTransferId == nil {
+          clearActiveNonHoldConflicts(forItemId: handled.item.itemIdentifier, context: context)
+        }
+        return (handled.item, handled.tusScheduledTransferId, nil)
       }
-      let handled = try handleTusOutcome(
-        outcome: outcome,
-        fallbackItemId: nil,
-        parentId: parentId,
-        fileName: fileName,
-        byteSize: byteSize,
-        context: context
-      )
-      if handled.tusScheduledTransferId == nil {
-        clearActiveNonHoldConflicts(forItemId: handled.item.itemIdentifier, context: context)
-      }
-      return (handled.item, handled.tusScheduledTransferId, nil)
     }
 
     var queryItems = [URLQueryItem(name: "name", value: fileName)]
@@ -4245,7 +4260,7 @@ public final class FileProviderService: @unchecked Sendable {
     return (metadata, nil, nil)
   }
 
-  /// Handles `.drive` create collisions (`409 already_exists` / `tus` `.conflict`):
+  /// Handles `.drive` create collisions (`409 already_exists` / `tus` `.nameCollision`):
   /// 1. Looks up the colliding remote item (case-insensitively in the target folder).
   /// 2. Always auto-heals identical files (via `content_sha256` fast-path or streaming
   ///    64 KiB byte comparison when sizes match), even when `mayAlreadyExist == false`
@@ -4489,7 +4504,7 @@ public final class FileProviderService: @unchecked Sendable {
         )
       }
       switch outcome {
-      case .conflict:
+      case .versionConflict:
         return try resolve412Conflict(
           itemId: itemId,
           parentId: parentId,
@@ -4501,7 +4516,14 @@ public final class FileProviderService: @unchecked Sendable {
           temporaryDirectoryURL: temporaryDirectoryURL,
           context: context
         )
-      default:
+      case .nameCollision:
+        throw buildFilenameCollisionError(
+          parentId: parentId,
+          name: fileName,
+          existingNameHint: nil,
+          context: context
+        )
+      case .completed, .scheduled, .storageJobConflict, .unauthenticated, .offline:
         let handled = try handleTusOutcome(
           outcome: outcome,
           fallbackItemId: itemId,
@@ -5078,8 +5100,19 @@ public final class FileProviderService: @unchecked Sendable {
         ),
         transferId
       )
-    case .conflict(let currentETag):
+    case .versionConflict(let currentETag):
       throw FileProviderError.versionConflict(currentETag: currentETag)
+    case .nameCollision:
+      throw buildFilenameCollisionError(
+        parentId: parentId,
+        name: fileName,
+        existingNameHint: nil,
+        context: context
+      )
+    case .storageJobConflict(let message):
+      throw FileProviderError.serverUnreachable(
+        message.isEmpty ? "Another Drive storage operation is currently running." : message
+      )
     case .unauthenticated:
       try notifyPendingDriveRevocationIfPresent()
       clearStateIfMobile()

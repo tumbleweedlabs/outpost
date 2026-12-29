@@ -556,6 +556,7 @@ impl OfflineWriteEngine {
             name,
             local_path,
             expected_etag,
+            base_content_sha256,
         } = self.resolve_item_context(&item_id, &all_ops)?;
         let op_id = new_op_id();
         let (rel_staged, sha256_hex) = self.stage_payload_bytes(&op_id, bytes)?;
@@ -574,6 +575,7 @@ impl OfflineWriteEngine {
             local_path,
             local_sha256: Some(sha256_hex),
             local_size_bytes: Some(bytes.len() as u64),
+            base_content_sha256,
             ..Default::default()
         };
         let (stored, _dropped) = self.storage.atomic_commit_edit_and_drop_queued_temp(
@@ -719,6 +721,7 @@ impl OfflineWriteEngine {
         let ItemContext {
             parent_id,
             expected_etag,
+            base_content_sha256,
             ..
         } = self.resolve_item_context(&item_id, &all_ops)?;
         let new_local_path = self.compute_child_path(parent_id.as_deref(), &new_name)?;
@@ -742,6 +745,7 @@ impl OfflineWriteEngine {
             state: STATE_QUEUED.to_string(),
             name: Some(new_name),
             local_path: Some(new_local_path),
+            base_content_sha256: if is_folder { None } else { base_content_sha256 },
             ..Default::default()
         };
         self.storage.upsert_pending_change(&record)?;
@@ -766,6 +770,7 @@ impl OfflineWriteEngine {
             parent_id: old_parent_id,
             name,
             expected_etag,
+            base_content_sha256,
             ..
         } = self.resolve_item_context(&item_id, &all_ops)?;
         let new_local_path = match name.as_deref() {
@@ -794,6 +799,7 @@ impl OfflineWriteEngine {
             state: STATE_QUEUED.to_string(),
             name,
             local_path: new_local_path,
+            base_content_sha256: if is_folder { None } else { base_content_sha256 },
             ..Default::default()
         };
         self.storage.upsert_pending_change(&record)?;
@@ -867,6 +873,7 @@ impl OfflineWriteEngine {
             name,
             local_path,
             expected_etag,
+            base_content_sha256,
         } = self.resolve_item_context(&item_id, &all_ops)?;
         let is_folder = self.is_item_folder(&item_id, &all_ops)?;
         let op_id = new_op_id();
@@ -883,6 +890,7 @@ impl OfflineWriteEngine {
             name,
             local_path,
             trash_impact_confirmed: false,
+            base_content_sha256: if is_folder { None } else { base_content_sha256 },
             ..Default::default()
         };
         self.storage.upsert_pending_change(&record)?;
@@ -1219,7 +1227,7 @@ impl OfflineWriteEngine {
             OP_EDIT => self.replay_edit_file(access_token, op.clone(), false).await,
             OP_RENAME => self.replay_rename(access_token, op.clone(), false).await,
             OP_MOVE => self.replay_move(access_token, op.clone(), false).await,
-            OP_TRASH => self.replay_trash(access_token, op.clone()).await,
+            OP_TRASH => self.replay_trash(access_token, op.clone(), true).await,
             other => Err(DriveError::InvalidConfig(format!(
                 "unsupported pending change operation: {other:?}"
             ))),
@@ -1430,7 +1438,7 @@ impl OfflineWriteEngine {
     async fn replay_edit_file(
         &self,
         access_token: &str,
-        op: PendingChangeRecord,
+        mut op: PendingChangeRecord,
         rebase_all_for_item: bool,
     ) -> Result<ReplayStepOutcome> {
         let item_id = op.item_id.clone().ok_or_else(|| {
@@ -1450,109 +1458,156 @@ impl OfflineWriteEngine {
             })?
             .len();
 
-        let cached = self.storage.get_remote_item(&item_id)?;
-        let parent_id = cached
-            .as_ref()
-            .map(|r| normalize_optional_id(Some(r.parent_id.as_str())))
-            .unwrap_or_else(|| op.parent_id.clone());
-        let name = cached
-            .as_ref()
-            .map(|r| r.name.clone())
-            .or_else(|| op.name.clone())
-            .ok_or_else(|| {
-                DriveError::InvalidConfig(format!("edit op {} cannot resolve filename", op.id))
-            })?;
+        loop {
+            let cached = self.storage.get_remote_item(&item_id)?;
+            let parent_id = cached
+                .as_ref()
+                .map(|r| normalize_optional_id(Some(r.parent_id.as_str())))
+                .unwrap_or_else(|| op.parent_id.clone());
+            let name = cached
+                .as_ref()
+                .map(|r| r.name.clone())
+                .or_else(|| op.name.clone())
+                .ok_or_else(|| {
+                    DriveError::InvalidConfig(format!("edit op {} cannot resolve filename", op.id))
+                })?;
 
-        // NEVER borrow a potentially-updated cached write_etag when an edit has no recorded
-        // baseline: route through conflict detection (which self-heals on identical SHA/bytes
-        // or holds a genuine conflict rather than silently clobbering another device's edit).
-        let Some(expected_etag) = op.expected_write_etag.clone().filter(|s| !s.is_empty()) else {
-            return self
-                .handle_edit_version_conflict(
+            // NEVER borrow a potentially-updated cached write_etag when an edit has no recorded
+            // baseline: route through conflict detection (which self-heals on identical SHA/bytes
+            // or holds a genuine conflict rather than silently clobbering another device's edit).
+            let Some(expected_etag) = op.expected_write_etag.clone().filter(|s| !s.is_empty())
+            else {
+                return match self
+                    .handle_edit_version_conflict(
+                        access_token,
+                        op,
+                        &item_id,
+                        None,
+                        &staged_abs,
+                        "missing baseline write_etag for offline edit",
+                        false,
+                    )
+                    .await?
+                {
+                    EditConflictDecision::Outcome(outcome) => Ok(outcome),
+                    EditConflictDecision::Recovered(_) => Err(DriveError::StorageDb(
+                        "unexpected path-ETag recovery when recovery is disabled".to_string(),
+                    )),
+                };
+            };
+
+            let upload_res = self
+                .upload_staged_file(
                     access_token,
-                    op,
-                    &item_id,
-                    None,
+                    &op,
+                    parent_id.as_deref(),
+                    &name,
                     &staged_abs,
-                    "missing baseline write_etag for offline edit",
+                    file_size,
+                    UploadCollisionPolicy::Replace,
+                    Some(expected_etag.as_str()),
+                    true,
                 )
                 .await;
-        };
 
-        let upload_res = self
-            .upload_staged_file(
-                access_token,
-                &op,
-                parent_id.as_deref(),
-                &name,
-                &staged_abs,
-                file_size,
-                UploadCollisionPolicy::Replace,
-                Some(expected_etag.as_str()),
-                true,
-            )
-            .await;
-
-        match upload_res {
-            Ok(UploadExecution::Partial {
-                tus_upload_id,
-                offset,
-                total_bytes,
-            }) => Ok(ReplayStepOutcome::PartialUpload {
-                op_id: op.id,
-                tus_upload_id,
-                offset,
-                total_bytes,
-            }),
-            Ok(UploadExecution::Committed {
-                item,
-                committed_etag,
-                used_tus,
-            }) => {
-                let chain_etag = committed_etag.or_else(|| item.write_etag.clone());
-                self.storage.upsert_remote_item(&item, None)?;
-                self.content_store.on_remote_item_updated(&item)?;
-                self.storage.complete_pending_change_and_chain_with_rebase(
-                    &op.id,
-                    None,
-                    Some(&item.id),
-                    Some(expected_etag.as_str()),
-                    chain_etag.as_deref(),
-                    rebase_all_for_item,
-                )?;
-                let _ = self.sync_offline_copy_after_upload(&item, &staged_abs);
-                let _ = self.remove_durable_rel_file(&staged_rel);
-                Ok(ReplayStepOutcome::Completed {
-                    op_id: op.id,
-                    op: op.op,
-                    item_id: Some(item.id),
-                    new_write_etag: chain_etag,
+            match upload_res {
+                Ok(UploadExecution::Partial {
+                    tus_upload_id,
+                    offset,
+                    total_bytes,
+                }) => {
+                    return Ok(ReplayStepOutcome::PartialUpload {
+                        op_id: op.id,
+                        tus_upload_id,
+                        offset,
+                        total_bytes,
+                    });
+                }
+                Ok(UploadExecution::Committed {
+                    item,
+                    committed_etag,
                     used_tus,
-                    waited_job_id: None,
-                })
+                }) => {
+                    let chain_etag = committed_etag.or_else(|| item.write_etag.clone());
+                    let rebased_sha = item
+                        .content_sha256
+                        .as_deref()
+                        .or(op.local_sha256.as_deref());
+                    self.storage.upsert_remote_item(&item, None)?;
+                    self.content_store.on_remote_item_updated(&item)?;
+                    self.storage.complete_pending_change_and_chain_with_rebase(
+                        &op.id,
+                        None,
+                        Some(&item.id),
+                        Some(expected_etag.as_str()),
+                        chain_etag.as_deref(),
+                        rebase_all_for_item,
+                        rebased_sha,
+                    )?;
+                    let _ = self.sync_offline_copy_after_upload(&item, &staged_abs);
+                    let _ = self.remove_durable_rel_file(&staged_rel);
+                    return Ok(ReplayStepOutcome::Completed {
+                        op_id: op.id,
+                        op: op.op,
+                        item_id: Some(item.id),
+                        new_write_etag: chain_etag,
+                        used_tus,
+                        waited_job_id: None,
+                    });
+                }
+                Err(DriveError::VersionConflict { message, .. }) => {
+                    match self
+                        .handle_edit_version_conflict(
+                            access_token,
+                            op,
+                            &item_id,
+                            Some(expected_etag.as_str()),
+                            &staged_abs,
+                            &message,
+                            !rebase_all_for_item,
+                        )
+                        .await?
+                    {
+                        EditConflictDecision::Outcome(outcome) => return Ok(outcome),
+                        EditConflictDecision::Recovered(recovered_op) => {
+                            op = recovered_op;
+                            continue;
+                        }
+                    }
+                }
+                Err(DriveError::NameConflict { message, .. }) => {
+                    match self
+                        .handle_edit_version_conflict(
+                            access_token,
+                            op,
+                            &item_id,
+                            Some(expected_etag.as_str()),
+                            &staged_abs,
+                            &message,
+                            false,
+                        )
+                        .await?
+                    {
+                        EditConflictDecision::Outcome(outcome) => return Ok(outcome),
+                        EditConflictDecision::Recovered(_) => {
+                            return Err(DriveError::StorageDb(
+                                "unexpected path-ETag recovery when recovery is disabled"
+                                    .to_string(),
+                            ));
+                        }
+                    }
+                }
+                Err(DriveError::ItemNotFound { .. }) => {
+                    let conflict = self
+                        .hold_edit_vs_remote_delete_conflict(op, &item_id, parent_id, Some(name))
+                        .await?;
+                    return Ok(ReplayStepOutcome::HeldConflict {
+                        op_id: conflict.pending_change_id.clone().unwrap_or_default(),
+                        conflict,
+                    });
+                }
+                Err(err) => return Err(err),
             }
-            Err(DriveError::VersionConflict { message, .. })
-            | Err(DriveError::NameConflict { message, .. }) => {
-                self.handle_edit_version_conflict(
-                    access_token,
-                    op,
-                    &item_id,
-                    Some(expected_etag.as_str()),
-                    &staged_abs,
-                    &message,
-                )
-                .await
-            }
-            Err(DriveError::ItemNotFound { .. }) => {
-                let conflict = self
-                    .hold_edit_vs_remote_delete_conflict(op, &item_id, parent_id, Some(name))
-                    .await?;
-                Ok(ReplayStepOutcome::HeldConflict {
-                    op_id: conflict.pending_change_id.clone().unwrap_or_default(),
-                    conflict,
-                })
-            }
-            Err(err) => Err(err),
         }
     }
 
@@ -1569,89 +1624,111 @@ impl OfflineWriteEngine {
             DriveError::InvalidConfig(format!("rename op {} missing name", op.id))
         })?;
 
-        for _attempt in 0..=self.config.max_storage_busy_retries {
-            match self
-                .client
-                .rename_drive_item(
-                    access_token,
-                    &item_id,
-                    &new_name,
-                    op.expected_write_etag.as_deref(),
-                    op.idempotency_key.as_deref(),
-                )
-                .await
-            {
-                Ok(DriveMutationOutcome::Immediate(item)) => {
-                    let new_etag = item.write_etag.clone();
-                    self.storage.upsert_remote_item(&item, None)?;
-                    self.storage.complete_pending_change_and_chain_with_rebase(
-                        &op.id,
-                        None,
-                        Some(&item.id),
+        'recovery: loop {
+            for _attempt in 0..=self.config.max_storage_busy_retries {
+                match self
+                    .client
+                    .rename_drive_item(
+                        access_token,
+                        &item_id,
+                        &new_name,
                         op.expected_write_etag.as_deref(),
-                        new_etag.as_deref(),
-                        rebase_all_for_item,
-                    )?;
-                    return Ok(ReplayStepOutcome::Completed {
-                        op_id: op.id,
-                        op: op.op,
-                        item_id: Some(item.id),
-                        new_write_etag: new_etag,
-                        used_tus: false,
-                        waited_job_id: None,
-                    });
+                        op.idempotency_key.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(DriveMutationOutcome::Immediate(item)) => {
+                        let new_etag = item.write_etag.clone();
+                        self.storage.upsert_remote_item(&item, None)?;
+                        self.storage.complete_pending_change_and_chain_with_rebase(
+                            &op.id,
+                            None,
+                            Some(&item.id),
+                            op.expected_write_etag.as_deref(),
+                            new_etag.as_deref(),
+                            rebase_all_for_item,
+                            item.content_sha256.as_deref(),
+                        )?;
+                        return Ok(ReplayStepOutcome::Completed {
+                            op_id: op.id,
+                            op: op.op,
+                            item_id: Some(item.id),
+                            new_write_etag: new_etag,
+                            used_tus: false,
+                            waited_job_id: None,
+                        });
+                    }
+                    Ok(DriveMutationOutcome::AcceptedJob { job_id }) => {
+                        op.active_job_id = Some(job_id.clone());
+                        op.state = STATE_WAITING_JOB.to_string();
+                        self.storage.upsert_pending_change(&op)?;
+                        return self.resume_waiting_s3_job(access_token, op, job_id).await;
+                    }
+                    Err(DriveError::StorageBusy { .. }) => {
+                        self.wait_for_any_active_drive_job(access_token).await?;
+                    }
+                    Err(DriveError::VersionConflict { message, .. }) => {
+                        match self
+                            .handle_metadata_version_conflict(
+                                access_token,
+                                op,
+                                &item_id,
+                                &message,
+                                !rebase_all_for_item,
+                            )
+                            .await?
+                        {
+                            MetadataVersionConflictDecision::Recovered(recovered_op) => {
+                                op = recovered_op;
+                                continue 'recovery;
+                            }
+                            MetadataVersionConflictDecision::Held(conflict) => {
+                                return Ok(ReplayStepOutcome::HeldConflict {
+                                    op_id: conflict.pending_change_id.clone().unwrap_or_default(),
+                                    conflict,
+                                });
+                            }
+                        }
+                    }
+                    Err(DriveError::NameConflict { message, .. }) => {
+                        let conflict = self
+                            .hold_name_collision_conflict(
+                                access_token,
+                                op,
+                                Some(&item_id),
+                                &message,
+                            )
+                            .await?;
+                        return Ok(ReplayStepOutcome::HeldConflict {
+                            op_id: conflict.pending_change_id.clone().unwrap_or_default(),
+                            conflict,
+                        });
+                    }
+                    Err(DriveError::ItemNotFound { .. }) => {
+                        let conflict = self
+                            .hold_edit_vs_remote_delete_conflict(
+                                op.clone(),
+                                &item_id,
+                                op.parent_id.clone(),
+                                op.name.clone(),
+                            )
+                            .await?;
+                        return Ok(ReplayStepOutcome::HeldConflict {
+                            op_id: conflict.pending_change_id.clone().unwrap_or_default(),
+                            conflict,
+                        });
+                    }
+                    Err(err) => return Err(err),
                 }
-                Ok(DriveMutationOutcome::AcceptedJob { job_id }) => {
-                    op.active_job_id = Some(job_id.clone());
-                    op.state = STATE_WAITING_JOB.to_string();
-                    self.storage.upsert_pending_change(&op)?;
-                    return self.resume_waiting_s3_job(access_token, op, job_id).await;
-                }
-                Err(DriveError::StorageBusy { .. }) => {
-                    self.wait_for_any_active_drive_job(access_token).await?;
-                }
-                Err(DriveError::VersionConflict { message, .. }) => {
-                    let conflict = self
-                        .hold_metadata_version_conflict(access_token, op, &item_id, &message)
-                        .await?;
-                    return Ok(ReplayStepOutcome::HeldConflict {
-                        op_id: conflict.pending_change_id.clone().unwrap_or_default(),
-                        conflict,
-                    });
-                }
-                Err(DriveError::NameConflict { message, .. }) => {
-                    let conflict = self
-                        .hold_name_collision_conflict(access_token, op, Some(&item_id), &message)
-                        .await?;
-                    return Ok(ReplayStepOutcome::HeldConflict {
-                        op_id: conflict.pending_change_id.clone().unwrap_or_default(),
-                        conflict,
-                    });
-                }
-                Err(DriveError::ItemNotFound { .. }) => {
-                    let conflict = self
-                        .hold_edit_vs_remote_delete_conflict(
-                            op.clone(),
-                            &item_id,
-                            op.parent_id.clone(),
-                            op.name.clone(),
-                        )
-                        .await?;
-                    return Ok(ReplayStepOutcome::HeldConflict {
-                        op_id: conflict.pending_change_id.clone().unwrap_or_default(),
-                        conflict,
-                    });
-                }
-                Err(err) => return Err(err),
             }
-        }
 
-        Err(DriveError::StorageBusy {
-            message: format!(
-                "S3 storage remained busy after {} waits while renaming {item_id}",
-                self.config.max_storage_busy_retries
-            ),
-        })
+            return Err(DriveError::StorageBusy {
+                message: format!(
+                    "S3 storage remained busy after {} waits while renaming {item_id}",
+                    self.config.max_storage_busy_retries
+                ),
+            });
+        }
     }
 
     async fn replay_move(
@@ -1663,107 +1740,132 @@ impl OfflineWriteEngine {
         let item_id = op.item_id.clone().ok_or_else(|| {
             DriveError::InvalidConfig(format!("move op {} missing item_id", op.id))
         })?;
-        let mut expected = BTreeMap::new();
-        if let Some(etag) = op.expected_write_etag.as_deref().filter(|s| !s.is_empty()) {
-            expected.insert(item_id.clone(), etag.to_string());
-        }
 
-        for _attempt in 0..=self.config.max_storage_busy_retries {
-            match self
-                .client
-                .move_drive_items(
-                    access_token,
-                    op.destination_parent_id.as_deref(),
-                    std::slice::from_ref(&item_id),
-                    &expected,
-                    op.idempotency_key.as_deref(),
-                )
-                .await
-            {
-                Ok(DriveMutationOutcome::Immediate(resp)) => {
-                    let moved = resp
-                        .items
-                        .into_iter()
-                        .find(|i| i.id == item_id)
-                        .or_else(|| self.storage.get_remote_item(&item_id).ok().flatten());
-                    let new_etag = moved.as_ref().and_then(|i| i.write_etag.clone());
-                    if let Some(item) = &moved {
-                        self.storage.upsert_remote_item(item, None)?;
-                    }
-                    self.storage.complete_pending_change_and_chain_with_rebase(
-                        &op.id,
-                        None,
-                        Some(&item_id),
-                        op.expected_write_etag.as_deref(),
-                        new_etag.as_deref(),
-                        rebase_all_for_item,
-                    )?;
-                    return Ok(ReplayStepOutcome::Completed {
-                        op_id: op.id,
-                        op: op.op,
-                        item_id: Some(item_id),
-                        new_write_etag: new_etag,
-                        used_tus: false,
-                        waited_job_id: None,
-                    });
-                }
-                Ok(DriveMutationOutcome::AcceptedJob { job_id }) => {
-                    op.active_job_id = Some(job_id.clone());
-                    op.state = STATE_WAITING_JOB.to_string();
-                    self.storage.upsert_pending_change(&op)?;
-                    return self.resume_waiting_s3_job(access_token, op, job_id).await;
-                }
-                Err(DriveError::StorageBusy { .. }) => {
-                    self.wait_for_any_active_drive_job(access_token).await?;
-                }
-                Err(DriveError::VersionConflict { message, .. }) => {
-                    let conflict = self
-                        .hold_metadata_version_conflict(access_token, op, &item_id, &message)
-                        .await?;
-                    return Ok(ReplayStepOutcome::HeldConflict {
-                        op_id: conflict.pending_change_id.clone().unwrap_or_default(),
-                        conflict,
-                    });
-                }
-                Err(DriveError::NameConflict { message, .. }) => {
-                    let conflict = self
-                        .hold_name_collision_conflict(access_token, op, Some(&item_id), &message)
-                        .await?;
-                    return Ok(ReplayStepOutcome::HeldConflict {
-                        op_id: conflict.pending_change_id.clone().unwrap_or_default(),
-                        conflict,
-                    });
-                }
-                Err(DriveError::ItemNotFound { .. }) => {
-                    let conflict = self
-                        .hold_edit_vs_remote_delete_conflict(
-                            op.clone(),
-                            &item_id,
-                            op.parent_id.clone(),
-                            op.name.clone(),
-                        )
-                        .await?;
-                    return Ok(ReplayStepOutcome::HeldConflict {
-                        op_id: conflict.pending_change_id.clone().unwrap_or_default(),
-                        conflict,
-                    });
-                }
-                Err(err) => return Err(err),
+        'recovery: loop {
+            let mut expected = BTreeMap::new();
+            if let Some(etag) = op.expected_write_etag.as_deref().filter(|s| !s.is_empty()) {
+                expected.insert(item_id.clone(), etag.to_string());
             }
-        }
 
-        Err(DriveError::StorageBusy {
-            message: format!(
-                "S3 storage remained busy after {} waits while moving {item_id}",
-                self.config.max_storage_busy_retries
-            ),
-        })
+            for _attempt in 0..=self.config.max_storage_busy_retries {
+                match self
+                    .client
+                    .move_drive_items(
+                        access_token,
+                        op.destination_parent_id.as_deref(),
+                        std::slice::from_ref(&item_id),
+                        &expected,
+                        op.idempotency_key.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(DriveMutationOutcome::Immediate(resp)) => {
+                        let moved = resp
+                            .items
+                            .into_iter()
+                            .find(|i| i.id == item_id)
+                            .or_else(|| self.storage.get_remote_item(&item_id).ok().flatten());
+                        let new_etag = moved.as_ref().and_then(|i| i.write_etag.clone());
+                        let moved_sha = moved.as_ref().and_then(|i| i.content_sha256.as_deref());
+                        if let Some(item) = &moved {
+                            self.storage.upsert_remote_item(item, None)?;
+                        }
+                        self.storage.complete_pending_change_and_chain_with_rebase(
+                            &op.id,
+                            None,
+                            Some(&item_id),
+                            op.expected_write_etag.as_deref(),
+                            new_etag.as_deref(),
+                            rebase_all_for_item,
+                            moved_sha,
+                        )?;
+                        return Ok(ReplayStepOutcome::Completed {
+                            op_id: op.id,
+                            op: op.op,
+                            item_id: Some(item_id),
+                            new_write_etag: new_etag,
+                            used_tus: false,
+                            waited_job_id: None,
+                        });
+                    }
+                    Ok(DriveMutationOutcome::AcceptedJob { job_id }) => {
+                        op.active_job_id = Some(job_id.clone());
+                        op.state = STATE_WAITING_JOB.to_string();
+                        self.storage.upsert_pending_change(&op)?;
+                        return self.resume_waiting_s3_job(access_token, op, job_id).await;
+                    }
+                    Err(DriveError::StorageBusy { .. }) => {
+                        self.wait_for_any_active_drive_job(access_token).await?;
+                    }
+                    Err(DriveError::VersionConflict { message, .. }) => {
+                        match self
+                            .handle_metadata_version_conflict(
+                                access_token,
+                                op,
+                                &item_id,
+                                &message,
+                                !rebase_all_for_item,
+                            )
+                            .await?
+                        {
+                            MetadataVersionConflictDecision::Recovered(recovered_op) => {
+                                op = recovered_op;
+                                continue 'recovery;
+                            }
+                            MetadataVersionConflictDecision::Held(conflict) => {
+                                return Ok(ReplayStepOutcome::HeldConflict {
+                                    op_id: conflict.pending_change_id.clone().unwrap_or_default(),
+                                    conflict,
+                                });
+                            }
+                        }
+                    }
+                    Err(DriveError::NameConflict { message, .. }) => {
+                        let conflict = self
+                            .hold_name_collision_conflict(
+                                access_token,
+                                op,
+                                Some(&item_id),
+                                &message,
+                            )
+                            .await?;
+                        return Ok(ReplayStepOutcome::HeldConflict {
+                            op_id: conflict.pending_change_id.clone().unwrap_or_default(),
+                            conflict,
+                        });
+                    }
+                    Err(DriveError::ItemNotFound { .. }) => {
+                        let conflict = self
+                            .hold_edit_vs_remote_delete_conflict(
+                                op.clone(),
+                                &item_id,
+                                op.parent_id.clone(),
+                                op.name.clone(),
+                            )
+                            .await?;
+                        return Ok(ReplayStepOutcome::HeldConflict {
+                            op_id: conflict.pending_change_id.clone().unwrap_or_default(),
+                            conflict,
+                        });
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+
+            return Err(DriveError::StorageBusy {
+                message: format!(
+                    "S3 storage remained busy after {} waits while moving {item_id}",
+                    self.config.max_storage_busy_retries
+                ),
+            });
+        }
     }
 
     async fn replay_trash(
         &self,
         access_token: &str,
         mut op: PendingChangeRecord,
+        allow_path_etag_recovery: bool,
     ) -> Result<ReplayStepOutcome> {
         let item_id = op.item_id.clone().ok_or_else(|| {
             DriveError::InvalidConfig(format!("trash op {} missing item_id", op.id))
@@ -1841,75 +1943,91 @@ impl OfflineWriteEngine {
             }
         }
 
-        let mut expected = BTreeMap::new();
-        if let Some(etag) = op.expected_write_etag.as_deref().filter(|s| !s.is_empty()) {
-            expected.insert(item_id.clone(), etag.to_string());
-        }
-
-        for _attempt in 0..=self.config.max_storage_busy_retries {
-            match self
-                .client
-                .trash_drive_items(
-                    access_token,
-                    std::slice::from_ref(&item_id),
-                    &expected,
-                    op.idempotency_key.as_deref(),
-                )
-                .await
-            {
-                Ok(DriveMutationOutcome::Immediate(())) => {
-                    self.content_store.on_remote_item_removed(&item_id)?;
-                    let _ = self.storage.delete_remote_item(&item_id, None);
-                    self.storage
-                        .complete_pending_change_and_chain(&op.id, None, None, None, None)?;
-                    return Ok(ReplayStepOutcome::Completed {
-                        op_id: op.id,
-                        op: op.op,
-                        item_id: Some(item_id),
-                        new_write_etag: None,
-                        used_tus: false,
-                        waited_job_id: None,
-                    });
-                }
-                Ok(DriveMutationOutcome::AcceptedJob { job_id }) => {
-                    op.active_job_id = Some(job_id.clone());
-                    op.state = STATE_WAITING_JOB.to_string();
-                    self.storage.upsert_pending_change(&op)?;
-                    return self.resume_waiting_s3_job(access_token, op, job_id).await;
-                }
-                Err(DriveError::StorageBusy { .. }) => {
-                    self.wait_for_any_active_drive_job(access_token).await?;
-                }
-                Err(DriveError::ItemNotFound { .. }) => {
-                    self.content_store.on_remote_item_removed(&item_id)?;
-                    let _ = self.storage.delete_remote_item(&item_id, None);
-                    self.storage
-                        .complete_pending_change_and_chain(&op.id, None, None, None, None)?;
-                    return Ok(ReplayStepOutcome::SelfHealed {
-                        op_id: op.id,
-                        item_id,
-                        reason: "already_removed_remotely".to_string(),
-                    });
-                }
-                Err(DriveError::VersionConflict { message, .. }) => {
-                    let conflict = self
-                        .hold_metadata_version_conflict(access_token, op, &item_id, &message)
-                        .await?;
-                    return Ok(ReplayStepOutcome::HeldConflict {
-                        op_id: conflict.pending_change_id.clone().unwrap_or_default(),
-                        conflict,
-                    });
-                }
-                Err(err) => return Err(err),
+        'recovery: loop {
+            let mut expected = BTreeMap::new();
+            if let Some(etag) = op.expected_write_etag.as_deref().filter(|s| !s.is_empty()) {
+                expected.insert(item_id.clone(), etag.to_string());
             }
-        }
 
-        Err(DriveError::StorageBusy {
-            message: format!(
-                "S3 storage remained busy after {} waits while trashing {item_id}",
-                self.config.max_storage_busy_retries
-            ),
-        })
+            for _attempt in 0..=self.config.max_storage_busy_retries {
+                match self
+                    .client
+                    .trash_drive_items(
+                        access_token,
+                        std::slice::from_ref(&item_id),
+                        &expected,
+                        op.idempotency_key.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(DriveMutationOutcome::Immediate(())) => {
+                        self.content_store.on_remote_item_removed(&item_id)?;
+                        let _ = self.storage.delete_remote_item(&item_id, None);
+                        self.storage
+                            .complete_pending_change_and_chain(&op.id, None, None, None, None)?;
+                        return Ok(ReplayStepOutcome::Completed {
+                            op_id: op.id,
+                            op: op.op,
+                            item_id: Some(item_id),
+                            new_write_etag: None,
+                            used_tus: false,
+                            waited_job_id: None,
+                        });
+                    }
+                    Ok(DriveMutationOutcome::AcceptedJob { job_id }) => {
+                        op.active_job_id = Some(job_id.clone());
+                        op.state = STATE_WAITING_JOB.to_string();
+                        self.storage.upsert_pending_change(&op)?;
+                        return self.resume_waiting_s3_job(access_token, op, job_id).await;
+                    }
+                    Err(DriveError::StorageBusy { .. }) => {
+                        self.wait_for_any_active_drive_job(access_token).await?;
+                    }
+                    Err(DriveError::ItemNotFound { .. }) => {
+                        self.content_store.on_remote_item_removed(&item_id)?;
+                        let _ = self.storage.delete_remote_item(&item_id, None);
+                        self.storage
+                            .complete_pending_change_and_chain(&op.id, None, None, None, None)?;
+                        return Ok(ReplayStepOutcome::SelfHealed {
+                            op_id: op.id,
+                            item_id,
+                            reason: "already_removed_remotely".to_string(),
+                        });
+                    }
+                    Err(DriveError::VersionConflict { message, .. }) => {
+                        match self
+                            .handle_metadata_version_conflict(
+                                access_token,
+                                op,
+                                &item_id,
+                                &message,
+                                allow_path_etag_recovery,
+                            )
+                            .await?
+                        {
+                            MetadataVersionConflictDecision::Recovered(recovered_op) => {
+                                op = recovered_op;
+                                continue 'recovery;
+                            }
+                            MetadataVersionConflictDecision::Held(conflict) => {
+                                return Ok(ReplayStepOutcome::HeldConflict {
+                                    op_id: conflict.pending_change_id.clone().unwrap_or_default(),
+                                    conflict,
+                                });
+                            }
+                        }
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+
+            return Err(DriveError::StorageBusy {
+                message: format!(
+                    "S3 storage remained busy after {} waits while trashing {item_id}",
+                    self.config.max_storage_busy_retries
+                ),
+            });
+        }
     }
 
     async fn resume_waiting_s3_job(
@@ -2584,6 +2702,40 @@ impl OfflineWriteEngine {
         })
     }
 
+    async fn apply_path_etag_recovery(
+        &self,
+        access_token: &str,
+        mut op: PendingChangeRecord,
+        server_item: &RemoteDriveItem,
+        old_expected_etag: Option<&str>,
+        new_etag: &str,
+        update_edit_target: bool,
+    ) -> Result<PendingChangeRecord> {
+        self.storage.upsert_remote_item(server_item, None)?;
+        let persisted_tus_id = self
+            .storage
+            .get_pending_change(&op.id)?
+            .and_then(|row| row.tus_upload_id);
+        let tus_to_cancel = op.tus_upload_id.take().or(persisted_tus_id);
+        if let Some(old_tus) = tus_to_cancel {
+            let _ = self.client.tus_cancel_upload(access_token, &old_tus).await;
+        }
+        op.tus_offset = 0;
+        if update_edit_target {
+            op.parent_id = normalize_optional_id(Some(server_item.parent_id.as_str()));
+            op.name = Some(server_item.name.clone());
+            op.local_path = Some(server_item.path.clone());
+        }
+        op.expected_write_etag = Some(new_etag.to_string());
+        op.path_etag_recovered = true;
+        op.idempotency_key = Some(uuid::Uuid::new_v4().to_string());
+        op.last_error = None;
+        self.storage
+            .record_path_etag_recovery(&op, old_expected_etag, new_etag)?;
+        Ok(op)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn handle_edit_version_conflict(
         &self,
         access_token: &str,
@@ -2592,7 +2744,8 @@ impl OfflineWriteEngine {
         old_expected_etag: Option<&str>,
         staged_abs: &Path,
         message: &str,
-    ) -> Result<ReplayStepOutcome> {
+        allow_path_etag_recovery: bool,
+    ) -> Result<EditConflictDecision> {
         let server_item = match self
             .client
             .get_drive_item(access_token, item_id, self.config.show_hidden)
@@ -2608,10 +2761,12 @@ impl OfflineWriteEngine {
                         op.name.clone(),
                     )
                     .await?;
-                return Ok(ReplayStepOutcome::HeldConflict {
-                    op_id: conflict.pending_change_id.clone().unwrap_or_default(),
-                    conflict,
-                });
+                return Ok(EditConflictDecision::Outcome(
+                    ReplayStepOutcome::HeldConflict {
+                        op_id: conflict.pending_change_id.clone().unwrap_or_default(),
+                        conflict,
+                    },
+                ));
             }
         };
 
@@ -2620,21 +2775,54 @@ impl OfflineWriteEngine {
             None => sha256_file_hex(staged_abs)?,
         };
 
-        // Fast-path self-heal via content_sha256!
+        let recovery_candidate = if allow_path_etag_recovery
+            && !op.path_etag_recovered
+            && old_expected_etag.is_some()
+            && server_item.kind == "file"
+        {
+            match (
+                normalize_sha256(op.base_content_sha256.as_deref()),
+                is_usable_write_etag(server_item.write_etag.as_deref()),
+            ) {
+                (Some(base_sha), Some(new_etag)) => Some((base_sha, new_etag.to_string())),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        // Fast-path self-heal and Local Disk path-ETag recovery via content_sha256!
         if let Some(server_sha) = server_item.content_sha256.as_deref() {
             if server_sha.eq_ignore_ascii_case(&local_sha256) {
-                return self.complete_identical_edit_self_heal(
-                    &op,
-                    &server_item,
-                    old_expected_etag,
-                    staged_abs,
-                    "identical_content_sha256",
-                );
+                return Ok(EditConflictDecision::Outcome(
+                    self.complete_identical_edit_self_heal(
+                        &op,
+                        &server_item,
+                        old_expected_etag,
+                        staged_abs,
+                        "identical_content_sha256",
+                    )?,
+                ));
+            }
+            if let Some((ref base_sha, ref new_etag)) = recovery_candidate {
+                if server_sha.trim().eq_ignore_ascii_case(base_sha) {
+                    let recovered = self
+                        .apply_path_etag_recovery(
+                            access_token,
+                            op,
+                            &server_item,
+                            old_expected_etag,
+                            new_etag,
+                            true,
+                        )
+                        .await?;
+                    return Ok(EditConflictDecision::Recovered(recovered));
+                }
             }
         }
 
-        // Single download serves BOTH byte-comparison self-heal (when content_sha256 is absent)
-        // AND read-only `0444` conflict staging on divergence!
+        // Single download serves byte-comparison self-heal, path-ETag recovery when
+        // content_sha256 is absent, AND read-only `0444` conflict staging on divergence!
         let conflict_id = new_conflict_id();
         let (server_rel, server_sha_downloaded) = self
             .download_server_conflict_copy_or_check(access_token, &server_item.id, &conflict_id)
@@ -2642,13 +2830,34 @@ impl OfflineWriteEngine {
 
         if server_sha_downloaded.eq_ignore_ascii_case(&local_sha256) {
             let _ = self.remove_durable_rel_file(&server_rel);
-            return self.complete_identical_edit_self_heal(
-                &op,
-                &server_item,
-                old_expected_etag,
-                staged_abs,
-                "identical_bytes",
-            );
+            return Ok(EditConflictDecision::Outcome(
+                self.complete_identical_edit_self_heal(
+                    &op,
+                    &server_item,
+                    old_expected_etag,
+                    staged_abs,
+                    "identical_bytes",
+                )?,
+            ));
+        }
+
+        if server_item.content_sha256.is_none() {
+            if let Some((ref base_sha, ref new_etag)) = recovery_candidate {
+                if server_sha_downloaded.eq_ignore_ascii_case(base_sha) {
+                    let _ = self.remove_durable_rel_file(&server_rel);
+                    let recovered = self
+                        .apply_path_etag_recovery(
+                            access_token,
+                            op,
+                            &server_item,
+                            old_expected_etag,
+                            new_etag,
+                            true,
+                        )
+                        .await?;
+                    return Ok(EditConflictDecision::Recovered(recovered));
+                }
+            }
         }
 
         let now = self.clock.now_unix_secs();
@@ -2687,16 +2896,23 @@ impl OfflineWriteEngine {
         op.state = STATE_CONFLICT.to_string();
         op.conflict_id = Some(conflict_id);
         op.last_error = Some(message.to_string());
-        if let Some(old_tus) = op.tus_upload_id.take() {
+        let persisted_tus_id = self
+            .storage
+            .get_pending_change(&op.id)?
+            .and_then(|row| row.tus_upload_id);
+        let tus_to_cancel = op.tus_upload_id.take().or(persisted_tus_id);
+        if let Some(old_tus) = tus_to_cancel {
             let _ = self.client.tus_cancel_upload(access_token, &old_tus).await;
         }
         op.tus_offset = 0;
         self.storage.upsert_pending_change(&op)?;
 
-        Ok(ReplayStepOutcome::HeldConflict {
-            op_id: op.id,
-            conflict,
-        })
+        Ok(EditConflictDecision::Outcome(
+            ReplayStepOutcome::HeldConflict {
+                op_id: op.id,
+                conflict,
+            },
+        ))
     }
 
     async fn handle_create_name_collision(
@@ -2803,7 +3019,12 @@ impl OfflineWriteEngine {
         op.state = STATE_CONFLICT.to_string();
         op.conflict_id = Some(conflict_id);
         op.last_error = Some(message.to_string());
-        if let Some(old_tus) = op.tus_upload_id.take() {
+        let persisted_tus_id = self
+            .storage
+            .get_pending_change(&op.id)?
+            .and_then(|row| row.tus_upload_id);
+        let tus_to_cancel = op.tus_upload_id.take().or(persisted_tus_id);
+        if let Some(old_tus) = tus_to_cancel {
             let _ = self.client.tus_cancel_upload(access_token, &old_tus).await;
         }
         op.tus_offset = 0;
@@ -2818,10 +3039,29 @@ impl OfflineWriteEngine {
     async fn hold_metadata_version_conflict(
         &self,
         access_token: &str,
-        mut op: PendingChangeRecord,
+        op: PendingChangeRecord,
         item_id: &str,
         message: &str,
     ) -> Result<ConflictRecord> {
+        match self
+            .handle_metadata_version_conflict(access_token, op, item_id, message, false)
+            .await?
+        {
+            MetadataVersionConflictDecision::Held(conflict) => Ok(conflict),
+            MetadataVersionConflictDecision::Recovered(_) => Err(DriveError::StorageDb(
+                "unexpected path-ETag recovery when recovery is disabled".to_string(),
+            )),
+        }
+    }
+
+    async fn handle_metadata_version_conflict(
+        &self,
+        access_token: &str,
+        mut op: PendingChangeRecord,
+        item_id: &str,
+        message: &str,
+        allow_path_etag_recovery: bool,
+    ) -> Result<MetadataVersionConflictDecision> {
         let server_item = self
             .client
             .get_drive_item(access_token, item_id, self.config.show_hidden)
@@ -2830,14 +3070,73 @@ impl OfflineWriteEngine {
         let mut server_rel: Option<String> = None;
         let mut downloaded_sha: Option<String> = None;
 
-        if let Some(item) = &server_item {
-            if item.kind == "file" {
-                if let Ok((rel, sha)) = self
-                    .download_server_conflict_copy_or_check(access_token, &item.id, &conflict_id)
-                    .await
-                {
-                    server_rel = Some(rel);
-                    downloaded_sha = Some(sha);
+        if allow_path_etag_recovery && !op.path_etag_recovered {
+            if let (Some(item), Some(old_etag), Some(base_sha)) = (
+                server_item.as_ref().filter(|i| i.kind == "file"),
+                op.expected_write_etag
+                    .clone()
+                    .filter(|s| !s.trim().is_empty()),
+                normalize_sha256(op.base_content_sha256.as_deref()),
+            ) {
+                if let Some(new_etag) = is_usable_write_etag(item.write_etag.as_deref()) {
+                    let remote_sha =
+                        if let Some(s) = normalize_sha256(item.content_sha256.as_deref()) {
+                            Some(s)
+                        } else {
+                            match self
+                                .download_server_conflict_copy_or_check(
+                                    access_token,
+                                    &item.id,
+                                    &conflict_id,
+                                )
+                                .await
+                            {
+                                Ok((rel, sha)) => {
+                                    server_rel = Some(rel);
+                                    downloaded_sha = Some(sha.clone());
+                                    Some(sha)
+                                }
+                                Err(err) if is_transient_replay_error(&err) => return Err(err),
+                                Err(_) => None,
+                            }
+                        };
+                    if remote_sha
+                        .as_deref()
+                        .is_some_and(|sha| sha.eq_ignore_ascii_case(&base_sha))
+                    {
+                        if let Some(rel) = server_rel.as_deref() {
+                            let _ = self.remove_durable_rel_file(rel);
+                        }
+                        let recovered = self
+                            .apply_path_etag_recovery(
+                                access_token,
+                                op,
+                                item,
+                                Some(old_etag.as_str()),
+                                new_etag,
+                                false,
+                            )
+                            .await?;
+                        return Ok(MetadataVersionConflictDecision::Recovered(recovered));
+                    }
+                }
+            }
+        }
+
+        if server_rel.is_none() {
+            if let Some(item) = &server_item {
+                if item.kind == "file" {
+                    if let Ok((rel, sha)) = self
+                        .download_server_conflict_copy_or_check(
+                            access_token,
+                            &item.id,
+                            &conflict_id,
+                        )
+                        .await
+                    {
+                        server_rel = Some(rel);
+                        downloaded_sha = Some(sha);
+                    }
                 }
             }
         }
@@ -2890,7 +3189,7 @@ impl OfflineWriteEngine {
         op.conflict_id = Some(conflict_id);
         op.last_error = Some(message.to_string());
         self.storage.upsert_pending_change(&op)?;
-        Ok(conflict)
+        Ok(MetadataVersionConflictDecision::Held(conflict))
     }
 
     async fn hold_name_collision_conflict(
@@ -3315,15 +3614,19 @@ impl OfflineWriteEngine {
                     }
                 }
             }
-            let own_live_etag = match op.item_id.as_deref() {
-                Some(id) => self
-                    .client
-                    .get_drive_item(access_token, id, self.config.show_hidden)
-                    .await?
-                    .and_then(|i| i.write_etag),
+            let own_live = match op.item_id.as_deref() {
+                Some(id) => {
+                    self.client
+                        .get_drive_item(access_token, id, self.config.show_hidden)
+                        .await?
+                }
                 None => None,
             };
-            op.expected_write_etag = own_live_etag;
+            op.expected_write_etag = own_live.as_ref().and_then(|i| i.write_etag.clone());
+            op.base_content_sha256 = own_live
+                .as_ref()
+                .and_then(|i| normalize_sha256(i.content_sha256.as_deref()));
+            op.path_etag_recovered = false;
             op.state = STATE_QUEUED.to_string();
             op.conflict_id = None;
             op.last_error = None;
@@ -3460,6 +3763,9 @@ impl OfflineWriteEngine {
                         None,
                         chain_etag.as_deref(),
                         true,
+                        item.content_sha256
+                            .as_deref()
+                            .or(op.local_sha256.as_deref()),
                     )?;
                     self.cleanup_conflict_artifacts(conflict)?;
                     let _ = self.remove_durable_rel_file(&staged_rel);
@@ -3551,6 +3857,9 @@ impl OfflineWriteEngine {
                         None,
                         chain_etag.as_deref(),
                         true,
+                        item.content_sha256
+                            .as_deref()
+                            .or(op.local_sha256.as_deref()),
                     )?;
                     self.cleanup_conflict_artifacts(conflict)?;
                     let _ = self.remove_durable_rel_file(&staged_rel);
@@ -3580,6 +3889,8 @@ impl OfflineWriteEngine {
 
         // Case E: Standard KeepMine for version_conflict on edit / rename / move / trash.
         op.expected_write_etag = conflict.server_write_etag.clone();
+        op.base_content_sha256 = normalize_sha256(conflict.server_content_sha256.as_deref());
+        op.path_etag_recovered = false;
         op.state = STATE_QUEUED.to_string();
         op.conflict_id = None;
         op.last_error = None;
@@ -3594,7 +3905,7 @@ impl OfflineWriteEngine {
             OP_EDIT => self.replay_edit_file(access_token, op, true).await?,
             OP_RENAME => self.replay_rename(access_token, op, true).await?,
             OP_MOVE => self.replay_move(access_token, op, true).await?,
-            OP_TRASH => self.replay_trash(access_token, op).await?,
+            OP_TRASH => self.replay_trash(access_token, op, false).await?,
             _ => self.execute_single_op(access_token, op).await?,
         };
         match step {
@@ -3735,6 +4046,11 @@ impl OfflineWriteEngine {
                     .as_deref()
                     .filter(|id| is_local_temp_id(id))
                     .map(|tid| (tid, server_item.id.as_str()));
+                let rebased_sha = server_item.content_sha256.as_deref().or_else(|| {
+                    (conflict.server_write_etag == server_item.write_etag)
+                        .then_some(conflict.server_content_sha256.as_deref())
+                        .flatten()
+                });
                 self.storage.complete_pending_change_and_chain_with_rebase(
                     &op.id,
                     temp_pair,
@@ -3742,6 +4058,7 @@ impl OfflineWriteEngine {
                     op.expected_write_etag.as_deref(),
                     server_item.write_etag.as_deref(),
                     true,
+                    rebased_sha,
                 )?;
             } else {
                 let _ = self.storage.delete_pending_change(&op.id)?;
@@ -3982,6 +4299,7 @@ impl OfflineWriteEngine {
                     op.expected_write_etag.as_deref(),
                     current_item.write_etag.as_deref(),
                     true,
+                    current_item.content_sha256.as_deref(),
                 )?;
                 let server_item = match conflict.server_item_id.as_deref() {
                     Some(sid) => {
@@ -4151,6 +4469,11 @@ impl OfflineWriteEngine {
                     .as_deref()
                     .filter(|id| is_local_temp_id(id))
                     .map(|tid| (tid, conflict_copy.id.as_str()));
+                let rebased_sha = server_item.content_sha256.as_deref().or_else(|| {
+                    (conflict.server_write_etag == server_item.write_etag)
+                        .then_some(conflict.server_content_sha256.as_deref())
+                        .flatten()
+                });
                 self.storage.complete_pending_change_and_chain_with_rebase(
                     &op.id,
                     temp_pair,
@@ -4158,6 +4481,7 @@ impl OfflineWriteEngine {
                     op.expected_write_etag.as_deref(),
                     server_item.write_etag.as_deref(),
                     true,
+                    rebased_sha,
                 )?;
             } else {
                 self.storage.complete_pending_change_and_chain_with_rebase(
@@ -4167,6 +4491,10 @@ impl OfflineWriteEngine {
                     None,
                     conflict_copy.write_etag.as_deref(),
                     true,
+                    conflict_copy
+                        .content_sha256
+                        .as_deref()
+                        .or(chosen_local_sha.as_deref()),
                 )?;
             }
         }
@@ -4609,10 +4937,19 @@ impl OfflineWriteEngine {
         let mut name = remote.as_ref().map(|r| r.name.clone());
         let mut local_path = remote.as_ref().map(|r| r.path.clone());
         let mut expected_etag = remote.as_ref().and_then(|r| r.write_etag.clone());
+        let mut base_content_sha256 = remote
+            .as_ref()
+            .and_then(|r| normalize_sha256(r.content_sha256.as_deref()));
 
-        if expected_etag.is_none() {
+        if expected_etag.is_none() || base_content_sha256.is_none() {
             if let Some(off) = self.storage.get_offline_file(item_id)? {
-                expected_etag = off.write_etag;
+                let etag_matches = expected_etag.is_none() || off.write_etag == expected_etag;
+                if expected_etag.is_none() {
+                    expected_etag = off.write_etag;
+                }
+                if base_content_sha256.is_none() && etag_matches {
+                    base_content_sha256 = normalize_sha256(off.content_sha256.as_deref());
+                }
             }
         }
 
@@ -4621,11 +4958,22 @@ impl OfflineWriteEngine {
                 continue;
             }
             match op.op.as_str() {
-                OP_CREATE_FILE | OP_CREATE_FOLDER => {
+                OP_CREATE_FILE => {
                     parent_id = op.parent_id.clone();
                     name = op.name.clone();
                     local_path = op.local_path.clone();
                     expected_etag = None;
+                    base_content_sha256 = normalize_sha256(op.local_sha256.as_deref());
+                }
+                OP_CREATE_FOLDER => {
+                    parent_id = op.parent_id.clone();
+                    name = op.name.clone();
+                    local_path = op.local_path.clone();
+                    expected_etag = None;
+                    base_content_sha256 = None;
+                }
+                OP_EDIT => {
+                    base_content_sha256 = normalize_sha256(op.local_sha256.as_deref());
                 }
                 OP_RENAME => {
                     name = op.name.clone();
@@ -4648,6 +4996,7 @@ impl OfflineWriteEngine {
             name,
             local_path,
             expected_etag,
+            base_content_sha256,
         })
     }
 
@@ -4705,6 +5054,17 @@ struct ItemContext {
     name: Option<String>,
     local_path: Option<String>,
     expected_etag: Option<String>,
+    base_content_sha256: Option<String>,
+}
+
+enum EditConflictDecision {
+    Outcome(ReplayStepOutcome),
+    Recovered(PendingChangeRecord),
+}
+
+enum MetadataVersionConflictDecision {
+    Recovered(PendingChangeRecord),
+    Held(ConflictRecord),
 }
 
 enum UploadExecution {
@@ -5034,7 +5394,7 @@ fn sanitize_conflict_device_name(raw: Option<&str>) -> String {
     }
     let trimmed = out.trim();
     if trimmed.is_empty() {
-        "this device".to_string()
+        "This device".to_string()
     } else {
         trimmed.to_string()
     }
@@ -5168,6 +5528,19 @@ fn normalize_optional_id(id: Option<&str>) -> Option<String> {
     id.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+fn normalize_sha256(raw: Option<&str>) -> Option<String> {
+    raw.map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+fn is_usable_write_etag(etag: Option<&str>) -> Option<&str> {
+    let trimmed = etag?.trim();
+    if trimmed.is_empty() || trimmed.starts_with("W/") || trimmed.starts_with("w/") {
+        return None;
+    }
+    Some(trimmed)
 }
 
 fn new_op_id() -> String {
@@ -5432,6 +5805,13 @@ mod tests {
             format_conflict_copy_name(".eslintrc.json", Some("Laptop"), "2026-12-23", 0),
             ".eslintrc (Conflict from Laptop 2026-12-23).json"
         );
+        // Absent, empty, whitespace-only, or sanitizing-to-empty device names must fall back to "This device".
+        for absent_or_empty in [None, Some(""), Some("   "), Some("/\\:*?\"<>|\t\n")] {
+            assert_eq!(
+                format_conflict_copy_name("budget.xlsx", absent_or_empty, "2026-12-23", 0),
+                "budget (Conflict from This device 2026-12-23).xlsx"
+            );
+        }
     }
 
     #[test]
@@ -6023,5 +6403,1150 @@ mod tests {
             .expect("earlier failed create must be requeued so subsequent edit is not deadlocked");
         assert_eq!(first.id, created.id);
         assert_eq!(first.state, STATE_QUEUED);
+    }
+
+    #[tokio::test]
+    async fn local_disk_path_etag_shift_recovers_once_and_chains_subsequent_ops() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured_requests = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured_clone = Arc::clone(&captured_requests);
+
+        let v1_sha = sha256_bytes_hex(b"v1-original");
+        let v2_sha = sha256_bytes_hex(b"v2-edited");
+        let v1_sha_srv = v1_sha.clone();
+        let v2_sha_srv = v2_sha.clone();
+
+        tokio::spawn(async move {
+            let responses = vec![
+                // 1. First upload fails with 412 version_conflict after parent folder rename on Local Disk.
+                (
+                    "412 Precondition Failed",
+                    vec![("Content-Type", "application/problem+json")],
+                    r#"{"code":"version_conflict","detail":"etag shifted","etag":"\"etag-new-path\""}"#.to_string(),
+                ),
+                // 2. GET live item shows new path + shifted write_etag, but identical base content_sha256.
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    format!(
+                        r#"{{"id":"itm_1","parent_id":"fld_1","name":"doc.md","kind":"file","size_bytes":11,"path":"RenamedFolder/doc.md","write_etag":"\"etag-new-path\"","content_sha256":"{v1_sha_srv}"}}"#
+                    ),
+                ),
+                // 3. Retried upload with refreshed If-Match and rotated Idempotency-Key succeeds.
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json"), ("ETag", "\"etag-v2\"")],
+                    format!(
+                        r#"{{"id":"itm_1","parent_id":"fld_1","name":"doc.md","kind":"file","size_bytes":9,"path":"RenamedFolder/doc.md","write_etag":"\"etag-v2\"","content_sha256":"{v2_sha_srv}"}}"#
+                    ),
+                ),
+                // 4. Subsequent queued rename receives chained write_etag "etag-v2" and succeeds.
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json"), ("ETag", "\"etag-v3\"")],
+                    format!(
+                        r#"{{"id":"itm_1","parent_id":"fld_1","name":"doc-final.md","kind":"file","size_bytes":9,"path":"RenamedFolder/doc-final.md","write_etag":"\"etag-v3\"","content_sha256":"{v2_sha_srv}"}}"#
+                    ),
+                ),
+            ];
+
+            for (status, headers, body) in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap();
+                captured_clone
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let mut head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    body.len()
+                );
+                for (k, v) in headers {
+                    head.push_str(&format!("{k}: {v}\r\n"));
+                }
+                head.push_str("\r\n");
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(body.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let (_tmp, engine) = make_engine(&format!("http://{addr}"), 1_797_984_000);
+        engine
+            .storage()
+            .replace_remote_tree(
+                &[
+                    sample_folder("fld_1", "", "OldFolder", "OldFolder"),
+                    RemoteDriveItem {
+                        id: "itm_1".to_string(),
+                        parent_id: "fld_1".to_string(),
+                        name: "doc.md".to_string(),
+                        kind: "file".to_string(),
+                        size_bytes: 11,
+                        modified_at: Some("2026-12-22T10:00:00Z".to_string()),
+                        path: "OldFolder/doc.md".to_string(),
+                        mime_type: Some("text/markdown".to_string()),
+                        write_etag: Some("\"etag-old-path\"".to_string()),
+                        content_sha256: Some(v1_sha.clone()),
+                        last_modified_device_name: None,
+                        last_modified_source: None,
+                        starred: false,
+                        hidden: false,
+                    },
+                ],
+                1,
+            )
+            .unwrap();
+
+        let edit_op = engine.queue_edit_file("itm_1", b"v2-edited").unwrap();
+        assert_eq!(
+            edit_op.base_content_sha256.as_deref(),
+            Some(v1_sha.as_str())
+        );
+        assert!(!edit_op.path_etag_recovered);
+
+        let rename_op = engine.queue_rename("itm_1", "doc-final.md").unwrap();
+        assert_eq!(
+            rename_op.base_content_sha256.as_deref(),
+            Some(v2_sha.as_str())
+        );
+
+        let report = engine.replay_all("tok").await.unwrap();
+        assert!(report.stopped_transient_error.is_none());
+        assert!(report.conflicts_held.is_empty());
+        assert!(report.failed.is_empty());
+        assert_eq!(report.completed.len(), 2);
+        assert!(engine.storage().list_pending_changes().unwrap().is_empty());
+        assert!(engine.list_conflicts().unwrap().is_empty());
+
+        let reqs = captured_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 4);
+        assert!(reqs[0]
+            .to_lowercase()
+            .contains("if-match: \"etag-old-path\""));
+        assert!(reqs[2]
+            .to_lowercase()
+            .contains("if-match: \"etag-new-path\""));
+        assert!(reqs[3].to_lowercase().contains("if-match: \"etag-v2\""));
+
+        let extract_idem = |req: &str| -> String {
+            req.lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("idempotency-key")
+                        .then(|| v.trim().to_string())
+                })
+                .unwrap_or_default()
+        };
+        let key1 = extract_idem(&reqs[0]);
+        let key2 = extract_idem(&reqs[2]);
+        assert!(!key1.is_empty());
+        assert!(!key2.is_empty());
+        assert_ne!(
+            key1, key2,
+            "path-ETag recovery must rotate Idempotency-Key before retrying"
+        );
+    }
+
+    #[tokio::test]
+    async fn local_disk_path_etag_shift_one_shot_guard_persists_and_conflicts_on_second_shift() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let request_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count_clone = Arc::clone(&request_count);
+
+        let v1_sha = sha256_bytes_hex(b"v1-original");
+        let v1_sha_srv = v1_sha.clone();
+
+        tokio::spawn(async move {
+            let responses = vec![
+                // 1. Upload #1 -> 412
+                (
+                    "412 Precondition Failed",
+                    vec![("Content-Type", "application/problem+json")],
+                    br#"{"code":"version_conflict","detail":"first shift"}"#.to_vec(),
+                ),
+                // 2. GET live item -> matching base_content_sha256, shifted etag-2 (recovers once!)
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    format!(
+                        r#"{{"id":"itm_1","parent_id":"","name":"doc.md","kind":"file","size_bytes":11,"path":"doc.md","write_etag":"\"etag-2\"","content_sha256":"{v1_sha_srv}"}}"#
+                    )
+                    .into_bytes(),
+                ),
+                // 3. Upload #2 -> 503 transient error to prove path_etag_recovered persists across retry/restart!
+                (
+                    "503 Service Unavailable",
+                    vec![("Content-Type", "application/problem+json")],
+                    br#"{"code":"service_unavailable","detail":"try later"}"#.to_vec(),
+                ),
+                // 4. Upload #3 (next replay pass) -> 412 AGAIN!
+                (
+                    "412 Precondition Failed",
+                    vec![("Content-Type", "application/problem+json")],
+                    br#"{"code":"version_conflict","detail":"second shift"}"#.to_vec(),
+                ),
+                // 5. GET live item -> STILL matching base_content_sha256 with etag-3, MUST NOT recover a 2nd time!
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    format!(
+                        r#"{{"id":"itm_1","parent_id":"","name":"doc.md","kind":"file","size_bytes":11,"path":"doc.md","write_etag":"\"etag-3\"","content_sha256":"{v1_sha_srv}","last_modified_device_name":"Laptop","last_modified_source":"drive"}}"#
+                    )
+                    .into_bytes(),
+                ),
+                // 6. Download server copy for conflict staging.
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/octet-stream")],
+                    b"v1-original".to_vec(),
+                ),
+            ];
+
+            for (status, headers, body) in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let _ = stream.read(&mut buf).await;
+                count_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    body.len()
+                );
+                for (k, v) in headers {
+                    head.push_str(&format!("{k}: {v}\r\n"));
+                }
+                head.push_str("\r\n");
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let url = InstanceUrl::parse(&format!("http://{addr}")).unwrap();
+        let key = AccountKey::new(url.clone(), "usr_guard_reopen").unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+
+        let build_engine = || {
+            let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
+            let content_store: Arc<dyn ContentStore> =
+                Arc::new(LocalContentStore::new(storage.paths().clone()));
+            let client = DriveHttpClient::new(
+                DriveClientConfig::new(url.clone())
+                    .with_device(DeviceMetadata::current("ThinkPad-X1", "0.1.0-test")),
+            )
+            .unwrap();
+            OfflineWriteEngine::with_clock(
+                client,
+                storage,
+                content_store,
+                ReplayConfig::default(),
+                Arc::new(FixedClock(1_797_984_000)),
+            )
+        };
+
+        let edit_op_id = {
+            let engine = build_engine();
+            engine
+                .storage()
+                .replace_remote_tree(
+                    &[RemoteDriveItem {
+                        id: "itm_1".to_string(),
+                        parent_id: String::new(),
+                        name: "doc.md".to_string(),
+                        kind: "file".to_string(),
+                        size_bytes: 11,
+                        modified_at: None,
+                        path: "doc.md".to_string(),
+                        mime_type: None,
+                        write_etag: Some("\"etag-1\"".to_string()),
+                        content_sha256: Some(v1_sha),
+                        last_modified_device_name: None,
+                        last_modified_source: None,
+                        starred: false,
+                        hidden: false,
+                    }],
+                    1,
+                )
+                .unwrap();
+
+            let edit_op = engine.queue_edit_file("itm_1", b"v2-edited").unwrap();
+
+            // Pass 1: recovers once -> persists path_etag_recovered=true + etag-2 -> hits transient 503.
+            let rep1 = engine.replay_all("tok").await.unwrap();
+            assert!(rep1.stopped_transient_error.is_some());
+            let after_pass1 = engine
+                .storage()
+                .get_pending_change(&edit_op.id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(after_pass1.state, STATE_QUEUED);
+            assert!(
+                after_pass1.path_etag_recovered,
+                "one-shot path_etag_recovered guard must persist durably even if retry hits transient error"
+            );
+            assert_eq!(
+                after_pass1.expected_write_etag.as_deref(),
+                Some("\"etag-2\"")
+            );
+            edit_op.id
+        };
+
+        // Reopen AccountStorage + OfflineWriteEngine from disk to prove the guard survives restart!
+        let reopened_engine = build_engine();
+        let outcome = reopened_engine.replay_next("tok").await.unwrap();
+        match outcome {
+            ReplayStepOutcome::HeldConflict { conflict, .. } => {
+                assert_eq!(conflict.reason, CONFLICT_REASON_VERSION);
+                assert_eq!(conflict.server_write_etag.as_deref(), Some("\"etag-3\""));
+            }
+            other => panic!("expected HeldConflict on second path-ETag shift, got {other:?}"),
+        }
+        let persisted = reopened_engine
+            .storage()
+            .get_pending_change(&edit_op_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.state, STATE_CONFLICT);
+        assert!(persisted.path_etag_recovered);
+        assert_eq!(request_count.load(std::sync::atomic::Ordering::SeqCst), 6);
+    }
+
+    #[tokio::test]
+    async fn legacy_v4_pending_change_without_base_sha_skips_path_etag_recovery_and_conflicts() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let v1_sha = sha256_bytes_hex(b"v1-original");
+        let v1_sha_srv = v1_sha.clone();
+        let tmp = tempfile::tempdir().unwrap();
+        let url = InstanceUrl::parse(&format!("http://{addr}")).unwrap();
+        let key = AccountKey::new(url.clone(), "usr_legacy_v4").unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let paths = roots.account_paths(&key);
+        fs::create_dir_all(&paths.data_dir).unwrap();
+        fs::create_dir_all(&paths.staged_dir).unwrap();
+        fs::write(paths.staged_dir.join("pch_v4.bin"), b"v2-local-edit").unwrap();
+
+        // Populate a real v4 durable.sqlite with a pending edit lacking base_content_sha256.
+        {
+            let conn = rusqlite::Connection::open(&paths.durable_db_path).unwrap();
+            let local_sha = sha256_bytes_hex(b"v2-local-edit");
+            conn.execute_batch(&format!(
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL);
+                CREATE TABLE available_offline_marks (item_id TEXT PRIMARY KEY, marked_at INTEGER NOT NULL, recursive INTEGER NOT NULL DEFAULT 1, synced_write_etag TEXT, synced_content_sha256 TEXT);
+                CREATE TABLE offline_files (item_id TEXT PRIMARY KEY, size_bytes INTEGER NOT NULL DEFAULT 0, write_etag TEXT, content_sha256 TEXT, modified_at TEXT, synced_at INTEGER NOT NULL);
+                CREATE TABLE available_offline_exclusions (item_id TEXT PRIMARY KEY, excluded_at INTEGER NOT NULL);
+                CREATE TABLE pending_changes (
+                    id TEXT PRIMARY KEY, item_id TEXT, parent_id TEXT, op TEXT NOT NULL, payload_path TEXT,
+                    expected_write_etag TEXT, idempotency_key TEXT, created_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'queued', last_error TEXT,
+                    seq INTEGER NOT NULL DEFAULT 0, name TEXT, destination_parent_id TEXT, local_path TEXT, local_sha256 TEXT,
+                    local_size_bytes INTEGER, depends_on TEXT, tus_upload_id TEXT, tus_offset INTEGER NOT NULL DEFAULT 0,
+                    active_job_id TEXT, trash_impact_confirmed INTEGER NOT NULL DEFAULT 0, conflict_id TEXT
+                );
+                CREATE TABLE conflicts (
+                    id TEXT PRIMARY KEY, item_id TEXT NOT NULL, local_path TEXT NOT NULL, server_copy_path TEXT,
+                    local_modified_at INTEGER, server_modified_at INTEGER, server_write_etag TEXT, server_content_sha256 TEXT,
+                    server_device_name TEXT, server_source TEXT, reason TEXT NOT NULL, created_at INTEGER NOT NULL,
+                    pending_change_id TEXT UNIQUE, local_copy_path TEXT, local_sha256 TEXT,
+                    active_share_count INTEGER NOT NULL DEFAULT 0, affected_item_count INTEGER NOT NULL DEFAULT 0,
+                    server_name TEXT, server_parent_id TEXT, server_item_id TEXT
+                );
+                CREATE TABLE temp_id_mappings (temp_id TEXT PRIMARY KEY, server_id TEXT NOT NULL, created_at INTEGER NOT NULL);
+                CREATE TABLE account_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO schema_migrations VALUES (1, '0001_initial_durable_schema', 100);
+                INSERT INTO schema_migrations VALUES (2, '0002_offline_files_and_exclusions', 101);
+                INSERT INTO schema_migrations VALUES (3, '0003_pending_changes_causal_and_conflicts', 102);
+                INSERT INTO schema_migrations VALUES (4, '0004_conflicts_keyed_by_pending_change', 103);
+                INSERT INTO account_state VALUES ('instance_url', '{}');
+                INSERT INTO account_state VALUES ('user_id', 'usr_legacy_v4');
+                INSERT INTO pending_changes VALUES (
+                    'pch_v4', 'itm_legacy', NULL, 'edit', 'staged/pch_v4.bin',
+                    '\"etag-old\"', 'idem-v4', 100, 'queued', NULL,
+                    1, 'doc.md', NULL, 'doc.md', '{local_sha}', 13,
+                    NULL, NULL, 0, NULL, 0, NULL
+                );
+                PRAGMA user_version = 4;",
+                url.as_str()
+            ))
+            .unwrap();
+        }
+
+        tokio::spawn(async move {
+            let responses = vec![
+                // 1. Upload returns 412 version_conflict
+                (
+                    "412 Precondition Failed",
+                    vec![("Content-Type", "application/problem+json")],
+                    br#"{"code":"version_conflict","detail":"shifted"}"#.to_vec(),
+                ),
+                // 2. GET returns live item with new etag & v1 sha (legacy row lacks base_content_sha256 -> must NOT recover)
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    format!(
+                        r#"{{"id":"itm_legacy","parent_id":"","name":"doc.md","kind":"file","size_bytes":11,"path":"doc.md","write_etag":"\"etag-shifted\"","content_sha256":"{v1_sha_srv}"}}"#
+                    )
+                    .into_bytes(),
+                ),
+                // 3. Download server copy for normal Sync Conflict staging
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/octet-stream")],
+                    b"v1-original".to_vec(),
+                ),
+            ];
+            for (status, headers, body) in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let _ = stream.read(&mut buf).await;
+                let mut head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    body.len()
+                );
+                for (k, v) in headers {
+                    head.push_str(&format!("{k}: {v}\r\n"));
+                }
+                head.push_str("\r\n");
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
+        let content_store: Arc<dyn ContentStore> =
+            Arc::new(LocalContentStore::new(storage.paths().clone()));
+        let client = DriveHttpClient::new(
+            DriveClientConfig::new(url)
+                .with_device(DeviceMetadata::current("ThinkPad-X1", "0.1.0-test")),
+        )
+        .unwrap();
+        let engine = OfflineWriteEngine::with_clock(
+            client,
+            storage,
+            content_store,
+            ReplayConfig::default(),
+            Arc::new(FixedClock(1_797_984_000)),
+        );
+
+        let migrated = engine
+            .storage()
+            .get_pending_change("pch_v4")
+            .unwrap()
+            .unwrap();
+        assert_eq!(migrated.base_content_sha256, None);
+        assert!(!migrated.path_etag_recovered);
+
+        let outcome = engine.replay_next("tok").await.unwrap();
+        match outcome {
+            ReplayStepOutcome::HeldConflict { conflict, .. } => {
+                assert_eq!(conflict.reason, CONFLICT_REASON_VERSION);
+                assert_eq!(
+                    conflict.server_write_etag.as_deref(),
+                    Some("\"etag-shifted\"")
+                );
+            }
+            other => panic!("expected HeldConflict for legacy v4 row, got {other:?}"),
+        }
+        let after = engine
+            .storage()
+            .get_pending_change("pch_v4")
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.state, STATE_CONFLICT);
+        assert!(!after.path_etag_recovered);
+    }
+
+    #[tokio::test]
+    async fn local_disk_path_etag_shift_recovers_once_for_rename_move_and_trash() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured_requests = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured_clone = Arc::clone(&captured_requests);
+        let v1_sha = sha256_bytes_hex(b"hello");
+        let v1_sha_srv = v1_sha.clone();
+
+        tokio::spawn(async move {
+            let responses = vec![
+                // 0: Rename attempt 1 -> 412
+                (
+                    "412 Precondition Failed",
+                    vec![("Content-Type", "application/problem+json")],
+                    r#"{"code":"version_conflict","detail":"shifted"}"#.to_string(),
+                ),
+                // 1: GET itm_r -> matching base SHA, etag-r2
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    format!(
+                        r#"{{"id":"itm_r","parent_id":"","name":"a.md","kind":"file","size_bytes":5,"path":"a.md","write_etag":"\"etag-r2\"","content_sha256":"{v1_sha_srv}"}}"#
+                    ),
+                ),
+                // 2: Rename attempt 2 -> 200
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    format!(
+                        r#"{{"id":"itm_r","parent_id":"","name":"b.md","kind":"file","size_bytes":5,"path":"b.md","write_etag":"\"etag-r3\"","content_sha256":"{v1_sha_srv}"}}"#
+                    ),
+                ),
+                // 3: Move attempt 1 -> 412
+                (
+                    "412 Precondition Failed",
+                    vec![("Content-Type", "application/problem+json")],
+                    r#"{"code":"version_conflict","detail":"shifted"}"#.to_string(),
+                ),
+                // 4: GET itm_m -> matching base SHA, etag-m2
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    format!(
+                        r#"{{"id":"itm_m","parent_id":"","name":"m.md","kind":"file","size_bytes":5,"path":"m.md","write_etag":"\"etag-m2\"","content_sha256":"{v1_sha_srv}"}}"#
+                    ),
+                ),
+                // 5: Move attempt 2 -> 200
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    format!(
+                        r#"{{"items":[{{"id":"itm_m","parent_id":"fld_dst","name":"m.md","kind":"file","size_bytes":5,"path":"Dest/m.md","write_etag":"\"etag-m3\"","content_sha256":"{v1_sha_srv}"}}]}}"#
+                    ),
+                ),
+                // 6: Trash impact -> 200 (0 shares)
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    r#"{"active_share_count":0,"affected_item_count":1}"#.to_string(),
+                ),
+                // 7: Trash attempt 1 -> 412
+                (
+                    "412 Precondition Failed",
+                    vec![("Content-Type", "application/problem+json")],
+                    r#"{"code":"version_conflict","detail":"shifted"}"#.to_string(),
+                ),
+                // 8: GET itm_t -> matching base SHA, etag-t2
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    format!(
+                        r#"{{"id":"itm_t","parent_id":"","name":"t.md","kind":"file","size_bytes":5,"path":"t.md","write_etag":"\"etag-t2\"","content_sha256":"{v1_sha_srv}"}}"#
+                    ),
+                ),
+                // 9: Trash attempt 2 -> 200
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    r#"{"trashed":1}"#.to_string(),
+                ),
+            ];
+            for (status, headers, body) in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap();
+                captured_clone
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let mut head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    body.len()
+                );
+                for (k, v) in headers {
+                    head.push_str(&format!("{k}: {v}\r\n"));
+                }
+                head.push_str("\r\n");
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(body.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let (_tmp, engine) = make_engine(&format!("http://{addr}"), 1_797_984_000);
+        engine
+            .storage()
+            .replace_remote_tree(
+                &[
+                    sample_folder("fld_dst", "", "Dest", "Dest"),
+                    sample_file("itm_r", "", "a.md", "a.md", "\"etag-r1\""),
+                    sample_file("itm_m", "", "m.md", "m.md", "\"etag-m1\""),
+                    sample_file("itm_t", "", "t.md", "t.md", "\"etag-t1\""),
+                ],
+                1,
+            )
+            .unwrap();
+
+        let _r = engine.queue_rename("itm_r", "b.md").unwrap();
+        let _m = engine.queue_move("itm_m", Some("fld_dst")).unwrap();
+        let _t = engine.queue_trash("itm_t").unwrap().unwrap();
+
+        let report = engine.replay_all("tok").await.unwrap();
+        assert!(report.stopped_transient_error.is_none());
+        assert!(report.conflicts_held.is_empty());
+        assert!(report.failed.is_empty());
+        assert_eq!(report.completed.len(), 3);
+        assert!(engine.storage().list_pending_changes().unwrap().is_empty());
+
+        let extract_idem = |req: &str| -> String {
+            req.lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("idempotency-key")
+                        .then(|| v.trim().to_string())
+                })
+                .unwrap_or_default()
+        };
+        let reqs = captured_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 10);
+
+        // Rename retry: refreshed If-Match + rotated Idempotency-Key.
+        assert!(reqs[0].to_lowercase().contains("if-match: \"etag-r1\""));
+        assert!(reqs[2].to_lowercase().contains("if-match: \"etag-r2\""));
+        assert_ne!(extract_idem(&reqs[0]), extract_idem(&reqs[2]));
+
+        // Move retry: refreshed expected_write_etag in JSON body + rotated Idempotency-Key.
+        assert!(reqs[3].contains("\\\"etag-m1\\\""));
+        assert!(reqs[5].contains("\\\"etag-m2\\\""));
+        assert_ne!(extract_idem(&reqs[3]), extract_idem(&reqs[5]));
+
+        // Trash retry: refreshed expected_write_etag in JSON body + rotated Idempotency-Key.
+        assert!(reqs[7].contains("\\\"etag-t1\\\""));
+        assert!(reqs[9].contains("\\\"etag-t2\\\""));
+        assert_ne!(extract_idem(&reqs[7]), extract_idem(&reqs[9]));
+    }
+
+    #[tokio::test]
+    async fn local_disk_path_etag_recovery_skips_when_server_content_changed_and_preserves_base_sha_across_coalesce(
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let v1_sha = sha256_bytes_hex(b"v1-original");
+        let server_v2_sha = sha256_bytes_hex(b"v2-from-other-device");
+        let server_v2_sha_srv = server_v2_sha.clone();
+
+        tokio::spawn(async move {
+            let responses = vec![
+                (
+                    "412 Precondition Failed",
+                    vec![("Content-Type", "application/problem+json")],
+                    br#"{"code":"version_conflict","detail":"concurrent remote edit"}"#.to_vec(),
+                ),
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    format!(
+                        r#"{{"id":"itm_1","parent_id":"","name":"doc.md","kind":"file","size_bytes":20,"path":"doc.md","write_etag":"\"etag-remote-v2\"","content_sha256":"{server_v2_sha_srv}","last_modified_device_name":"Phone","last_modified_source":"mobile"}}"#
+                    )
+                    .into_bytes(),
+                ),
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/octet-stream")],
+                    b"v2-from-other-device".to_vec(),
+                ),
+            ];
+            for (status, headers, body) in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let _ = stream.read(&mut buf).await;
+                let mut head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    body.len()
+                );
+                for (k, v) in headers {
+                    head.push_str(&format!("{k}: {v}\r\n"));
+                }
+                head.push_str("\r\n");
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let (_tmp, engine) = make_engine(&format!("http://{addr}"), 1_797_984_000);
+        engine
+            .storage()
+            .replace_remote_tree(
+                &[RemoteDriveItem {
+                    id: "itm_1".to_string(),
+                    parent_id: String::new(),
+                    name: "doc.md".to_string(),
+                    kind: "file".to_string(),
+                    size_bytes: 11,
+                    modified_at: None,
+                    path: "doc.md".to_string(),
+                    mime_type: None,
+                    write_etag: Some("\"etag-v1\"".to_string()),
+                    content_sha256: Some(v1_sha.clone()),
+                    last_modified_device_name: None,
+                    last_modified_source: None,
+                    starred: false,
+                    hidden: false,
+                }],
+                1,
+            )
+            .unwrap();
+
+        let first_edit = engine.queue_edit_file("itm_1", b"local-draft-1").unwrap();
+        assert_eq!(
+            first_edit.base_content_sha256.as_deref(),
+            Some(v1_sha.as_str())
+        );
+
+        // Coalescing a second offline edit MUST preserve the original pre-edit base_content_sha256!
+        let coalesced = engine.queue_edit_file("itm_1", b"local-draft-2").unwrap();
+        assert_eq!(coalesced.id, first_edit.id);
+        assert_eq!(
+            coalesced.base_content_sha256.as_deref(),
+            Some(v1_sha.as_str())
+        );
+
+        // Server content changed on another device -> must NOT recover; stages version_conflict!
+        let outcome = engine.replay_next("tok").await.unwrap();
+        match outcome {
+            ReplayStepOutcome::HeldConflict { conflict, .. } => {
+                assert_eq!(conflict.reason, CONFLICT_REASON_VERSION);
+                assert_eq!(
+                    conflict.server_write_etag.as_deref(),
+                    Some("\"etag-remote-v2\"")
+                );
+                assert_eq!(conflict.server_device_name.as_deref(), Some("Phone"));
+            }
+            other => panic!("expected HeldConflict when remote content changed, got {other:?}"),
+        }
+        let persisted = engine
+            .storage()
+            .get_pending_change(&coalesced.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.state, STATE_CONFLICT);
+        assert!(!persisted.path_etag_recovered);
+    }
+
+    #[tokio::test]
+    async fn local_disk_path_etag_recovery_falls_back_to_downloaded_bytes_when_server_omits_sha256()
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let v1_sha = sha256_bytes_hex(b"v1-original");
+
+        tokio::spawn(async move {
+            let responses = vec![
+                (
+                    "412 Precondition Failed",
+                    vec![("Content-Type", "application/problem+json")],
+                    br#"{"code":"version_conflict","detail":"shifted"}"#.to_vec(),
+                ),
+                // Server omits content_sha256 in metadata response.
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    br#"{"id":"itm_1","parent_id":"","name":"doc.md","kind":"file","size_bytes":11,"path":"doc.md","write_etag":"\"etag-shifted\""}"#.to_vec(),
+                ),
+                // Downloaded bytes match base_content_sha256 -> recovers cleanly!
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/octet-stream")],
+                    b"v1-original".to_vec(),
+                ),
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json"), ("ETag", "\"etag-v2\"")],
+                    br#"{"id":"itm_1","parent_id":"","name":"doc.md","kind":"file","size_bytes":9,"path":"doc.md","write_etag":"\"etag-v2\""}"#.to_vec(),
+                ),
+            ];
+            for (status, headers, body) in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let _ = stream.read(&mut buf).await;
+                let mut head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    body.len()
+                );
+                for (k, v) in headers {
+                    head.push_str(&format!("{k}: {v}\r\n"));
+                }
+                head.push_str("\r\n");
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let (_tmp, engine) = make_engine(&format!("http://{addr}"), 1_797_984_000);
+        engine
+            .storage()
+            .replace_remote_tree(
+                &[RemoteDriveItem {
+                    id: "itm_1".to_string(),
+                    parent_id: String::new(),
+                    name: "doc.md".to_string(),
+                    kind: "file".to_string(),
+                    size_bytes: 11,
+                    modified_at: None,
+                    path: "doc.md".to_string(),
+                    mime_type: None,
+                    write_etag: Some("\"etag-v1\"".to_string()),
+                    content_sha256: Some(v1_sha),
+                    last_modified_device_name: None,
+                    last_modified_source: None,
+                    starred: false,
+                    hidden: false,
+                }],
+                1,
+            )
+            .unwrap();
+
+        let _edit = engine.queue_edit_file("itm_1", b"v2-edited").unwrap();
+        let outcome = engine.replay_next("tok").await.unwrap();
+        assert!(matches!(
+            outcome,
+            ReplayStepOutcome::Completed {
+                item_id: Some(ref id),
+                new_write_etag: Some(ref etag),
+                ..
+            } if id == "itm_1" && etag == "\"etag-v2\""
+        ));
+        assert!(engine.list_conflicts().unwrap().is_empty());
+        assert!(engine.storage().list_pending_changes().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_disk_path_etag_shift_recovers_during_tus_upload_and_cancels_abandoned_session() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured_requests = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured_clone = Arc::clone(&captured_requests);
+
+        let v1_sha = sha256_bytes_hex(b"orig-v1!");
+        let v2_sha = sha256_bytes_hex(b"01234567");
+        let v1_sha_srv = v1_sha.clone();
+        let v2_sha_srv = v2_sha.clone();
+
+        tokio::spawn(async move {
+            let responses = vec![
+                // 0: tus POST create session 1 -> 201 upl_old
+                (
+                    "201 Created",
+                    vec![
+                        ("Location", "/api/v1/uploads/upl_old"),
+                        ("Upload-Offset", "0"),
+                        ("Tus-Resumable", "1.0.0"),
+                    ],
+                    String::new(),
+                ),
+                // 1: tus PATCH chunk 1 (4 bytes) -> 204 offset 4
+                (
+                    "204 No Content",
+                    vec![("Upload-Offset", "4"), ("Tus-Resumable", "1.0.0")],
+                    String::new(),
+                ),
+                // 2: tus PATCH final chunk -> 412 version_conflict (parent renamed mid-upload!)
+                (
+                    "412 Precondition Failed",
+                    vec![("Content-Type", "application/problem+json")],
+                    r#"{"code":"version_conflict","detail":"path etag shifted"}"#.to_string(),
+                ),
+                // 3: GET live item -> matching base_content_sha256 with shifted etag-new
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    format!(
+                        r#"{{"id":"itm_tus","parent_id":"","name":"big.bin","kind":"file","size_bytes":8,"path":"big.bin","write_etag":"\"etag-new\"","content_sha256":"{v1_sha_srv}"}}"#
+                    ),
+                ),
+                // 4: DELETE /api/v1/uploads/upl_old (cancel abandoned tus session!)
+                (
+                    "204 No Content",
+                    vec![("Tus-Resumable", "1.0.0")],
+                    String::new(),
+                ),
+                // 5: tus POST create session 2 with refreshed If-Match + rotated Idempotency-Key
+                (
+                    "201 Created",
+                    vec![
+                        ("Location", "/api/v1/uploads/upl_new"),
+                        ("Upload-Offset", "0"),
+                        ("Tus-Resumable", "1.0.0"),
+                    ],
+                    String::new(),
+                ),
+                // 6: tus PATCH chunk 1 -> 204 offset 4
+                (
+                    "204 No Content",
+                    vec![("Upload-Offset", "4"), ("Tus-Resumable", "1.0.0")],
+                    String::new(),
+                ),
+                // 7: tus PATCH final chunk -> 204 committed
+                (
+                    "204 No Content",
+                    vec![
+                        ("Upload-Offset", "8"),
+                        ("X-Outpost-Item-Id", "itm_tus"),
+                        ("ETag", "\"etag-v2\""),
+                        ("Tus-Resumable", "1.0.0"),
+                    ],
+                    String::new(),
+                ),
+                // 8: GET committed item metadata
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    format!(
+                        r#"{{"id":"itm_tus","parent_id":"","name":"big.bin","kind":"file","size_bytes":8,"path":"big.bin","write_etag":"\"etag-v2\"","content_sha256":"{v2_sha_srv}"}}"#
+                    ),
+                ),
+            ];
+            for (status, headers, body) in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap();
+                captured_clone
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let mut head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    body.len()
+                );
+                for (k, v) in headers {
+                    head.push_str(&format!("{k}: {v}\r\n"));
+                }
+                head.push_str("\r\n");
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(body.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let (_tmp, mut engine) = make_engine(&format!("http://{addr}"), 1_797_984_000);
+        engine.set_config(ReplayConfig {
+            simple_upload_max_bytes: 2,
+            tus_chunk_bytes: 4,
+            ..ReplayConfig::default()
+        });
+        engine
+            .storage()
+            .replace_remote_tree(
+                &[RemoteDriveItem {
+                    id: "itm_tus".to_string(),
+                    parent_id: String::new(),
+                    name: "big.bin".to_string(),
+                    kind: "file".to_string(),
+                    size_bytes: 8,
+                    modified_at: None,
+                    path: "big.bin".to_string(),
+                    mime_type: None,
+                    write_etag: Some("\"etag-old\"".to_string()),
+                    content_sha256: Some(v1_sha),
+                    last_modified_device_name: None,
+                    last_modified_source: None,
+                    starred: false,
+                    hidden: false,
+                }],
+                1,
+            )
+            .unwrap();
+
+        let _edit = engine.queue_edit_file("itm_tus", b"01234567").unwrap();
+        let outcome = engine.replay_next("tok").await.unwrap();
+        assert!(matches!(
+            outcome,
+            ReplayStepOutcome::Completed {
+                item_id: Some(ref id),
+                new_write_etag: Some(ref etag),
+                used_tus: true,
+                ..
+            } if id == "itm_tus" && etag == "\"etag-v2\""
+        ));
+        assert!(engine.list_conflicts().unwrap().is_empty());
+        assert!(engine.storage().list_pending_changes().unwrap().is_empty());
+
+        let extract_idem = |req: &str| -> String {
+            req.lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("idempotency-key")
+                        .then(|| v.trim().to_string())
+                })
+                .unwrap_or_default()
+        };
+        let reqs = captured_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 9);
+        assert!(reqs[4].starts_with("DELETE /api/v1/uploads/upl_old "));
+        assert!(reqs[0].to_lowercase().contains("if-match: \"etag-old\""));
+        assert!(reqs[5].to_lowercase().contains("if-match: \"etag-new\""));
+        assert_ne!(extract_idem(&reqs[0]), extract_idem(&reqs[5]));
+    }
+
+    #[tokio::test]
+    async fn keep_mine_refreshes_base_sha256_so_replay_catches_restore_after_transient_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let v1_sha = sha256_bytes_hex(b"v1-original");
+        let v2_server_sha = sha256_bytes_hex(b"v2-server");
+        let v1_sha_srv = v1_sha.clone();
+        let v2_server_sha_srv = v2_server_sha.clone();
+
+        tokio::spawn(async move {
+            let responses = vec![
+                // 0: Initial replay upload -> 412 (server moved to v2)
+                (
+                    "412 Precondition Failed",
+                    vec![("Content-Type", "application/problem+json")],
+                    br#"{"code":"version_conflict","detail":"server updated to v2"}"#.to_vec(),
+                ),
+                // 1: GET item -> v2
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    format!(
+                        r#"{{"id":"itm_1","parent_id":"","name":"doc.md","kind":"file","size_bytes":9,"path":"doc.md","write_etag":"\"etag-v2\"","content_sha256":"{v2_server_sha_srv}"}}"#
+                    )
+                    .into_bytes(),
+                ),
+                // 2: Download server v2 copy for conflict staging
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/octet-stream")],
+                    b"v2-server".to_vec(),
+                ),
+                // 3: KeepMine upload -> transient 503 so op remains queued for next normal replay!
+                (
+                    "503 Service Unavailable",
+                    vec![("Content-Type", "application/problem+json")],
+                    br#"{"code":"service_unavailable","detail":"temporary outage"}"#.to_vec(),
+                ),
+                // 4: Next normal replay -> 412 because another device restored v1!
+                (
+                    "412 Precondition Failed",
+                    vec![("Content-Type", "application/problem+json")],
+                    br#"{"code":"version_conflict","detail":"another device restored v1"}"#
+                        .to_vec(),
+                ),
+                // 5: GET item -> restored v1 (sha(v1) != KeepMine's refreshed base sha(v2) -> MUST NOT recover!)
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/json")],
+                    format!(
+                        r#"{{"id":"itm_1","parent_id":"","name":"doc.md","kind":"file","size_bytes":11,"path":"doc.md","write_etag":"\"etag-v3-restored\"","content_sha256":"{v1_sha_srv}","last_modified_device_name":"iPad","last_modified_source":"mobile"}}"#
+                    )
+                    .into_bytes(),
+                ),
+                // 6: Download restored v1 copy for conflict staging
+                (
+                    "200 OK",
+                    vec![("Content-Type", "application/octet-stream")],
+                    b"v1-original".to_vec(),
+                ),
+            ];
+            for (status, headers, body) in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let _ = stream.read(&mut buf).await;
+                let mut head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    body.len()
+                );
+                for (k, v) in headers {
+                    head.push_str(&format!("{k}: {v}\r\n"));
+                }
+                head.push_str("\r\n");
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let (_tmp, engine) = make_engine(&format!("http://{addr}"), 1_797_984_000);
+        engine
+            .storage()
+            .replace_remote_tree(
+                &[RemoteDriveItem {
+                    id: "itm_1".to_string(),
+                    parent_id: String::new(),
+                    name: "doc.md".to_string(),
+                    kind: "file".to_string(),
+                    size_bytes: 11,
+                    modified_at: None,
+                    path: "doc.md".to_string(),
+                    mime_type: None,
+                    write_etag: Some("\"etag-v1\"".to_string()),
+                    content_sha256: Some(v1_sha),
+                    last_modified_device_name: None,
+                    last_modified_source: None,
+                    starred: false,
+                    hidden: false,
+                }],
+                1,
+            )
+            .unwrap();
+
+        let edit_op = engine.queue_edit_file("itm_1", b"local-mine").unwrap();
+        let conflict = match engine.replay_next("tok").await.unwrap() {
+            ReplayStepOutcome::HeldConflict { conflict, .. } => conflict,
+            other => panic!("expected initial conflict, got {other:?}"),
+        };
+
+        // KeepMine updates expected_write_etag & base_content_sha256 to server v2, then hits 503.
+        let km_err = engine
+            .resolve_conflict("tok", &conflict.id, ConflictResolution::KeepMine)
+            .await
+            .expect_err("KeepMine should surface transient 503");
+        assert!(is_transient_replay_error(&km_err));
+
+        let queued = engine
+            .storage()
+            .get_pending_change(&edit_op.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(queued.state, STATE_QUEUED);
+        assert_eq!(queued.expected_write_etag.as_deref(), Some("\"etag-v2\""));
+        assert_eq!(
+            queued.base_content_sha256.as_deref(),
+            Some(v2_server_sha.as_str())
+        );
+        assert!(!queued.path_etag_recovered);
+
+        // Next normal replay sees another device restored v1 -> must conflict, NOT recover!
+        match engine.replay_next("tok").await.unwrap() {
+            ReplayStepOutcome::HeldConflict { conflict, .. } => {
+                assert_eq!(conflict.reason, CONFLICT_REASON_VERSION);
+                assert_eq!(
+                    conflict.server_write_etag.as_deref(),
+                    Some("\"etag-v3-restored\"")
+                );
+                assert_eq!(conflict.server_device_name.as_deref(), Some("iPad"));
+            }
+            other => panic!("expected HeldConflict after remote v1 restore, got {other:?}"),
+        }
     }
 }

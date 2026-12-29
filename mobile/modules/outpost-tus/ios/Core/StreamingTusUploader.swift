@@ -1430,7 +1430,7 @@ public final class StreamingTusUploader: @unchecked Sendable {
     if response.statusCode == 426 {
       return .appTooOld(message: info.message)
     }
-    if response.statusCode == 412 && info.code != "tus_version_unsupported" {
+    if response.statusCode == 412 && info.code == "version_conflict" {
       let json = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any]
       let currentETag = (json?["current_etag"] as? String)
         ?? (json?["etag"] as? String)
