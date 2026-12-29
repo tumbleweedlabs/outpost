@@ -56,10 +56,37 @@ pub const DEFAULT_TUS_CHUNK_BYTES: usize = 16 * 1024 * 1024;
 
 const DEFAULT_JOB_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_MAX_STORAGE_BUSY_RETRIES: usize = 8;
+const DEFAULT_STORAGE_BUSY_RETRY_DELAY: Duration = Duration::from_millis(250);
+const MAX_STORAGE_BUSY_RETRY_DELAY: Duration = Duration::from_secs(4);
+const MAX_MISSING_JOB_LOOKUPS: usize = 3;
 const MAX_TUS_OFFSET_RECOVERY_RETRIES: usize = 4;
 const MAX_TUS_SESSION_RESTARTS: usize = 1;
 const MAX_CONFLICT_COPY_ATTEMPTS: usize = 100;
 const JOB_STATUS_TIMED_OUT: &str = "timed_out";
+const JOB_STATUS_MISSING: &str = "missing";
+
+/// Computes bounded exponential backoff (`base * 2^min(attempt, 4)`, capped at
+/// `max(base, 4s)`) for `409 storage_job_conflict` busy retries and daemon wakeups.
+/// Returns [`Duration::ZERO`] whenever `base` is zero so unit/contract tests never sleep.
+pub fn compute_storage_busy_backoff(base: Duration, attempt: usize) -> Duration {
+    if base.is_zero() {
+        return Duration::ZERO;
+    }
+    let shift = attempt.min(4) as u32;
+    let cap = MAX_STORAGE_BUSY_RETRY_DELAY.max(base);
+    base.saturating_mul(1u32 << shift).min(cap)
+}
+
+fn is_missing_job_error(err: &DriveError) -> bool {
+    matches!(
+        err,
+        DriveError::ItemNotFound { .. }
+            | DriveError::ApiError {
+                status: 404 | 410,
+                ..
+            }
+    )
+}
 
 /// Returns `true` when `item_id` is a locally allocated temporary ID awaiting server creation.
 pub fn is_local_temp_id(item_id: &str) -> bool {
@@ -95,6 +122,10 @@ pub struct ReplayConfig {
     /// Maximum retries when an S3 mutation returns `409 storage_job_conflict` while waiting
     /// on an existing Workspace S3 job.
     pub max_storage_busy_retries: usize,
+    /// Base backoff delay applied when `409 storage_job_conflict` retries without an active
+    /// Drive job or when the daemon schedules a follow-up wake after a pass skipped busy items.
+    /// Set to [`Duration::ZERO`] in unit/contract tests for zero wall-clock sleeps.
+    pub storage_busy_retry_delay: Duration,
     /// Optional cap on how many `tus` chunks one `replay_next` call uploads before yielding
     /// [`ReplayStepOutcome::PartialUpload`] (primarily used by tests to exercise crash/disconnect
     /// resumption deterministically without sleeps).
@@ -109,6 +140,7 @@ impl Default for ReplayConfig {
             show_hidden: true,
             job_wait_timeout: DEFAULT_JOB_WAIT_TIMEOUT,
             max_storage_busy_retries: DEFAULT_MAX_STORAGE_BUSY_RETRIES,
+            storage_busy_retry_delay: DEFAULT_STORAGE_BUSY_RETRY_DELAY,
             max_tus_chunks_per_step: None,
         }
     }
@@ -213,11 +245,16 @@ pub struct ReplayReport {
     pub partial_uploads: Vec<ReplayStepOutcome>,
     pub conflicts_held: Vec<ConflictRecord>,
     pub trash_impact_held: Vec<ConflictRecord>,
+    /// `Pending Changes` skipped during this pass because S3 returned `409 storage_job_conflict`.
+    /// Each skipped item remains `queued` (preserving its `Idempotency-Key` and never staging
+    /// a Sync Conflict) while unrelated subtrees finish in the same pass; callers such as the
+    /// daemon schedule a follow-up replay wake whenever this list is non-empty.
+    pub skipped_busy: Vec<(String, String)>,
     /// Permanent per-item errors that marked only the affected op `failed` while allowing
     /// independent subtrees to continue.
     pub failed: Vec<(String, String)>,
     /// Populated when the pass stopped early due to a transient error (network drop, 401,
-    /// 429, 5xx, busy timeout, or job-wait timeout) while leaving the op `queued`/`waiting_job`.
+    /// 429, 5xx, or job-wait timeout) while leaving the op `queued`/`waiting_job`.
     pub stopped_transient_error: Option<String>,
 }
 
@@ -904,6 +941,13 @@ impl OfflineWriteEngine {
     /// Returns the next causally runnable `PendingChangeRecord` without blocking
     /// independent subtrees behind a paused conflict, Trash-impact hold, or failed item.
     pub fn next_runnable_op(&self) -> Result<Option<PendingChangeRecord>> {
+        self.next_runnable_op_excluding(&BTreeSet::new())
+    }
+
+    fn next_runnable_op_excluding(
+        &self,
+        skipped_op_ids: &BTreeSet<String>,
+    ) -> Result<Option<PendingChangeRecord>> {
         let ops = self.storage.list_pending_changes()?;
         if ops.is_empty() {
             return Ok(None);
@@ -960,10 +1004,11 @@ impl OfflineWriteEngine {
             }
         }
 
-        Ok(select_next_runnable_op(
+        Ok(select_next_runnable_op_excluding(
             &ops,
             &conflicts,
             &relevant_remote_items,
+            skipped_op_ids,
         ))
     }
 
@@ -978,21 +1023,28 @@ impl OfflineWriteEngine {
 
     /// Drains all currently runnable `Pending Changes` in causal dependency order.
     ///
-    /// - Transient errors (network drop, 401, 429, 5xx, busy timeout, job-wait timeout)
-    ///   leave the op `queued` (or `waiting_job` if an S3 job is active) and stop the pass
-    ///   cleanly so reconnecting resumes without losing any work.
+    /// - `409 storage_job_conflict` skips only the busy item and its dependents (reusing its
+    ///   `Idempotency-Key`, never staging a Sync Conflict) so independent subtrees finish in
+    ///   the same pass, recording skipped items in [`ReplayReport::skipped_busy`].
+    /// - Transient errors (network drop, 401, 429, 5xx other than `trash/impact` 501, or
+    ///   job-wait timeout) leave the op `queued` (or `waiting_job` if an S3 job is active) and
+    ///   stop the pass cleanly so reconnecting resumes without losing any work.
     /// - Permanent per-item errors mark only that op `failed` (with a fresh `Idempotency-Key`
     ///   when retried) while independent subtrees continue syncing.
     pub async fn replay_all(&self, access_token: &str) -> Result<ReplayReport> {
         self.ensure_writable()?;
         let mut report = ReplayReport::default();
+        let mut skipped_busy_op_ids: BTreeSet<String> = BTreeSet::new();
 
         loop {
-            let Some(op) = self.next_runnable_op()? else {
+            let Some(op) = self.next_runnable_op_excluding(&skipped_busy_op_ids)? else {
                 break;
             };
             let op_id = op.id.clone();
-            match self.execute_single_op(access_token, op).await {
+            match self
+                .execute_single_op_with_mode(access_token, op, true)
+                .await
+            {
                 Ok(step @ ReplayStepOutcome::Completed { .. }) => {
                     report.completed.push(step);
                 }
@@ -1016,6 +1068,12 @@ impl OfflineWriteEngine {
                         self.revert_op_after_transient_error(&op_id, &err);
                         return Err(err);
                     }
+                    if matches!(err, DriveError::StorageBusy { .. }) {
+                        self.revert_op_after_transient_error(&op_id, &err);
+                        skipped_busy_op_ids.insert(op_id.clone());
+                        report.skipped_busy.push((op_id, err.to_string()));
+                        continue;
+                    }
                     if is_transient_replay_error(&err) {
                         self.revert_op_after_transient_error(&op_id, &err);
                         report.stopped_transient_error = Some(err.to_string());
@@ -1023,12 +1081,7 @@ impl OfflineWriteEngine {
                     }
                     // Permanent per-item failure: mark ONLY this op failed so independent
                     // subtrees continue syncing.
-                    if let Ok(Some(mut failed_op)) = self.storage.get_pending_change(&op_id) {
-                        failed_op.state = STATE_FAILED.to_string();
-                        failed_op.active_job_id = None;
-                        failed_op.last_error = Some(err.to_string());
-                        let _ = self.storage.upsert_pending_change(&failed_op);
-                    }
+                    let _ = self.park_op_failed(&op_id, &err.to_string(), false);
                     report.failed.push((op_id, err.to_string()));
                 }
             }
@@ -1190,7 +1243,17 @@ impl OfflineWriteEngine {
     async fn execute_single_op(
         &self,
         access_token: &str,
+        op: PendingChangeRecord,
+    ) -> Result<ReplayStepOutcome> {
+        self.execute_single_op_with_mode(access_token, op, false)
+            .await
+    }
+
+    async fn execute_single_op_with_mode(
+        &self,
+        access_token: &str,
         mut op: PendingChangeRecord,
+        yield_on_unlisted_busy: bool,
     ) -> Result<ReplayStepOutcome> {
         // Resume an already-accepted S3 job if the client restarted mid-wait!
         if let Some(job_id) = op.active_job_id.clone() {
@@ -1222,12 +1285,30 @@ impl OfflineWriteEngine {
         }
 
         let res = match op.op.as_str() {
-            OP_CREATE_FOLDER => self.replay_create_folder(access_token, op.clone()).await,
-            OP_CREATE_FILE => self.replay_create_file(access_token, op.clone()).await,
-            OP_EDIT => self.replay_edit_file(access_token, op.clone(), false).await,
-            OP_RENAME => self.replay_rename(access_token, op.clone(), false).await,
-            OP_MOVE => self.replay_move(access_token, op.clone(), false).await,
-            OP_TRASH => self.replay_trash(access_token, op.clone(), true).await,
+            OP_CREATE_FOLDER => {
+                self.replay_create_folder(access_token, op.clone(), yield_on_unlisted_busy)
+                    .await
+            }
+            OP_CREATE_FILE => {
+                self.replay_create_file(access_token, op.clone(), yield_on_unlisted_busy)
+                    .await
+            }
+            OP_EDIT => {
+                self.replay_edit_file(access_token, op.clone(), false, yield_on_unlisted_busy)
+                    .await
+            }
+            OP_RENAME => {
+                self.replay_rename(access_token, op.clone(), false, yield_on_unlisted_busy)
+                    .await
+            }
+            OP_MOVE => {
+                self.replay_move(access_token, op.clone(), false, yield_on_unlisted_busy)
+                    .await
+            }
+            OP_TRASH => {
+                self.replay_trash(access_token, op.clone(), true, yield_on_unlisted_busy)
+                    .await
+            }
             other => Err(DriveError::InvalidConfig(format!(
                 "unsupported pending change operation: {other:?}"
             ))),
@@ -1248,13 +1329,14 @@ impl OfflineWriteEngine {
         &self,
         access_token: &str,
         op: PendingChangeRecord,
+        yield_on_unlisted_busy: bool,
     ) -> Result<ReplayStepOutcome> {
         let name = op.name.as_deref().ok_or_else(|| {
             DriveError::InvalidConfig(format!("create_folder op {} missing name", op.id))
         })?;
         let temp_id = op.item_id.clone();
 
-        for _attempt in 0..=self.config.max_storage_busy_retries {
+        for attempt in 0..=self.config.max_storage_busy_retries {
             match self
                 .client
                 .create_drive_folder_typed(
@@ -1288,8 +1370,14 @@ impl OfflineWriteEngine {
                         waited_job_id: None,
                     });
                 }
-                Err(DriveError::StorageBusy { .. }) => {
-                    self.wait_for_any_active_drive_job(access_token).await?;
+                Err(DriveError::StorageBusy { message }) => {
+                    self.handle_storage_busy_retry(
+                        access_token,
+                        attempt,
+                        message,
+                        yield_on_unlisted_busy,
+                    )
+                    .await?;
                 }
                 Err(DriveError::NameConflict { message, .. }) => {
                     let conflict = self
@@ -1336,6 +1424,7 @@ impl OfflineWriteEngine {
         &self,
         access_token: &str,
         op: PendingChangeRecord,
+        yield_on_unlisted_busy: bool,
     ) -> Result<ReplayStepOutcome> {
         let name = op.name.clone().ok_or_else(|| {
             DriveError::InvalidConfig(format!("create_file op {} missing name", op.id))
@@ -1365,6 +1454,7 @@ impl OfflineWriteEngine {
                 UploadCollisionPolicy::FailIfExists,
                 None,
                 true,
+                yield_on_unlisted_busy,
             )
             .await;
 
@@ -1440,6 +1530,7 @@ impl OfflineWriteEngine {
         access_token: &str,
         mut op: PendingChangeRecord,
         rebase_all_for_item: bool,
+        yield_on_unlisted_busy: bool,
     ) -> Result<ReplayStepOutcome> {
         let item_id = op.item_id.clone().ok_or_else(|| {
             DriveError::InvalidConfig(format!("edit op {} missing item_id", op.id))
@@ -1507,6 +1598,7 @@ impl OfflineWriteEngine {
                     UploadCollisionPolicy::Replace,
                     Some(expected_etag.as_str()),
                     true,
+                    yield_on_unlisted_busy,
                 )
                 .await;
 
@@ -1616,6 +1708,7 @@ impl OfflineWriteEngine {
         access_token: &str,
         mut op: PendingChangeRecord,
         rebase_all_for_item: bool,
+        yield_on_unlisted_busy: bool,
     ) -> Result<ReplayStepOutcome> {
         let item_id = op.item_id.clone().ok_or_else(|| {
             DriveError::InvalidConfig(format!("rename op {} missing item_id", op.id))
@@ -1625,7 +1718,7 @@ impl OfflineWriteEngine {
         })?;
 
         'recovery: loop {
-            for _attempt in 0..=self.config.max_storage_busy_retries {
+            for attempt in 0..=self.config.max_storage_busy_retries {
                 match self
                     .client
                     .rename_drive_item(
@@ -1664,8 +1757,14 @@ impl OfflineWriteEngine {
                         self.storage.upsert_pending_change(&op)?;
                         return self.resume_waiting_s3_job(access_token, op, job_id).await;
                     }
-                    Err(DriveError::StorageBusy { .. }) => {
-                        self.wait_for_any_active_drive_job(access_token).await?;
+                    Err(DriveError::StorageBusy { message }) => {
+                        self.handle_storage_busy_retry(
+                            access_token,
+                            attempt,
+                            message,
+                            yield_on_unlisted_busy,
+                        )
+                        .await?;
                     }
                     Err(DriveError::VersionConflict { message, .. }) => {
                         match self
@@ -1736,6 +1835,7 @@ impl OfflineWriteEngine {
         access_token: &str,
         mut op: PendingChangeRecord,
         rebase_all_for_item: bool,
+        yield_on_unlisted_busy: bool,
     ) -> Result<ReplayStepOutcome> {
         let item_id = op.item_id.clone().ok_or_else(|| {
             DriveError::InvalidConfig(format!("move op {} missing item_id", op.id))
@@ -1747,7 +1847,7 @@ impl OfflineWriteEngine {
                 expected.insert(item_id.clone(), etag.to_string());
             }
 
-            for _attempt in 0..=self.config.max_storage_busy_retries {
+            for attempt in 0..=self.config.max_storage_busy_retries {
                 match self
                     .client
                     .move_drive_items(
@@ -1794,8 +1894,14 @@ impl OfflineWriteEngine {
                         self.storage.upsert_pending_change(&op)?;
                         return self.resume_waiting_s3_job(access_token, op, job_id).await;
                     }
-                    Err(DriveError::StorageBusy { .. }) => {
-                        self.wait_for_any_active_drive_job(access_token).await?;
+                    Err(DriveError::StorageBusy { message }) => {
+                        self.handle_storage_busy_retry(
+                            access_token,
+                            attempt,
+                            message,
+                            yield_on_unlisted_busy,
+                        )
+                        .await?;
                     }
                     Err(DriveError::VersionConflict { message, .. }) => {
                         match self
@@ -1866,12 +1972,14 @@ impl OfflineWriteEngine {
         access_token: &str,
         mut op: PendingChangeRecord,
         allow_path_etag_recovery: bool,
+        yield_on_unlisted_busy: bool,
     ) -> Result<ReplayStepOutcome> {
         let item_id = op.item_id.clone().ok_or_else(|| {
             DriveError::InvalidConfig(format!("trash op {} missing item_id", op.id))
         })?;
 
         // Mandatory preflight check: NEVER silently revoke active Share Links on reconnect!
+        // Adheres to the Spec #1597 fail-closed status table.
         if !op.trash_impact_confirmed {
             match self
                 .client
@@ -1928,18 +2036,74 @@ impl OfflineWriteEngine {
                     });
                 }
                 Ok(_) => {}
-                Err(DriveError::ItemNotFound { .. }) => {
-                    self.content_store.on_remote_item_removed(&item_id)?;
-                    let _ = self.storage.delete_remote_item(&item_id, None);
-                    self.storage
-                        .complete_pending_change_and_chain(&op.id, None, None, None, None)?;
-                    return Ok(ReplayStepOutcome::SelfHealed {
-                        op_id: op.id,
-                        item_id,
-                        reason: "already_removed_remotely".to_string(),
-                    });
+                Err(err) => {
+                    if err.is_protocol_too_old() || matches!(err, DriveError::AccountLocked { .. })
+                    {
+                        return Err(err);
+                    }
+                    // 404 on trash/impact can come from an unknown API route (same 404 not_found
+                    // code as a missing item): ALWAYS verify absence via live GET /api/v1/drive/items/{id}.
+                    if matches!(
+                        err,
+                        DriveError::ItemNotFound { .. } | DriveError::ApiError { status: 404, .. }
+                    ) {
+                        match self.get_drive_item_or_gone(access_token, &item_id).await {
+                            Ok(None) => {
+                                self.content_store.on_remote_item_removed(&item_id)?;
+                                let _ = self.storage.delete_remote_item(&item_id, None);
+                                self.storage.complete_pending_change_and_chain(
+                                    &op.id, None, None, None, None,
+                                )?;
+                                return Ok(ReplayStepOutcome::SelfHealed {
+                                    op_id: op.id,
+                                    item_id,
+                                    reason: "already_removed_remotely".to_string(),
+                                });
+                            }
+                            Ok(Some(_live)) => {
+                                let fail_err = DriveError::InvalidResponse(format!(
+                                    "trash impact preflight returned 404 while item {item_id} still exists on server"
+                                ));
+                                self.park_op_failed(&op.id, &fail_err.to_string(), false)?;
+                                return Err(fail_err);
+                            }
+                            Err(lookup_err) => {
+                                if lookup_err.is_protocol_too_old()
+                                    || matches!(lookup_err, DriveError::AccountLocked { .. })
+                                    || is_transient_replay_error(&lookup_err)
+                                {
+                                    return Err(lookup_err);
+                                }
+                                self.park_op_failed(&op.id, &lookup_err.to_string(), false)?;
+                                return Err(lookup_err);
+                            }
+                        }
+                    }
+                    // Explicit Spec #1597 exception to 5xx-stops-pass: HTTP 501 on trash/impact
+                    // parks ONLY this Trash op failed (never sending POST /api/v1/drive/trash)
+                    // so unrelated subtrees continue in the same pass.
+                    if let DriveError::ApiError {
+                        status: 501,
+                        ref code,
+                        ref message,
+                    } = err
+                    {
+                        let fail_err = DriveError::InvalidResponse(format!(
+                            "trash impact preflight not implemented (HTTP 501 {code}): {message}"
+                        ));
+                        self.park_op_failed(&op.id, &fail_err.to_string(), false)?;
+                        return Err(fail_err);
+                    }
+                    // 401, 408, 429, other 5xx, network errors, and StorageBusy:
+                    // never send POST /api/v1/drive/trash; let caller stop pass or skip busy.
+                    if is_transient_replay_error(&err) {
+                        return Err(err);
+                    }
+                    // 403 (including sharing_paused), 405, 410, malformed/missing-count 2xx:
+                    // fail closed by parking ONLY this op failed while unrelated subtrees continue.
+                    self.park_op_failed(&op.id, &err.to_string(), false)?;
+                    return Err(err);
                 }
-                Err(err) => return Err(err),
             }
         }
 
@@ -1949,7 +2113,7 @@ impl OfflineWriteEngine {
                 expected.insert(item_id.clone(), etag.to_string());
             }
 
-            for _attempt in 0..=self.config.max_storage_busy_retries {
+            for attempt in 0..=self.config.max_storage_busy_retries {
                 match self
                     .client
                     .trash_drive_items(
@@ -1980,8 +2144,14 @@ impl OfflineWriteEngine {
                         self.storage.upsert_pending_change(&op)?;
                         return self.resume_waiting_s3_job(access_token, op, job_id).await;
                     }
-                    Err(DriveError::StorageBusy { .. }) => {
-                        self.wait_for_any_active_drive_job(access_token).await?;
+                    Err(DriveError::StorageBusy { message }) => {
+                        self.handle_storage_busy_retry(
+                            access_token,
+                            attempt,
+                            message,
+                            yield_on_unlisted_busy,
+                        )
+                        .await?;
                     }
                     Err(DriveError::ItemNotFound { .. }) => {
                         self.content_store.on_remote_item_removed(&item_id)?;
@@ -2030,6 +2200,51 @@ impl OfflineWriteEngine {
         }
     }
 
+    /// Fetches a live Drive item, treating only genuine Outpost absence responses
+    /// (`404` with `code == "not_found"`, already mapped to `Ok(None)` by `get_drive_item`,
+    /// or structured RFC 9457 `410` responses with an explicit non-synthetic `code`) as
+    /// absent (`Ok(None)`). Generic reverse-proxy `404`/`410` responses without a structured
+    /// Outpost error code remain `Err` so a misconfigured proxy can never delete durable files.
+    async fn get_drive_item_or_gone(
+        &self,
+        access_token: &str,
+        item_id: &str,
+    ) -> Result<Option<RemoteDriveItem>> {
+        match self
+            .client
+            .get_drive_item(access_token, item_id, self.config.show_hidden)
+            .await
+        {
+            Ok(item) => Ok(item),
+            Err(DriveError::ItemNotFound { .. }) => Ok(None),
+            Err(DriveError::ApiError {
+                status: 410,
+                ref code,
+                ..
+            }) if code != "http_410" => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn park_op_failed(
+        &self,
+        op_id: &str,
+        error_message: &str,
+        rotate_idempotency_key: bool,
+    ) -> Result<()> {
+        let _guard = self.lock_queue()?;
+        if let Some(mut cur) = self.storage.get_pending_change(op_id)? {
+            cur.state = STATE_FAILED.to_string();
+            cur.active_job_id = None;
+            cur.last_error = Some(error_message.to_string());
+            if rotate_idempotency_key {
+                cur.idempotency_key = Some(uuid::Uuid::new_v4().to_string());
+            }
+            self.storage.upsert_pending_change(&cur)?;
+        }
+        Ok(())
+    }
+
     async fn resume_waiting_s3_job(
         &self,
         access_token: &str,
@@ -2040,10 +2255,36 @@ impl OfflineWriteEngine {
             .item_id
             .as_deref()
             .and_then(|id| self.storage.get_remote_item(id).ok().flatten());
-        let job = self.wait_for_drive_job(access_token, &job_id).await?;
         let item_id = op.item_id.clone().ok_or_else(|| {
             DriveError::InvalidConfig(format!("waiting op {} missing item_id", op.id))
         })?;
+
+        let mut missing_lookups = 0usize;
+        let job_opt = loop {
+            match self.wait_for_drive_job(access_token, &job_id).await {
+                Ok(job) => break Some(job),
+                Err(ref err) if is_missing_job_error(err) => {
+                    missing_lookups += 1;
+                    if missing_lookups >= MAX_MISSING_JOB_LOOKUPS {
+                        break None;
+                    }
+                    let delay = compute_storage_busy_backoff(
+                        self.config.storage_busy_retry_delay,
+                        missing_lookups - 1,
+                    );
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        };
+
+        let Some(job) = job_opt else {
+            return self
+                .reconcile_missing_s3_job(access_token, op, job_id, &item_id, baseline.as_ref())
+                .await;
+        };
 
         if !job.is_succeeded() {
             // Rotate Idempotency-Key whenever an S3 job fails so a retry submits a fresh
@@ -2053,10 +2294,7 @@ impl OfflineWriteEngine {
             let err_text = job.last_error.clone().unwrap_or_default();
 
             // Classify failure against live server state rather than substring matching alone.
-            let live_item = self
-                .client
-                .get_drive_item(access_token, &item_id, self.config.show_hidden)
-                .await?;
+            let live_item = self.get_drive_item_or_gone(access_token, &item_id).await?;
             match live_item {
                 None => {
                     if op.op == OP_TRASH {
@@ -2155,46 +2393,8 @@ impl OfflineWriteEngine {
                 })
             }
             OP_RENAME | OP_MOVE => {
-                let fresh = self
-                    .client
-                    .get_drive_item(access_token, &item_id, self.config.show_hidden)
-                    .await?;
-                if let Some(item) = &fresh {
-                    self.storage.upsert_remote_item(item, None)?;
-                }
-
-                // Only chain the post-job write_etag into subsequent ops if the item's
-                // content did NOT change concurrently from another device!
-                let safe_to_chain = match (&baseline, &fresh) {
-                    (Some(b), Some(f)) if f.kind == "file" => {
-                        match (b.content_sha256.as_deref(), f.content_sha256.as_deref()) {
-                            (Some(bs), Some(fs)) => bs.eq_ignore_ascii_case(fs),
-                            _ => b.size_bytes == f.size_bytes,
-                        }
-                    }
-                    _ => true,
-                };
-                let chained_etag = if safe_to_chain {
-                    fresh.as_ref().and_then(|i| i.write_etag.clone())
-                } else {
-                    None
-                };
-
-                self.storage.complete_pending_change_and_chain(
-                    &op.id,
-                    None,
-                    Some(&item_id),
-                    op.expected_write_etag.as_deref(),
-                    chained_etag.as_deref(),
-                )?;
-                Ok(ReplayStepOutcome::Completed {
-                    op_id: op.id,
-                    op: op.op,
-                    item_id: Some(item_id),
-                    new_write_etag: chained_etag,
-                    used_tus: false,
-                    waited_job_id: Some(job_id),
-                })
+                let fresh = self.get_drive_item_or_gone(access_token, &item_id).await?;
+                self.complete_s3_rename_or_move(op, &item_id, job_id, baseline.as_ref(), fresh)
             }
             _ => {
                 self.storage
@@ -2209,6 +2409,133 @@ impl OfflineWriteEngine {
                 })
             }
         }
+    }
+
+    async fn reconcile_missing_s3_job(
+        &self,
+        access_token: &str,
+        op: PendingChangeRecord,
+        job_id: String,
+        item_id: &str,
+        baseline: Option<&RemoteDriveItem>,
+    ) -> Result<ReplayStepOutcome> {
+        let live_item = self.get_drive_item_or_gone(access_token, item_id).await?;
+
+        match op.op.as_str() {
+            OP_TRASH => {
+                // Requires the target item (or target folder itself for folder jobs)
+                // to be absent from the live server tree.
+                if live_item.is_none() {
+                    self.content_store.on_remote_item_removed(item_id)?;
+                    let _ = self.storage.delete_remote_item(item_id, None);
+                    self.storage
+                        .complete_pending_change_and_chain(&op.id, None, None, None, None)?;
+                    return Ok(ReplayStepOutcome::Completed {
+                        op_id: op.id,
+                        op: op.op,
+                        item_id: Some(item_id.to_string()),
+                        new_write_etag: None,
+                        used_tus: false,
+                        waited_job_id: Some(job_id),
+                    });
+                }
+            }
+            OP_RENAME => {
+                // Requires the target item/folder itself to reflect the new name
+                // (never partial child moves).
+                if let Some(live) = live_item {
+                    let applied = live.id == item_id
+                        && op
+                            .name
+                            .as_deref()
+                            .is_some_and(|expected| live.name == expected);
+                    if applied {
+                        return self.complete_s3_rename_or_move(
+                            op,
+                            item_id,
+                            job_id,
+                            baseline,
+                            Some(live),
+                        );
+                    }
+                }
+            }
+            OP_MOVE => {
+                // Requires the target item/folder itself to sit under the destination
+                // parent (never partial child moves).
+                if let Some(live) = live_item {
+                    let expected_parent = normalize_optional_id(op.destination_parent_id.as_deref());
+                    let live_parent = normalize_optional_id(Some(live.parent_id.as_str()));
+                    let applied = live.id == item_id && live_parent == expected_parent;
+                    if applied {
+                        return self.complete_s3_rename_or_move(
+                            op,
+                            item_id,
+                            job_id,
+                            baseline,
+                            Some(live),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        let msg = format!(
+            "Drive job {job_id} returned 404/410 after {MAX_MISSING_JOB_LOOKUPS} lookups and live server state did not reflect completion"
+        );
+        self.park_op_failed(&op.id, &msg, true)?;
+        Err(DriveError::DriveJobFailed {
+            job_id,
+            status: JOB_STATUS_MISSING.to_string(),
+            last_error: Some(msg),
+        })
+    }
+
+    fn complete_s3_rename_or_move(
+        &self,
+        op: PendingChangeRecord,
+        item_id: &str,
+        job_id: String,
+        baseline: Option<&RemoteDriveItem>,
+        fresh: Option<RemoteDriveItem>,
+    ) -> Result<ReplayStepOutcome> {
+        if let Some(item) = &fresh {
+            self.storage.upsert_remote_item(item, None)?;
+        }
+
+        // Only chain the post-job write_etag into subsequent ops if the item's
+        // content did NOT change concurrently from another device!
+        let safe_to_chain = match (baseline, fresh.as_ref()) {
+            (Some(b), Some(f)) if f.kind == "file" => {
+                match (b.content_sha256.as_deref(), f.content_sha256.as_deref()) {
+                    (Some(bs), Some(fs)) => bs.eq_ignore_ascii_case(fs),
+                    _ => b.size_bytes == f.size_bytes,
+                }
+            }
+            _ => true,
+        };
+        let chained_etag = if safe_to_chain {
+            fresh.as_ref().and_then(|i| i.write_etag.clone())
+        } else {
+            None
+        };
+
+        self.storage.complete_pending_change_and_chain(
+            &op.id,
+            None,
+            Some(item_id),
+            op.expected_write_etag.as_deref(),
+            chained_etag.as_deref(),
+        )?;
+        Ok(ReplayStepOutcome::Completed {
+            op_id: op.id,
+            op: op.op,
+            item_id: Some(item_id.to_string()),
+            new_write_etag: chained_etag,
+            used_tus: false,
+            waited_job_id: Some(job_id),
+        })
     }
 
     /// Waits for a Workspace Drive job to reach a terminal status (`succeeded`, `failed`,
@@ -2265,8 +2592,24 @@ impl OfflineWriteEngine {
                 Ok(Ok(Some(_))) => {}
                 Ok(Ok(None)) => {
                     // Reopen SSE BEFORE checking job status so no transition is missed
-                    // across the reconnect window!
-                    stream = self.client.open_events_stream(access_token, None).await?;
+                    // across the reconnect window! Map non-transient SSE endpoint errors
+                    // (like 404/410 on /api/v1/events) to DriveError::Sse so they are
+                    // never misclassified as a missing job lookup.
+                    stream = match self.client.open_events_stream(access_token, None).await {
+                        Ok(s) => s,
+                        Err(err)
+                            if err.is_protocol_too_old()
+                                || matches!(err, DriveError::AccountLocked { .. })
+                                || is_transient_replay_error(&err) =>
+                        {
+                            return Err(err);
+                        }
+                        Err(err) => {
+                            return Err(DriveError::Sse(format!(
+                                "failed to reopen SSE stream while waiting for job {job_id}: {err}"
+                            )));
+                        }
+                    };
                     let latest = self.client.get_drive_job(access_token, job_id).await?;
                     if latest.is_terminal() {
                         return Ok(latest);
@@ -2288,13 +2631,69 @@ impl OfflineWriteEngine {
         }
     }
 
-    async fn wait_for_any_active_drive_job(&self, access_token: &str) -> Result<()> {
-        let jobs = self.client.list_drive_jobs(access_token).await?;
+    async fn wait_for_any_active_drive_job(&self, access_token: &str) -> Result<bool> {
+        let jobs = match self.client.list_drive_jobs(access_token).await {
+            Ok(jobs) => jobs,
+            Err(err)
+                if err.is_protocol_too_old()
+                    || matches!(err, DriveError::AccountLocked { .. })
+                    || is_transient_replay_error(&err) =>
+            {
+                return Err(err);
+            }
+            Err(_) => return Ok(false),
+        };
         for j in jobs {
             if j.status == "queued" || j.status == "running" {
-                let _ = self.wait_for_drive_job(access_token, &j.id).await?;
-                return Ok(());
+                match self.wait_for_drive_job(access_token, &j.id).await {
+                    Ok(_) => return Ok(true),
+                    // Never propagate a blocking job's disappearance (404/410), SSE drop,
+                    // or job-wait timeout as the caller's own error (which could falsely
+                    // fail the caller or trigger edit_vs_remote_delete!). Fall back to
+                    // bounded backoff / StorageBusy instead.
+                    Err(ref err)
+                        if is_missing_job_error(err)
+                            || matches!(
+                                err,
+                                DriveError::Sse(_) | DriveError::DriveJobFailed { .. }
+                            ) =>
+                    {
+                        return Ok(false);
+                    }
+                    Err(err)
+                        if err.is_protocol_too_old()
+                            || matches!(err, DriveError::AccountLocked { .. })
+                            || is_transient_replay_error(&err) =>
+                    {
+                        return Err(err);
+                    }
+                    Err(_) => return Ok(false),
+                }
             }
+        }
+        Ok(false)
+    }
+
+    async fn handle_storage_busy_retry(
+        &self,
+        access_token: &str,
+        attempt: usize,
+        message: String,
+        skip_on_busy: bool,
+    ) -> Result<()> {
+        // In `replay_all` mode, immediately yield `StorageBusy` so ONLY the busy item
+        // and its dependents are skipped and unrelated subtrees finish in the same pass
+        // without blocking behind a slow active S3 job.
+        if skip_on_busy || attempt >= self.config.max_storage_busy_retries {
+            return Err(DriveError::StorageBusy { message });
+        }
+        let waited_on_active_job = self.wait_for_any_active_drive_job(access_token).await?;
+        if waited_on_active_job {
+            return Ok(());
+        }
+        let delay = compute_storage_busy_backoff(self.config.storage_busy_retry_delay, attempt);
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
         }
         Ok(())
     }
@@ -2311,6 +2710,7 @@ impl OfflineWriteEngine {
         collision: UploadCollisionPolicy,
         if_match: Option<&str>,
         persist_tus_progress: bool,
+        yield_on_unlisted_busy: bool,
     ) -> Result<UploadExecution> {
         let use_tus = file_size > self.config.simple_upload_max_bytes || op.tus_upload_id.is_some();
 
@@ -2319,7 +2719,7 @@ impl OfflineWriteEngine {
                 path: staged_abs.to_path_buf(),
                 source,
             })?;
-            for _attempt in 0..=self.config.max_storage_busy_retries {
+            for attempt in 0..=self.config.max_storage_busy_retries {
                 match self
                     .client
                     .upload_drive_file_simple(
@@ -2341,8 +2741,14 @@ impl OfflineWriteEngine {
                             used_tus: false,
                         });
                     }
-                    Err(DriveError::StorageBusy { .. }) => {
-                        self.wait_for_any_active_drive_job(access_token).await?;
+                    Err(DriveError::StorageBusy { message }) => {
+                        self.handle_storage_busy_retry(
+                            access_token,
+                            attempt,
+                            message,
+                            yield_on_unlisted_busy,
+                        )
+                        .await?;
                     }
                     Err(err) => return Err(err),
                 }
@@ -2365,6 +2771,7 @@ impl OfflineWriteEngine {
             collision,
             if_match,
             persist_tus_progress,
+            yield_on_unlisted_busy,
         )
         .await
     }
@@ -2379,8 +2786,9 @@ impl OfflineWriteEngine {
         collision: UploadCollisionPolicy,
         if_match: Option<&str>,
         idempotency_key: Option<&str>,
+        yield_on_unlisted_busy: bool,
     ) -> Result<crate::http::TusCreateResponse> {
-        for _attempt in 0..=self.config.max_storage_busy_retries {
+        for attempt in 0..=self.config.max_storage_busy_retries {
             match self
                 .client
                 .tus_create_upload(
@@ -2395,8 +2803,14 @@ impl OfflineWriteEngine {
                 .await
             {
                 Ok(created) => return Ok(created),
-                Err(DriveError::StorageBusy { .. }) => {
-                    self.wait_for_any_active_drive_job(access_token).await?;
+                Err(DriveError::StorageBusy { message }) => {
+                    self.handle_storage_busy_retry(
+                        access_token,
+                        attempt,
+                        message,
+                        yield_on_unlisted_busy,
+                    )
+                    .await?;
                 }
                 Err(err) => return Err(err),
             }
@@ -2421,6 +2835,7 @@ impl OfflineWriteEngine {
         collision: UploadCollisionPolicy,
         if_match: Option<&str>,
         persist_tus_progress: bool,
+        yield_on_unlisted_busy: bool,
     ) -> Result<UploadExecution> {
         let mut session_restarts = 0usize;
 
@@ -2475,6 +2890,7 @@ impl OfflineWriteEngine {
                                 collision,
                                 if_match,
                                 op.idempotency_key.as_deref(),
+                                yield_on_unlisted_busy,
                             )
                             .await?;
                         op.tus_upload_id = Some(created.upload_id.clone());
@@ -2496,6 +2912,7 @@ impl OfflineWriteEngine {
                         collision,
                         if_match,
                         op.idempotency_key.as_deref(),
+                        yield_on_unlisted_busy,
                     )
                     .await?;
                 op.tus_upload_id = Some(created.upload_id.clone());
@@ -2596,11 +3013,15 @@ impl OfflineWriteEngine {
                         }
                     }
                     Err(DriveError::StorageBusy { message }) => {
+                        let attempt = busy_retries;
                         busy_retries += 1;
-                        if busy_retries > self.config.max_storage_busy_retries {
-                            return Err(DriveError::StorageBusy { message });
-                        }
-                        self.wait_for_any_active_drive_job(access_token).await?;
+                        self.handle_storage_busy_retry(
+                            access_token,
+                            attempt,
+                            message,
+                            yield_on_unlisted_busy,
+                        )
+                        .await?;
                     }
                     Err(DriveError::ItemNotFound { .. }) => {
                         // A PATCH 404 may mean the tus session expired (24h TTL) mid-upload;
@@ -3466,7 +3887,7 @@ impl OfflineWriteEngine {
         }
 
         let idem = uuid::Uuid::new_v4().to_string();
-        for _attempt in 0..=self.config.max_storage_busy_retries {
+        for attempt in 0..=self.config.max_storage_busy_retries {
             match self
                 .client
                 .trash_drive_items(
@@ -3495,8 +3916,9 @@ impl OfflineWriteEngine {
                     let _ = self.storage.delete_remote_item(colliding_id, None);
                     return Ok(None);
                 }
-                Err(DriveError::StorageBusy { .. }) => {
-                    self.wait_for_any_active_drive_job(access_token).await?;
+                Err(DriveError::StorageBusy { message }) => {
+                    self.handle_storage_busy_retry(access_token, attempt, message, false)
+                        .await?;
                 }
                 Err(DriveError::ItemNotFound { .. }) => return Ok(None),
                 Err(err) => return Err(err),
@@ -3582,7 +4004,7 @@ impl OfflineWriteEngine {
             op.idempotency_key = Some(uuid::Uuid::new_v4().to_string());
             self.storage.upsert_pending_change(&op)?;
             self.cleanup_conflict_artifacts(conflict)?;
-            return match self.replay_create_folder(access_token, op).await? {
+            return match self.replay_create_folder(access_token, op, false).await? {
                 ReplayStepOutcome::Completed { item_id, .. } => {
                     let item = match item_id {
                         Some(id) => self.storage.get_remote_item(&id)?,
@@ -3635,9 +4057,9 @@ impl OfflineWriteEngine {
             self.cleanup_conflict_artifacts(conflict)?;
 
             let step = if op.op == OP_RENAME {
-                self.replay_rename(access_token, op, true).await?
+                self.replay_rename(access_token, op, true, false).await?
             } else {
-                self.replay_move(access_token, op, true).await?
+                self.replay_move(access_token, op, true, false).await?
             };
             return match step {
                 ReplayStepOutcome::Completed { item_id, .. } => {
@@ -3676,7 +4098,7 @@ impl OfflineWriteEngine {
                 op.conflict_id = None;
                 self.storage.upsert_pending_change(&op)?;
                 self.cleanup_conflict_artifacts(conflict)?;
-                return match self.replay_create_folder(access_token, op).await? {
+                return match self.replay_create_folder(access_token, op, false).await? {
                     ReplayStepOutcome::Completed { item_id, .. } => {
                         let item = match item_id {
                             Some(id) => self.storage.get_remote_item(&id)?,
@@ -3737,6 +4159,7 @@ impl OfflineWriteEngine {
                     UploadCollisionPolicy::FailIfExists,
                     None,
                     true,
+                    false,
                 )
                 .await?
             {
@@ -3832,6 +4255,7 @@ impl OfflineWriteEngine {
                     policy,
                     latest_etag.as_deref(),
                     true,
+                    false,
                 )
                 .await
             {
@@ -3902,10 +4326,10 @@ impl OfflineWriteEngine {
         self.cleanup_conflict_artifacts(conflict)?;
 
         let step = match op.op.as_str() {
-            OP_EDIT => self.replay_edit_file(access_token, op, true).await?,
-            OP_RENAME => self.replay_rename(access_token, op, true).await?,
-            OP_MOVE => self.replay_move(access_token, op, true).await?,
-            OP_TRASH => self.replay_trash(access_token, op, false).await?,
+            OP_EDIT => self.replay_edit_file(access_token, op, true, false).await?,
+            OP_RENAME => self.replay_rename(access_token, op, true, false).await?,
+            OP_MOVE => self.replay_move(access_token, op, true, false).await?,
+            OP_TRASH => self.replay_trash(access_token, op, false, false).await?,
             _ => self.execute_single_op(access_token, op).await?,
         };
         match step {
@@ -4097,30 +4521,38 @@ impl OfflineWriteEngine {
                     .await?;
 
                 let mut created_folder: Option<RemoteDriveItem> = None;
-                for attempt in 0..MAX_CONFLICT_COPY_ATTEMPTS {
+                'folder_name: for attempt in 0..MAX_CONFLICT_COPY_ATTEMPTS {
                     let candidate =
                         format_conflict_copy_name(&original_name, device_label, &date_str, attempt);
                     let idem = uuid::Uuid::new_v4().to_string();
-                    match self
-                        .client
-                        .create_drive_folder_typed(
-                            access_token,
-                            &candidate,
-                            parent_id.as_deref(),
-                            false,
-                            Some(&idem),
-                        )
-                        .await
-                    {
-                        Ok(folder) => {
-                            created_folder = Some(folder);
-                            break;
+                    for busy_attempt in 0..=self.config.max_storage_busy_retries {
+                        match self
+                            .client
+                            .create_drive_folder_typed(
+                                access_token,
+                                &candidate,
+                                parent_id.as_deref(),
+                                false,
+                                Some(&idem),
+                            )
+                            .await
+                        {
+                            Ok(folder) => {
+                                created_folder = Some(folder);
+                                break 'folder_name;
+                            }
+                            Err(DriveError::NameConflict { .. }) => continue 'folder_name,
+                            Err(DriveError::StorageBusy { message }) => {
+                                self.handle_storage_busy_retry(
+                                    access_token,
+                                    busy_attempt,
+                                    message,
+                                    false,
+                                )
+                                .await?;
+                            }
+                            Err(err) => return Err(err),
                         }
-                        Err(DriveError::NameConflict { .. }) => continue,
-                        Err(DriveError::StorageBusy { .. }) => {
-                            self.wait_for_any_active_drive_job(access_token).await?;
-                        }
-                        Err(err) => return Err(err),
                     }
                 }
                 let folder = created_folder.ok_or_else(|| {
@@ -4188,48 +4620,57 @@ impl OfflineWriteEngine {
                     })?;
 
                 let mut renamed: Option<RemoteDriveItem> = None;
-                for attempt in 0..MAX_CONFLICT_COPY_ATTEMPTS {
+                'rename_name: for attempt in 0..MAX_CONFLICT_COPY_ATTEMPTS {
                     let candidate =
                         format_conflict_copy_name(&original_name, device_label, &date_str, attempt);
                     let idem = uuid::Uuid::new_v4().to_string();
-                    match self
-                        .client
-                        .rename_drive_item(
-                            access_token,
-                            local_id,
-                            &candidate,
-                            current_item.write_etag.as_deref(),
-                            Some(&idem),
-                        )
-                        .await
-                    {
-                        Ok(DriveMutationOutcome::Immediate(item)) => {
-                            renamed = Some(item);
-                            break;
-                        }
-                        Ok(DriveMutationOutcome::AcceptedJob { job_id }) => {
-                            let job = self.wait_for_drive_job(access_token, &job_id).await?;
-                            if !job.is_succeeded() {
-                                return Err(DriveError::DriveJobFailed {
-                                    job_id: job.id,
-                                    status: job.status,
-                                    last_error: job.last_error,
-                                });
+                    for busy_attempt in 0..=self.config.max_storage_busy_retries {
+                        match self
+                            .client
+                            .rename_drive_item(
+                                access_token,
+                                local_id,
+                                &candidate,
+                                current_item.write_etag.as_deref(),
+                                Some(&idem),
+                            )
+                            .await
+                        {
+                            Ok(DriveMutationOutcome::Immediate(item)) => {
+                                renamed = Some(item);
+                                break 'rename_name;
                             }
-                            if let Some(fresh) = self
-                                .client
-                                .get_drive_item(access_token, local_id, self.config.show_hidden)
-                                .await?
-                            {
-                                renamed = Some(fresh);
-                                break;
+                            Ok(DriveMutationOutcome::AcceptedJob { job_id }) => {
+                                let job = self.wait_for_drive_job(access_token, &job_id).await?;
+                                if !job.is_succeeded() {
+                                    return Err(DriveError::DriveJobFailed {
+                                        job_id: job.id,
+                                        status: job.status,
+                                        last_error: job.last_error,
+                                    });
+                                }
+                                if let Some(fresh) = self
+                                    .client
+                                    .get_drive_item(access_token, local_id, self.config.show_hidden)
+                                    .await?
+                                {
+                                    renamed = Some(fresh);
+                                    break 'rename_name;
+                                }
+                                break 'rename_name;
                             }
+                            Err(DriveError::NameConflict { .. }) => continue 'rename_name,
+                            Err(DriveError::StorageBusy { message }) => {
+                                self.handle_storage_busy_retry(
+                                    access_token,
+                                    busy_attempt,
+                                    message,
+                                    false,
+                                )
+                                .await?;
+                            }
+                            Err(err) => return Err(err),
                         }
-                        Err(DriveError::NameConflict { .. }) => continue,
-                        Err(DriveError::StorageBusy { .. }) => {
-                            self.wait_for_any_active_drive_job(access_token).await?;
-                        }
-                        Err(err) => return Err(err),
                     }
                 }
                 let mut final_item = renamed.ok_or_else(|| {
@@ -4244,7 +4685,7 @@ impl OfflineWriteEngine {
                         expected.insert(local_id.to_string(), etag.to_string());
                     }
                     let idem = uuid::Uuid::new_v4().to_string();
-                    for _ in 0..=self.config.max_storage_busy_retries {
+                    for attempt in 0..=self.config.max_storage_busy_retries {
                         match self
                             .client
                             .move_drive_items(
@@ -4282,8 +4723,14 @@ impl OfflineWriteEngine {
                                 }
                                 break;
                             }
-                            Err(DriveError::StorageBusy { .. }) => {
-                                self.wait_for_any_active_drive_job(access_token).await?;
+                            Err(DriveError::StorageBusy { message }) => {
+                                self.handle_storage_busy_retry(
+                                    access_token,
+                                    attempt,
+                                    message,
+                                    false,
+                                )
+                                .await?;
                             }
                             Err(err) => return Err(err),
                         }
@@ -4434,6 +4881,7 @@ impl OfflineWriteEngine {
                     local_size,
                     UploadCollisionPolicy::FailIfExists,
                     None,
+                    false,
                     false,
                 )
                 .await
@@ -5137,6 +5585,15 @@ pub fn select_next_runnable_op(
     conflicts: &[ConflictRecord],
     remote_items: &[RemoteDriveItem],
 ) -> Option<PendingChangeRecord> {
+    select_next_runnable_op_excluding(ops, conflicts, remote_items, &BTreeSet::new())
+}
+
+fn select_next_runnable_op_excluding(
+    ops: &[PendingChangeRecord],
+    conflicts: &[ConflictRecord],
+    remote_items: &[RemoteDriveItem],
+    skipped_op_ids: &BTreeSet<String>,
+) -> Option<PendingChangeRecord> {
     let mut conflicted_items: BTreeSet<&str> = BTreeSet::new();
     for c in conflicts {
         conflicted_items.insert(c.item_id.as_str());
@@ -5172,7 +5629,7 @@ pub fn select_next_runnable_op(
         let runnable_state = matches!(
             op.state.as_str(),
             STATE_QUEUED | STATE_IN_PROGRESS | STATE_WAITING_JOB
-        );
+        ) && !skipped_op_ids.contains(op.id.as_str());
         let mut blocked = !runnable_state;
 
         if !blocked
@@ -7547,6 +8004,1358 @@ mod tests {
                 assert_eq!(conflict.server_device_name.as_deref(), Some("iPad"));
             }
             other => panic!("expected HeldConflict after remote v1 restore, got {other:?}"),
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct RecordedHttpRequest {
+        method: String,
+        path: String,
+        headers: BTreeMap<String, String>,
+    }
+
+    impl RecordedHttpRequest {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .get(&name.to_ascii_lowercase())
+                .map(String::as_str)
+        }
+    }
+
+    struct ScriptedHttpResponse {
+        status: String,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    }
+
+    impl ScriptedHttpResponse {
+        fn json(status: &str, body: impl Into<String>) -> Self {
+            Self {
+                status: status.to_string(),
+                headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+                body: body.into().into_bytes(),
+            }
+        }
+
+        fn problem(status: &str, body: impl Into<String>) -> Self {
+            Self {
+                status: status.to_string(),
+                headers: vec![(
+                    "Content-Type".to_string(),
+                    "application/problem+json".to_string(),
+                )],
+                body: body.into().into_bytes(),
+            }
+        }
+
+        fn empty(status: &str, headers: Vec<(&str, &str)>) -> Self {
+            Self {
+                status: status.to_string(),
+                headers: headers
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                body: Vec::new(),
+            }
+        }
+    }
+
+    async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<RecordedHttpRequest> {
+        use tokio::io::AsyncReadExt;
+
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let header_end = loop {
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+
+        let header_str = String::from_utf8_lossy(&buf[..header_end - 4]).to_string();
+        let mut lines = header_str.split("\r\n");
+        let req_line = lines.next()?;
+        let mut parts = req_line.split_whitespace();
+        let method = parts.next()?.to_string();
+        let path = parts.next()?.to_string();
+        let mut headers = BTreeMap::new();
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            }
+        }
+
+        let content_len = headers
+            .get("content-length")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        while buf.len() < header_end + content_len {
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        Some(RecordedHttpRequest {
+            method,
+            path,
+            headers,
+        })
+    }
+
+    async fn spawn_routed_http_server<F>(
+        handler: F,
+    ) -> (
+        String,
+        Arc<Mutex<Vec<RecordedHttpRequest>>>,
+        tokio::task::JoinHandle<()>,
+    )
+    where
+        F: Fn(&RecordedHttpRequest) -> ScriptedHttpResponse + Send + Sync + 'static,
+    {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let recorded_srv = Arc::clone(&recorded);
+        let handler = Arc::new(handler);
+
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let recorded_conn = Arc::clone(&recorded_srv);
+                let handler_conn = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let Some(req) = read_http_request(&mut stream).await else {
+                        return;
+                    };
+                    recorded_conn.lock().unwrap().push(req.clone());
+                    let resp = handler_conn(&req);
+                    let mut head = format!(
+                        "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        resp.status,
+                        resp.body.len()
+                    );
+                    for (k, v) in resp.headers {
+                        head.push_str(&format!("{k}: {v}\r\n"));
+                    }
+                    head.push_str("\r\n");
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&resp.body).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        (format!("http://{addr}"), recorded, handle)
+    }
+
+    #[test]
+    fn storage_busy_backoff_is_bounded_and_zero_when_base_is_zero() {
+        for attempt in 0..=8 {
+            assert_eq!(
+                compute_storage_busy_backoff(Duration::ZERO, attempt),
+                Duration::ZERO
+            );
+        }
+        assert_eq!(
+            compute_storage_busy_backoff(Duration::from_millis(250), 0),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            compute_storage_busy_backoff(Duration::from_millis(250), 1),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            compute_storage_busy_backoff(Duration::from_millis(250), 2),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            compute_storage_busy_backoff(Duration::from_millis(250), 3),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            compute_storage_busy_backoff(Duration::from_millis(250), 4),
+            Duration::from_secs(4)
+        );
+        assert_eq!(
+            compute_storage_busy_backoff(Duration::from_millis(250), 10),
+            Duration::from_secs(4)
+        );
+        assert_eq!(
+            compute_storage_busy_backoff(Duration::from_secs(10), 0),
+            Duration::from_secs(10)
+        );
+    }
+
+    #[tokio::test]
+    async fn storage_job_conflict_skips_only_busy_subtree_reuses_idempotency_key_and_completes_unrelated_subtree(
+    ) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let busy_a = Arc::new(AtomicBool::new(true));
+        let busy_a_srv = Arc::clone(&busy_a);
+
+        let (base_url, recorded, server_task) = spawn_routed_http_server(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/api/v1/drive/jobs") => ScriptedHttpResponse::json("200 OK", r#"{"jobs":[]}"#),
+                ("PATCH", "/api/v1/drive/items/itm_a1") => {
+                    if busy_a_srv.load(Ordering::SeqCst) {
+                        ScriptedHttpResponse::problem(
+                            "409 Conflict",
+                            r#"{"code":"storage_job_conflict","detail":"another storage job is running"}"#,
+                        )
+                    } else {
+                        ScriptedHttpResponse::json(
+                            "200 OK",
+                            r#"{"id":"itm_a1","parent_id":"fld_a","name":"doc-renamed.md","kind":"file","size_bytes":5,"path":"FolderA/doc-renamed.md","write_etag":"\"etag-a2\""}"#,
+                        )
+                    }
+                }
+                ("POST", "/api/v1/drive/items/transfer") => ScriptedHttpResponse::json(
+                    "200 OK",
+                    r#"{"items":[{"id":"itm_a1","parent_id":"fld_b","name":"doc-renamed.md","kind":"file","size_bytes":5,"path":"FolderB/doc-renamed.md","write_etag":"\"etag-a3\""}]}"#,
+                ),
+                ("POST", "/api/v1/drive/trash/impact") => ScriptedHttpResponse::json(
+                    "200 OK",
+                    r#"{"active_share_count":0,"affected_item_count":0}"#,
+                ),
+                ("POST", "/api/v1/drive/trash") => ScriptedHttpResponse::empty("204 No Content", vec![]),
+                ("PATCH", "/api/v1/drive/items/itm_b1") => ScriptedHttpResponse::json(
+                    "200 OK",
+                    r#"{"id":"itm_b1","parent_id":"fld_b","name":"other-renamed.md","kind":"file","size_bytes":5,"path":"FolderB/other-renamed.md","write_etag":"\"etag-b2\""}"#,
+                ),
+                _ => ScriptedHttpResponse::problem(
+                    "500 Internal Server Error",
+                    format!(r#"{{"code":"unexpected","detail":"{} {}"}}"#, req.method, req.path),
+                ),
+            }
+        })
+        .await;
+
+        let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+        engine.set_config(ReplayConfig {
+            storage_busy_retry_delay: Duration::ZERO,
+            ..ReplayConfig::default()
+        });
+        engine
+            .storage()
+            .replace_remote_tree(
+                &[
+                    sample_folder("fld_a", "", "FolderA", "FolderA"),
+                    sample_folder("fld_b", "", "FolderB", "FolderB"),
+                    sample_file("itm_a1", "fld_a", "doc.md", "FolderA/doc.md", "\"etag-a1\""),
+                    sample_file(
+                        "itm_b1",
+                        "fld_b",
+                        "other.md",
+                        "FolderB/other.md",
+                        "\"etag-b1\"",
+                    ),
+                ],
+                1,
+            )
+            .unwrap();
+
+        let op_a1 = engine.queue_rename("itm_a1", "doc-renamed.md").unwrap();
+        let op_a2 = engine.queue_move("itm_a1", Some("fld_b")).unwrap();
+        let op_a3 = engine.queue_trash("fld_a").unwrap().unwrap();
+        let op_b1 = engine.queue_rename("itm_b1", "other-renamed.md").unwrap();
+        let orig_a1_key = op_a1.idempotency_key.clone().unwrap();
+
+        // Pass 1: itm_a1 hits 409 storage_job_conflict -> ONLY op_a1 and its dependents
+        // (op_a2, op_a3) are skipped; unrelated op_b1 completes in the same pass!
+        let rep1 = engine.replay_all("tok").await.unwrap();
+        assert!(rep1.stopped_transient_error.is_none());
+        assert!(rep1.conflicts_held.is_empty());
+        assert!(rep1.failed.is_empty());
+        assert_eq!(rep1.completed.len(), 1);
+        assert!(matches!(
+            &rep1.completed[0],
+            ReplayStepOutcome::Completed { op_id, item_id: Some(id), .. }
+            if op_id == &op_b1.id && id == "itm_b1"
+        ));
+        assert_eq!(rep1.skipped_busy.len(), 1);
+        assert_eq!(rep1.skipped_busy[0].0, op_a1.id);
+
+        // op_a1 remains queued with the exact same Idempotency-Key and zero conflicts!
+        let a1_after_pass1 = engine.storage().get_pending_change(&op_a1.id).unwrap().unwrap();
+        assert_eq!(a1_after_pass1.state, STATE_QUEUED);
+        assert_eq!(a1_after_pass1.idempotency_key.as_deref(), Some(orig_a1_key.as_str()));
+        assert!(engine.storage().get_pending_change(&op_a2.id).unwrap().is_some());
+        assert!(engine.storage().get_pending_change(&op_a3.id).unwrap().is_some());
+        assert!(engine.list_conflicts().unwrap().is_empty());
+
+        // Dependents op_a2 (transfer) and op_a3 (trash) must NOT have been sent during Pass 1!
+        {
+            let reqs = recorded.lock().unwrap();
+            assert!(!reqs.iter().any(|r| r.path == "/api/v1/drive/items/transfer"));
+            assert!(!reqs.iter().any(|r| r.path == "/api/v1/drive/trash"));
+        }
+
+        // Pass 2: S3 is no longer busy -> op_a1 retries with the SAME Idempotency-Key and
+        // unblocks op_a2 and op_a3!
+        busy_a.store(false, Ordering::SeqCst);
+        let rep2 = engine.replay_all("tok").await.unwrap();
+        assert!(rep2.stopped_transient_error.is_none());
+        assert!(rep2.skipped_busy.is_empty());
+        assert!(rep2.conflicts_held.is_empty());
+        assert!(rep2.failed.is_empty());
+        assert_eq!(rep2.completed.len(), 3);
+        assert!(engine.storage().list_pending_changes().unwrap().is_empty());
+
+        let a1_requests: Vec<RecordedHttpRequest> = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == "PATCH" && r.path == "/api/v1/drive/items/itm_a1")
+            .cloned()
+            .collect();
+        assert_eq!(a1_requests.len(), 2);
+        assert_eq!(a1_requests[0].header("idempotency-key"), Some(orig_a1_key.as_str()));
+        assert_eq!(a1_requests[1].header("idempotency-key"), Some(orig_a1_key.as_str()));
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn storage_job_conflict_during_tus_upload_preserves_session_and_skips_only_busy_subtree() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let busy_patch = Arc::new(AtomicBool::new(true));
+        let busy_patch_srv = Arc::clone(&busy_patch);
+
+        let (base_url, recorded, server_task) = spawn_routed_http_server(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/api/v1/drive/jobs") => ScriptedHttpResponse::json("200 OK", r#"{"jobs":[]}"#),
+                ("POST", "/api/v1/uploads") => ScriptedHttpResponse::empty(
+                    "201 Created",
+                    vec![
+                        ("Location", "/api/v1/uploads/upl_busy"),
+                        ("Upload-Offset", "0"),
+                        ("Tus-Resumable", "1.0.0"),
+                    ],
+                ),
+                ("HEAD", "/api/v1/uploads/upl_busy") => ScriptedHttpResponse::empty(
+                    "200 OK",
+                    vec![
+                        ("Upload-Offset", "0"),
+                        ("Upload-Length", "8"),
+                        ("Tus-Resumable", "1.0.0"),
+                    ],
+                ),
+                ("PATCH", "/api/v1/uploads/upl_busy") => {
+                    if busy_patch_srv.load(Ordering::SeqCst) {
+                        ScriptedHttpResponse::problem(
+                            "409 Conflict",
+                            r#"{"code":"storage_job_conflict","detail":"busy"}"#,
+                        )
+                    } else {
+                        ScriptedHttpResponse::empty(
+                            "204 No Content",
+                            vec![
+                                ("Upload-Offset", "8"),
+                                ("X-Outpost-Item-Id", "itm_big"),
+                                ("ETag", "\"etag-big-1\""),
+                                ("Tus-Resumable", "1.0.0"),
+                            ],
+                        )
+                    }
+                }
+                ("GET", p) if p.starts_with("/api/v1/drive/items/itm_big") => {
+                    ScriptedHttpResponse::json(
+                        "200 OK",
+                        r#"{"id":"itm_big","parent_id":"","name":"big.bin","kind":"file","size_bytes":8,"path":"big.bin","write_etag":"\"etag-big-1\""}"#,
+                    )
+                }
+                ("POST", "/api/v1/drive/items/folders") => ScriptedHttpResponse::json(
+                    "201 Created",
+                    r#"{"id":"fld_ok","parent_id":"","name":"Independent","kind":"folder","size_bytes":0,"path":"Independent"}"#,
+                ),
+                _ => ScriptedHttpResponse::problem("500 Internal Server Error", r#"{"code":"unexpected"}"#),
+            }
+        })
+        .await;
+
+        let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+        engine.set_config(ReplayConfig {
+            simple_upload_max_bytes: 2,
+            tus_chunk_bytes: 8,
+            storage_busy_retry_delay: Duration::ZERO,
+            ..ReplayConfig::default()
+        });
+
+        let tus_op = engine.queue_create_file(None, "big.bin", b"01234567").unwrap();
+        let orig_key = tus_op.idempotency_key.clone().unwrap();
+        let folder_op = engine.queue_create_folder(None, "Independent").unwrap();
+
+        let rep1 = engine.replay_all("tok").await.unwrap();
+        assert!(rep1.stopped_transient_error.is_none());
+        assert!(rep1.conflicts_held.is_empty());
+        assert_eq!(rep1.skipped_busy.len(), 1);
+        assert_eq!(rep1.skipped_busy[0].0, tus_op.id);
+        assert_eq!(rep1.completed.len(), 1);
+        assert!(matches!(
+            &rep1.completed[0],
+            ReplayStepOutcome::Completed { op_id, .. } if op_id == &folder_op.id
+        ));
+
+        let persisted = engine.storage().get_pending_change(&tus_op.id).unwrap().unwrap();
+        assert_eq!(persisted.state, STATE_QUEUED);
+        assert_eq!(persisted.tus_upload_id.as_deref(), Some("upl_busy"));
+        assert_eq!(persisted.idempotency_key.as_deref(), Some(orig_key.as_str()));
+
+        busy_patch.store(false, Ordering::SeqCst);
+        let rep2 = engine.replay_all("tok").await.unwrap();
+        assert!(rep2.skipped_busy.is_empty());
+        assert_eq!(rep2.completed.len(), 1);
+        assert!(engine.storage().list_pending_changes().unwrap().is_empty());
+
+        // tus session was reused via HEAD + PATCH (only one POST /api/v1/uploads!).
+        let create_count = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == "/api/v1/uploads")
+            .count();
+        assert_eq!(create_count, 1);
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn transient_401_429_5xx_and_network_errors_still_abort_replay_all_pass() {
+        for (status, body) in [
+            ("401 Unauthorized", r#"{"code":"unauthenticated","detail":"expired"}"#),
+            ("429 Too Many Requests", r#"{"code":"rate_limited","detail":"slow down"}"#),
+            ("500 Internal Server Error", r#"{"code":"internal","detail":"boom"}"#),
+            ("503 Service Unavailable", r#"{"code":"service_unavailable","detail":"down"}"#),
+        ] {
+            let status_s = status.to_string();
+            let body_s = body.to_string();
+            let (base_url, recorded, server_task) = spawn_routed_http_server(move |req| {
+                if req.path == "/api/v1/drive/items/itm_a" {
+                    ScriptedHttpResponse::problem(&status_s, body_s.clone())
+                } else {
+                    ScriptedHttpResponse::json(
+                        "200 OK",
+                        r#"{"id":"itm_b","parent_id":"","name":"b2.md","kind":"file","size_bytes":5,"path":"b2.md","write_etag":"\"etag-b2\""}"#,
+                    )
+                }
+            })
+            .await;
+
+            let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+            engine.set_config(ReplayConfig {
+                storage_busy_retry_delay: Duration::ZERO,
+                ..ReplayConfig::default()
+            });
+            engine
+                .storage()
+                .replace_remote_tree(
+                    &[
+                        sample_file("itm_a", "", "a.md", "a.md", "\"etag-a\""),
+                        sample_file("itm_b", "", "b.md", "b.md", "\"etag-b\""),
+                    ],
+                    1,
+                )
+                .unwrap();
+            let op_a = engine.queue_rename("itm_a", "a2.md").unwrap();
+            let _op_b = engine.queue_rename("itm_b", "b2.md").unwrap();
+
+            let rep = engine.replay_all("tok").await.unwrap();
+            assert!(
+                rep.stopped_transient_error.is_some(),
+                "expected pass abort on {status}"
+            );
+            assert!(rep.skipped_busy.is_empty());
+            assert!(rep.completed.is_empty(), "unrelated op_b must NOT run after {status}");
+            assert!(rep.failed.is_empty());
+            assert_eq!(
+                engine.storage().get_pending_change(&op_a.id).unwrap().unwrap().state,
+                STATE_QUEUED
+            );
+            assert!(!recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.path == "/api/v1/drive/items/itm_b"));
+            server_task.abort();
+        }
+
+        // Network drop (connection refused) must also abort the pass without running op_b!
+        {
+            let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let dead_addr = dead_listener.local_addr().unwrap();
+            drop(dead_listener);
+
+            let (_tmp, mut engine) = make_engine(&format!("http://{dead_addr}"), 1_797_984_000);
+            engine.set_config(ReplayConfig {
+                storage_busy_retry_delay: Duration::ZERO,
+                ..ReplayConfig::default()
+            });
+            engine
+                .storage()
+                .replace_remote_tree(
+                    &[
+                        sample_file("itm_a", "", "a.md", "a.md", "\"etag-a\""),
+                        sample_file("itm_b", "", "b.md", "b.md", "\"etag-b\""),
+                    ],
+                    1,
+                )
+                .unwrap();
+            let op_a = engine.queue_rename("itm_a", "a2.md").unwrap();
+            let _op_b = engine.queue_rename("itm_b", "b2.md").unwrap();
+
+            let rep = engine.replay_all("tok").await.unwrap();
+            assert!(
+                rep.stopped_transient_error.is_some(),
+                "expected pass abort on network error"
+            );
+            assert!(rep.skipped_busy.is_empty());
+            assert!(rep.completed.is_empty());
+            assert!(rep.failed.is_empty());
+            assert_eq!(
+                engine.storage().get_pending_change(&op_a.id).unwrap().unwrap().state,
+                STATE_QUEUED
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn storage_job_conflict_skips_immediately_in_replay_all_even_when_running_job_is_listed()
+    {
+        let (base_url, recorded, server_task) = spawn_routed_http_server(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/api/v1/drive/jobs") => ScriptedHttpResponse::json(
+                    "200 OK",
+                    r#"{"jobs":[{"id":"job_slow_other","kind":"drive.s3_mutation","status":"running"}]}"#,
+                ),
+                ("PATCH", "/api/v1/drive/items/itm_a") => ScriptedHttpResponse::problem(
+                    "409 Conflict",
+                    r#"{"code":"storage_job_conflict","detail":"slow job running"}"#,
+                ),
+                ("PATCH", "/api/v1/drive/items/itm_b") => ScriptedHttpResponse::json(
+                    "200 OK",
+                    r#"{"id":"itm_b","parent_id":"","name":"b2.md","kind":"file","size_bytes":5,"path":"b2.md","write_etag":"\"etag-b2\""}"#,
+                ),
+                _ => ScriptedHttpResponse::problem(
+                    "500 Internal Server Error",
+                    format!(r#"{{"code":"unexpected","detail":"{} {}"}}"#, req.method, req.path),
+                ),
+            }
+        })
+        .await;
+
+        let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+        engine.set_config(ReplayConfig {
+            storage_busy_retry_delay: Duration::ZERO,
+            ..ReplayConfig::default()
+        });
+        engine
+            .storage()
+            .replace_remote_tree(
+                &[
+                    sample_file("itm_a", "", "a.md", "a.md", "\"etag-a\""),
+                    sample_file("itm_b", "", "b.md", "b.md", "\"etag-b\""),
+                ],
+                1,
+            )
+            .unwrap();
+        let op_a = engine.queue_rename("itm_a", "a2.md").unwrap();
+        let op_b = engine.queue_rename("itm_b", "b2.md").unwrap();
+
+        let rep = engine.replay_all("tok").await.unwrap();
+        assert!(rep.stopped_transient_error.is_none());
+        assert!(rep.conflicts_held.is_empty());
+        assert!(rep.failed.is_empty());
+        assert_eq!(rep.skipped_busy.len(), 1);
+        assert_eq!(rep.skipped_busy[0].0, op_a.id);
+        assert_eq!(rep.completed.len(), 1);
+        assert!(matches!(
+            &rep.completed[0],
+            ReplayStepOutcome::Completed { op_id, .. } if op_id == &op_b.id
+        ));
+        // replay_all did NOT block waiting on `/api/v1/jobs/job_slow_other`.
+        assert!(!recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.path == "/api/v1/jobs/job_slow_other"));
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn single_op_busy_wait_ignores_vanished_blocking_job_and_never_stages_false_conflict() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let upload_calls = Arc::new(AtomicUsize::new(0));
+        let upload_calls_srv = Arc::clone(&upload_calls);
+
+        let (base_url, _recorded, server_task) = spawn_routed_http_server(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", p) if p.starts_with("/api/v1/drive/items/upload") => {
+                    let n = upload_calls_srv.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        ScriptedHttpResponse::problem(
+                            "409 Conflict",
+                            r#"{"code":"storage_job_conflict","detail":"busy"}"#,
+                        )
+                    } else {
+                        ScriptedHttpResponse::json(
+                            "200 OK",
+                            r#"{"id":"itm_new","parent_id":"","name":"fresh.txt","kind":"file","size_bytes":5,"path":"fresh.txt","write_etag":"\"etag-1\""}"#,
+                        )
+                    }
+                }
+                ("GET", "/api/v1/drive/jobs") => ScriptedHttpResponse::json(
+                    "200 OK",
+                    r#"{"jobs":[{"id":"job_vanished","kind":"drive.s3_mutation","status":"running"}]}"#,
+                ),
+                ("GET", p) if p.starts_with("/api/v1/events") => {
+                    ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                }
+                ("GET", "/api/v1/jobs/job_vanished") => {
+                    ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                }
+                _ => ScriptedHttpResponse::problem(
+                    "500 Internal Server Error",
+                    format!(r#"{{"code":"unexpected","detail":"{} {}"}}"#, req.method, req.path),
+                ),
+            }
+        })
+        .await;
+
+        let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+        engine.set_config(ReplayConfig {
+            storage_busy_retry_delay: Duration::ZERO,
+            ..ReplayConfig::default()
+        });
+        let _op = engine.queue_create_file(None, "fresh.txt", b"hello").unwrap();
+
+        let outcome = engine.replay_next("tok").await.unwrap();
+        assert!(matches!(
+            outcome,
+            ReplayStepOutcome::Completed {
+                item_id: Some(ref id),
+                ..
+            } if id == "itm_new"
+        ));
+        assert!(engine.list_conflicts().unwrap().is_empty());
+        assert_eq!(upload_calls.load(Ordering::SeqCst), 2);
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn missing_s3_job_retries_three_lookups_then_reconciles_applied_and_chains_etag() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let job_lookups = Arc::new(AtomicUsize::new(0));
+        let job_lookups_srv = Arc::clone(&job_lookups);
+        let orig_sha = sha256_bytes_hex(b"hello");
+        let orig_sha_srv = orig_sha.clone();
+
+        let (base_url, recorded, server_task) = spawn_routed_http_server(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("PATCH", "/api/v1/drive/items/itm_1") => {
+                    ScriptedHttpResponse::json("202 Accepted", r#"{"job_id":"job_missing_applied"}"#)
+                }
+                ("GET", p) if p.starts_with("/api/v1/events") => {
+                    ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                }
+                ("GET", "/api/v1/jobs/job_missing_applied") => {
+                    let n = job_lookups_srv.fetch_add(1, Ordering::SeqCst);
+                    if n == 1 {
+                        ScriptedHttpResponse::problem("410 Gone", r#"{"code":"job_expired"}"#)
+                    } else {
+                        ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                    }
+                }
+                ("GET", p) if p.starts_with("/api/v1/drive/items/itm_1") => {
+                    ScriptedHttpResponse::json(
+                        "200 OK",
+                        format!(
+                            r#"{{"id":"itm_1","parent_id":"","name":"renamed.md","kind":"file","size_bytes":5,"path":"renamed.md","write_etag":"\"etag-v2\"","content_sha256":"{orig_sha_srv}"}}"#
+                        ),
+                    )
+                }
+                ("POST", p) if p.starts_with("/api/v1/drive/items/upload") => {
+                    ScriptedHttpResponse::json(
+                        "200 OK",
+                        r#"{"id":"itm_1","parent_id":"","name":"renamed.md","kind":"file","size_bytes":7,"path":"renamed.md","write_etag":"\"etag-v3\""}"#,
+                    )
+                }
+                _ => ScriptedHttpResponse::problem(
+                    "500 Internal Server Error",
+                    format!(r#"{{"code":"unexpected","detail":"{} {}"}}"#, req.method, req.path),
+                ),
+            }
+        })
+        .await;
+
+        let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+        engine.set_config(ReplayConfig {
+            storage_busy_retry_delay: Duration::ZERO,
+            ..ReplayConfig::default()
+        });
+        engine
+            .storage()
+            .replace_remote_tree(
+                &[sample_file("itm_1", "", "old.md", "old.md", "\"etag-v1\"")],
+                1,
+            )
+            .unwrap();
+
+        let _rename = engine.queue_rename("itm_1", "renamed.md").unwrap();
+        let _edit = engine.queue_edit_file("itm_1", b"updated").unwrap();
+
+        let rep = engine.replay_all("tok").await.unwrap();
+        assert!(rep.stopped_transient_error.is_none());
+        assert!(rep.failed.is_empty());
+        assert_eq!(rep.completed.len(), 2);
+        assert_eq!(job_lookups.load(Ordering::SeqCst), 3);
+        assert!(engine.storage().list_pending_changes().unwrap().is_empty());
+
+        let upload_req = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.method == "POST" && r.path.starts_with("/api/v1/drive/items/upload"))
+            .cloned()
+            .expect("follow-up edit upload must have run");
+        assert_eq!(upload_req.header("if-match"), Some("\"etag-v2\""));
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn missing_s3_job_recovers_if_second_lookup_returns_succeeded() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let job_lookups = Arc::new(AtomicUsize::new(0));
+        let job_lookups_srv = Arc::clone(&job_lookups);
+        let orig_sha = sha256_bytes_hex(b"hello");
+        let orig_sha_srv = orig_sha.clone();
+
+        let (base_url, _recorded, server_task) = spawn_routed_http_server(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("PATCH", "/api/v1/drive/items/itm_1") => {
+                    ScriptedHttpResponse::json("202 Accepted", r#"{"job_id":"job_transient_404"}"#)
+                }
+                ("GET", p) if p.starts_with("/api/v1/events") => {
+                    ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                }
+                ("GET", "/api/v1/jobs/job_transient_404") => {
+                    let n = job_lookups_srv.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                    } else {
+                        ScriptedHttpResponse::json(
+                            "200 OK",
+                            r#"{"id":"job_transient_404","kind":"drive_rename","status":"succeeded"}"#,
+                        )
+                    }
+                }
+                ("GET", p) if p.starts_with("/api/v1/drive/items/itm_1") => {
+                    ScriptedHttpResponse::json(
+                        "200 OK",
+                        format!(
+                            r#"{{"id":"itm_1","parent_id":"","name":"renamed.md","kind":"file","size_bytes":5,"path":"renamed.md","write_etag":"\"etag-v2\"","content_sha256":"{orig_sha_srv}"}}"#
+                        ),
+                    )
+                }
+                _ => ScriptedHttpResponse::problem("500 Internal Server Error", r#"{"code":"unexpected"}"#),
+            }
+        })
+        .await;
+
+        let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+        engine.set_config(ReplayConfig {
+            storage_busy_retry_delay: Duration::ZERO,
+            ..ReplayConfig::default()
+        });
+        engine
+            .storage()
+            .replace_remote_tree(
+                &[sample_file("itm_1", "", "old.md", "old.md", "\"etag-v1\"")],
+                1,
+            )
+            .unwrap();
+
+        let _rename = engine.queue_rename("itm_1", "renamed.md").unwrap();
+        let rep = engine.replay_all("tok").await.unwrap();
+        assert!(rep.stopped_transient_error.is_none());
+        assert!(rep.failed.is_empty());
+        assert_eq!(rep.completed.len(), 1);
+        assert_eq!(job_lookups.load(Ordering::SeqCst), 2);
+        assert!(engine.storage().list_pending_changes().unwrap().is_empty());
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn missing_s3_folder_job_requires_target_folder_itself_and_parks_failed_with_rotated_key_if_not_applied(
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let move_lookups = Arc::new(AtomicUsize::new(0));
+        let rename_lookups = Arc::new(AtomicUsize::new(0));
+        let trash_lookups = Arc::new(AtomicUsize::new(0));
+        let move_lookups_srv = Arc::clone(&move_lookups);
+        let rename_lookups_srv = Arc::clone(&rename_lookups);
+        let trash_lookups_srv = Arc::clone(&trash_lookups);
+
+        let (base_url, _recorded, server_task) = spawn_routed_http_server(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", p) if p.starts_with("/api/v1/events") => {
+                    ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                }
+                ("POST", "/api/v1/drive/items/transfer") => {
+                    ScriptedHttpResponse::json("202 Accepted", r#"{"job_id":"job_fld_move"}"#)
+                }
+                ("PATCH", "/api/v1/drive/items/fld_rename") => {
+                    ScriptedHttpResponse::json("202 Accepted", r#"{"job_id":"job_fld_rename"}"#)
+                }
+                ("POST", "/api/v1/drive/trash/impact") => ScriptedHttpResponse::json(
+                    "200 OK",
+                    r#"{"active_share_count":0,"affected_item_count":0}"#,
+                ),
+                ("POST", "/api/v1/drive/trash") => {
+                    ScriptedHttpResponse::json("202 Accepted", r#"{"job_id":"job_fld_trash"}"#)
+                }
+                ("GET", "/api/v1/jobs/job_fld_move") => {
+                    move_lookups_srv.fetch_add(1, Ordering::SeqCst);
+                    ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                }
+                ("GET", "/api/v1/jobs/job_fld_rename") => {
+                    rename_lookups_srv.fetch_add(1, Ordering::SeqCst);
+                    ScriptedHttpResponse::problem("410 Gone", r#"{"code":"job_expired"}"#)
+                }
+                ("GET", "/api/v1/jobs/job_fld_trash") => {
+                    trash_lookups_srv.fetch_add(1, Ordering::SeqCst);
+                    ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                }
+                // Live folder states still reflect OLD parent / OLD name / STILL EXISTS
+                // (even if children partially moved, the target folder itself did NOT complete!).
+                ("GET", p) if p.starts_with("/api/v1/drive/items/fld_move") => {
+                    ScriptedHttpResponse::json(
+                        "200 OK",
+                        r#"{"id":"fld_move","parent_id":"","name":"SrcFolder","kind":"folder","size_bytes":0,"path":"SrcFolder"}"#,
+                    )
+                }
+                ("GET", p) if p.starts_with("/api/v1/drive/items/fld_rename") => {
+                    ScriptedHttpResponse::json(
+                        "200 OK",
+                        r#"{"id":"fld_rename","parent_id":"","name":"OldFolderName","kind":"folder","size_bytes":0,"path":"OldFolderName"}"#,
+                    )
+                }
+                ("GET", p) if p.starts_with("/api/v1/drive/items/fld_trash") => {
+                    ScriptedHttpResponse::json(
+                        "200 OK",
+                        r#"{"id":"fld_trash","parent_id":"","name":"TrashMe","kind":"folder","size_bytes":0,"path":"TrashMe"}"#,
+                    )
+                }
+                ("POST", "/api/v1/drive/items/folders") => ScriptedHttpResponse::json(
+                    "201 Created",
+                    r#"{"id":"fld_indep","parent_id":"","name":"Unrelated","kind":"folder","size_bytes":0,"path":"Unrelated"}"#,
+                ),
+                _ => ScriptedHttpResponse::problem("500 Internal Server Error", r#"{"code":"unexpected"}"#),
+            }
+        })
+        .await;
+
+        let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+        engine.set_config(ReplayConfig {
+            storage_busy_retry_delay: Duration::ZERO,
+            ..ReplayConfig::default()
+        });
+        engine
+            .storage()
+            .replace_remote_tree(
+                &[
+                    sample_folder("fld_dest", "", "Dest", "Dest"),
+                    sample_folder("fld_move", "", "SrcFolder", "SrcFolder"),
+                    sample_folder("fld_rename", "", "OldFolderName", "OldFolderName"),
+                    sample_folder("fld_trash", "", "TrashMe", "TrashMe"),
+                ],
+                1,
+            )
+            .unwrap();
+
+        let op_move = engine.queue_move("fld_move", Some("fld_dest")).unwrap();
+        let op_rename = engine.queue_rename("fld_rename", "NewFolderName").unwrap();
+        let op_trash = engine.queue_trash("fld_trash").unwrap().unwrap();
+        let op_indep = engine.queue_create_folder(None, "Unrelated").unwrap();
+
+        let orig_move_key = op_move.idempotency_key.clone().unwrap();
+        let orig_rename_key = op_rename.idempotency_key.clone().unwrap();
+        let orig_trash_key = op_trash.idempotency_key.clone().unwrap();
+
+        let rep = engine.replay_all("tok").await.unwrap();
+        assert!(rep.stopped_transient_error.is_none());
+        assert_eq!(rep.failed.len(), 3);
+        assert_eq!(rep.completed.len(), 1);
+        assert!(matches!(
+            &rep.completed[0],
+            ReplayStepOutcome::Completed { op_id, .. } if op_id == &op_indep.id
+        ));
+
+        assert_eq!(move_lookups.load(Ordering::SeqCst), 3);
+        assert_eq!(rename_lookups.load(Ordering::SeqCst), 3);
+        assert_eq!(trash_lookups.load(Ordering::SeqCst), 3);
+
+        for (op_id, orig_key) in [
+            (&op_move.id, &orig_move_key),
+            (&op_rename.id, &orig_rename_key),
+            (&op_trash.id, &orig_trash_key),
+        ] {
+            let row = engine.storage().get_pending_change(op_id).unwrap().unwrap();
+            assert_eq!(row.state, STATE_FAILED);
+            assert!(row.active_job_id.is_none(), "dead job_id must be cleared");
+            assert_ne!(
+                row.idempotency_key.as_deref(),
+                Some(orig_key.as_str()),
+                "Idempotency-Key must rotate when parking failed after missing job"
+            );
+        }
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn missing_s3_folder_jobs_complete_when_target_folder_itself_reflects_completion() {
+        let (base_url, _recorded, server_task) = spawn_routed_http_server(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", p) if p.starts_with("/api/v1/events") => {
+                    ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                }
+                ("POST", "/api/v1/drive/items/transfer") => {
+                    ScriptedHttpResponse::json("202 Accepted", r#"{"job_id":"job_fm"}"#)
+                }
+                ("POST", "/api/v1/drive/trash/impact") => ScriptedHttpResponse::json(
+                    "200 OK",
+                    r#"{"active_share_count":0,"affected_item_count":0}"#,
+                ),
+                ("POST", "/api/v1/drive/trash") => {
+                    ScriptedHttpResponse::json("202 Accepted", r#"{"job_id":"job_ft"}"#)
+                }
+                ("GET", "/api/v1/jobs/job_fm" | "/api/v1/jobs/job_ft") => {
+                    ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                }
+                ("GET", p) if p.starts_with("/api/v1/drive/items/fld_move") => {
+                    ScriptedHttpResponse::json(
+                        "200 OK",
+                        r#"{"id":"fld_move","parent_id":"fld_dest","name":"SrcFolder","kind":"folder","size_bytes":0,"path":"Dest/SrcFolder"}"#,
+                    )
+                }
+                ("GET", p) if p.starts_with("/api/v1/drive/items/fld_trash") => {
+                    ScriptedHttpResponse::problem("410 Gone", r#"{"code":"gone"}"#)
+                }
+                _ => ScriptedHttpResponse::problem("500 Internal Server Error", r#"{"code":"unexpected"}"#),
+            }
+        })
+        .await;
+
+        let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+        engine.set_config(ReplayConfig {
+            storage_busy_retry_delay: Duration::ZERO,
+            ..ReplayConfig::default()
+        });
+        engine
+            .storage()
+            .replace_remote_tree(
+                &[
+                    sample_folder("fld_dest", "", "Dest", "Dest"),
+                    sample_folder("fld_move", "", "SrcFolder", "SrcFolder"),
+                    sample_folder("fld_trash", "", "TrashMe", "TrashMe"),
+                ],
+                1,
+            )
+            .unwrap();
+
+        let _m = engine.queue_move("fld_move", Some("fld_dest")).unwrap();
+        let _t = engine.queue_trash("fld_trash").unwrap().unwrap();
+
+        let rep = engine.replay_all("tok").await.unwrap();
+        assert!(rep.stopped_transient_error.is_none());
+        assert!(rep.failed.is_empty());
+        assert_eq!(rep.completed.len(), 2);
+        assert!(engine.storage().list_pending_changes().unwrap().is_empty());
+        assert_eq!(
+            engine
+                .storage()
+                .get_remote_item("fld_move")
+                .unwrap()
+                .unwrap()
+                .parent_id,
+            "fld_dest"
+        );
+        assert!(engine.storage().get_remote_item("fld_trash").unwrap().is_none());
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn trash_impact_preflight_adheres_to_fail_closed_status_table() {
+        // 1. Fail-closed per-item park-failed statuses (including 501 exception to 5xx-stops-pass
+        //    and malformed/missing-count 2xx): NEVER send POST /api/v1/drive/trash, park ONLY the
+        //    Trash op failed, and let unrelated subtrees finish in the same pass!
+        let park_failed_cases: &[(&str, &str, &str)] = &[
+            ("403 Forbidden", "application/problem+json", r#"{"code":"sharing_paused","detail":"paused"}"#),
+            ("405 Method Not Allowed", "application/problem+json", r#"{"code":"method_not_allowed"}"#),
+            ("410 Gone", "application/problem+json", r#"{"code":"gone"}"#),
+            ("501 Not Implemented", "application/problem+json", r#"{"code":"not_implemented"}"#),
+            ("200 OK", "application/json", "not-valid-json"),
+            ("200 OK", "application/json", "{}"),
+            ("200 OK", "application/json", r#"{"affected_item_count":0}"#),
+        ];
+
+        for &(status, ct, body) in park_failed_cases {
+            let status_s = status.to_string();
+            let ct_s = ct.to_string();
+            let body_s = body.to_string();
+            let (base_url, recorded, server_task) = spawn_routed_http_server(move |req| {
+                match (req.method.as_str(), req.path.as_str()) {
+                    ("POST", "/api/v1/drive/trash/impact") => ScriptedHttpResponse {
+                        status: status_s.clone(),
+                        headers: vec![("Content-Type".to_string(), ct_s.clone())],
+                        body: body_s.clone().into_bytes(),
+                    },
+                    ("POST", "/api/v1/drive/items/folders") => ScriptedHttpResponse::json(
+                        "201 Created",
+                        r#"{"id":"fld_ok","parent_id":"","name":"Other","kind":"folder","size_bytes":0,"path":"Other"}"#,
+                    ),
+                    _ => ScriptedHttpResponse::problem("500 Internal Server Error", r#"{"code":"unexpected"}"#),
+                }
+            })
+            .await;
+
+            let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+            engine.set_config(ReplayConfig {
+                storage_busy_retry_delay: Duration::ZERO,
+                ..ReplayConfig::default()
+            });
+            engine
+                .storage()
+                .replace_remote_tree(&[sample_file("itm_t", "", "t.md", "t.md", "\"etag-1\"")], 1)
+                .unwrap();
+            let op_trash = engine.queue_trash("itm_t").unwrap().unwrap();
+            let op_other = engine.queue_create_folder(None, "Other").unwrap();
+
+            let rep = engine.replay_all("tok").await.unwrap();
+            assert!(
+                rep.stopped_transient_error.is_none(),
+                "trash/impact {status} ({body}) must NOT stop the pass"
+            );
+            assert_eq!(rep.failed.len(), 1, "case {status} ({body})");
+            assert_eq!(rep.failed[0].0, op_trash.id);
+            assert_eq!(rep.completed.len(), 1, "unrelated op must complete for {status} ({body})");
+            assert!(matches!(
+                &rep.completed[0],
+                ReplayStepOutcome::Completed { op_id, .. } if op_id == &op_other.id
+            ));
+            assert_eq!(
+                engine.storage().get_pending_change(&op_trash.id).unwrap().unwrap().state,
+                STATE_FAILED
+            );
+            assert!(
+                !recorded.lock().unwrap().iter().any(|r| r.path == "/api/v1/drive/trash"),
+                "POST /api/v1/drive/trash must NEVER be sent for {status} ({body})"
+            );
+            server_task.abort();
+        }
+
+        // 2. Transient stop-pass statuses (401, 429, 500, 503): NEVER send POST /api/v1/drive/trash,
+        //    keep Trash op queued, and stop the pass so unrelated ops do NOT run!
+        for &(status, body) in &[
+            ("401 Unauthorized", r#"{"code":"unauthenticated"}"#),
+            ("429 Too Many Requests", r#"{"code":"rate_limited","retry_after_seconds":5}"#),
+            ("500 Internal Server Error", r#"{"code":"internal"}"#),
+            ("503 Service Unavailable", r#"{"code":"service_unavailable"}"#),
+        ] {
+            let status_s = status.to_string();
+            let body_s = body.to_string();
+            let (base_url, recorded, server_task) = spawn_routed_http_server(move |req| {
+                match (req.method.as_str(), req.path.as_str()) {
+                    ("POST", "/api/v1/drive/trash/impact") => {
+                        ScriptedHttpResponse::problem(&status_s, body_s.clone())
+                    }
+                    _ => ScriptedHttpResponse::problem("500 Internal Server Error", r#"{"code":"unexpected"}"#),
+                }
+            })
+            .await;
+
+            let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+            engine.set_config(ReplayConfig {
+                storage_busy_retry_delay: Duration::ZERO,
+                ..ReplayConfig::default()
+            });
+            engine
+                .storage()
+                .replace_remote_tree(&[sample_file("itm_t", "", "t.md", "t.md", "\"etag-1\"")], 1)
+                .unwrap();
+            let op_trash = engine.queue_trash("itm_t").unwrap().unwrap();
+            let _op_other = engine.queue_create_folder(None, "Other").unwrap();
+
+            let rep = engine.replay_all("tok").await.unwrap();
+            assert!(
+                rep.stopped_transient_error.is_some(),
+                "trash/impact {status} must stop the pass"
+            );
+            assert!(rep.completed.is_empty());
+            assert!(rep.failed.is_empty());
+            assert_eq!(
+                engine.storage().get_pending_change(&op_trash.id).unwrap().unwrap().state,
+                STATE_QUEUED
+            );
+            assert!(!recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.path == "/api/v1/drive/trash"));
+            server_task.abort();
+        }
+
+        // 3. 404 on trash/impact MUST verify absence via live GET /api/v1/drive/items/{id}:
+        //    (a) live GET returns 200 (item still exists!) -> fail closed (park failed, no trash!)
+        {
+            let (base_url, recorded, server_task) = spawn_routed_http_server(|req| {
+                match (req.method.as_str(), req.path.as_str()) {
+                    ("POST", "/api/v1/drive/trash/impact") => {
+                        ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                    }
+                    ("GET", p) if p.starts_with("/api/v1/drive/items/itm_t") => {
+                        ScriptedHttpResponse::json(
+                            "200 OK",
+                            r#"{"id":"itm_t","parent_id":"","name":"t.md","kind":"file","size_bytes":5,"path":"t.md","write_etag":"\"etag-1\""}"#,
+                        )
+                    }
+                    ("POST", "/api/v1/drive/items/folders") => ScriptedHttpResponse::json(
+                        "201 Created",
+                        r#"{"id":"fld_ok","parent_id":"","name":"Other","kind":"folder","size_bytes":0,"path":"Other"}"#,
+                    ),
+                    _ => ScriptedHttpResponse::problem("500 Internal Server Error", r#"{"code":"unexpected"}"#),
+                }
+            })
+            .await;
+
+            let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+            engine.set_config(ReplayConfig {
+                storage_busy_retry_delay: Duration::ZERO,
+                ..ReplayConfig::default()
+            });
+            engine
+                .storage()
+                .replace_remote_tree(&[sample_file("itm_t", "", "t.md", "t.md", "\"etag-1\"")], 1)
+                .unwrap();
+            let op_trash = engine.queue_trash("itm_t").unwrap().unwrap();
+            let _op_other = engine.queue_create_folder(None, "Other").unwrap();
+
+            let rep = engine.replay_all("tok").await.unwrap();
+            assert!(rep.stopped_transient_error.is_none());
+            assert!(rep.self_healed.is_empty());
+            assert_eq!(rep.failed.len(), 1);
+            assert_eq!(rep.failed[0].0, op_trash.id);
+            assert_eq!(rep.completed.len(), 1);
+            assert_eq!(
+                engine.storage().get_pending_change(&op_trash.id).unwrap().unwrap().state,
+                STATE_FAILED
+            );
+            assert!(engine.storage().get_remote_item("itm_t").unwrap().is_some());
+            let reqs = recorded.lock().unwrap();
+            assert!(reqs
+                .iter()
+                .any(|r| r.method == "GET" && r.path.starts_with("/api/v1/drive/items/itm_t")));
+            assert!(!reqs.iter().any(|r| r.path == "/api/v1/drive/trash"));
+            server_task.abort();
+        }
+
+        //    (b) live GET returns 404 or 410 -> self-heals as already_removed_remotely!
+        for &(get_status, get_body) in &[
+            ("404 Not Found", r#"{"code":"not_found"}"#),
+            ("410 Gone", r#"{"code":"gone"}"#),
+        ] {
+            let get_status_s = get_status.to_string();
+            let get_body_s = get_body.to_string();
+            let (base_url, recorded, server_task) = spawn_routed_http_server(move |req| {
+                match (req.method.as_str(), req.path.as_str()) {
+                    ("POST", "/api/v1/drive/trash/impact") => {
+                        ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                    }
+                    ("GET", p) if p.starts_with("/api/v1/drive/items/itm_t") => {
+                        ScriptedHttpResponse::problem(&get_status_s, get_body_s.clone())
+                    }
+                    _ => ScriptedHttpResponse::problem("500 Internal Server Error", r#"{"code":"unexpected"}"#),
+                }
+            })
+            .await;
+
+            let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+            engine.set_config(ReplayConfig {
+                storage_busy_retry_delay: Duration::ZERO,
+                ..ReplayConfig::default()
+            });
+            engine
+                .storage()
+                .replace_remote_tree(&[sample_file("itm_t", "", "t.md", "t.md", "\"etag-1\"")], 1)
+                .unwrap();
+            let _op_trash = engine.queue_trash("itm_t").unwrap().unwrap();
+
+            let rep = engine.replay_all("tok").await.unwrap();
+            assert!(rep.stopped_transient_error.is_none());
+            assert!(rep.failed.is_empty());
+            assert_eq!(rep.self_healed.len(), 1);
+            assert!(engine.storage().list_pending_changes().unwrap().is_empty());
+            assert!(engine.storage().get_remote_item("itm_t").unwrap().is_none());
+            assert!(!recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.path == "/api/v1/drive/trash"));
+            server_task.abort();
+        }
+
+        //    (c) live GET fails with transient 503 -> retains queued Trash and stops pass!
+        {
+            let (base_url, recorded, server_task) = spawn_routed_http_server(|req| {
+                match (req.method.as_str(), req.path.as_str()) {
+                    ("POST", "/api/v1/drive/trash/impact") => {
+                        ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                    }
+                    ("GET", p) if p.starts_with("/api/v1/drive/items/itm_t") => {
+                        ScriptedHttpResponse::problem(
+                            "503 Service Unavailable",
+                            r#"{"code":"service_unavailable"}"#,
+                        )
+                    }
+                    _ => ScriptedHttpResponse::problem("500 Internal Server Error", r#"{"code":"unexpected"}"#),
+                }
+            })
+            .await;
+
+            let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+            engine.set_config(ReplayConfig {
+                storage_busy_retry_delay: Duration::ZERO,
+                ..ReplayConfig::default()
+            });
+            engine
+                .storage()
+                .replace_remote_tree(&[sample_file("itm_t", "", "t.md", "t.md", "\"etag-1\"")], 1)
+                .unwrap();
+            let op_trash = engine.queue_trash("itm_t").unwrap().unwrap();
+            let _op_other = engine.queue_create_folder(None, "Other").unwrap();
+
+            let rep = engine.replay_all("tok").await.unwrap();
+            assert!(rep.stopped_transient_error.is_some());
+            assert!(rep.completed.is_empty());
+            assert!(rep.failed.is_empty());
+            assert_eq!(
+                engine.storage().get_pending_change(&op_trash.id).unwrap().unwrap().state,
+                STATE_QUEUED
+            );
+            assert!(!recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.path == "/api/v1/drive/trash"));
+            server_task.abort();
+        }
+
+        //    (d) live GET returns a generic proxy 404 (plain HTML without Outpost code: "not_found") ->
+        //        MUST fail closed (never self-heal or delete durable offline bytes!).
+        {
+            let (base_url, recorded, server_task) = spawn_routed_http_server(|req| {
+                match (req.method.as_str(), req.path.as_str()) {
+                    ("POST", "/api/v1/drive/trash/impact") => {
+                        ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                    }
+                    ("GET", p) if p.starts_with("/api/v1/drive/items/itm_t") => {
+                        ScriptedHttpResponse {
+                            status: "404 Not Found".to_string(),
+                            headers: vec![("Content-Type".to_string(), "text/html".to_string())],
+                            body: b"<html>404 Not Found (nginx)</html>".to_vec(),
+                        }
+                    }
+                    ("POST", "/api/v1/drive/items/folders") => ScriptedHttpResponse::json(
+                        "201 Created",
+                        r#"{"id":"fld_ok","parent_id":"","name":"Other","kind":"folder","size_bytes":0,"path":"Other"}"#,
+                    ),
+                    _ => ScriptedHttpResponse::problem("500 Internal Server Error", r#"{"code":"unexpected"}"#),
+                }
+            })
+            .await;
+
+            let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+            engine.set_config(ReplayConfig {
+                storage_busy_retry_delay: Duration::ZERO,
+                ..ReplayConfig::default()
+            });
+            engine
+                .storage()
+                .replace_remote_tree(&[sample_file("itm_t", "", "t.md", "t.md", "\"etag-1\"")], 1)
+                .unwrap();
+            let op_trash = engine.queue_trash("itm_t").unwrap().unwrap();
+            let _op_other = engine.queue_create_folder(None, "Other").unwrap();
+
+            let rep = engine.replay_all("tok").await.unwrap();
+            assert!(rep.stopped_transient_error.is_none());
+            assert!(rep.self_healed.is_empty());
+            assert_eq!(rep.failed.len(), 1);
+            assert_eq!(rep.failed[0].0, op_trash.id);
+            assert_eq!(rep.completed.len(), 1);
+            assert_eq!(
+                engine.storage().get_pending_change(&op_trash.id).unwrap().unwrap().state,
+                STATE_FAILED
+            );
+            assert!(
+                engine.storage().get_remote_item("itm_t").unwrap().is_some(),
+                "generic proxy 404 must NOT delete cached/durable item"
+            );
+            assert!(!recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.path == "/api/v1/drive/trash"));
+            server_task.abort();
+        }
+
+        // 4. Network error on trash/impact retains queued Trash and stops the pass cleanly!
+        {
+            // Bind and immediately drop a loopback listener so the port refuses connections.
+            let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let dead_addr = dead_listener.local_addr().unwrap();
+            drop(dead_listener);
+
+            let (_tmp, mut engine) = make_engine(&format!("http://{dead_addr}"), 1_797_984_000);
+            engine.set_config(ReplayConfig {
+                storage_busy_retry_delay: Duration::ZERO,
+                ..ReplayConfig::default()
+            });
+            engine
+                .storage()
+                .replace_remote_tree(&[sample_file("itm_t", "", "t.md", "t.md", "\"etag-1\"")], 1)
+                .unwrap();
+            let op_trash = engine.queue_trash("itm_t").unwrap().unwrap();
+            let _op_other = engine.queue_create_folder(None, "Other").unwrap();
+
+            let rep = engine.replay_all("tok").await.unwrap();
+            assert!(rep.stopped_transient_error.is_some());
+            assert!(rep.completed.is_empty());
+            assert!(rep.failed.is_empty());
+            assert_eq!(
+                engine.storage().get_pending_change(&op_trash.id).unwrap().unwrap().state,
+                STATE_QUEUED
+            );
         }
     }
 }
