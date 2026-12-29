@@ -465,6 +465,76 @@ final class OutpostDriveFileProviderAdapterTests: XCTestCase {
     XCTAssertEqual(nsCancel?.code, NSUserCancelledError)
   }
 
+  func testLargeTusCreateRoutesNameCollisionToResolveDriveCreateCollisionAndBusyToServerUnreachable() throws {
+    let h = try makeHarness(simpleUploadThresholdBytes: 16)
+    let sourceURL = tempDir.appendingPathComponent("big-dup.bin")
+    try Data(repeating: 0xCD, count: 64).write(to: sourceURL)
+
+    // 1. Large tus create hitting .nameCollision reaches resolveDriveCreateCollision and returns filenameCollision with existing item.
+    h.tusUploader.onUpload = { _, _ in .nameCollision }
+    h.httpClient.onSend = { req in
+      if req.method == "GET" && req.url.path == "/api/v1/drive/items" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Self.jsonData([
+            "items": [
+              [
+                "id": "existing-tus-dup-1",
+                "name": "big-dup.bin",
+                "kind": "file",
+                "size_bytes": 128,
+                "write_etag": "\"etag-tus-dup-1\"",
+                "content_sha256": String(repeating: "b", count: 64),
+              ]
+            ],
+            "has_more": false,
+          ])
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 404)
+    }
+
+    let colDone = expectation(description: "tus nameCollision resolves through resolveDriveCreateCollision")
+    let colErr = LockedBox<Error?>(nil)
+    _ = h.adapter.createItem(
+      basedOn: StubFileProviderItem(filename: "big-dup.bin", contentType: .data, documentSize: 64),
+      fields: [.filename, .contents],
+      contents: sourceURL,
+      options: [],
+      request: NSFileProviderRequest()
+    ) { item, _, _, err in
+      XCTAssertNil(item)
+      colErr.set(err)
+      colDone.fulfill()
+    }
+    wait(for: [colDone], timeout: 5.0)
+    let nsCol = try XCTUnwrap(colErr.get() as NSError?)
+    XCTAssertEqual(nsCol.domain, NSFileProviderErrorDomain)
+    XCTAssertEqual(nsCol.code, NSFileProviderError.filenameCollision.rawValue)
+    let colliding = try XCTUnwrap(nsCol.userInfo[NSFileProviderErrorItemKey] as? NSFileProviderItem)
+    XCTAssertEqual(colliding.itemIdentifier.rawValue, "existing-tus-dup-1")
+
+    // 2. Large tus create hitting .storageJobConflict maps to retryable serverUnreachable (never filenameCollision).
+    h.tusUploader.onUpload = { _, _ in .storageJobConflict("Storage operation in progress") }
+    let busyDone = expectation(description: "tus storageJobConflict maps to serverUnreachable")
+    let busyErr = LockedBox<Error?>(nil)
+    _ = h.adapter.createItem(
+      basedOn: StubFileProviderItem(filename: "big-busy.bin", contentType: .data, documentSize: 64),
+      fields: [.filename, .contents],
+      contents: sourceURL,
+      options: [],
+      request: NSFileProviderRequest()
+    ) { item, _, _, err in
+      XCTAssertNil(item)
+      busyErr.set(err)
+      busyDone.fulfill()
+    }
+    wait(for: [busyDone], timeout: 5.0)
+    let nsBusy = try XCTUnwrap(busyErr.get() as NSError?)
+    XCTAssertEqual(nsBusy.domain, NSFileProviderErrorDomain)
+    XCTAssertEqual(nsBusy.code, NSFileProviderError.serverUnreachable.rawValue)
+  }
+
   func testCreateItemNeverReturnsNilItemWithNilError() throws {
     let h = try makeHarness()
     // Missing contents URL for a regular file must return a non-nil error (NEVER (nil, ..., nil)).

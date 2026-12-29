@@ -1741,4 +1741,172 @@ final class FileProviderDriveSemanticsTests: XCTestCase {
       "hold_port"
     )
   }
+
+  func testDriveTusUploadOutcomesRouteNameCollisionBusyAndVersionConflictExplicitly() throws {
+    let h = try makeDriveHarness(simpleUploadThresholdBytes: 4)
+    let localBytes = Data("large-drive-local-bytes".utf8)
+    let localFile = try writeTempFile("tus-create.bin", contents: localBytes)
+    let localSha = try FileProviderByteComparator.sha256Hex(ofFileAt: localFile)
+
+    // 1. .nameCollision on createItem reaches resolveDriveCreateCollision and auto-heals identical bytes.
+    h.tus.handler = { _ in .nameCollision }
+    h.http.onSend = { req in
+      if req.method == "GET" && req.url.path == "/api/v1/drive/items" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data(#"{"items":[{"id":"itm_same_big","name":"tus-create.bin","kind":"file","size_bytes":23,"write_etag":"\"etag-same-1\"","content_sha256":"\#(localSha)"}],"has_more":false}"#.utf8)
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 404)
+    }
+    let healed = try h.service.createItem(
+      parentIdentifier: FileProviderConstants.rootIdentifier,
+      filename: "tus-create.bin",
+      isFolder: false,
+      contentsURL: localFile,
+      mayAlreadyExist: false,
+      temporaryDirectoryURL: tempDir
+    )
+    XCTAssertEqual(healed.item.itemIdentifier, "itm_same_big")
+    XCTAssertTrue(h.conflictStore.listConflictEnvelopes().isEmpty)
+
+    // 2. .nameCollision on diverged bytes with mayAlreadyExist == false throws .filenameCollision with remote metadata.
+    let remoteDifferentURL = try writeTempFile("remote-diff.bin", contents: Data("remote-divergent-bytes".utf8))
+    h.http.onSend = { req in
+      if req.method == "GET" && req.url.path == "/api/v1/drive/items" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data(#"{"items":[{"id":"itm_diff_big","name":"tus-create.bin","kind":"file","size_bytes":22,"write_etag":"\"etag-diff-1\"","content_sha256":"\#(String(repeating: "f", count: 64))"}],"has_more":false}"#.utf8)
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 404)
+    }
+    h.http.onDownload = { _, destURL in
+      try FileManager.default.copyItem(at: remoteDifferentURL, to: destURL)
+      return FileProviderDownloadResponse(statusCode: 200, headers: ["X-Outpost-Write-ETag": "\"etag-diff-1\""], fileURL: destURL)
+    }
+    XCTAssertThrowsError(
+      try h.service.createItem(
+        parentIdentifier: FileProviderConstants.rootIdentifier,
+        filename: "tus-create.bin",
+        isFolder: false,
+        contentsURL: localFile,
+        mayAlreadyExist: false,
+        temporaryDirectoryURL: tempDir
+      )
+    ) { error in
+      guard case FileProviderError.filenameCollision(_, let existingItem) = error else {
+        XCTFail("Expected .filenameCollision, got \(error)")
+        return
+      }
+      XCTAssertEqual(existingItem?.itemIdentifier, "itm_diff_big")
+    }
+
+    // 3. .nameCollision on diverged bytes with mayAlreadyExist == true stages a .nameCollision conflict.
+    XCTAssertThrowsError(
+      try h.service.createItem(
+        parentIdentifier: FileProviderConstants.rootIdentifier,
+        filename: "tus-create.bin",
+        isFolder: false,
+        contentsURL: localFile,
+        mayAlreadyExist: true,
+        temporaryDirectoryURL: tempDir
+      )
+    ) { error in
+      guard case FileProviderError.cannotSynchronize(_, let conflictId) = error else {
+        XCTFail("Expected .cannotSynchronize with conflictId, got \(error)")
+        return
+      }
+      XCTAssertNotNil(conflictId)
+    }
+    XCTAssertEqual(h.conflictStore.listConflictEnvelopes().first?.conflictKind, .nameCollision)
+
+    // 4. .storageJobConflict on createItem throws retryable .serverUnreachable (never filenameCollision).
+    h.tus.handler = { _ in .storageJobConflict("Storage job running") }
+    XCTAssertThrowsError(
+      try h.service.createItem(
+        parentIdentifier: FileProviderConstants.rootIdentifier,
+        filename: "tus-busy.bin",
+        isFolder: false,
+        contentsURL: localFile,
+        mayAlreadyExist: false,
+        temporaryDirectoryURL: tempDir
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .serverUnreachable("Storage job running"))
+    }
+
+    // 5. modifyItem > threshold: .storageJobConflict -> .serverUnreachable, .versionConflict -> resolve412Conflict,
+    //    noSuchItem -> .editVsRemoteDelete.
+    h.stateStore.saveWriteETag("\"etag-m1\"", for: "itm_mod_big", name: "mod-big.bin", parentId: nil)
+    XCTAssertThrowsError(
+      try h.service.modifyItem(
+        itemIdentifier: "itm_mod_big",
+        parentIdentifier: FileProviderConstants.rootIdentifier,
+        filename: "mod-big.bin",
+        parentChanged: false,
+        filenameChanged: false,
+        contentsChanged: true,
+        baseWriteETag: "\"etag-m1\"",
+        contentsURL: localFile,
+        temporaryDirectoryURL: tempDir
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .serverUnreachable("Storage job running"))
+    }
+
+    h.tus.handler = { _ in .versionConflict(currentETag: "\"etag-m2\"") }
+    h.http.onSend = { req in
+      if req.method == "GET" && req.url.path == "/api/v1/drive/items/itm_mod_big" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data(#"{"id":"itm_mod_big","name":"mod-big.bin","kind":"file","size_bytes":22,"write_etag":"\"etag-m2\""}"#.utf8)
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 404)
+    }
+    XCTAssertThrowsError(
+      try h.service.modifyItem(
+        itemIdentifier: "itm_mod_big",
+        parentIdentifier: FileProviderConstants.rootIdentifier,
+        filename: "mod-big.bin",
+        parentChanged: false,
+        filenameChanged: false,
+        contentsChanged: true,
+        baseWriteETag: "\"etag-m1\"",
+        contentsURL: localFile,
+        temporaryDirectoryURL: tempDir
+      )
+    ) { error in
+      guard case FileProviderError.cannotSynchronize(_, let conflictId) = error else {
+        XCTFail("Expected .cannotSynchronize with conflictId for 412 conflict, got \(error)")
+        return
+      }
+      XCTAssertNotNil(conflictId)
+    }
+
+    h.tus.handler = { _ in throw FileProviderError.noSuchItem("") }
+    XCTAssertThrowsError(
+      try h.service.modifyItem(
+        itemIdentifier: "itm_mod_big",
+        parentIdentifier: FileProviderConstants.rootIdentifier,
+        filename: "mod-big.bin",
+        parentChanged: false,
+        filenameChanged: false,
+        contentsChanged: true,
+        baseWriteETag: "\"etag-m1\"",
+        contentsURL: localFile,
+        temporaryDirectoryURL: tempDir
+      )
+    ) { error in
+      guard case FileProviderError.cannotSynchronize(_, let conflictId) = error else {
+        XCTFail("Expected .cannotSynchronize with conflictId for edit-vs-remote-delete, got \(error)")
+        return
+      }
+      XCTAssertNotNil(conflictId)
+    }
+    XCTAssertTrue(
+      h.conflictStore.listConflictEnvelopes().contains { $0.itemId == "itm_mod_big" && $0.conflictKind == .editVsRemoteDelete }
+    )
+  }
 }
