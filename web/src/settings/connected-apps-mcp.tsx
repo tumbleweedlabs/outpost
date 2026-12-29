@@ -517,7 +517,7 @@ export function EditMCPPermissionsDialog({
   error: Error | null;
 }) {
   const validIdentitySet = useMemo(() => new Set(sendingIdentities.map((id) => id.id)), [sendingIdentities]);
-  const savedIDs = item.allowed_identity_ids ?? [];
+  const savedIDs = useMemo(() => item.allowed_identity_ids ?? [], [item.allowed_identity_ids]);
   const initialSelectedIDs = useMemo(
     () => savedIDs.filter((id) => validIdentitySet.has(id)),
     [savedIDs, validIdentitySet],

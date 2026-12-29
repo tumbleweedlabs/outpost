@@ -1,7 +1,7 @@
 import { useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Folder, ListFilter, X } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { APIError } from '../api/result';
 import { HighlightedTextView, splitHighlightedSegments } from '../components/ui/highlighted-text';
 import { IconButton } from '../components/ui/icon-button';
@@ -269,7 +269,7 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
   const rawQ = params.q ?? '';
   const activeTags = useMemo(() => params.tags ?? [], [params.tags]);
 
-  const updateDriveSearch = (updater: (current: DriveSearchParams) => DriveSearchParams) => {
+  const updateDriveSearch = useCallback((updater: (current: DriveSearchParams) => DriveSearchParams) => {
     void navigate({
       to: '/drive',
       search: (previous) => {
@@ -291,7 +291,7 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
       replace: true,
       resetScroll: false,
     });
-  };
+  }, [navigate]);
 
   const quickChips = useMemo(
     () => driveQuickChips.filter((chip) => !chip.trashFlag || (canDelete && !inTrash)),
@@ -355,7 +355,7 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
       });
     }
     return items;
-  }, [params.type]);
+  }, [params.type, updateDriveSearch]);
 
   const indexing = isIndexing(query.error);
   const unavailable = query.error instanceof APIError && query.error.code === 'storage_unavailable';

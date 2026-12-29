@@ -326,6 +326,7 @@ export function NoteMoveDialog({ userID, note, notes, folder, close, move }: {
   const firstPickerControl = useRef<HTMLButtonElement>(null);
 
   // A new folder's row appears once its parent's listing reloads.
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- intentionally runs after each render until the newly created folder's radio mounts, then clears focusID immediately
   useEffect(() => {
     if (!focusID) return;
     const radio = tree.current?.querySelector<HTMLInputElement>(`input[value="${CSS.escape(focusID)}"]`);

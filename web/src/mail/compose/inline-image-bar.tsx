@@ -198,9 +198,11 @@ export function InlineImageBar({
   );
 
   // Fall back to DOM naturalWidth/naturalHeight if the server attachment lacks dimensions.
+  const selectedPos = selected?.pos;
+  const selectedSrc = selected?.src;
   useEffect(() => {
-    if (!editor || !selected) return;
-    const imgEl = findImageElement(editor, selected.pos);
+    if (!editor || selectedPos === undefined) return;
+    const imgEl = findImageElement(editor, selectedPos);
     if (!imgEl) return;
     const readSize = () => {
       if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
@@ -214,7 +216,7 @@ export function InlineImageBar({
     readSize();
     imgEl.addEventListener('load', readSize);
     return () => imgEl.removeEventListener('load', readSize);
-  }, [editor, selected?.pos, selected?.src]);
+  }, [editor, selectedPos, selectedSrc]);
 
   const naturalWidth = (meta?.width && meta.width > 0 ? meta.width : null) ?? domNaturalSize?.width ?? null;
   const naturalHeight = (meta?.height && meta.height > 0 ? meta.height : null) ?? domNaturalSize?.height ?? null;

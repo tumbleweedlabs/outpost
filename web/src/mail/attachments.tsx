@@ -127,7 +127,7 @@ export function MailAttachments({ userID, messageID, attachments }: {
   const saveKeys = useRef(new Map<string, string>());
   const queryClient = useQueryClient();
   const { start, checking } = useDriveDownload(setNotice);
-  const items = attachments ?? [];
+  const items = useMemo(() => attachments ?? [], [attachments]);
   const source = useMemo(() => mailPreviewSource(userID, messageID), [userID, messageID]);
   const previewable = useMemo<PreviewItem[]>(() => items.filter(canPreviewAttachment).map((att) => ({
     id: att.part_id,

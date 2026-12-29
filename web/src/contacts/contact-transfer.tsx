@@ -98,10 +98,13 @@ export function ContactImport({ handle, userID, books, activeBook, imported }: {
   const pending = preview.isPending || start.isPending;
   const error = preview.error || start.error || job.error;
 
+  const progressRef = useRef(progress);
+  progressRef.current = progress;
+
   useEffect(() => {
     if (!succeeded) return;
     void cache.invalidateQueries({ queryKey: ['contacts', userID] });
-    showToast({ message: importSummary(progress) });
+    showToast({ message: importSummary(progressRef.current) });
     // The toast is for the moment the job finishes, not every progress tick.
   }, [cache, succeeded, userID]);
 

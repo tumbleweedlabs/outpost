@@ -359,8 +359,9 @@ function ActivityScrollRestorer({
   // `[popover]:popover-open` inside this slot when `<Activity>` hides it so
   // hidden top-layer elements can never leave the rest of the page inert.
   useEffect(() => {
+    const slot = slotRef.current;
     return () => {
-      closeHiddenNativeOverlays(slotRef.current);
+      closeHiddenNativeOverlays(slot);
     };
   }, [slotRef]);
 

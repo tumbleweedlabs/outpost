@@ -308,11 +308,12 @@ export function TimeGrid({ userID, birthdayAddToTasksExtra, days, events, today,
     observer.observe(target);
     return () => observer.disconnect();
   }, []);
+  const initialNowRef = useRef(now);
   useLayoutEffect(() => {
     if (!scroller.current || !grid.current) return;
-    scroller.current.scrollTop = scroll.current ?? grid.current.offsetHeight * openingHour(now) / 24;
+    scroller.current.scrollTop = scroll.current ?? grid.current.offsetHeight * openingHour(initialNowRef.current) / 24;
     // Only the first layout picks the opening hour; later ones keep the user's place.
-  }, []);
+  }, [scroll]);
   // Enable native horizontal touch panning only while the time grid actually
   // overflows horizontally (e.g. a docked Workbench squeezing Week view), so
   // non-overflowing views keep `touch-action: pan-y pinch-zoom` for period swipes.
@@ -335,15 +336,19 @@ export function TimeGrid({ userID, birthdayAddToTasksExtra, days, events, today,
   }, [dayCount]);
   // Keep an active timed draft visible inside the time grid when its start/end moves
   // (e.g. moving QuickCreate Start near midnight) so its anchored popover stays in view.
+  const draftDay = draft?.day;
+  const draftStart = draft?.start;
+  const draftEnd = draft?.end;
+  const draftAllDay = draft?.allDay;
   useLayoutEffect(() => {
-    if (!draft || draft.allDay || !days.includes(draft.day) || !scroller.current || !grid.current) return;
+    if (draftDay === undefined || draftStart === undefined || draftEnd === undefined || draftAllDay || !days.includes(draftDay) || !scroller.current || !grid.current) return;
     const container = scroller.current;
     const headerHeight = header.current?.offsetHeight ?? 0;
     const gridTop = grid.current.offsetTop;
     const gridHeight = grid.current.offsetHeight;
     if (!gridHeight) return;
-    const draftTop = gridTop + (draft.start / 1440) * gridHeight;
-    const draftBottom = gridTop + (Math.max(draft.start + 15, draft.end) / 1440) * gridHeight;
+    const draftTop = gridTop + (draftStart / 1440) * gridHeight;
+    const draftBottom = gridTop + (Math.max(draftStart + 15, draftEnd) / 1440) * gridHeight;
     const pad = 16;
     const visibleTop = container.scrollTop + headerHeight + pad;
     const visibleBottom = container.scrollTop + container.clientHeight - pad;
@@ -355,7 +360,7 @@ export function TimeGrid({ userID, birthdayAddToTasksExtra, days, events, today,
       container.scrollTop = Math.min(target, Math.max(0, draftTop - headerHeight - pad));
       scroll.current = container.scrollTop;
     }
-  }, [draft?.day, draft?.start, draft?.end, draft?.allDay, days]);
+  }, [draftDay, draftStart, draftEnd, draftAllDay, days, scroll]);
 
   const strips = layoutDayStrips(events, days);
   const maxStripRow = strips.reduce((max, { row }) => Math.max(max, row), -1);

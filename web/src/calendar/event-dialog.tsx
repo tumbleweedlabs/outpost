@@ -871,7 +871,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       if (titleError && draft.summary.trim() !== '') {
         setTitleError('');
       }
-      if (timingError && !validateEventDraftTiming(draft)) {
+      if (timingError && !validateEventDraftTiming({ allDay: draft.allDay, start: draft.start, end: draft.end })) {
         setTimingError(undefined);
       }
     }
@@ -1601,16 +1601,17 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     },
   });
 
+  const { setDialogRef } = phoneOverlay;
   const setDialogNode = useCallback(
     (node: HTMLDialogElement | null) => {
-      phoneOverlay.setDialogRef(node);
+      setDialogRef(node);
       if (!node) {
         programmaticCloseCountRef.current = 0;
         keepModalOpenRef.current = false;
         cancelHandledRef.current = false;
       }
     },
-    [phoneOverlay.setDialogRef],
+    [setDialogRef],
   );
   const join = actionRules?.meetingLink;
   const urlHref = safeHttpURL(shown?.url);

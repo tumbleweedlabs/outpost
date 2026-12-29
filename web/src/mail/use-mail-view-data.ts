@@ -244,10 +244,10 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen, s
   const prefsQuery = useQuery(preferencesQuery(userID));
   const syncAccount = useSyncMailAccount(userID);
 
-  const accounts = accountsQuery.data ?? [];
-  const folders = foldersQuery.data ?? [];
+  const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
+  const folders = useMemo(() => foldersQuery.data ?? [], [foldersQuery.data]);
   const viewsQuery = useMailViews(userID, { enabled: accounts.length > 0 });
-  const mailViews = viewsQuery.data ?? [];
+  const mailViews = useMemo(() => viewsQuery.data ?? [], [viewsQuery.data]);
   const vipsQuery = useMailVIPs(userID, accounts.length > 0);
   const mailVIPs = vipsQuery.data?.items ?? [];
   const vipEmailSet = useMemo(() => buildVIPEmailSet(vipsQuery.data), [vipsQuery.data]);

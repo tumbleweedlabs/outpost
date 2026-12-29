@@ -455,15 +455,18 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const linkedForm = useMemo<EventForm | undefined>(() => linkedEvent ? { selection: linkedEvent, anchor: null } : undefined, [linkedEvent]);
   const eventForm = search.event && search.event !== dismissedLinkedEvent ? linkedForm : localEvent;
   const openEventItem = eventForm && eventForm.selection !== 'new' ? eventForm.selection : undefined;
+  const openEventID = openEventItem?.id;
+  const openEventStart = openEventItem?.start;
+  const openEventSummary = openEventItem?.summary;
   useEffect(() => {
-    if (!openEventItem) return;
+    if (!openEventID) return;
     recordRecentItem(userID, {
       kind: 'event',
-      id: openEventItem.id,
-      title: openEventItem.summary || 'Untitled event',
-      subtitle: openEventItem.start?.slice(0, 10) || undefined,
+      id: openEventID,
+      title: openEventSummary || 'Untitled event',
+      subtitle: openEventStart?.slice(0, 10) || undefined,
     });
-  }, [openEventItem?.id, openEventItem?.start, openEventItem?.summary, userID]);
+  }, [openEventID, openEventStart, openEventSummary, userID]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -737,7 +740,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         setTaskPending(task.id, false);
       }
     })();
-  }, [client, format, setTaskPending, snoozeTaskMutation, today, userID]);
+  }, [client, clock.zone, format, setTaskPending, snoozeTaskMutation, today, userID]);
 
   const taskActionExtensions = useMemo<TaskActionExtensions>(() => ({
     renderSnoozeSubmenu: ({ task, portalContainer }) => (
@@ -1270,32 +1273,47 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   );
   const trashRetentionDays = trashQuery.data?.pages[0]?.retention_days ?? calendarTrashQuery.data?.pages[0]?.retention_days ?? 30;
 
+  const {
+    hasNextPage: trashHasNextPage,
+    isFetching: trashIsFetching,
+    isFetchingNextPage: trashIsFetchingNextPage,
+    isFetchNextPageError: trashIsFetchNextPageError,
+    fetchNextPage: fetchNextTrashPage,
+  } = trashQuery;
+  const {
+    hasNextPage: calendarTrashHasNextPage,
+    isFetching: calendarTrashIsFetching,
+    isFetchingNextPage: calendarTrashIsFetchingNextPage,
+    isFetchNextPageError: calendarTrashIsFetchNextPageError,
+    fetchNextPage: fetchNextCalendarTrashPage,
+  } = calendarTrashQuery;
+
   const trashPagedList = useMemo(() => ({
-    hasNextPage: Boolean(trashQuery.hasNextPage || calendarTrashQuery.hasNextPage),
-    isFetching: trashQuery.isFetching || calendarTrashQuery.isFetching,
-    isFetchingNextPage: trashQuery.isFetchingNextPage || calendarTrashQuery.isFetchingNextPage,
-    isFetchNextPageError: trashQuery.isFetchNextPageError || calendarTrashQuery.isFetchNextPageError,
+    hasNextPage: Boolean(trashHasNextPage || calendarTrashHasNextPage),
+    isFetching: trashIsFetching || calendarTrashIsFetching,
+    isFetchingNextPage: trashIsFetchingNextPage || calendarTrashIsFetchingNextPage,
+    isFetchNextPageError: trashIsFetchNextPageError || calendarTrashIsFetchNextPageError,
     fetchNextPage: async () => {
       const jobs: Array<Promise<unknown>> = [];
-      if (trashQuery.hasNextPage && !trashQuery.isFetchingNextPage) {
-        jobs.push(trashQuery.fetchNextPage());
+      if (trashHasNextPage && !trashIsFetchingNextPage) {
+        jobs.push(fetchNextTrashPage());
       }
-      if (calendarTrashQuery.hasNextPage && !calendarTrashQuery.isFetchingNextPage) {
-        jobs.push(calendarTrashQuery.fetchNextPage());
+      if (calendarTrashHasNextPage && !calendarTrashIsFetchingNextPage) {
+        jobs.push(fetchNextCalendarTrashPage());
       }
       await Promise.all(jobs);
     },
   }), [
-    trashQuery.hasNextPage,
-    trashQuery.isFetching,
-    trashQuery.isFetchingNextPage,
-    trashQuery.isFetchNextPageError,
-    trashQuery.fetchNextPage,
-    calendarTrashQuery.hasNextPage,
-    calendarTrashQuery.isFetching,
-    calendarTrashQuery.isFetchingNextPage,
-    calendarTrashQuery.isFetchNextPageError,
-    calendarTrashQuery.fetchNextPage,
+    trashHasNextPage,
+    trashIsFetching,
+    trashIsFetchingNextPage,
+    trashIsFetchNextPageError,
+    fetchNextTrashPage,
+    calendarTrashHasNextPage,
+    calendarTrashIsFetching,
+    calendarTrashIsFetchingNextPage,
+    calendarTrashIsFetchNextPageError,
+    fetchNextCalendarTrashPage,
   ]);
 
   const loadTrashCalendarDetail = useCallback(async (id: string) => requireData(
@@ -1916,8 +1934,12 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   };
 
   // Read-only calendars from subscriptions, not from a two-way account.
-  const subscribed = calendars.data?.filter((calendar) => !!calendar.sync_connection_id &&
-    !subscriptions.data?.some(({ id, kind }) => id === calendar.sync_connection_id && accountKinds.includes(kind))) ?? [];
+  const subscribed = useMemo(
+    () =>
+      calendars.data?.filter((calendar) => !!calendar.sync_connection_id &&
+        !subscriptions.data?.some(({ id, kind }) => id === calendar.sync_connection_id && accountKinds.includes(kind))) ?? [],
+    [calendars.data, subscriptions.data],
+  );
   const subscriptionsAttention = useMemo(() => {
     const ids = new Set(subscribed.map((calendar) => calendar.sync_connection_id).filter(Boolean));
     return subscriptionsAttentionTarget(
