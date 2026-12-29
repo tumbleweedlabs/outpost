@@ -34,6 +34,9 @@ import {
   isHeldDriveTrashShareItem,
   listDependentDrivePendingChanges,
   registerDriveReplayRules,
+  resolveDriveConflictKeepBoth,
+  resolveDriveConflictKeepMine,
+  resolveDriveConflictKeepServer,
   type CausalDependencyCandidate,
   type DriveFileCreatePayload,
   type DriveFileEditPayload,
@@ -67,20 +70,6 @@ const KNOWN_TIERS: ReadonlySet<string> = new Set<VectorTier>([
   'tus_wire',
   'conflict_resolution',
   'mobile_capability_gate',
-]);
-
-/**
- * Ticket #1616 executes 100% of `core_replay` (19) and `mobile_capability_gate` (1).
- * `tus_wire` (1) and `conflict_resolution` (4) are explicitly known tiers deferred to #1618.
- */
-const EXECUTED_TIERS: ReadonlySet<VectorTier> = new Set<VectorTier>([
-  'core_replay',
-  'mobile_capability_gate',
-]);
-
-const DEFERRED_TIERS_FOR_1618: ReadonlySet<VectorTier> = new Set<VectorTier>([
-  'tus_wire',
-  'conflict_resolution',
 ]);
 
 export function classifyContractVectorTier(tier: string): VectorTier {
@@ -683,8 +672,8 @@ function createScriptedContractServer(vector: ContractVector) {
       return;
     }
     if (method === 'PATCH' && pathname.startsWith('/api/v1/uploads/')) {
+      const offset = Number(headers['upload-offset'] ?? '0');
       if (resp.status >= 200 && resp.status < 300) {
-        const offset = Number(headers['upload-offset'] ?? '0');
         const prev = tusBuffers.get(pathname) ?? new Uint8Array(0);
         const end = offset + rawBody.byteLength;
         const next = new Uint8Array(Math.max(prev.byteLength, end));
@@ -696,6 +685,33 @@ function createScriptedContractServer(vector: ContractVector) {
         if (itemId) {
           committedUploadServerIds.add(itemId);
           uploadedBytesByServerId.set(itemId, new Uint8Array(next));
+        }
+      } else if (resp.status === 409) {
+        const bodyObj =
+          resp.body_json && typeof resp.body_json === 'object' && !Array.isArray(resp.body_json)
+            ? (resp.body_json as Record<string, unknown>)
+            : null;
+        if (bodyObj?.code === 'upload_offset_mismatch') {
+          const headerOffset =
+            resp.headers?.['Upload-Offset'] ?? resp.headers?.['upload-offset'] ?? null;
+          const serverOffset =
+            headerOffset !== null
+              ? Number(headerOffset)
+              : typeof bodyObj.upload_offset === 'number'
+                ? bodyObj.upload_offset
+                : NaN;
+          if (
+            Number.isFinite(serverOffset) &&
+            offset <= serverOffset &&
+            offset + rawBody.byteLength >= serverOffset
+          ) {
+            const prefixLen = serverOffset - offset;
+            const prev = tusBuffers.get(pathname) ?? new Uint8Array(0);
+            const next = new Uint8Array(Math.max(prev.byteLength, serverOffset));
+            next.set(prev, 0);
+            next.set(rawBody.subarray(0, prefixLen), offset);
+            tusBuffers.set(pathname, next);
+          }
         }
       }
     }
@@ -976,6 +992,7 @@ async function runContractVector(vector: ContractVector): Promise<void> {
   });
 
   let terminalRevokedCalled = false;
+  let allowReplay = false;
   const engine = createPendingChangesEngine({
     instanceUrl: 'https://outpost.contract.test',
     durableStore,
@@ -1003,6 +1020,7 @@ async function runContractVector(vector: ContractVector): Promise<void> {
     clock: detClock.clock,
     fetchImpl: server.fetchImpl,
     maxConcurrency: 1,
+    replayFilter: () => allowReplay,
     onTerminalAuthRejection: () => {
       terminalRevokedCalled = true;
     },
@@ -1021,6 +1039,10 @@ async function runContractVector(vector: ContractVector): Promise<void> {
   const confirmedHoldItemIds = new Set<string>();
   const cancelledHoldItemIds = new Set<string>();
   const trashedServerIds = new Set<string>();
+  const resolvedConflicts = new Set<string>();
+  const foldedChangeIdsByReplacementId = new Map<string, string[]>();
+  const conflictCopyLocalIdsByOrigin = new Map<string, string[]>();
+  const restoredBytesByServerId = new Map<string, Uint8Array>();
 
   function toNativeId(id: string | null | undefined, kindHint?: 'file' | 'folder'): string | null {
     if (id === null || id === undefined) {
@@ -1348,75 +1370,84 @@ async function runContractVector(vector: ContractVector): Promise<void> {
       });
     }
 
+    let engineStarted = false;
+
     async function drainUntilQuiescent(maxPasses: number): Promise<void> {
       const trackedBeforeIds = new Map<string, PendingChangeRecord>();
       for (const row of await durableStore.listPendingChanges()) {
         trackedBeforeIds.set(row.id, row);
       }
 
-      if (!engineStarted) {
-        engineStarted = true;
-        await engine.start();
-      }
+      allowReplay = true;
+      try {
+        if (!engineStarted) {
+          engineStarted = true;
+          await engine.start();
+        }
+        for (let pass = 0; pass < maxPasses; pass += 1) {
+          const reqCountBefore = server.recordedRequests.length;
+          const fpBefore = await computeStateFingerprint();
 
-      for (let pass = 0; pass < maxPasses; pass += 1) {
-        const reqCountBefore = server.recordedRequests.length;
-        const fpBefore = await computeStateFingerprint();
+          let snap;
+          if (pass === 0) {
+            snap = await engine.flush({ ignoreBackoff: true });
+          } else {
+            const curSnap = engine.getSnapshot();
+            if (curSnap.nextRetryAt !== null) {
+              const targetMs = Date.parse(curSnap.nextRetryAt);
+              if (Number.isFinite(targetMs)) {
+                detClock.advanceTo(targetMs);
+              }
+            }
+            snap = await engine.flush();
+          }
 
-        let snap;
-        if (pass === 0) {
-          snap = await engine.flush({ ignoreBackoff: true });
-        } else {
-          const curSnap = engine.getSnapshot();
-          if (curSnap.nextRetryAt !== null) {
-            const targetMs = Date.parse(curSnap.nextRetryAt);
-            if (Number.isFinite(targetMs)) {
-              detClock.advanceTo(targetMs);
+          // Capture any newly added rows (e.g. conflict copies) and mark completed rows.
+          const remainingIds = new Set(snap.items.map((r) => r.id));
+          for (const r of snap.items) {
+            if (!trackedBeforeIds.has(r.id)) {
+              trackedBeforeIds.set(r.id, r);
             }
           }
-          snap = await engine.flush();
-        }
-
-        // Capture any newly added rows (e.g. conflict copies) and mark completed rows.
-        const remainingIds = new Set(snap.items.map((r) => r.id));
-        for (const r of snap.items) {
-          if (!trackedBeforeIds.has(r.id)) {
-            trackedBeforeIds.set(r.id, r);
-          }
-        }
-        for (const [id, row] of trackedBeforeIds) {
-          if (!remainingIds.has(id) && !discardedChangeIds.has(id)) {
-            completedChangeIds.add(id);
-            if (row.action === DRIVE_PENDING_ACTIONS.ITEM_TRASH) {
-              const resolved = await driveStagingStore.resolveServerId(row.entityId);
-              trashedServerIds.add(resolved ?? row.entityId);
+          for (const [id, row] of trackedBeforeIds) {
+            if (!remainingIds.has(id) && !discardedChangeIds.has(id)) {
+              completedChangeIds.add(id);
+              for (const foldedId of foldedChangeIdsByReplacementId.get(id) ?? []) {
+                completedChangeIds.add(foldedId);
+              }
+              if (row.action === DRIVE_PENDING_ACTIONS.ITEM_TRASH) {
+                const resolved = await driveStagingStore.resolveServerId(row.entityId);
+                trashedServerIds.add(resolved ?? row.entityId);
+              }
             }
           }
-        }
 
-        // Transient outage (429 / 5xx / network / non-revoked 401): stop this drain action
-        // immediately so sequential drain_until_quiescent actions (V13) advance one outage each.
-        if (snap.lastPassAborted) {
-          break;
-        }
+          // Transient outage (429 / 5xx / network / non-revoked 401): stop this drain action
+          // immediately so sequential drain_until_quiescent actions (V13) advance one outage each.
+          if (snap.lastPassAborted) {
+            break;
+          }
 
-        // If nothing is pending or waiting retry, the queue is completely settled.
-        if (
-          snap.counts.pending === 0 &&
-          snap.counts.waitingRetry === 0 &&
-          snap.counts.inFlight === 0
-        ) {
-          break;
-        }
+          // If nothing is pending or waiting retry, the queue is completely settled.
+          if (
+            snap.counts.pending === 0 &&
+            snap.counts.waitingRetry === 0 &&
+            snap.counts.inFlight === 0
+          ) {
+            break;
+          }
 
-        const fpAfter = await computeStateFingerprint();
-        if (
-          snap.nextRetryAt === null &&
-          server.recordedRequests.length === reqCountBefore &&
-          fpAfter === fpBefore
-        ) {
-          break;
+          const fpAfter = await computeStateFingerprint();
+          if (
+            snap.nextRetryAt === null &&
+            server.recordedRequests.length === reqCountBefore &&
+            fpAfter === fpBefore
+          ) {
+            break;
+          }
         }
+      } finally {
+        allowReplay = false;
       }
     }
 
@@ -1710,6 +1741,14 @@ async function runContractVector(vector: ContractVector): Promise<void> {
             const actualStranded = new Set(dependents.map((d) => toLogicalId(d.entityId)));
             expect([...actualStranded].sort()).toEqual([...ce.stranded_children].sort());
           }
+        } else if (expectedState === 'resolved') {
+          expect(active).toBeUndefined();
+          expect({
+            ctx,
+            itemId: ce.item_id,
+            kind: ce.kind,
+            resolved: resolvedConflicts.has(`${ce.item_id}::${ce.kind}`),
+          }).toMatchObject({ resolved: true });
         } else if (expectedState === 'absent') {
           expect(active).toBeUndefined();
         }
@@ -1756,6 +1795,22 @@ async function runContractVector(vector: ContractVector): Promise<void> {
           }
           resolvedServerId = resolvedServerId ?? mapped;
         }
+        if (fi.conflict_copy_of) {
+          const localCopyIds = conflictCopyLocalIdsByOrigin.get(fi.conflict_copy_of) ?? [];
+          const resolvedCopies: string[] = [];
+          for (const localCopyId of localCopyIds) {
+            const mappedCopy = await driveStagingStore.resolveServerId(localCopyId);
+            if (mappedCopy) {
+              resolvedCopies.push(mappedCopy);
+            }
+          }
+          expect(resolvedCopies.length).toBeGreaterThan(0);
+          if (resolvedServerId) {
+            expect(resolvedCopies).toContain(resolvedServerId);
+          } else {
+            resolvedServerId = resolvedCopies[0] ?? null;
+          }
+        }
         expect(resolvedServerId).toBeTruthy();
         const sid = resolvedServerId!;
 
@@ -1797,12 +1852,22 @@ async function runContractVector(vector: ContractVector): Promise<void> {
               expect(uploaded).not.toBeNull();
               expect(sha256HexBytes(uploaded!)).toBe(fi.content_sha256);
             }
+            const restored = restoredBytesByServerId.get(sid) ?? null;
+            if (restored !== null) {
+              expect(sha256HexBytes(restored)).toBe(fi.content_sha256);
+            }
           }
         }
         if (fi.content_utf8 !== undefined) {
           const uploaded = server.getUploadedBytes(sid);
-          expect(uploaded).not.toBeNull();
-          expect(new TextDecoder().decode(uploaded!)).toBe(fi.content_utf8);
+          const restored = restoredBytesByServerId.get(sid) ?? null;
+          expect(uploaded !== null || restored !== null).toBe(true);
+          if (uploaded !== null) {
+            expect(new TextDecoder().decode(uploaded)).toBe(fi.content_utf8);
+          }
+          if (restored !== null) {
+            expect(new TextDecoder().decode(restored)).toBe(fi.content_utf8);
+          }
         }
       }
 
@@ -1817,9 +1882,6 @@ async function runContractVector(vector: ContractVector): Promise<void> {
       }
     }
 
-    // Start lazily on the first drain so initial pending rows are never dispatched
-    // before drainUntilQuiescent snapshots them.
-    let engineStarted = false;
     const actions: readonly VectorAction[] = vector.actions ?? [{ type: 'drain_until_quiescent' }];
 
     for (let i = 0; i < actions.length; i += 1) {
@@ -1886,10 +1948,105 @@ async function runContractVector(vector: ContractVector): Promise<void> {
           break;
         }
 
-        case 'resolve_conflict':
-          throw new Error(
-            `[${vectorId}] resolve_conflict action is wired in Ticket #1618 (conflict_resolution tier).`,
-          );
+        case 'resolve_conflict': {
+          const nativeTarget = toNativeId(action.item_id) ?? action.item_id;
+          const allPendingBefore = await durableStore.listPendingChanges();
+          const allConflicts = await driveStagingStore.listConflicts();
+          const conflict = allConflicts.find((c) => {
+            if (c.itemId === nativeTarget || toLogicalId(c.itemId) === action.item_id) {
+              return true;
+            }
+            const linkedPending = allPendingBefore.find((r) => r.id === c.pendingChangeId);
+            return Boolean(
+              linkedPending &&
+              (linkedPending.entityId === nativeTarget ||
+                toLogicalId(linkedPending.entityId) === action.item_id),
+            );
+          });
+          if (!conflict) {
+            throw new Error(
+              `[${vectorId}] resolve_conflict: no active conflict for "${action.item_id}".`,
+            );
+          }
+          const effectiveDeviceName =
+            action.device_name !== undefined ? action.device_name : deviceName;
+
+          if (action.resolution === 'keep_mine') {
+            const updated = await resolveDriveConflictKeepMine(
+              engine,
+              driveStagingStore,
+              conflict.pendingChangeId,
+            );
+            expect(updated).not.toBeNull();
+            resolvedConflicts.add(`${action.item_id}::${conflict.conflictKind}`);
+          } else if (action.resolution === 'keep_server') {
+            let restoredBytes: Uint8Array | null = null;
+            if (conflict.serverRelPath) {
+              const fullServerPath = joinStoragePath(pendingUploadsDir, conflict.serverRelPath);
+              restoredBytes = await binaryFiles.readBytes(fullServerPath);
+            } else if (conflict.serverContentText !== null) {
+              restoredBytes = new TextEncoder().encode(conflict.serverContentText);
+            }
+            const beforeIds = new Set(allPendingBefore.map((r) => r.id));
+            const kept = await resolveDriveConflictKeepServer(
+              engine,
+              driveStagingStore,
+              conflict.pendingChangeId,
+              {
+                binaryFiles,
+                filesystem,
+                pendingUploadsDir,
+              },
+            );
+            expect(kept).not.toBeNull();
+            if (restoredBytes) {
+              restoredBytesByServerId.set(kept!.itemId, restoredBytes);
+            }
+            const afterIds = new Set((await durableStore.listPendingChanges()).map((r) => r.id));
+            for (const id of beforeIds) {
+              if (!afterIds.has(id)) {
+                discardedChangeIds.add(id);
+              }
+            }
+            resolvedConflicts.add(`${action.item_id}::${conflict.conflictKind}`);
+          } else if (action.resolution === 'keep_both') {
+            const beforeIds = new Set(allPendingBefore.map((r) => r.id));
+            const result = await resolveDriveConflictKeepBoth(
+              engine,
+              driveStagingStore,
+              conflict.pendingChangeId,
+              {
+                durableStore,
+                localDeviceName: effectiveDeviceName,
+                nowIso: detClock.clock.nowIso(),
+                binaryFiles,
+                filesystem,
+                pendingUploadsDir,
+              },
+            );
+            expect(result).not.toBeNull();
+            const afterIds = new Set((await durableStore.listPendingChanges()).map((r) => r.id));
+            const replacedIds: string[] = [];
+            for (const id of beforeIds) {
+              if (!afterIds.has(id)) {
+                replacedIds.push(id);
+              }
+            }
+            if (replacedIds.length > 0) {
+              const existing =
+                foldedChangeIdsByReplacementId.get(result!.replacementRecord.id) ?? [];
+              foldedChangeIdsByReplacementId.set(result!.replacementRecord.id, [
+                ...existing,
+                ...replacedIds,
+              ]);
+              const originCopies = conflictCopyLocalIdsByOrigin.get(action.item_id) ?? [];
+              originCopies.push(result!.replacementRecord.entityId);
+              conflictCopyLocalIdsByOrigin.set(action.item_id, originCopies);
+            }
+            resolvedConflicts.add(`${action.item_id}::${conflict.conflictKind}`);
+          }
+          break;
+        }
       }
     }
 
@@ -1946,31 +2103,28 @@ function discoverContractVectors(): readonly ContractVector[] {
 }
 
 const ALL_VECTORS = discoverContractVectors();
-const ACTIVE_VECTORS = ALL_VECTORS.filter((v) =>
-  EXECUTED_TIERS.has(classifyContractVectorTier(v.metadata.tier)),
-);
 
-describe('Offline Drive JSON contract vectors (Spec #1597 / Ticket #1616)', () => {
-  it('auto-discovers a non-empty catalog, rejects unknown tiers, and covers 100% of core_replay (19) and mobile_capability_gate (1) with zero skips', () => {
+describe('Offline Drive JSON contract vectors (Spec #1597 / Ticket #1618)', () => {
+  it('auto-discovers a non-empty catalog, rejects unknown tiers, and covers 100% of all 25 vectors across all four conformance tiers with zero skips', () => {
     expect(ALL_VECTORS.length).toBeGreaterThan(0);
 
     const coreReplay = ALL_VECTORS.filter((v) => v.metadata.tier === 'core_replay');
+    const tusWire = ALL_VECTORS.filter((v) => v.metadata.tier === 'tus_wire');
+    const conflictResolution = ALL_VECTORS.filter((v) => v.metadata.tier === 'conflict_resolution');
     const mobileCapGate = ALL_VECTORS.filter((v) => v.metadata.tier === 'mobile_capability_gate');
-    const deferred = ALL_VECTORS.filter((v) =>
-      DEFERRED_TIERS_FOR_1618.has(classifyContractVectorTier(v.metadata.tier)),
-    );
 
     expect(coreReplay).toHaveLength(19);
+    expect(tusWire).toHaveLength(1);
+    expect(conflictResolution).toHaveLength(4);
     expect(mobileCapGate).toHaveLength(1);
-    expect(ACTIVE_VECTORS).toHaveLength(20);
-    expect(ACTIVE_VECTORS.length + deferred.length).toBe(ALL_VECTORS.length);
+    expect(ALL_VECTORS).toHaveLength(25);
 
     expect(() => classifyContractVectorTier('unknown_future_tier')).toThrow(
       /Unknown offline Drive contract vector tier/,
     );
   });
 
-  for (const vector of ACTIVE_VECTORS) {
+  for (const vector of ALL_VECTORS) {
     it(`[${vector.metadata.tier}] ${vector.metadata.id}`, async () => {
       await runContractVector(vector);
     });
