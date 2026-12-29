@@ -52,9 +52,7 @@ func mirrorSeriesICal(uid, masterSummary, masterPartstat string, overrides ...st
 		"ATTENDEE;CN=Alice;PARTSTAT=" + masterPartstat + ";RSVP=TRUE:mailto:alice@example.test",
 		"END:VEVENT",
 	}
-	for _, ov := range overrides {
-		lines = append(lines, ov)
-	}
+	lines = append(lines, overrides...)
 	lines = append(lines, "END:VCALENDAR", "")
 	return strings.Join(lines, "\r\n")
 }
@@ -772,6 +770,141 @@ func TestMirrorRemoteEventDuplicateClaimGuardsAndNonEvents(t *testing.T) {
 	}
 }
 
+func TestMirrorAndDeleteRemoteEventCalendarOwnershipGuards(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	ctx := t.Context()
+	wsID := h.principal.WorkspaceID
+
+	calA, _, _ := seedSyncedCalendarForOutboxTest(t, h, "Work A", "caldav", "alice@example.test")
+	calB, _, _ := seedSyncedCalendarForOutboxTest(t, h, "Work B", "caldav", "alice@example.test")
+
+	// Event currently lives in calB (for example after a local cross-Calendar move),
+	// while calA's stale DAV link still references its ID.
+	movedEvt := seedMirroredEvent(t, h, calB, mirrorEventICal("moved-uid@example.test", "Moved Event", "20270427T100000Z", "20270427T110000Z", "", "ACCEPTED"))
+
+	// 1. MirrorRemoteEventTx on calA with stale PreviousEventID pointing into calB
+	// must leave movedEvt intact in calB and create a separate mirrored event in calA.
+	h.outbox.reset()
+	var res calendar.MirrorRemoteEventResult
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		res, err = h.svc.MirrorRemoteEventTx(ctx, q, calendar.MirrorRemoteEventInput{
+			WorkspaceID:     wsID,
+			CalendarID:      calA,
+			AccountAddress:  "alice@example.test",
+			DavHref:         "/calA/moved.ics",
+			RawICal:         mirrorEventICal("moved-uid@example.test", "Remote Copy In A", "20270427T100000Z", "20270427T110000Z", "", "ACCEPTED"),
+			PreviousEventID: movedEvt.ID,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("MirrorRemoteEventTx cross-calendar guard: %v", err)
+	}
+	if res.Kind != calendar.RemoteEventMirrorLive || res.EventID == "" || res.EventID == movedEvt.ID {
+		t.Fatalf("expected separate live event in calA, got %+v (movedEvt=%s)", res, movedEvt.ID)
+	}
+	if res.Event.CalendarID != calA {
+		t.Fatalf("mirrored event calendar = %s, want %s", res.Event.CalendarID, calA)
+	}
+	stillInB, err := h.store.Queries().GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: wsID, ID: movedEvt.ID})
+	if err != nil || stillInB.CalendarID != calB || stillInB.Summary != "Moved Event" {
+		t.Fatalf("moved event in calB should remain intact, got %+v err=%v", stillInB, err)
+	}
+	if len(h.outbox.snapshot()) != 0 {
+		t.Fatalf("expected zero outbox calls on cross-calendar mirror, got %d", len(h.outbox.snapshot()))
+	}
+
+	// 2. DeleteRemoteEventTx on calA with stale EventID pointing into calB must
+	// leave movedEvt untouched in calB.
+	h.outbox.reset()
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		return h.svc.DeleteRemoteEventTx(ctx, q, calendar.DeleteRemoteEventInput{
+			WorkspaceID: wsID,
+			CalendarID:  calA,
+			DavHref:     "/calA/moved.ics",
+			EventID:     movedEvt.ID,
+		})
+	}); err != nil {
+		t.Fatalf("DeleteRemoteEventTx cross-calendar guard: %v", err)
+	}
+	stillInB, err = h.store.Queries().GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: wsID, ID: movedEvt.ID})
+	if err != nil || stillInB.CalendarID != calB || stillInB.Summary != "Moved Event" {
+		t.Fatalf("moved event in calB should remain untouched after calA remote delete, got %+v err=%v", stillInB, err)
+	}
+	if len(h.outbox.snapshot()) != 0 {
+		t.Fatalf("expected zero outbox calls on cross-calendar delete, got %d", len(h.outbox.snapshot()))
+	}
+}
+
+func TestMirrorRemoteEventChangedUIDDeletesOldAndMirrorsNew(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	ctx := t.Context()
+	wsID := h.principal.WorkspaceID
+
+	calID, _, _ := seedSyncedCalendarForOutboxTest(t, h, "Work Sync", "caldav", "alice@example.test")
+
+	// Case 1: Linked href switches to a brand-new UID -> old event deleted under
+	// OriginProviderMirror() and a new live event is inserted for the new UID.
+	oldEvt := seedMirroredEvent(t, h, calID, mirrorEventICal("uid-old@example.test", "Old Event", "20270428T100000Z", "20270428T110000Z", "", "ACCEPTED"))
+	h.outbox.reset()
+	var res calendar.MirrorRemoteEventResult
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		res, err = h.svc.MirrorRemoteEventTx(ctx, q, calendar.MirrorRemoteEventInput{
+			WorkspaceID:     wsID,
+			CalendarID:      calID,
+			AccountAddress:  "alice@example.test",
+			DavHref:         "/cal/reused-href.ics",
+			RawICal:         mirrorEventICal("uid-new@example.test", "New Event", "20270428T120000Z", "20270428T130000Z", "", "ACCEPTED"),
+			PreviousEventID: oldEvt.ID,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("mirror changed UID (new): %v", err)
+	}
+	if res.Kind != calendar.RemoteEventMirrorLive || res.EventID == "" || res.EventID == oldEvt.ID || res.Event.Uid != "uid-new@example.test" {
+		t.Fatalf("expected new live event for uid-new, got %+v (old=%s)", res, oldEvt.ID)
+	}
+	if _, err := h.store.Queries().GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: wsID, ID: oldEvt.ID}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected oldEvt deleted on UID change, got err=%v", err)
+	}
+	if len(h.outbox.snapshot()) != 0 {
+		t.Fatalf("expected zero outbox calls on UID change, got %d", len(h.outbox.snapshot()))
+	}
+
+	// Case 2: Linked href switches to a UID that already matches another live
+	// event in the same Calendar -> previously linked event is deleted under
+	// OriginProviderMirror() and the existing matching event is updated in place.
+	staleEvt := seedMirroredEvent(t, h, calID, mirrorEventICal("uid-stale@example.test", "Stale Event", "20270429T100000Z", "20270429T110000Z", "", "ACCEPTED"))
+	targetEvt := seedMirroredEvent(t, h, calID, mirrorEventICal("uid-target@example.test", "Target Before", "20270429T140000Z", "20270429T150000Z", "", "ACCEPTED"))
+	h.outbox.reset()
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		res, err = h.svc.MirrorRemoteEventTx(ctx, q, calendar.MirrorRemoteEventInput{
+			WorkspaceID:     wsID,
+			CalendarID:      calID,
+			AccountAddress:  "alice@example.test",
+			DavHref:         "/cal/switched-href.ics",
+			RawICal:         mirrorEventICal("uid-target@example.test", "Target After", "20270429T140000Z", "20270429T150000Z", "", "ACCEPTED"),
+			PreviousEventID: staleEvt.ID,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("mirror changed UID (existing match): %v", err)
+	}
+	if res.Kind != calendar.RemoteEventMirrorLive || res.EventID != targetEvt.ID || res.Event.Summary != "Target After" {
+		t.Fatalf("expected targetEvt updated in place, got %+v (target=%s)", res, targetEvt.ID)
+	}
+	if _, err := h.store.Queries().GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: wsID, ID: staleEvt.ID}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected staleEvt deleted on UID switch, got err=%v", err)
+	}
+	if len(h.outbox.snapshot()) != 0 {
+		t.Fatalf("expected zero outbox calls on UID switch to existing match, got %d", len(h.outbox.snapshot()))
+	}
+}
+
 func TestDeleteRemoteEventTxCleansSuppressionsTrashAndLiveEvent(t *testing.T) {
 	t.Parallel()
 	h := newTestHarness(t)
@@ -982,6 +1115,12 @@ func TestDisconnectSyncedCalendarTxKeepTrueAndKeepFalse(t *testing.T) {
 		return h.svc.DisconnectSyncedCalendarTx(ctx, q, wsID, calKeep, true)
 	}); err != nil {
 		t.Fatalf("DisconnectSyncedCalendarTx(keep=true): %v", err)
+	}
+	if pushes := h.outbox.snapshotPushes(); len(pushes) != 0 {
+		t.Fatalf("expected zero outbox pushes on disconnect(keep=true), got %d", len(pushes))
+	}
+	if links := h.outbox.snapshotLinks(); len(links) != 0 {
+		t.Fatalf("expected zero outbox trash links on disconnect(keep=true), got %d", len(links))
 	}
 	if _, err := h.store.Queries().GetCalendarDeclineSuppression(ctx, sqlcgen.GetCalendarDeclineSuppressionParams{
 		WorkspaceID: wsID, CalendarID: calKeep, Uid: "sup-keep@example.test", RecurrenceID: "",
