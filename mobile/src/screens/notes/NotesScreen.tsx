@@ -1,5 +1,10 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import { QueryClient, QueryClientContext, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import {
+  QueryClient,
+  QueryClientContext,
+  QueryClientProvider,
+  useQueryClient,
+} from '@tanstack/react-query';
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
@@ -30,7 +35,11 @@ import { ConfirmSheet, TwoPaneLayout, showToast, showTrashToast } from '@/surfac
 import { setTabFocused } from '@/sync';
 import { useTheme } from '@/theme';
 
-import { NotesDetailPane, type NotesDetailSlotProps, type NotesDetailTarget } from './NoteDetailSeam';
+import {
+  NotesDetailPane,
+  type NotesDetailSlotProps,
+  type NotesDetailTarget,
+} from './NoteDetailSeam';
 import { DEFAULT_NOTES_EDITOR_PREFERENCES, type NotesEditorPreferences } from './NoteEditorPane';
 import { NoteTemplateSheet } from './NoteTemplateSheet';
 import type { NotesNoticeAction } from './ScratchpadView';
@@ -188,7 +197,9 @@ function NotesScreenInner({
   // `+ New` Note that gets its ID keeps its editor, cursor and keyboard.
   const [editorKey, setEditorKey] = useState('none');
   const newNoteCountRef = useRef(0);
-  const [templateCreateParentId, setTemplateCreateParentId] = useState<string | null | undefined>(undefined);
+  const [templateCreateParentId, setTemplateCreateParentId] = useState<string | null | undefined>(
+    undefined,
+  );
   const [detailOpen, setDetailOpen] = useState(false);
   const [rawSelectedIds, setSelectedIds] = useState<ReadonlySet<string> | null>(null);
   const [rowResetVersions, setRowResetVersions] = useState<Readonly<Record<string, number>>>({});
@@ -497,9 +508,23 @@ function NotesScreenInner({
 
   // "New from template" requests from the long-press `+ New` sheet. Templates are
   // offered only when the synced Templates folder is set; otherwise it is a plain `+ New`.
-  const createRequestRef = useRef({ handleCreateNote, handleSelectScope, editorPreferences, scopeId, foldersById, library });
+  const createRequestRef = useRef({
+    handleCreateNote,
+    handleSelectScope,
+    editorPreferences,
+    scopeId,
+    foldersById,
+    library,
+  });
   useEffect(() => {
-    createRequestRef.current = { handleCreateNote, handleSelectScope, editorPreferences, scopeId, foldersById, library };
+    createRequestRef.current = {
+      handleCreateNote,
+      handleSelectScope,
+      editorPreferences,
+      scopeId,
+      foldersById,
+      library,
+    };
   });
   // A request that arrives before synced preferences load (a cold start from the
   // Universal Create sheet) waits for them instead of falling back to a plain note.
@@ -561,12 +586,15 @@ function NotesScreenInner({
 
   const pinNotes = useCallback(
     (targets: readonly NoteListItem[], pinned: boolean) =>
-      run(async () => {
-        const outcome = await setNotesPinned(ctx, targets, pinned);
-        if (outcome.queued) {
-          notify(`${pinned ? 'Pin' : 'Unpin'} queued · syncs when you're back online`);
-        }
-      }, pinned ? 'Could not pin.' : 'Could not unpin.'),
+      run(
+        async () => {
+          const outcome = await setNotesPinned(ctx, targets, pinned);
+          if (outcome.queued) {
+            notify(`${pinned ? 'Pin' : 'Unpin'} queued · syncs when you're back online`);
+          }
+        },
+        pinned ? 'Could not pin.' : 'Could not unpin.',
+      ),
     [ctx, notify, run],
   );
 
@@ -578,7 +606,9 @@ function NotesScreenInner({
       let removed = false;
       const ok = await run(async () => {
         const cachedByNote = new Map(
-          targets.map((note) => [note.id, getCachedActiveShareCount(queryClient, note.id)] as const),
+          targets.map(
+            (note) => [note.id, getCachedActiveShareCount(queryClient, note.id)] as const,
+          ),
         );
         const cached = [...cachedByNote.values()].reduce<number | null>(
           (sum, count) => (count === null ? sum : (sum ?? 0) + count),
@@ -597,7 +627,9 @@ function NotesScreenInner({
         }
         let confirmed = false;
         const label =
-          targets.length === 1 ? targets[0]!.title.trim() || 'Untitled Note' : `${targets.length} selected notes`;
+          targets.length === 1
+            ? targets[0]!.title.trim() || 'Untitled Note'
+            : `${targets.length} selected notes`;
         const warning = formatTrashImpactWarning(check, label);
         if (warning) {
           if (!(await confirmTrashWarning(warning))) {
@@ -695,7 +727,10 @@ function NotesScreenInner({
           throw new Error(`Not saved on this device · ${NEEDS_CONNECTION_LABEL}`);
         }
         if (outcome.skipped > 0) {
-          notify(`${noteCountLabel(outcome.skipped)} not saved on this device · ${NEEDS_CONNECTION_LABEL}`, true);
+          notify(
+            `${noteCountLabel(outcome.skipped)} not saved on this device · ${NEEDS_CONNECTION_LABEL}`,
+            true,
+          );
         } else if (outcome.queued > 0) {
           notify(`Tags queued · syncs when you're back online`);
         }
@@ -944,7 +979,9 @@ function NotesScreenInner({
       <NotesTrashView
         items={trashQuery.data?.items ?? []}
         retentionDays={trashQuery.data?.retentionDays ?? 30}
-        isLoading={!isOffline && (trashQuery.isLoading || (!library.notesFolder && library.isLoading))}
+        isLoading={
+          !isOffline && (trashQuery.isLoading || (!library.notesFolder && library.isLoading))
+        }
         isOffline={isOffline}
         error={
           trashQuery.error instanceof Error
@@ -1033,11 +1070,13 @@ function NotesScreenInner({
       }
     : null;
 
-  const detailPane = slotProps
-    ? renderDetailPane
-      ? renderDetailPane(slotProps)
-      : <NotesDetailPane {...slotProps} />
-    : null;
+  const detailPane = slotProps ? (
+    renderDetailPane ? (
+      renderDetailPane(slotProps)
+    ) : (
+      <NotesDetailPane {...slotProps} />
+    )
+  ) : null;
 
   const emptyDetail = (
     <View testID="notes-detail-empty" style={[styles.emptyDetail, { padding: spacing.xxl }]}>

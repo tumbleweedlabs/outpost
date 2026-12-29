@@ -2,10 +2,7 @@ import type { OutpostApiClient } from '@outpost/api-client';
 import { isAPIError, requireData } from '@outpost/api-client';
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 
-import {
-  supportsCalendarOccurrenceBatch,
-  type CapabilitySource,
-} from '../auth/capabilities';
+import { supportsCalendarOccurrenceBatch, type CapabilitySource } from '../auth/capabilities';
 import type { AppTooOldDetails } from '../core/contracts';
 import { parseAppTooOldResponse } from '../core/http';
 import { resolvePushTargetFields } from '../navigation/link-router';
@@ -246,7 +243,15 @@ export interface CalendarBackgroundPrefetchResult {
 export async function runCalendarBackgroundPrefetch(
   options: RunCalendarBackgroundPrefetchOptions,
 ): Promise<CalendarBackgroundPrefetchResult> {
-  const { apiClient, cacheStore, queryClient, capabilities, signal, isForeground, onPersistQueryKey } = options;
+  const {
+    apiClient,
+    cacheStore,
+    queryClient,
+    capabilities,
+    signal,
+    isForeground,
+    onPersistQueryKey,
+  } = options;
   const shouldStop = (): boolean =>
     Boolean(signal?.aborted) || diskFullGuard.isDiskFull() || Boolean(isForeground?.());
   const useBatched = supportsCalendarOccurrenceBatch(capabilities);
@@ -260,11 +265,7 @@ export async function runCalendarBackgroundPrefetch(
   const timezone = resolveCalendarPrefetchTimezone(queryClient, options.timezone);
 
   const allUniqueTargetEventIds = Array.from(
-    new Set(
-      (options.targetEventIds ?? [])
-        .map((id) => id.trim())
-        .filter((id) => id.length > 0),
-    ),
+    new Set((options.targetEventIds ?? []).map((id) => id.trim()).filter((id) => id.length > 0)),
   );
   // If more than MAX_DELTA_EVENT_DETAIL_FETCHES events changed in a quiet foreground
   // delta batch, widen to the full ±1y window so changes beyond the first 10 are never missed.
@@ -353,7 +354,13 @@ export async function runCalendarBackgroundPrefetch(
         break;
       }
       try {
-        const chunkRes = await fetchOccurrencesChunk(apiClient, chunk, timezone, signal, useBatched);
+        const chunkRes = await fetchOccurrencesChunk(
+          apiClient,
+          chunk,
+          timezone,
+          signal,
+          useBatched,
+        );
         if (shouldStop()) {
           completedAllChunks = false;
           break;
@@ -552,12 +559,7 @@ export async function runCalendarBackgroundPrefetch(
   }
 
   // Update any already-cached active QueryClient occurrence windows covered by this pass.
-  if (
-    queryClient &&
-    !shouldStop() &&
-    initialRun.completedAllChunks &&
-    failedSteps.length === 0
-  ) {
+  if (queryClient && !shouldStop() && initialRun.completedAllChunks && failedSteps.length === 0) {
     const cachedQueries = queryClient.getQueriesData<CalendarOccurrencesRangeResult>({
       queryKey: CALENDAR_QUERY_KEYS.occurrencesRoot,
     });
@@ -663,10 +665,7 @@ export async function reconcileCalendarBulkCacheForSyncChanges(
           deleteCachedCalendarEventsByCalendar(cacheStore, id),
         ).catch(() => undefined);
       }
-    } else if (
-      op === 'upsert' &&
-      (resourceType === 'event' || resourceType === 'calendar_event')
-    ) {
+    } else if (op === 'upsert' && (resourceType === 'event' || resourceType === 'calendar_event')) {
       const parentId = (change.parent_id ?? '').trim();
       const etag = (change.etag ?? '').trim();
       if (parentId || etag) {

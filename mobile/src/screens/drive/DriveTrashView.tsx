@@ -4,7 +4,13 @@ import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from '
 
 import { chromeMetrics, useTheme } from '@/theme';
 
-import { formatDriveDate, formatDriveSize, NEEDS_CONNECTION, pluralize, type DriveTrashItem } from './drive-logic';
+import {
+  formatDriveDate,
+  formatDriveSize,
+  NEEDS_CONNECTION,
+  pluralize,
+  type DriveTrashItem,
+} from './drive-logic';
 
 export interface DriveTrashViewProps {
   readonly items: readonly DriveTrashItem[];
@@ -48,7 +54,12 @@ export function DriveTrashView({
   const actionsDisabled = isOffline || busyId !== null;
 
   const header = (
-    <View style={[styles.header, { padding: spacing.md, gap: spacing.sm, borderBottomColor: colors.borderHairline }]}>
+    <View
+      style={[
+        styles.header,
+        { padding: spacing.md, gap: spacing.sm, borderBottomColor: colors.borderHairline },
+      ]}
+    >
       {retentionDays !== null ? (
         <Text style={[typography.caption, { color: colors.textMuted }]}>
           {`Items in Trash are deleted permanently after ${pluralize(retentionDays, 'day', 'days')}.`}
@@ -80,7 +91,12 @@ export function DriveTrashView({
           ]}
         >
           <Trash2 size={14} color={actionsDisabled ? colors.textMuted : colors.statusErr} />
-          <Text style={[typography.caption, { color: actionsDisabled ? colors.textMuted : colors.statusErr, fontWeight: '600' }]}>
+          <Text
+            style={[
+              typography.caption,
+              { color: actionsDisabled ? colors.textMuted : colors.statusErr, fontWeight: '600' },
+            ]}
+          >
             Empty Trash
           </Text>
         </Pressable>
@@ -103,14 +119,19 @@ export function DriveTrashView({
           <ActivityIndicator style={{ margin: spacing.xl }} color={colors.textMuted} />
         ) : errorMessage ? (
           <View style={[styles.empty, { padding: spacing.xl, gap: spacing.sm }]}>
-            <Text style={[typography.secondary, { color: colors.textSecondary }]}>{errorMessage}</Text>
+            <Text style={[typography.secondary, { color: colors.textSecondary }]}>
+              {errorMessage}
+            </Text>
             <Pressable testID="drive-trash-retry" onPress={onRetry} accessibilityRole="button">
               <Text style={[typography.caption, { color: colors.accentText }]}>Try again</Text>
             </Pressable>
           </View>
         ) : (
           <View style={[styles.empty, { padding: spacing.xl }]}>
-            <Text testID="drive-trash-empty-state" style={[typography.secondary, { color: colors.textMuted }]}>
+            <Text
+              testID="drive-trash-empty-state"
+              style={[typography.secondary, { color: colors.textMuted }]}
+            >
               Trash is empty.
             </Text>
           </View>
@@ -122,11 +143,17 @@ export function DriveTrashView({
         return (
           <View
             testID={`drive-trash-row-${item.id}`}
-            style={[styles.row, { paddingHorizontal: spacing.md, borderBottomColor: colors.borderHairline }]}
+            style={[
+              styles.row,
+              { paddingHorizontal: spacing.md, borderBottomColor: colors.borderHairline },
+            ]}
           >
             <Icon size={18} color={colors.textMuted} />
             <View style={styles.flex}>
-              <Text numberOfLines={1} style={[typography.bodyMedium, { color: colors.textPrimary }]}>
+              <Text
+                numberOfLines={1}
+                style={[typography.bodyMedium, { color: colors.textPrimary }]}
+              >
                 {trashItemName(item)}
               </Text>
               <Text numberOfLines={1} style={[typography.caption, { color: colors.textMuted }]}>
@@ -141,7 +168,11 @@ export function DriveTrashView({
               accessibilityRole="button"
               accessibilityLabel={`Restore ${trashItemName(item)}`}
               accessibilityState={{ disabled: actionsDisabled }}
-              style={({ pressed }) => [styles.iconButton, { borderRadius: radii.sm }, pressed && { backgroundColor: colors.bgHover }]}
+              style={({ pressed }) => [
+                styles.iconButton,
+                { borderRadius: radii.sm },
+                pressed && { backgroundColor: colors.bgHover },
+              ]}
             >
               <RotateCcw size={17} color={actionsDisabled ? colors.textMuted : colors.accentText} />
             </Pressable>
@@ -152,7 +183,11 @@ export function DriveTrashView({
               accessibilityRole="button"
               accessibilityLabel={`Delete ${trashItemName(item)} permanently`}
               accessibilityState={{ disabled: actionsDisabled }}
-              style={({ pressed }) => [styles.iconButton, { borderRadius: radii.sm }, pressed && { backgroundColor: colors.bgHover }]}
+              style={({ pressed }) => [
+                styles.iconButton,
+                { borderRadius: radii.sm },
+                pressed && { backgroundColor: colors.bgHover },
+              ]}
             >
               <Trash2 size={17} color={actionsDisabled ? colors.textMuted : colors.statusErr} />
             </Pressable>

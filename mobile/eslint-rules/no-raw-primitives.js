@@ -196,7 +196,9 @@ function isDatasetSurfaceWriteTarget(memberNode) {
     return false;
   }
   const obj = unwrapChain(memberNode.object);
-  return Boolean(obj && obj.type === 'MemberExpression' && getMemberPropertyName(obj) === 'dataset');
+  return Boolean(
+    obj && obj.type === 'MemberExpression' && getMemberPropertyName(obj) === 'dataset',
+  );
 }
 
 function isInsideNamedFunction(node, allowedNames) {
@@ -267,8 +269,7 @@ const noRawPrimitivesRule = {
     const allowAlertFile = ALERT_FILE_ALLOWLIST.has(relPath);
     const allowAlertFns = ALERT_FUNCTION_ALLOWLIST.get(relPath) ?? null;
     const allowDesktopSurface = DESKTOP_SURFACE_ALLOWLIST.has(relPath);
-    const allowedMarkdownSurfaceInits =
-      MARKDOWN_SURFACE_DESTRUCTURE_ALLOWLIST.get(relPath) ?? null;
+    const allowedMarkdownSurfaceInits = MARKDOWN_SURFACE_DESTRUCTURE_ALLOWLIST.get(relPath) ?? null;
 
     const rnNamespaceNames = new Set();
     const rnAlertNames = new Set(['Alert']);
@@ -352,8 +353,7 @@ const noRawPrimitivesRule = {
         }
         checkReactNativeSpecifierName(keyName, prop);
         if (keyName === 'Alert') {
-          const target =
-            prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+          const target = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
           if (target.type === 'Identifier') {
             rnAlertNames.add(target.name);
           } else if (target.type === 'ObjectPattern') {
@@ -386,8 +386,7 @@ const noRawPrimitivesRule = {
         } else if (keyName === 'surface' && !allowMarkdownSurface) {
           context.report({ node: prop, messageId: 'disallowRawDesktopSurface' });
         }
-        const nested =
-          prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+        const nested = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
         if (nested.type === 'ObjectPattern') {
           inspectSurfaceDestructuring(nested, false);
         }
@@ -544,8 +543,8 @@ const noRawPrimitivesRule = {
         if (!allowDesktopSurface && node.id.type === 'ObjectPattern') {
           const allowMarkdownSurface = Boolean(
             allowedMarkdownSurfaceInits &&
-              init.type === 'Identifier' &&
-              allowedMarkdownSurfaceInits.has(init.name),
+            init.type === 'Identifier' &&
+            allowedMarkdownSurfaceInits.has(init.name),
           );
           inspectSurfaceDestructuring(node.id, allowMarkdownSurface);
         }

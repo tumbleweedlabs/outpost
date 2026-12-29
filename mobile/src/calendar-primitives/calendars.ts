@@ -1,8 +1,4 @@
-import {
-  recordQuerySeq,
-  requireData,
-  type OutpostApiClient,
-} from '@outpost/api-client';
+import { recordQuerySeq, requireData, type OutpostApiClient } from '@outpost/api-client';
 import { queryOptions, type QueryClient, type QueryKey } from '@tanstack/react-query';
 
 import type { CalendarResource, ServerPreferences } from './types';
@@ -70,11 +66,7 @@ export function resolveDefaultInviteCalendarId(
   } = {},
 ): string | null {
   const choices = filterWritableLocalCalendars(calendars);
-  const candidates = [
-    options.selectedId,
-    options.mailInviteCalendarId,
-    options.calendarDefaultId,
-  ];
+  const candidates = [options.selectedId, options.mailInviteCalendarId, options.calendarDefaultId];
   for (const candidate of candidates) {
     if (candidate && choices.some((calendar) => calendar.id === candidate)) {
       return candidate;
@@ -200,8 +192,7 @@ export async function persistInviteCalendarChoice(options: {
       };
     }
 
-    const etag =
-      result.data.etag?.trim() || result.response.headers.get('ETag')?.trim() || null;
+    const etag = result.data.etag?.trim() || result.response.headers.get('ETag')?.trim() || null;
 
     if (queryClient) {
       queryClient.setQueryData(prefsKey, result.data);

@@ -214,27 +214,25 @@ describe('Mobile Tasks cache.db v6 bulk wiring & online SQLite-first integration
     assert.ok((cachedArchive.items ?? []).some((item) => item.id === archiveSeedTask.id));
 
     // O(1) SQLite bulk lookups by UUID, case-insensitive T- ref, and nested subtask.
-    assert.equal((await findCachedTaskInDb(storage.cache, todayTask.id))?.title, 'Integration Today Task');
+    assert.equal(
+      (await findCachedTaskInDb(storage.cache, todayTask.id))?.title,
+      'Integration Today Task',
+    );
     assert.equal(
       (await findCachedTaskInDb(storage.cache, (todayTask.ref ?? '').toLowerCase()))?.id,
       todayTask.id,
     );
-    assert.equal((await findCachedTaskInDb(storage.cache, subtaskKeep.id))?.parent_id, todayTask.id);
     assert.equal(
-      (await listCachedSubtasks(storage.cache, todayTask.id)).length,
-      2,
+      (await findCachedTaskInDb(storage.cache, subtaskKeep.id))?.parent_id,
+      todayTask.id,
     );
+    assert.equal((await listCachedSubtasks(storage.cache, todayTask.id)).length, 2);
 
     // Synchronous QueryClient placeholder lookup works across lists, subtasks, and Archive page 1.
     assert.equal(findTaskInQueryClient(qc, (todayTask.ref ?? '').toLowerCase())?.id, todayTask.id);
     assert.equal(findTaskInQueryClient(qc, subtaskKeep.id)?.title, 'Integration Subtask To Keep');
-    assert.equal(
-      findTaskInQueryClient(qc, archiveSeedTask.id)?.title,
-      'Integration Archived Task',
-    );
-    assert.ok(
-      qc.getQueryData(TASKS_QUERY_KEYS.paged('archive', 'UTC', DEFAULT_PAGED_TASKS_LIMIT)),
-    );
+    assert.equal(findTaskInQueryClient(qc, archiveSeedTask.id)?.title, 'Integration Archived Task');
+    assert.ok(qc.getQueryData(TASKS_QUERY_KEYS.paged('archive', 'UTC', DEFAULT_PAGED_TASKS_LIMIT)));
 
     // 4. Online reconciliation: edit task on live server, fetch detail + tag-filtered view,
     // verify tasks_cached_items updates while query_snapshots stays compact.
@@ -275,7 +273,10 @@ describe('Mobile Tasks cache.db v6 bulk wiring & online SQLite-first integration
       assert.equal(isCompactLaunchSnapshotQueryKey(snap.queryKey), true);
       assert.notDeepEqual(snap.queryKey.slice(0, 2), ['tasks', 'detail']);
       if (snap.queryKey[0] === 'tasks' && snap.queryKey[1] === 'list') {
-        assert.ok(snap.queryKey.length <= 4, 'tag-filtered task lists must stay out of query_snapshots');
+        assert.ok(
+          snap.queryKey.length <= 4,
+          'tag-filtered task lists must stay out of query_snapshots',
+        );
       }
     }
 

@@ -49,21 +49,17 @@ async function createReadyController(options?: { readonly reloadRejects?: Error 
     isEmergencyLaunch: false,
     emergencyLaunchReason: null,
     manifest: {},
-    checkForUpdateAsync: jest.fn(
-      async (): Promise<Updates.UpdateCheckResult> => ({
-        isAvailable: true,
-        manifest: manifest as unknown as Updates.Manifest,
-        isRollBackToEmbedded: false,
-        reason: undefined,
-      }),
-    ),
-    fetchUpdateAsync: jest.fn(
-      async (): Promise<Updates.UpdateFetchResult> => ({
-        isNew: true,
-        manifest: manifest as unknown as Updates.Manifest,
-        isRollBackToEmbedded: false,
-      }),
-    ),
+    checkForUpdateAsync: jest.fn(async (): Promise<Updates.UpdateCheckResult> => ({
+      isAvailable: true,
+      manifest: manifest as unknown as Updates.Manifest,
+      isRollBackToEmbedded: false,
+      reason: undefined,
+    })),
+    fetchUpdateAsync: jest.fn(async (): Promise<Updates.UpdateFetchResult> => ({
+      isNew: true,
+      manifest: manifest as unknown as Updates.Manifest,
+      isRollBackToEmbedded: false,
+    })),
     reloadAsync: jest.fn(async () => {
       if (options?.reloadRejects) {
         throw options.reloadRejects;

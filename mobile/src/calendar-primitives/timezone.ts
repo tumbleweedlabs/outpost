@@ -24,7 +24,20 @@ export const COMMON_TIMEZONES: readonly string[] = [
   'Pacific/Auckland',
 ] as const;
 
-const UTC_ALIASES = new Set(['UTC', 'Etc/UTC', 'Etc/UCT', 'Etc/GMT', 'Etc/GMT+0', 'Etc/GMT-0', 'Etc/GMT0', 'GMT', 'GMT0', 'UCT', 'Universal', 'Zulu']);
+const UTC_ALIASES = new Set([
+  'UTC',
+  'Etc/UTC',
+  'Etc/UCT',
+  'Etc/GMT',
+  'Etc/GMT+0',
+  'Etc/GMT-0',
+  'Etc/GMT0',
+  'GMT',
+  'GMT0',
+  'UCT',
+  'Universal',
+  'Zulu',
+]);
 const PREFERRED_IANA_ALIASES: Readonly<Record<string, string>> = {
   'Asia/Calcutta': 'Asia/Kolkata',
   'Asia/Katmandu': 'Asia/Kathmandu',
@@ -90,7 +103,8 @@ function canonicalizeCandidate(raw: string): string | null {
   }
   let canonical: string | null = null;
   try {
-    const resolved = new Intl.DateTimeFormat('en-US', { timeZone: trimmed }).resolvedOptions().timeZone;
+    const resolved = new Intl.DateTimeFormat('en-US', { timeZone: trimmed }).resolvedOptions()
+      .timeZone;
     if (resolved) {
       const normalized = UTC_ALIASES.has(resolved) ? 'UTC' : resolved;
       const preferred = PREFERRED_IANA_ALIASES[trimmed] ?? PREFERRED_IANA_ALIASES[normalized];
@@ -166,10 +180,7 @@ export function normalizeTimeZone(
 }
 
 /** Resolves preferred IANA timezone -> fallback -> device timezone. */
-export function resolveTimeZone(
-  preferred?: string | null,
-  fallback?: string | null,
-): string {
+export function resolveTimeZone(preferred?: string | null, fallback?: string | null): string {
   return normalizeTimeZone(preferred, fallback);
 }
 
@@ -355,7 +366,10 @@ export function searchTimeZones(
       continue;
     }
     const words = option.search.split(/[\s/—()-]+/);
-    if (words.some((word) => word.startsWith(normalized)) || option.city.toLowerCase().startsWith(normalized)) {
+    if (
+      words.some((word) => word.startsWith(normalized)) ||
+      option.city.toLowerCase().startsWith(normalized)
+    ) {
       starts.push(option);
     } else {
       contains.push(option);

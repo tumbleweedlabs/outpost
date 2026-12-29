@@ -54,16 +54,13 @@ export async function saveAllMailAttachmentsToDrive(input: {
   readonly folderId?: string | null;
   readonly idempotencyKey?: string;
 }): Promise<SaveToDriveResult> {
-  const res = await input.apiClient.POST(
-    '/api/v1/mail/messages/{id}/attachments/save-to-drive',
-    {
-      params: {
-        path: { id: input.messageId },
-        header: { 'Idempotency-Key': input.idempotencyKey ?? newIdempotencyKey() },
-      },
-      body: input.folderId ? { folder_id: input.folderId } : {},
+  const res = await input.apiClient.POST('/api/v1/mail/messages/{id}/attachments/save-to-drive', {
+    params: {
+      path: { id: input.messageId },
+      header: { 'Idempotency-Key': input.idempotencyKey ?? newIdempotencyKey() },
     },
-  );
+    body: input.folderId ? { folder_id: input.folderId } : {},
+  });
   if (!res.response.ok || !res.data) {
     throw new Error(
       extractMailDriveProblemDetail(res.error, 'Could not save attachments to Drive.'),
@@ -108,7 +105,5 @@ export async function attachDriveFileToDraft(input: {
       shareLinkAvailable: Boolean(problem?.share_link_available),
     };
   }
-  throw new Error(
-    extractMailDriveProblemDetail(res.error, 'Could not attach file from Drive.'),
-  );
+  throw new Error(extractMailDriveProblemDetail(res.error, 'Could not attach file from Drive.'));
 }

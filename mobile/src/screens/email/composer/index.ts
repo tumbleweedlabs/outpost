@@ -33,10 +33,7 @@ export {
   type ComposerBootstrapData,
   type DriveAttachOutcome,
 } from './composer-api';
-export {
-  ComposerMinimizeBar,
-  type ComposerMinimizeBarProps,
-} from './ComposerMinimizeBar';
+export { ComposerMinimizeBar, type ComposerMinimizeBarProps } from './ComposerMinimizeBar';
 export {
   AttachmentSourceModal,
   FollowUpPickerModal,
@@ -81,10 +78,7 @@ export {
   ONLINE_AUTOSAVE_DEBOUNCE_MS,
   type MailComposerHostProps,
 } from './MailComposerHost';
-export {
-  MailComposerSheet,
-  type MailComposerSheetProps,
-} from './MailComposerSheet';
+export { MailComposerSheet, type MailComposerSheetProps } from './MailComposerSheet';
 export {
   RecipientField,
   isValidEmailAddress,

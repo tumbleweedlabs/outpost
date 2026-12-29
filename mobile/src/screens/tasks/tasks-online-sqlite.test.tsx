@@ -151,7 +151,11 @@ function makeTask(id: string, title: string, extra: Partial<TaskResource> = {}):
   };
 }
 
-function makeStage(id: string, name: string, role: TaskColumnResource['role'] = 'inbox'): TaskColumnResource {
+function makeStage(
+  id: string,
+  name: string,
+  role: TaskColumnResource['role'] = 'inbox',
+): TaskColumnResource {
   return {
     id,
     name,
@@ -207,42 +211,65 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
       });
 
       const prefetchApi = {
-        GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-          if (url === '/api/v1/tasks/columns') {
-            return { response: new Response(null, { status: 200 }), data: { items: [makeStage('col_inbox', 'Cached Inbox')] } };
-          }
-          if (url === '/api/v1/tasks/counts') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { today_count: 1, upcoming_count: 1, due_today_count: 1, overdue_count: 0 },
-            };
-          }
-          if (url === '/api/v1/tasks/tags') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: [{ path: 'urgent', count: 1 }] },
-            };
-          }
-          if (url === '/api/v1/tasks') {
-            const view = String(opts?.params?.query?.view ?? '');
-            if (view === 'today') {
-              return { response: new Response(null, { status: 200 }), data: { items: [cachedToday], has_more: false, next_cursor: null } };
-            }
-            if (view === 'upcoming') {
-              return { response: new Response(null, { status: 200 }), data: { items: [cachedUpcoming], has_more: false, next_cursor: null } };
-            }
-            if (view === 'board') {
-              return { response: new Response(null, { status: 200 }), data: { items: [cachedToday, cachedUpcoming], has_more: false, next_cursor: null } };
-            }
-            if (view === 'archive') {
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            if (url === '/api/v1/tasks/columns') {
               return {
                 response: new Response(null, { status: 200 }),
-                data: { items: [cachedArchived], has_more: true, next_cursor: 'cur_2', retention_days: 90 },
+                data: { items: [makeStage('col_inbox', 'Cached Inbox')] },
               };
             }
-          }
-          throw new Error(`Unexpected prefetch GET ${url}`);
-        }),
+            if (url === '/api/v1/tasks/counts') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { today_count: 1, upcoming_count: 1, due_today_count: 1, overdue_count: 0 },
+              };
+            }
+            if (url === '/api/v1/tasks/tags') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [{ path: 'urgent', count: 1 }] },
+              };
+            }
+            if (url === '/api/v1/tasks') {
+              const view = String(opts?.params?.query?.view ?? '');
+              if (view === 'today') {
+                return {
+                  response: new Response(null, { status: 200 }),
+                  data: { items: [cachedToday], has_more: false, next_cursor: null },
+                };
+              }
+              if (view === 'upcoming') {
+                return {
+                  response: new Response(null, { status: 200 }),
+                  data: { items: [cachedUpcoming], has_more: false, next_cursor: null },
+                };
+              }
+              if (view === 'board') {
+                return {
+                  response: new Response(null, { status: 200 }),
+                  data: {
+                    items: [cachedToday, cachedUpcoming],
+                    has_more: false,
+                    next_cursor: null,
+                  },
+                };
+              }
+              if (view === 'archive') {
+                return {
+                  response: new Response(null, { status: 200 }),
+                  data: {
+                    items: [cachedArchived],
+                    has_more: true,
+                    next_cursor: 'cur_2',
+                    retention_days: 90,
+                  },
+                };
+              }
+            }
+            throw new Error(`Unexpected prefetch GET ${url}`);
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       await runTasksBackgroundPrefetch({
@@ -253,22 +280,32 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
       });
 
       // Verify bulk tables are populated and NO whole-view blobs exist in cache_values.
-      expect((await listCachedTasksForView(cacheStore, { viewName: 'all' })).map((r) => r.taskId)).toEqual([
-        't_today',
-        't_upcoming',
-      ]);
+      expect(
+        (await listCachedTasksForView(cacheStore, { viewName: 'all' })).map((r) => r.taskId),
+      ).toEqual(['t_today', 't_upcoming']);
       expect(await getCachedTaskItem(cacheStore, 'T-101')).not.toBeNull();
       expect(await cacheStore.getValue('tasks:cached:view:all')).toBeNull();
       expect(await cacheStore.getValue('tasks:cached:view:today')).toBeNull();
       expect(await cacheStore.getValue('tasks:cached:view:upcoming')).toBeNull();
 
       // Now mount online hooks with deferred HTTP responses (slow network, empty QueryClient).
-      const stagesDef = createDeferred<{ response: Response; data: { items: TaskColumnResource[] } }>();
+      const stagesDef = createDeferred<{
+        response: Response;
+        data: { items: TaskColumnResource[] };
+      }>();
       const countsDef = createDeferred<{
         response: Response;
-        data: { today_count: number; upcoming_count: number; due_today_count: number; overdue_count: number };
+        data: {
+          today_count: number;
+          upcoming_count: number;
+          due_today_count: number;
+          overdue_count: number;
+        };
       }>();
-      const tagsDef = createDeferred<{ response: Response; data: { items: { path: string; count: number }[] } }>();
+      const tagsDef = createDeferred<{
+        response: Response;
+        data: { items: { path: string; count: number }[] };
+      }>();
       const allDef = createDeferred<{ response: Response; data: TasksPageResource }>();
       const todayDef = createDeferred<{ response: Response; data: TasksPageResource }>();
       const upcomingDef = createDeferred<{ response: Response; data: TasksPageResource }>();
@@ -291,13 +328,45 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
       } as unknown as OutpostApiClient;
 
       function Probe({ store }: { readonly store: CacheStore }) {
-        const stages = useTaskStagesQuery(onlineApi, 'UTC', { enabled: true, isOffline: false, cacheStore: store });
-        const counts = useTaskCountsQuery(onlineApi, 'UTC', { enabled: true, isOffline: false, cacheStore: store });
-        const tags = useTaskTagsQuery(onlineApi, { enabled: true, isOffline: false, cacheStore: store });
-        const allView = useTasksViewQuery(onlineApi, { view: 'all', timezone: 'UTC', cacheStore: store, isOffline: false });
-        const todayView = useTasksViewQuery(onlineApi, { view: 'today', timezone: 'UTC', cacheStore: store, isOffline: false });
-        const upcomingView = useTasksViewQuery(onlineApi, { view: 'upcoming', timezone: 'UTC', cacheStore: store, isOffline: false });
-        const archiveView = usePagedTasksQuery(onlineApi, { view: 'archive', timezone: 'UTC', cacheStore: store, isOffline: false });
+        const stages = useTaskStagesQuery(onlineApi, 'UTC', {
+          enabled: true,
+          isOffline: false,
+          cacheStore: store,
+        });
+        const counts = useTaskCountsQuery(onlineApi, 'UTC', {
+          enabled: true,
+          isOffline: false,
+          cacheStore: store,
+        });
+        const tags = useTaskTagsQuery(onlineApi, {
+          enabled: true,
+          isOffline: false,
+          cacheStore: store,
+        });
+        const allView = useTasksViewQuery(onlineApi, {
+          view: 'all',
+          timezone: 'UTC',
+          cacheStore: store,
+          isOffline: false,
+        });
+        const todayView = useTasksViewQuery(onlineApi, {
+          view: 'today',
+          timezone: 'UTC',
+          cacheStore: store,
+          isOffline: false,
+        });
+        const upcomingView = useTasksViewQuery(onlineApi, {
+          view: 'upcoming',
+          timezone: 'UTC',
+          cacheStore: store,
+          isOffline: false,
+        });
+        const archiveView = usePagedTasksQuery(onlineApi, {
+          view: 'archive',
+          timezone: 'UTC',
+          cacheStore: store,
+          isOffline: false,
+        });
 
         return (
           <View>
@@ -310,7 +379,9 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
             <Text testID="today">{(todayView.data ?? []).map((t) => t.title).join(',')}</Text>
             <Text testID="upcoming">{(upcomingView.data ?? []).map((t) => t.title).join(',')}</Text>
             <Text testID="archive">
-              {(archiveView.data?.pages.flatMap((p) => p.items ?? []) ?? []).map((t) => t.title).join(',')}
+              {(archiveView.data?.pages.flatMap((p) => p.items ?? []) ?? [])
+                .map((t) => t.title)
+                .join(',')}
             </Text>
             <Text testID="archive-has-more">{String(Boolean(archiveView.hasNextPage))}</Text>
           </View>
@@ -333,7 +404,9 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
           expect(screen.getByTestId('stages').props.children).toBe('Cached Inbox');
           expect(screen.getByTestId('counts').props.children).toBe('1/1');
           expect(screen.getByTestId('tags').props.children).toBe('urgent');
-          expect(screen.getByTestId('all').props.children).toBe('Cached Today Task,Cached Upcoming Task');
+          expect(screen.getByTestId('all').props.children).toBe(
+            'Cached Today Task,Cached Upcoming Task',
+          );
           expect(screen.getByTestId('today').props.children).toBe('Cached Today Task');
           expect(screen.getByTestId('upcoming').props.children).toBe('Cached Upcoming Task');
           expect(screen.getByTestId('archive').props.children).toBe('Cached Archived Task');
@@ -355,9 +428,18 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
             response: new Response(null, { status: 200 }),
             data: { items: [{ path: 'ship', count: 2 }] },
           });
-          const liveToday = makeTask('t_today', 'Live Today Task', { version: 2, due_date: '2026-12-24' });
-          const liveUpcoming = makeTask('t_upcoming', 'Live Upcoming Task', { version: 2, start_date: '2026-12-28' });
-          const liveArchived = makeTask('t_arch', 'Live Archived Task', { version: 2, archived_at: '2026-12-19T10:00:00Z' });
+          const liveToday = makeTask('t_today', 'Live Today Task', {
+            version: 2,
+            due_date: '2026-12-24',
+          });
+          const liveUpcoming = makeTask('t_upcoming', 'Live Upcoming Task', {
+            version: 2,
+            start_date: '2026-12-28',
+          });
+          const liveArchived = makeTask('t_arch', 'Live Archived Task', {
+            version: 2,
+            archived_at: '2026-12-19T10:00:00Z',
+          });
           allDef.resolve({
             response: new Response(null, { status: 200 }),
             data: { items: [liveToday, liveUpcoming], has_more: false, next_cursor: null },
@@ -372,7 +454,12 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
           });
           archiveDef.resolve({
             response: new Response(null, { status: 200 }),
-            data: { items: [liveArchived], has_more: true, next_cursor: 'cur_p2', retention_days: 90 },
+            data: {
+              items: [liveArchived],
+              has_more: true,
+              next_cursor: 'cur_p2',
+              retention_days: 90,
+            },
           });
         });
 
@@ -380,7 +467,9 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
           expect(screen.getByTestId('stages').props.children).toBe('Live Inbox');
           expect(screen.getByTestId('counts').props.children).toBe('3/2');
           expect(screen.getByTestId('tags').props.children).toBe('ship');
-          expect(screen.getByTestId('all').props.children).toBe('Live Today Task,Live Upcoming Task');
+          expect(screen.getByTestId('all').props.children).toBe(
+            'Live Today Task,Live Upcoming Task',
+          );
           expect(screen.getByTestId('today').props.children).toBe('Live Today Task');
           expect(screen.getByTestId('upcoming').props.children).toBe('Live Upcoming Task');
           expect(screen.getByTestId('archive').props.children).toBe('Live Archived Task');
@@ -477,9 +566,24 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
       try {
         // SYNCHRONOUS frame-0 check: every detail query had data on the very first render!
         expect(observedFirstRender).toEqual([
-          { idOrRef: 't-500', title: 'Main Cached Task', isPlaceholderData: true, isLoading: false },
-          { idOrRef: 'T-501', title: 'Sync Subtask Placeholder', isPlaceholderData: true, isLoading: false },
-          { idOrRef: 'tsk_arch_mem', title: 'Archived Placeholder Task', isPlaceholderData: true, isLoading: false },
+          {
+            idOrRef: 't-500',
+            title: 'Main Cached Task',
+            isPlaceholderData: true,
+            isLoading: false,
+          },
+          {
+            idOrRef: 'T-501',
+            title: 'Sync Subtask Placeholder',
+            isPlaceholderData: true,
+            isLoading: false,
+          },
+          {
+            idOrRef: 'tsk_arch_mem',
+            title: 'Archived Placeholder Task',
+            isPlaceholderData: true,
+            isLoading: false,
+          },
         ]);
 
         // Resolve live HTTP with fresher detail and confirm quiet background reconciliation.
@@ -495,7 +599,9 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
         });
 
         await waitFor(() => {
-          expect(screen.getByTestId('title-t-500').props.children).toBe('Live Reconciled Main Task');
+          expect(screen.getByTestId('title-t-500').props.children).toBe(
+            'Live Reconciled Main Task',
+          );
           expect(screen.getByTestId('placeholder-t-500').props.children).toBe('false');
         });
 
@@ -534,25 +640,37 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
 
       // Populate tasks_cached_items via background prefetch (no QueryClient passed -> cold RAM).
       const prefetchApi = {
-        GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-          if (url === '/api/v1/tasks/columns') {
-            return { response: new Response(null, { status: 200 }), data: { items: [makeStage('col_inbox', 'Inbox')] } };
-          }
-          if (url === '/api/v1/tasks/counts') {
-            return { response: new Response(null, { status: 200 }), data: { today: 1, upcoming: 0, all: 1, archive: 0, trash: 0 } };
-          }
-          if (url === '/api/v1/tasks/tags') {
-            return { response: new Response(null, { status: 200 }), data: { items: [] } };
-          }
-          if (url === '/api/v1/tasks') {
-            const view = String(opts?.params?.query?.view ?? '');
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: view === 'board' ? [cachedTask] : [], has_more: false, next_cursor: null },
-            };
-          }
-          throw new Error(`Unexpected prefetch GET ${url}`);
-        }),
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            if (url === '/api/v1/tasks/columns') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [makeStage('col_inbox', 'Inbox')] },
+              };
+            }
+            if (url === '/api/v1/tasks/counts') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { today: 1, upcoming: 0, all: 1, archive: 0, trash: 0 },
+              };
+            }
+            if (url === '/api/v1/tasks/tags') {
+              return { response: new Response(null, { status: 200 }), data: { items: [] } };
+            }
+            if (url === '/api/v1/tasks') {
+              const view = String(opts?.params?.query?.view ?? '');
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: view === 'board' ? [cachedTask] : [],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            throw new Error(`Unexpected prefetch GET ${url}`);
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       await runTasksBackgroundPrefetch({
@@ -567,7 +685,10 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
           if (url === '/api/v1/tasks/{id}') {
             return liveDetailDef.promise;
           }
-          return Promise.resolve({ response: new Response(null, { status: 200 }), data: { items: [] } });
+          return Promise.resolve({
+            response: new Response(null, { status: 200 }),
+            data: { items: [] },
+          });
         }),
       } as unknown as OutpostApiClient;
 
@@ -652,25 +773,40 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
       });
 
       const seedApi = {
-        GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-          if (url === '/api/v1/tasks/columns') {
-            return { response: new Response(null, { status: 200 }), data: { items: [makeStage('col_inbox', 'Inbox')] } };
-          }
-          if (url === '/api/v1/tasks/counts') {
-            return { response: new Response(null, { status: 200 }), data: { today: 0, upcoming: 0, all: 2, archive: 0, trash: 0 } };
-          }
-          if (url === '/api/v1/tasks/tags') {
-            return { response: new Response(null, { status: 200 }), data: { items: [{ tag: 'work/mobile', count: 1 }] } };
-          }
-          if (url === '/api/v1/tasks') {
-            const view = String(opts?.params?.query?.view ?? '');
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: view === 'board' ? [staleOnDisk, otherTask] : [], has_more: false, next_cursor: null },
-            };
-          }
-          throw new Error(`Unexpected GET ${url}`);
-        }),
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            if (url === '/api/v1/tasks/columns') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [makeStage('col_inbox', 'Inbox')] },
+              };
+            }
+            if (url === '/api/v1/tasks/counts') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { today: 0, upcoming: 0, all: 2, archive: 0, trash: 0 },
+              };
+            }
+            if (url === '/api/v1/tasks/tags') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [{ tag: 'work/mobile', count: 1 }] },
+              };
+            }
+            if (url === '/api/v1/tasks') {
+              const view = String(opts?.params?.query?.view ?? '');
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: view === 'board' ? [staleOnDisk, otherTask] : [],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            throw new Error(`Unexpected GET ${url}`);
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       await runTasksBackgroundPrefetch({
@@ -813,32 +949,37 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
       });
 
       const seedApi = {
-        GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-          if (url === '/api/v1/tasks/columns') {
-            return { response: new Response(null, { status: 200 }), data: { items: [makeStage('col_inbox', 'Inbox')] } };
-          }
-          if (url === '/api/v1/tasks/counts') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { today_count: 0, upcoming_count: 0, due_today_count: 0, overdue_count: 0 },
-            };
-          }
-          if (url === '/api/v1/tasks/tags') {
-            return { response: new Response(null, { status: 200 }), data: { items: [] } };
-          }
-          if (url === '/api/v1/tasks') {
-            const view = String(opts?.params?.query?.view ?? '');
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                items: view === 'board' ? [cachedV1, cachedDeleted] : [],
-                has_more: false,
-                next_cursor: null,
-              },
-            };
-          }
-          throw new Error(`Unexpected GET ${url}`);
-        }),
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            if (url === '/api/v1/tasks/columns') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [makeStage('col_inbox', 'Inbox')] },
+              };
+            }
+            if (url === '/api/v1/tasks/counts') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { today_count: 0, upcoming_count: 0, due_today_count: 0, overdue_count: 0 },
+              };
+            }
+            if (url === '/api/v1/tasks/tags') {
+              return { response: new Response(null, { status: 200 }), data: { items: [] } };
+            }
+            if (url === '/api/v1/tasks') {
+              const view = String(opts?.params?.query?.view ?? '');
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: view === 'board' ? [cachedV1, cachedDeleted] : [],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            throw new Error(`Unexpected GET ${url}`);
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       await runTasksBackgroundPrefetch({
@@ -866,27 +1007,32 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
               }),
             });
           }
-          return Promise.resolve({ response: new Response(null, { status: 200 }), data: { items: [] } });
-        }),
-        PATCH: jest.fn(async (_url: string, opts?: { params?: { header?: { 'If-Match'?: string } } }) => {
-          const ifMatch = opts?.params?.header?.['If-Match'];
-          seenIfMatchHeaders.push(ifMatch);
-          if (ifMatch !== '"etag-v2"') {
-            return {
-              response: new Response(null, { status: 412 }),
-              error: {
-                type: 'urn:outpost:error:precondition_failed',
-                title: 'Precondition Failed',
-                status: 412,
-                detail: 'ETag mismatch',
-              },
-            };
-          }
-          return {
+          return Promise.resolve({
             response: new Response(null, { status: 200 }),
-            data: cachedV1,
-          };
+            data: { items: [] },
+          });
         }),
+        PATCH: jest.fn(
+          async (_url: string, opts?: { params?: { header?: { 'If-Match'?: string } } }) => {
+            const ifMatch = opts?.params?.header?.['If-Match'];
+            seenIfMatchHeaders.push(ifMatch);
+            if (ifMatch !== '"etag-v2"') {
+              return {
+                response: new Response(null, { status: 412 }),
+                error: {
+                  type: 'urn:outpost:error:precondition_failed',
+                  title: 'Precondition Failed',
+                  status: 412,
+                  detail: 'ETag mismatch',
+                },
+              };
+            }
+            return {
+              response: new Response(null, { status: 200 }),
+              data: cachedV1,
+            };
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       const conflictRender = await render(
@@ -956,7 +1102,10 @@ describe('Online SQLite-first Tasks reads & synchronous Task detail placeholder 
           if (url === '/api/v1/tasks/{id}') {
             return notFoundDef.promise;
           }
-          return Promise.resolve({ response: new Response(null, { status: 200 }), data: { items: [] } });
+          return Promise.resolve({
+            response: new Response(null, { status: 200 }),
+            data: { items: [] },
+          });
         }),
       } as unknown as OutpostApiClient;
 

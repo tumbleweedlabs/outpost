@@ -180,10 +180,10 @@ describe('RootProviders Files app controller integration (#1246)', () => {
                   },
                 ]
               : [];
-          return new Response(
-            JSON.stringify({ items, latest_seq: 101, has_more: false }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-          );
+          return new Response(JSON.stringify({ items, latest_seq: 101, has_more: false }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
         }
         if (url.includes('/api/v1/events')) {
           const stream = new ReadableStream<Uint8Array>({
@@ -391,10 +391,10 @@ describe('RootProviders Files app controller integration (#1246)', () => {
           );
         }
         if (url.includes('/api/v1/me/capabilities')) {
-          return new Response(
-            JSON.stringify({ capabilities: ['drive_write_etag'] }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-          );
+          return new Response(JSON.stringify({ capabilities: ['drive_write_etag'] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
         }
         if (url.endsWith('/api/v1/me')) {
           return new Response(
@@ -423,10 +423,10 @@ describe('RootProviders Files app controller integration (#1246)', () => {
                   },
                 ]
               : [];
-          return new Response(
-            JSON.stringify({ items, latest_seq: 201, has_more: false }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-          );
+          return new Response(JSON.stringify({ items, latest_seq: 201, has_more: false }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
         }
         if (url.includes('/api/v1/events')) {
           const stream = new ReadableStream<Uint8Array>({
@@ -609,10 +609,10 @@ describe('RootProviders Files app controller integration (#1246)', () => {
           );
         }
         if (url.includes('/api/v1/me/capabilities')) {
-          return new Response(
-            JSON.stringify({ capabilities: ['mobile_push'] }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-          );
+          return new Response(JSON.stringify({ capabilities: ['mobile_push'] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
         }
         if (url.endsWith('/api/v1/me')) {
           return new Response(
@@ -640,10 +640,10 @@ describe('RootProviders Files app controller integration (#1246)', () => {
                 },
               ];
           deltaServed = true;
-          return new Response(
-            JSON.stringify({ items, latest_seq: 301, has_more: false }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-          );
+          return new Response(JSON.stringify({ items, latest_seq: 301, has_more: false }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
         }
         if (url.includes('/api/v1/events')) {
           const stream = new ReadableStream<Uint8Array>({ start() {} });

@@ -103,8 +103,7 @@ export const ALLOWED_ANDROID_FOREGROUND_SERVICE_PERMISSIONS = Object.freeze([
   'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
 ]);
 
-export const ANDROID_SHARE_ACTIVITY_NAME =
-  'com.tumbleweedlabs.outpost.share.OutpostShareActivity';
+export const ANDROID_SHARE_ACTIVITY_NAME = 'com.tumbleweedlabs.outpost.share.OutpostShareActivity';
 
 export const ANDROID_SHARE_INTENT_ACTIONS = Object.freeze([
   'android.intent.action.SEND',
@@ -124,11 +123,9 @@ export const ANDROID_SHARE_REQUIRED_MIME_TYPES = Object.freeze([
 export const ANDROID_DOCUMENTS_PROVIDER_NAME =
   'com.tumbleweedlabs.outpost.documents.OutpostDocumentsProvider';
 
-export const ANDROID_DOCUMENTS_PROVIDER_PERMISSION =
-  'android.permission.MANAGE_DOCUMENTS';
+export const ANDROID_DOCUMENTS_PROVIDER_PERMISSION = 'android.permission.MANAGE_DOCUMENTS';
 
-export const ANDROID_DOCUMENTS_PROVIDER_ACTION =
-  'android.content.action.DOCUMENTS_PROVIDER';
+export const ANDROID_DOCUMENTS_PROVIDER_ACTION = 'android.content.action.DOCUMENTS_PROVIDER';
 
 function validateAndroidDocumentsProviderInAppNode(
   appNode,
@@ -171,8 +168,7 @@ function validateAndroidDocumentsProviderInAppNode(
   const hasDocumentsAction = intentFilters.some((filter) =>
     filter.children.some(
       (child) =>
-        child.tag === 'action' &&
-        child.attrs['android:name'] === ANDROID_DOCUMENTS_PROVIDER_ACTION,
+        child.tag === 'action' && child.attrs['android:name'] === ANDROID_DOCUMENTS_PROVIDER_ACTION,
     ),
   );
   if (!hasDocumentsAction) {
@@ -286,10 +282,7 @@ function validateAndroidShareActivityInAppNode(appNode, contextLabel) {
   return errors;
 }
 
-export function validateAndroidShareModuleManifestXml(
-  xml,
-  { variant = 'production' } = {},
-) {
+export function validateAndroidShareModuleManifestXml(xml, { variant = 'production' } = {}) {
   const contextLabel = `${variant} outpost-share AndroidManifest.xml`;
   let doc;
   try {
@@ -330,31 +323,28 @@ export function validateAndroidShareModuleManifestXml(
 }
 
 function decodeXmlEntities(text) {
-  return text.replace(
-    /&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/g,
-    (match, entity) => {
-      switch (entity) {
-        case 'amp':
-          return '&';
-        case 'lt':
-          return '<';
-        case 'gt':
-          return '>';
-        case 'quot':
-          return '"';
-        case 'apos':
-          return "'";
-        default:
-          if (entity.startsWith('#x')) {
-            return String.fromCodePoint(Number.parseInt(entity.slice(2), 16));
-          }
-          if (entity.startsWith('#')) {
-            return String.fromCodePoint(Number.parseInt(entity.slice(1), 10));
-          }
-          return match;
-      }
-    },
-  );
+  return text.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/g, (match, entity) => {
+    switch (entity) {
+      case 'amp':
+        return '&';
+      case 'lt':
+        return '<';
+      case 'gt':
+        return '>';
+      case 'quot':
+        return '"';
+      case 'apos':
+        return "'";
+      default:
+        if (entity.startsWith('#x')) {
+          return String.fromCodePoint(Number.parseInt(entity.slice(2), 16));
+        }
+        if (entity.startsWith('#')) {
+          return String.fromCodePoint(Number.parseInt(entity.slice(1), 10));
+        }
+        return match;
+    }
+  });
 }
 
 function parseTagAttributes(rawAttrs) {
@@ -384,7 +374,8 @@ function parseXmlDocument(xml) {
 
   const root = { tag: '#root', attrs: {}, children: [], text: '' };
   const stack = [root];
-  const tokenPattern = /<!\[CDATA\[([\s\S]*?)\]\]>|<\/([\w:.-]+)\s*>|<([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*)(\/?)\s*>|([^<]+)/g;
+  const tokenPattern =
+    /<!\[CDATA\[([\s\S]*?)\]\]>|<\/([\w:.-]+)\s*>|<([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*)(\/?)\s*>|([^<]+)/g;
 
   let lastIndex = 0;
   for (const match of stripped.matchAll(tokenPattern)) {
@@ -402,7 +393,9 @@ function parseXmlDocument(xml) {
     } else if (match[2] !== undefined) {
       const closingTag = match[2];
       if (stack.length <= 1 || current.tag !== closingTag) {
-        throw new Error(`Mismatched closing XML tag </${closingTag}> (expected </${current.tag}>).`);
+        throw new Error(
+          `Mismatched closing XML tag </${closingTag}> (expected </${current.tag}>).`,
+        );
       }
       stack.pop();
     } else if (match[3] !== undefined) {
@@ -568,7 +561,9 @@ function validateEmbeddedCodeSigningCertPem(
 
   if (typeof expectedCertificatePem === 'string' && expectedCertificatePem.trim().length > 0) {
     if (normalizedPem !== normalizePem(expectedCertificatePem)) {
-      errors.push(`${contextLabel} embedded code-signing certificate does not match expected certificate PEM`);
+      errors.push(
+        `${contextLabel} embedded code-signing certificate does not match expected certificate PEM`,
+      );
     }
   }
 
@@ -642,7 +637,9 @@ function validateNativeGitShaValue(
 
   if (dogfoodOtaEnabled) {
     if (!hasActual) {
-      errors.push(`${contextLabel} is required (40-character hex commit SHA) on dogfood OTA builds`);
+      errors.push(
+        `${contextLabel} is required (40-character hex commit SHA) on dogfood OTA builds`,
+      );
       return errors;
     }
     const trimmed = actualSha.trim();
@@ -740,7 +737,11 @@ export function validateAndroidStringsXml(
       );
     }
   } else {
-    if (!hasRuntimeVersion || typeof runtimeVersionVal !== 'string' || runtimeVersionVal.trim() === '') {
+    if (
+      !hasRuntimeVersion ||
+      typeof runtimeVersionVal !== 'string' ||
+      runtimeVersionVal.trim() === ''
+    ) {
       errors.push(
         `${contextLabel} must define non-empty "${ANDROID_RUNTIME_VERSION_STRING_NAME}" when dogfood OTA is enabled`,
       );
@@ -944,9 +945,7 @@ export function validateIosExpoPlistXml(
       'EXUpdatesRuntimeVersion',
     ]) {
       if (Object.prototype.hasOwnProperty.call(plist, forbiddenKey)) {
-        errors.push(
-          `${contextLabel} must not set ${forbiddenKey} when dogfood OTA is disabled`,
-        );
+        errors.push(`${contextLabel} must not set ${forbiddenKey} when dogfood OTA is disabled`);
       }
     }
     return errors;
@@ -1111,10 +1110,7 @@ export function validatePrebuiltAndroidManifestXml(
 
     if (!isRemoved) {
       activePermissions.add(name);
-      if (
-        name.startsWith('android.permission.FOREGROUND_SERVICE_') &&
-        !allowedFgsPerms.has(name)
-      ) {
+      if (name.startsWith('android.permission.FOREGROUND_SERVICE_') && !allowedFgsPerms.has(name)) {
         errors.push(
           `${variant} prebuilt AndroidManifest.xml declares unexpected foreground service permission "${name}"`,
         );
@@ -1134,7 +1130,9 @@ export function validatePrebuiltAndroidManifestXml(
 
   for (const permission of ANDROID_REQUIRED_PERMISSIONS) {
     if (!activePermissions.has(permission)) {
-      errors.push(`${variant} prebuilt AndroidManifest.xml is missing required permission "${permission}"`);
+      errors.push(
+        `${variant} prebuilt AndroidManifest.xml is missing required permission "${permission}"`,
+      );
     }
   }
 
@@ -1315,10 +1313,7 @@ export function validatePrebuiltAndroidManifestXml(
 
   if (isMergedManifest) {
     errors.push(
-      ...validateAndroidShareActivityInAppNode(
-        appNode,
-        `${variant} merged AndroidManifest.xml`,
-      ),
+      ...validateAndroidShareActivityInAppNode(appNode, `${variant} merged AndroidManifest.xml`),
     );
     const expectedAuthorities = applicationId
       ? [`${applicationId}.documents`, '${applicationId}.documents']
@@ -1361,7 +1356,9 @@ export function validatePrebuiltAndroidManifestXml(
   const rawBuildChannel = metaData.get(ANDROID_BUILD_CHANNEL_META_KEY);
   const expectedChannelRef = `@string/${ANDROID_BUILD_CHANNEL_STRING_NAME}`;
   if (rawBuildChannel === undefined) {
-    errors.push(`${metaContext} is missing <meta-data android:name="${ANDROID_BUILD_CHANNEL_META_KEY}">`);
+    errors.push(
+      `${metaContext} is missing <meta-data android:name="${ANDROID_BUILD_CHANNEL_META_KEY}">`,
+    );
   } else {
     const resolvedChannel = resolveAndroidStringRef(rawBuildChannel, stringsMap);
     if (resolvedChannel.missingStringRef) {
@@ -1478,10 +1475,14 @@ export function validatePrebuiltAndroidManifestXml(
     }
     errors.push(...validateExpectedRuntimeVersionFormat(expectedRuntimeVersion, metaContext));
     errors.push(
-      ...validateDogfoodUpdatesUrlValue(urlMeta, `${metaContext} ${ANDROID_UPDATES_META_KEYS.UPDATE_URL}`, {
-        allowTestOtaConfig,
-        expectedUpdatesUrl,
-      }),
+      ...validateDogfoodUpdatesUrlValue(
+        urlMeta,
+        `${metaContext} ${ANDROID_UPDATES_META_KEYS.UPDATE_URL}`,
+        {
+          allowTestOtaConfig,
+          expectedUpdatesUrl,
+        },
+      ),
     );
 
     const resolvedCert = resolveAndroidStringRef(certMeta, stringsMap);
@@ -1504,9 +1505,7 @@ export function validatePrebuiltAndroidManifestXml(
     }
 
     if (typeof signingMeta !== 'string' || signingMeta.trim().length === 0) {
-      errors.push(
-        `${metaContext} is missing ${ANDROID_UPDATES_META_KEYS.CODE_SIGNING_METADATA}`,
-      );
+      errors.push(`${metaContext} is missing ${ANDROID_UPDATES_META_KEYS.CODE_SIGNING_METADATA}`);
     } else {
       let parsedSigningMeta;
       try {
@@ -1550,10 +1549,7 @@ export function validatePrebuiltAndroidManifestXml(
               );
             }
           }
-        } else if (
-          rvValue.startsWith('@string/') &&
-          stringsMap === null
-        ) {
+        } else if (rvValue.startsWith('@string/') && stringsMap === null) {
           if (expectedRuntimeVersion) {
             errors.push(
               `${metaContext} ${ANDROID_UPDATES_META_KEYS.RUNTIME_VERSION} ("${rvValue}") cannot verify parity against expected "${expectedRuntimeVersion}" without strings.xml`,
@@ -1923,15 +1919,11 @@ export function validatePrebuiltIosPlistAndEntitlements({
         `${variant} iOS main Info.plist must set a non-empty NSFaceIDUsageDescription for App Lock`,
       );
     } else if (!/app lock/i.test(faceIdUsage)) {
-      errors.push(
-        `${variant} iOS main Info.plist NSFaceIDUsageDescription must explain App Lock`,
-      );
+      errors.push(`${variant} iOS main Info.plist NSFaceIDUsageDescription must explain App Lock`);
     }
 
     if (mainInfo.ITSAppUsesNonExemptEncryption !== false) {
-      errors.push(
-        `${variant} iOS main Info.plist must set ITSAppUsesNonExemptEncryption = false`,
-      );
+      errors.push(`${variant} iOS main Info.plist must set ITSAppUsesNonExemptEncryption = false`);
     }
 
     if (mainInfo.OutpostAppGroup !== identity.ios.appGroup) {
@@ -1988,7 +1980,10 @@ export function validatePrebuiltIosPlistAndEntitlements({
         `${variant} iOS main Info.plist must set OutpostMailClientEnabled = true when iosMailClient is enabled`,
       );
     }
-    if (variant === 'production' && mainInfo.NSAppTransportSecurity?.NSAllowsArbitraryLoads !== false) {
+    if (
+      variant === 'production' &&
+      mainInfo.NSAppTransportSecurity?.NSAllowsArbitraryLoads !== false
+    ) {
       errors.push(
         'production iOS main Info.plist must set NSAppTransportSecurity.NSAllowsArbitraryLoads = false',
       );
@@ -2080,7 +2075,13 @@ export function validatePrebuiltIosPlistAndEntitlements({
   }
 
   // Every enabled iOS extension Info.plist + entitlements parity
-  for (const { key, target, rule, info: extInfo, entitlements: extEntitlements } of parsedExtensions) {
+  for (const {
+    key,
+    target,
+    rule,
+    info: extInfo,
+    entitlements: extEntitlements,
+  } of parsedExtensions) {
     if (extInfo && typeof extInfo === 'object') {
       if (
         extInfo.CFBundleIdentifier !== target.bundleIdentifier &&
@@ -2125,7 +2126,10 @@ export function validatePrebuiltIosPlistAndEntitlements({
           `${variant} iOS ${rule.label} Info.plist OutpostKeychainAccessGroup ("${String(extInfo.OutpostKeychainAccessGroup)}") !== expected "${identity.ios.keychainAccessGroup}"`,
         );
       }
-      if (variant === 'production' && extInfo.NSAppTransportSecurity?.NSAllowsArbitraryLoads !== false) {
+      if (
+        variant === 'production' &&
+        extInfo.NSAppTransportSecurity?.NSAllowsArbitraryLoads !== false
+      ) {
         errors.push(
           `production iOS ${rule.label} Info.plist must set NSAppTransportSecurity.NSAllowsArbitraryLoads = false`,
         );
@@ -2138,7 +2142,8 @@ export function validatePrebuiltIosPlistAndEntitlements({
           );
         }
       } else if (key === 'shareExtension') {
-        const activationRule = extInfo.NSExtension?.NSExtensionAttributes?.NSExtensionActivationRule;
+        const activationRule =
+          extInfo.NSExtension?.NSExtensionAttributes?.NSExtensionActivationRule;
         if (activationRule === undefined) {
           errors.push(
             `${variant} iOS Share Extension Info.plist must declare NSExtensionAttributes.NSExtensionActivationRule`,
@@ -2261,7 +2266,9 @@ export function validatePrebuiltIosDir({
   const projectName = identity.displayName.replace(/\s+/g, '');
   const enabledExtensions = getEnabledIosExtensions(identity);
   if (!enabledExtensions.some((ext) => ext.key === 'notificationServiceExtension')) {
-    return [`${identity.variant} identity manifest is missing enabled notificationServiceExtension`];
+    return [
+      `${identity.variant} identity manifest is missing enabled notificationServiceExtension`,
+    ];
   }
   if (!enabledExtensions.some((ext) => ext.key === 'shareExtension')) {
     return [`${identity.variant} identity manifest is missing enabled shareExtension`];
@@ -2573,7 +2580,11 @@ export function validateEmbeddedAppConfig(
         `${label} must set updates.enabled = false when dogfood OTA is disabled (got ${JSON.stringify(updates?.enabled)})`,
       );
     }
-    if (updates && updates.checkAutomatically !== undefined && updates.checkAutomatically !== 'NEVER') {
+    if (
+      updates &&
+      updates.checkAutomatically !== undefined &&
+      updates.checkAutomatically !== 'NEVER'
+    ) {
       errors.push(
         `${label} must set updates.checkAutomatically = "NEVER" when dogfood OTA is disabled (got ${JSON.stringify(updates.checkAutomatically)})`,
       );
@@ -2717,7 +2728,10 @@ const BINARY_PLIST_MAGIC = 'bplist00';
  */
 function readPlistXmlFile(filePath) {
   const raw = fs.readFileSync(filePath);
-  if (raw.length >= BINARY_PLIST_MAGIC.length && raw.subarray(0, BINARY_PLIST_MAGIC.length).toString('ascii') === BINARY_PLIST_MAGIC) {
+  if (
+    raw.length >= BINARY_PLIST_MAGIC.length &&
+    raw.subarray(0, BINARY_PLIST_MAGIC.length).toString('ascii') === BINARY_PLIST_MAGIC
+  ) {
     return execFileSync('plutil', ['-convert', 'xml1', '-o', '-', filePath], {
       encoding: 'utf8',
     });
@@ -2730,7 +2744,9 @@ function findIosExpoPlists(appBundlePath) {
     path.join(appBundlePath, 'Expo.plist'),
     path.join(appBundlePath, 'Supporting', 'Expo.plist'),
   ];
-  return candidates.filter((candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
+  return candidates.filter(
+    (candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile(),
+  );
 }
 
 function findIosUpdatesFingerprintFiles(appBundlePath) {
@@ -2858,10 +2874,7 @@ export function validateIosArchivedAppBundle({
   }
   const errors = [];
   errors.push(
-    ...validateExpectedRuntimeVersionFormat(
-      expectedRuntimeVersion,
-      'Archived iOS .app bundle',
-    ),
+    ...validateExpectedRuntimeVersionFormat(expectedRuntimeVersion, 'Archived iOS .app bundle'),
   );
   if (dogfoodOtaEnabled && expectedRuntimeVersion === undefined) {
     errors.push(
@@ -2870,7 +2883,9 @@ export function validateIosArchivedAppBundle({
   }
   const matches = findIosEmbeddedAppConfigs(appBundlePath);
   if (matches.length === 0) {
-    errors.push(`Archived iOS .app bundle at "${appBundlePath}" is missing EXConstants.bundle/app.config`);
+    errors.push(
+      `Archived iOS .app bundle at "${appBundlePath}" is missing EXConstants.bundle/app.config`,
+    );
   } else if (matches.length > 1) {
     errors.push(
       `Archived iOS .app bundle at "${appBundlePath}" contains ambiguous EXConstants.bundle/app.config files (${matches.length}): ${matches.join(', ')}`,
@@ -3216,8 +3231,7 @@ export function checkPrebuiltManifests({
     expectNotificationFiltering ?? identity.entitlements.iosNotificationFiltering;
   const effectiveExpectMailClient = expectMailClient ?? identity.entitlements.iosMailClient;
 
-  const effectiveDogfoodOta =
-    dogfoodOtaEnabled ?? env[OUTPOST_MOBILE_DOGFOOD_OTA_ENV] === '1';
+  const effectiveDogfoodOta = dogfoodOtaEnabled ?? env[OUTPOST_MOBILE_DOGFOOD_OTA_ENV] === '1';
   const effectiveAllowTestOtaConfig =
     allowTestOtaConfig ?? env[OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG_ENV] === '1';
   const effectiveExpectedUpdatesUrl =
@@ -3259,9 +3273,7 @@ export function checkPrebuiltManifests({
     );
   }
 
-  const checksNativeCert = Boolean(
-    runPrebuiltDirChecks || expoPlistPath || iosAppBundlePath,
-  );
+  const checksNativeCert = Boolean(runPrebuiltDirChecks || expoPlistPath || iosAppBundlePath);
 
   let effectiveExpectedCertPem = expectedCertificatePem;
   if (effectiveExpectedCertPem === undefined) {

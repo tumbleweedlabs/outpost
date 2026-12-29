@@ -34,10 +34,7 @@ import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
 import type { SyncClock, SyncTimerHandle } from '../sync/types';
 import { ThemeProvider } from '../theme';
 import { AppShell } from './AppShell';
-import {
-  closeAllOverlayDetails,
-  getOverlayDetailStack,
-} from './link-router';
+import { closeAllOverlayDetails, getOverlayDetailStack } from './link-router';
 import {
   OFFLINE_REASON_STABILIZE_MS,
   OfflineIndicator,
@@ -324,12 +321,18 @@ describe('OfflineIndicator', () => {
       authSession: createQueueAuthSession(),
       clock,
       fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         const method = (init?.method ?? 'GET').toUpperCase();
         requests.push({ url, method });
         if (method === 'PATCH' && url.includes('/api/v1/tasks/tsk_gone')) {
           return new Response(
-            JSON.stringify({ type: 'about:blank', title: 'Not Found', status: 404, code: 'not_found' }),
+            JSON.stringify({
+              type: 'about:blank',
+              title: 'Not Found',
+              status: 404,
+              code: 'not_found',
+            }),
             { status: 404, headers: { 'Content-Type': 'application/problem+json' } },
           );
         }
@@ -557,11 +560,7 @@ describe('OfflineIndicator', () => {
       clock,
       fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
         const url =
-          typeof input === 'string'
-            ? input
-            : input instanceof URL
-              ? input.href
-              : input.url;
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         const method = (init?.method ?? 'GET').toUpperCase();
         if (method === 'PATCH' && url.includes('/api/v1/tasks/tsk_412')) {
           return new Response(

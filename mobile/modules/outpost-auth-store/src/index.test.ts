@@ -107,9 +107,14 @@ describe('createNativeAuthStoreBridge', () => {
       errorCode: 'lock_timeout',
     });
 
-    const result = await createNativeAuthStoreBridge().refresh({ force: true, lockTimeoutMs: 3000 });
+    const result = await createNativeAuthStoreBridge().refresh({
+      force: true,
+      lockTimeoutMs: 3000,
+    });
 
-    expect(mockRefresh).toHaveBeenCalledWith(expect.objectContaining({ force: true, lockTimeoutMs: 3000 }));
+    expect(mockRefresh).toHaveBeenCalledWith(
+      expect.objectContaining({ force: true, lockTimeoutMs: 3000 }),
+    );
     expect(result).toMatchObject({ status: 'transient_error', errorCode: 'lock_timeout' });
   });
 

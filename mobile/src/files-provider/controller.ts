@@ -13,10 +13,7 @@ import {
   isNativeOutpostFileProviderAvailable,
   type NativeFileProviderBridge,
 } from '../../modules/outpost-file-provider/src';
-import {
-  DEVICE_SETTING_KEYS,
-  type DeviceSettingsStore,
-} from '../storage/device-settings-store';
+import { DEVICE_SETTING_KEYS, type DeviceSettingsStore } from '../storage/device-settings-store';
 import type { SyncChangeItem } from '../sync/types';
 
 export type FilesProviderPlatform = 'ios' | 'android' | 'unsupported';
@@ -265,9 +262,7 @@ export function createFilesProviderController(
     }
   }
 
-  async function flushPendingDriveSignals(
-    parentIds: ReadonlySet<string>,
-  ): Promise<boolean> {
+  async function flushPendingDriveSignals(parentIds: ReadonlySet<string>): Promise<boolean> {
     if (!state.enabled || !supported) {
       return false;
     }
@@ -281,10 +276,7 @@ export function createFilesProviderController(
       }
 
       if (platform === 'android' && documentsProvider) {
-        const targets =
-          parentIds.size > 0
-            ? [...parentIds]
-            : [DEFAULT_DOCUMENTS_ROOT_DOCUMENT_ID];
+        const targets = parentIds.size > 0 ? [...parentIds] : [DEFAULT_DOCUMENTS_ROOT_DOCUMENT_ID];
         let signaled = false;
         for (const parentId of targets) {
           const ok = await documentsProvider.notifyDocumentsChanged(parentId);
@@ -317,10 +309,7 @@ export function createFilesProviderController(
       let savedEnabled = false;
       if (settingsStore) {
         try {
-          savedEnabled = await settingsStore.getBoolean(
-            DEVICE_SETTING_KEYS.driveInFilesApp,
-            false,
-          );
+          savedEnabled = await settingsStore.getBoolean(DEVICE_SETTING_KEYS.driveInFilesApp, false);
         } catch {
           savedEnabled = false;
         }
@@ -361,10 +350,7 @@ export function createFilesProviderController(
           hydrated: true,
           enabled: savedEnabled,
           updating: false,
-          lastError: errorMessage(
-            error,
-            'Could not sync Drive with the Files app on this device.',
-          ),
+          lastError: errorMessage(error, 'Could not sync Drive with the Files app on this device.'),
         });
       }
     },

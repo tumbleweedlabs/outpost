@@ -9,14 +9,7 @@ import {
   X,
 } from 'lucide-react-native';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
   addCivilDays,
@@ -76,10 +69,7 @@ function PickerSheetFrame({
           <X size={18} color={colors.textSecondary} strokeWidth={2} />
         </Pressable>
       </View>
-      <SwipeDismissSheetScrollView
-        style={styles.sheetScroll}
-        keyboardShouldPersistTaps="handled"
-      >
+      <SwipeDismissSheetScrollView style={styles.sheetScroll} keyboardShouldPersistTaps="handled">
         {children}
       </SwipeDismissSheetScrollView>
     </SwipeDismissSheet>
@@ -130,12 +120,7 @@ export function IdentityPickerModal({
         }`,
         selected: isSelected,
         renderIcon: () => (
-          <View
-            style={[
-              styles.accountDot,
-              { backgroundColor: account?.color || colors.accent },
-            ]}
-          />
+          <View style={[styles.accountDot, { backgroundColor: account?.color || colors.accent }]} />
         ),
         testID: `composer-identity-option-${identity.id}`,
         onPress: () => onSelect(identity),
@@ -223,7 +208,10 @@ export interface ScheduleSendPreset {
   readonly deliverAt: Date;
 }
 
-export function buildScheduleSendPresets(zone: string, now: Date = new Date()): ScheduleSendPreset[] {
+export function buildScheduleSendPresets(
+  zone: string,
+  now: Date = new Date(),
+): ScheduleSendPreset[] {
   const wallNow = instantToWallClock(now, zone);
   const todayStr = wallNow.slice(0, 10);
   const presets: ScheduleSendPreset[] = [];
@@ -342,9 +330,7 @@ export function ScheduleSendPickerModal({
             <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
               {preset.label}
             </Text>
-            <Text style={[typography.caption, { color: colors.textMuted }]}>
-              {preset.subtitle}
-            </Text>
+            <Text style={[typography.caption, { color: colors.textMuted }]}>{preset.subtitle}</Text>
           </View>
         </Pressable>
       ))}

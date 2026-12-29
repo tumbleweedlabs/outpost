@@ -28,13 +28,15 @@ import {
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import { ToastHost, resetToastStore } from '@/surfaces';
-import { ThemeProvider, getPaletteTokens, type ResolvedColorMode, type SurfaceStyle } from '@/theme';
+import {
+  ThemeProvider,
+  getPaletteTokens,
+  type ResolvedColorMode,
+  type SurfaceStyle,
+} from '@/theme';
 
 import { TaskListRow } from './TaskListRow';
-import {
-  TasksBoardView,
-  computeBoardEdgeAutoScrollDelta,
-} from './TasksBoardView';
+import { TasksBoardView, computeBoardEdgeAutoScrollDelta } from './TasksBoardView';
 import { TasksBulkBar } from './TasksBulkBar';
 import { TasksQuickAddSheet } from './TasksQuickAddSheet';
 import { TasksScreen } from './TasksScreen';
@@ -170,9 +172,7 @@ describe('Tasks Part 2 — Slice 1: Stage CRUD/reorder, move/subtask guards, bul
       id: 'tsk_blk',
       ref: 'T-06',
       title: 'Blocked by target',
-      waiting_on: [
-        { kind: 'task', target_id: 'tsk_b', label: 'Target B', status: 'live' },
-      ],
+      waiting_on: [{ kind: 'task', target_id: 'tsk_b', label: 'Target B', status: 'live' }],
     });
 
     const all = [plainA, plainB, childOfA, parentWithSubtasks, recurring, blockingB];
@@ -224,7 +224,12 @@ describe('Tasks Part 2 — Slice 1: Stage CRUD/reorder, move/subtask guards, bul
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
     const inbox = makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox', etag: '"e-in"' });
-    const custom = makeStage({ id: 'col_custom', name: 'Waiting', role: undefined, etag: '"e-cu"' });
+    const custom = makeStage({
+      id: 'col_custom',
+      name: 'Waiting',
+      role: undefined,
+      etag: '"e-cu"',
+    });
     const done = makeStage({ id: 'col_done', name: 'Done', role: 'done', etag: '"e-dn"' });
 
     const postMock = jest.fn(async (route: string) => {
@@ -237,7 +242,9 @@ describe('Tasks Part 2 — Slice 1: Stage CRUD/reorder, move/subtask guards, bul
       throw new Error(`Unexpected POST ${route}`);
     });
     const patchMock = jest.fn(async () =>
-      okResponse(makeStage({ id: 'col_custom', name: 'Blocked', role: undefined, etag: '"e-cu-2"' })),
+      okResponse(
+        makeStage({ id: 'col_custom', name: 'Blocked', role: undefined, etag: '"e-cu-2"' }),
+      ),
     );
     const deleteMock = jest.fn(async () => okResponse(undefined, 204));
     const apiClient = {
@@ -249,9 +256,29 @@ describe('Tasks Part 2 — Slice 1: Stage CRUD/reorder, move/subtask guards, bul
     // Offline blocks every Stage mutation cleanly with "Stage" wording (never "Column").
     for (const outcome of [
       await executeStageCreate({ apiClient, isOffline: true, name: 'Next', queryClient }),
-      await executeStageRename({ apiClient, isOffline: true, stage: custom, name: 'Blocked', timezone: 'UTC', queryClient }),
-      await executeStageReorder({ apiClient, isOffline: true, stage: custom, beforeId: 'col_inbox', timezone: 'UTC', queryClient }),
-      await executeStageDelete({ apiClient, isOffline: true, stage: custom, transferToStageId: 'col_inbox', queryClient }),
+      await executeStageRename({
+        apiClient,
+        isOffline: true,
+        stage: custom,
+        name: 'Blocked',
+        timezone: 'UTC',
+        queryClient,
+      }),
+      await executeStageReorder({
+        apiClient,
+        isOffline: true,
+        stage: custom,
+        beforeId: 'col_inbox',
+        timezone: 'UTC',
+        queryClient,
+      }),
+      await executeStageDelete({
+        apiClient,
+        isOffline: true,
+        stage: custom,
+        transferToStageId: 'col_inbox',
+        queryClient,
+      }),
       await executeStageArchiveDone({ apiClient, isOffline: true, stage: done, queryClient }),
     ]) {
       expect(outcome.status).toBe('offline_blocked');
@@ -281,7 +308,9 @@ describe('Tasks Part 2 — Slice 1: Stage CRUD/reorder, move/subtask guards, bul
     expect(deleteMock).not.toHaveBeenCalled();
 
     // Online Stage create, rename, reorder, delete, and archive-done call exact /api/v1/tasks/columns* endpoints.
-    expect((await executeStageCreate({ apiClient, isOffline: false, name: 'Next', queryClient })).status).toBe('sent');
+    expect(
+      (await executeStageCreate({ apiClient, isOffline: false, name: 'Next', queryClient })).status,
+    ).toBe('sent');
     expect(postMock).toHaveBeenCalledWith(
       '/api/v1/tasks/columns',
       expect.objectContaining({
@@ -293,7 +322,16 @@ describe('Tasks Part 2 — Slice 1: Stage CRUD/reorder, move/subtask guards, bul
     );
 
     expect(
-      (await executeStageRename({ apiClient, isOffline: false, stage: custom, name: 'Blocked', timezone: 'UTC', queryClient })).status,
+      (
+        await executeStageRename({
+          apiClient,
+          isOffline: false,
+          stage: custom,
+          name: 'Blocked',
+          timezone: 'UTC',
+          queryClient,
+        })
+      ).status,
     ).toBe('sent');
     expect(patchMock).toHaveBeenCalledWith(
       '/api/v1/tasks/columns/{id}',
@@ -307,7 +345,16 @@ describe('Tasks Part 2 — Slice 1: Stage CRUD/reorder, move/subtask guards, bul
     );
 
     expect(
-      (await executeStageReorder({ apiClient, isOffline: false, stage: custom, beforeId: 'col_inbox', timezone: 'UTC', queryClient })).status,
+      (
+        await executeStageReorder({
+          apiClient,
+          isOffline: false,
+          stage: custom,
+          beforeId: 'col_inbox',
+          timezone: 'UTC',
+          queryClient,
+        })
+      ).status,
     ).toBe('sent');
     expect(patchMock).toHaveBeenCalledWith(
       '/api/v1/tasks/columns/{id}',
@@ -317,7 +364,15 @@ describe('Tasks Part 2 — Slice 1: Stage CRUD/reorder, move/subtask guards, bul
     );
 
     expect(
-      (await executeStageDelete({ apiClient, isOffline: false, stage: custom, transferToStageId: 'col_inbox', queryClient })).status,
+      (
+        await executeStageDelete({
+          apiClient,
+          isOffline: false,
+          stage: custom,
+          transferToStageId: 'col_inbox',
+          queryClient,
+        })
+      ).status,
     ).toBe('sent');
     expect(deleteMock).toHaveBeenCalledWith(
       '/api/v1/tasks/columns/{id}',
@@ -428,7 +483,11 @@ describe('Tasks Part 2 — Slice 1: Stage CRUD/reorder, move/subtask guards, bul
     // Online move, bulk, and create pass Idempotency-Key & If-Match.
     const postMock = jest.fn(async (route: string) => {
       if (route === '/api/v1/tasks/{id}/move') {
-        return okResponse({ ...recurringTask, column_id: 'col_done', completed_at: '2026-12-20T12:00:00Z' });
+        return okResponse({
+          ...recurringTask,
+          column_id: 'col_done',
+          completed_at: '2026-12-20T12:00:00Z',
+        });
       }
       if (route === '/api/v1/tasks/bulk') {
         return okResponse({ affected_count: 1, task_ids: ['tsk_rec_1'] });
@@ -563,10 +622,12 @@ describe('Tasks Part 2 — Slice 1: Stage CRUD/reorder, move/subtask guards, bul
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
     let sentKey: string | undefined;
-    const postMock = jest.fn(async (_route: string, opts?: { params?: { header?: Record<string, string> } }) => {
-      sentKey = opts?.params?.header?.['Idempotency-Key'];
-      throw new TypeError('Network request failed');
-    });
+    const postMock = jest.fn(
+      async (_route: string, opts?: { params?: { header?: Record<string, string> } }) => {
+        sentKey = opts?.params?.header?.['Idempotency-Key'];
+        throw new TypeError('Network request failed');
+      },
+    );
     const apiClient = { POST: postMock } as unknown as OutpostApiClient;
 
     const outcome = await executeTaskCreate({
@@ -619,9 +680,7 @@ async function renderWithProviders(
       }}
     >
       <QueryClientProvider client={qc}>
-        <ThemeProvider
-          initialMode={options.mode ?? 'light'}
-        >
+        <ThemeProvider initialMode={options.mode ?? 'light'}>
           {ui}
           <ToastHost />
         </ThemeProvider>
@@ -780,8 +839,9 @@ describe('Tasks Part 2 — Slice 2: TasksQuickAddSheet (@outpost/tasks-quick-add
         }),
       );
     });
-    const createBody = (postMock.mock.calls[0]?.[1] as { body?: Record<string, unknown> } | undefined)
-      ?.body;
+    const createBody = (
+      postMock.mock.calls[0]?.[1] as { body?: Record<string, unknown> } | undefined
+    )?.body;
     expect(createBody?.waiting_on).toBeUndefined();
     expect(onCreated).toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
@@ -934,18 +994,18 @@ describe('Tasks Part 2 — Slice 3: TasksStageDialogs (online-only Stage CRUD/re
     );
 
     expect(screen.getByTestId('tasks-stage-offline-indicator')).toBeTruthy();
-    expect(
-      screen.getByTestId('tasks-stage-menu-add').props.accessibilityState?.disabled,
-    ).toBe(true);
-    expect(
-      screen.getByTestId('tasks-stage-menu-rename').props.accessibilityState?.disabled,
-    ).toBe(true);
-    expect(
-      screen.getByTestId('tasks-stage-menu-reorder').props.accessibilityState?.disabled,
-    ).toBe(true);
-    expect(
-      screen.getByTestId('tasks-stage-menu-delete').props.accessibilityState?.disabled,
-    ).toBe(true);
+    expect(screen.getByTestId('tasks-stage-menu-add').props.accessibilityState?.disabled).toBe(
+      true,
+    );
+    expect(screen.getByTestId('tasks-stage-menu-rename').props.accessibilityState?.disabled).toBe(
+      true,
+    );
+    expect(screen.getByTestId('tasks-stage-menu-reorder').props.accessibilityState?.disabled).toBe(
+      true,
+    );
+    expect(screen.getByTestId('tasks-stage-menu-delete').props.accessibilityState?.disabled).toBe(
+      true,
+    );
 
     // Ensure zero user-facing "Column" wording.
     const serialized = JSON.stringify(view.toJSON());
@@ -954,7 +1014,12 @@ describe('Tasks Part 2 — Slice 3: TasksStageDialogs (online-only Stage CRUD/re
 
   it('supports online Add Stage, Rename Stage, Delete Stage (transfer picker + protecting Inbox/Done), Archive all done, and Reorder Stages sheet', async () => {
     const inbox = makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox', etag: '"e-1"' });
-    const doing = makeStage({ id: 'col_doing', name: 'In Progress', role: undefined, etag: '"e-2"' });
+    const doing = makeStage({
+      id: 'col_doing',
+      name: 'In Progress',
+      role: undefined,
+      etag: '"e-2"',
+    });
     const review = makeStage({ id: 'col_review', name: 'Review', role: undefined, etag: '"e-3"' });
     const done = makeStage({ id: 'col_done', name: 'Done', role: 'done', etag: '"e-4"' });
     const stages = [inbox, doing, review, done];
@@ -1557,10 +1622,7 @@ describe('Tasks Part 2 — Slice 5: TaskListRow unified long-press & TasksBoardV
     });
     expect(onLift).toHaveBeenCalledWith(task);
     expect(onDragUpdate).toHaveBeenCalled();
-    expect(onDragEnd).toHaveBeenCalledWith(
-      task,
-      expect.objectContaining({ translationY: 90 }),
-    );
+    expect(onDragEnd).toHaveBeenCalledWith(task, expect.objectContaining({ translationY: 90 }));
     expect(onReleaseNoDrag).not.toHaveBeenCalled();
   });
 
@@ -1587,7 +1649,13 @@ describe('Tasks Part 2 — Slice 5: TaskListRow unified long-press & TasksBoardV
       column_id: 'col_doing',
       title: 'Parent with child',
       subtasks: [
-        makeTask({ id: 'tsk_sub', ref: 'T-04', column_id: 'col_doing', parent_id: 'tsk_3', title: 'Sub' }),
+        makeTask({
+          id: 'tsk_sub',
+          ref: 'T-04',
+          column_id: 'col_doing',
+          parent_id: 'tsk_3',
+          title: 'Sub',
+        }),
       ],
     });
 
@@ -1628,7 +1696,9 @@ describe('Tasks Part 2 — Slice 5: TaskListRow unified long-press & TasksBoardV
 
     // Sunken waiting surface on blocked card t2 vs elevated on t1 (Flat Architectural: crisp 4pt corners, no card drop shadow).
     const lightTokens = getPaletteTokens('graphite', 'light');
-    const blockedStyle = StyleSheet.flatten(screen.getByTestId('tasks-board-card-tsk_2').props.style);
+    const blockedStyle = StyleSheet.flatten(
+      screen.getByTestId('tasks-board-card-tsk_2').props.style,
+    );
     const plainStyle = StyleSheet.flatten(screen.getByTestId('tasks-board-card-tsk_1').props.style);
     expect(blockedStyle.backgroundColor).toBe(lightTokens.colors.waitingSurface);
     expect(blockedStyle.shadowOpacity).toBeUndefined();
@@ -1754,7 +1824,9 @@ describe('Tasks Part 2 — Slice 5: TaskListRow unified long-press & TasksBoardV
         />,
         { width: 1024, height: 768, mode },
       );
-      const flatCol = StyleSheet.flatten(screen.getByTestId('tasks-board-stage-col_inbox').props.style);
+      const flatCol = StyleSheet.flatten(
+        screen.getByTestId('tasks-board-stage-col_inbox').props.style,
+      );
       const flatCard = StyleSheet.flatten(screen.getByTestId('tasks-board-card-tsk_1').props.style);
       expect(flatCol.borderRadius).toBe(0);
       expect(flatCol.borderRightWidth).toBe(1);
@@ -1786,121 +1858,150 @@ describe('Tasks Part 2 — Slice 5: TaskListRow unified long-press & TasksBoardV
         }
       });
     try {
+      const view = await renderWithProviders(
+        <TasksBoardView
+          stages={stages}
+          tasks={[t1, t2, t3]}
+          today="2026-12-20"
+          selectedTaskIds={new Set()}
+          nestHoldMs={0}
+          onToggleComplete={jest.fn()}
+          onMoveTask={onMoveTask}
+          onMakeSubtask={onMakeSubtask}
+        />,
+        { width: 1024, height: 768, surface: 'inset', mode: 'light' },
+      );
 
-    const view = await renderWithProviders(
-      <TasksBoardView
-        stages={stages}
-        tasks={[t1, t2, t3]}
-        today="2026-12-20"
-        selectedTaskIds={new Set()}
-        nestHoldMs={0}
-        onToggleComplete={jest.fn()}
-        onMoveTask={onMoveTask}
-        onMakeSubtask={onMakeSubtask}
-      />,
-      { width: 1024, height: 768, surface: 'inset', mode: 'light' },
-    );
-
-    await fireEvent(screen.getByTestId('tasks-board-host'), 'layout', {
-      nativeEvent: { layout: { x: 0, y: 0, width: 952, height: 648 } },
-    });
-
-    // Measure cards in col_doing: each 100pt tall.
-    await fireEvent(screen.getByTestId('tasks-board-card-tsk_2'), 'layout', {
-      nativeEvent: { layout: { x: 0, y: 0, width: 270, height: 100 } },
-    });
-    await fireEvent(screen.getByTestId('tasks-board-card-tsk_3'), 'layout', {
-      nativeEvent: { layout: { x: 0, y: 0, width: 270, height: 100 } },
-    });
-
-    // Under Inset (boardPad=12, gap=12, colWidth=296 -> stageStep=308):
-    // col_inbox window X: [72+12=84 .. 380], col_doing window X: [392 .. 688], col_done window X: [700 .. 996].
-    // Card t3 in col_doing: localY starts at 8 + 100 + 8 = 116..216, middle 50% is 141..191.
-    // Window Y for t3 center: 120 (windowY) + 12 (Inset top pad) + 52 (header) + 166 (card center) = 350!
-    const t1Drag = getMockGesture('tasks-board-card-drag-tsk_1');
-    await act(async () => {
-      t1Drag.handlers.onStart?.({ x: 150, y: 200, absoluteX: 150, absoluteY: 200 });
-      t1Drag.handlers.onUpdate?.({
-        x: 500,
-        y: 350,
-        absoluteX: 500,
-        absoluteY: 350,
-        translationX: 350,
-        translationY: 150,
+      await fireEvent(screen.getByTestId('tasks-board-host'), 'layout', {
+        nativeEvent: { layout: { x: 0, y: 0, width: 952, height: 648 } },
       });
-    });
 
-    // S5: Both outer horizontal Board FlatList and vertical Stage FlatList lock scroll while dragging.
-    expect(screen.getByTestId('tasks-board-view').props.scrollEnabled).toBe(false);
-    expect(screen.getByTestId('tasks-board-stage-list-col_inbox').props.scrollEnabled).toBe(false);
+      // Measure cards in col_doing: each 100pt tall.
+      await fireEvent(screen.getByTestId('tasks-board-card-tsk_2'), 'layout', {
+        nativeEvent: { layout: { x: 0, y: 0, width: 270, height: 100 } },
+      });
+      await fireEvent(screen.getByTestId('tasks-board-card-tsk_3'), 'layout', {
+        nativeEvent: { layout: { x: 0, y: 0, width: 270, height: 100 } },
+      });
 
-    // S6: Lifted Card tsk_1 visually translates with the finger.
-    const liftedStyle = StyleSheet.flatten(screen.getByTestId('tasks-board-card-tsk_1').props.style);
-    expect(liftedStyle.transform).toEqual(
-      expect.arrayContaining([{ translateX: 350 }, { translateY: 150 }]),
-    );
-
-    // B1: Holding at window (500, 350) lands accurately on tsk_3 inside col_doing (NOT tsk_2 or col_done)!
-    await waitFor(() => {
-      expect(screen.getByTestId('tasks-board-make-subtask-badge-tsk_3')).toBeTruthy();
-    });
-
-    await act(async () => {
-      t1Drag.handlers.onEnd?.(
-        {
+      // Under Inset (boardPad=12, gap=12, colWidth=296 -> stageStep=308):
+      // col_inbox window X: [72+12=84 .. 380], col_doing window X: [392 .. 688], col_done window X: [700 .. 996].
+      // Card t3 in col_doing: localY starts at 8 + 100 + 8 = 116..216, middle 50% is 141..191.
+      // Window Y for t3 center: 120 (windowY) + 12 (Inset top pad) + 52 (header) + 166 (card center) = 350!
+      const t1Drag = getMockGesture('tasks-board-card-drag-tsk_1');
+      await act(async () => {
+        t1Drag.handlers.onStart?.({ x: 150, y: 200, absoluteX: 150, absoluteY: 200 });
+        t1Drag.handlers.onUpdate?.({
           x: 500,
           y: 350,
           absoluteX: 500,
           absoluteY: 350,
           translationX: 350,
           translationY: 150,
-        },
-        true,
+        });
+      });
+
+      // S5: Both outer horizontal Board FlatList and vertical Stage FlatList lock scroll while dragging.
+      expect(screen.getByTestId('tasks-board-view').props.scrollEnabled).toBe(false);
+      expect(screen.getByTestId('tasks-board-stage-list-col_inbox').props.scrollEnabled).toBe(
+        false,
       );
-      t1Drag.handlers.onFinalize?.({}, true);
-    });
-    expect(onMakeSubtask).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'tsk_1' }),
-      expect.objectContaining({ id: 'tsk_3' }),
-    );
-    // Scroll unlocks cleanly after drag ends.
-    expect(screen.getByTestId('tasks-board-view').props.scrollEnabled).toBe(true);
 
-    // Dropping at windowX = 760 lands in col_done (NOT col_doing).
-    await fireLongPressDrag('tasks-board-card-drag-tsk_1', {
-      startX: 150,
-      startY: 200,
-      updates: [{ translationX: 610, translationY: 0, absoluteX: 760, absoluteY: 220 }],
-      end: { translationX: 610, translationY: 0, absoluteX: 760, absoluteY: 220 },
-    });
-    expect(onMoveTask).toHaveBeenCalledWith(
-      expect.objectContaining({
-        task: expect.objectContaining({ id: 'tsk_1' }),
-        targetStage: expect.objectContaining({ id: 'col_done' }),
-        movesIntoDone: true,
-      }),
-    );
+      // S6: Lifted Card tsk_1 visually translates with the finger.
+      const liftedStyle = StyleSheet.flatten(
+        screen.getByTestId('tasks-board-card-tsk_1').props.style,
+      );
+      expect(liftedStyle.transform).toEqual(
+        expect.arrayContaining([{ translateX: 350 }, { translateY: 150 }]),
+      );
 
-    await view.unmount();
+      // B1: Holding at window (500, 350) lands accurately on tsk_3 inside col_doing (NOT tsk_2 or col_done)!
+      await waitFor(() => {
+        expect(screen.getByTestId('tasks-board-make-subtask-badge-tsk_3')).toBeTruthy();
+      });
+
+      await act(async () => {
+        t1Drag.handlers.onEnd?.(
+          {
+            x: 500,
+            y: 350,
+            absoluteX: 500,
+            absoluteY: 350,
+            translationX: 350,
+            translationY: 150,
+          },
+          true,
+        );
+        t1Drag.handlers.onFinalize?.({}, true);
+      });
+      expect(onMakeSubtask).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'tsk_1' }),
+        expect.objectContaining({ id: 'tsk_3' }),
+      );
+      // Scroll unlocks cleanly after drag ends.
+      expect(screen.getByTestId('tasks-board-view').props.scrollEnabled).toBe(true);
+
+      // Dropping at windowX = 760 lands in col_done (NOT col_doing).
+      await fireLongPressDrag('tasks-board-card-drag-tsk_1', {
+        startX: 150,
+        startY: 200,
+        updates: [{ translationX: 610, translationY: 0, absoluteX: 760, absoluteY: 220 }],
+        end: { translationX: 610, translationY: 0, absoluteX: 760, absoluteY: 220 },
+      });
+      expect(onMoveTask).toHaveBeenCalledWith(
+        expect.objectContaining({
+          task: expect.objectContaining({ id: 'tsk_1' }),
+          targetStage: expect.objectContaining({ id: 'col_done' }),
+          movesIntoDone: true,
+        }),
+      );
+
+      await view.unmount();
     } finally {
       measureSpy.mockReset();
     }
   });
 });
 
-function createMockTasksScreenApi(options: {
-  readonly stages?: readonly TaskColumnResource[];
-  readonly tasks?: readonly TaskResource[];
-} = {}) {
+function createMockTasksScreenApi(
+  options: {
+    readonly stages?: readonly TaskColumnResource[];
+    readonly tasks?: readonly TaskResource[];
+  } = {},
+) {
   const stages = options.stages ?? [
     makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox', position: 'a0', etag: '"c-1"' }),
-    makeStage({ id: 'col_doing', name: 'In Progress', role: undefined, position: 'a1', etag: '"c-2"' }),
+    makeStage({
+      id: 'col_doing',
+      name: 'In Progress',
+      role: undefined,
+      position: 'a1',
+      etag: '"c-2"',
+    }),
     makeStage({ id: 'col_done', name: 'Done', role: 'done', position: 'a2', etag: '"c-3"' }),
   ];
   const tasks = options.tasks ?? [
-    makeTask({ id: 'tsk_1', ref: 'T-01', column_id: 'col_inbox', title: 'First task', etag: '"t-1"' }),
-    makeTask({ id: 'tsk_2', ref: 'T-02', column_id: 'col_inbox', title: 'Second task', etag: '"t-2"' }),
-    makeTask({ id: 'tsk_3', ref: 'T-03', column_id: 'col_doing', title: 'Active task', etag: '"t-3"' }),
+    makeTask({
+      id: 'tsk_1',
+      ref: 'T-01',
+      column_id: 'col_inbox',
+      title: 'First task',
+      etag: '"t-1"',
+    }),
+    makeTask({
+      id: 'tsk_2',
+      ref: 'T-02',
+      column_id: 'col_inbox',
+      title: 'Second task',
+      etag: '"t-2"',
+    }),
+    makeTask({
+      id: 'tsk_3',
+      ref: 'T-03',
+      column_id: 'col_doing',
+      title: 'Active task',
+      etag: '"t-3"',
+    }),
   ];
 
   const getMock = jest.fn(async (route: string) => {
@@ -1914,11 +2015,23 @@ function createMockTasksScreenApi(options: {
       return okResponse({ items: [{ path: 'work', count: 2 }] });
     }
     if (route === '/api/v1/tags') {
-      return okResponse({ items: [{ path: 'work', count: 2 }, { path: 'urgent', count: 1 }] });
+      return okResponse({
+        items: [
+          { path: 'work', count: 2 },
+          { path: 'urgent', count: 1 },
+        ],
+      });
     }
     if (route === '/api/v1/contacts') {
       return okResponse({
-        items: [{ id: 'cnt_dana', display_name: 'Dana Whitfield', first_name: 'Dana', last_name: 'Whitfield' }],
+        items: [
+          {
+            id: 'cnt_dana',
+            display_name: 'Dana Whitfield',
+            first_name: 'Dana',
+            last_name: 'Whitfield',
+          },
+        ],
         has_more: false,
         next_cursor: null,
       });
@@ -2011,7 +2124,11 @@ describe('Tasks Part 2 — Slice 6: Full TasksScreen integration (tablet Board d
     // 1. Tablet 1024x768 -> defaults to Board with Board/List switcher!
     const tabletView = await renderWithProviders(
       <AppShell activeRoute="tasks" onNavigate={jest.fn()}>
-        <TasksScreen apiClient={api.apiClient} timezone="UTC" now={() => new Date('2026-12-20T10:00:00Z')} />
+        <TasksScreen
+          apiClient={api.apiClient}
+          timezone="UTC"
+          now={() => new Date('2026-12-20T10:00:00Z')}
+        />
       </AppShell>,
       { width: 1024, height: 768, surface: 'inset', mode: 'light' },
     );
@@ -2040,7 +2157,11 @@ describe('Tasks Part 2 — Slice 6: Full TasksScreen integration (tablet Board d
     ] as const) {
       const listOnlyView = await renderWithProviders(
         <AppShell activeRoute="tasks" onNavigate={jest.fn()}>
-          <TasksScreen apiClient={api.apiClient} timezone="UTC" now={() => new Date('2026-12-20T10:00:00Z')} />
+          <TasksScreen
+            apiClient={api.apiClient}
+            timezone="UTC"
+            now={() => new Date('2026-12-20T10:00:00Z')}
+          />
         </AppShell>,
         { width, height, surface: 'inset', mode: 'dark' },
       );
@@ -2483,8 +2604,20 @@ describe('Tasks Part 2 — Slice 6: Full TasksScreen integration (tablet Board d
     });
 
     try {
-      const t1 = makeTask({ id: 'tsk_b1', ref: 'T-91', column_id: 'col_inbox', title: 'Alpha task', etag: '"b-1"' });
-      const t2 = makeTask({ id: 'tsk_b2', ref: 'T-92', column_id: 'col_inbox', title: 'Beta task', etag: '"b-2"' });
+      const t1 = makeTask({
+        id: 'tsk_b1',
+        ref: 'T-91',
+        column_id: 'col_inbox',
+        title: 'Alpha task',
+        etag: '"b-1"',
+      });
+      const t2 = makeTask({
+        id: 'tsk_b2',
+        ref: 'T-92',
+        column_id: 'col_inbox',
+        title: 'Beta task',
+        etag: '"b-2"',
+      });
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: Infinity } },
       });
@@ -2651,8 +2784,3 @@ describe('Tasks Part 2 — Slice 6: Full TasksScreen integration (tablet Board d
     await view.unmount();
   });
 });
-
-
-
-
-

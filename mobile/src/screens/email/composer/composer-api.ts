@@ -134,9 +134,7 @@ export function buildMailDraftBody(draft: ComposerDraftState): MailDraftBody {
   const { canonicalHtml } = reverseMapBodyHtmlForSave(fullHtml, draft.previewMap);
   const regularAttachments = draft.attachments
     .filter((att) => !att.inline && !att.uploading && !att.error && !att.localStagedId)
-    .map((att) =>
-      att.sourcePartId ? { source_part_id: att.sourcePartId } : { id: att.id },
-    );
+    .map((att) => (att.sourcePartId ? { source_part_id: att.sourcePartId } : { id: att.id }));
 
   return {
     account_id: draft.accountId,
@@ -146,9 +144,7 @@ export function buildMailDraftBody(draft: ComposerDraftState): MailDraftBody {
     bcc: toApiAddresses(draft.bcc),
     subject: draft.subject,
     plain_text: draft.plainText,
-    ...(draft.plainText
-      ? { body_text: draft.bodyText }
-      : { body_html: canonicalHtml }),
+    ...(draft.plainText ? { body_text: draft.bodyText } : { body_html: canonicalHtml }),
     quote_html: draft.quoteHtml,
     ...(draft.sourceMessageId && draft.sourceKind
       ? {

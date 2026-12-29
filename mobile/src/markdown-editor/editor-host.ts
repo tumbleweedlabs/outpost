@@ -81,7 +81,9 @@ export function mapWorkspaceSearchToItemLinkGroups(
     (results.mail ?? [])
       .filter((hit) => !hit.is_draft && !hit.id.startsWith('drf_'))
       .map((hit) => {
-        const subtitle = [hit.from?.name || hit.from?.address, hit.folder_name].filter(Boolean).join(' · ');
+        const subtitle = [hit.from?.name || hit.from?.address, hit.folder_name]
+          .filter(Boolean)
+          .join(' · ');
         return {
           kind: 'email' as const,
           targetID: hit.id,
@@ -126,8 +128,13 @@ function relativeAttachmentPath(notePath: string, target: string): string {
   let common = 0;
   while (common < from.length && from[common] === to[common]) common++;
   const encode = (segment: string) =>
-    encodeURIComponent(segment).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-  const destination = [...from.slice(common).map(() => '..'), ...to.slice(common).map(encode)].join('/');
+    encodeURIComponent(segment).replace(
+      /[!'()*]/g,
+      (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+  const destination = [...from.slice(common).map(() => '..'), ...to.slice(common).map(encode)].join(
+    '/',
+  );
   return common === from.length && to[common]?.includes(':') ? `./${destination}` : destination;
 }
 
@@ -141,7 +148,12 @@ export function attachmentMarkdownSource(
   image: boolean,
   syntax: AttachmentSyntax,
 ): string {
-  if (image && syntax === 'wiki' && item.wiki_target && WIKI_IMAGE_TARGET_RE.test(item.wiki_target)) {
+  if (
+    image &&
+    syntax === 'wiki' &&
+    item.wiki_target &&
+    WIKI_IMAGE_TARGET_RE.test(item.wiki_target)
+  ) {
     return `![[${item.wiki_target}]]`;
   }
   const label = image ? '' : item.name.replace(/[[\]\\]/g, '\\$&');
@@ -167,7 +179,9 @@ export interface MobileMarkdownEditorHostOptions {
  * and attachment images loaded through the `2 GiB` LRU cache. The access
  * token is used only here, on the native side.
  */
-export function createMobileMarkdownEditorHost(options: MobileMarkdownEditorHostOptions): MarkdownEditorHost {
+export function createMobileMarkdownEditorHost(
+  options: MobileMarkdownEditorHostOptions,
+): MarkdownEditorHost {
   const { apiClient } = options;
   if (!apiClient) return {};
 
@@ -195,7 +209,10 @@ export function createMobileMarkdownEditorHost(options: MobileMarkdownEditorHost
     return res.data ?? null;
   };
 
-  const searchNotes = async (query: string, signal: AbortSignal): Promise<readonly WikilinkSuggestion[]> => {
+  const searchNotes = async (
+    query: string,
+    signal: AbortSignal,
+  ): Promise<readonly WikilinkSuggestion[]> => {
     const data = await withAnchor(signal, (id) =>
       apiClient.GET('/api/v1/notes/{id}/wikilink-suggestions', {
         params: { path: { id }, query: { q: query } },
@@ -207,12 +224,18 @@ export function createMobileMarkdownEditorHost(options: MobileMarkdownEditorHost
 
   const resolveNote = async (target: string, signal: AbortSignal): Promise<WikilinkResolution> => {
     const data = await withAnchor(signal, (id) =>
-      apiClient.GET('/api/v1/notes/{id}/wikilink', { params: { path: { id }, query: { target } }, signal }),
+      apiClient.GET('/api/v1/notes/{id}/wikilink', {
+        params: { path: { id }, query: { target } },
+        signal,
+      }),
     );
     return data ?? { status: 'missing', creatable: false };
   };
 
-  const imageDataUrl = async (attachment: NoteAttachment, signal: AbortSignal): Promise<string | null> => {
+  const imageDataUrl = async (
+    attachment: NoteAttachment,
+    signal: AbortSignal,
+  ): Promise<string | null> => {
     if (!IMAGE_NAME_RE.test(attachment.name)) return null;
     // Too big to show inline: skip the download instead of fetching and rejecting it.
     if (attachment.size_bytes > MAX_INLINE_IMAGE_BYTES) return null;
@@ -228,7 +251,10 @@ export function createMobileMarkdownEditorHost(options: MobileMarkdownEditorHost
     });
   };
 
-  const resolveItemLink: NonNullable<MarkdownEditorHost['resolveItemLink']> = async (params, signal) => {
+  const resolveItemLink: NonNullable<MarkdownEditorHost['resolveItemLink']> = async (
+    params,
+    signal,
+  ) => {
     const res = await apiClient.POST('/api/v1/notes/resolve-item-link', {
       body: {
         kind: params.kind,
@@ -304,10 +330,16 @@ export function createMobileMarkdownEditorHost(options: MobileMarkdownEditorHost
     },
     searchImages: async (query, signal): Promise<readonly AttachmentImageSuggestion[]> => {
       const res = await apiClient.GET('/api/v1/drive/search', {
-        params: { query: { type: 'image', ...(query.trim() ? { q: query.trim() } : {}), limit: 20 } },
+        params: {
+          query: { type: 'image', ...(query.trim() ? { q: query.trim() } : {}), limit: 20 },
+        },
         signal,
       });
-      return (res.data?.items ?? []).map((item) => ({ id: item.id, name: item.name, path: item.path }));
+      return (res.data?.items ?? []).map((item) => ({
+        id: item.id,
+        name: item.name,
+        path: item.path,
+      }));
     },
   };
 
@@ -340,7 +372,12 @@ export function createMobileMarkdownEditorHost(options: MobileMarkdownEditorHost
       });
       if (!res.data) return null;
       const image = isMarkdownInlineImageName(res.data.name);
-      return attachmentMarkdownSource(options.notePath ?? '', res.data, image, options.attachmentSyntax ?? 'wiki');
+      return attachmentMarkdownSource(
+        options.notePath ?? '',
+        res.data,
+        image,
+        options.attachmentSyntax ?? 'wiki',
+      );
     },
   };
 }

@@ -90,12 +90,32 @@ function makeDocsOnlyJobs(runAttempt = 1): WorkflowJobRecord[] {
     { name: 'all-go', status: 'completed', conclusion: 'success', run_attempt: runAttempt },
     { name: 'build-binaries', status: 'completed', conclusion: 'skipped', run_attempt: runAttempt },
     { name: 'mobile-checks', status: 'completed', conclusion: 'skipped', run_attempt: runAttempt },
-    { name: 'mobile-unit (1/1)', status: 'completed', conclusion: 'skipped', run_attempt: runAttempt },
-    { name: 'mobile-integration', status: 'completed', conclusion: 'skipped', run_attempt: runAttempt },
+    {
+      name: 'mobile-unit (1/1)',
+      status: 'completed',
+      conclusion: 'skipped',
+      run_attempt: runAttempt,
+    },
+    {
+      name: 'mobile-integration',
+      status: 'completed',
+      conclusion: 'skipped',
+      run_attempt: runAttempt,
+    },
     { name: 'all-contract', status: 'completed', conclusion: 'success', run_attempt: runAttempt },
-    { name: 'report-main-flakes', status: 'completed', conclusion: 'skipped', run_attempt: runAttempt },
+    {
+      name: 'report-main-flakes',
+      status: 'completed',
+      conclusion: 'skipped',
+      run_attempt: runAttempt,
+    },
     { name: 'vps-edge-build', status: 'completed', conclusion: 'skipped', run_attempt: runAttempt },
-    { name: 'vps-edge-promote', status: 'completed', conclusion: 'skipped', run_attempt: runAttempt },
+    {
+      name: 'vps-edge-promote',
+      status: 'completed',
+      conclusion: 'skipped',
+      run_attempt: runAttempt,
+    },
   ];
 }
 
@@ -501,7 +521,10 @@ describe('planMobileDogfood cumulative diff and git ancestry', () => {
     const git = makeRichGitAdapter({
       commits: [SHA_C0, SHA_A],
       diffs: {
-        [`${SHA_C0}..${SHA_A}`]: { ok: true, paths: ['internal/mail/service.go', 'web/src/App.tsx', 'docs/x.md'] },
+        [`${SHA_C0}..${SHA_A}`]: {
+          ok: true,
+          paths: ['internal/mail/service.go', 'web/src/App.tsx', 'docs/x.md'],
+        },
       },
     });
 
@@ -676,7 +699,10 @@ describe('planMobileDogfood cumulative diff and git ancestry', () => {
         android: makeFingerprintRecord('android', { nativeGitSha: SHA_B }),
       },
       deliveryState: {
-        ios: makeDeliveryStateRecord('ios', { lastDeliveredGitSha: SHA_B, lastDeliveredKind: 'ota' }),
+        ios: makeDeliveryStateRecord('ios', {
+          lastDeliveredGitSha: SHA_B,
+          lastDeliveredKind: 'ota',
+        }),
         android: makeDeliveryStateRecord('android', { lastDeliveredGitSha: SHA_C0 }),
       },
       git,
@@ -763,8 +789,16 @@ describe('planMobileDogfood fingerprint routing, 60-day renewal, retries, and de
       candidateSha: SHA_C0,
       computedFingerprints: { ios: FP_IOS_1, android: FP_ANDROID_1 },
       fingerprints: {
-        ios: makeFingerprintRecord('ios', { uploadedAt: BASE_UPLOADED_AT, nativeSequence: 3, buildNumber: 40_000_500 }),
-        android: makeFingerprintRecord('android', { uploadedAt: '2026-02-20T00:00:00.000Z', nativeSequence: 4, buildNumber: 40_000_600 }),
+        ios: makeFingerprintRecord('ios', {
+          uploadedAt: BASE_UPLOADED_AT,
+          nativeSequence: 3,
+          buildNumber: 40_000_500,
+        }),
+        android: makeFingerprintRecord('android', {
+          uploadedAt: '2026-02-20T00:00:00.000Z',
+          nativeSequence: 4,
+          buildNumber: 40_000_600,
+        }),
       },
       deliveryState: {
         ios: makeDeliveryStateRecord('ios'),
@@ -822,8 +856,16 @@ describe('planMobileDogfood fingerprint routing, 60-day renewal, retries, and de
         android: makeFingerprintRecord('android'),
       },
       deliveryState: {
-        ios: makeDeliveryStateRecord('ios', { lastDeliveredGitSha: SHA_A, lastDeliveredKind: 'ota', deliverySequence: 5 }),
-        android: makeDeliveryStateRecord('android', { lastDeliveredGitSha: SHA_C0, lastDeliveredKind: 'ota', deliverySequence: 4 }),
+        ios: makeDeliveryStateRecord('ios', {
+          lastDeliveredGitSha: SHA_A,
+          lastDeliveredKind: 'ota',
+          deliverySequence: 5,
+        }),
+        android: makeDeliveryStateRecord('android', {
+          lastDeliveredGitSha: SHA_C0,
+          lastDeliveredKind: 'ota',
+          deliverySequence: 4,
+        }),
       },
       git,
       now: DAY_10_NOW,
@@ -907,8 +949,16 @@ describe('planMobileDogfood fingerprint routing, 60-day renewal, retries, and de
         }),
       },
       deliveryState: {
-        ios: makeDeliveryStateRecord('ios', { lastDeliveredGitSha: SHA_A, lastDeliveredKind: 'native', deliverySequence: 8 }),
-        android: makeDeliveryStateRecord('android', { lastDeliveredGitSha: SHA_A, lastDeliveredKind: 'native', deliverySequence: 8 }),
+        ios: makeDeliveryStateRecord('ios', {
+          lastDeliveredGitSha: SHA_A,
+          lastDeliveredKind: 'native',
+          deliverySequence: 8,
+        }),
+        android: makeDeliveryStateRecord('android', {
+          lastDeliveredGitSha: SHA_A,
+          lastDeliveredKind: 'native',
+          deliverySequence: 8,
+        }),
       },
       git,
       now: DAY_10_NOW,
@@ -922,12 +972,28 @@ describe('planMobileDogfood fingerprint routing, 60-day renewal, retries, and de
       candidateSha: SHA_A,
       computedFingerprints: { ios: FP_IOS_2, android: FP_ANDROID_2 },
       fingerprints: {
-        ios: makeFingerprintRecord('ios', { fingerprint: FP_IOS_2, nativeGitSha: SHA_A, nativeSequence: 2 }),
-        android: makeFingerprintRecord('android', { fingerprint: FP_ANDROID_2, nativeGitSha: SHA_A, nativeSequence: 2 }),
+        ios: makeFingerprintRecord('ios', {
+          fingerprint: FP_IOS_2,
+          nativeGitSha: SHA_A,
+          nativeSequence: 2,
+        }),
+        android: makeFingerprintRecord('android', {
+          fingerprint: FP_ANDROID_2,
+          nativeGitSha: SHA_A,
+          nativeSequence: 2,
+        }),
       },
       deliveryState: {
-        ios: makeDeliveryStateRecord('ios', { lastDeliveredGitSha: SHA_B, lastDeliveredKind: 'ota', deliverySequence: 9 }),
-        android: makeDeliveryStateRecord('android', { lastDeliveredGitSha: SHA_B, lastDeliveredKind: 'ota', deliverySequence: 9 }),
+        ios: makeDeliveryStateRecord('ios', {
+          lastDeliveredGitSha: SHA_B,
+          lastDeliveredKind: 'ota',
+          deliverySequence: 9,
+        }),
+        android: makeDeliveryStateRecord('android', {
+          lastDeliveredGitSha: SHA_B,
+          lastDeliveredKind: 'ota',
+          deliverySequence: 9,
+        }),
       },
       git,
       now: DAY_10_NOW,
@@ -970,7 +1036,10 @@ describe('planMobileDogfood force_native, force_ota safety, and repeated forced 
       },
       deliveryState: {
         ios: makeDeliveryStateRecord('ios', { deliverySequence: 6, lastDeliveredKind: 'ota' }),
-        android: makeDeliveryStateRecord('android', { deliverySequence: 6, lastDeliveredKind: 'ota' }),
+        android: makeDeliveryStateRecord('android', {
+          deliverySequence: 6,
+          lastDeliveredKind: 'ota',
+        }),
       },
       git,
       now: DAY_10_NOW,
@@ -1154,7 +1223,11 @@ function initTempGitRepo(): {
     fs.writeFileSync(abs, content, 'utf8');
     execFileSync('git', ['add', relPath], { cwd: dir, env: gitEnv, stdio: 'pipe' });
     execFileSync('git', ['commit', '-m', message], { cwd: dir, env: gitEnv, stdio: 'pipe' });
-    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, env: gitEnv, encoding: 'utf8' }).trim();
+    return execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: dir,
+      env: gitEnv,
+      encoding: 'utf8',
+    }).trim();
   };
 
   return {
@@ -1270,7 +1343,9 @@ describe('plan-mobile-dogfood runtime constraints, real git adapter, HTTP adapte
         now: DAY_10_NOW,
       });
       expect(cumulativePlan.otaPlatforms).toEqual(['ios', 'android']);
-      expect(cumulativePlan.platforms.ios.matchedPaths).toEqual(['packages/custom-mobile-pkg/src/index.ts']);
+      expect(cumulativePlan.platforms.ios.matchedPaths).toEqual([
+        'packages/custom-mobile-pkg/src/index.ts',
+      ]);
     } finally {
       repo.cleanup();
     }
@@ -1457,7 +1532,10 @@ describe('plan-mobile-dogfood runtime constraints, real git adapter, HTTP adapte
     const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'outpost-dogfood-nongit-'));
     try {
       const c0 = repo.commitFile('mobile/src/App.tsx', 'export const x = 1;\n', 'main commit');
-      execFileSync('git', ['update-ref', 'refs/remotes/origin/main', c0], { cwd: repo.dir, stdio: 'pipe' });
+      execFileSync('git', ['update-ref', 'refs/remotes/origin/main', c0], {
+        cwd: repo.dir,
+        stdio: 'pipe',
+      });
 
       const ciRunPath = path.join(nonGitDir, 'ci-run.json');
       const ciJobsPath = path.join(nonGitDir, 'ci-jobs.json');
@@ -1571,7 +1649,9 @@ describe('plan-mobile-dogfood runtime constraints, real git adapter, HTTP adapte
       expect(docsJson.ok).toBe(false);
       expect(docsJson.reasonCode).toBe('docs_only_ci_run');
       expect(fs.readFileSync(candGhOut, 'utf8')).toContain('candidate_ok=false\n');
-      expect(fs.readFileSync(candGhOut, 'utf8')).toContain('candidate_reason_code=docs_only_ci_run\n');
+      expect(fs.readFileSync(candGhOut, 'utf8')).toContain(
+        'candidate_reason_code=docs_only_ci_run\n',
+      );
 
       const docsStrictCli = spawnSync(
         'node',
@@ -1601,7 +1681,10 @@ describe('plan-mobile-dogfood runtime constraints, real git adapter, HTTP adapte
           res.end(
             JSON.stringify({
               ios: makeFingerprintRecord('ios', { nativeGitSha: c0, buildNumber: 40_000_500 }),
-              android: makeFingerprintRecord('android', { nativeGitSha: c0, buildNumber: 40_000_400 }),
+              android: makeFingerprintRecord('android', {
+                nativeGitSha: c0,
+                buildNumber: 40_000_400,
+              }),
             }),
           );
           return;
@@ -1611,7 +1694,10 @@ describe('plan-mobile-dogfood runtime constraints, real git adapter, HTTP adapte
           res.end(
             JSON.stringify({
               ios: makeDeliveryStateRecord('ios', { lastDeliveredGitSha: c0, deliverySequence: 7 }),
-              android: makeDeliveryStateRecord('android', { lastDeliveredGitSha: c0, deliverySequence: 4 }),
+              android: makeDeliveryStateRecord('android', {
+                lastDeliveredGitSha: c0,
+                deliverySequence: 4,
+              }),
             }),
           );
           return;

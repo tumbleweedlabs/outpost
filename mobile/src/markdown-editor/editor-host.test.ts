@@ -82,14 +82,18 @@ function manualTimers() {
 function connectBridge(host: MarkdownEditorHost) {
   const responder = createNativeHostResponder(() => host);
   const requester = createDomHostRequester((requestId, kind, payloadJson) => {
-    void responder.answer(requestId, kind, payloadJson).then((response) => requester.deliver(requestId, response));
+    void responder
+      .answer(requestId, kind, payloadJson)
+      .then((response) => requester.deliver(requestId, response));
   });
   return { requester, responder };
 }
 
 describe('Markdown host bridge', () => {
   it('round-trips a request to the native host and back', async () => {
-    const searchNotes = jest.fn(async (query: string) => [{ target: `Notes/${query}`, label: query }]);
+    const searchNotes = jest.fn(async (query: string) => [
+      { target: `Notes/${query}`, label: query },
+    ]);
     const { requester } = connectBridge({ searchNotes });
 
     await expect(requester.request('searchNotes', { query: 'Roadmap' })).resolves.toEqual([
@@ -105,10 +109,12 @@ describe('Markdown host bridge', () => {
         throw new Error('offline');
       },
     });
-    await expect(requester.request('searchItems', { q: 'x', kinds: ['task'], limit: 6 })).rejects.toBeInstanceOf(
-      HostRequestError,
-    );
-    await expect(requester.request('resolveNote', { target: 'Plan' })).rejects.toMatchObject({ reason: 'failed' });
+    await expect(
+      requester.request('searchItems', { q: 'x', kinds: ['task'], limit: 6 }),
+    ).rejects.toBeInstanceOf(HostRequestError);
+    await expect(requester.request('resolveNote', { target: 'Plan' })).rejects.toMatchObject({
+      reason: 'failed',
+    });
   });
 
   it('times out a request native never answers and ignores the late answer', async () => {
@@ -121,13 +127,18 @@ describe('Markdown host bridge', () => {
     const pending = requester.request('searchNotes', { query: 'slow' });
     timers.fireAll();
     await expect(pending).rejects.toMatchObject({ reason: 'timeout' });
-    expect(() => requester.deliver(sent[0]!, JSON.stringify({ ok: true, value: [] }))).not.toThrow();
+    expect(() =>
+      requester.deliver(sent[0]!, JSON.stringify({ ok: true, value: [] })),
+    ).not.toThrow();
     expect(requester.pendingCount()).toBe(0);
   });
 
   it('rejects on abort and clears the pending timer', async () => {
     const timers = manualTimers();
-    const requester = createDomHostRequester(() => undefined, { setTimer: timers.set, clearTimer: timers.clear });
+    const requester = createDomHostRequester(() => undefined, {
+      setTimer: timers.set,
+      clearTimer: timers.clear,
+    });
     const controller = new AbortController();
     const pending = requester.request('searchNotes', { query: 'a' }, controller.signal);
     controller.abort();
@@ -145,15 +156,27 @@ describe('Markdown host bridge', () => {
           if (signals.length === 2) resolve([{ kind: 'task', items: [] }]);
         }),
     }));
-    const first = responder.answer('r1', 'searchItems', JSON.stringify({ q: 'ma', kinds: ['task'], limit: 6 }));
-    const second = responder.answer('r2', 'searchItems', JSON.stringify({ q: 'may', kinds: ['task'], limit: 6 }));
+    const first = responder.answer(
+      'r1',
+      'searchItems',
+      JSON.stringify({ q: 'ma', kinds: ['task'], limit: 6 }),
+    );
+    const second = responder.answer(
+      'r2',
+      'searchItems',
+      JSON.stringify({ q: 'may', kinds: ['task'], limit: 6 }),
+    );
     expect(signals[0]!.aborted).toBe(true);
     await expect(first).resolves.toBe(JSON.stringify({ ok: false }));
-    await expect(second).resolves.toBe(JSON.stringify({ ok: true, value: [{ kind: 'task', items: [] }] }));
+    await expect(second).resolves.toBe(
+      JSON.stringify({ ok: true, value: [{ kind: 'task', items: [] }] }),
+    );
   });
 
   it('reports which host services exist as JSON the web view can read', () => {
-    const features = parseMarkdownHostFeatures(JSON.stringify(markdownHostFeatures({ searchNotes: async () => [] })));
+    const features = parseMarkdownHostFeatures(
+      JSON.stringify(markdownHostFeatures({ searchNotes: async () => [] })),
+    );
     expect(features.searchNotes).toBe(true);
     expect(features.resolveAttachment).toBe(false);
     expect(parseMarkdownHostFeatures('not json').searchNotes).toBe(false);
@@ -251,7 +274,9 @@ describe('mobile editor state (real EditorView)', () => {
           userEvent: 'input.type',
         });
         expect(docs.at(-1)).toBe(`${doc}!`);
-        expect(serializeEditorDoc(view.state).startsWith('---\ntitle: Launch plan\ntags: [q3]\n---\n')).toBe(true);
+        expect(
+          serializeEditorDoc(view.state).startsWith('---\ntitle: Launch plan\ntags: [q3]\n---\n'),
+        ).toBe(true);
       } finally {
         destroy();
       }
@@ -259,21 +284,36 @@ describe('mobile editor state (real EditorView)', () => {
   );
 
   it('autoFocus puts the cursor at the very end (after hidden frontmatter); otherwise the remembered spot comes back', () => {
-    const remembered = { anchor: 5, head: 7, scrollTop: 300, scrollLeft: 0, topPos: 4, topOffset: 2 };
-    expect(planOpenPosition({ autoFocus: true, rememberedPosition: remembered }, 40)).toEqual({ kind: 'focus-end' });
-    expect(planOpenPosition({ autoFocus: true, readOnly: true, rememberedPosition: remembered }, 40)).toMatchObject({
+    const remembered = {
+      anchor: 5,
+      head: 7,
+      scrollTop: 300,
+      scrollLeft: 0,
+      topPos: 4,
+      topOffset: 2,
+    };
+    expect(planOpenPosition({ autoFocus: true, rememberedPosition: remembered }, 40)).toEqual({
+      kind: 'focus-end',
+    });
+    expect(
+      planOpenPosition({ autoFocus: true, readOnly: true, rememberedPosition: remembered }, 40),
+    ).toMatchObject({
       kind: 'restore',
       anchor: 5,
       head: 7,
       scrollTop: 300,
       scrollAnchor: { topPos: 4, topOffset: 2 },
     });
-    expect(planOpenPosition({ rememberedPosition: { ...remembered, anchor: 90, head: 95 } }, 40)).toMatchObject({
+    expect(
+      planOpenPosition({ rememberedPosition: { ...remembered, anchor: 90, head: 95 } }, 40),
+    ).toMatchObject({
       anchor: 40,
       head: 40,
     });
     expect(planOpenPosition({}, 40)).toEqual({ kind: 'none' });
-    expect(planOpenPosition({ rememberedPosition: remembered, selection: { anchor: 0, head: 0 } }, 40)).toEqual({
+    expect(
+      planOpenPosition({ rememberedPosition: remembered, selection: { anchor: 0, head: 0 } }, 40),
+    ).toEqual({
       kind: 'none',
     });
 
@@ -282,7 +322,9 @@ describe('mobile editor state (real EditorView)', () => {
     try {
       expect(view.state.selection.main.head).toBeLessThan(doc.length);
       view.dispatch({ selection: EditorSelection.cursor(view.state.doc.length) });
-      expect(view.state.sliceDoc(view.state.selection.main.head - 9, view.state.selection.main.head)).toBe('Last line');
+      expect(
+        view.state.sliceDoc(view.state.selection.main.head - 9, view.state.selection.main.head),
+      ).toBe('Last line');
     } finally {
       destroy();
     }
@@ -302,14 +344,21 @@ describe('mobile editor state (real EditorView)', () => {
   });
 
   it('`[[` suggestions fall back to live search when the preloaded list has no match', async () => {
-    const searchNotes = jest.fn(async () => [{ target: 'Projects/Quarterly review', label: 'Quarterly review' }]);
-    const { view, destroy } = mountSurface('note', '', { searchNotes }, {}, [{ target: 'Groceries', label: 'Groceries' }]);
+    const searchNotes = jest.fn(async () => [
+      { target: 'Projects/Quarterly review', label: 'Quarterly review' },
+    ]);
+    const { view, destroy } = mountSurface('note', '', { searchNotes }, {}, [
+      { target: 'Groceries', label: 'Groceries' },
+    ]);
     try {
       const adapter = view.state.facet(wikilinkHostAdapter)!;
       const suggestions = await adapter.suggestNotes('quarterly re', new AbortController().signal);
       expect(suggestions.map((s) => s.target)).toEqual(['Projects/Quarterly review']);
 
-      view.dispatch({ changes: { from: 0, insert: '[[quarterly re' }, selection: EditorSelection.cursor(14) });
+      view.dispatch({
+        changes: { from: 0, insert: '[[quarterly re' },
+        selection: EditorSelection.cursor(14),
+      });
       const result = await completeWikilink(new CompletionContext(view.state, 14, false));
       expect(result?.options.map((o) => o.label)).toContain('Quarterly review');
     } finally {
@@ -321,10 +370,22 @@ describe('mobile editor state (real EditorView)', () => {
     const dataUrl = 'data:image/png;base64,iVBORw0KGgo=';
     const resolveAttachment = jest.fn(async ({ target }: { target: string }) =>
       target === 'chart.png'
-        ? { id: 'itm_chart', name: 'chart.png', modified_at: '2026-12-01T00:00:00Z', size_bytes: 10, image_data_url: dataUrl }
-        : { id: 'itm_logo', name: 'logo.svg', image_data_url: 'data:image/svg+xml;base64,PHN2Zz4=' },
+        ? {
+            id: 'itm_chart',
+            name: 'chart.png',
+            modified_at: '2026-12-01T00:00:00Z',
+            size_bytes: 10,
+            image_data_url: dataUrl,
+          }
+        : {
+            id: 'itm_logo',
+            name: 'logo.svg',
+            image_data_url: 'data:image/svg+xml;base64,PHN2Zz4=',
+          },
     );
-    const { view, destroy } = mountSurface('note', 'Intro\n\n![[chart.png]]\n\n![[logo.png]]\n', { resolveAttachment });
+    const { view, destroy } = mountSurface('note', 'Intro\n\n![[chart.png]]\n\n![[logo.png]]\n', {
+      resolveAttachment,
+    });
     try {
       await waitFor(() => {
         const images = view.dom.querySelectorAll('.cm-note-attachment img');
@@ -348,7 +409,11 @@ describe('mobile editor state (real EditorView)', () => {
       );
       expect(openItemLink).toHaveBeenCalledWith('outpost-item://task/tsk_42', 'Ship it');
       const source = itemLinkSourceAt(view.state, doc.indexOf('[Ship'));
-      expect(source).toMatchObject({ uri: 'outpost-item://task/tsk_42', label: 'Ship it', source: '[Ship it](outpost-item://task/tsk_42)' });
+      expect(source).toMatchObject({
+        uri: 'outpost-item://task/tsk_42',
+        label: 'Ship it',
+        source: '[Ship it](outpost-item://task/tsk_42)',
+      });
       expect(itemLinkSourceAt(view.state, 0)).toBeNull();
     } finally {
       destroy();
@@ -395,7 +460,14 @@ describe('mobile editor state (real EditorView)', () => {
   it('offers no attach entry point when native has nowhere to attach from, and drops pending requests on a document switch', () => {
     let attachable = false;
     const requestAttach = jest.fn();
-    const { view, scope, destroy } = mountSurface('note', 'Hello', {}, { requestAttach }, [], () => attachable);
+    const { view, scope, destroy } = mountSurface(
+      'note',
+      'Hello',
+      {},
+      { requestAttach },
+      [],
+      () => attachable,
+    );
     try {
       expect(scope.attachments!.openPicker).toBeUndefined();
       expect(scope.attachmentRanges.begin(view, 5, 5)).toBeNull();
@@ -465,8 +537,13 @@ describe('mobile editor state (real EditorView)', () => {
 
   describe('long-press', () => {
     function touch(target: Element, type: string, x = 10, y = 10, cancelable = true) {
-      const event = new env.dom.window.Event(type, { bubbles: true, cancelable }) as unknown as TouchEvent;
-      Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [{ clientX: x, clientY: y }] });
+      const event = new env.dom.window.Event(type, {
+        bubbles: true,
+        cancelable,
+      }) as unknown as TouchEvent;
+      Object.defineProperty(event, 'touches', {
+        value: type === 'touchend' ? [] : [{ clientX: x, clientY: y }],
+      });
       target.dispatchEvent(event);
       return event;
     }
@@ -498,7 +575,9 @@ describe('mobile editor state (real EditorView)', () => {
       const end = touch(tag, 'touchend');
       expect(end.defaultPrevented).toBe(true);
       // A later trackpad or mouse click (no touch) still goes through.
-      tag.dispatchEvent(new env.dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+      tag.dispatchEvent(
+        new env.dom.window.MouseEvent('click', { bubbles: true, cancelable: true }),
+      );
       expect(clicked).toHaveBeenCalledTimes(1);
       dispose();
       root.remove();
@@ -512,9 +591,13 @@ describe('mobile editor state (real EditorView)', () => {
       touch(tag, 'touchstart');
       timers.fireAll();
       touch(tag, 'touchend', 10, 10, false);
-      tag.dispatchEvent(new env.dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+      tag.dispatchEvent(
+        new env.dom.window.MouseEvent('click', { bubbles: true, cancelable: true }),
+      );
       expect(clicked).not.toHaveBeenCalled();
-      tag.dispatchEvent(new env.dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+      tag.dispatchEvent(
+        new env.dom.window.MouseEvent('click', { bubbles: true, cancelable: true }),
+      );
       expect(clicked).toHaveBeenCalledTimes(1);
       dispose();
       root.remove();
@@ -532,12 +615,18 @@ describe('mobile editor state (real EditorView)', () => {
       root.addEventListener('click', clicked);
       touch(link, 'touchstart');
       touch(link, 'touchend');
-      link.dispatchEvent(new env.dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+      link.dispatchEvent(
+        new env.dom.window.MouseEvent('click', { bubbles: true, cancelable: true }),
+      );
       expect(clicked).toHaveBeenCalledTimes(1);
 
       touch(link, 'touchstart');
       timers.fireAll();
-      expect(presses[0]).toMatchObject({ kind: 'item-link', uri: 'outpost-item://task/tsk_1', label: 'Ship it' });
+      expect(presses[0]).toMatchObject({
+        kind: 'item-link',
+        uri: 'outpost-item://task/tsk_1',
+        label: 'Ship it',
+      });
       dispose();
       root.remove();
     });
@@ -577,8 +666,12 @@ describe('attachment image hydration through the LRU cache', () => {
   }
 
   function respondWith(bytes: Uint8Array, contentType: string) {
-    return jest.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
-      new Response(bytes as BodyInit, { status: 200, headers: { 'content-type': contentType, etag: '"v1"' } }),
+    return jest.fn(
+      async (_url: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(bytes as BodyInit, {
+          status: 200,
+          headers: { 'content-type': contentType, etag: '"v1"' },
+        }),
     );
   }
 
@@ -605,7 +698,10 @@ describe('attachment image hydration through the LRU cache', () => {
       const offline = jest.fn(async () => {
         throw new Error('offline');
       });
-      const second = await hydrateAttachmentImageDataUrl({ ...input, fetchImpl: offline as unknown as typeof fetch });
+      const second = await hydrateAttachmentImageDataUrl({
+        ...input,
+        fetchImpl: offline as unknown as typeof fetch,
+      });
       expect(second).toBe(first);
       expect(offline).not.toHaveBeenCalled();
     } finally {
@@ -633,7 +729,11 @@ describe('attachment image hydration through the LRU cache', () => {
       expect(second).toBe(first);
       expect(fetchImpl).toHaveBeenCalledTimes(1);
 
-      const nonHttp = await hydrateAttachmentImageDataUrl({ ...input, versionKey: 'v2', instanceUrl: 'file:///etc' });
+      const nonHttp = await hydrateAttachmentImageDataUrl({
+        ...input,
+        versionKey: 'v2',
+        instanceUrl: 'file:///etc',
+      });
       expect(nonHttp).toBeNull();
       expect(fetchImpl).toHaveBeenCalledTimes(1);
     } finally {
@@ -683,25 +783,41 @@ describe('attachment image hydration through the LRU cache', () => {
   it('allows only raster data: URLs into the web view', () => {
     expect(isAllowedInlineImageDataUrl('data:image/png;base64,iVBORw0KGgo=')).toBe(true);
     expect(isAllowedInlineImageDataUrl('data:image/svg+xml;base64,PHN2Zz4=')).toBe(false);
-    expect(isAllowedInlineImageDataUrl('https://outpost.example.test/api/v1/drive/items/x/content')).toBe(false);
+    expect(
+      isAllowedInlineImageDataUrl('https://outpost.example.test/api/v1/drive/items/x/content'),
+    ).toBe(false);
     expect(isAllowedInlineImageDataUrl('data:image/png;base64,"><script>')).toBe(false);
     expect(sniffRasterMime(SVG_BYTES)).toBeNull();
     expect(sniffRasterMime(PNG_BYTES)).toBe('image/png');
   });
 });
 
-type FakeCall = { method: 'GET' | 'POST'; path: string; init: { params?: { path?: Record<string, string>; query?: Record<string, unknown> }; body?: unknown } };
-
-function fakeApiClient(routes: Record<string, (call: FakeCall) => { status?: number; data?: unknown }>) {
-  const calls: FakeCall[] = [];
-  const handle = (method: 'GET' | 'POST') => async (path: string, init: FakeCall['init'] = {}) => {
-    const call = { method, path, init };
-    calls.push(call);
-    const route = routes[`${method} ${path}`];
-    const out = route ? route(call) : { status: 404 };
-    const status = out.status ?? 200;
-    return { data: status < 300 ? out.data : undefined, response: new Response(null, { status }) };
+type FakeCall = {
+  method: 'GET' | 'POST';
+  path: string;
+  init: {
+    params?: { path?: Record<string, string>; query?: Record<string, unknown> };
+    body?: unknown;
   };
+};
+
+function fakeApiClient(
+  routes: Record<string, (call: FakeCall) => { status?: number; data?: unknown }>,
+) {
+  const calls: FakeCall[] = [];
+  const handle =
+    (method: 'GET' | 'POST') =>
+    async (path: string, init: FakeCall['init'] = {}) => {
+      const call = { method, path, init };
+      calls.push(call);
+      const route = routes[`${method} ${path}`];
+      const out = route ? route(call) : { status: 404 };
+      const status = out.status ?? 200;
+      return {
+        data: status < 300 ? out.data : undefined,
+        response: new Response(null, { status }),
+      };
+    };
   return { client: { GET: handle('GET'), POST: handle('POST') } as never, calls };
 }
 
@@ -714,7 +830,15 @@ describe('default mobile editor host', () => {
         { id: 'itm_2', name: 'old.pdf', kind: 'file', in_trash: true },
         { id: 'fld_1', name: 'Docs', kind: 'folder' },
       ],
-      calendar: [{ id: 'evt_1', calendar: 'Work', start: '2026-12-21T09:00:00Z', recurrence_id: 'r1', summary_highlight: { text: 'Standup' } }],
+      calendar: [
+        {
+          id: 'evt_1',
+          calendar: 'Work',
+          start: '2026-12-21T09:00:00Z',
+          recurrence_id: 'r1',
+          summary_highlight: { text: 'Standup' },
+        },
+      ],
       mail: [
         { id: 'msg_1', subject: 'Hello', from: { name: 'Maya' }, folder_name: 'Inbox' },
         { id: 'drf_1', subject: 'Draft', is_draft: true },
@@ -725,18 +849,52 @@ describe('default mobile editor host', () => {
         { id: 'tsk_2', ref: 'T-2', title: 'Gone', deleted_at: '2026-12-01' },
       ],
     } as never);
-    expect(groups.map((g) => g.kind)).toEqual(['note', 'file', 'event', 'email', 'contact', 'task']);
+    expect(groups.map((g) => g.kind)).toEqual([
+      'note',
+      'file',
+      'event',
+      'email',
+      'contact',
+      'task',
+    ]);
     expect(groups[1]!.items.map((i) => i.targetID)).toEqual(['itm_1']);
-    expect(groups[2]!.items[0]).toMatchObject({ recurrenceID: 'r1', date: '2026-12-21', subtitle: 'Work · 2026-12-21' });
+    expect(groups[2]!.items[0]).toMatchObject({
+      recurrenceID: 'r1',
+      date: '2026-12-21',
+      subtitle: 'Work · 2026-12-21',
+    });
     expect(groups[3]!.items).toHaveLength(1);
     expect(groups[4]!.items[0]!.title).toBe('maya@example.test');
-    expect(groups[5]!.items).toEqual([{ kind: 'task', targetID: 'tsk_1', title: 'Ship', taskRef: 'T-1', subtitle: 'T-1 · Doing' }]);
+    expect(groups[5]!.items).toEqual([
+      { kind: 'task', targetID: 'tsk_1', title: 'Ship', taskRef: 'T-1', subtitle: 'T-1 · Doing' },
+    ]);
   });
 
   it('formats attachment Markdown like web', () => {
-    expect(attachmentMarkdownSource('Notes/Plan.md', { name: 'a.png', path: 'Notes/attachments/a.png', wiki_target: 'a.png' }, true, 'wiki')).toBe('![[a.png]]');
-    expect(attachmentMarkdownSource('Notes/Plan.md', { name: 'a b.png', path: 'Notes/attachments/a b.png' }, true, 'relative')).toBe('![](attachments/a%20b.png)');
-    expect(attachmentMarkdownSource('Notes/Plan.md', { name: 'Spec [v2].pdf', path: 'Docs/Spec [v2].pdf' }, false, 'wiki')).toBe('[Spec \\[v2\\].pdf](../Docs/Spec%20%5Bv2%5D.pdf)');
+    expect(
+      attachmentMarkdownSource(
+        'Notes/Plan.md',
+        { name: 'a.png', path: 'Notes/attachments/a.png', wiki_target: 'a.png' },
+        true,
+        'wiki',
+      ),
+    ).toBe('![[a.png]]');
+    expect(
+      attachmentMarkdownSource(
+        'Notes/Plan.md',
+        { name: 'a b.png', path: 'Notes/attachments/a b.png' },
+        true,
+        'relative',
+      ),
+    ).toBe('![](attachments/a%20b.png)');
+    expect(
+      attachmentMarkdownSource(
+        'Notes/Plan.md',
+        { name: 'Spec [v2].pdf', path: 'Docs/Spec [v2].pdf' },
+        false,
+        'wiki',
+      ),
+    ).toBe('[Spec \\[v2\\].pdf](../Docs/Spec%20%5Bv2%5D.pdf)');
   });
 
   it('standalone surfaces resolve `[[` against an anchor Note and refresh it once when it was deleted', async () => {
@@ -751,7 +909,9 @@ describe('default mobile editor host', () => {
     const host = createMobileMarkdownEditorHost({ apiClient: client });
     const first = host.searchNotes!('Pl', new AbortController().signal);
     anchor = 'nte_new';
-    await expect(first).resolves.toEqual([{ target: 'Plan', label: 'Plan', path: 'Notes/Plan.md' }]);
+    await expect(first).resolves.toEqual([
+      { target: 'Plan', label: 'Plan', path: 'Notes/Plan.md' },
+    ]);
     expect(calls.filter((c) => c.path === '/api/v1/notes')).toHaveLength(2);
     expect(host.resolveAttachment).toBeUndefined();
   });
@@ -779,10 +939,32 @@ describe('default mobile editor host', () => {
       const { client } = fakeApiClient({
         'GET /api/v1/notes/{id}/attachment': (call) =>
           call.init.params?.query?.item_id === 'itm_pic'
-            ? { data: { id: 'itm_pic', name: 'pic.png', path: 'Notes/attachments/pic.png', wiki_target: 'pic.png', size_bytes: 12 } }
-            : { data: { id: 'itm_pic', name: 'pic.png', path: 'Notes/attachments/pic.png', modified_at: '2026-12-01T00:00:00Z', size_bytes: 12 } },
+            ? {
+                data: {
+                  id: 'itm_pic',
+                  name: 'pic.png',
+                  path: 'Notes/attachments/pic.png',
+                  wiki_target: 'pic.png',
+                  size_bytes: 12,
+                },
+              }
+            : {
+                data: {
+                  id: 'itm_pic',
+                  name: 'pic.png',
+                  path: 'Notes/attachments/pic.png',
+                  modified_at: '2026-12-01T00:00:00Z',
+                  size_bytes: 12,
+                },
+              },
       });
-      const fetchImpl = jest.fn(async () => new Response(PNG_BYTES as BodyInit, { status: 200, headers: { 'content-type': 'image/png' } }));
+      const fetchImpl = jest.fn(
+        async () =>
+          new Response(PNG_BYTES as BodyInit, {
+            status: 200,
+            headers: { 'content-type': 'image/png' },
+          }),
+      );
       const host = createMobileMarkdownEditorHost({
         apiClient: client,
         noteId: 'nte_1',
@@ -792,11 +974,16 @@ describe('default mobile editor host', () => {
         getAccessToken: async () => 'secret-token',
         fetchImpl: fetchImpl as unknown as typeof fetch,
       });
-      const resolved = await host.resolveAttachment!({ target: 'pic.png', syntax: 'wiki' }, new AbortController().signal);
+      const resolved = await host.resolveAttachment!(
+        { target: 'pic.png', syntax: 'wiki' },
+        new AbortController().signal,
+      );
       expect(resolved).toMatchObject({ id: 'itm_pic', name: 'pic.png' });
       expect(isAllowedInlineImageDataUrl(resolved?.image_data_url)).toBe(true);
       expect(JSON.stringify(resolved)).not.toContain('secret-token');
-      await expect(host.attachmentSourceForItem!('itm_pic', new AbortController().signal)).resolves.toBe('![[pic.png]]');
+      await expect(
+        host.attachmentSourceForItem!('itm_pic', new AbortController().signal),
+      ).resolves.toBe('![[pic.png]]');
     } finally {
       await storage.close();
       await rm(tempDir, { recursive: true, force: true });
@@ -806,13 +993,29 @@ describe('default mobile editor host', () => {
   it('looks up tapped links and live `[[T-` tasks through the API, and skips images too big to inline', async () => {
     const { client, calls } = fakeApiClient({
       'POST /api/v1/notes/resolve-item-link': () => ({
-        data: { kind: 'email', status: 'live', target_id: 'msg_9', title: 'Re: Plan', canonical_uri: 'outpost-item://email/msg_9?mid=a%40b' },
+        data: {
+          kind: 'email',
+          status: 'live',
+          target_id: 'msg_9',
+          title: 'Re: Plan',
+          canonical_uri: 'outpost-item://email/msg_9?mid=a%40b',
+        },
       }),
       'GET /api/v1/search': () => ({
-        data: { tasks: [{ id: 'tsk_1', ref: 'T-12', title: 'Ship' }, { id: 'tsk_2', ref: 'T-13', title: 'Gone', deleted_at: '2026-12-01' }] },
+        data: {
+          tasks: [
+            { id: 'tsk_1', ref: 'T-12', title: 'Ship' },
+            { id: 'tsk_2', ref: 'T-13', title: 'Gone', deleted_at: '2026-12-01' },
+          ],
+        },
       }),
       'GET /api/v1/notes/{id}/attachment': () => ({
-        data: { id: 'itm_huge', name: 'huge.png', path: 'Notes/huge.png', size_bytes: 50 * 1024 * 1024 },
+        data: {
+          id: 'itm_huge',
+          name: 'huge.png',
+          path: 'Notes/huge.png',
+          size_bytes: 50 * 1024 * 1024,
+        },
       }),
     });
     const fetchImpl = jest.fn();
@@ -827,13 +1030,21 @@ describe('default mobile editor host', () => {
     });
     const signal = new AbortController().signal;
 
-    const resolved = await host.resolveItemLink!({ kind: 'email', targetID: 'msg_1', fallbackKey: 'a@b' }, signal);
+    const resolved = await host.resolveItemLink!(
+      { kind: 'email', targetID: 'msg_1', fallbackKey: 'a@b' },
+      signal,
+    );
     expect(resolved?.canonical_uri).toBe('outpost-item://email/msg_9?mid=a%40b');
     const post = calls.find((c) => c.path === '/api/v1/notes/resolve-item-link')!;
     expect(post.init.body).toEqual({ kind: 'email', target_id: 'msg_1', fallback_key: 'a@b' });
 
-    await expect(host.searchTasks!('T-1', signal)).resolves.toEqual([{ id: 'tsk_1', ref: 'T-12', title: 'Ship' }]);
-    expect(calls.find((c) => c.path === '/api/v1/search')!.init.params?.query).toMatchObject({ q: 'T-1', kinds: 'task' });
+    await expect(host.searchTasks!('T-1', signal)).resolves.toEqual([
+      { id: 'tsk_1', ref: 'T-12', title: 'Ship' },
+    ]);
+    expect(calls.find((c) => c.path === '/api/v1/search')!.init.params?.query).toMatchObject({
+      q: 'T-1',
+      kinds: 'task',
+    });
 
     const huge = await host.resolveAttachment!({ target: 'huge.png', syntax: 'wiki' }, signal);
     expect(huge?.image_data_url ?? null).toBeNull();
@@ -842,35 +1053,70 @@ describe('default mobile editor host', () => {
 });
 
 describe('opening a tapped Item Link', () => {
-  const base = { canonical_uri: 'outpost-item://email/msg_2', target_id: 'msg_2', title: 'Moved thread' };
+  const base = {
+    canonical_uri: 'outpost-item://email/msg_2',
+    target_id: 'msg_2',
+    title: 'Moved thread',
+  };
 
   it('follows the healed link, explains deleted and trashed items, and routes Notes and files to their screens', () => {
-    expect(planMobileItemLinkOpen({ ...base, kind: 'email', status: 'live' }, { kind: 'email' }, 'Old title')).toEqual({
+    expect(
+      planMobileItemLinkOpen(
+        { ...base, kind: 'email', status: 'live' },
+        { kind: 'email' },
+        'Old title',
+      ),
+    ).toEqual({
       kind: 'link',
       uri: 'outpost-item://email/msg_2',
       label: 'Moved thread',
     });
-    expect(planMobileItemLinkOpen({ ...base, kind: 'email', status: 'deleted', title: '' }, { kind: 'email' }, 'x')).toEqual({
+    expect(
+      planMobileItemLinkOpen(
+        { ...base, kind: 'email', status: 'deleted', title: '' },
+        { kind: 'email' },
+        'x',
+      ),
+    ).toEqual({
       kind: 'notice',
       message: 'This email was deleted.',
     });
-    expect(planMobileItemLinkOpen({ ...base, kind: 'task', status: 'trashed' }, { kind: 'task' }, 'x')).toMatchObject({
+    expect(
+      planMobileItemLinkOpen({ ...base, kind: 'task', status: 'trashed' }, { kind: 'task' }, 'x'),
+    ).toMatchObject({
       kind: 'link',
       status: 'trashed',
       message: 'This task is in the trash.',
     });
     expect(
-      planMobileItemLinkOpen({ ...base, kind: 'file', status: 'live', in_note_folder: true, target_id: 'nte_5' }, { kind: 'file' }, 'x'),
+      planMobileItemLinkOpen(
+        { ...base, kind: 'file', status: 'live', in_note_folder: true, target_id: 'nte_5' },
+        { kind: 'file' },
+        'x',
+      ),
     ).toEqual({ kind: 'note', id: 'nte_5', title: 'Moved thread' });
-    expect(planMobileItemLinkOpen({ ...base, kind: 'note', status: 'trashed' }, { kind: 'note' }, 'x')).toEqual({
+    expect(
+      planMobileItemLinkOpen({ ...base, kind: 'note', status: 'trashed' }, { kind: 'note' }, 'x'),
+    ).toEqual({
       kind: 'notice',
       message: 'This note is in the trash.',
     });
-    expect(planMobileItemLinkOpen({ ...base, kind: 'file', status: 'live', target_id: 'itm_3' }, { kind: 'file' }, 'x')).toMatchObject({
+    expect(
+      planMobileItemLinkOpen(
+        { ...base, kind: 'file', status: 'live', target_id: 'itm_3' },
+        { kind: 'file' },
+        'x',
+      ),
+    ).toMatchObject({
       kind: 'file',
       id: 'itm_3',
     });
-    expect(planUnresolvedItemLinkOpen({ kind: 'contact', targetID: 'cnt_1', rawURI: 'outpost-item://contact/cnt_1' }, 'Maya')).toEqual({
+    expect(
+      planUnresolvedItemLinkOpen(
+        { kind: 'contact', targetID: 'cnt_1', rawURI: 'outpost-item://contact/cnt_1' },
+        'Maya',
+      ),
+    ).toEqual({
       kind: 'link',
       uri: 'outpost-item://contact/cnt_1',
       label: 'Maya',
@@ -912,7 +1158,9 @@ describe('mobile Styled Markdown touch checkboxes (~22px visual in ~40x40px tap 
       parent,
     });
     try {
-      const lines = Array.from(view.dom.querySelectorAll<HTMLElement>('.cm-line.cm-styled-list-line'));
+      const lines = Array.from(
+        view.dom.querySelectorAll<HTMLElement>('.cm-line.cm-styled-list-line'),
+      );
       expect(lines).toHaveLength(2);
       expect(lines[0]!.getAttribute('style')).toContain('--cm-list-marker: 2.5em');
       expect(lines[1]!.getAttribute('style')).toContain('--cm-list-marker: 2.5em');

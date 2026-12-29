@@ -95,8 +95,7 @@ const ContactRowItem = memo(function ContactRowItem({
               marginVertical: 3,
               borderRadius: radii.md,
               borderWidth: 1,
-              borderColor:
-                selected || checked ? colors.selectionBorder : colors.borderHairline,
+              borderColor: selected || checked ? colors.selectionBorder : colors.borderHairline,
               backgroundColor:
                 selected || checked
                   ? colors.selectionBg
@@ -108,11 +107,7 @@ const ContactRowItem = memo(function ContactRowItem({
               borderBottomWidth: StyleSheet.hairlineWidth,
               borderBottomColor: colors.borderHairline,
               backgroundColor:
-                selected || checked
-                  ? colors.selectionBg
-                  : pressed
-                    ? colors.bgHover
-                    : 'transparent',
+                selected || checked ? colors.selectionBg : pressed ? colors.bgHover : 'transparent',
             },
       ]}
     >
@@ -181,10 +176,7 @@ const ContactRowItem = memo(function ContactRowItem({
             ) : null}
           </View>
           {subtitle ? (
-            <Text
-              numberOfLines={1}
-              style={[typography.caption, { color: colors.textSecondary }]}
-            >
+            <Text numberOfLines={1} style={[typography.caption, { color: colors.textSecondary }]}>
               {subtitle}
             </Text>
           ) : null}
@@ -550,7 +542,9 @@ export function ContactsListPane({
                 <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
                   No contacts yet
                 </Text>
-                <Text style={[typography.secondary, styles.emptyCopy, { color: colors.textSecondary }]}>
+                <Text
+                  style={[typography.secondary, styles.emptyCopy, { color: colors.textSecondary }]}
+                >
                   Contacts in this view will appear here once synced.
                 </Text>
               </View>

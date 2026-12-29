@@ -15,7 +15,14 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 
 import type { CapabilitySource } from '@/auth/capabilities';
@@ -230,8 +237,13 @@ interface PendingDriveConfirm {
   readonly resolve: (accepted: boolean) => void;
 }
 
-type TransferRequest = { readonly operation: 'move' | 'copy'; readonly items: readonly DriveItem[] };
-type NamePrompt = { readonly kind: 'rename'; readonly item: DriveItem } | { readonly kind: 'new-folder' };
+type TransferRequest = {
+  readonly operation: 'move' | 'copy';
+  readonly items: readonly DriveItem[];
+};
+type NamePrompt =
+  | { readonly kind: 'rename'; readonly item: DriveItem }
+  | { readonly kind: 'new-folder' };
 
 /** A live (not trashed) Drive item, for the Share Links feature check. */
 const LIVE_SHARE_TARGET = {} as const;
@@ -288,8 +300,10 @@ export function DriveScreen({
   const extensions = useDriveExtensions();
 
   const apiClient = apiClientProp !== undefined ? apiClientProp : (coreRuntime?.apiClient ?? null);
-  const isOffline = isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
-  const cacheStore = cacheStoreProp !== undefined ? cacheStoreProp : (mobileRuntime?.storage?.cache ?? null);
+  const isOffline =
+    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
+  const cacheStore =
+    cacheStoreProp !== undefined ? cacheStoreProp : (mobileRuntime?.storage?.cache ?? null);
   const durableStore =
     durableStoreProp !== undefined ? durableStoreProp : (mobileRuntime?.storage?.durable ?? null);
   const driveStagingStore =
@@ -310,16 +324,21 @@ export function DriveScreen({
   const defaultOfflineController = useDefaultAvailableOfflineController(
     availableOfflineProp === undefined ? durableStore : null,
   );
-  const offlineController = availableOfflineProp !== undefined ? availableOfflineProp : defaultOfflineController;
+  const offlineController =
+    availableOfflineProp !== undefined ? availableOfflineProp : defaultOfflineController;
   const transferManager =
-    transferManagerProp !== undefined ? transferManagerProp : (mobileRuntime?.driveTransferManager ?? null);
+    transferManagerProp !== undefined
+      ? transferManagerProp
+      : (mobileRuntime?.driveTransferManager ?? null);
   const queueEngine =
     queueEngineProp !== undefined ? queueEngineProp : (mobileRuntime?.queueEngine ?? null);
   const isWide = layout.paneCount === 2;
 
   // --- Drawer ---------------------------------------------------------------
   const drawerMode = resolveAppDrawerMode(layout.windowWidth, layout.isPhone);
-  const [drawerOpenByMode, setDrawerOpenByMode] = useState<Partial<Record<'overlay' | 'persistent', boolean>>>({});
+  const [drawerOpenByMode, setDrawerOpenByMode] = useState<
+    Partial<Record<'overlay' | 'persistent', boolean>>
+  >({});
   const drawerOpen = drawerOpenByMode[drawerMode] ?? drawerMode === 'persistent';
   const setDrawerOpen = useCallback(
     (next: boolean) => setDrawerOpenByMode((prev) => ({ ...prev, [drawerMode]: next })),
@@ -336,7 +355,9 @@ export function DriveScreen({
   const [prevRouteKey, setPrevRouteKey] = useState(routeKey);
   const scopeKey = driveScopeKey(scope);
 
-  const [sortByScope, setSortByScope] = useState<Readonly<Record<string, { sort: DriveSort; order: DriveOrder }>>>({});
+  const [sortByScope, setSortByScope] = useState<
+    Readonly<Record<string, { sort: DriveSort; order: DriveOrder }>>
+  >({});
   const { sort, order } = sortByScope[scopeKey] ?? defaultDriveSort(scope);
   const [layoutOverrides, setLayoutOverrides] = useState<Readonly<Record<string, DriveLayout>>>({});
 
@@ -540,7 +561,8 @@ export function DriveScreen({
   const prefs = prefsQuery.data ?? null;
   const showHidden = prefs?.show_hidden_files ?? false;
 
-  const listingView = scope.kind === 'recent' ? 'recent' : scope.kind === 'starred' ? 'starred' : 'folder';
+  const listingView =
+    scope.kind === 'recent' ? 'recent' : scope.kind === 'starred' ? 'starred' : 'folder';
   const listingQuery = useDriveListingQuery({
     apiClient,
     view: listingView,
@@ -562,7 +584,10 @@ export function DriveScreen({
     isOffline,
   });
   const trashQuery = useDriveTrashQuery(apiClient, scope.kind === 'trash');
-  const sharedQuery = useShareLinksQuery({ apiClient, enabled: scope.kind === 'shared' && !isOffline });
+  const sharedQuery = useShareLinksQuery({
+    apiClient,
+    enabled: scope.kind === 'shared' && !isOffline,
+  });
   // Share Links only carry a name and path: look up each shared item for size, star and tags.
   const sharedLinksByItem = useMemo(() => {
     const byItem = new Map<string, DriveItem>();
@@ -593,44 +618,71 @@ export function DriveScreen({
     enabled: scope.kind === 'offline' && offlineController !== null,
   });
 
-  const breadcrumbs = (scope.kind === 'folder' && listingQuery.data?.pages[0]?.breadcrumbs) || EMPTY_CRUMBS;
+  const breadcrumbs =
+    (scope.kind === 'folder' && listingQuery.data?.pages[0]?.breadcrumbs) || EMPTY_CRUMBS;
 
   const { items: rawItems, activeQuery } = useMemo(() => {
     switch (scope.kind) {
       case 'folder':
       case 'recent':
       case 'starred':
-        return { items: flattenDrivePages(listingQuery.data) as readonly DriveItem[], activeQuery: listingQuery };
+        return {
+          items: flattenDrivePages(listingQuery.data) as readonly DriveItem[],
+          activeQuery: listingQuery,
+        };
       case 'tag':
         return {
-          items: sortDriveItems(flattenDrivePages(taggedQuery.data), sort, order) as readonly DriveItem[],
+          items: sortDriveItems(
+            flattenDrivePages(taggedQuery.data),
+            sort,
+            order,
+          ) as readonly DriveItem[],
           activeQuery: taggedQuery,
         };
       case 'shared': {
         const rows = sharedItemsQuery.data ?? [...sharedLinksByItem.values()];
-        return { items: sortDriveItems(rows, sort, order) as readonly DriveItem[], activeQuery: sharedQuery };
+        return {
+          items: sortDriveItems(rows, sort, order) as readonly DriveItem[],
+          activeQuery: sharedQuery,
+        };
       }
       case 'offline':
-        return { items: sortDriveItems(offlineItemsQuery.data ?? [], sort, order) as readonly DriveItem[], activeQuery: offlineItemsQuery };
+        return {
+          items: sortDriveItems(offlineItemsQuery.data ?? [], sort, order) as readonly DriveItem[],
+          activeQuery: offlineItemsQuery,
+        };
       case 'trash':
         return { items: EMPTY_ITEMS, activeQuery: null };
     }
-  }, [listingQuery, offlineItemsQuery, order, scope.kind, sharedItemsQuery.data, sharedLinksByItem, sharedQuery, sort, taggedQuery]);
+  }, [
+    listingQuery,
+    offlineItemsQuery,
+    order,
+    scope.kind,
+    sharedItemsQuery.data,
+    sharedLinksByItem,
+    sharedQuery,
+    sort,
+    taggedQuery,
+  ]);
 
   const items = useMemo(
-    () =>
-      projectPendingDriveChanges(rawItems, scope, queueSnapshot.items, settlingOfflineTrashIds),
+    () => projectPendingDriveChanges(rawItems, scope, queueSnapshot.items, settlingOfflineTrashIds),
     [queueSnapshot.items, rawItems, scope, settlingOfflineTrashIds],
   );
 
   const itemsById = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
-  const selectedItems = useMemo(() => items.filter((item) => selectedIds.has(item.id)), [items, selectedIds]);
+  const selectedItems = useMemo(
+    () => items.filter((item) => selectedIds.has(item.id)),
+    [items, selectedIds],
+  );
 
   const currentLayout: DriveLayout =
     layoutOverrides[scopeKey] ??
     resolveDriveLayout({
       scope,
-      folderLayout: scope.kind === 'folder' ? listingQuery.data?.pages[0]?.folder_layout : undefined,
+      folderLayout:
+        scope.kind === 'folder' ? listingQuery.data?.pages[0]?.folder_layout : undefined,
       rootLayout: prefs?.drive_root_layout,
       fallback: prefs?.drive_layout,
       breadcrumbs,
@@ -704,7 +756,13 @@ export function DriveScreen({
     void refreshDrive().finally(() => {
       releaseSettlingIds(disappeared);
     });
-  }, [isOffline, pendingOfflineTrashIds, queueSnapshot.lastDrainAt, refreshDrive, releaseSettlingIds]);
+  }, [
+    isOffline,
+    pendingOfflineTrashIds,
+    queueSnapshot.lastDrainAt,
+    refreshDrive,
+    releaseSettlingIds,
+  ]);
 
   const clearSelection = useCallback(() => {
     setSelectionMode(false);
@@ -727,7 +785,10 @@ export function DriveScreen({
 
   const requireOnline = useCallback((): OutpostApiClient | null => {
     if (!apiClient || isOffline) {
-      showToast({ message: `${NEEDS_CONNECTION}. Try again when you’re back online.`, tone: 'error' });
+      showToast({
+        message: `${NEEDS_CONNECTION}. Try again when you’re back online.`,
+        tone: 'error',
+      });
       return null;
     }
     return apiClient;
@@ -939,7 +1000,12 @@ export function DriveScreen({
       }
       const targetIds = new Set(targets.map((item) => item.id));
       try {
-        await setDriveStars(client, targets.map((item) => item.id), starred, showHidden);
+        await setDriveStars(
+          client,
+          targets.map((item) => item.id),
+          starred,
+          showHidden,
+        );
         setPreview((prev) =>
           prev && targetIds.has(prev.item.id)
             ? {
@@ -976,8 +1042,7 @@ export function DriveScreen({
           : isLocalDriveId(namePrompt.item.id) ||
             pendingItems.some(
               (row) =>
-                row.entityType === 'drive' &&
-                row.itemKey === driveItemQueueKey(namePrompt.item.id),
+                row.entityType === 'drive' && row.itemKey === driveItemQueueKey(namePrompt.item.id),
             ));
 
       if (mustQueueName) {
@@ -1000,9 +1065,7 @@ export function DriveScreen({
             );
             setNamePrompt(null);
             showToast({
-              message: isOffline
-                ? `Created folder “${name}” · Offline`
-                : `Queued folder “${name}”`,
+              message: isOffline ? `Created folder “${name}” · Offline` : `Queued folder “${name}”`,
             });
           } catch (error) {
             setNameError(driveErrorMessage(error, 'Could not queue new folder.'));
@@ -1032,7 +1095,9 @@ export function DriveScreen({
               parentId: namePrompt.item.parent_id ?? null,
               expectedWriteEtag: namePrompt.item.write_etag ?? null,
               baseContentSha256: namePrompt.item.content_sha256 ?? null,
-              ...(effectiveCapabilities !== undefined ? { capabilities: effectiveCapabilities } : {}),
+              ...(effectiveCapabilities !== undefined
+                ? { capabilities: effectiveCapabilities }
+                : {}),
             },
             durableStore ?? undefined,
             driveStagingStore ?? undefined,
@@ -1129,7 +1194,9 @@ export function DriveScreen({
                 destinationId,
                 expectedWriteEtag: item.write_etag ?? null,
                 baseContentSha256: item.content_sha256 ?? null,
-                ...(effectiveCapabilities !== undefined ? { capabilities: effectiveCapabilities } : {}),
+                ...(effectiveCapabilities !== undefined
+                  ? { capabilities: effectiveCapabilities }
+                  : {}),
               },
               driveStagingStore ?? undefined,
             );
@@ -1218,7 +1285,9 @@ export function DriveScreen({
         void queryClient.invalidateQueries({ queryKey: tagsQueryKeys.all });
       } catch (error) {
         // Undo the checkmark and close the picker so the error toast is visible.
-        setTagDraft((prev) => (nextSelected ? prev.filter((entry) => entry !== tag) : [...prev, tag]));
+        setTagDraft((prev) =>
+          nextSelected ? prev.filter((entry) => entry !== tag) : [...prev, tag],
+        );
         setTagTargets(null);
         showError(error, 'Could not update tags.');
         await refreshDrive();
@@ -1240,7 +1309,10 @@ export function DriveScreen({
 
   const selectOrder = useCallback(
     (next: DriveOrder) => {
-      setSortByScope((prev) => ({ ...prev, [scopeKey]: { sort: (prev[scopeKey] ?? defaultDriveSort(scope)).sort, order: next } }));
+      setSortByScope((prev) => ({
+        ...prev,
+        [scopeKey]: { sort: (prev[scopeKey] ?? defaultDriveSort(scope)).sort, order: next },
+      }));
     },
     [scope, scopeKey],
   );
@@ -1262,7 +1334,9 @@ export function DriveScreen({
       try {
         if (scope.folderId) {
           await setDriveFolderLayout(client, scope.folderId, next, showHidden);
-          await queryClient.invalidateQueries({ queryKey: ['drive', 'listing', 'folder', scope.folderId] });
+          await queryClient.invalidateQueries({
+            queryKey: ['drive', 'listing', 'folder', scope.folderId],
+          });
         } else {
           await patchDrivePreferences(client, queryClient, { drive_root_layout: next });
         }
@@ -1308,7 +1382,11 @@ export function DriveScreen({
 
   // --- Trash view actions ---------------------------------------------------
   const runTrashAction = useCallback(
-    async (id: string | null, run: (client: OutpostApiClient) => Promise<{ kind: 'done' } | { kind: 'job'; jobId: string }>, doneMessage: string) => {
+    async (
+      id: string | null,
+      run: (client: OutpostApiClient) => Promise<{ kind: 'done' } | { kind: 'job'; jobId: string }>,
+      doneMessage: string,
+    ) => {
       const client = requireOnline();
       if (!client) {
         return;
@@ -1353,7 +1431,11 @@ export function DriveScreen({
         confirmLabel: 'Delete permanently',
       });
       if (ok) {
-        await runTrashAction(item.id, (client) => deleteDriveTrashItem(client, item.id), `Deleted “${name}” permanently`);
+        await runTrashAction(
+          item.id,
+          (client) => deleteDriveTrashItem(client, item.id),
+          `Deleted “${name}” permanently`,
+        );
       }
     },
     [runConfirmDestructive, runTrashAction],
@@ -1371,10 +1453,17 @@ export function DriveScreen({
   }, [runConfirmDestructive, runTrashAction]);
 
   // --- Shell header ---------------------------------------------------------
-  const handleToggleDrawer = useCallback(() => setDrawerOpen(!drawerOpen), [drawerOpen, setDrawerOpen]);
+  const handleToggleDrawer = useCallback(
+    () => setDrawerOpen(!drawerOpen),
+    [drawerOpen, setDrawerOpen],
+  );
   const newButton = useMemo(
     () => (
-      <ShellHeaderNewButton testID="drive-new-button" accessibilityLabel="New in Drive" onPress={() => setNewMenuOpen(true)} />
+      <ShellHeaderNewButton
+        testID="drive-new-button"
+        accessibilityLabel="New in Drive"
+        onPress={() => setNewMenuOpen(true)}
+      />
     ),
     [],
   );
@@ -1440,7 +1529,15 @@ export function DriveScreen({
     const moveDisabledForItem = isOffline && !canMoveOffline;
     const trashDisabledForItem = isOffline && !canTrashOffline;
     const actions: DriveSheetAction[] = [
-      { key: 'details', label: 'Details', icon: (c) => <Info size={18} color={c} />, onPress: () => { close(); openDetails(item); } },
+      {
+        key: 'details',
+        label: 'Details',
+        icon: (c) => <Info size={18} color={c} />,
+        onPress: () => {
+          close();
+          openDetails(item);
+        },
+      },
     ];
     if (item.kind === 'file') {
       actions.push({
@@ -1448,7 +1545,10 @@ export function DriveScreen({
         label: 'Share file…',
         icon: (c) => <Share2 size={18} color={c} />,
         disabled: fileShare.busy,
-        onPress: () => { close(); void fileShare.shareFile(item); },
+        onPress: () => {
+          close();
+          void fileShare.shareFile(item);
+        },
       });
     }
     if (sharingAvailable) {
@@ -1458,7 +1558,10 @@ export function DriveScreen({
         icon: (c) => <Link2 size={18} color={c} />,
         disabled: isOffline,
         hint: offlineHint,
-        onPress: () => { close(); setShareTarget({ id: item.id, name: item.name }); },
+        onPress: () => {
+          close();
+          setShareTarget({ id: item.id, name: item.name });
+        },
       });
     }
     if (canAddToTasks(item)) {
@@ -1466,7 +1569,10 @@ export function DriveScreen({
         key: 'add-to-tasks',
         label: 'Add to Tasks',
         icon: (c) => <ListPlus size={18} color={c} />,
-        onPress: () => { close(); setAddToTasksTarget({ kind: 'file', id: item.id, title: item.name }); },
+        onPress: () => {
+          close();
+          setAddToTasksTarget({ kind: 'file', id: item.id, title: item.name });
+        },
       });
     }
     actions.push(
@@ -1474,7 +1580,10 @@ export function DriveScreen({
         key: 'offline',
         label: marked ? 'Remove from Offline' : 'Make available offline',
         icon: (c) => <ArrowDownToLine size={18} color={c} />,
-        onPress: () => { close(); void toggleAvailableOffline(item); },
+        onPress: () => {
+          close();
+          void toggleAvailableOffline(item);
+        },
       },
       {
         key: 'rename',
@@ -1482,7 +1591,11 @@ export function DriveScreen({
         icon: (c) => <Pencil size={18} color={c} />,
         disabled: renameDisabledForItem,
         hint: renameDisabledForItem ? structuralOfflineHint : null,
-        onPress: () => { close(); setNameError(null); setNamePrompt({ kind: 'rename', item }); },
+        onPress: () => {
+          close();
+          setNameError(null);
+          setNamePrompt({ kind: 'rename', item });
+        },
       },
       {
         key: 'move',
@@ -1490,7 +1603,11 @@ export function DriveScreen({
         icon: (c) => <FolderInput size={18} color={c} />,
         disabled: moveDisabledForItem,
         hint: moveDisabledForItem ? structuralOfflineHint : null,
-        onPress: () => { close(); setTransferError(null); setTransfer({ operation: 'move', items: [item] }); },
+        onPress: () => {
+          close();
+          setTransferError(null);
+          setTransfer({ operation: 'move', items: [item] });
+        },
       },
       {
         key: 'copy',
@@ -1498,15 +1615,23 @@ export function DriveScreen({
         icon: (c) => <Copy size={18} color={c} />,
         disabled: isOffline,
         hint: offlineHint,
-        onPress: () => { close(); setTransferError(null); setTransfer({ operation: 'copy', items: [item] }); },
+        onPress: () => {
+          close();
+          setTransferError(null);
+          setTransfer({ operation: 'copy', items: [item] });
+        },
       },
       {
         key: 'star',
         label: item.starred ? 'Unstar' : 'Star',
-        icon: (c) => (item.starred ? <StarOff size={18} color={c} /> : <Star size={18} color={c} />),
+        icon: (c) =>
+          item.starred ? <StarOff size={18} color={c} /> : <Star size={18} color={c} />,
         disabled: isOffline,
         hint: offlineHint,
-        onPress: () => { close(); void toggleStar([item], !item.starred); },
+        onPress: () => {
+          close();
+          void toggleStar([item], !item.starred);
+        },
       },
       {
         key: 'tag',
@@ -1514,7 +1639,10 @@ export function DriveScreen({
         icon: (c) => <Tag size={18} color={c} />,
         disabled: isOffline,
         hint: offlineHint,
-        onPress: () => { close(); openTagPicker([item]); },
+        onPress: () => {
+          close();
+          openTagPicker([item]);
+        },
       },
       {
         key: 'trash',
@@ -1523,7 +1651,10 @@ export function DriveScreen({
         icon: (c) => <Trash2 size={18} color={c} />,
         disabled: trashDisabledForItem,
         hint: trashDisabledForItem ? structuralOfflineHint : null,
-        onPress: () => { close(); void moveToTrash([item]); },
+        onPress: () => {
+          close();
+          void moveToTrash([item]);
+        },
       },
     );
     return actions;
@@ -1662,15 +1793,22 @@ export function DriveScreen({
         icon: (c) => <FolderPlus size={18} color={c} />,
         disabled: newFolderDisabled,
         hint: newFolderDisabled ? offlineHint : null,
-        onPress: () => { setNewMenuOpen(false); setNameError(null); setNamePrompt({ kind: 'new-folder' }); },
+        onPress: () => {
+          setNewMenuOpen(false);
+          setNameError(null);
+          setNamePrompt({ kind: 'new-folder' });
+        },
       },
     ];
   }, [canCreateFolderOffline, extensions, isOffline, offlineHint, scope]);
 
   // --- Rendering ------------------------------------------------------------
-  const activeError = activeQuery?.error && items.length === 0 ? driveErrorMessage(activeQuery.error) : null;
+  const activeError =
+    activeQuery?.error && items.length === 0 ? driveErrorMessage(activeQuery.error) : null;
   const isLoadingItems =
-    scope.kind === 'shared' && isOffline ? false : Boolean(activeQuery?.isLoading) && items.length === 0;
+    scope.kind === 'shared' && isOffline
+      ? false
+      : Boolean(activeQuery?.isLoading) && items.length === 0;
   const emptyMessage =
     scope.kind === 'offline'
       ? 'Nothing is available offline yet. Swipe right on a file or folder to keep it on this device.'
@@ -1741,7 +1879,9 @@ export function DriveScreen({
       isLoading={isLoadingItems}
       errorMessage={activeError}
       emptyMessage={emptyMessage}
-      hasMore={Boolean(infiniteQuery && 'hasNextPage' in infiniteQuery && infiniteQuery.hasNextPage)}
+      hasMore={Boolean(
+        infiniteQuery && 'hasNextPage' in infiniteQuery && infiniteQuery.hasNextPage,
+      )}
       refreshing={pullToRefresh.refreshing}
       refreshControl={pullToRefresh.refreshControl}
       markedIds={offlineMarks.markedIds}
@@ -1766,22 +1906,40 @@ export function DriveScreen({
             busy={busy}
             onClear={clearSelection}
             onSelectAll={() => setSelectedIds(new Set(items.map((item) => item.id)))}
-            onMove={() => { setTransferError(null); setTransfer({ operation: 'move', items: selectedItems }); }}
-            onCopy={() => { setTransferError(null); setTransfer({ operation: 'copy', items: selectedItems }); }}
+            onMove={() => {
+              setTransferError(null);
+              setTransfer({ operation: 'move', items: selectedItems });
+            }}
+            onCopy={() => {
+              setTransferError(null);
+              setTransfer({ operation: 'copy', items: selectedItems });
+            }}
             onToggleStar={() => void toggleStar(selectedItems, bulkPlan.starTarget)}
             onTag={() => openTagPicker(selectedItems)}
-            onToggleAvailableOffline={() => void toggleAvailableOfflineBulk(selectedItems, bulkPlan.offlineTarget)}
-            onRename={(item) => { setNameError(null); setNamePrompt({ kind: 'rename', item }); }}
+            onToggleAvailableOffline={() =>
+              void toggleAvailableOfflineBulk(selectedItems, bulkPlan.offlineTarget)
+            }
+            onRename={(item) => {
+              setNameError(null);
+              setNamePrompt({ kind: 'rename', item });
+            }}
             onShareFile={(item) => void fileShare.shareFile(item)}
             onShareLink={(item) => setShareTarget({ id: item.id, name: item.name })}
             onDetails={(item) => openDetails(item)}
-            onAddToTasks={(item) => setAddToTasksTarget({ kind: 'file', id: item.id, title: item.name })}
+            onAddToTasks={(item) =>
+              setAddToTasksTarget({ kind: 'file', id: item.id, title: item.name })
+            }
             onTrash={() => void moveToTrash(selectedItems)}
           />
         ) : null
       }
       onLoadMore={() => {
-        if (infiniteQuery && 'fetchNextPage' in infiniteQuery && infiniteQuery.hasNextPage && !infiniteQuery.isFetchingNextPage) {
+        if (
+          infiniteQuery &&
+          'fetchNextPage' in infiniteQuery &&
+          infiniteQuery.hasNextPage &&
+          !infiniteQuery.isFetchingNextPage
+        ) {
           void infiniteQuery.fetchNextPage();
         }
       }}
@@ -1833,7 +1991,11 @@ export function DriveScreen({
       browser={browser}
       details={
         detailsPanelOpen ? (
-          <DriveDetailsPanel {...detailsCommon} item={detailsItem} onClose={() => setDetailsPanelOpen(false)} />
+          <DriveDetailsPanel
+            {...detailsCommon}
+            item={detailsItem}
+            onClose={() => setDetailsPanelOpen(false)}
+          />
         ) : null
       }
     />
@@ -1846,7 +2008,14 @@ export function DriveScreen({
       {!inShellHeader ? (
         <View
           testID="drive-standalone-header"
-          style={[styles.standaloneHeader, { backgroundColor: colors.bgChrome, borderBottomColor: colors.borderHairline, paddingHorizontal: spacing.sm }]}
+          style={[
+            styles.standaloneHeader,
+            {
+              backgroundColor: colors.bgChrome,
+              borderBottomColor: colors.borderHairline,
+              paddingHorizontal: spacing.sm,
+            },
+          ]}
         >
           <View style={styles.flex}>
             <AppDrawerTitleTrigger
@@ -1936,7 +2105,11 @@ export function DriveScreen({
       />
       <DriveFolderPickerSheet
         visible={transfer !== null}
-        title={transfer ? `${transfer.operation === 'move' ? 'Move' : 'Copy'} ${selectionLabel(transfer.items)}` : ''}
+        title={
+          transfer
+            ? `${transfer.operation === 'move' ? 'Move' : 'Copy'} ${selectionLabel(transfer.items)}`
+            : ''
+        }
         confirmLabel={transfer?.operation === 'copy' ? 'Copy' : 'Move'}
         apiClient={apiClient}
         cacheStore={cacheStore}
@@ -2049,7 +2222,13 @@ export function DriveScreen({
  * style (Inset & Cards: two sheets; Inset & Flat: one sheet split by a hairline; Flat
  * Architectural: full-bleed panes split by a hairline).
  */
-function DriveWideFrame({ browser, details }: { readonly browser: React.ReactNode; readonly details: React.ReactNode | null }) {
+function DriveWideFrame({
+  browser,
+  details,
+}: {
+  readonly browser: React.ReactNode;
+  readonly details: React.ReactNode | null;
+}) {
   const { theme, effectiveSurface } = useTheme();
   const { colors } = theme;
 

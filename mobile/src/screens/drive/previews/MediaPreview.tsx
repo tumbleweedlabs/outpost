@@ -1,16 +1,33 @@
 import { useEvent } from 'expo';
-import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus, type AudioSource } from 'expo-audio';
+import {
+  setAudioModeAsync,
+  useAudioPlayer,
+  useAudioPlayerStatus,
+  type AudioSource,
+} from 'expo-audio';
 import { useVideoPlayer, VideoView, type VideoSource } from 'expo-video';
 import { FileVideo, Music, Pause, Play, RotateCcw, RotateCw, WifiOff } from 'lucide-react-native';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
+import {
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type GestureResponderEvent,
+  type LayoutChangeEvent,
+} from 'react-native';
 
 import { useTheme } from '@/theme';
 
 import type { DriveItem } from '../drive-logic';
 import type { DrivePreviewRenderProps } from '../preview-host';
 import { DrivePreviewNeedsConnectionError, type DriveMediaSource } from './drive-file-source';
-import { describePreviewError, useDriveMediaSource, useDrivePreviewMetadata, useDriveShare } from './preview-hooks';
+import {
+  describePreviewError,
+  useDriveMediaSource,
+  useDrivePreviewMetadata,
+  useDriveShare,
+} from './preview-hooks';
 import { useDrivePreviewEnv } from './preview-env';
 import type { DrivePreviewMetadata } from './preview-kind';
 import { PreviewButton, PreviewFrame, PreviewMessage } from './PreviewFrame';
@@ -27,12 +44,18 @@ export function formatPlaybackTime(seconds: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
 }
 
-function toPlayerSource(source: DriveMediaSource): { uri: string; headers?: Record<string, string> } {
+function toPlayerSource(source: DriveMediaSource): {
+  uri: string;
+  headers?: Record<string, string>;
+} {
   return source.local ? { uri: source.uri } : { uri: source.uri, headers: source.headers };
 }
 
 /** Lock-screen title: the file's own tags first, then the file name without its extension. */
-export function audioLockScreenMetadata(item: Pick<DriveItem, 'name'>, metadata?: Pick<DrivePreviewMetadata, 'audio'> | null) {
+export function audioLockScreenMetadata(
+  item: Pick<DriveItem, 'name'>,
+  metadata?: Pick<DrivePreviewMetadata, 'audio'> | null,
+) {
   const fallbackTitle = item.name.replace(/\.[^.]+$/u, '') || item.name;
   return {
     title: metadata?.audio?.title?.trim() || fallbackTitle,
@@ -54,7 +77,10 @@ function VideoStage({ source }: { readonly source: DriveMediaSource }) {
         testID="drive-video-error"
         icon={<FileVideo size={44} color="#ffffff" strokeWidth={1.4} />}
         title="Couldn’t play this video"
-        detail={error?.message ?? 'This device may not support its format. Share it to another app to play it.'}
+        detail={
+          error?.message ??
+          'This device may not support its format. Share it to another app to play it.'
+        }
       />
     );
   }
@@ -71,7 +97,15 @@ function VideoStage({ source }: { readonly source: DriveMediaSource }) {
   );
 }
 
-function AudioStage({ source, item, metadata }: { readonly source: DriveMediaSource; readonly item: DriveItem; readonly metadata?: DrivePreviewMetadata }) {
+function AudioStage({
+  source,
+  item,
+  metadata,
+}: {
+  readonly source: DriveMediaSource;
+  readonly item: DriveItem;
+  readonly metadata?: DrivePreviewMetadata;
+}) {
   const { theme } = useTheme();
   const { colors, radii, spacing, typography } = theme;
   const playerSource = useMemo<AudioSource>(() => toPlayerSource(source), [source]);
@@ -98,7 +132,10 @@ function AudioStage({ source, item, metadata }: { readonly source: DriveMediaSou
       .catch(() => undefined)
       .then(() => {
         if (!active) return;
-        player.setActiveForLockScreen(true, lockScreenRef.current, { showSeekBackward: true, showSeekForward: true });
+        player.setActiveForLockScreen(true, lockScreenRef.current, {
+          showSeekBackward: true,
+          showSeekForward: true,
+        });
         player.play();
       });
     return () => {
@@ -151,7 +188,13 @@ function AudioStage({ source, item, metadata }: { readonly source: DriveMediaSou
     }
   };
 
-  const control = (id: string, label: string, icon: React.ReactNode, onPress: () => void, large = false) => (
+  const control = (
+    id: string,
+    label: string,
+    icon: React.ReactNode,
+    onPress: () => void,
+    large = false,
+  ) => (
     <Pressable
       testID={`drive-audio-${id}`}
       onPress={onPress}
@@ -162,7 +205,13 @@ function AudioStage({ source, item, metadata }: { readonly source: DriveMediaSou
         large ? styles.playButton : styles.skipButton,
         {
           borderRadius: radii.pill,
-          backgroundColor: large ? (pressed ? colors.accentHover : colors.accent) : pressed ? colors.bgHover : 'transparent',
+          backgroundColor: large
+            ? pressed
+              ? colors.accentHover
+              : colors.accent
+            : pressed
+              ? colors.bgHover
+              : 'transparent',
         },
       ]}
     >
@@ -171,16 +220,34 @@ function AudioStage({ source, item, metadata }: { readonly source: DriveMediaSou
   );
 
   return (
-    <View testID="drive-audio-player" style={[styles.audio, { padding: spacing.xl, gap: spacing.lg }]}>
-      <View style={[styles.cover, { borderRadius: radii.md, backgroundColor: colors.bgSubtle, borderColor: colors.borderHairline }]}>
+    <View
+      testID="drive-audio-player"
+      style={[styles.audio, { padding: spacing.xl, gap: spacing.lg }]}
+    >
+      <View
+        style={[
+          styles.cover,
+          {
+            borderRadius: radii.md,
+            backgroundColor: colors.bgSubtle,
+            borderColor: colors.borderHairline,
+          },
+        ]}
+      >
         <Music size={72} color={colors.textMuted} strokeWidth={1.2} />
       </View>
       <View style={styles.audioText}>
-        <Text numberOfLines={2} style={[typography.heading, styles.center, { color: colors.textPrimary }]}>
+        <Text
+          numberOfLines={2}
+          style={[typography.heading, styles.center, { color: colors.textPrimary }]}
+        >
           {lockScreen.title}
         </Text>
         {lockScreen.artist ? (
-          <Text numberOfLines={1} style={[typography.secondary, styles.center, { color: colors.textSecondary }]}>
+          <Text
+            numberOfLines={1}
+            style={[typography.secondary, styles.center, { color: colors.textSecondary }]}
+          >
             {lockScreen.artist}
           </Text>
         ) : null}
@@ -190,36 +257,72 @@ function AudioStage({ source, item, metadata }: { readonly source: DriveMediaSou
           testID="drive-audio-track"
           accessibilityRole="adjustable"
           accessibilityLabel="Playback position"
-          accessibilityValue={{ min: 0, max: Math.round(duration), now: Math.round(status.currentTime) }}
+          accessibilityValue={{
+            min: 0,
+            max: Math.round(duration),
+            now: Math.round(status.currentTime),
+          }}
           accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
           onAccessibilityAction={(event) =>
-            seekTo(status.currentTime + (event.nativeEvent.actionName === 'increment' ? AUDIO_SKIP_SECONDS : -AUDIO_SKIP_SECONDS))
+            seekTo(
+              status.currentTime +
+                (event.nativeEvent.actionName === 'increment'
+                  ? AUDIO_SKIP_SECONDS
+                  : -AUDIO_SKIP_SECONDS),
+            )
           }
           onLayout={(event: LayoutChangeEvent) => setTrackWidth(event.nativeEvent.layout.width)}
           onPress={onTrackPress}
           style={styles.trackHit}
         >
-          <View style={[styles.track, { backgroundColor: colors.borderHairline, borderRadius: radii.pill }]}>
-            <View style={[styles.trackFill, { width: `${progress * 100}%`, backgroundColor: colors.accent, borderRadius: radii.pill }]} />
+          <View
+            style={[
+              styles.track,
+              { backgroundColor: colors.borderHairline, borderRadius: radii.pill },
+            ]}
+          >
+            <View
+              style={[
+                styles.trackFill,
+                {
+                  width: `${progress * 100}%`,
+                  backgroundColor: colors.accent,
+                  borderRadius: radii.pill,
+                },
+              ]}
+            />
           </View>
         </Pressable>
         <View style={styles.times}>
-          <Text testID="drive-audio-elapsed" style={[typography.caption, { color: colors.textMuted }]}>
+          <Text
+            testID="drive-audio-elapsed"
+            style={[typography.caption, { color: colors.textMuted }]}
+          >
             {formatPlaybackTime(status.currentTime)}
           </Text>
-          <Text testID="drive-audio-duration" style={[typography.caption, { color: colors.textMuted }]}>
+          <Text
+            testID="drive-audio-duration"
+            style={[typography.caption, { color: colors.textMuted }]}
+          >
             {duration > 0 ? formatPlaybackTime(duration) : '–:––'}
           </Text>
         </View>
       </View>
       <View style={[styles.controls, { gap: spacing.xl }]}>
-        {control('back', `Back ${AUDIO_SKIP_SECONDS} seconds`, <RotateCcw size={26} color={colors.textPrimary} />, () =>
-          seekTo(status.currentTime - AUDIO_SKIP_SECONDS),
+        {control(
+          'back',
+          `Back ${AUDIO_SKIP_SECONDS} seconds`,
+          <RotateCcw size={26} color={colors.textPrimary} />,
+          () => seekTo(status.currentTime - AUDIO_SKIP_SECONDS),
         )}
         {control(
           'toggle',
           status.playing ? 'Pause' : 'Play',
-          status.playing ? <Pause size={30} color={colors.accentFg} /> : <Play size={30} color={colors.accentFg} />,
+          status.playing ? (
+            <Pause size={30} color={colors.accentFg} />
+          ) : (
+            <Play size={30} color={colors.accentFg} />
+          ),
           () => {
             if (status.playing) {
               player.pause();
@@ -232,8 +335,11 @@ function AudioStage({ source, item, metadata }: { readonly source: DriveMediaSou
           },
           true,
         )}
-        {control('forward', `Forward ${AUDIO_SKIP_SECONDS} seconds`, <RotateCw size={26} color={colors.textPrimary} />, () =>
-          seekTo(status.currentTime + AUDIO_SKIP_SECONDS),
+        {control(
+          'forward',
+          `Forward ${AUDIO_SKIP_SECONDS} seconds`,
+          <RotateCw size={26} color={colors.textPrimary} />,
+          () => seekTo(status.currentTime + AUDIO_SKIP_SECONDS),
         )}
       </View>
     </View>
@@ -275,7 +381,9 @@ export function MediaPreview({
         icon={offline ? <WifiOff size={44} color={muted} strokeWidth={1.4} /> : undefined}
         title={offline ? 'Not saved on this device' : 'Couldn’t play this file'}
         detail={describePreviewError(media.query.error)}
-        actions={<PreviewButton label="Try again" onPress={media.retry} testID="drive-media-retry" />}
+        actions={
+          <PreviewButton label="Try again" onPress={media.retry} testID="drive-media-retry" />
+        }
       />
     );
   } else if (!source) {

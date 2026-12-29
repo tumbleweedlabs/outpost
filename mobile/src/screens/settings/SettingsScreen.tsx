@@ -22,10 +22,7 @@ import {
   takePendingSettingsSectionRequest,
   UserAvatar,
 } from '@/navigation';
-import {
-  DevSyncDiagnosticsScreen,
-  isDevDiagnosticsEnabled,
-} from '@/screens/dev-diagnostics';
+import { DevSyncDiagnosticsScreen, isDevDiagnosticsEnabled } from '@/screens/dev-diagnostics';
 import {
   HairlineDivider,
   SurfaceCard,
@@ -193,9 +190,7 @@ export function SettingsScreen({
   }, []);
 
   const activeSection: SettingsSectionId =
-    selectedSection === 'dev-diagnostics' && !showDevDiagnostics
-      ? 'appearance'
-      : selectedSection;
+    selectedSection === 'dev-diagnostics' && !showDevDiagnostics ? 'appearance' : selectedSection;
 
   const authState = coreRuntime?.authSession.state;
   const userProfile = mobileRuntime?.userProfile;
@@ -224,18 +219,11 @@ export function SettingsScreen({
     <View testID="settings-profile-header" style={styles.profileHeaderWrap}>
       <SurfaceCard style={{ backgroundColor: colors.bgSidebar }}>
         <View style={[styles.profileRow, { gap: spacing.md }]}>
-          <UserAvatar
-            displayName={displayName}
-            photoEtag={userProfile?.photoEtag}
-            size={44}
-          />
+          <UserAvatar displayName={displayName} photoEtag={userProfile?.photoEtag} size={44} />
 
           <View style={styles.profileCopy}>
             <View style={styles.profileNameRow}>
-              <Text
-                numberOfLines={1}
-                style={[typography.heading, { color: colors.textPrimary }]}
-              >
+              <Text numberOfLines={1} style={[typography.heading, { color: colors.textPrimary }]}>
                 {displayName}
               </Text>
               {isAdmin ? (
@@ -260,10 +248,7 @@ export function SettingsScreen({
                 {email}
               </Text>
             ) : null}
-            <Text
-              numberOfLines={1}
-              style={[typography.monoSmall, { color: colors.textMuted }]}
-            >
+            <Text numberOfLines={1} style={[typography.monoSmall, { color: colors.textMuted }]}>
               {instanceLabel}
             </Text>
           </View>

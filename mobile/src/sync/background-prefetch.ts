@@ -1,10 +1,6 @@
 import type { Query, QueryClient, QueryKey } from '@tanstack/react-query';
 
-import {
-  createDiskFullGuard,
-  isDiskFullError,
-  type DiskFullGuard,
-} from '../storage/bulk-cache';
+import { createDiskFullGuard, isDiskFullError, type DiskFullGuard } from '../storage/bulk-cache';
 
 /**
  * Background read prefetch runner (Spec #1132, #1158, #1276, #1322, #1326).
@@ -106,47 +102,35 @@ export interface RunBackgroundReadPrefetchOptions {
    * Calendar background prefetch (calendars list + ±1y occurrences in `cache.db`),
    * running even when the Calendar tab was never visited (#1326).
    */
-  readonly prefetchCalendar?: (
-    ctx: PrefetchPillarContext,
-  ) => Promise<PrefetchPillarOutcome | void>;
+  readonly prefetchCalendar?: (ctx: PrefetchPillarContext) => Promise<PrefetchPillarOutcome | void>;
   /**
    * Contacts background prefetch (`Address Book`s, `Contact Group`s, and contact
    * list metadata in `cache.db`), running even when Contacts was never visited (#1326).
    */
-  readonly prefetchContacts?: (
-    ctx: PrefetchPillarContext,
-  ) => Promise<PrefetchPillarOutcome | void>;
+  readonly prefetchContacts?: (ctx: PrefetchPillarContext) => Promise<PrefetchPillarOutcome | void>;
   /**
    * Tasks background prefetch (`Stage`s, Today, Upcoming, All Tasks `view=board`,
    * and archived Tasks `view=archive` page 1), running even when Tasks was never visited (#1326).
    */
-  readonly prefetchTasks?: (
-    ctx: PrefetchPillarContext,
-  ) => Promise<PrefetchPillarOutcome | void>;
+  readonly prefetchTasks?: (ctx: PrefetchPillarContext) => Promise<PrefetchPillarOutcome | void>;
   /**
    * Drive full-tree metadata background prefetch (`drive_recursive_list` + delta replay
    * or capped-concurrency BFS fallback, plus Recent & Starred), running even when Drive
    * was never visited (#1327). Never downloads file bytes beyond `Available Offline`.
    */
-  readonly prefetchDrive?: (
-    ctx: PrefetchPillarContext,
-  ) => Promise<PrefetchPillarOutcome | void>;
+  readonly prefetchDrive?: (ctx: PrefetchPillarContext) => Promise<PrefetchPillarOutcome | void>;
   /**
    * Notes background prefetch (folder tree, Notes list page 1, tags, `Scratchpad`,
    * and offline Markdown bodies up to the 500 MiB least-recently-opened cap),
    * running even when Notes was never visited (#1331).
    */
-  readonly prefetchNotes?: (
-    ctx: PrefetchPillarContext,
-  ) => Promise<PrefetchPillarOutcome | void>;
+  readonly prefetchNotes?: (ctx: PrefetchPillarContext) => Promise<PrefetchPillarOutcome | void>;
   /**
    * All-account Mail background prefetch (folders, counts, newest Inbox, and
    * up to 1-year JSON + `load_remote=false` safe HTML in `cache.db`), running
    * even when the Mail tab was never visited in this session (#1322).
    */
-  readonly prefetchMail?: (
-    ctx: PrefetchMailContext,
-  ) => Promise<PrefetchMailOutcome | void>;
+  readonly prefetchMail?: (ctx: PrefetchMailContext) => Promise<PrefetchMailOutcome | void>;
   /**
    * Fetch code for a target query by key. Used for screens restored from
    * `cache.db` that have not been opened in this run (no fetch function yet), and
@@ -189,25 +173,23 @@ export async function runBackgroundReadPrefetch(
   // Run fast non-Mail targets (Calendar, Contacts, Tasks, Scratchpad, Notes text)
   // BEFORE multi-month Mail backfill so a long Mail backfill can never starve
   // other Apps when the OS ends the background wakeup.
-  const targets = queryClient
-    .getQueryCache()
-    .findAll({
-      predicate: (query: Query) => {
-        if (options.prefetchMail && query.queryKey[0] === 'mail') {
-          return false;
-        }
-        if (options.prefetchCalendar && query.queryKey[0] === 'calendar') {
-          return false;
-        }
-        if (options.prefetchTasks && query.queryKey[0] === 'tasks') {
-          return false;
-        }
-        if (options.prefetchDrive && query.queryKey[0] === 'drive') {
-          return false;
-        }
-        return isBackgroundPrefetchTarget(query.queryKey, nowMs);
-      },
-    });
+  const targets = queryClient.getQueryCache().findAll({
+    predicate: (query: Query) => {
+      if (options.prefetchMail && query.queryKey[0] === 'mail') {
+        return false;
+      }
+      if (options.prefetchCalendar && query.queryKey[0] === 'calendar') {
+        return false;
+      }
+      if (options.prefetchTasks && query.queryKey[0] === 'tasks') {
+        return false;
+      }
+      if (options.prefetchDrive && query.queryKey[0] === 'drive') {
+        return false;
+      }
+      return isBackgroundPrefetchTarget(query.queryKey, nowMs);
+    },
+  });
 
   for (const query of targets) {
     if (signal?.aborted || stoppedOnDiskFull || diskFullGuard.isDiskFull()) {

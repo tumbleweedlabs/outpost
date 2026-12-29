@@ -61,18 +61,35 @@ describe('outpost-tus upload policy', () => {
   });
 
   it('normalizes HTTPS origins and only allows plain HTTP on loopback', () => {
-    expect(normalizeInstanceOrigin(' https://outpost.example.com/ ')).toBe('https://outpost.example.com');
+    expect(normalizeInstanceOrigin(' https://outpost.example.com/ ')).toBe(
+      'https://outpost.example.com',
+    );
     expect(normalizeInstanceOrigin('https://host.ts.net:5200')).toBe('https://host.ts.net:5200');
     expect(normalizeInstanceOrigin('http://localhost:8080/')).toBe('http://localhost:8080');
-    expectValidationCode(() => normalizeInstanceOrigin('http://outpost.example.com'), 'invalid_instance_url');
-    expectValidationCode(() => normalizeInstanceOrigin('https://u:p@outpost.example.com'), 'invalid_instance_url');
+    expectValidationCode(
+      () => normalizeInstanceOrigin('http://outpost.example.com'),
+      'invalid_instance_url',
+    );
+    expectValidationCode(
+      () => normalizeInstanceOrigin('https://u:p@outpost.example.com'),
+      'invalid_instance_url',
+    );
     expectValidationCode(() => normalizeInstanceOrigin('not a url'), 'invalid_instance_url');
   });
 
   it('accepts only relative paths that stay inside the offline folder', () => {
     expect(isSafeRelativePath('item-1/etag-2/report.pdf')).toBe(true);
     expect(isSafeRelativePath('report.pdf')).toBe(true);
-    for (const bad of ['', '/etc/passwd', '../escape', 'a/../../b', 'a//b', 'a/./b', 'a\\b', 'a\0b']) {
+    for (const bad of [
+      '',
+      '/etc/passwd',
+      '../escape',
+      'a/../../b',
+      'a//b',
+      'a/./b',
+      'a\\b',
+      'a\0b',
+    ]) {
       expect(isSafeRelativePath(bad)).toBe(false);
     }
   });
@@ -80,7 +97,9 @@ describe('outpost-tus upload policy', () => {
 
 describe('validateStartTusUploadOptions', () => {
   it('normalizes a valid tus upload', () => {
-    expect(validateStartTusUploadOptions(uploadOptions({ fileName: '  capture.mov ' }))).toMatchObject({
+    expect(
+      validateStartTusUploadOptions(uploadOptions({ fileName: '  capture.mov ' })),
+    ).toMatchObject({
       instanceUrl: 'https://outpost.example.com',
       fileName: 'capture.mov',
     });
@@ -89,16 +108,20 @@ describe('validateStartTusUploadOptions', () => {
   it('accepts background tus uploads of any non-negative size regardless of 5 MiB foreground threshold (ADR-0013)', () => {
     expect(validateStartTusUploadOptions(uploadOptions({ byteSize: 0 })).byteSize).toBe(0);
     expect(validateStartTusUploadOptions(uploadOptions({ byteSize: 1024 })).byteSize).toBe(1024);
-    expect(validateStartTusUploadOptions(uploadOptions({ byteSize: SIMPLE_UPLOAD_MAX_BYTES })).byteSize).toBe(
-      SIMPLE_UPLOAD_MAX_BYTES,
-    );
     expect(
-      validateStartTusUploadOptions(uploadOptions({ byteSize: 2048, ownerProcess: 'share-extension' })).ownerProcess,
+      validateStartTusUploadOptions(uploadOptions({ byteSize: SIMPLE_UPLOAD_MAX_BYTES })).byteSize,
+    ).toBe(SIMPLE_UPLOAD_MAX_BYTES);
+    expect(
+      validateStartTusUploadOptions(
+        uploadOptions({ byteSize: 2048, ownerProcess: 'share-extension' }),
+      ).ownerProcess,
     ).toBe('share-extension');
   });
 
   it('only accepts the cellular and Wi-Fi chunk sizes', () => {
-    expect(() => validateStartTusUploadOptions(uploadOptions({ chunkSizeBytes: TUS_CHUNK_BYTES_WIFI }))).not.toThrow();
+    expect(() =>
+      validateStartTusUploadOptions(uploadOptions({ chunkSizeBytes: TUS_CHUNK_BYTES_WIFI })),
+    ).not.toThrow();
     expectValidationCode(
       () => validateStartTusUploadOptions(uploadOptions({ chunkSizeBytes: 1024 })),
       'invalid_chunk_size',
@@ -114,17 +137,22 @@ describe('validateStartTusUploadOptions', () => {
       'if_match_required',
     );
     expectValidationCode(
-      () => validateStartTusUploadOptions(uploadOptions({ collision: 'replace', ifMatch: 'W/"v2"' })),
+      () =>
+        validateStartTusUploadOptions(uploadOptions({ collision: 'replace', ifMatch: 'W/"v2"' })),
       'if_match_required',
     );
     expectValidationCode(
-      () => validateStartTusUploadOptions(uploadOptions({ collision: 'keep_both', ifMatch: '"v2"' })),
+      () =>
+        validateStartTusUploadOptions(uploadOptions({ collision: 'keep_both', ifMatch: '"v2"' })),
       'invalid_if_match',
     );
   });
 
   it('rejects non-UUID ids, non-file sources, and path-like names', () => {
-    expectValidationCode(() => validateStartTusUploadOptions(uploadOptions({ transferId: 'job-1' })), 'invalid_id');
+    expectValidationCode(
+      () => validateStartTusUploadOptions(uploadOptions({ transferId: 'job-1' })),
+      'invalid_id',
+    );
     expectValidationCode(
       () => validateStartTusUploadOptions(uploadOptions({ idempotencyKey: 'nope' })),
       'invalid_id',
@@ -158,7 +186,8 @@ describe('validateStartDownloadOptions', () => {
 
   it('rejects escaping destinations and malformed item ids', () => {
     expectValidationCode(
-      () => validateStartDownloadOptions({ ...base, relativePath: '../Library/Preferences/x.plist' }),
+      () =>
+        validateStartDownloadOptions({ ...base, relativePath: '../Library/Preferences/x.plist' }),
       'invalid_destination',
     );
     expectValidationCode(

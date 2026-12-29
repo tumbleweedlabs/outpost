@@ -107,9 +107,12 @@ describe('editor-dom debounced change flusher', () => {
 
   it('debounces rapid edits and emits latest snapshot immediately on flush without duplicating', () => {
     const emitted: { html: string; revision: number }[] = [];
-    const flusher = createDebouncedChangeFlusher<{ html: string; revision: number }>(180, (value) => {
-      emitted.push(value);
-    });
+    const flusher = createDebouncedChangeFlusher<{ html: string; revision: number }>(
+      180,
+      (value) => {
+        emitted.push(value);
+      },
+    );
 
     flusher.schedule({ html: '<p>A</p>', revision: 1 });
     jest.advanceTimersByTime(100);
@@ -185,18 +188,37 @@ describe('warm DOM host slots', () => {
 
 describe('warm DOM host slot hooks', () => {
   // Mirrors how MarkdownEditorSheet combines the two hooks.
-  function SlotSheet({ id, registry, visible }: { id: string; registry: WarmDomHostRegistry; visible: boolean }) {
+  function SlotSheet({
+    id,
+    registry,
+    visible,
+  }: {
+    id: string;
+    registry: WarmDomHostRegistry;
+    visible: boolean;
+  }) {
     const owns = useWarmDomHostSlot('primary', registry);
-    const lifecycle = useWarmDomLifecycle({ warmImmediately: owns || visible, deferMount: !owns && !visible });
-    return React.createElement(Text, { testID: `sheet-${id}` }, `${owns ? 'owner' : 'waiting'}:${lifecycle.mounted ? 'mounted' : 'cold'}`);
+    const lifecycle = useWarmDomLifecycle({
+      warmImmediately: owns || visible,
+      deferMount: !owns && !visible,
+    });
+    return React.createElement(
+      Text,
+      { testID: `sheet-${id}` },
+      `${owns ? 'owner' : 'waiting'}:${lifecycle.mounted ? 'mounted' : 'cold'}`,
+    );
   }
 
   it('keeps a hidden sheet without the slot unmounted, then hands the slot over when the owner leaves', async () => {
     const registry = createWarmDomHostRegistry();
-    const first = await render(React.createElement(SlotSheet, { id: 'a', registry, visible: false }));
+    const first = await render(
+      React.createElement(SlotSheet, { id: 'a', registry, visible: false }),
+    );
     await waitFor(() => expect(first.getByTestId('sheet-a')).toHaveTextContent('owner:mounted'));
 
-    const second = await render(React.createElement(SlotSheet, { id: 'b', registry, visible: false }));
+    const second = await render(
+      React.createElement(SlotSheet, { id: 'b', registry, visible: false }),
+    );
     // Give the lifecycle every chance to mount a web view it should not.
     await act(async () => {
       await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
@@ -212,7 +234,9 @@ describe('warm DOM host slot hooks', () => {
   it('mounts a sheet without the slot as soon as it is shown', async () => {
     const registry = createWarmDomHostRegistry();
     registry.claim('primary', 'someone-else');
-    const sheet = await render(React.createElement(SlotSheet, { id: 'c', registry, visible: false }));
+    const sheet = await render(
+      React.createElement(SlotSheet, { id: 'c', registry, visible: false }),
+    );
     expect(sheet.getByTestId('sheet-c')).toHaveTextContent('waiting:cold');
     await sheet.rerender(React.createElement(SlotSheet, { id: 'c', registry, visible: true }));
     await waitFor(() => expect(sheet.getByTestId('sheet-c')).toHaveTextContent('waiting:mounted'));

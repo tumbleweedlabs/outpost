@@ -13,10 +13,7 @@ export {
   type ComputeAgendaItemLayoutsOptions,
 } from './CalendarAgendaView';
 
-export {
-  CalendarDrawerContent,
-  type CalendarDrawerContentProps,
-} from './CalendarDrawerContent';
+export { CalendarDrawerContent, type CalendarDrawerContentProps } from './CalendarDrawerContent';
 
 export {
   CalendarEventDetailPane,
@@ -51,10 +48,7 @@ export {
   type CalendarQuickCreateSheetProps,
 } from './CalendarQuickCreateSheet';
 
-export {
-  CalendarMonthView,
-  type CalendarMonthViewProps,
-} from './CalendarMonthView';
+export { CalendarMonthView, type CalendarMonthViewProps } from './CalendarMonthView';
 
 export {
   CalendarScreen,

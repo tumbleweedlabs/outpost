@@ -96,7 +96,9 @@ function lookupMap(
 export function createPendingInlineImageSrc(localId: string): string {
   const sanitized = localId.replace(/[^A-Za-z0-9_-]/gu, '');
   if (!sanitized) {
-    throw new Error('createPendingInlineImageSrc requires at least one alphanumeric identifier character');
+    throw new Error(
+      'createPendingInlineImageSrc requires at least one alphanumeric identifier character',
+    );
   }
   return `pending://inline/${sanitized}`;
 }
@@ -155,7 +157,12 @@ export interface ReverseMapInlineImagesResult {
 
 function isLocalOrInlinePreviewSrc(src: string): boolean {
   const lower = src.trim().toLowerCase();
-  return lower.startsWith('file://') || lower.startsWith('data:') || lower.startsWith('blob:') || lower.startsWith('content://');
+  return (
+    lower.startsWith('file://') ||
+    lower.startsWith('data:') ||
+    lower.startsWith('blob:') ||
+    lower.startsWith('content://')
+  );
 }
 
 /**

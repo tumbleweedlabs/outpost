@@ -134,18 +134,15 @@ async function syncPop3AccountToCompletion(
     onEvent() {
       checkJob();
     },
-  }).then(
-    (outcome) => {
-      if (!settled) {
-        finishError(
-          new Error(
-            `Mail SSE stream ended before POP3 sync job completed (${outcome.kind}):\n${server.logs()}`,
-          ),
-        );
-      }
-    },
-    finishError,
-  );
+  }).then((outcome) => {
+    if (!settled) {
+      finishError(
+        new Error(
+          `Mail SSE stream ended before POP3 sync job completed (${outcome.kind}):\n${server.logs()}`,
+        ),
+      );
+    }
+  }, finishError);
 
   try {
     await donePromise;
@@ -272,8 +269,10 @@ describe('Mobile POP3 500 MiB Trash/Spam storage cap & ADR-0037 capability gatin
       }),
     );
 
-    const warnAccounts = requireData(await session.apiClient.GET('/api/v1/mail/accounts')).items ?? [];
-    const warnFolders = requireData(await session.apiClient.GET('/api/v1/mail/folders')).items ?? [];
+    const warnAccounts =
+      requireData(await session.apiClient.GET('/api/v1/mail/accounts')).items ?? [];
+    const warnFolders =
+      requireData(await session.apiClient.GET('/api/v1/mail/folders')).items ?? [];
     const warnBanners = selectPop3TrashWarningBanners({
       selection: { kind: 'unified', id: 'all_inboxes' },
       accounts: warnAccounts,
@@ -306,8 +305,10 @@ describe('Mobile POP3 500 MiB Trash/Spam storage cap & ADR-0037 capability gatin
     // Syncing again never auto-deletes POP3 Trash or Spam mail.
     await syncPop3AccountToCompletion(server, session, account.id, t.signal);
 
-    const overAccounts = requireData(await session.apiClient.GET('/api/v1/mail/accounts')).items ?? [];
-    const overFolders = requireData(await session.apiClient.GET('/api/v1/mail/folders')).items ?? [];
+    const overAccounts =
+      requireData(await session.apiClient.GET('/api/v1/mail/accounts')).items ?? [];
+    const overFolders =
+      requireData(await session.apiClient.GET('/api/v1/mail/folders')).items ?? [];
     const overBanners = selectPop3TrashWarningBanners({
       selection: { kind: 'folder', id: trash.id },
       selectedFolder: overFolders.find((f) => f.id === trash.id),
@@ -418,8 +419,10 @@ describe('Mobile POP3 500 MiB Trash/Spam storage cap & ADR-0037 capability gatin
       }),
     );
 
-    const accountsAfter = requireData(await session.apiClient.GET('/api/v1/mail/accounts')).items ?? [];
-    const foldersAfter = requireData(await session.apiClient.GET('/api/v1/mail/folders')).items ?? [];
+    const accountsAfter =
+      requireData(await session.apiClient.GET('/api/v1/mail/accounts')).items ?? [];
+    const foldersAfter =
+      requireData(await session.apiClient.GET('/api/v1/mail/folders')).items ?? [];
     const pop3Acct = accountsAfter.find((a) => a.id === account.id);
     const trashAfter = foldersAfter.find((f) => f.id === trash.id);
 

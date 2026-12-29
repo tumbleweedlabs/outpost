@@ -30,7 +30,12 @@ import {
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import { ToastHost, resetToastStore } from '@/surfaces';
-import { ThemeProvider, getPaletteTokens, type ResolvedColorMode, type SurfaceStyle } from '@/theme';
+import {
+  ThemeProvider,
+  getPaletteTokens,
+  type ResolvedColorMode,
+  type SurfaceStyle,
+} from '@/theme';
 
 import { TaskListRow } from './TaskListRow';
 import { TasksArchiveView, TasksTrashView } from './TasksArchiveTrashView';
@@ -217,28 +222,30 @@ describe('Tasks Slice 1: domain helpers, live queries, FTS5 hydration, prefs per
       }),
     ];
 
-    const getMock = jest.fn(async (route: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-      if (route === '/api/v1/tasks/columns') {
-        return okResponse({ items: stages });
-      }
-      if (route === '/api/v1/tasks/counts') {
-        return okResponse({ today_count: 3, upcoming_count: 2 });
-      }
-      if (route === '/api/v1/tasks/tags') {
-        return okResponse({ items: [{ path: 'finance', count: 4 }] });
-      }
-      if (route === '/api/v1/tasks') {
-        const q = opts?.params?.query ?? {};
-        if (q.view === 'archive') {
-          if (q.after === 'cur_page_2') {
-            return okResponse({ items: page2Archive, has_more: false, next_cursor: null });
-          }
-          return okResponse({ items: page1Archive, has_more: true, next_cursor: 'cur_page_2' });
+    const getMock = jest.fn(
+      async (route: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+        if (route === '/api/v1/tasks/columns') {
+          return okResponse({ items: stages });
         }
-        return okResponse({ items: [liveTask], has_more: false, next_cursor: null });
-      }
-      throw new Error(`Unexpected GET ${route}`);
-    });
+        if (route === '/api/v1/tasks/counts') {
+          return okResponse({ today_count: 3, upcoming_count: 2 });
+        }
+        if (route === '/api/v1/tasks/tags') {
+          return okResponse({ items: [{ path: 'finance', count: 4 }] });
+        }
+        if (route === '/api/v1/tasks') {
+          const q = opts?.params?.query ?? {};
+          if (q.view === 'archive') {
+            if (q.after === 'cur_page_2') {
+              return okResponse({ items: page2Archive, has_more: false, next_cursor: null });
+            }
+            return okResponse({ items: page1Archive, has_more: true, next_cursor: 'cur_page_2' });
+          }
+          return okResponse({ items: [liveTask], has_more: false, next_cursor: null });
+        }
+        throw new Error(`Unexpected GET ${route}`);
+      },
+    );
 
     const apiClient = { GET: getMock } as unknown as OutpostApiClient;
 
@@ -555,7 +562,10 @@ describe('Tasks Slice 1: domain helpers, live queries, FTS5 hydration, prefs per
       archived_at: undefined,
       updated_at: 'not-a-date',
     });
-    const archGroups = groupArchivedTasksByMonth([unknownArchived, novArchived, decArchived], 'UTC');
+    const archGroups = groupArchivedTasksByMonth(
+      [unknownArchived, novArchived, decArchived],
+      'UTC',
+    );
     expect(archGroups.map((g) => g.key)).toEqual(['2026-12', '2026-11', 'unknown']);
 
     // Snooze presets include Later today (at 10am), Tomorrow, Next week (Monday).
@@ -600,10 +610,7 @@ function renderUi(
         insets: { top: 20, right: 0, bottom: 20, left: 0 },
       }}
     >
-      <ThemeProvider
-        initialPaletteId="graphite"
-        initialMode={options.mode ?? 'light'}
-      >
+      <ThemeProvider initialPaletteId="graphite" initialMode={options.mode ?? 'light'}>
         {ui}
       </ThemeProvider>
     </SafeAreaProvider>,
@@ -955,9 +962,9 @@ describe('Tasks Slice 4: TasksArchiveView & TasksTrashView', () => {
       />,
     );
     expect(screen.getByTestId('tasks-trash-offline-banner')).toBeTruthy();
-    expect(
-      screen.getByTestId('tasks-trash-empty-button').props.accessibilityState?.disabled,
-    ).toBe(true);
+    expect(screen.getByTestId('tasks-trash-empty-button').props.accessibilityState?.disabled).toBe(
+      true,
+    );
   });
 
   it('displays API retention_days in TasksTrashView (populated and empty) and falls back to 30 days', async () => {
@@ -1045,150 +1052,165 @@ function createMockTasksApi(opts: MockTasksServerOptions = {}) {
   const archivePages = opts.archivePages ?? [[]];
   const trashPages = opts.trashPages ?? [[]];
   const tags = opts.tags ?? [];
-  const counts = opts.counts ?? { today_count: todayTasks.length, upcoming_count: upcomingTasks.length };
+  const counts = opts.counts ?? {
+    today_count: todayTasks.length,
+    upcoming_count: upcomingTasks.length,
+  };
 
   const calls: { method: string; route: string; params?: unknown; body?: unknown }[] = [];
 
-  const getMock = jest.fn(async (route: string, req?: { params?: { query?: Record<string, unknown> } }) => {
-    calls.push({ method: 'GET', route, params: req?.params });
-    if (route === '/api/v1/tasks/columns') {
-      return okResponse({ items: stages });
-    }
-    if (route === '/api/v1/tasks/counts') {
-      return okResponse(counts);
-    }
-    if (route === '/api/v1/tasks/tags') {
-      return okResponse({ items: tags });
-    }
-    if (route === '/api/v1/me/preferences') {
-      return okResponse({
-        time_format: '12h',
-        date_format: 'mdy',
-        week_start: 'monday',
-        calendar_timezone: 'UTC',
-        etag: '"pref-1"',
-      });
-    }
-    if (route === '/api/v1/tasks') {
-      const q = req?.params?.query ?? {};
-      if (q.view === 'today') {
-        return okResponse({ items: todayTasks, has_more: false, next_cursor: null });
+  const getMock = jest.fn(
+    async (route: string, req?: { params?: { query?: Record<string, unknown> } }) => {
+      calls.push({ method: 'GET', route, params: req?.params });
+      if (route === '/api/v1/tasks/columns') {
+        return okResponse({ items: stages });
       }
-      if (q.view === 'upcoming') {
-        return okResponse({ items: upcomingTasks, has_more: false, next_cursor: null });
+      if (route === '/api/v1/tasks/counts') {
+        return okResponse(counts);
       }
-      if (q.view === 'archive') {
-        const pageIdx = q.after ? Number(String(q.after).replace('page_', '')) : 0;
-        const pageItems = archivePages[pageIdx] ?? [];
-        const hasMore = pageIdx + 1 < archivePages.length;
+      if (route === '/api/v1/tasks/tags') {
+        return okResponse({ items: tags });
+      }
+      if (route === '/api/v1/me/preferences') {
         return okResponse({
-          items: pageItems,
-          has_more: hasMore,
-          next_cursor: hasMore ? `page_${pageIdx + 1}` : null,
+          time_format: '12h',
+          date_format: 'mdy',
+          week_start: 'monday',
+          calendar_timezone: 'UTC',
+          etag: '"pref-1"',
         });
       }
-      if (q.view === 'trash') {
-        const pageIdx = q.after ? Number(String(q.after).replace('page_', '')) : 0;
-        const pageItems = trashPages[pageIdx] ?? [];
-        const hasMore = pageIdx + 1 < trashPages.length;
-        const retention = opts.trashRetentionDays === undefined ? 30 : opts.trashRetentionDays;
-        return okResponse({
-          items: pageItems,
-          has_more: hasMore,
-          next_cursor: hasMore ? `page_${pageIdx + 1}` : null,
-          ...(retention !== null ? { retention_days: retention } : {}),
-        });
+      if (route === '/api/v1/tasks') {
+        const q = req?.params?.query ?? {};
+        if (q.view === 'today') {
+          return okResponse({ items: todayTasks, has_more: false, next_cursor: null });
+        }
+        if (q.view === 'upcoming') {
+          return okResponse({ items: upcomingTasks, has_more: false, next_cursor: null });
+        }
+        if (q.view === 'archive') {
+          const pageIdx = q.after ? Number(String(q.after).replace('page_', '')) : 0;
+          const pageItems = archivePages[pageIdx] ?? [];
+          const hasMore = pageIdx + 1 < archivePages.length;
+          return okResponse({
+            items: pageItems,
+            has_more: hasMore,
+            next_cursor: hasMore ? `page_${pageIdx + 1}` : null,
+          });
+        }
+        if (q.view === 'trash') {
+          const pageIdx = q.after ? Number(String(q.after).replace('page_', '')) : 0;
+          const pageItems = trashPages[pageIdx] ?? [];
+          const hasMore = pageIdx + 1 < trashPages.length;
+          const retention = opts.trashRetentionDays === undefined ? 30 : opts.trashRetentionDays;
+          return okResponse({
+            items: pageItems,
+            has_more: hasMore,
+            next_cursor: hasMore ? `page_${pageIdx + 1}` : null,
+            ...(retention !== null ? { retention_days: retention } : {}),
+          });
+        }
+        // board / all
+        const tagParam = q.tag as string[] | undefined;
+        const filtered =
+          tagParam && tagParam.length > 0 ? filterTasksByTagsOr(boardTasks, tagParam) : boardTasks;
+        return okResponse({ items: filtered, has_more: false, next_cursor: null });
       }
-      // board / all
-      const tagParam = q.tag as string[] | undefined;
-      const filtered =
-        tagParam && tagParam.length > 0
-          ? filterTasksByTagsOr(boardTasks, tagParam)
-          : boardTasks;
-      return okResponse({ items: filtered, has_more: false, next_cursor: null });
-    }
-    throw new Error(`Unexpected GET ${route}`);
-  });
-
-  const postMock = jest.fn(async (
-    route: string,
-    req?: {
-      params?: {
-        path?: { id?: string };
-        query?: Record<string, unknown>;
-        header?: Record<string, string>;
-      };
-      body?: Record<string, unknown>;
+      throw new Error(`Unexpected GET ${route}`);
     },
-  ) => {
-    calls.push({ method: 'POST', route, params: req?.params, body: req?.body });
-    const id = req?.params?.path?.id ?? '';
-    const existing =
-      [...boardTasks, ...todayTasks, ...upcomingTasks, ...archivePages.flat(), ...trashPages.flat()].find(
-        (t) => t.id === id,
-      ) ?? makeTask({ id });
+  );
 
-    if (route === '/api/v1/tasks/{id}/complete') {
-      return okResponse({
-        ...existing,
-        previous_column_id: existing.column_id,
-        column_id: 'col_done',
-        completed_at: '2026-12-20T12:00:00Z',
-        cascaded_subtask_ids: ['sub_auto_1'],
-      });
-    }
-    if (route === '/api/v1/tasks/{id}/uncomplete') {
-      return okResponse({
-        ...existing,
-        column_id: existing.previous_column_id ?? 'col_inbox',
-        completed_at: undefined,
-      });
-    }
-    if (route === '/api/v1/tasks/{id}/snooze') {
-      return okResponse({
-        ...existing,
-        due_date: String(req?.body?.due_date ?? '2026-12-21'),
-        ...(req?.body?.due_time ? { due_time: String(req.body.due_time) } : {}),
-      });
-    }
-    if (route === '/api/v1/tasks/{id}/show-now') {
-      return okResponse({
-        ...existing,
-        start_date: undefined,
-        return_date: undefined,
-        completed_at: undefined,
-      });
-    }
-    if (route === '/api/v1/tasks/{id}/unarchive') {
-      return okResponse({ ...existing, archived_at: undefined });
-    }
-    if (route === '/api/v1/tasks/{id}/restore') {
-      // Simulate real server behavior: a stale pre-delete If-Match ETag is rejected with 412!
-      if (req?.params?.header?.['If-Match'] && req.params.header['If-Match'] === existing.etag && existing.deleted_at === undefined) {
-        return {
-          data: undefined,
-          error: { title: 'Precondition Failed', status: 412 },
-          response: new Response(JSON.stringify({ title: 'Precondition Failed', status: 412 }), {
-            status: 412,
-            headers: { 'Content-Type': 'application/json' },
-          }),
+  const postMock = jest.fn(
+    async (
+      route: string,
+      req?: {
+        params?: {
+          path?: { id?: string };
+          query?: Record<string, unknown>;
+          header?: Record<string, string>;
         };
-      }
-      return okResponse({ ...existing, deleted_at: undefined });
-    }
-    if (route === '/api/v1/tasks/trash/empty') {
-      return okResponse({ deleted_count: trashPages.flat().length });
-    }
-    throw new Error(`Unexpected POST ${route}`);
-  });
+        body?: Record<string, unknown>;
+      },
+    ) => {
+      calls.push({ method: 'POST', route, params: req?.params, body: req?.body });
+      const id = req?.params?.path?.id ?? '';
+      const existing =
+        [
+          ...boardTasks,
+          ...todayTasks,
+          ...upcomingTasks,
+          ...archivePages.flat(),
+          ...trashPages.flat(),
+        ].find((t) => t.id === id) ?? makeTask({ id });
 
-  const deleteMock = jest.fn(async (route: string, req?: { params?: { path?: { id?: string } } }) => {
-    calls.push({ method: 'DELETE', route, params: req?.params });
-    return {
-      data: undefined,
-      response: new Response(null, { status: 204 }),
-    };
-  });
+      if (route === '/api/v1/tasks/{id}/complete') {
+        return okResponse({
+          ...existing,
+          previous_column_id: existing.column_id,
+          column_id: 'col_done',
+          completed_at: '2026-12-20T12:00:00Z',
+          cascaded_subtask_ids: ['sub_auto_1'],
+        });
+      }
+      if (route === '/api/v1/tasks/{id}/uncomplete') {
+        return okResponse({
+          ...existing,
+          column_id: existing.previous_column_id ?? 'col_inbox',
+          completed_at: undefined,
+        });
+      }
+      if (route === '/api/v1/tasks/{id}/snooze') {
+        return okResponse({
+          ...existing,
+          due_date: String(req?.body?.due_date ?? '2026-12-21'),
+          ...(req?.body?.due_time ? { due_time: String(req.body.due_time) } : {}),
+        });
+      }
+      if (route === '/api/v1/tasks/{id}/show-now') {
+        return okResponse({
+          ...existing,
+          start_date: undefined,
+          return_date: undefined,
+          completed_at: undefined,
+        });
+      }
+      if (route === '/api/v1/tasks/{id}/unarchive') {
+        return okResponse({ ...existing, archived_at: undefined });
+      }
+      if (route === '/api/v1/tasks/{id}/restore') {
+        // Simulate real server behavior: a stale pre-delete If-Match ETag is rejected with 412!
+        if (
+          req?.params?.header?.['If-Match'] &&
+          req.params.header['If-Match'] === existing.etag &&
+          existing.deleted_at === undefined
+        ) {
+          return {
+            data: undefined,
+            error: { title: 'Precondition Failed', status: 412 },
+            response: new Response(JSON.stringify({ title: 'Precondition Failed', status: 412 }), {
+              status: 412,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          };
+        }
+        return okResponse({ ...existing, deleted_at: undefined });
+      }
+      if (route === '/api/v1/tasks/trash/empty') {
+        return okResponse({ deleted_count: trashPages.flat().length });
+      }
+      throw new Error(`Unexpected POST ${route}`);
+    },
+  );
+
+  const deleteMock = jest.fn(
+    async (route: string, req?: { params?: { path?: { id?: string } } }) => {
+      calls.push({ method: 'DELETE', route, params: req?.params });
+      return {
+        data: undefined,
+        response: new Response(null, { status: 204 }),
+      };
+    },
+  );
 
   const apiClient = {
     GET: getMock,
@@ -1223,13 +1245,14 @@ async function renderTasksScreen(
     new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
-  const content = options.withShell === false ? (
-    <TasksScreen {...props} />
-  ) : (
-    <AppShell activeRoute="tasks" onNavigate={jest.fn()}>
+  const content =
+    options.withShell === false ? (
       <TasksScreen {...props} />
-    </AppShell>
-  );
+    ) : (
+      <AppShell activeRoute="tasks" onNavigate={jest.fn()}>
+        <TasksScreen {...props} />
+      </AppShell>
+    );
 
   const view = await render(
     <SafeAreaProvider
@@ -1239,10 +1262,7 @@ async function renderTasksScreen(
       }}
     >
       <QueryClientProvider client={queryClient}>
-        <ThemeProvider
-          initialPaletteId="graphite"
-          initialMode={options.mode ?? 'light'}
-        >
+        <ThemeProvider initialPaletteId="graphite" initialMode={options.mode ?? 'light'}>
           {content}
           <ToastHost />
         </ThemeProvider>
@@ -1384,10 +1404,7 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
     await waitFor(() => {
       expect(screen.getByText('Completed "Draft quarterly roadmap"')).toBeTruthy();
     });
-    expect(mockApi.postMock).toHaveBeenCalledWith(
-      '/api/v1/tasks/{id}/complete',
-      expect.anything(),
-    );
+    expect(mockApi.postMock).toHaveBeenCalledWith('/api/v1/tasks/{id}/complete', expect.anything());
     await fireEvent.press(screen.getByLabelText('Undo'));
     await waitFor(() => {
       expect(mockApi.postMock).toHaveBeenCalledWith(
@@ -1431,13 +1448,8 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
     });
     await fireEvent.press(screen.getByTestId('task-swipe-delete-tsk_1'));
     await waitFor(() => {
-      expect(mockApi.deleteMock).toHaveBeenCalledWith(
-        '/api/v1/tasks/{id}',
-        expect.anything(),
-      );
-      expect(
-        screen.getByLabelText('Moved "Draft quarterly roadmap" to Trash'),
-      ).toBeTruthy();
+      expect(mockApi.deleteMock).toHaveBeenCalledWith('/api/v1/tasks/{id}', expect.anything());
+      expect(screen.getByLabelText('Moved "Draft quarterly roadmap" to Trash')).toBeTruthy();
     });
     await fireEvent.press(screen.getByLabelText('Undo'));
     await waitFor(() => {
@@ -1449,7 +1461,8 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
     const restoreCall = mockApi.calls.find(
       (c) => c.method === 'POST' && c.route === '/api/v1/tasks/{id}/restore',
     );
-    const restoreHeaders = (restoreCall?.params as { header?: Record<string, string> } | undefined)?.header;
+    const restoreHeaders = (restoreCall?.params as { header?: Record<string, string> } | undefined)
+      ?.header;
     expect(restoreHeaders?.['If-Match']).toBeUndefined();
 
     // Change Group by -> Priority and Sort by -> Due date; verify persisted per device.
@@ -1540,9 +1553,10 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
     });
     expect(screen.getByTestId('task-list-row-tsk_od')).toBeTruthy();
     expect(screen.getByTestId('task-list-row-tsk_td_done')).toBeTruthy();
-    expect(
-      screen.getByTestId('task-checkbox-tsk_td_done').props.accessibilityState,
-    ).toEqual({ checked: true, disabled: false });
+    expect(screen.getByTestId('task-checkbox-tsk_td_done').props.accessibilityState).toEqual({
+      checked: true,
+      disabled: false,
+    });
 
     // AppState resume after midnight triggers day rollover and invalidates ['tasks'].
     const priorGetCount = mockApi.getMock.mock.calls.length;
@@ -1677,9 +1691,7 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
     });
     await fireEvent.press(screen.getByTestId('task-swipe-delete-tsk_off_ui'));
     await waitFor(() => {
-      expect(
-        screen.getByLabelText('Moved "Offline swipe task" to Trash · Offline'),
-      ).toBeTruthy();
+      expect(screen.getByLabelText('Moved "Offline swipe task" to Trash · Offline')).toBeTruthy();
       expect(screen.queryByTestId('task-list-row-tsk_off_ui')).toBeNull();
     });
     await fireEvent.press(screen.getByLabelText('Undo'));
@@ -1722,12 +1734,8 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
       await waitFor(() => {
         expect(screen.getByTestId('task-list-row-tsk_surf')).toBeTruthy();
       });
-      const flatSurface = StyleSheet.flatten(
-        screen.getByTestId('tasks-work-surface').props.style,
-      );
-      const flatRow = StyleSheet.flatten(
-        screen.getByTestId('task-list-row-tsk_surf').props.style,
-      );
+      const flatSurface = StyleSheet.flatten(screen.getByTestId('tasks-work-surface').props.style);
+      const flatRow = StyleSheet.flatten(screen.getByTestId('task-list-row-tsk_surf').props.style);
       expect(flatSurface.margin).toBe(0);
       expect(flatSurface.borderRadius).toBe(0);
       expect(flatSurface.shadowOpacity).toBeUndefined();
@@ -1748,15 +1756,9 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
       await waitFor(() => {
         expect(screen.getByTestId('task-list-row-tsk_surf')).toBeTruthy();
       });
-      const phoneSurface = StyleSheet.flatten(
-        screen.getByTestId('tasks-work-surface').props.style,
-      );
-      const phoneRow = StyleSheet.flatten(
-        screen.getByTestId('task-list-row-tsk_surf').props.style,
-      );
-      const phoneRoot = StyleSheet.flatten(
-        screen.getByTestId('tasks-screen').props.style,
-      );
+      const phoneSurface = StyleSheet.flatten(screen.getByTestId('tasks-work-surface').props.style);
+      const phoneRow = StyleSheet.flatten(screen.getByTestId('task-list-row-tsk_surf').props.style);
+      const phoneRoot = StyleSheet.flatten(screen.getByTestId('tasks-screen').props.style);
       expect(phoneRoot.paddingRight).toBeUndefined();
       expect(phoneSurface.margin).toBe(0);
       expect(phoneSurface.borderRadius).toBe(0);
@@ -1824,16 +1826,26 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
     });
     const getMock = jest.fn(async (route: string) => {
       if (route === '/api/v1/tasks/columns') return okResponse({ items: stages });
-      if (route === '/api/v1/tasks/counts') return okResponse({ today_count: 0, upcoming_count: 0 });
+      if (route === '/api/v1/tasks/counts')
+        return okResponse({ today_count: 0, upcoming_count: 0 });
       if (route === '/api/v1/tasks/tags') return okResponse({ items: [] });
       if (route === '/api/v1/me/preferences') return okResponse({ calendar_timezone: 'UTC' });
-      if (route === '/api/v1/contacts') return okResponse({ items: [], has_more: false, next_cursor: null });
+      if (route === '/api/v1/contacts')
+        return okResponse({ items: [], has_more: false, next_cursor: null });
       if (route === '/api/v1/tasks') {
-        return okResponse({ items: [inboxTask, doingTask, doneTask], has_more: false, next_cursor: null });
+        return okResponse({
+          items: [inboxTask, doingTask, doneTask],
+          has_more: false,
+          next_cursor: null,
+        });
       }
       return okResponse({ items: [] });
     });
-    const apiClient = { GET: getMock, POST: postMock, DELETE: jest.fn() } as unknown as OutpostApiClient;
+    const apiClient = {
+      GET: getMock,
+      POST: postMock,
+      DELETE: jest.fn(),
+    } as unknown as OutpostApiClient;
 
     const { view } = await renderTasksScreen(
       {
@@ -1863,10 +1875,7 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
       expect(screen.getByTestId('tasks-quick-add-input')).toBeTruthy();
     });
 
-    await fireEvent.changeText(
-      screen.getByTestId('tasks-quick-add-input'),
-      'Stage targeted task',
-    );
+    await fireEvent.changeText(screen.getByTestId('tasks-quick-add-input'), 'Stage targeted task');
     await fireEvent.press(screen.getByTestId('tasks-quick-add-submit'));
     await waitFor(() => {
       expect(postMock).toHaveBeenCalledWith(
@@ -2082,7 +2091,11 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
       }
       return okResponse({ items: [] });
     });
-    const apiNone = { GET: getMockNone, POST: postMock, DELETE: jest.fn() } as unknown as OutpostApiClient;
+    const apiNone = {
+      GET: getMockNone,
+      POST: postMock,
+      DELETE: jest.fn(),
+    } as unknown as OutpostApiClient;
 
     const noneView = await renderTasksScreen(
       { apiClient: apiNone, timezone: 'UTC', now: () => new Date('2026-12-20T10:00:00Z') },
@@ -2125,9 +2138,7 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
       }
       if (route === '/api/v1/tasks') {
         return okResponse({
-          items: [
-            completed ? { ...task, completed_at: '2026-12-20T10:00:00Z' } : task,
-          ],
+          items: [completed ? { ...task, completed_at: '2026-12-20T10:00:00Z' } : task],
           has_more: false,
           next_cursor: null,
         });
@@ -2172,7 +2183,10 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
       end: { translationX: 280, velocityX: 400 },
     });
     await waitFor(() => {
-      expect(apiNoDone.POST).toHaveBeenCalledWith('/api/v1/tasks/{id}/uncomplete', expect.anything());
+      expect(apiNoDone.POST).toHaveBeenCalledWith(
+        '/api/v1/tasks/{id}/uncomplete',
+        expect.anything(),
+      );
     });
     await noDoneView.view.unmount();
   });

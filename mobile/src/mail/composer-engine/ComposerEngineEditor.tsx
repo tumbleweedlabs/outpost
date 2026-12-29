@@ -153,7 +153,10 @@ export const ComposerEngineEditor = forwardRef<ComposerEngineHandle, ComposerEng
         pushDraftToDom(latestDraftRef.current);
       }
       if (pendingInlineImagesRef.current.length > 0) {
-        const queued = pendingInlineImagesRef.current.splice(0, pendingInlineImagesRef.current.length);
+        const queued = pendingInlineImagesRef.current.splice(
+          0,
+          pendingInlineImagesRef.current.length,
+        );
         for (const item of queued) {
           safeDomCall((target) => target.insertInlineImage?.(JSON.stringify(item)));
         }

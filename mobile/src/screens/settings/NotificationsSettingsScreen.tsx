@@ -64,18 +64,10 @@ import {
   type PushTokenError,
 } from '../../../modules/outpost-push/src';
 import type { MeCapabilities } from '@/settings/me-capabilities';
-import {
-  shadowTokenToStyle,
-  SurfaceCard,
-  SurfaceSection,
-  WorkSurface,
-} from '@/surfaces';
+import { shadowTokenToStyle, SurfaceCard, SurfaceSection, WorkSurface } from '@/surfaces';
 import { useTheme } from '@/theme';
 
-import {
-  APPEARANCE_PREFERENCES_QUERY_KEY,
-  type ServerPreferences,
-} from './appearance-sync';
+import { APPEARANCE_PREFERENCES_QUERY_KEY, type ServerPreferences } from './appearance-sync';
 import {
   ALL_CATEGORIES_ENABLED_PATCH,
   classifyNotificationPermissionSnapshot,
@@ -210,10 +202,7 @@ export interface NotificationsSettingsScreenProps {
   readonly errorMessage?: string | null;
   readonly onRequestOsPermission?: () => Promise<void> | void;
   readonly onOpenOsNotificationSettings?: () => Promise<void> | void;
-  readonly onToggleCategory?: (
-    key: NotificationCategoryKey,
-    next: boolean,
-  ) => Promise<void> | void;
+  readonly onToggleCategory?: (key: NotificationCategoryKey, next: boolean) => Promise<void> | void;
   readonly onEnableAllCategories?: () => Promise<void> | void;
   readonly onToggleThisDevice?: (next: boolean) => Promise<void> | void;
   readonly onRetryRegistration?: () => Promise<void> | void;
@@ -258,10 +247,7 @@ export function isPendingCheckInStalled(
 }
 
 export function isApnsTokenPendingStalled(
-  state: Pick<
-    NotificationsSettingsState,
-    'tokenError' | 'pendingSinceMs' | 'pendingManualRetry'
-  >,
+  state: Pick<NotificationsSettingsState, 'tokenError' | 'pendingSinceMs' | 'pendingManualRetry'>,
   nowMs: number,
 ): boolean {
   if (state.tokenError?.reason !== 'apns_token_pending') {
@@ -428,9 +414,7 @@ async function defaultOpenWebBrowser(url: string): Promise<void> {
  * Builds the canonical HTTPS URL for Admin -> General where mobile push enrollment lives.
  * Returns `null` for missing or non-HTTPS URLs.
  */
-export function buildWebAdminMobilePushUrl(
-  instanceUrl: string | null | undefined,
-): string | null {
+export function buildWebAdminMobilePushUrl(instanceUrl: string | null | undefined): string | null {
   const trimmed = instanceUrl?.trim();
   if (!trimmed) {
     return null;
@@ -607,12 +591,7 @@ export function partitionNotificationDevices(
 }
 
 export function areAllCategoriesOff(categories: NotificationCategoryPreferences): boolean {
-  return (
-    !categories.mail &&
-    !categories.mailFollowup &&
-    !categories.calendar &&
-    !categories.tasks
-  );
+  return !categories.mail && !categories.mailFollowup && !categories.calendar && !categories.tasks;
 }
 
 /**
@@ -654,7 +633,8 @@ export function buildNotificationDiagnosticRows(
     rows.push({
       id: 'os-permission',
       title: 'Device notifications',
-      detail: 'Blocked in system settings. Turn notifications back on for Outpost to receive alerts.',
+      detail:
+        'Blocked in system settings. Turn notifications back on for Outpost to receive alerts.',
       severity: 'err',
       blocking: true,
       actionLabel: 'Open settings',
@@ -896,7 +876,8 @@ export function buildNotificationDiagnosticRows(
     rows.push({
       id: 'instance-push',
       title: 'Instance mobile push',
-      detail: 'Enabled on this Instance. New mail and reminders arrive even when Outpost is closed.',
+      detail:
+        'Enabled on this Instance. New mail and reminders arrive even when Outpost is closed.',
       severity: 'ok',
       blocking: false,
     });
@@ -1163,8 +1144,7 @@ export function NotificationsSettingsScreen({
 
   const platform: 'ios' | 'android' =
     explicitPlatform ?? (Platform.OS === 'android' ? 'android' : 'ios');
-  const isIosPad =
-    platform === 'ios' && Boolean((Platform as { isPad?: boolean }).isPad);
+  const isIosPad = platform === 'ios' && Boolean((Platform as { isPad?: boolean }).isPad);
 
   const resolvedAuthSession = explicitAuthSession ?? coreRuntime?.authSession;
   const resolvedApiClient =
@@ -1337,18 +1317,19 @@ export function NotificationsSettingsScreen({
     setLocalRemindersRevision((prev) => prev + 1);
   }, []);
 
-  const readOsPermissionSilently = useCallback(async (): Promise<OsNotificationPermission | null> => {
-    try {
-      const snapshot = await resolvedPermissionsAdapter.getPermissionsAsync();
-      const classified = classifyNotificationPermissionSnapshot(snapshot);
-      if (mountedRef.current && classified) {
-        setLiveOsPermission(classified);
+  const readOsPermissionSilently =
+    useCallback(async (): Promise<OsNotificationPermission | null> => {
+      try {
+        const snapshot = await resolvedPermissionsAdapter.getPermissionsAsync();
+        const classified = classifyNotificationPermissionSnapshot(snapshot);
+        if (mountedRef.current && classified) {
+          setLiveOsPermission(classified);
+        }
+        return classified;
+      } catch {
+        return null;
       }
-      return classified;
-    } catch {
-      return null;
-    }
-  }, [resolvedPermissionsAdapter]);
+    }, [resolvedPermissionsAdapter]);
 
   const effectiveMeCapabilities =
     explicitMeCapabilities !== undefined ? explicitMeCapabilities : loadedMeCapabilities;
@@ -1404,11 +1385,7 @@ export function NotificationsSettingsScreen({
         const fallback = await fetchBrowserPushSubscriptionsFallbackWithStatus(resolvedApiClient, {
           signal: options?.signal,
         });
-        if (
-          mountedRef.current &&
-          !options?.signal?.aborted &&
-          seq === devicesLoadSeqRef.current
-        ) {
+        if (mountedRef.current && !options?.signal?.aborted && seq === devicesLoadSeqRef.current) {
           setHasConfirmedDevicesForClient(resolvedApiClient);
           setDevicesFetchState({
             status: 'unsupported',
@@ -1455,11 +1432,7 @@ export function NotificationsSettingsScreen({
         const fallback = await fetchBrowserPushSubscriptionsFallbackWithStatus(resolvedApiClient, {
           signal: options?.signal,
         });
-        if (
-          mountedRef.current &&
-          !options?.signal?.aborted &&
-          seq === devicesLoadSeqRef.current
-        ) {
+        if (mountedRef.current && !options?.signal?.aborted && seq === devicesLoadSeqRef.current) {
           if (fallback.ok) {
             setHasConfirmedDevicesForClient(resolvedApiClient);
             setDevicesFetchState({
@@ -1617,9 +1590,7 @@ export function NotificationsSettingsScreen({
       if (!raw || typeof raw !== 'object') {
         return;
       }
-      const normalized = normalizeServerNotificationPreferences(
-        raw as Partial<ServerPreferences>,
-      );
+      const normalized = normalizeServerNotificationPreferences(raw as Partial<ServerPreferences>);
       const nextWithEtag: SyncedNotificationPreferences = {
         ...normalized,
         etag: normalized.etag ?? etagRef.current,
@@ -1873,12 +1844,14 @@ export function NotificationsSettingsScreen({
     (pushSnapshot === null || pushSnapshot.instancePushStatus === 'unknown') &&
     isServerSupportingMobilePushCapability(effectiveCapabilities, effectiveMeCapabilities) !==
       false &&
-    !(effectiveMeCapabilities && typeof effectiveMeCapabilities.features?.mobile_push === 'boolean');
+    !(
+      effectiveMeCapabilities && typeof effectiveMeCapabilities.features?.mobile_push === 'boolean'
+    );
 
   const liveRegistrationStateForTimer: MobilePushRegistrationState =
     pushSnapshot !== null
       ? pushSnapshot.registrationState
-      : currentMobileDevice?.registrationState ?? 'unregistered';
+      : (currentMobileDevice?.registrationState ?? 'unregistered');
 
   const liveState = useMemo<NotificationsSettingsState>(() => {
     const resolvedOsPermission: OsNotificationPermission =
@@ -2022,11 +1995,7 @@ export function NotificationsSettingsScreen({
     return () => {
       clearTimeout(timer);
     };
-  }, [
-    activeState,
-    nowMs,
-    referenceNowMs,
-  ]);
+  }, [activeState, nowMs, referenceNowMs]);
 
   const [showAllDevices, setShowAllDevices] = useState(false);
   const [showAdminGuidance, setShowAdminGuidance] = useState(false);
@@ -2142,23 +2111,24 @@ export function NotificationsSettingsScreen({
     void Haptics.selectionAsync().catch(() => undefined);
   }, []);
 
-  const requestOsPermissionContextually = useCallback(async (): Promise<OsNotificationPermission> => {
-    if (resolvedPushManager) {
-      const next = await resolvedPushManager.requestOsPermission();
-      const normalized: OsNotificationPermission =
-        next === 'granted' ? 'granted' : next === 'denied' ? 'denied' : 'undetermined';
-      if (mountedRef.current) {
-        setLiveOsPermission(normalized);
+  const requestOsPermissionContextually =
+    useCallback(async (): Promise<OsNotificationPermission> => {
+      if (resolvedPushManager) {
+        const next = await resolvedPushManager.requestOsPermission();
+        const normalized: OsNotificationPermission =
+          next === 'granted' ? 'granted' : next === 'denied' ? 'denied' : 'undetermined';
+        if (mountedRef.current) {
+          setLiveOsPermission(normalized);
+        }
+        return normalized;
       }
-      return normalized;
-    }
-    const snapshot = await resolvedPermissionsAdapter.requestPermissionsAsync();
-    const classified = classifyNotificationPermissionSnapshot(snapshot) ?? 'undetermined';
-    if (mountedRef.current) {
-      setLiveOsPermission(classified);
-    }
-    return classified;
-  }, [resolvedPermissionsAdapter, resolvedPushManager]);
+      const snapshot = await resolvedPermissionsAdapter.requestPermissionsAsync();
+      const classified = classifyNotificationPermissionSnapshot(snapshot) ?? 'undetermined';
+      if (mountedRef.current) {
+        setLiveOsPermission(classified);
+      }
+      return classified;
+    }, [resolvedPermissionsAdapter, resolvedPushManager]);
 
   const handleRequestOsPermission = useCallback(async () => {
     triggerSelectionHaptic();
@@ -2297,7 +2267,13 @@ export function NotificationsSettingsScreen({
         },
       }));
     }
-  }, [enqueuePreferencePatch, isControlled, isLiveMode, onEnableAllCategories, triggerSelectionHaptic]);
+  }, [
+    enqueuePreferencePatch,
+    isControlled,
+    isLiveMode,
+    onEnableAllCategories,
+    triggerSelectionHaptic,
+  ]);
 
   const handleToggleCategory = useCallback(
     async (key: NotificationCategoryKey, next: boolean) => {
@@ -2532,9 +2508,7 @@ export function NotificationsSettingsScreen({
               return;
             }
           } else if (activeState.osPermission === 'denied') {
-            setStatusFeedback(
-              'Allow notifications in system settings before syncing reminders.',
-            );
+            setStatusFeedback('Allow notifications in system settings before syncing reminders.');
             return;
           }
 
@@ -2565,7 +2539,9 @@ export function NotificationsSettingsScreen({
             return;
           }
         } else if (activeState.osPermission === 'denied') {
-          setStatusFeedback('Allow notifications in system settings before registering this device.');
+          setStatusFeedback(
+            'Allow notifications in system settings before registering this device.',
+          );
           return;
         }
 
@@ -2598,15 +2574,14 @@ export function NotificationsSettingsScreen({
     }
     if (!isControlled) {
       if (activeState.instancePushStatus !== 'enabled' && activeState.osPermission !== 'granted') {
-        setStatusFeedback(
-          'Allow notifications in system settings before syncing reminders.',
-        );
+        setStatusFeedback('Allow notifications in system settings before syncing reminders.');
         return;
       }
       setInternalState((prev) => ({
         ...prev,
         registrationState: 'active',
-        localRemindersActive: prev.instancePushStatus !== 'enabled' ? true : prev.localRemindersActive,
+        localRemindersActive:
+          prev.instancePushStatus !== 'enabled' ? true : prev.localRemindersActive,
         devices: prev.devices.map((device) =>
           device.current ? { ...device, registrationState: 'active' } : device,
         ),
@@ -2824,7 +2799,14 @@ export function NotificationsSettingsScreen({
         }
       }
     },
-    [isControlled, isLiveMode, onRemoveDevice, removingDeviceId, resolvedApiClient, triggerSelectionHaptic],
+    [
+      isControlled,
+      isLiveMode,
+      onRemoveDevice,
+      removingDeviceId,
+      resolvedApiClient,
+      triggerSelectionHaptic,
+    ],
   );
 
   const handleLiveRefresh = useCallback(async () => {
@@ -3102,9 +3084,7 @@ export function NotificationsSettingsScreen({
                                 borderRadius: radii.xs,
                                 backgroundColor: colors.bgSubtle,
                                 borderColor:
-                                  row.severity === 'err'
-                                    ? colors.statusErr
-                                    : colors.statusWarn,
+                                  row.severity === 'err' ? colors.statusErr : colors.statusWarn,
                               },
                             ]}
                           >
@@ -3113,9 +3093,7 @@ export function NotificationsSettingsScreen({
                                 typography.micro,
                                 {
                                   color:
-                                    row.severity === 'err'
-                                      ? colors.statusErr
-                                      : colors.statusWarn,
+                                    row.severity === 'err' ? colors.statusErr : colors.statusWarn,
                                 },
                               ]}
                             >
@@ -3145,9 +3123,7 @@ export function NotificationsSettingsScreen({
                               {
                                 borderRadius: radii.sm,
                                 borderColor:
-                                  row.severity === 'err'
-                                    ? colors.statusErr
-                                    : colors.borderStrong,
+                                  row.severity === 'err' ? colors.statusErr : colors.borderStrong,
                                 backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
                                 opacity: rowActionDisabled ? 0.55 : 1,
                               },
@@ -3167,9 +3143,7 @@ export function NotificationsSettingsScreen({
                                 typography.caption,
                                 {
                                   color:
-                                    row.severity === 'err'
-                                      ? colors.statusErr
-                                      : colors.accentText,
+                                    row.severity === 'err' ? colors.statusErr : colors.accentText,
                                 },
                               ]}
                             >
@@ -3310,9 +3284,7 @@ export function NotificationsSettingsScreen({
                 testID={`notifications-category-${item.testIdSuffix}`}
                 isLast={index === NOTIFICATION_CATEGORY_ITEMS.length - 1}
               >
-                <View
-                  style={[styles.switchRow, { opacity: preferencesDisabled ? 0.55 : 1 }]}
-                >
+                <View style={[styles.switchRow, { opacity: preferencesDisabled ? 0.55 : 1 }]}>
                   <View style={styles.switchCopy}>
                     <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
                       {item.label}
@@ -3439,8 +3411,7 @@ export function NotificationsSettingsScreen({
                 const Icon: LucideIcon = device.kind === 'browser' ? Globe : Smartphone;
                 const isRemoving = removingDeviceId === device.id;
                 const showExpandRow = partitionedDevices.hiddenCount > 0 || showAllDevices;
-                const isLast =
-                  index === partitionedDevices.visible.length - 1 && !showExpandRow;
+                const isLast = index === partitionedDevices.visible.length - 1 && !showExpandRow;
                 const metaParts = [
                   formatNotificationDeviceKind(device.kind),
                   `Added ${formatNotificationRelativeTime(device.createdAt, referenceNowMs)}`,

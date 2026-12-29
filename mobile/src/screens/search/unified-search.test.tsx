@@ -143,12 +143,8 @@ const TEST_BOOKS: readonly AddressBook[] = [
 ];
 
 const TEST_GROUPS_BY_BOOK: Readonly<Record<string, readonly GroupSummary[]>> = {
-  book_work: [
-    { id: 'grp_design', name: 'Design Team', member_count: 3 } as GroupSummary,
-  ],
-  book_personal: [
-    { id: 'grp_family', name: 'Family', member_count: 2 } as GroupSummary,
-  ],
+  book_work: [{ id: 'grp_design', name: 'Design Team', member_count: 3 } as GroupSummary],
+  book_personal: [{ id: 'grp_family', name: 'Family', member_count: 2 } as GroupSummary],
 };
 
 const TEST_CALENDARS: readonly SearchCalendarResource[] = [
@@ -369,7 +365,10 @@ function createRichSearchApiClient(options?: {
         getCalls.push({ url, query });
 
         if (url === '/api/v1/mail/accounts') {
-          return { data: { accounts: TEST_ACCOUNTS }, response: new Response(null, { status: 200 }) };
+          return {
+            data: { accounts: TEST_ACCOUNTS },
+            response: new Response(null, { status: 200 }),
+          };
         }
         if (url === '/api/v1/address-books') {
           return {
@@ -759,11 +758,7 @@ describe('Wave 2 Unified Search (#1127)', () => {
           activeRoute={activeRoute}
           onNavigate={setActiveRoute}
           overlayHost={
-            <UnifiedSearchHost
-              apiClient={client}
-              cacheStore={cacheStore}
-              debounceMs={0}
-            />
+            <UnifiedSearchHost apiClient={client} cacheStore={cacheStore} debounceMs={0} />
           }
         >
           <View>
@@ -863,7 +858,8 @@ describe('Wave 2 Unified Search (#1127)', () => {
         pillar,
         itemId: `${pillar}_${i}`,
         title: `Opened Item ${i}`,
-        subtitle: pillar === 'tasks' ? 'Inbox' : pillar === 'calendar' ? 'Work Calendar' : 'Acme Corp',
+        subtitle:
+          pillar === 'tasks' ? 'Inbox' : pillar === 'calendar' ? 'Work Calendar' : 'Acme Corp',
         openedAt: `2026-12-19T11:${String(i).padStart(2, '0')}:00.000Z`,
       });
     }
@@ -1022,13 +1018,19 @@ describe('Wave 2 Unified Search (#1127)', () => {
     await fireEvent.press(screen.getByTestId('unified-search-filter-cal-range-custom'));
     // SF6: Use native CalendarDatePickerModal for custom start & end dates (inverted range shows validation error).
     await fireEvent.press(screen.getByTestId('unified-search-cal-custom-start-button'));
-    await fireEvent.press(screen.getByTestId('unified-search-cal-date-picker-modal-day-2026-12-20'));
+    await fireEvent.press(
+      screen.getByTestId('unified-search-cal-date-picker-modal-day-2026-12-20'),
+    );
     await fireEvent.press(screen.getByTestId('unified-search-cal-custom-end-button'));
-    await fireEvent.press(screen.getByTestId('unified-search-cal-date-picker-modal-day-2026-12-10'));
+    await fireEvent.press(
+      screen.getByTestId('unified-search-cal-date-picker-modal-day-2026-12-10'),
+    );
     expect(screen.getByTestId('unified-search-cal-range-error')).toBeTruthy();
 
     await fireEvent.press(screen.getByTestId('unified-search-cal-custom-start-button'));
-    await fireEvent.press(screen.getByTestId('unified-search-cal-date-picker-modal-day-2026-12-01'));
+    await fireEvent.press(
+      screen.getByTestId('unified-search-cal-date-picker-modal-day-2026-12-01'),
+    );
     await waitFor(() => {
       expect(screen.queryByTestId('unified-search-cal-range-error')).toBeNull();
       expect(
@@ -1064,8 +1066,7 @@ describe('Wave 2 Unified Search (#1127)', () => {
         expect(
           getCalls.some(
             (c) =>
-              c.url === '/api/v1/tasks/search' &&
-              String(c.query?.q ?? '').includes(expectedToken),
+              c.url === '/api/v1/tasks/search' && String(c.query?.q ?? '').includes(expectedToken),
           ),
         ).toBe(true);
       });
@@ -1467,7 +1468,9 @@ describe('Wave 2 Unified Search (#1127)', () => {
     const onClose = jest.fn();
 
     registerOverlayDetailRenderer('calendar-event', ({ target }) => (
-      <Text testID={`phone-cal-overlay-${target.id}`}>{`${target.id}|${target.occurrence ?? ''}|${target.date ?? ''}`}</Text>
+      <Text
+        testID={`phone-cal-overlay-${target.id}`}
+      >{`${target.id}|${target.occurrence ?? ''}|${target.date ?? ''}`}</Text>
     ));
     registerOverlayDetailRenderer('task', ({ target }) => (
       <Text testID={`phone-task-overlay-${target.id}`}>{`Overlay Task ${target.id}`}</Text>

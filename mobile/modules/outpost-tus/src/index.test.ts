@@ -14,7 +14,9 @@ jest.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: jest.fn(),
 }));
 
-const mockedRequire = requireOptionalNativeModule as jest.MockedFunction<typeof requireOptionalNativeModule>;
+const mockedRequire = requireOptionalNativeModule as jest.MockedFunction<
+  typeof requireOptionalNativeModule
+>;
 
 function fakeNative() {
   return {

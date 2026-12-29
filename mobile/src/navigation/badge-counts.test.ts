@@ -407,7 +407,9 @@ describe('useShellBadgeCounts hook, sync invalidation & local midnight rollover'
           return {
             response: { status: 200, ok: true },
             data: {
-              items: [{ id: 'mfl_excluded', account_id: 'mac_excluded', role: 'inbox', unread_count: 19 }],
+              items: [
+                { id: 'mfl_excluded', account_id: 'mac_excluded', role: 'inbox', unread_count: 19 },
+              ],
             },
           };
         }

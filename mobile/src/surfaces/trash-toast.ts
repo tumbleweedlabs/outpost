@@ -1,9 +1,5 @@
 import type { CancelPendingChangeResult, PendingChangesEngine } from '../queue';
-import {
-  showToast,
-  type ToastCloseResult,
-  type ToastTitleParts,
-} from './toast-store';
+import { showToast, type ToastCloseResult, type ToastTitleParts } from './toast-store';
 
 /** Suffix appended to mobile Trash toasts when a delete is queued offline (ADR-0038). */
 export const OFFLINE_TOAST_SUFFIX = ' · Offline';
@@ -86,9 +82,7 @@ export function formatSingleTrashToast(
  * - Delegates to `formatSingleTrashToast` when `count === 1` and `singleTitle` is non-empty
  * - Optional ` · Offline` suffix for offline mobile deletes
  */
-export function formatBulkTrashToast(
-  options: FormatBulkTrashToastOptions,
-): FormattedTrashToast {
+export function formatBulkTrashToast(options: FormatBulkTrashToastOptions): FormattedTrashToast {
   const count = Math.max(1, Math.floor(options.count));
   if (count === 1 && normalizeTrashTitle(options.singleTitle)) {
     return formatSingleTrashToast({
@@ -178,9 +172,7 @@ interface OfflineDeleteToastWiring {
    * (`status: 'cancelled'`), so the caller can safely roll back local optimistic
    * state without issuing a server Trash restore.
    */
-  readonly onCancelled?: (
-    results: readonly CancelledPendingChangeResult[],
-  ) => void | Promise<void>;
+  readonly onCancelled?: (results: readonly CancelledPendingChangeResult[]) => void | Promise<void>;
   /**
    * Called for items whose server state is already trashed or unknown
    * (`cancelled_in_flight`, `already_completed`, or `not_found`). Each result
@@ -218,13 +210,9 @@ export type ShowOfflineDeleteToastOptions =
  * in-flight / already-completed / missing mutations (`onNeedsServerRestore`) so
  * an item trashed on the server is never silently restored only on the phone.
  */
-export function showOfflineDeleteToast(
-  options: ShowOfflineDeleteToastOptions,
-): string {
+export function showOfflineDeleteToast(options: ShowOfflineDeleteToastOptions): string {
   const ids =
-    typeof options.mutationIds === 'string'
-      ? [options.mutationIds]
-      : [...options.mutationIds];
+    typeof options.mutationIds === 'string' ? [options.mutationIds] : [...options.mutationIds];
 
   const handleUndo = async () => {
     let results: readonly CancelPendingChangeResult[];

@@ -20,10 +20,7 @@ import { createDurableAvailableOfflineStore } from './available-offline-store';
 import { createDurableDriveStagingStore } from './durable-drive-staging';
 import { createDurableNotesStagingStore } from './durable-notes-staging';
 import { createDurableWave2StagingStore } from './durable-wave2-staging';
-import {
-  createNodeBinaryFileStore,
-  createNodeSqliteDriver,
-} from './node-sqlite-adapter';
+import { createNodeBinaryFileStore, createNodeSqliteDriver } from './node-sqlite-adapter';
 import { buildStorageLayout } from './paths';
 
 /**
@@ -920,9 +917,10 @@ describe('Durable SQLite database and forward-only migrations (ADR-0036)', () =>
       const mailDraft = await upgraded.db.getFirst<{
         local_draft_id: string;
         server_draft_id: string;
-      }>('SELECT local_draft_id, server_draft_id FROM mail_pending_drafts WHERE local_draft_id = ?', [
-        'local_drf_v3_1',
-      ]);
+      }>(
+        'SELECT local_draft_id, server_draft_id FROM mail_pending_drafts WHERE local_draft_id = ?',
+        ['local_drf_v3_1'],
+      );
       expect(mailDraft).toEqual({
         local_draft_id: 'local_drf_v3_1',
         server_draft_id: 'drf_srv_v3_1',
@@ -1098,9 +1096,9 @@ describe('Durable SQLite database and forward-only migrations (ADR-0036)', () =>
         (await wave2.getTaskDescriptionConflictByPendingChangeId('chg_v4_task_desc'))
           ?.serverDescription,
       ).toBe('desktop prose');
-      expect(
-        await upgraded.db.getFirst('SELECT server_draft_id FROM mail_pending_drafts'),
-      ).toEqual({ server_draft_id: 'drf_srv_v4_1' });
+      expect(await upgraded.db.getFirst('SELECT server_draft_id FROM mail_pending_drafts')).toEqual(
+        { server_draft_id: 'drf_srv_v4_1' },
+      );
 
       // upload_jobs is rebuilt with every row kept and the new columns backfilled.
       const uploads = await upgraded.db.getAll<Record<string, unknown>>(

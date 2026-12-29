@@ -218,9 +218,11 @@ export async function openExternalLink(
 
   const notifyToast = options?.onToast ?? ((toast: OpenExternalLinkToast) => showToast(toast));
   const openBrowser = options?.openBrowser ?? openSystemBrowserUrl;
-  const openUrl = options?.openUrl ?? (async (url: string) => {
-    await Linking.openURL(url);
-  });
+  const openUrl =
+    options?.openUrl ??
+    (async (url: string) => {
+      await Linking.openURL(url);
+    });
   const onOpenWorkspaceItem =
     options?.onOpenWorkspaceItem ??
     ((target: WorkspaceLinkTarget) => {

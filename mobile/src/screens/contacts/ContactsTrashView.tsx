@@ -11,11 +11,7 @@ import {
 } from 'react-native';
 
 import { useOptionalCoreRuntime } from '@/core';
-import {
-  ConfirmSheet,
-  SwipeDismissSheet,
-  SwipeDismissSheetScrollView,
-} from '@/surfaces';
+import { ConfirmSheet, SwipeDismissSheet, SwipeDismissSheetScrollView } from '@/surfaces';
 import { useTheme } from '@/theme';
 
 import {
@@ -74,9 +70,7 @@ export interface ContactsTrashViewProps {
   readonly onDeletePermanent: (trashId: string) => void | Promise<void>;
   readonly onRestoreBook?: (trashBookId: string) => void | Promise<void>;
   readonly onDeletePermanentBook?: (trashBookId: string) => void | Promise<void>;
-  readonly onLoadBookDetail?: (
-    trashBookId: string,
-  ) => Promise<AddressBookTrashDetailResource>;
+  readonly onLoadBookDetail?: (trashBookId: string) => Promise<AddressBookTrashDetailResource>;
   readonly onEmptyTrash: () => void | Promise<void>;
 }
 
@@ -114,12 +108,11 @@ export function ContactsTrashView({
   const { colors, radii, spacing, surfaceMetrics, typography } = theme;
 
   const isOffline =
-    isOfflineProp !== undefined
-      ? isOfflineProp
-      : coreRuntime?.reachability.status === 'offline';
+    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
 
-  const [pendingDeleteItem, setPendingDeleteItem] =
-    useState<ContactsTrashSummaryResource | null>(null);
+  const [pendingDeleteItem, setPendingDeleteItem] = useState<ContactsTrashSummaryResource | null>(
+    null,
+  );
   const [pendingDeleteBook, setPendingDeleteBook] =
     useState<AddressBookTrashSummaryResource | null>(null);
   const [confirmEmptyOpen, setConfirmEmptyOpen] = useState(false);
@@ -133,10 +126,7 @@ export function ContactsTrashView({
   const actionsDisabled = isOffline || busy;
   const isCardSurface = surfaceMetrics.itemUsesCard;
 
-  const entries = useMemo(
-    () => mergeContactsTrashEntries(items, books),
-    [books, items],
-  );
+  const entries = useMemo(() => mergeContactsTrashEntries(items, books), [books, items]);
 
   const closePreview = useCallback(() => {
     previewReqSeqRef.current += 1;
@@ -647,9 +637,7 @@ export function ContactsTrashView({
             <View style={styles.bookHeadRow}>
               <View style={[styles.bookDotLarge, { backgroundColor: previewBook.color }]} />
               <BookUser size={18} color={colors.textSecondary} strokeWidth={1.85} />
-              <Text
-                style={[typography.heading, styles.bookTitle, { color: colors.textPrimary }]}
-              >
+              <Text style={[typography.heading, styles.bookTitle, { color: colors.textPrimary }]}>
                 {previewBook.name}
               </Text>
             </View>
@@ -682,18 +670,14 @@ export function ContactsTrashView({
                 </Text>
               </View>
             ) : previewError ? (
-              <Text style={[typography.caption, { color: colors.statusErr }]}>
-                {previewError}
-              </Text>
+              <Text style={[typography.caption, { color: colors.statusErr }]}>{previewError}</Text>
             ) : previewDetail ? (
               <>
                 {previewDetail.groups.length > 0 ? (
                   <View style={styles.previewSection}>
                     <View style={styles.previewSectionHeader}>
                       <Tags size={13} color={colors.textMuted} strokeWidth={1.9} />
-                      <Text style={[typography.caption, { color: colors.textMuted }]}>
-                        Groups
-                      </Text>
+                      <Text style={[typography.caption, { color: colors.textMuted }]}>Groups</Text>
                     </View>
                     <View style={styles.groupPills}>
                       {previewDetail.groups.map((group) => (
@@ -848,7 +832,9 @@ export function ContactsTrashView({
                     },
                   ]}
                 >
-                  <Text style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}>
+                  <Text
+                    style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
+                  >
                     Try again
                   </Text>
                 </Pressable>

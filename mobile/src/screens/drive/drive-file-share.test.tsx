@@ -17,11 +17,16 @@ const mockSharing = {
   shareAsync: jest.fn(async () => undefined),
 };
 jest.mock('expo-sharing', () => ({
-  isAvailableAsync: (...args: unknown[]) => (mockSharing.isAvailableAsync as (...a: unknown[]) => unknown)(...args),
-  shareAsync: (...args: unknown[]) => (mockSharing.shareAsync as (...a: unknown[]) => unknown)(...args),
+  isAvailableAsync: (...args: unknown[]) =>
+    (mockSharing.isAvailableAsync as (...a: unknown[]) => unknown)(...args),
+  shareAsync: (...args: unknown[]) =>
+    (mockSharing.shareAsync as (...a: unknown[]) => unknown)(...args),
 }));
 
-const SAFE_AREA = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 20, right: 0, bottom: 20, left: 0 } };
+const SAFE_AREA = {
+  frame: { x: 0, y: 0, width: 390, height: 844 },
+  insets: { top: 20, right: 0, bottom: 20, left: 0 },
+};
 
 function ShareHarness({
   item,
@@ -98,8 +103,12 @@ describe('useDriveFileShare + DriveShareProgressSheet', () => {
     await act(async () => {
       emitProgress?.({ bytesWritten: 1024, totalBytes: 2048 });
     });
-    expect(screen.getByTestId('drive-share-progress-label')).toHaveTextContent('1 KB of 2 KB · 50%');
-    expect(screen.getByTestId('drive-share-progress-bar').props.accessibilityRole).toBe('progressbar');
+    expect(screen.getByTestId('drive-share-progress-label')).toHaveTextContent(
+      '1 KB of 2 KB · 50%',
+    );
+    expect(screen.getByTestId('drive-share-progress-bar').props.accessibilityRole).toBe(
+      'progressbar',
+    );
     expect(screen.getByTestId('drive-share-progress-bar').props.accessibilityValue).toEqual({
       min: 0,
       max: 100,
@@ -176,7 +185,9 @@ describe('useDriveFileShare + DriveShareProgressSheet', () => {
 
   it('shares an Available Offline file immediately offline without downloading', async () => {
     const fileItem = driveFile('itm_off', 'Guide.pdf', { size_bytes: 512 });
-    const disk = new Map([['file:///durable/available-offline/Guide.pdf', new Uint8Array([1, 2, 3])]]);
+    const disk = new Map([
+      ['file:///durable/available-offline/Guide.pdf', new Uint8Array([1, 2, 3])],
+    ]);
     const { env, downloadToCache } = createFakeEnv({
       disk,
       offlineFiles: [offlineFile('itm_off', 'Guide.pdf')],
@@ -207,7 +218,12 @@ describe('useDriveFileShare + DriveShareProgressSheet', () => {
     const fileItem = driveFile('itm_doc', 'Spec.pdf', { size_bytes: 1024 });
     const { env, cache, downloadToCache } = createFakeEnv();
     const { subDir, filename } = driveFileCacheLocation(fileItem);
-    cache.seed(buildScopedCacheKey(subDir, filename), `${subDir}/${filename}`, new Uint8Array([1, 2]), '"v1"');
+    cache.seed(
+      buildScopedCacheKey(subDir, filename),
+      `${subDir}/${filename}`,
+      new Uint8Array([1, 2]),
+      '"v1"',
+    );
 
     let serverEtag = '"v2"';
     const apiClient = createOutpostClient({

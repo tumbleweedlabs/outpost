@@ -186,7 +186,7 @@ jest.mock('react-native-reanimated', () => {
     Image: RN.Image,
     ScrollView: RN.ScrollView,
     FlatList: RN.FlatList,
-    createAnimatedComponent: <T,>(Component: T): T => Component,
+    createAnimatedComponent: <T>(Component: T): T => Component,
   };
 
   const withSpring = jest.fn(
@@ -217,15 +217,15 @@ jest.mock('react-native-reanimated', () => {
     __esModule: true,
     default: Animated,
     Animated,
-    useSharedValue: <T,>(initialValue: T) => {
+    useSharedValue: <T>(initialValue: T) => {
       const ref = React.useRef<{ value: T } | null>(null);
       if (ref.current === null) {
         ref.current = { value: initialValue };
       }
       return ref.current;
     },
-    useAnimatedStyle: <T,>(updater: () => T): T => updater(),
-    useDerivedValue: <T,>(updater: () => T) => ({ value: updater() }),
+    useAnimatedStyle: <T>(updater: () => T): T => updater(),
+    useDerivedValue: <T>(updater: () => T) => ({ value: updater() }),
     withSpring,
     withTiming,
     withDelay: (_delayMs: number, value: unknown) => value,
@@ -444,7 +444,9 @@ jest.mock('react-native-gesture-handler', () => {
       type,
       gestures,
       toGestureArray() {
-        return gestures.flatMap((g) => (typeof g.toGestureArray === 'function' ? g.toGestureArray() : [g]));
+        return gestures.flatMap((g) =>
+          typeof g.toGestureArray === 'function' ? g.toGestureArray() : [g],
+        );
       },
     };
   }
@@ -503,10 +505,7 @@ jest.mock('react-native-gesture-handler', () => {
     return React.createElement(React.Fragment, null, children);
   }
 
-  function GestureHandlerRootView({
-    children,
-    ...props
-  }: React.ComponentProps<typeof RN.View>) {
+  function GestureHandlerRootView({ children, ...props }: React.ComponentProps<typeof RN.View>) {
     return React.createElement(RN.View, props, children);
   }
 
@@ -544,7 +543,10 @@ jest.mock('react-native-gesture-handler', () => {
       testId: string,
       steps: {
         readonly beginX?: number;
-        readonly updates?: readonly { readonly translationX: number; readonly velocityX?: number }[];
+        readonly updates?: readonly {
+          readonly translationX: number;
+          readonly velocityX?: number;
+        }[];
         readonly end: { readonly translationX: number; readonly velocityX?: number };
         readonly success?: boolean;
       },

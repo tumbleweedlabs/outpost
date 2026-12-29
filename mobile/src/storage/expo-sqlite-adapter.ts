@@ -236,7 +236,9 @@ interface OutpostAuthStoreNoBackupHelpers {
   readonly ensureAndroidNoBackupDirectory?: (uri: string) => Promise<boolean>;
   readonly readAndroidNoBackupText?: (
     uri: string,
-  ) => Promise<{ readonly handled: true; readonly value: string | null } | { readonly handled: false }>;
+  ) => Promise<
+    { readonly handled: true; readonly value: string | null } | { readonly handled: false }
+  >;
   readonly writeAndroidNoBackupText?: (uri: string, content: string) => Promise<boolean>;
   readonly readAndroidNoBackupBytes?: (
     uri: string,
@@ -430,7 +432,7 @@ export function createExpoStorageFilesystem(
             typeof (entry as { name?: unknown }).name === 'string' &&
             (entry as { name: string }).name.length > 0
               ? (entry as { name: string }).name
-              : entry.uri.replace(/\/+$/u, '').split('/').pop() ?? '';
+              : (entry.uri.replace(/\/+$/u, '').split('/').pop() ?? '');
           if (!entryName) {
             continue;
           }
@@ -526,9 +528,7 @@ export function createExpoStorageFilesystem(
  * Expo UTF-8 text file store backed by native Android `no_backup` helpers for
  * `noBackupFilesDir` paths and `expo-file-system` elsewhere.
  */
-export function createExpoTextFileStore(
-  options?: CreateExpoNoBackupRoutingOptions,
-): TextFileStore {
+export function createExpoTextFileStore(options?: CreateExpoNoBackupRoutingOptions): TextFileStore {
   const isNoBackup = (targetPath: string): boolean =>
     isAndroidNoBackupPath(targetPath, options?.noBackupBaseDir);
 
@@ -749,8 +749,7 @@ function isDatabaseNotFoundError(error: unknown): boolean {
   const code = 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
   const message = 'message' in error ? String((error as { message?: unknown }).message ?? '') : '';
   return (
-    code === 'ENOENT' ||
-    /not[\s_-]*found|does not exist|no such file/i.test(`${code} ${message}`)
+    code === 'ENOENT' || /not[\s_-]*found|does not exist|no such file/i.test(`${code} ${message}`)
   );
 }
 

@@ -20,10 +20,7 @@ import {
   type SurfaceStyle,
 } from '@/theme';
 
-import {
-  AGENDA_SECTION_HEADER_HEIGHT,
-  CalendarAgendaView,
-} from './CalendarAgendaView';
+import { AGENDA_SECTION_HEADER_HEIGHT, CalendarAgendaView } from './CalendarAgendaView';
 import { CalendarMonthView } from './CalendarMonthView';
 import { CalendarScreen } from './CalendarScreen';
 import { jumpCalendarToDate, resetCalendarNavigationBus } from './calendar-nav-bus';
@@ -120,10 +117,7 @@ async function renderWithProviders(
       }}
     >
       <QueryClientProvider client={queryClient}>
-        <ThemeProvider
-          initialPaletteId="graphite"
-          initialMode={options.mode ?? 'light'}
-        >
+        <ThemeProvider initialPaletteId="graphite" initialMode={options.mode ?? 'light'}>
           {ui}
           <ToastHost />
         </ThemeProvider>
@@ -196,7 +190,12 @@ describe('CalendarAgendaView', () => {
         windowStart="2026-12-07"
         windowEnd="2026-12-13"
         dualTimeZone={dualTz}
-        dateTimePrefs={{ timeFormat: '12h', weekStart: 'sunday', dateFormat: 'mdy', locale: 'en-US' }}
+        dateTimePrefs={{
+          timeFormat: '12h',
+          weekStart: 'sunday',
+          dateFormat: 'mdy',
+          locale: 'en-US',
+        }}
         onExpandPast={onExpandPast}
         onExpandFuture={onExpandFuture}
       />,
@@ -252,10 +251,30 @@ describe('CalendarAgendaView', () => {
 
     const items = projectScheduleItems({
       events: [
-        makeEvent({ id: 'e_d1', summary: 'Dec 9 Event', start: '2026-12-09T10:00:00Z', end: '2026-12-09T11:00:00Z' }),
-        makeEvent({ id: 'e_d2', summary: 'Dec 15 Event', start: '2026-12-15T10:00:00Z', end: '2026-12-15T11:00:00Z' }),
-        makeEvent({ id: 'e_d3', summary: 'Dec 22 Event', start: '2026-12-22T10:00:00Z', end: '2026-12-22T11:00:00Z' }),
-        makeEvent({ id: 'e_j1', summary: 'Jan 5 Event', start: '2027-01-05T10:00:00Z', end: '2027-01-05T11:00:00Z' }),
+        makeEvent({
+          id: 'e_d1',
+          summary: 'Dec 9 Event',
+          start: '2026-12-09T10:00:00Z',
+          end: '2026-12-09T11:00:00Z',
+        }),
+        makeEvent({
+          id: 'e_d2',
+          summary: 'Dec 15 Event',
+          start: '2026-12-15T10:00:00Z',
+          end: '2026-12-15T11:00:00Z',
+        }),
+        makeEvent({
+          id: 'e_d3',
+          summary: 'Dec 22 Event',
+          start: '2026-12-22T10:00:00Z',
+          end: '2026-12-22T11:00:00Z',
+        }),
+        makeEvent({
+          id: 'e_j1',
+          summary: 'Jan 5 Event',
+          start: '2027-01-05T10:00:00Z',
+          end: '2027-01-05T11:00:00Z',
+        }),
       ],
       calendars: [WORK_CALENDAR],
       birthdays: [],
@@ -276,7 +295,12 @@ describe('CalendarAgendaView', () => {
         windowStart="2026-12-01"
         windowEnd="2027-01-31"
         dualTimeZone={dualTz}
-        dateTimePrefs={{ timeFormat: '12h', weekStart: 'sunday', dateFormat: 'mdy', locale: 'en-US' }}
+        dateTimePrefs={{
+          timeFormat: '12h',
+          weekStart: 'sunday',
+          dateFormat: 'mdy',
+          locale: 'en-US',
+        }}
         onExpandPast={jest.fn()}
         onExpandFuture={jest.fn()}
         onVisibleDateChange={onVisibleDateChange}
@@ -329,10 +353,30 @@ describe('CalendarMonthView', () => {
 
     const items = projectScheduleItems({
       events: [
-        makeEvent({ id: 'e1', summary: 'Standup Meeting', start: '2026-12-09T09:00:00Z', end: '2026-12-09T09:30:00Z' }),
-        makeEvent({ id: 'e2', summary: 'Product Review', start: '2026-12-09T11:00:00Z', end: '2026-12-09T12:00:00Z' }),
-        makeEvent({ id: 'e3', summary: 'Architecture Sync', start: '2026-12-09T14:00:00Z', end: '2026-12-09T15:00:00Z' }),
-        makeEvent({ id: 'e4', summary: 'Customer Call', start: '2026-12-09T16:00:00Z', end: '2026-12-09T17:00:00Z' }),
+        makeEvent({
+          id: 'e1',
+          summary: 'Standup Meeting',
+          start: '2026-12-09T09:00:00Z',
+          end: '2026-12-09T09:30:00Z',
+        }),
+        makeEvent({
+          id: 'e2',
+          summary: 'Product Review',
+          start: '2026-12-09T11:00:00Z',
+          end: '2026-12-09T12:00:00Z',
+        }),
+        makeEvent({
+          id: 'e3',
+          summary: 'Architecture Sync',
+          start: '2026-12-09T14:00:00Z',
+          end: '2026-12-09T15:00:00Z',
+        }),
+        makeEvent({
+          id: 'e4',
+          summary: 'Customer Call',
+          start: '2026-12-09T16:00:00Z',
+          end: '2026-12-09T17:00:00Z',
+        }),
       ],
       calendars: [WORK_CALENDAR],
       birthdays: [],
@@ -359,7 +403,12 @@ describe('CalendarMonthView', () => {
         weekStart="sunday"
         items={items}
         dualTimeZone={dualTz}
-        dateTimePrefs={{ timeFormat: '12h', weekStart: 'sunday', dateFormat: 'mdy', locale: 'en-US' }}
+        dateTimePrefs={{
+          timeFormat: '12h',
+          weekStart: 'sunday',
+          dateFormat: 'mdy',
+          locale: 'en-US',
+        }}
         onOpenDay={onOpenDay}
       />,
       { width: 390, height: 844, fontScale: 1.0, mode: 'light' },
@@ -387,9 +436,11 @@ describe('CalendarMonthView', () => {
     // Swiping down dismisses the sheet without jumping to Day
     const panDown = (
       RNGH as unknown as {
-        __getMockGestureByTestId: (id: string) => {
-          handlers: Record<string, (...args: unknown[]) => unknown>;
-        } | undefined;
+        __getMockGestureByTestId: (id: string) =>
+          | {
+              handlers: Record<string, (...args: unknown[]) => unknown>;
+            }
+          | undefined;
       }
     ).__getMockGestureByTestId('calendar-month-day-sheet-host-pan');
     expect(panDown).toBeDefined();
@@ -408,9 +459,11 @@ describe('CalendarMonthView', () => {
     expect(screen.getByTestId('calendar-month-day-sheet')).toBeTruthy();
     const panUp = (
       RNGH as unknown as {
-        __getMockGestureByTestId: (id: string) => {
-          handlers: Record<string, (...args: unknown[]) => unknown>;
-        } | undefined;
+        __getMockGestureByTestId: (id: string) =>
+          | {
+              handlers: Record<string, (...args: unknown[]) => unknown>;
+            }
+          | undefined;
       }
     ).__getMockGestureByTestId('calendar-month-day-sheet-host-pan');
     await act(async () => {
@@ -433,10 +486,30 @@ describe('CalendarMonthView', () => {
 
     const items = projectScheduleItems({
       events: [
-        makeEvent({ id: 'e1', summary: 'Standup Meeting', start: '2026-12-09T09:00:00Z', end: '2026-12-09T09:30:00Z' }),
-        makeEvent({ id: 'e2', summary: 'Product Review', start: '2026-12-09T11:00:00Z', end: '2026-12-09T12:00:00Z' }),
-        makeEvent({ id: 'e3', summary: 'Architecture Sync', start: '2026-12-09T14:00:00Z', end: '2026-12-09T15:00:00Z' }),
-        makeEvent({ id: 'e4', summary: 'Customer Call', start: '2026-12-09T16:00:00Z', end: '2026-12-09T17:00:00Z' }),
+        makeEvent({
+          id: 'e1',
+          summary: 'Standup Meeting',
+          start: '2026-12-09T09:00:00Z',
+          end: '2026-12-09T09:30:00Z',
+        }),
+        makeEvent({
+          id: 'e2',
+          summary: 'Product Review',
+          start: '2026-12-09T11:00:00Z',
+          end: '2026-12-09T12:00:00Z',
+        }),
+        makeEvent({
+          id: 'e3',
+          summary: 'Architecture Sync',
+          start: '2026-12-09T14:00:00Z',
+          end: '2026-12-09T15:00:00Z',
+        }),
+        makeEvent({
+          id: 'e4',
+          summary: 'Customer Call',
+          start: '2026-12-09T16:00:00Z',
+          end: '2026-12-09T17:00:00Z',
+        }),
       ],
       calendars: [WORK_CALENDAR],
       birthdays: [],
@@ -454,7 +527,12 @@ describe('CalendarMonthView', () => {
         weekStart="monday"
         items={items}
         dualTimeZone={dualTz}
-        dateTimePrefs={{ timeFormat: '12h', weekStart: 'monday', dateFormat: 'mdy', locale: 'en-US' }}
+        dateTimePrefs={{
+          timeFormat: '12h',
+          weekStart: 'monday',
+          dateFormat: 'mdy',
+          locale: 'en-US',
+        }}
         onOpenDay={jest.fn()}
       />,
       { width: 390, height: 844, fontScale: 1.75, mode: 'dark' },
@@ -504,7 +582,12 @@ describe('CalendarMonthView', () => {
         weekStart="sunday"
         items={items}
         dualTimeZone={dualTz}
-        dateTimePrefs={{ timeFormat: '12h', weekStart: 'sunday', dateFormat: 'mdy', locale: 'en-US' }}
+        dateTimePrefs={{
+          timeFormat: '12h',
+          weekStart: 'sunday',
+          dateFormat: 'mdy',
+          locale: 'en-US',
+        }}
         onOpenDay={jest.fn()}
       />,
       { width: 390, height: 844, fontScale: 1.0, mode: 'light' },
@@ -546,9 +629,24 @@ describe('CalendarMonthView', () => {
         // Three single-day events on Dec 10 (Thu) -> with 1 spanning lane:
         // Phone (3 slots): 1 spanning bar + 1 single-day + "+2 more"
         // Tablet (4 slots): 1 spanning bar + 3 single-day, no overflow
-        makeEvent({ id: 's1', summary: 'Standup', start: '2026-12-10T09:00:00Z', end: '2026-12-10T09:30:00Z' }),
-        makeEvent({ id: 's2', summary: 'Design Crit', start: '2026-12-10T11:00:00Z', end: '2026-12-10T12:00:00Z' }),
-        makeEvent({ id: 's3', summary: 'Wrap Up', start: '2026-12-10T16:00:00Z', end: '2026-12-10T17:00:00Z' }),
+        makeEvent({
+          id: 's1',
+          summary: 'Standup',
+          start: '2026-12-10T09:00:00Z',
+          end: '2026-12-10T09:30:00Z',
+        }),
+        makeEvent({
+          id: 's2',
+          summary: 'Design Crit',
+          start: '2026-12-10T11:00:00Z',
+          end: '2026-12-10T12:00:00Z',
+        }),
+        makeEvent({
+          id: 's3',
+          summary: 'Wrap Up',
+          start: '2026-12-10T16:00:00Z',
+          end: '2026-12-10T17:00:00Z',
+        }),
       ],
       calendars: [WORK_CALENDAR],
       birthdays: [],
@@ -569,7 +667,12 @@ describe('CalendarMonthView', () => {
         weekStart="sunday"
         items={items}
         dualTimeZone={dualTz}
-        dateTimePrefs={{ timeFormat: '12h', weekStart: 'sunday', dateFormat: 'mdy', locale: 'en-US' }}
+        dateTimePrefs={{
+          timeFormat: '12h',
+          weekStart: 'sunday',
+          dateFormat: 'mdy',
+          locale: 'en-US',
+        }}
         onOpenDay={jest.fn()}
         onSelectEvent={onSelectEvent}
       />,
@@ -619,7 +722,12 @@ describe('CalendarMonthView', () => {
         weekStart="sunday"
         items={items}
         dualTimeZone={dualTz}
-        dateTimePrefs={{ timeFormat: '12h', weekStart: 'sunday', dateFormat: 'mdy', locale: 'en-US' }}
+        dateTimePrefs={{
+          timeFormat: '12h',
+          weekStart: 'sunday',
+          dateFormat: 'mdy',
+          locale: 'en-US',
+        }}
         onOpenDay={jest.fn()}
         onSelectEvent={onSelectEvent}
       />,
@@ -634,13 +742,19 @@ describe('CalendarMonthView', () => {
   });
 });
 
-function createMockCalendarApiClient(options: {
-  readonly calendars?: readonly CalendarResource[];
-  readonly events?: readonly CalendarEventResource[];
-  readonly birthdays?: readonly { readonly contact_id: string; readonly summary: string; readonly date: string }[];
-  readonly tasks?: readonly CalendarTaskResource[];
-  readonly preferences?: Record<string, unknown>;
-} = {}): OutpostApiClient {
+function createMockCalendarApiClient(
+  options: {
+    readonly calendars?: readonly CalendarResource[];
+    readonly events?: readonly CalendarEventResource[];
+    readonly birthdays?: readonly {
+      readonly contact_id: string;
+      readonly summary: string;
+      readonly date: string;
+    }[];
+    readonly tasks?: readonly CalendarTaskResource[];
+    readonly preferences?: Record<string, unknown>;
+  } = {},
+): OutpostApiClient {
   const calendars = options.calendars ?? [WORK_CALENDAR];
   const events = options.events ?? [
     makeEvent({
@@ -763,7 +877,9 @@ describe('CalendarScreen', () => {
     expect(tzBanner).toBeTruthy();
 
     // Always-visible phone text tabs: Agenda (first-run default), Day, Week, Month — NO 3-Day tab!
-    expect(screen.getByTestId('calendar-view-tab-agenda').props.accessibilityState?.selected).toBe(true);
+    expect(screen.getByTestId('calendar-view-tab-agenda').props.accessibilityState?.selected).toBe(
+      true,
+    );
     expect(screen.getByTestId('calendar-view-tab-day')).toBeTruthy();
     expect(screen.getByTestId('calendar-view-tab-week')).toBeTruthy();
     expect(screen.getByTestId('calendar-view-tab-month')).toBeTruthy();
@@ -794,13 +910,37 @@ describe('CalendarScreen', () => {
     const viewport = screen.getByTestId('calendar-swipe-viewport');
     await act(async () => {
       viewport.props.onResponderGrant?.({
-        nativeEvent: { pageX: 280, pageY: 300, locationX: 280, locationY: 300, timestamp: 1, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 280,
+          pageY: 300,
+          locationX: 280,
+          locationY: 300,
+          timestamp: 1,
+          touches: [],
+          changedTouches: [],
+        },
       });
       viewport.props.onResponderMove?.({
-        nativeEvent: { pageX: 160, pageY: 304, locationX: 160, locationY: 304, timestamp: 20, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 160,
+          pageY: 304,
+          locationX: 160,
+          locationY: 304,
+          timestamp: 20,
+          touches: [],
+          changedTouches: [],
+        },
       });
       viewport.props.onResponderRelease?.({
-        nativeEvent: { pageX: 140, pageY: 305, locationX: 140, locationY: 305, timestamp: 40, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 140,
+          pageY: 305,
+          locationX: 140,
+          locationY: 305,
+          timestamp: 40,
+          touches: [],
+          changedTouches: [],
+        },
       });
     });
     expect(await screen.findByText('January 2027')).toBeTruthy();
@@ -814,7 +954,9 @@ describe('CalendarScreen', () => {
       jumpCalendarToDate('2027-02-14', { view: 'day' });
     });
     expect(await screen.findByTestId('calendar-day-view')).toBeTruthy();
-    expect(screen.getByTestId('calendar-view-tab-day').props.accessibilityState?.selected).toBe(true);
+    expect(screen.getByTestId('calendar-view-tab-day').props.accessibilityState?.selected).toBe(
+      true,
+    );
   });
 
   it.each<{
@@ -921,9 +1063,7 @@ describe('CalendarScreen', () => {
       expect(eventRowStyle.paddingHorizontal).toBe(expectedRowPaddingH);
       expect(eventRowStyle.borderWidth).toBe(expectedRowCardBorderWidth);
       expect(eventRowStyle.backgroundColor).toBe(
-        expectedRowCardBorderWidth === 1
-          ? expectedColors.bgElevated
-          : expectedColors.bgCanvas,
+        expectedRowCardBorderWidth === 1 ? expectedColors.bgElevated : expectedColors.bgCanvas,
       );
     },
   );
@@ -941,7 +1081,9 @@ describe('CalendarScreen', () => {
     );
 
     // Tablet default is Week and exposes Day, Work week, Week, Month, Agenda (NO 3-Day)
-    expect(screen.getByTestId('calendar-view-tab-week').props.accessibilityState?.selected).toBe(true);
+    expect(screen.getByTestId('calendar-view-tab-week').props.accessibilityState?.selected).toBe(
+      true,
+    );
     expect(screen.getByTestId('calendar-view-tab-work-week')).toBeTruthy();
     expect(screen.queryByTestId('calendar-view-tab-3day')).toBeNull();
 
@@ -959,9 +1101,11 @@ describe('CalendarScreen', () => {
     expect(screen.queryByTestId('calendar-month-sheet-open-day')).toBeNull();
     const tabletMonthPan = (
       RNGH as unknown as {
-        __getMockGestureByTestId: (id: string) => {
-          handlers: Record<string, (...args: unknown[]) => unknown>;
-        } | undefined;
+        __getMockGestureByTestId: (id: string) =>
+          | {
+              handlers: Record<string, (...args: unknown[]) => unknown>;
+            }
+          | undefined;
       }
     ).__getMockGestureByTestId('calendar-month-day-sheet-host-pan');
     await act(async () => {
@@ -973,7 +1117,9 @@ describe('CalendarScreen', () => {
     });
 
     expect(screen.getByTestId('calendar-day-view')).toBeTruthy();
-    expect(screen.getByTestId('calendar-view-tab-day').props.accessibilityState?.selected).toBe(true);
+    expect(screen.getByTestId('calendar-view-tab-day').props.accessibilityState?.selected).toBe(
+      true,
+    );
   });
 
   it('ignores rightward swipes starting in the 20pt AppDrawer edge zone and rewinds period on interior rightward swipe', async () => {
@@ -995,10 +1141,26 @@ describe('CalendarScreen', () => {
     // Right swipe starting inside the 20pt left bezel is ignored (reserved for AppDrawer)
     await act(async () => {
       viewport.props.onResponderGrant?.({
-        nativeEvent: { pageX: 8, pageY: 300, locationX: 8, locationY: 300, timestamp: 1, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 8,
+          pageY: 300,
+          locationX: 8,
+          locationY: 300,
+          timestamp: 1,
+          touches: [],
+          changedTouches: [],
+        },
       });
       viewport.props.onResponderRelease?.({
-        nativeEvent: { pageX: 160, pageY: 302, locationX: 160, locationY: 302, timestamp: 40, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 160,
+          pageY: 302,
+          locationX: 160,
+          locationY: 302,
+          timestamp: 40,
+          touches: [],
+          changedTouches: [],
+        },
       });
     });
     expect(screen.getByText('December 2026')).toBeTruthy();
@@ -1006,10 +1168,26 @@ describe('CalendarScreen', () => {
     // Right swipe starting in interior rewinds December 2026 -> November 2026
     await act(async () => {
       viewport.props.onResponderGrant?.({
-        nativeEvent: { pageX: 80, pageY: 300, locationX: 80, locationY: 300, timestamp: 1, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 80,
+          pageY: 300,
+          locationX: 80,
+          locationY: 300,
+          timestamp: 1,
+          touches: [],
+          changedTouches: [],
+        },
       });
       viewport.props.onResponderRelease?.({
-        nativeEvent: { pageX: 220, pageY: 304, locationX: 220, locationY: 304, timestamp: 40, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 220,
+          pageY: 304,
+          locationX: 220,
+          locationY: 304,
+          timestamp: 40,
+          touches: [],
+          changedTouches: [],
+        },
       });
     });
     expect(await screen.findByText('November 2026')).toBeTruthy();
@@ -1055,9 +1233,24 @@ describe('CalendarScreen', () => {
       resolveOccurrences({
         data: {
           items: [
-            makeEvent({ id: 'evt_past_1', summary: 'Past 1', start: '2026-12-05T10:00:00Z', end: '2026-12-05T11:00:00Z' }),
-            makeEvent({ id: 'evt_past_2', summary: 'Past 2', start: '2026-12-07T10:00:00Z', end: '2026-12-07T11:00:00Z' }),
-            makeEvent({ id: 'evt_today', summary: 'Sprint Planning', start: '2026-12-09T15:00:00Z', end: '2026-12-09T16:00:00Z' }),
+            makeEvent({
+              id: 'evt_past_1',
+              summary: 'Past 1',
+              start: '2026-12-05T10:00:00Z',
+              end: '2026-12-05T11:00:00Z',
+            }),
+            makeEvent({
+              id: 'evt_past_2',
+              summary: 'Past 2',
+              start: '2026-12-07T10:00:00Z',
+              end: '2026-12-07T11:00:00Z',
+            }),
+            makeEvent({
+              id: 'evt_today',
+              summary: 'Sprint Planning',
+              start: '2026-12-09T15:00:00Z',
+              end: '2026-12-09T16:00:00Z',
+            }),
           ],
           incomplete: false,
           next_cursor: null,
@@ -1183,7 +1376,9 @@ describe('CalendarScreen', () => {
       ).toBe(true);
       // Even when onResponderGrant receives the moved coordinate (250), it keeps original start (280)
       viewport.props.onResponderGrant({ nativeEvent: { pageX: 250, pageY: 302, timestamp: 216 } });
-      viewport.props.onResponderRelease({ nativeEvent: { pageX: 210, pageY: 304, timestamp: 240 } });
+      viewport.props.onResponderRelease({
+        nativeEvent: { pageX: 210, pageY: 304, timestamp: 240 },
+      });
     });
 
     expect(await screen.findByText('January 2027')).toBeTruthy();
@@ -1351,13 +1546,17 @@ describe('CalendarScreen', () => {
 
     // Ticking online updates immediately BEFORE the network POST resolves and plays TaskCheckMotion
     await fireEvent.press(taskCheck);
-    expect(screen.getByTestId('calendar-agenda-task-check-T-09').props.accessibilityState?.checked).toBe(true);
+    expect(
+      screen.getByTestId('calendar-agenda-task-check-T-09').props.accessibilityState?.checked,
+    ).toBe(true);
     expect(
       StyleSheet.flatten(screen.getByText('Publish changelog').props.style).textDecorationLine,
     ).toBe('line-through');
     expect(hapticSpy).toHaveBeenCalledWith(Haptics.NotificationFeedbackType.Success);
     expect(
-      jest.mocked(Reanimated.withSpring).mock.calls.some(([toValue]) => toValue === TASK_CHECK_POP_SCALE),
+      jest
+        .mocked(Reanimated.withSpring)
+        .mock.calls.some(([toValue]) => toValue === TASK_CHECK_POP_SCALE),
     ).toBe(true);
     expect(attempt).toBe(1);
 
@@ -1366,14 +1565,18 @@ describe('CalendarScreen', () => {
       rejectComplete(new Error('Server timeout'));
     });
     await waitFor(() => {
-      expect(screen.getByTestId('calendar-agenda-task-check-T-09').props.accessibilityState?.checked).toBe(false);
+      expect(
+        screen.getByTestId('calendar-agenda-task-check-T-09').props.accessibilityState?.checked,
+      ).toBe(false);
     });
     const errorToast = await screen.findByTestId('toast-item');
     expect(errorToast).toHaveTextContent('Could not update task right now. Please try again.');
 
     // Ticking again succeeds and keeps checked state seamlessly through refetch
     await fireEvent.press(screen.getByTestId('calendar-agenda-task-check-T-09'));
-    expect(screen.getByTestId('calendar-agenda-task-check-T-09').props.accessibilityState?.checked).toBe(true);
+    expect(
+      screen.getByTestId('calendar-agenda-task-check-T-09').props.accessibilityState?.checked,
+    ).toBe(true);
     taskCompletedOnServer = true;
     await act(async () => {
       resolveComplete({
@@ -1390,9 +1593,13 @@ describe('CalendarScreen', () => {
       });
     });
     await waitFor(() => {
-      expect(screen.getByTestId('calendar-agenda-task-check-T-09').props.accessibilityState?.disabled).toBe(false);
+      expect(
+        screen.getByTestId('calendar-agenda-task-check-T-09').props.accessibilityState?.disabled,
+      ).toBe(false);
     });
-    expect(screen.getByTestId('calendar-agenda-task-check-T-09').props.accessibilityState?.checked).toBe(true);
+    expect(
+      screen.getByTestId('calendar-agenda-task-check-T-09').props.accessibilityState?.checked,
+    ).toBe(true);
     expect(
       StyleSheet.flatten(screen.getByText('Publish changelog').props.style).textDecorationLine,
     ).toBe('line-through');
@@ -1550,18 +1757,50 @@ describe('CalendarScreen', () => {
     let shouldSet = true;
     await act(async () => {
       viewport.props.onTouchStart?.({
-        nativeEvent: { pageX: 280, pageY: 300, locationX: 280, locationY: 300, timestamp: 1, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 280,
+          pageY: 300,
+          locationX: 280,
+          locationY: 300,
+          timestamp: 1,
+          touches: [],
+          changedTouches: [],
+        },
       });
       shouldSet = Boolean(
         viewport.props.onMoveShouldSetResponder?.({
-          nativeEvent: { pageX: 200, pageY: 302, locationX: 200, locationY: 302, timestamp: 15, touches: [], changedTouches: [] },
+          nativeEvent: {
+            pageX: 200,
+            pageY: 302,
+            locationX: 200,
+            locationY: 302,
+            timestamp: 15,
+            touches: [],
+            changedTouches: [],
+          },
         }),
       );
       viewport.props.onResponderGrant?.({
-        nativeEvent: { pageX: 280, pageY: 300, locationX: 280, locationY: 300, timestamp: 1, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 280,
+          pageY: 300,
+          locationX: 280,
+          locationY: 300,
+          timestamp: 1,
+          touches: [],
+          changedTouches: [],
+        },
       });
       viewport.props.onResponderRelease?.({
-        nativeEvent: { pageX: 120, pageY: 304, locationX: 120, locationY: 304, timestamp: 40, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 120,
+          pageY: 304,
+          locationX: 120,
+          locationY: 304,
+          timestamp: 40,
+          touches: [],
+          changedTouches: [],
+        },
       });
     });
     expect(shouldSet).toBe(false);
@@ -1573,9 +1812,11 @@ describe('CalendarScreen', () => {
     const getHorizontalPan = () =>
       (
         RNGH as unknown as {
-          __getMockGestureByTestId: (id: string) => {
-            handlers: Record<string, (...args: unknown[]) => unknown>;
-          } | undefined;
+          __getMockGestureByTestId: (id: string) =>
+            | {
+                handlers: Record<string, (...args: unknown[]) => unknown>;
+              }
+            | undefined;
         }
       ).__getMockGestureByTestId('calendar-month-day-sheet-host-horizontal-pan');
 
@@ -1589,7 +1830,9 @@ describe('CalendarScreen', () => {
     });
     expect(screen.getByTestId('calendar-month-day-sheet')).toBeTruthy();
     expect(await screen.findByText('January 2027')).toBeTruthy();
-    expect(screen.getByTestId('calendar-month-cell-2027-01-01').props.accessibilityState?.selected).toBe(true);
+    expect(
+      screen.getByTestId('calendar-month-cell-2027-01-01').props.accessibilityState?.selected,
+    ).toBe(true);
     expect(await screen.findByTestId('calendar-month-sheet-event-evt_jan01')).toBeTruthy();
 
     // Swipe right on the open day sheet -> steps -1 day back across month boundary to 2026-12-31
@@ -1601,7 +1844,9 @@ describe('CalendarScreen', () => {
     });
     expect(screen.getByTestId('calendar-month-day-sheet')).toBeTruthy();
     expect(await screen.findByText('December 2026')).toBeTruthy();
-    expect(screen.getByTestId('calendar-month-cell-2026-12-31').props.accessibilityState?.selected).toBe(true);
+    expect(
+      screen.getByTestId('calendar-month-cell-2026-12-31').props.accessibilityState?.selected,
+    ).toBe(true);
     expect(await screen.findByTestId('calendar-month-sheet-event-evt_dec31')).toBeTruthy();
 
     // Swipe right again within the same month -> 2026-12-30
@@ -1612,7 +1857,9 @@ describe('CalendarScreen', () => {
       );
     });
     expect(screen.getByText('December 2026')).toBeTruthy();
-    expect(screen.getByTestId('calendar-month-cell-2026-12-30').props.accessibilityState?.selected).toBe(true);
+    expect(
+      screen.getByTestId('calendar-month-cell-2026-12-30').props.accessibilityState?.selected,
+    ).toBe(true);
     expect(await screen.findByTestId('calendar-month-sheet-event-evt_dec30')).toBeTruthy();
 
     // Backdrop tap dismisses the day sheet cleanly
@@ -1622,13 +1869,37 @@ describe('CalendarScreen', () => {
     // With selectedDay === null, month-level horizontal swipe on CalendarScreen works again
     await act(async () => {
       viewport.props.onTouchStart?.({
-        nativeEvent: { pageX: 280, pageY: 300, locationX: 280, locationY: 300, timestamp: 1, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 280,
+          pageY: 300,
+          locationX: 280,
+          locationY: 300,
+          timestamp: 1,
+          touches: [],
+          changedTouches: [],
+        },
       });
       viewport.props.onResponderGrant?.({
-        nativeEvent: { pageX: 280, pageY: 300, locationX: 280, locationY: 300, timestamp: 1, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 280,
+          pageY: 300,
+          locationX: 280,
+          locationY: 300,
+          timestamp: 1,
+          touches: [],
+          changedTouches: [],
+        },
       });
       viewport.props.onResponderRelease?.({
-        nativeEvent: { pageX: 120, pageY: 304, locationX: 120, locationY: 304, timestamp: 40, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 120,
+          pageY: 304,
+          locationX: 120,
+          locationY: 304,
+          timestamp: 40,
+          touches: [],
+          changedTouches: [],
+        },
       });
     });
     expect(await screen.findByText('January 2027')).toBeTruthy();
@@ -1639,9 +1910,11 @@ describe('CalendarScreen', () => {
     const getVerticalPan = () =>
       (
         RNGH as unknown as {
-          __getMockGestureByTestId: (id: string) => {
-            handlers: Record<string, (...args: unknown[]) => unknown>;
-          } | undefined;
+          __getMockGestureByTestId: (id: string) =>
+            | {
+                handlers: Record<string, (...args: unknown[]) => unknown>;
+              }
+            | undefined;
         }
       ).__getMockGestureByTestId('calendar-month-day-sheet-host-pan');
     await act(async () => {
@@ -1697,10 +1970,26 @@ describe('CalendarScreen', () => {
     const viewport = screen.getByTestId('calendar-swipe-viewport');
     await act(async () => {
       viewport.props.onResponderGrant?.({
-        nativeEvent: { pageX: 280, pageY: 300, locationX: 280, locationY: 300, timestamp: 1, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 280,
+          pageY: 300,
+          locationX: 280,
+          locationY: 300,
+          timestamp: 1,
+          touches: [],
+          changedTouches: [],
+        },
       });
       viewport.props.onResponderRelease?.({
-        nativeEvent: { pageX: 120, pageY: 304, locationX: 120, locationY: 304, timestamp: 40, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 120,
+          pageY: 304,
+          locationX: 120,
+          locationY: 304,
+          timestamp: 40,
+          touches: [],
+          changedTouches: [],
+        },
       });
     });
     expect(await screen.findByText('January 2027')).toBeTruthy();
@@ -1715,10 +2004,26 @@ describe('CalendarScreen', () => {
     // switching views MUST preserve January 2027 browsing date
     await act(async () => {
       viewport.props.onResponderGrant?.({
-        nativeEvent: { pageX: 280, pageY: 300, locationX: 280, locationY: 300, timestamp: 1, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 280,
+          pageY: 300,
+          locationX: 280,
+          locationY: 300,
+          timestamp: 1,
+          touches: [],
+          changedTouches: [],
+        },
       });
       viewport.props.onResponderRelease?.({
-        nativeEvent: { pageX: 120, pageY: 304, locationX: 120, locationY: 304, timestamp: 40, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 120,
+          pageY: 304,
+          locationX: 120,
+          locationY: 304,
+          timestamp: 40,
+          touches: [],
+          changedTouches: [],
+        },
       });
     });
     expect(await screen.findByText('January 2027')).toBeTruthy();
@@ -1734,10 +2039,26 @@ describe('CalendarScreen', () => {
     await fireEvent.press(screen.getByTestId('calendar-view-tab-week'));
     await act(async () => {
       viewport.props.onResponderGrant?.({
-        nativeEvent: { pageX: 280, pageY: 300, locationX: 280, locationY: 300, timestamp: 1, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 280,
+          pageY: 300,
+          locationX: 280,
+          locationY: 300,
+          timestamp: 1,
+          touches: [],
+          changedTouches: [],
+        },
       });
       viewport.props.onResponderRelease?.({
-        nativeEvent: { pageX: 120, pageY: 304, locationX: 120, locationY: 304, timestamp: 40, touches: [], changedTouches: [] },
+        nativeEvent: {
+          pageX: 120,
+          pageY: 304,
+          locationX: 120,
+          locationY: 304,
+          timestamp: 40,
+          touches: [],
+          changedTouches: [],
+        },
       });
     });
     expect(await screen.findByTestId('calendar-week-day-2026-12-16')).toBeTruthy();

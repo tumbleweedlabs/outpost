@@ -63,7 +63,12 @@ export function extractNoteOutline(markdown: string): NoteOutlineHeading[] {
 /** Display label for one Info **Links** row. */
 export function relatedLinkLabel(link: RelatedNoteLink, incoming: boolean): string {
   if (incoming) return link.note.name.replace(/\.md$/i, '');
-  return (!link.embed && link.label) || link.destination || link.target?.name.replace(/\.md$/i, '') || 'Link';
+  return (
+    (!link.embed && link.label) ||
+    link.destination ||
+    link.target?.name.replace(/\.md$/i, '') ||
+    'Link'
+  );
 }
 
 export async function fetchRelatedNoteLinks(
@@ -71,9 +76,15 @@ export async function fetchRelatedNoteLinks(
   noteId: string,
   signal?: AbortSignal,
 ): Promise<RelatedNoteLinks> {
-  const result = await apiClient.GET('/api/v1/notes/{id}/related', { signal, params: { path: { id: noteId } } });
+  const result = await apiClient.GET('/api/v1/notes/{id}/related', {
+    signal,
+    params: { path: { id: noteId } },
+  });
   if (!result.response.ok || !result.data) {
-    throw new NotesRequestError(result.response.status, notesProblemMessage(result.error, 'Could not load links.'));
+    throw new NotesRequestError(
+      result.response.status,
+      notesProblemMessage(result.error, 'Could not load links.'),
+    );
   }
   return result.data;
 }
@@ -89,7 +100,12 @@ export function useRelatedNoteLinks(options: {
     queryKey: [...NOTES_QUERY_KEYS.root, 'related', noteId],
     // Network-only, but never paused by `onlineManager`: `enabled` gates it instead.
     networkMode: 'always',
-    enabled: enabled && !isOffline && apiClient !== null && noteId !== null && !noteId.startsWith('local_note_'),
+    enabled:
+      enabled &&
+      !isOffline &&
+      apiClient !== null &&
+      noteId !== null &&
+      !noteId.startsWith('local_note_'),
     queryFn: ({ signal }) => fetchRelatedNoteLinks(apiClient!, noteId!, signal),
   });
 }
@@ -111,7 +127,9 @@ export async function fetchNoteTemplates(
   for (let page = 0; page < 5; page += 1) {
     const result = await apiClient.GET('/api/v1/drive/items', {
       signal,
-      params: { query: { parent_id: folderId, sort: 'name', limit: 200, ...(cursor ? { cursor } : {}) } },
+      params: {
+        query: { parent_id: folderId, sort: 'name', limit: 200, ...(cursor ? { cursor } : {}) },
+      },
     });
     if (!result.response.ok || !result.data) {
       throw new NotesRequestError(
@@ -121,7 +139,8 @@ export async function fetchNoteTemplates(
     }
     const listing: DriveListing = result.data;
     for (const item of listing.items ?? []) {
-      if (item.kind === 'file' && /\.md$/i.test(item.name)) files.push({ id: item.id, name: item.name });
+      if (item.kind === 'file' && /\.md$/i.test(item.name))
+        files.push({ id: item.id, name: item.name });
     }
     if (!listing.has_more || !listing.next_cursor) break;
     cursor = listing.next_cursor;

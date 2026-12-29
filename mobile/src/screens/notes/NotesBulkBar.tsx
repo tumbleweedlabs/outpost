@@ -62,7 +62,10 @@ export interface NotesBulkBarProps {
   readonly onPin: (pinned: boolean) => void | Promise<unknown>;
   readonly onMove: (folder: NoteFolder) => void | Promise<unknown>;
   /** Resolves `false` when the tag edit did not apply, so the picker un-does the tap. */
-  readonly onTag: (add: readonly string[], remove: readonly string[]) => void | Promise<boolean | void>;
+  readonly onTag: (
+    add: readonly string[],
+    remove: readonly string[],
+  ) => void | Promise<boolean | void>;
   readonly onDelete: () => void | Promise<unknown>;
   readonly onRename?: (note: NoteListItem, title: string) => void | Promise<unknown>;
   readonly onDuplicate?: (note: NoteListItem) => void | Promise<unknown>;
@@ -501,8 +504,16 @@ export function NotesBulkBar({
         backdropAccessibilityLabel="Close rename note"
         testID="notes-bulk-rename-sheet"
       >
-        <View style={[styles.renameBody, { paddingHorizontal: spacing.lg, paddingBottom: spacing.md, gap: spacing.sm }]}>
-          <Text accessibilityRole="header" style={[typography.heading, { color: colors.textPrimary }]}>
+        <View
+          style={[
+            styles.renameBody,
+            { paddingHorizontal: spacing.lg, paddingBottom: spacing.md, gap: spacing.sm },
+          ]}
+        >
+          <Text
+            accessibilityRole="header"
+            style={[typography.heading, { color: colors.textPrimary }]}
+          >
             Rename note
           </Text>
           <TextInput
@@ -531,7 +542,11 @@ export function NotesBulkBar({
             ]}
           />
           {renameError ? (
-            <Text testID="notes-bulk-rename-error" accessibilityRole="alert" style={[typography.caption, { color: colors.statusErr }]}>
+            <Text
+              testID="notes-bulk-rename-error"
+              accessibilityRole="alert"
+              style={[typography.caption, { color: colors.statusErr }]}
+            >
               {renameError}
             </Text>
           ) : null}
@@ -595,7 +610,11 @@ export function NotesBulkBar({
               const same = (t: string) => t.toLowerCase() === tag.toLowerCase();
               setPickerTags((prev) => {
                 const base = prev ?? shared;
-                return selected ? base.filter((t) => !same(t)) : base.some(same) ? base : [...base, tag];
+                return selected
+                  ? base.filter((t) => !same(t))
+                  : base.some(same)
+                    ? base
+                    : [...base, tag];
               });
             }
           });

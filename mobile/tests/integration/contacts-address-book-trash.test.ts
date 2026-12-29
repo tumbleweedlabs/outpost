@@ -148,7 +148,10 @@ describe('Mobile Contacts local Address Book bundle Trash & ADR-0037 capability 
       meCaps.capabilities,
     );
     const bundle = (trashedBooks.items ?? []).find((b) => b.id === book.id);
-    assert.ok(bundle, 'Expected deleted local Address Book in /api/v1/contacts/trash/address-books');
+    assert.ok(
+      bundle,
+      'Expected deleted local Address Book in /api/v1/contacts/trash/address-books',
+    );
     assert.equal(bundle.name, 'Project Team');
     assert.equal(bundle.contact_count, 1);
     assert.equal(bundle.group_count, 1);
@@ -156,7 +159,10 @@ describe('Mobile Contacts local Address Book bundle Trash & ADR-0037 capability 
     const soloTrash = requireData(await session.apiClient.GET('/api/v1/contacts/trash'));
     const soloItems = soloTrash.items ?? [];
     const soloEntry = soloItems.find((item) => item.id === soloContact.id);
-    assert.ok(soloEntry, 'Individually-trashed contact must stay separate in /api/v1/contacts/trash');
+    assert.ok(
+      soloEntry,
+      'Individually-trashed contact must stay separate in /api/v1/contacts/trash',
+    );
     assert.equal(soloEntry.address_book_id, '');
     assert.equal(soloEntry.address_book_name, 'Project Team');
     assert.equal(

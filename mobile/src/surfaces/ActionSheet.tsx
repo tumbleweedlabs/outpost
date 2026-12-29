@@ -1,11 +1,6 @@
 import { Check } from 'lucide-react-native';
 import React from 'react';
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { chromeMetrics, useTheme } from '../theme';
 import { SwipeDismissSheet, SwipeDismissSheetScrollView } from './SwipeDismissSheet';
@@ -61,11 +56,7 @@ export interface ActionSheetProps {
   readonly sheetTestID?: string;
 }
 
-function renderSheetIcon(
-  action: ActionSheetAction,
-  color: string,
-  size: number,
-): React.ReactNode {
+function renderSheetIcon(action: ActionSheetAction, color: string, size: number): React.ReactNode {
   if (action.renderIcon) {
     return action.renderIcon({ color, size });
   }
@@ -135,10 +126,7 @@ export function ActionSheet({
             </Text>
           ) : null}
           {subtitle ? (
-            <Text
-              numberOfLines={2}
-              style={[typography.caption, { color: colors.textSecondary }]}
-            >
+            <Text numberOfLines={2} style={[typography.caption, { color: colors.textSecondary }]}>
               {subtitle}
             </Text>
           ) : null}
@@ -218,10 +206,7 @@ export function ActionSheet({
                   {action.label}
                 </Text>
                 {action.detail ? (
-                  <Text
-                    numberOfLines={2}
-                    style={[typography.caption, { color: colors.textMuted }]}
-                  >
+                  <Text numberOfLines={2} style={[typography.caption, { color: colors.textMuted }]}>
                     {action.detail}
                   </Text>
                 ) : null}

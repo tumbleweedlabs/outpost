@@ -1,10 +1,6 @@
 'use strict';
 
-const VIRTUALIZED_LIST_NAMES = new Set([
-  'FlatList',
-  'SectionList',
-  'VirtualizedList',
-]);
+const VIRTUALIZED_LIST_NAMES = new Set(['FlatList', 'SectionList', 'VirtualizedList']);
 
 function getJsxElementLeafName(nameNode) {
   if (!nameNode) {

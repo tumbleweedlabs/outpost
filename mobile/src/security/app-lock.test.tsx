@@ -575,11 +575,7 @@ describe('App Lock controller, timeout math, FLAG_SECURE, deferred routes & AppL
       <SafeAreaProvider initialMetrics={initialMetrics}>
         <ThemeProvider initialPaletteId="graphite" initialMode="light">
           <AppLockGate controller={controller} signedIn appStateSource={appState}>
-            <SwipeDismissSheet
-              visible
-              testID="sensitive-modal-sheet"
-              onDismiss={() => undefined}
-            >
+            <SwipeDismissSheet visible testID="sensitive-modal-sheet" onDismiss={() => undefined}>
               <Text testID="sensitive-modal-body">Private Composer Draft</Text>
             </SwipeDismissSheet>
           </AppLockGate>

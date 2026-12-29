@@ -252,7 +252,9 @@ const DEFAULT_TIMERS: ScratchpadTimers = {
 };
 
 function isScratchpadSave(record: PendingChangeRecord): boolean {
-  return record.itemKey === SCRATCHPAD_ITEM_KEY && record.action === NOTE_PENDING_ACTIONS.SCRATCHPAD_SAVE;
+  return (
+    record.itemKey === SCRATCHPAD_ITEM_KEY && record.action === NOTE_PENDING_ACTIONS.SCRATCHPAD_SAVE
+  );
 }
 
 function queuedContent(record: PendingChangeRecord): string | null {
@@ -338,7 +340,10 @@ export function createScratchpadSession(deps: ScratchpadSessionDeps): Scratchpad
   const applyStatus = () => {
     const status = settledStatus();
     const failures = [...failedSaves.values()];
-    set({ status, error: status === 'failed' ? (failures[failures.length - 1] ?? FAILED_MESSAGE) : null });
+    set({
+      status,
+      error: status === 'failed' ? (failures[failures.length - 1] ?? FAILED_MESSAGE) : null,
+    });
   };
 
   const clearAutosave = () => {
@@ -475,7 +480,11 @@ export function createScratchpadSession(deps: ScratchpadSessionDeps): Scratchpad
               void serialize(async () => {
                 if (disposed || landedSaveCount !== targetLanded) return;
                 const existing = await deps.cache?.read().catch(() => null);
-                if (disposed || landedSaveCount !== targetLanded || existing?.content === landedText) {
+                if (
+                  disposed ||
+                  landedSaveCount !== targetLanded ||
+                  existing?.content === landedText
+                ) {
                   return;
                 }
                 await deps.cache
@@ -496,7 +505,8 @@ export function createScratchpadSession(deps: ScratchpadSessionDeps): Scratchpad
       changed = true;
       const isScratchpadConflict =
         record.status === 'conflict' &&
-        (record.lastErrorCode === NOTE_QUEUE_ERROR_CODES.SCRATCHPAD_CONFLICT || !record.lastErrorCode);
+        (record.lastErrorCode === NOTE_QUEUE_ERROR_CODES.SCRATCHPAD_CONFLICT ||
+          !record.lastErrorCode);
       if (isScratchpadConflict) {
         failedSaves.delete(id);
         void showConflict(record);
@@ -564,7 +574,12 @@ export function createScratchpadSession(deps: ScratchpadSessionDeps): Scratchpad
               };
             }
             const content = options.replaceDraft ? doc.content : snapshot.content;
-            snapshot = { ...snapshot, content, revision: nextRev, updatedAt: doc.updated_at ?? null };
+            snapshot = {
+              ...snapshot,
+              content,
+              revision: nextRev,
+              updatedAt: doc.updated_at ?? null,
+            };
             applyStatus();
             continue;
           }
@@ -1091,18 +1106,25 @@ export interface UseScratchpadSessionOptions {
   readonly engine?: PendingChangesEngine | null;
   readonly stagingStore?: DurableNotesStagingStore | null;
   readonly cacheStore?: Pick<CacheStore, 'getValue' | 'setValue'> | null;
-  readonly syncEngine?: Pick<MobileSyncEngine, 'getSnapshot' | 'subscribe' | 'subscribeEvents'> | null;
+  readonly syncEngine?: Pick<
+    MobileSyncEngine,
+    'getSnapshot' | 'subscribe' | 'subscribeEvents'
+  > | null;
 }
 
-export function useScratchpadSession(options: UseScratchpadSessionOptions = {}): UseScratchpadSessionResult {
+export function useScratchpadSession(
+  options: UseScratchpadSessionOptions = {},
+): UseScratchpadSessionResult {
   const core = useOptionalCoreRuntime();
   const mobile = useOptionalMobileRuntime();
   const apiClient = options.apiClient !== undefined ? options.apiClient : (core?.apiClient ?? null);
   const engine = options.engine !== undefined ? options.engine : (mobile?.queueEngine ?? null);
   const stagingStore =
     options.stagingStore !== undefined ? options.stagingStore : (mobile?.notesStagingStore ?? null);
-  const cacheStore = options.cacheStore !== undefined ? options.cacheStore : (mobile?.storage?.cache ?? null);
-  const syncEngine = options.syncEngine !== undefined ? options.syncEngine : (mobile?.syncEngine ?? null);
+  const cacheStore =
+    options.cacheStore !== undefined ? options.cacheStore : (mobile?.storage?.cache ?? null);
+  const syncEngine =
+    options.syncEngine !== undefined ? options.syncEngine : (mobile?.syncEngine ?? null);
 
   const session = useMemo(() => {
     if (!engine || !stagingStore || !apiClient) return null;

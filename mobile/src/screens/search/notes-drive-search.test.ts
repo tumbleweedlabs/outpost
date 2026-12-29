@@ -30,13 +30,34 @@ import {
 } from './search-query';
 import { parseOutpostLink } from '@/navigation/link-router';
 
-function note(id: string, title: string, modifiedAt: string, tags: string[] = []): UnifiedNoteResultItem {
-  return { noteId: id, title, path: `${title}.md`, snippetText: '', tags, modifiedAt, source: 'offline' };
+function note(
+  id: string,
+  title: string,
+  modifiedAt: string,
+  tags: string[] = [],
+): UnifiedNoteResultItem {
+  return {
+    noteId: id,
+    title,
+    path: `${title}.md`,
+    snippetText: '',
+    tags,
+    modifiedAt,
+    source: 'offline',
+  };
 }
 
 describe('Unified Search scopes cover all six Apps', () => {
   it('lists Notes and Drive scopes after Tasks and routes the Notes and Drive tabs to their own scope', () => {
-    expect(UNIFIED_SEARCH_SCOPES).toEqual(['all', 'email', 'contacts', 'calendar', 'tasks', 'notes', 'drive']);
+    expect(UNIFIED_SEARCH_SCOPES).toEqual([
+      'all',
+      'email',
+      'contacts',
+      'calendar',
+      'tasks',
+      'notes',
+      'drive',
+    ]);
     expect(resolveDefaultSearchScope('notes')).toBe('notes');
     expect(resolveDefaultSearchScope('drive')).toBe('drive');
     expect(resolveDefaultSearchScope('settings')).toBe('all');
@@ -46,7 +67,17 @@ describe('Unified Search scopes cover all six Apps', () => {
 
   it('treats a Notes tag chip or a Drive type / Starred chip as a search with no typed text', () => {
     const empty = { notes: EMPTY_NOTES_FILTERS, drive: EMPTY_DRIVE_FILTERS };
-    expect(hasEffectiveSearchQuery('', 'notes', EMPTY_MAIL_FILTERS, undefined, undefined, undefined, empty)).toBe(false);
+    expect(
+      hasEffectiveSearchQuery(
+        '',
+        'notes',
+        EMPTY_MAIL_FILTERS,
+        undefined,
+        undefined,
+        undefined,
+        empty,
+      ),
+    ).toBe(false);
     expect(
       hasEffectiveSearchQuery('', 'notes', EMPTY_MAIL_FILTERS, undefined, undefined, undefined, {
         ...empty,
@@ -102,19 +133,48 @@ describe('Notes & Drive search helpers', () => {
       mediaType: '',
     };
     const items = [
-      normalizeOfflineDriveHit({ ...base, itemId: 'itm_a', kind: 'file', name: 'a.pdf', extension: 'pdf', starred: true }),
-      normalizeOfflineDriveHit({ ...base, itemId: 'itm_b', kind: 'file', name: 'b.pdf', extension: 'pdf', starred: false }),
-      normalizeOfflineDriveHit({ ...base, itemId: 'itm_c', kind: 'file', name: 'c.png', extension: 'png', starred: true }),
+      normalizeOfflineDriveHit({
+        ...base,
+        itemId: 'itm_a',
+        kind: 'file',
+        name: 'a.pdf',
+        extension: 'pdf',
+        starred: true,
+      }),
+      normalizeOfflineDriveHit({
+        ...base,
+        itemId: 'itm_b',
+        kind: 'file',
+        name: 'b.pdf',
+        extension: 'pdf',
+        starred: false,
+      }),
+      normalizeOfflineDriveHit({
+        ...base,
+        itemId: 'itm_c',
+        kind: 'file',
+        name: 'c.png',
+        extension: 'png',
+        starred: true,
+      }),
     ];
-    expect(filterOfflineDriveResults(items, { type: 'pdf', starred: true }).map((i) => i.itemId)).toEqual(['itm_a']);
-    expect(filterOfflineDriveResults(items, { type: null, starred: true }).map((i) => i.itemId)).toEqual(['itm_a', 'itm_c']);
+    expect(
+      filterOfflineDriveResults(items, { type: 'pdf', starred: true }).map((i) => i.itemId),
+    ).toEqual(['itm_a']);
+    expect(
+      filterOfflineDriveResults(items, { type: null, starred: true }).map((i) => i.itemId),
+    ).toEqual(['itm_a', 'itm_c']);
     expect(filterOfflineDriveResults(items, EMPTY_DRIVE_FILTERS)).toHaveLength(3);
   });
 
   it('adds is:starred to the Drive query once, and keeps a typed is:starred as is', () => {
-    expect(buildOnlineDriveQuery('  budget ', { type: null, starred: true })).toBe('budget is:starred');
+    expect(buildOnlineDriveQuery('  budget ', { type: null, starred: true })).toBe(
+      'budget is:starred',
+    );
     expect(buildOnlineDriveQuery('', { type: null, starred: true })).toBe('is:starred');
-    expect(buildOnlineDriveQuery('is:starred budget', { type: null, starred: true })).toBe('is:starred budget');
+    expect(buildOnlineDriveQuery('is:starred budget', { type: null, starred: true })).toBe(
+      'is:starred budget',
+    );
     expect(buildOnlineDriveQuery('budget', EMPTY_DRIVE_FILTERS)).toBe('budget');
   });
 
@@ -130,7 +190,11 @@ describe('Notes & Drive search helpers', () => {
   });
 
   it('orders offline Notes hits for the Newest, Oldest and Name chips', () => {
-    const items = [note('n1', 'beta', '2026-02-01'), note('n2', 'Alpha', '2026-03-01'), note('n3', 'gamma', '2026-01-01')];
+    const items = [
+      note('n1', 'beta', '2026-02-01'),
+      note('n2', 'Alpha', '2026-03-01'),
+      note('n3', 'gamma', '2026-01-01'),
+    ];
     expect(sortNoteResults(items, 'relevance').map((i) => i.noteId)).toEqual(['n1', 'n2', 'n3']);
     expect(sortNoteResults(items, 'newest').map((i) => i.noteId)).toEqual(['n2', 'n1', 'n3']);
     expect(sortNoteResults(items, 'oldest').map((i) => i.noteId)).toEqual(['n3', 'n1', 'n2']);
@@ -139,7 +203,11 @@ describe('Notes & Drive search helpers', () => {
 
   it('builds item links the link router opens as Note, Drive file and Drive folder overlays', () => {
     const noteLink = parseOutpostLink(buildNoteResultLink({ noteId: 'itm_note1' }));
-    expect(noteLink).toMatchObject({ type: 'workspace-item', built: true, target: { kind: 'note', appId: 'notes', id: 'itm_note1' } });
+    expect(noteLink).toMatchObject({
+      type: 'workspace-item',
+      built: true,
+      target: { kind: 'note', appId: 'notes', id: 'itm_note1' },
+    });
     const fileLink = parseOutpostLink(
       buildDriveResultLink({ itemId: 'itm_file1', kind: 'file', parentId: 'itm_dir1' }),
     );
@@ -148,14 +216,24 @@ describe('Notes & Drive search helpers', () => {
       built: true,
       target: { kind: 'drive-file', appId: 'drive', id: 'itm_file1', parentId: 'itm_dir1' },
     });
-    const folderLink = parseOutpostLink(buildDriveResultLink({ itemId: 'itm_dir1', kind: 'folder', parentId: null }));
-    expect(folderLink).toMatchObject({ type: 'workspace-item', built: true, target: { kind: 'drive-file', id: 'itm_dir1', isFolder: true } });
+    const folderLink = parseOutpostLink(
+      buildDriveResultLink({ itemId: 'itm_dir1', kind: 'folder', parentId: null }),
+    );
+    expect(folderLink).toMatchObject({
+      type: 'workspace-item',
+      built: true,
+      target: { kind: 'drive-file', id: 'itm_dir1', isFolder: true },
+    });
   });
 });
 
 describe('Notes tag chips and typed operators offline', () => {
   it('offers the Workspace tags before anything is typed, active tag first, and result tags once there are results', () => {
-    expect(pickNoteTagChips([], ['travel', 'Work', 'travel', '#home'], null)).toEqual(['travel', 'work', 'home']);
+    expect(pickNoteTagChips([], ['travel', 'Work', 'travel', '#home'], null)).toEqual([
+      'travel',
+      'work',
+      'home',
+    ]);
     expect(pickNoteTagChips([], ['travel', 'work'], 'work')).toEqual(['work', 'travel']);
     const withTags = { tags: ['ferry'] } as unknown as UnifiedNoteResultItem;
     expect(pickNoteTagChips([withTags], ['travel'], null)).toEqual(['ferry']);
@@ -235,7 +313,12 @@ describe('searchOnlineUnified with Notes & Drive', () => {
       driveFilters: EMPTY_DRIVE_FILTERS,
     });
     expect(calls.map((c) => c.url)).toEqual(['/api/v1/notes/search']);
-    expect(calls[0]!.query).toMatchObject({ q: 'boat', tag: ['travel'], sort: 'newest', limit: 25 });
+    expect(calls[0]!.query).toMatchObject({
+      q: 'boat',
+      tag: ['travel'],
+      sort: 'newest',
+      limit: 25,
+    });
     expect(result.notes.items.map((n) => n.noteId)).toEqual(['itm_note1']);
     expect(result.notes.items[0]!.snippetText).toBe('Pack the boat shoes');
 

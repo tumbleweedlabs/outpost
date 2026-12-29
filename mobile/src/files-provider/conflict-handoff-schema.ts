@@ -46,9 +46,7 @@ export const FILES_PROVIDER_CONFLICT_SCHEMA_VERSION = 1 as const;
 export const FILES_PROVIDER_CONFLICTS_SUBDIR = 'conflicts';
 export const FILES_PROVIDER_CONFLICT_FILES_SUBDIR = 'files';
 
-export type FilesProviderConflictSource =
-  | 'ios_file_provider'
-  | 'android_documents_provider';
+export type FilesProviderConflictSource = 'ios_file_provider' | 'android_documents_provider';
 
 export type FilesProviderMutationKind =
   | 'file_create'
@@ -233,9 +231,7 @@ export function resolveFilesProviderConflictStagedFilePath(
   return joinStoragePath(handoffRootDir, ...segments);
 }
 
-export function parseFilesProviderConflictEnvelope(
-  raw: unknown,
-): ParseFilesProviderConflictResult {
+export function parseFilesProviderConflictEnvelope(raw: unknown): ParseFilesProviderConflictResult {
   let obj: Record<string, unknown> | null;
   if (typeof raw === 'string') {
     try {

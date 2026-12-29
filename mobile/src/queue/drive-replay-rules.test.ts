@@ -4,11 +4,7 @@ import path from 'node:path';
 
 import { MOBILE_CAPABILITIES } from '../auth/capabilities';
 import { sha256Hex } from '../core/sha256';
-import {
-  createDurableDriveStagingStore,
-  openCacheDatabase,
-  openDurableDatabase,
-} from '../storage';
+import { createDurableDriveStagingStore, openCacheDatabase, openDurableDatabase } from '../storage';
 import {
   createNodeBinaryFileStore,
   createNodeSqliteDriver,
@@ -371,17 +367,13 @@ describe('Drive unified offline replay rules (#1287)', () => {
         },
         harness.durableStore,
       );
-      await enqueueDriveItemMove(
-        harness.engine,
-        harness.durableStore,
-        {
-          itemId: createdFile.localItemId,
-          kind: 'file',
-          name: 'plan-final.md',
-          sourceParentId: folderB.localFolderId,
-          destinationId: folderDest.localFolderId,
-        },
-      );
+      await enqueueDriveItemMove(harness.engine, harness.durableStore, {
+        itemId: createdFile.localItemId,
+        kind: 'file',
+        name: 'plan-final.md',
+        sourceParentId: folderB.localFolderId,
+        destinationId: folderDest.localFolderId,
+      });
       await enqueueDriveItemTrash(harness.engine, {
         itemId: createdFile.localItemId,
         name: 'plan-final.md',
@@ -398,14 +390,29 @@ describe('Drive unified offline replay rules (#1287)', () => {
           const body = req.body as { name: string; parent_id?: string };
           order.push(`folder:${body.name}@${body.parent_id ?? 'root'}`);
           if (body.name === 'Projects') {
-            return json({ id: 'fld_projects', kind: 'folder', name: 'Projects', path: 'Projects' }, 201);
+            return json(
+              { id: 'fld_projects', kind: 'folder', name: 'Projects', path: 'Projects' },
+              201,
+            );
           }
           if (body.name === 'Q4') {
             expect(body.parent_id).toBe('fld_projects');
-            return json({ id: 'fld_q4', kind: 'folder', name: 'Q4', parent_id: 'fld_projects', path: 'Projects/Q4' }, 201);
+            return json(
+              {
+                id: 'fld_q4',
+                kind: 'folder',
+                name: 'Q4',
+                parent_id: 'fld_projects',
+                path: 'Projects/Q4',
+              },
+              201,
+            );
           }
           if (body.name === 'Archive') {
-            return json({ id: 'fld_archive', kind: 'folder', name: 'Archive', path: 'Archive' }, 201);
+            return json(
+              { id: 'fld_archive', kind: 'folder', name: 'Archive', path: 'Archive' },
+              201,
+            );
           }
         }
         if (req.pathname === '/api/v1/drive/items/upload' && req.method === 'POST') {
@@ -418,29 +425,35 @@ describe('Drive unified offline replay rules (#1287)', () => {
             expect(name).toBe('plan.md');
             order.push(`create:${name}@${parentId}`);
             currentFileEtag = '"w1"';
-            return json({
-              id: 'itm_plan',
-              kind: 'file',
-              name: 'plan.md',
-              parent_id: 'fld_q4',
-              path: 'Projects/Q4/plan.md',
-              write_etag: '"w1"',
-              content_sha256: sha256Hex('v1 content'),
-            }, 201);
+            return json(
+              {
+                id: 'itm_plan',
+                kind: 'file',
+                name: 'plan.md',
+                parent_id: 'fld_q4',
+                path: 'Projects/Q4/plan.md',
+                write_etag: '"w1"',
+                content_sha256: sha256Hex('v1 content'),
+              },
+              201,
+            );
           }
           if (collision === 'replace') {
             expect(ifMatch).toBe('"w1"');
             order.push(`edit:${name}@${parentId}:ifMatch=${ifMatch}`);
             currentFileEtag = '"w2"';
-            return json({
-              id: 'itm_plan',
-              kind: 'file',
-              name: 'plan.md',
-              parent_id: 'fld_q4',
-              path: 'Projects/Q4/plan.md',
-              write_etag: '"w2"',
-              content_sha256: sha256Hex('v2 edited offline'),
-            }, 200);
+            return json(
+              {
+                id: 'itm_plan',
+                kind: 'file',
+                name: 'plan.md',
+                parent_id: 'fld_q4',
+                path: 'Projects/Q4/plan.md',
+                write_etag: '"w2"',
+                content_sha256: sha256Hex('v2 edited offline'),
+              },
+              200,
+            );
           }
         }
         if (req.pathname === '/api/v1/drive/items/itm_plan' && req.method === 'GET') {
@@ -514,13 +527,27 @@ describe('Drive unified offline replay rules (#1287)', () => {
       expect(settled.counts.total).toBe(0);
 
       // Causal ordering assertions: Projects -> Q4 -> create plan.md -> edit -> rename -> move -> trash.
-      expect(order.indexOf('folder:Projects@root')).toBeLessThan(order.indexOf('folder:Q4@fld_projects'));
-      expect(order.indexOf('folder:Q4@fld_projects')).toBeLessThan(order.indexOf('create:plan.md@fld_q4'));
-      expect(order.indexOf('create:plan.md@fld_q4')).toBeLessThan(order.indexOf('edit:plan.md@fld_q4:ifMatch="w1"'));
-      expect(order.indexOf('edit:plan.md@fld_q4:ifMatch="w1"')).toBeLessThan(order.indexOf('rename:plan-final.md:ifMatch="w2"'));
-      expect(order.indexOf('folder:Archive@root')).toBeLessThan(order.indexOf('move:itm_plan->fld_archive:etag="w3"'));
-      expect(order.indexOf('rename:plan-final.md:ifMatch="w2"')).toBeLessThan(order.indexOf('move:itm_plan->fld_archive:etag="w3"'));
-      expect(order.indexOf('move:itm_plan->fld_archive:etag="w3"')).toBeLessThan(order.indexOf('trash:itm_plan:etag="w4"'));
+      expect(order.indexOf('folder:Projects@root')).toBeLessThan(
+        order.indexOf('folder:Q4@fld_projects'),
+      );
+      expect(order.indexOf('folder:Q4@fld_projects')).toBeLessThan(
+        order.indexOf('create:plan.md@fld_q4'),
+      );
+      expect(order.indexOf('create:plan.md@fld_q4')).toBeLessThan(
+        order.indexOf('edit:plan.md@fld_q4:ifMatch="w1"'),
+      );
+      expect(order.indexOf('edit:plan.md@fld_q4:ifMatch="w1"')).toBeLessThan(
+        order.indexOf('rename:plan-final.md:ifMatch="w2"'),
+      );
+      expect(order.indexOf('folder:Archive@root')).toBeLessThan(
+        order.indexOf('move:itm_plan->fld_archive:etag="w3"'),
+      );
+      expect(order.indexOf('rename:plan-final.md:ifMatch="w2"')).toBeLessThan(
+        order.indexOf('move:itm_plan->fld_archive:etag="w3"'),
+      );
+      expect(order.indexOf('move:itm_plan->fld_archive:etag="w3"')).toBeLessThan(
+        order.indexOf('trash:itm_plan:etag="w4"'),
+      );
     } finally {
       await harness.cleanup();
     }
@@ -586,7 +613,9 @@ describe('Drive unified offline replay rules (#1287)', () => {
       // Move job still running -> rename MUST NOT have fired yet.
       expect(first.counts.total).toBe(2);
       expect(renameIfMatchSeen).toBeNull();
-      expect(harness.requests.filter((r) => r.pathname === '/api/v1/drive/items/transfer')).toHaveLength(1);
+      expect(
+        harness.requests.filter((r) => r.pathname === '/api/v1/drive/items/transfer'),
+      ).toHaveLength(1);
 
       harness.advanceClock(2_000);
       const second = await harness.engine.flush();
@@ -594,7 +623,9 @@ describe('Drive unified offline replay rules (#1287)', () => {
       expect(pollCount).toBe(2);
       expect(renameIfMatchSeen).toBe('"w-s3-2"');
       // Never double-POSTed /transfer.
-      expect(harness.requests.filter((r) => r.pathname === '/api/v1/drive/items/transfer')).toHaveLength(1);
+      expect(
+        harness.requests.filter((r) => r.pathname === '/api/v1/drive/items/transfer'),
+      ).toHaveLength(1);
     } finally {
       await harness.cleanup();
     }
@@ -638,7 +669,9 @@ describe('Drive unified offline replay rules (#1287)', () => {
       expect(snapA.counts.total).toBe(0);
       expect(await harness.driveStagingStore.listConflicts()).toHaveLength(0);
       expect(harness.requests.some((r) => r.pathname.endsWith('/download'))).toBe(false);
-      expect((await harness.driveStagingStore.getLink('itm_same_sha'))?.writeEtag).toBe('"w-remote-2"');
+      expect((await harness.driveStagingStore.getLink('itm_same_sha'))?.writeEtag).toBe(
+        '"w-remote-2"',
+      );
 
       // Case B: server omits content_sha256 (e.g. S3 ETag-only) -> downloads remote bytes, hashes, self-heals!
       harness.setFetchHandler((req) => {
@@ -653,7 +686,10 @@ describe('Drive unified offline replay rules (#1287)', () => {
         if (req.pathname === '/api/v1/drive/items/upload' && req.method === 'POST') {
           return json({ code: 'version_conflict', detail: 'Changed remotely' }, 412);
         }
-        if (req.pathname === '/api/v1/drive/items/itm_same_bytes/download' && req.method === 'GET') {
+        if (
+          req.pathname === '/api/v1/drive/items/itm_same_bytes/download' &&
+          req.method === 'GET'
+        ) {
           return new Response(sameText, { status: 200 });
         }
         return json({ title: 'Unexpected' }, 500);
@@ -673,7 +709,9 @@ describe('Drive unified offline replay rules (#1287)', () => {
       const snapB = await harness.engine.flush();
       expect(snapB.counts.total).toBe(0);
       expect(await harness.driveStagingStore.listConflicts()).toHaveLength(0);
-      expect(harness.requests.some((r) => r.pathname === '/api/v1/drive/items/itm_same_bytes/download')).toBe(true);
+      expect(
+        harness.requests.some((r) => r.pathname === '/api/v1/drive/items/itm_same_bytes/download'),
+      ).toBe(true);
     } finally {
       await harness.cleanup();
     }
@@ -717,7 +755,12 @@ describe('Drive unified offline replay rules (#1287)', () => {
         harness.driveStagingStore,
       );
 
-      let uploadCalls: { name: string | null; collision: string | null; ifMatch: string | null; text: string }[] = [];
+      let uploadCalls: {
+        name: string | null;
+        collision: string | null;
+        ifMatch: string | null;
+        text: string;
+      }[] = [];
       harness.setFetchHandler((req) => {
         if (req.pathname === '/api/v1/drive/items/folders' && req.method === 'POST') {
           return json({ id: 'fld_photos', kind: 'folder', name: 'Photos' }, 201);
@@ -750,13 +793,16 @@ describe('Drive unified offline replay rules (#1287)', () => {
           if (name === 'budget.md' && ifMatch === '"w-old"') {
             return json({ code: 'version_conflict', detail: 'File modified remotely' }, 412);
           }
-          return json({
-            id: name === 'trip.txt' ? 'itm_trip' : 'itm_created_copy',
-            kind: 'file',
-            name,
-            parent_id: req.searchParams.get('parent_id') ?? undefined,
-            write_etag: '"w-next"',
-          }, 201);
+          return json(
+            {
+              id: name === 'trip.txt' ? 'itm_trip' : 'itm_created_copy',
+              kind: 'file',
+              name,
+              parent_id: req.searchParams.get('parent_id') ?? undefined,
+              write_etag: '"w-next"',
+            },
+            201,
+          );
         }
         return json({ title: 'Unexpected' }, 500);
       });
@@ -874,12 +920,15 @@ describe('Drive unified offline replay rules (#1287)', () => {
         }
         if (req.pathname === '/api/v1/drive/items/upload' && req.method === 'POST') {
           recreated = true;
-          return json({
-            id: 'itm_recreated',
-            kind: 'file',
-            name: req.searchParams.get('name'),
-            write_etag: '"w-new"',
-          }, 201);
+          return json(
+            {
+              id: 'itm_recreated',
+              kind: 'file',
+              name: req.searchParams.get('name'),
+              write_etag: '"w-new"',
+            },
+            201,
+          );
         }
         return json({ title: 'Unexpected' }, 500);
       });
@@ -1001,7 +1050,9 @@ describe('Drive unified offline replay rules (#1287)', () => {
       expect(snap.counts.total).toBe(0);
       expect(tusCreated).toBe(true);
       expect(tusPatched).toBe(true);
-      expect(await harness.driveStagingStore.resolveServerId(created.localItemId)).toBe('itm_big_1');
+      expect(await harness.driveStagingStore.resolveServerId(created.localItemId)).toBe(
+        'itm_big_1',
+      );
       expect((await harness.driveStagingStore.getLink(created.localItemId))?.writeEtag).toBe(
         '"w-tus-1"',
       );
@@ -1014,9 +1065,9 @@ describe('Drive unified offline replay rules (#1287)', () => {
     expect(
       formatDriveConflictCopyName('Report.pdf', 'MacBook Pro', '2026-12-23T14:00:00.000Z'),
     ).toBe('Report (Conflict from MacBook Pro 2026-12-23).pdf');
-    expect(
-      formatDriveConflictCopyName('README', 'iPhone/Work', '2026-12-23T14:00:00.000Z'),
-    ).toBe('README (Conflict from iPhone Work 2026-12-23)');
+    expect(formatDriveConflictCopyName('README', 'iPhone/Work', '2026-12-23T14:00:00.000Z')).toBe(
+      'README (Conflict from iPhone Work 2026-12-23)',
+    );
   });
 
   it('recovers tus HEAD completion headers, resyncs PATCH 409 offset mismatch, and rejects cross-origin Location', async () => {
@@ -1125,7 +1176,12 @@ describe('Drive unified offline replay rules (#1287)', () => {
     const harness = await createDriveQueueHarness();
     try {
       const serverTrashCalls: string[] = [];
-      const uploadedCopies: { name: string; collision: string | null; ifMatch: string | null; key: string | null }[] = [];
+      const uploadedCopies: {
+        name: string;
+        collision: string | null;
+        ifMatch: string | null;
+        key: string | null;
+      }[] = [];
 
       harness.setFetchHandler((req) => {
         if (req.pathname === '/api/v1/drive/items/upload' && req.method === 'POST') {
@@ -1138,7 +1194,10 @@ describe('Drive unified offline replay rules (#1287)', () => {
             return json({ code: 'name_conflict', existing_name: 'a.txt' }, 409);
           }
           if (name === 'a.txt' && collision === 'replace') {
-            return json({ id: 'itm_theirs', kind: 'file', name: 'a.txt', write_etag: '"w-replaced"' }, 200);
+            return json(
+              { id: 'itm_theirs', kind: 'file', name: 'a.txt', write_etag: '"w-replaced"' },
+              200,
+            );
           }
           return json({ id: 'itm_my_copy', kind: 'file', name, write_etag: '"w-copy-1"' }, 201);
         }
@@ -1296,7 +1355,9 @@ describe('Drive unified offline replay rules (#1287)', () => {
       harness.setFetchHandler((req) => {
         if (req.pathname === '/api/v1/drive/items/transfer' && req.method === 'POST') {
           order.push('move');
-          return json({ items: [{ id: 'itm_f', kind: 'file', name: 'f.txt', parent_id: 'fld_b' }] });
+          return json({
+            items: [{ id: 'itm_f', kind: 'file', name: 'f.txt', parent_id: 'fld_b' }],
+          });
         }
         if (req.pathname === '/api/v1/drive/trash/impact' && req.method === 'POST') {
           return json({ active_share_count: 0 });
@@ -1321,7 +1382,12 @@ describe('Drive unified offline replay rules (#1287)', () => {
             return json({ code: 'version_conflict' }, 412);
           }
           if (req.headers.get('if-match') === '"w-new-path"') {
-            return json({ id: 'itm_shifted', kind: 'file', name: 'doc.md', write_etag: '"w-after-edit"' });
+            return json({
+              id: 'itm_shifted',
+              kind: 'file',
+              name: 'doc.md',
+              write_etag: '"w-after-edit"',
+            });
           }
           return json({ title: 'Unexpected ETag' }, 412);
         }
@@ -1423,11 +1489,7 @@ describe('Drive unified offline replay rules (#1287)', () => {
       expect(jobCalls).toBe(1);
       expect(conflicted.counts.conflict).toBe(1);
 
-      await resolveDriveConflictKeepMine(
-        harness.engine,
-        harness.driveStagingStore,
-        rename.id,
-      );
+      await resolveDriveConflictKeepMine(harness.engine, harness.driveStagingStore, rename.id);
       const done = await harness.engine.flush();
       expect(done.counts.total).toBe(0);
       expect(seenKeys).toHaveLength(2);

@@ -1,15 +1,7 @@
 import type { components } from '@outpost/api-client';
 
-import {
-  MOBILE_CAPABILITIES,
-  hasCapability,
-  type CapabilitySource,
-} from '../../auth/capabilities';
-import type {
-  MailAccountResource,
-  MailFolderResource,
-  MailSelection,
-} from './mail-queries';
+import { MOBILE_CAPABILITIES, hasCapability, type CapabilitySource } from '../../auth/capabilities';
+import type { MailAccountResource, MailFolderResource, MailSelection } from './mail-queries';
 
 export type MailPOP3TrashUsage = components['schemas']['MailPOP3TrashUsage'];
 export type POP3TrashUsageLevel = 'normal' | 'warning' | 'exceeded';
@@ -163,10 +155,8 @@ export function selectPop3TrashWarningBanners(params: {
       continue;
     }
 
-    const trashFolder =
-      accountFolders.find((f) => f.selectable && f.role === 'trash') ?? null;
-    const spamFolder =
-      accountFolders.find((f) => f.selectable && f.role === 'spam') ?? null;
+    const trashFolder = accountFolders.find((f) => f.selectable && f.role === 'trash') ?? null;
+    const spamFolder = accountFolders.find((f) => f.selectable && f.role === 'spam') ?? null;
     banners.push({
       account,
       usage,

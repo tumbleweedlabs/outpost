@@ -216,7 +216,9 @@ describe('Crash-resilient terminal device wipe (#1047 / ADR-0036)', () => {
 
       const authStore = createAuthStore({
         bridge,
-        fetchImpl: jest.fn(async () => new Response(null, { status: 200 })) as unknown as typeof fetch,
+        fetchImpl: jest.fn(
+          async () => new Response(null, { status: 200 }),
+        ) as unknown as typeof fetch,
       });
       await authStore.initialize();
 
@@ -540,7 +542,11 @@ describe('Crash-resilient terminal device wipe (#1047 / ADR-0036)', () => {
         idempotencyKey: 'idem-keep-1',
       });
       queryClient.setQueryData(['notes'], [{ id: 'keep' }]);
-      await appearanceStore.write({ paletteId: 'evergreen', mode: 'dark', desktopSurface: 'hybrid' });
+      await appearanceStore.write({
+        paletteId: 'evergreen',
+        mode: 'dark',
+        desktopSurface: 'hybrid',
+      });
 
       const authStore = createAuthStore({
         bridge,
@@ -678,7 +684,9 @@ describe('Crash-resilient terminal device wipe (#1047 / ADR-0036)', () => {
       const coordinator = createTestWipeCoordinator();
       const authStore = createAuthStore({
         bridge,
-        fetchImpl: jest.fn(async () => new Response(null, { status: 200 })) as unknown as typeof fetch,
+        fetchImpl: jest.fn(
+          async () => new Response(null, { status: 200 }),
+        ) as unknown as typeof fetch,
       });
       await authStore.initialize();
 
@@ -748,7 +756,9 @@ describe('Crash-resilient terminal device wipe (#1047 / ADR-0036)', () => {
       const coordinator = createTestWipeCoordinator();
       const authStore = createAuthStore({
         bridge,
-        fetchImpl: jest.fn(async () => new Response(null, { status: 200 })) as unknown as typeof fetch,
+        fetchImpl: jest.fn(
+          async () => new Response(null, { status: 200 }),
+        ) as unknown as typeof fetch,
       });
       await authStore.initialize();
 
@@ -817,7 +827,9 @@ describe('Crash-resilient terminal device wipe (#1047 / ADR-0036)', () => {
       const coordinator = createTestWipeCoordinator();
       const authStore = createAuthStore({
         bridge,
-        fetchImpl: jest.fn(async () => new Response(null, { status: 200 })) as unknown as typeof fetch,
+        fetchImpl: jest.fn(
+          async () => new Response(null, { status: 200 }),
+        ) as unknown as typeof fetch,
       });
       await authStore.initialize();
 
@@ -933,7 +945,12 @@ describe('Crash-resilient terminal device wipe (#1047 / ADR-0036)', () => {
       await filesystem.ensureDir(sharedMetaDir);
       await filesystem.ensureDir(handoffDir);
 
-      const stagedExtFile = path.join(sharedStagingDir, 'processes', 'share-extension', 'ext-1.upload');
+      const stagedExtFile = path.join(
+        sharedStagingDir,
+        'processes',
+        'share-extension',
+        'ext-1.upload',
+      );
       const metaFile = path.join(sharedMetaDir, 'drive-folders.json');
       const handoffFile = path.join(handoffDir, 'capture-1.json');
       await Promise.all([
@@ -1191,9 +1208,9 @@ describe('Crash-resilient terminal device wipe (#1047 / ADR-0036)', () => {
         },
       });
 
-      await expect(
-        customCoordinator.triggerWipe({ reason: 'refresh_rejected' }),
-      ).rejects.toThrow('transient provider error');
+      await expect(customCoordinator.triggerWipe({ reason: 'refresh_rejected' })).rejects.toThrow(
+        'transient provider error',
+      );
       expect(stageTrace).toEqual(['files-provider-teardown', 'wipe-complete']);
       expect(bridge.peekRecord()).toBeNull();
       unregCustom();

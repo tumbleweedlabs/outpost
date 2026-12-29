@@ -103,9 +103,7 @@ function createMemoryNotificationsAdapter(
     ensureChannelCalls,
     getScheduledIds: () => [...scheduled.keys()].sort(),
     getScheduledLocalIds: () =>
-      [...scheduled.keys()]
-        .filter((id) => id.startsWith(LOCAL_REMINDER_ID_PREFIX))
-        .sort(),
+      [...scheduled.keys()].filter((id) => id.startsWith(LOCAL_REMINDER_ID_PREFIX)).sort(),
     getScheduledRequest: (id: string) => scheduled.get(id)?.request,
   };
 }
@@ -187,8 +185,16 @@ function createFakePushManager(initial: Partial<PushManagerState> = {}) {
 
 type MockApiGetHandler = (
   path: string,
-  init?: { readonly params?: { readonly path?: Record<string, string>; readonly query?: Record<string, unknown> } },
-) => Promise<{ readonly response: { readonly ok: boolean; readonly status: number }; readonly data?: unknown }>;
+  init?: {
+    readonly params?: {
+      readonly path?: Record<string, string>;
+      readonly query?: Record<string, unknown>;
+    };
+  },
+) => Promise<{
+  readonly response: { readonly ok: boolean; readonly status: number };
+  readonly data?: unknown;
+}>;
 
 function createTestHarness(options?: {
   readonly nowIso?: string;
@@ -362,18 +368,21 @@ describe('local-reminders controller (#1183)', () => {
 
     try {
       seedPreferences(harness.queryClient);
-      harness.queryClient.setQueryData(['tasks', 'list', 'today', 'UTC'], [
-        {
-          id: 'tsk_1',
-          ref: 'T-01',
-          title: 'Submit quarterly report',
-          due_date: '2026-12-21',
-          due_time: '12:00',
-          reminder: { kind: 'minutes_before', offset_minutes: 15 },
-          updated_at: '2026-12-21T09:00:00Z',
-          version: 1,
-        },
-      ]);
+      harness.queryClient.setQueryData(
+        ['tasks', 'list', 'today', 'UTC'],
+        [
+          {
+            id: 'tsk_1',
+            ref: 'T-01',
+            title: 'Submit quarterly report',
+            due_date: '2026-12-21',
+            due_time: '12:00',
+            reminder: { kind: 'minutes_before', offset_minutes: 15 },
+            updated_at: '2026-12-21T09:00:00Z',
+            version: 1,
+          },
+        ],
+      );
 
       // 1. While remotePushCoverage is 'unknown', NEVER schedule anything.
       await harness.controller.refresh({ reason: 'launch' });
@@ -425,18 +434,21 @@ describe('local-reminders controller (#1183)', () => {
       });
       try {
         seedPreferences(harness.queryClient);
-        harness.queryClient.setQueryData(['tasks', 'list', 'today', 'UTC'], [
-          {
-            id: `tsk_${status}`,
-            ref: 'T-02',
-            title: `Task for ${status}`,
-            due_date: '2026-12-21',
-            due_time: '15:00',
-            reminder: { kind: 'at_time' },
-            updated_at: '2026-12-21T09:00:00Z',
-            version: 1,
-          },
-        ]);
+        harness.queryClient.setQueryData(
+          ['tasks', 'list', 'today', 'UTC'],
+          [
+            {
+              id: `tsk_${status}`,
+              ref: 'T-02',
+              title: `Task for ${status}`,
+              due_date: '2026-12-21',
+              due_time: '15:00',
+              reminder: { kind: 'at_time' },
+              updated_at: '2026-12-21T09:00:00Z',
+              version: 1,
+            },
+          ],
+        );
 
         await harness.controller.refresh({ reason: 'launch' });
         expect(harness.controller.isActive?.()).toBe(true);
@@ -649,9 +661,21 @@ describe('local-reminders controller (#1183)', () => {
       followUpStatus = 'done';
 
       harness.emitSyncChanges([
-        { seq: 1, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_web_1', op: 'upsert' },
+        {
+          seq: 1,
+          pillar: 'calendar',
+          resource_type: 'event',
+          resource_id: 'evt_web_1',
+          op: 'upsert',
+        },
         { seq: 2, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_web_1', op: 'upsert' },
-        { seq: 3, pillar: 'mail', resource_type: 'mail_follow_up', resource_id: 'mfu_web_1', op: 'upsert' },
+        {
+          seq: 3,
+          pillar: 'mail',
+          resource_type: 'mail_follow_up',
+          resource_id: 'mfu_web_1',
+          op: 'upsert',
+        },
       ]);
       await harness.controller.refresh({ reason: 'sync' });
 
@@ -660,7 +684,9 @@ describe('local-reminders controller (#1183)', () => {
       expect(remaining).toHaveLength(1);
       expect(remaining[0]).toContain(':evt_web_1:');
       expect(
-        new Date(harness.notifications.getScheduledRequest(remaining[0]!)!.triggerAtMs).toISOString(),
+        new Date(
+          harness.notifications.getScheduledRequest(remaining[0]!)!.triggerAtMs,
+        ).toISOString(),
       ).toBe('2026-12-21T17:45:00.000Z');
 
       // 4. Cross-device dismissal using Web's exact `calendar:["<id>","","<due_at>"]` format cancels the alert!
@@ -689,7 +715,13 @@ describe('local-reminders controller (#1183)', () => {
       dismissals = [];
       eventDeleted = true;
       harness.emitSyncChanges([
-        { seq: 5, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_web_1', op: 'delete' },
+        {
+          seq: 5,
+          pillar: 'calendar',
+          resource_type: 'event',
+          resource_id: 'evt_web_1',
+          op: 'delete',
+        },
       ]);
       await harness.controller.refresh({ reason: 'background_refresh' });
       expect(harness.notifications.getScheduledLocalIds()).toEqual([]);
@@ -773,10 +805,19 @@ describe('local-reminders controller (#1183)', () => {
         etag: '"e1"',
       });
 
-      harness.queryClient.setQueryData(['calendar', 'calendars'], [
-        { id: 'cal_personal', name: 'Personal', read_only: false, hidden: false },
-        { id: 'cal_external', name: 'Work Synced', sync_connection_id: 'scn_1', read_only: true, hidden: false },
-      ]);
+      harness.queryClient.setQueryData(
+        ['calendar', 'calendars'],
+        [
+          { id: 'cal_personal', name: 'Personal', read_only: false, hidden: false },
+          {
+            id: 'cal_external',
+            name: 'Work Synced',
+            sync_connection_id: 'scn_1',
+            read_only: true,
+            hidden: false,
+          },
+        ],
+      );
       harness.queryClient.setQueryData(['calendar', 'event', 'evt_ext', ''], {
         id: 'evt_ext',
         calendar_id: 'cal_external',
@@ -1031,18 +1072,21 @@ describe('local-reminders controller (#1183)', () => {
         icalendar: '',
         etag: '"c1"',
       });
-      harness.queryClient.setQueryData(['tasks', 'list', 'today', 'UTC'], [
-        {
-          id: 'tsk_cat_1',
-          ref: 'T-10',
-          title: 'Renew passport',
-          due_date: '2026-12-21',
-          due_time: '16:00',
-          reminder: { kind: 'at_time' },
-          updated_at: '2026-12-21T09:00:00Z',
-          version: 1,
-        },
-      ]);
+      harness.queryClient.setQueryData(
+        ['tasks', 'list', 'today', 'UTC'],
+        [
+          {
+            id: 'tsk_cat_1',
+            ref: 'T-10',
+            title: 'Renew passport',
+            due_date: '2026-12-21',
+            due_time: '16:00',
+            reminder: { kind: 'at_time' },
+            updated_at: '2026-12-21T09:00:00Z',
+            version: 1,
+          },
+        ],
+      );
       harness.queryClient.setQueryData(['mail', 'follow-ups'], {
         due: [],
         waiting: [
@@ -1324,7 +1368,9 @@ describe('local-reminders controller (#1183)', () => {
       const rescheduledOnDay = afterIds.find((id) => id.includes(':tsk_onday:'));
       expect(rescheduledOnDay).toBeDefined();
       expect(
-        new Date(harness.notifications.getScheduledRequest(rescheduledOnDay!)!.triggerAtMs).toISOString(),
+        new Date(
+          harness.notifications.getScheduledRequest(rescheduledOnDay!)!.triggerAtMs,
+        ).toISOString(),
       ).toBe('2026-12-21T12:15:00.000Z');
     } finally {
       harness.controller.dispose();
@@ -1478,7 +1524,9 @@ describe('local-reminders controller (#1183)', () => {
       expect(afterIds).toHaveLength(1);
       expect(afterIds[0]).toContain(':mfu_no_msg:');
       expect(
-        new Date(harness.notifications.getScheduledRequest(afterIds[0]!)!.triggerAtMs).toISOString(),
+        new Date(
+          harness.notifications.getScheduledRequest(afterIds[0]!)!.triggerAtMs,
+        ).toISOString(),
       ).toBe('2026-12-22T09:00:00.000Z');
     } finally {
       harness.controller.dispose();
@@ -1595,18 +1643,21 @@ describe('local-reminders controller (#1183)', () => {
     try {
       seedPreferences(harness.queryClient);
 
-      harness.queryClient.setQueryData(['tasks', 'list', 'today', 'UTC'], [
-        {
-          id: 'tsk_d1',
-          ref: 'T-20',
-          title: 'Dismissable task',
-          due_date: '2026-12-21',
-          due_time: '15:00',
-          reminder: { kind: 'at_time' },
-          updated_at: '2026-12-21T09:00:00Z',
-          version: 1,
-        },
-      ]);
+      harness.queryClient.setQueryData(
+        ['tasks', 'list', 'today', 'UTC'],
+        [
+          {
+            id: 'tsk_d1',
+            ref: 'T-20',
+            title: 'Dismissable task',
+            due_date: '2026-12-21',
+            due_time: '15:00',
+            reminder: { kind: 'at_time' },
+            updated_at: '2026-12-21T09:00:00Z',
+            version: 1,
+          },
+        ],
+      );
 
       harness.queryClient.setQueryData(['calendar', 'event', 'evt_rec_dismiss', ''], {
         id: 'evt_rec_dismiss',
@@ -1668,18 +1719,21 @@ describe('local-reminders controller (#1183)', () => {
       expect(remaining[0]!.data.occurrence).toBe('2026-12-22T14:00:00Z');
 
       // Rescheduling the task to a new due time resurfaces it (new revision !== old revision)!
-      harness.queryClient.setQueryData(['tasks', 'list', 'today', 'UTC'], [
-        {
-          id: 'tsk_d1',
-          ref: 'T-20',
-          title: 'Dismissable task',
-          due_date: '2026-12-21',
-          due_time: '16:30',
-          reminder: { kind: 'at_time' },
-          updated_at: '2026-12-21T10:10:00Z',
-          version: 2,
-        },
-      ]);
+      harness.queryClient.setQueryData(
+        ['tasks', 'list', 'today', 'UTC'],
+        [
+          {
+            id: 'tsk_d1',
+            ref: 'T-20',
+            title: 'Dismissable task',
+            due_date: '2026-12-21',
+            due_time: '16:30',
+            reminder: { kind: 'at_time' },
+            updated_at: '2026-12-21T10:10:00Z',
+            version: 2,
+          },
+        ],
+      );
       await harness.controller.refresh({ reason: 'sync' });
       expect(harness.notifications.getScheduledLocalIds()).toHaveLength(2);
     } finally {
@@ -1762,18 +1816,21 @@ describe('local-reminders controller (#1183)', () => {
       ).toBe(getScheduledBefore);
 
       // Removing a query from QueryClient MUST NOT resurrect its old cache.db snapshot!
-      harness.queryClient.setQueryData(['tasks', 'list', 'today', 'UTC'], [
-        {
-          id: 'tsk_from_cache_db',
-          ref: 'T-50',
-          title: 'Persisted task',
-          due_date: '2026-12-21',
-          due_time: '13:00',
-          reminder: { kind: 'at_time' },
-          updated_at: '2026-12-21T09:00:00Z',
-          version: 1,
-        },
-      ]);
+      harness.queryClient.setQueryData(
+        ['tasks', 'list', 'today', 'UTC'],
+        [
+          {
+            id: 'tsk_from_cache_db',
+            ref: 'T-50',
+            title: 'Persisted task',
+            due_date: '2026-12-21',
+            due_time: '13:00',
+            reminder: { kind: 'at_time' },
+            updated_at: '2026-12-21T09:00:00Z',
+            version: 1,
+          },
+        ],
+      );
       harness.queryClient.removeQueries({
         queryKey: ['tasks', 'list', 'today', 'UTC'],
         exact: true,
@@ -1793,18 +1850,21 @@ describe('local-reminders controller (#1183)', () => {
 
     try {
       seedPreferences(harness.queryClient);
-      harness.queryClient.setQueryData(['tasks', 'list', 'today', 'UTC'], [
-        {
-          id: 'tsk_race_1',
-          ref: 'T-99',
-          title: 'Race check',
-          due_date: '2026-12-21',
-          due_time: '12:00',
-          reminder: { kind: 'at_time' },
-          updated_at: '2026-12-21T09:00:00Z',
-          version: 1,
-        },
-      ]);
+      harness.queryClient.setQueryData(
+        ['tasks', 'list', 'today', 'UTC'],
+        [
+          {
+            id: 'tsk_race_1',
+            ref: 'T-99',
+            title: 'Race check',
+            due_date: '2026-12-21',
+            due_time: '12:00',
+            reminder: { kind: 'at_time' },
+            updated_at: '2026-12-21T09:00:00Z',
+            version: 1,
+          },
+        ],
+      );
 
       let releaseSchedule: (() => void) | null = null;
       const originalSchedule = harness.notifications.adapter.scheduleNotificationAsync;

@@ -19,10 +19,7 @@ function getNativeModule(): NativeOutpostAppIconModule | null {
  * - `system` + any other palette uses `AppIcon-<palette>-system` (adaptive Light+Dark).
  * - `light` / `dark` lock the icon to `AppIcon-<palette>-light` or `AppIcon-<palette>-dark`.
  */
-export function resolveAppIconName(
-  paletteId: PaletteId,
-  mode: ModePreference,
-): string | null {
+export function resolveAppIconName(paletteId: PaletteId, mode: ModePreference): string | null {
   if (mode === 'system') {
     return paletteId === 'graphite' ? null : `AppIcon-${paletteId}-system`;
   }

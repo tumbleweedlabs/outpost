@@ -81,9 +81,7 @@ export function NavLabelOverlay({
         {isIOS ? (
           <>
             <Icon size={44} color={colors.textPrimary} strokeWidth={1.75} />
-            <Text style={[typography.title, { color: colors.textPrimary }]}>
-              {item.label}
-            </Text>
+            <Text style={[typography.title, { color: colors.textPrimary }]}>{item.label}</Text>
           </>
         ) : (
           <View style={styles.androidRow}>

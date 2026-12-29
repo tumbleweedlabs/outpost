@@ -256,7 +256,11 @@ export interface AuthSignOutController {
     options?: { readonly staleAccessToken?: string | null },
   ): Promise<AuthFailureHandlingOutcome>;
   handleSseEvent(eventName: string): Promise<SseAuthHandlingOutcome>;
-  signOut(): Promise<{ readonly action: 'wiped'; readonly reason: 'user_sign_out'; readonly wiped: true }>;
+  signOut(): Promise<{
+    readonly action: 'wiped';
+    readonly reason: 'user_sign_out';
+    readonly wiped: true;
+  }>;
 }
 
 function extractSessionContext(store: OutpostAuthStore): {

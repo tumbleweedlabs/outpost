@@ -247,13 +247,10 @@ describe('Calendar RSVP v2 API helpers & restore reconciliation toast', () => {
 
     // 2) is_past -> skips RSVP toast
     await act(async () => {
-      handleCalendarTrashRestoreResult(
-        makeRestoreDoc({ id: 'evt_past_1', is_past: true }),
-        {
-          capabilities: [MOBILE_CAPABILITIES.CALENDAR_RSVP_V2],
-          getLiveConnection: () => ({ apiClient: null, isOffline: false }),
-        },
-      );
+      handleCalendarTrashRestoreResult(makeRestoreDoc({ id: 'evt_past_1', is_past: true }), {
+        capabilities: [MOBILE_CAPABILITIES.CALENDAR_RSVP_V2],
+        getLiveConnection: () => ({ apiClient: null, isOffline: false }),
+      });
     });
     expect(screen.queryByText("Restored. You'd declined this.")).toBeNull();
     expect(getToastSnapshot()).toHaveLength(0);
@@ -313,20 +310,26 @@ describe('Calendar RSVP v2 API helpers & restore reconciliation toast', () => {
         data: makeRestoreDoc({ id: 'evt_412', etag: '"fresh-etag-2"' }),
         response: { ok: true, status: 200, headers: new Headers() },
       })),
-      POST: jest.fn(async (_path: string, opts: { params?: { header?: Record<string, string> } }) => {
-        attempt += 1;
-        postHeaders.push(opts.params?.header ?? {});
-        if (attempt === 1) {
+      POST: jest.fn(
+        async (_path: string, opts: { params?: { header?: Record<string, string> } }) => {
+          attempt += 1;
+          postHeaders.push(opts.params?.header ?? {});
+          if (attempt === 1) {
+            return {
+              error: { status: 412, title: 'Precondition Failed', detail: 'Stale ETag' },
+              response: { ok: false, status: 412, headers: new Headers() },
+            };
+          }
           return {
-            error: { status: 412, title: 'Precondition Failed', detail: 'Stale ETag' },
-            response: { ok: false, status: 412, headers: new Headers() },
+            data: makeRestoreDoc({
+              id: 'evt_412',
+              participation: 'accepted',
+              etag: '"fresh-etag-3"',
+            }),
+            response: { ok: true, status: 200, headers: new Headers() },
           };
-        }
-        return {
-          data: makeRestoreDoc({ id: 'evt_412', participation: 'accepted', etag: '"fresh-etag-3"' }),
-          response: { ok: true, status: 200, headers: new Headers() },
-        };
-      }),
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     await act(async () => {
@@ -420,7 +423,8 @@ describe('Calendar RSVP v2 API helpers & restore reconciliation toast', () => {
     expect(
       canNotifyOnLocalDecline({
         providerSynced: false,
-        counterBlockedReason: 'Set up sending for alice@example.com in Mail settings to propose a new time.',
+        counterBlockedReason:
+          'Set up sending for alice@example.com in Mail settings to propose a new time.',
         smtpStatus: {
           checked: true,
           hasOutboundSmtp: true,
@@ -441,7 +445,9 @@ describe('Calendar RSVP v2 API helpers & restore reconciliation toast', () => {
         smtpStatus: {
           checked: true,
           hasOutboundSmtp: true,
-          accounts: [{ id: 'acc_1', email: 'primary@example.com', has_smtp: true, state: 'pending' }],
+          accounts: [
+            { id: 'acc_1', email: 'primary@example.com', has_smtp: true, state: 'pending' },
+          ],
           identities: [{ id: 'id_1', account_id: 'acc_1', email: 'alias@example.com' }],
         },
       }).canNotify,

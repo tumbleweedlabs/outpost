@@ -19,7 +19,10 @@ import {
   type DurableNotesStagingStore,
   type MobileStorage,
 } from '../../src/storage';
-import { createNodeSqliteDriver, createNodeStorageFilesystem } from '../../src/storage/node-sqlite-adapter';
+import {
+  createNodeSqliteDriver,
+  createNodeStorageFilesystem,
+} from '../../src/storage/node-sqlite-adapter';
 import type { SyncAuthSession, SyncClock, SyncTimerHandle } from '../../src/sync';
 import {
   createNoteEditorController,
@@ -149,7 +152,12 @@ async function getServerNote(session: TestMobileSession, id: string) {
   return requireData(result);
 }
 
-async function createServerNote(session: TestMobileSession, title: string, content: string, parentId?: string) {
+async function createServerNote(
+  session: TestMobileSession,
+  title: string,
+  content: string,
+  parentId?: string,
+) {
   return requireData(
     await session.apiClient.POST('/api/v1/notes', {
       params: { header: { 'Idempotency-Key': newIdempotencyKey() } },
@@ -158,7 +166,10 @@ async function createServerNote(session: TestMobileSession, title: string, conte
   );
 }
 
-function listItem(note: NonNullable<Awaited<ReturnType<typeof getServerNote>>>, pinned = false): NoteListItem {
+function listItem(
+  note: NonNullable<Awaited<ReturnType<typeof getServerNote>>>,
+  pinned = false,
+): NoteListItem {
   return {
     id: note.id,
     title: note.title,
@@ -206,7 +217,10 @@ describe('Wave 3 live Notes editor against a live outpost (#1151)', () => {
     notesMutations = await import('../../src/screens/notes/notes-mutations');
     server = await startTestOutpostServer();
     device = await createTempMobileStorageRoots();
-    session = await server.bootstrapMobileSession({ email: 'notes-editor@example.test', username: 'noteseditor' });
+    session = await server.bootstrapMobileSession({
+      email: 'notes-editor@example.test',
+      username: 'noteseditor',
+    });
     storage = await openMobileStorage({
       roots: device.roots,
       scope: { instanceUrl: server.baseUrl, userId: session.userId },
@@ -265,7 +279,11 @@ describe('Wave 3 live Notes editor against a live outpost (#1151)', () => {
     const plan = await createServerNote(session, 'Plan', 'Original plan');
     // #1140: the server's wiki-link parser mis-reads `[[Plan]] followed by text`, so the
     // wiki-link stands on its own line here.
-    const markdownLinker = await createServerNote(session, 'Markdown linker', 'See [the plan](Plan.md) for details.');
+    const markdownLinker = await createServerNote(
+      session,
+      'Markdown linker',
+      'See [the plan](Plan.md) for details.',
+    );
     const wikiLinker = await createServerNote(session, 'Wiki linker', 'Related:\n\n[[Plan]]\n');
     const related = await noteInfo.fetchRelatedNoteLinks(session.apiClient, plan.id);
     assert.deepEqual(
@@ -289,7 +307,8 @@ describe('Wave 3 live Notes editor against a live outpost (#1151)', () => {
   });
 
   it('expands Templates from the synced Templates folder for New from template and /Template', async () => {
-    const notesFolder = requireData(await session.apiClient.GET('/api/v1/notes/folders')).items![0]!;
+    const notesFolder = requireData(await session.apiClient.GET('/api/v1/notes/folders'))
+      .items![0]!;
     const templatesFolder = requireData(
       await session.apiClient.POST('/api/v1/drive/items/folders', {
         body: { name: 'Templates', parent_id: notesFolder.id },
@@ -338,9 +357,14 @@ describe('Wave 3 live Notes editor against a live outpost (#1151)', () => {
   });
 
   it('pins and unpins a Note, and creates, edits and revokes its Share Link', async () => {
-    const note = (await getServerNote(session, (await createServerNote(session, 'Roadmap', 'Q1 goals')).id))!;
+    const note = (await getServerNote(
+      session,
+      (await createServerNote(session, 'Roadmap', 'Q1 goals')).id,
+    ))!;
     await notesMutations.setNotesPinned(ctx, [listItem(note)], true);
-    const pinned = requireData(await session.apiClient.GET('/api/v1/notes', { params: { query: { pinned: true } } }));
+    const pinned = requireData(
+      await session.apiClient.GET('/api/v1/notes', { params: { query: { pinned: true } } }),
+    );
     assert.deepEqual(
       (pinned.items ?? []).map((item) => item.id),
       [note.id],
@@ -351,7 +375,10 @@ describe('Wave 3 live Notes editor against a live outpost (#1151)', () => {
     );
     assert.deepEqual(afterUnpin.items ?? [], []);
 
-    const link = await shareLinks.createShareLink(session.apiClient, { item_id: note.id, label: 'Review' });
+    const link = await shareLinks.createShareLink(session.apiClient, {
+      item_id: note.id,
+      label: 'Review',
+    });
     let listed = await shareLinks.fetchShareLinks(session.apiClient, { itemId: note.id });
     assert.deepEqual(
       (listed.items ?? []).map((item) => [item.id, item.label]),
@@ -367,7 +394,10 @@ describe('Wave 3 live Notes editor against a live outpost (#1151)', () => {
     // Delete from the ⋯ menu: the Note leaves, and an editor still holding it offers "Save as new".
     const editor = openEditor({ kind: 'note', noteId: note.id, title: note.title });
     await until(editor, (s) => s.phase === 'ready');
-    await notesMutations.trashNotes(ctx, [listItem(note)], { confirmedShares: false, cachedActiveShareCounts: new Map() });
+    await notesMutations.trashNotes(ctx, [listItem(note)], {
+      confirmedShares: false,
+      cachedActiveShareCounts: new Map(),
+    });
     assert.equal(await getServerNote(session, note.id), null);
     editor.setContent('Q1 goals, still typing');
     await editor.flush();
@@ -392,12 +422,19 @@ describe('Wave 3 live Notes editor against a live outpost (#1151)', () => {
       const result = await scratchpad.saveAsNote();
       assert.equal(result.kind, 'saved');
       assert.equal((await engine.flush()).counts.total, 0);
-      const created = requireData(await session.apiClient.GET('/api/v1/notes', { params: { query: { limit: 200 } } }))
-        .items!.filter((item) => item.title === 'Trip ideas');
+      const created = requireData(
+        await session.apiClient.GET('/api/v1/notes', { params: { query: { limit: 200 } } }),
+      ).items!.filter((item) => item.title === 'Trip ideas');
       assert.equal(created.length, 1);
-      assert.equal((await getServerNote(session, created[0]!.id))?.content, 'Trip ideas\n\nLisbon in spring');
+      assert.equal(
+        (await getServerNote(session, created[0]!.id))?.content,
+        'Trip ideas\n\nLisbon in spring',
+      );
       await engine.flush();
-      assert.equal(requireData(await session.apiClient.GET('/api/v1/notes/scratchpad')).content, '');
+      assert.equal(
+        requireData(await session.apiClient.GET('/api/v1/notes/scratchpad')).content,
+        '',
+      );
     } finally {
       scratchpad.dispose();
     }

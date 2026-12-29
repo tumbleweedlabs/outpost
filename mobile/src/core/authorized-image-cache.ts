@@ -111,10 +111,7 @@ export function getBoundedAuthorizedImageCache(key: string): ResolvedAuthorizedM
   return resolvedImageCache.get(key);
 }
 
-export function setBoundedAuthorizedImageCache(
-  key: string,
-  value: ResolvedAuthorizedMedia,
-): void {
+export function setBoundedAuthorizedImageCache(key: string, value: ResolvedAuthorizedMedia): void {
   if (resolvedImageCache.has(key)) {
     resolvedImageCache.delete(key);
   }
@@ -206,13 +203,18 @@ function matchesEvictionTarget(
     if (targetRaw.startsWith('/')) {
       const targetUrl = new URL(targetRaw, 'https://outpost.invalid');
       if (targetUrl.search) {
-        return cachedParsed.pathname === targetUrl.pathname && cachedParsed.search === targetUrl.search;
+        return (
+          cachedParsed.pathname === targetUrl.pathname && cachedParsed.search === targetUrl.search
+        );
       }
       return cachedParsed.pathname === targetUrl.pathname;
     }
     if (resolvedExactUrl && /^https?:\/\//i.test(resolvedExactUrl)) {
       const targetParsed = new URL(resolvedExactUrl);
-      if (cachedParsed.origin === targetParsed.origin && cachedParsed.pathname === targetParsed.pathname) {
+      if (
+        cachedParsed.origin === targetParsed.origin &&
+        cachedParsed.pathname === targetParsed.pathname
+      ) {
         return !targetParsed.search || cachedParsed.search === targetParsed.search;
       }
     }

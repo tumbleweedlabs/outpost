@@ -147,10 +147,7 @@ class NavScrubController {
     if (this.hoveredAppId !== nextId) {
       this.hoveredAppId = nextId;
       this.setHovered(nextId);
-      this.options.onScrubPreview(
-        app ? { label: app.label, icon: app.icon } : null,
-        { scrubbing },
-      );
+      this.options.onScrubPreview(app ? { label: app.label, icon: app.icon } : null, { scrubbing });
     }
   }
 

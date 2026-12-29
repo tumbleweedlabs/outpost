@@ -12,10 +12,7 @@ import {
   type SyncClock,
   type SyncTimerHandle,
 } from '../sync';
-import {
-  MOBILE_REQUEST_PRIORITY_HEADER,
-  createHostHttpScheduler,
-} from './http';
+import { MOBILE_REQUEST_PRIORITY_HEADER, createHostHttpScheduler } from './http';
 import { createRuntimeApiFetch } from './root-providers';
 
 function createManualClock(initialMs = Date.parse('2026-12-20T00:00:00.000Z')) {
@@ -94,7 +91,8 @@ describe('createRuntimeApiFetch failure attribution & pool-timeout resilience', 
     let healthChecks = 0;
 
     const baseFetch: typeof fetch = jest.fn(async (input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.endsWith('/api/v1/meta')) {
         healthChecks += 1;
         return new Response(JSON.stringify({ server_version: '1.0.4' }), {
@@ -177,7 +175,8 @@ describe('createRuntimeApiFetch failure attribution & pool-timeout resilience', 
     let instanceDown = false;
 
     const baseFetch: typeof fetch = jest.fn(async (input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.endsWith('/api/v1/slow-1')) {
         return new Promise<Response>((resolve) => {
           releaseFirst = resolve;
@@ -249,9 +248,9 @@ describe('createRuntimeApiFetch failure attribution & pool-timeout resilience', 
       expect(reachability.getState().status).toBe('online');
 
       // Now a foreground request hits a genuinely down Instance -> 3s debounce -> offline.
-      await expect(
-        apiFetch('https://outpost.example.test/api/v1/fg-screen'),
-      ).rejects.toThrow(/Network request failed/);
+      await expect(apiFetch('https://outpost.example.test/api/v1/fg-screen')).rejects.toThrow(
+        /Network request failed/,
+      );
       expect(reachability.getState().status).toBe('reconnecting');
       expect(onlineManager.isOnline()).toBe(true);
 
@@ -280,7 +279,8 @@ describe('createRuntimeApiFetch failure attribution & pool-timeout resilience', 
     let probeHits = 0;
 
     const baseFetch: typeof fetch = jest.fn(async (input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.endsWith('/api/v1/meta')) {
         probeHits += 1;
         return new Response(JSON.stringify({ server_version: '1.0.4' }), { status: 200 });
@@ -363,7 +363,8 @@ describe('createRuntimeApiFetch failure attribution & pool-timeout resilience', 
     let notes502Mode = false;
 
     const baseFetch: typeof fetch = jest.fn(async (input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const method =
         init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET');
 

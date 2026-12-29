@@ -205,7 +205,8 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
       enqueueCalendarEventCreate(engine, stagingStore, {
         event: {
           calendar_id: 'cal_1',
-          icalendar: 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nEND:VCALENDAR',
+          icalendar:
+            'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nEND:VCALENDAR',
         },
       }),
     ).rejects.toThrow(OnlineOnlyCalendarActionError);
@@ -296,7 +297,9 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
     await engine.start();
     const snap = await engine.flush();
     expect(snap.counts.failed).toBe(2);
-    expect(snap.items.every((i) => i.lastErrorCode === CALENDAR_QUEUE_ERROR_CODES.RECURRING_ONLINE_ONLY)).toBe(true);
+    expect(
+      snap.items.every((i) => i.lastErrorCode === CALENDAR_QUEUE_ERROR_CODES.RECURRING_ONLINE_ONLY),
+    ).toBe(true);
     // Only the verification GET ran; ZERO POST /response requests ever fired!
     expect(requests.map((r) => `${r.method} ${new URL(r.url).pathname}`)).toEqual([
       'GET /api/v1/calendar/events/evt_rec_unverified',
@@ -312,25 +315,19 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
           // Simulate dropped response after server committed the create.
           throw new Error('simulated TCP reset after create');
         }
-        return jsonResponse(
-          { id: 'evt_srv_42', etag: '"evt_srv_42-v1"', recurring: false },
-          201,
-          { ETag: '"evt_srv_42-v1"' },
-        );
+        return jsonResponse({ id: 'evt_srv_42', etag: '"evt_srv_42-v1"', recurring: false }, 201, {
+          ETag: '"evt_srv_42-v1"',
+        });
       }
       if (req.method === 'GET' && req.url.endsWith('/api/v1/calendar/events/evt_srv_42')) {
-        return jsonResponse(
-          { id: 'evt_srv_42', etag: '"evt_srv_42-v2"', recurring: false },
-          200,
-          { ETag: '"evt_srv_42-v2"' },
-        );
+        return jsonResponse({ id: 'evt_srv_42', etag: '"evt_srv_42-v2"', recurring: false }, 200, {
+          ETag: '"evt_srv_42-v2"',
+        });
       }
       if (req.method === 'PATCH' && req.url.endsWith('/api/v1/calendar/events/evt_srv_42')) {
-        return jsonResponse(
-          { id: 'evt_srv_42', etag: '"evt_srv_42-v3"', recurring: false },
-          200,
-          { ETag: '"evt_srv_42-v3"' },
-        );
+        return jsonResponse({ id: 'evt_srv_42', etag: '"evt_srv_42-v3"', recurring: false }, 200, {
+          ETag: '"evt_srv_42-v3"',
+        });
       }
       throw new Error(`Unexpected request: ${req.method} ${req.url}`);
     };
@@ -441,10 +438,7 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
         );
       }
       if (req.method === 'PATCH' && req.url.endsWith('/api/v1/calendar/events/evt_deleted')) {
-        return jsonResponse(
-          { status: 404, code: 'not_found', detail: 'Event not found' },
-          404,
-        );
+        return jsonResponse({ status: 404, code: 'not_found', detail: 'Event not found' }, 404);
       }
       throw new Error(`Unexpected request: ${req.method} ${req.url}`);
     };
@@ -535,7 +529,9 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
     });
     expect(delPending).toBeNull();
     expect(await durableStore.listPendingChangesForItem(pendingCreate.itemKey)).toEqual([]);
-    expect(await stagingStore.getEntityLink('calendar_event', pendingCreate.localEventId)).toBeNull();
+    expect(
+      await stagingStore.getEntityLink('calendar_event', pendingCreate.localEventId),
+    ).toBeNull();
 
     // Case B: Offline attendee-notifying create held in `waiting_user` -> deleted offline.
     const heldCreate = await enqueueCalendarEventCreate(engine, stagingStore, {
@@ -588,7 +584,9 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
     });
     expect(delFailed).toBeNull();
     expect(await durableStore.listPendingChangesForItem(failedCreate.itemKey)).toEqual([]);
-    expect(await stagingStore.getEntityLink('calendar_event', failedCreate.localEventId)).toBeNull();
+    expect(
+      await stagingStore.getEntityLink('calendar_event', failedCreate.localEventId),
+    ).toBeNull();
 
     const finalSnap = await engine.flush();
     expect(finalSnap.counts.total).toBe(0);
@@ -691,11 +689,9 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
         );
       }
       if (req.method === 'PATCH' && req.url.includes('/api/v1/calendar/events/evt_private')) {
-        return jsonResponse(
-          { id: 'evt_private', etag: '"p-v2"', summary: 'Private edit' },
-          200,
-          { ETag: '"p-v2"' },
-        );
+        return jsonResponse({ id: 'evt_private', etag: '"p-v2"', summary: 'Private edit' }, 200, {
+          ETag: '"p-v2"',
+        });
       }
       throw new Error(`Unexpected request: ${req.method} ${req.url}`);
     };
@@ -825,11 +821,9 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
     // 5. Local calendar event with attendees and EXPLICIT notifyAttendees: false -> allowed without hold!
     responder = (req) => {
       if (req.method === 'POST' && req.url.endsWith('/api/v1/calendar/events')) {
-        return jsonResponse(
-          { id: 'evt_local_silent', etag: '"ls-v1"', recurring: false },
-          201,
-          { ETag: '"ls-v1"' },
-        );
+        return jsonResponse({ id: 'evt_local_silent', etag: '"ls-v1"', recurring: false }, 201, {
+          ETag: '"ls-v1"',
+        });
       }
       if (req.method === 'PATCH' && req.url.endsWith('/api/v1/calendar/events/evt_synced_guests')) {
         return jsonResponse({ id: 'evt_synced_guests', etag: '"sg-v2"' }, 200, { ETag: '"sg-v2"' });
@@ -864,9 +858,9 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
     expect(heldIds.has(syncedPatch.id)).toBe(true);
 
     // Synced calendar event MUST reject confirmSaveWithoutNotifyingAttendees!
-    await expect(
-      confirmSaveWithoutNotifyingAttendees(engine, syncedPatch.id),
-    ).rejects.toThrow(/synced/i);
+    await expect(confirmSaveWithoutNotifyingAttendees(engine, syncedPatch.id)).rejects.toThrow(
+      /synced/i,
+    );
 
     // Explicit foreground confirmation DOES allow the synced-calendar edit to flush.
     await confirmForegroundAttendeeNotification(engine, syncedPatch.id, () => 'foreground');
@@ -934,11 +928,9 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
         return new Response(null, { status: 204 });
       }
       if (req.method === 'GET' && req.url.endsWith('/api/v1/calendar/events/evt_del_lww')) {
-        return jsonResponse(
-          { id: 'evt_del_lww', etag: '"del-v2"', recurring: false },
-          200,
-          { ETag: '"del-v2"' },
-        );
+        return jsonResponse({ id: 'evt_del_lww', etag: '"del-v2"', recurring: false }, 200, {
+          ETag: '"del-v2"',
+        });
       }
       throw new Error(`Unexpected request: ${req.method} ${req.url}`);
     };
@@ -1002,11 +994,9 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
         return jsonResponse({ status: 412, code: 'precondition_failed' }, 412);
       }
       if (req.method === 'GET' && req.url.endsWith('/api/v1/calendar/events/evt_became_rec')) {
-        return jsonResponse(
-          { id: 'evt_became_rec', etag: '"rec-v2"', recurring: true },
-          200,
-          { ETag: '"rec-v2"' },
-        );
+        return jsonResponse({ id: 'evt_became_rec', etag: '"rec-v2"', recurring: true }, 200, {
+          ETag: '"rec-v2"',
+        });
       }
       throw new Error(`Unexpected request: ${req.method} ${req.url}`);
     };
@@ -1116,18 +1106,31 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
       if (req.method === 'POST' && pathname.endsWith('/response')) {
         const count = (postAttempts.get(pathname) ?? 0) + 1;
         postAttempts.set(pathname, count);
-        if (count === 1 && pathname !== '/api/v1/calendar/events/evt_pre_upgrade_decline/response') {
+        if (
+          count === 1 &&
+          pathname !== '/api/v1/calendar/events/evt_pre_upgrade_decline/response'
+        ) {
           return jsonResponse({ status: 412, code: 'precondition_failed' }, 412);
         }
         return jsonResponse(
-          { id: pathname.split('/')[5], etag: '"resp-v3"', participation: 'declined', recurring: false },
+          {
+            id: pathname.split('/')[5],
+            etag: '"resp-v3"',
+            participation: 'declined',
+            recurring: false,
+          },
           200,
           { ETag: '"resp-v3"', 'X-Outpost-Trash-Id': 'tr_1' },
         );
       }
       if (req.method === 'GET' && pathname.startsWith('/api/v1/calendar/events/')) {
         return jsonResponse(
-          { id: pathname.split('/')[5], etag: '"resp-v2"', participation: 'needs_action', recurring: false },
+          {
+            id: pathname.split('/')[5],
+            etag: '"resp-v2"',
+            participation: 'needs_action',
+            recurring: false,
+          },
           200,
           { ETag: '"resp-v2"' },
         );
@@ -1237,7 +1240,10 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
 
     // Plain notify: true (no comment) degrades cleanly to { status: 'declined' } without unsupported fields.
     responder = (req) => {
-      if (req.method === 'POST' && req.url.endsWith('/api/v1/calendar/events/evt_degraded/response')) {
+      if (
+        req.method === 'POST' &&
+        req.url.endsWith('/api/v1/calendar/events/evt_degraded/response')
+      ) {
         return jsonResponse(
           { id: 'evt_degraded', etag: '"deg-v2"', participation: 'declined', recurring: false },
           200,
@@ -1328,7 +1334,10 @@ describe('Wave 2 Calendar Pending Changes replay rules (#1113)', () => {
       if (req.method === 'POST' && pathname === '/api/v1/calendar/events/evt_dec_410/response') {
         return jsonResponse({ status: 410, code: 'gone' }, 410);
       }
-      if (req.method === 'POST' && pathname === '/api/v1/calendar/events/evt_dec_412_404/response') {
+      if (
+        req.method === 'POST' &&
+        pathname === '/api/v1/calendar/events/evt_dec_412_404/response'
+      ) {
         return jsonResponse({ status: 412, code: 'precondition_failed' }, 412);
       }
       if (req.method === 'GET' && pathname === '/api/v1/calendar/events/evt_dec_412_404') {

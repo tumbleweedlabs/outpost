@@ -25,10 +25,7 @@ import {
   registerCalendarReplayRules,
   type QueueAuthSession,
 } from '@/queue';
-import {
-  createDurableWave2StagingStore,
-  openDurableDatabase,
-} from '@/storage';
+import { createDurableWave2StagingStore, openDurableDatabase } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import { ToastHost, resetToastStore } from '@/surfaces';
 import { ThemeProvider } from '@/theme';
@@ -85,7 +82,8 @@ function makeSyncedSoloDoc(overrides: Partial<CalendarEventDocument> = {}): Cale
     editable_start: true,
     recurring: false,
     etag: '"solo-etag-1"',
-    icalendar: 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Dentist Appointment\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n',
+    icalendar:
+      'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Dentist Appointment\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n',
     alarm_offsets: [],
     other_alarms: 0,
     can_counter: false,
@@ -145,7 +143,10 @@ describe('Ticket #1215 — CalendarEventEditorSheet Event <-> Invitation & hidde
   });
 
   it('hides self on a solo synced Event, edits without guest prompt, and preserves hidden self when promoting Event -> Sent Invitation and reverting Sent Invitation -> Event', async () => {
-    const patchCalls: { readonly body: Record<string, unknown>; readonly query?: Record<string, unknown> }[] = [];
+    const patchCalls: {
+      readonly body: Record<string, unknown>;
+      readonly query?: Record<string, unknown>;
+    }[] = [];
     const apiClient = {
       GET: jest.fn(async (reqPath: string) => {
         if (reqPath === '/api/v1/mail/vips') {
@@ -505,210 +506,230 @@ describe('Ticket #1215 — CalendarEventDetailPane Event <-> Invitation, immedia
     const composerSeeds: ComposerSeed[] = [];
     const unsubscribeComposer = subscribeComposerRequests((req) => composerSeeds.push(req.seed));
     try {
-
-    const duplicateCalls: unknown[] = [];
-    const patchCalls: unknown[] = [];
-    const apiClient = {
-      GET: jest.fn(async (reqPath: string) => {
-        if (reqPath === '/api/v1/mail/vips') {
+      const duplicateCalls: unknown[] = [];
+      const patchCalls: unknown[] = [];
+      const apiClient = {
+        GET: jest.fn(async (reqPath: string) => {
+          if (reqPath === '/api/v1/mail/vips') {
+            return {
+              data: {
+                items: [
+                  {
+                    id: 'mvp_bob',
+                    email_address: 'bob@example.org',
+                    emails: ['bob@example.org'],
+                    display_name: 'Bob Builder',
+                    kind: 'email',
+                    created_at: '2026-12-01T00:00:00Z',
+                  },
+                ],
+                resolved_emails: ['bob@example.org'],
+              },
+              response: { ok: true, status: 200, headers: new Headers() },
+            };
+          }
           return {
-            data: {
-              items: [
-                {
-                  id: 'mvp_bob',
-                  email_address: 'bob@example.org',
-                  emails: ['bob@example.org'],
-                  display_name: 'Bob Builder',
-                  kind: 'email',
-                  created_at: '2026-12-01T00:00:00Z',
-                },
-              ],
-              resolved_emails: ['bob@example.org'],
-            },
+            data: { items: [] },
             response: { ok: true, status: 200, headers: new Headers() },
           };
-        }
-        return {
-          data: { items: [] },
-          response: { ok: true, status: 200, headers: new Headers() },
-        };
-      }),
-      POST: jest.fn(async (reqPath: string, opts: unknown) => {
-        if (reqPath === '/api/v1/calendar/events/{id}/duplicate') {
-          duplicateCalls.push(opts);
+        }),
+        POST: jest.fn(async (reqPath: string, opts: unknown) => {
+          if (reqPath === '/api/v1/calendar/events/{id}/duplicate') {
+            duplicateCalls.push(opts);
+            return {
+              data: makeSyncedSoloDoc({ id: 'evt_dup_copy', summary: 'Design Review' }),
+              response: { ok: true, status: 201, headers: new Headers() },
+            };
+          }
           return {
-            data: makeSyncedSoloDoc({ id: 'evt_dup_copy', summary: 'Design Review' }),
-            response: { ok: true, status: 201, headers: new Headers() },
-          };
-        }
-        return { data: { items: [] }, response: { ok: true, status: 200, headers: new Headers() } };
-      }),
-      PATCH: jest.fn(async (reqPath: string, opts: unknown) => {
-        if (reqPath === '/api/v1/calendar/events/{id}') {
-          patchCalls.push(opts);
-          return {
-            data: makeSyncedSoloDoc({
-              id: 'evt_rich_detail',
-              calendar_id: SYNCED_GOOGLE_CAL.id,
-              etag: '"moved-etag-2"',
-            }),
+            data: { items: [] },
             response: { ok: true, status: 200, headers: new Headers() },
           };
-        }
-        return { data: {}, response: { ok: true, status: 200, headers: new Headers() } };
-      }),
-    } as unknown as OutpostApiClient;
+        }),
+        PATCH: jest.fn(async (reqPath: string, opts: unknown) => {
+          if (reqPath === '/api/v1/calendar/events/{id}') {
+            patchCalls.push(opts);
+            return {
+              data: makeSyncedSoloDoc({
+                id: 'evt_rich_detail',
+                calendar_id: SYNCED_GOOGLE_CAL.id,
+                etag: '"moved-etag-2"',
+              }),
+              response: { ok: true, status: 200, headers: new Headers() },
+            };
+          }
+          return { data: {}, response: { ok: true, status: 200, headers: new Headers() } };
+        }),
+      } as unknown as OutpostApiClient;
 
-    const richDoc = makeSyncedSoloDoc({
-      id: 'evt_rich_detail',
-      calendar_id: LOCAL_WORK_CAL.id,
-      summary: 'Design Review',
-      has_guests: true,
-      organizer: 'alice@outpost.test',
-      participation: undefined,
-      attendees: ['alice@outpost.test', 'bob@example.org'],
-      attendee_statuses: [
-        { email: 'alice@outpost.test', name: 'Alice', is_self: true, status: 'accepted' },
-        { email: 'bob@example.org', name: 'Bob Builder', is_self: false, status: 'accepted' },
-      ],
-      linked_email: {
-        message_id: 'msg_linked_42',
-        message_id_header: 'abc123@example.org',
-        account_id: 'acc_1',
-        sender: 'Bob Builder <bob@example.org>',
-        subject: 'Design Review Agenda',
-        status: 'live',
-      },
-    });
+      const richDoc = makeSyncedSoloDoc({
+        id: 'evt_rich_detail',
+        calendar_id: LOCAL_WORK_CAL.id,
+        summary: 'Design Review',
+        has_guests: true,
+        organizer: 'alice@outpost.test',
+        participation: undefined,
+        attendees: ['alice@outpost.test', 'bob@example.org'],
+        attendee_statuses: [
+          { email: 'alice@outpost.test', name: 'Alice', is_self: true, status: 'accepted' },
+          { email: 'bob@example.org', name: 'Bob Builder', is_self: false, status: 'accepted' },
+        ],
+        linked_email: {
+          message_id: 'msg_linked_42',
+          message_id_header: 'abc123@example.org',
+          account_id: 'acc_1',
+          sender: 'Bob Builder <bob@example.org>',
+          subject: 'Design Review Agenda',
+          status: 'live',
+        },
+      });
 
-    const exportedCalls: { readonly eventId: string; readonly summary: string }[] = [];
-    await renderWithHost(
-      <CalendarEventDetailPane
-        eventDocument={richDoc}
-        calendars={[LOCAL_WORK_CAL, SYNCED_GOOGLE_CAL]}
-        apiClient={apiClient}
-        exportIcs={async (eventId, summary) => {
-          exportedCalls.push({ eventId, summary });
-        }}
-      />,
-    );
+      const exportedCalls: { readonly eventId: string; readonly summary: string }[] = [];
+      await renderWithHost(
+        <CalendarEventDetailPane
+          eventDocument={richDoc}
+          calendars={[LOCAL_WORK_CAL, SYNCED_GOOGLE_CAL]}
+          apiClient={apiClient}
+          exportIcs={async (eventId, summary) => {
+            exportedCalls.push({ eventId, summary });
+          }}
+        />,
+      );
 
-    // 1) Tapping Linked Email chip opens email overlay via openInAppLink
-    await fireEvent.press(screen.getByTestId('calendar-detail-linked-email'));
-    expect(getOverlayDetailStack().some((e) => e.target.kind === 'email-message' && e.target.id === 'msg_linked_42')).toBe(true);
-    closeAllOverlayDetails();
+      // 1) Tapping Linked Email chip opens email overlay via openInAppLink
+      await fireEvent.press(screen.getByTestId('calendar-detail-linked-email'));
+      expect(
+        getOverlayDetailStack().some(
+          (e) => e.target.kind === 'email-message' && e.target.id === 'msg_linked_42',
+        ),
+      ).toBe(true);
+      closeAllOverlayDetails();
 
-    // 2) Tapping an Attendee row opens PersonActionSheet with accurate Mail VIP state
-    await fireEvent.press(screen.getByTestId('calendar-detail-attendee-bob@example.org'));
-    expect(await screen.findByTestId('person-action-sheet')).toBeTruthy();
-    await waitFor(() => {
-      expect(screen.getByText('Remove from VIP')).toBeTruthy();
-    });
-    await fireEvent.press(screen.getByTestId('person-sheet-close'));
+      // 2) Tapping an Attendee row opens PersonActionSheet with accurate Mail VIP state
+      await fireEvent.press(screen.getByTestId('calendar-detail-attendee-bob@example.org'));
+      expect(await screen.findByTestId('person-action-sheet')).toBeTruthy();
+      await waitFor(() => {
+        expect(screen.getByText('Remove from VIP')).toBeTruthy();
+      });
+      await fireEvent.press(screen.getByTestId('person-sheet-close'));
 
-    // 3) Detail ⋯ menu -> Email guests (only external guests, never self!)
-    await fireEvent.press(screen.getByTestId('calendar-detail-more-button'));
-    expect(await screen.findByTestId('calendar-detail-actions-sheet')).toBeTruthy();
-    await fireEvent.press(screen.getByTestId('calendar-detail-actions-sheet-action-email-guests'));
-    expect(composerSeeds).toHaveLength(1);
-    expect(composerSeeds[0]).toMatchObject({
-      mode: 'new',
-      subject: 'Design Review',
-      to: [{ email: 'bob@example.org', name: 'Bob Builder' }],
-    });
-
-    // 4) Detail ⋯ menu -> Duplicate
-    await fireEvent.press(screen.getByTestId('calendar-detail-more-button'));
-    await fireEvent.press(await screen.findByTestId('calendar-detail-actions-sheet-action-duplicate'));
-    await waitFor(() => {
-      expect(duplicateCalls).toHaveLength(1);
-    });
-
-    // 5) Detail ⋯ menu -> Move calendar
-    await fireEvent.press(screen.getByTestId('calendar-detail-more-button'));
-    await fireEvent.press(await screen.findByTestId('calendar-detail-actions-sheet-action-move-calendar'));
-    expect(await screen.findByTestId('calendar-detail-move-calendar-sheet')).toBeTruthy();
-    await fireEvent.press(screen.getByTestId(`calendar-detail-move-calendar-sheet-action-${SYNCED_GOOGLE_CAL.id}`));
-    await waitFor(() => {
-      expect(patchCalls).toHaveLength(1);
-    });
-    expect(patchCalls[0]).toMatchObject({
-      body: { calendar_id: SYNCED_GOOGLE_CAL.id },
-    });
-
-    // 6) Detail ⋯ menu -> Export .ics
-    await fireEvent.press(screen.getByTestId('calendar-detail-more-button'));
-    await fireEvent.press(await screen.findByTestId('calendar-detail-actions-sheet-action-export-ics'));
-    await waitFor(() => {
-      expect(exportedCalls).toEqual([{ eventId: 'evt_rich_detail', summary: 'Design Review' }]);
-    });
-
-    await cleanup();
-
-    // 7) Birthday detail -> Open Contact opens contact overlay
-    const birthdayItem: ProjectedBirthdayItem = {
-      kind: 'birthday',
-      key: 'birthday:cnt_maya/2026-12-09',
-      contactId: 'cnt_maya',
-      birthday: { contact_id: 'cnt_maya', date: '2026-12-09', summary: "Maya's birthday" },
-      start: '2026-12-09',
-      end: '2026-12-10',
-      rawStart: '2026-12-09',
-      rawEnd: '2026-12-10',
-      firstDay: '2026-12-09',
-      lastDay: '2026-12-09',
-      allDay: true,
-      color: '#a855f7',
-      calendarName: 'Birthdays',
-      title: "Maya's birthday",
-      readOnly: true,
-      sourceZone: null,
-    };
-    await renderWithHost(
-      <CalendarEventDetailPane
-        birthday={birthdayItem}
-        calendars={[LOCAL_WORK_CAL]}
-        apiClient={apiClient}
-      />,
-    );
-    await fireEvent.press(screen.getByTestId('calendar-birthday-open-contact'));
-    expect(getOverlayDetailStack().some((e) => e.target.kind === 'contact' && e.target.id === 'cnt_maya')).toBe(true);
-
-    await cleanup();
-
-    // 8) 1-on-1 Received Invitation (has_guests=false, external organizer): Email guests includes the external organizer
-    composerSeeds.length = 0;
-    const oneOnOneInvite = makeSyncedSoloDoc({
-      id: 'evt_1on1_email_org',
-      summary: '1:1 Sync',
-      has_guests: false,
-      organizer: 'boss@external.org',
-      participation: 'accepted',
-      attendees: ['Alice.Sync@Gmail.COM'],
-      attendee_statuses: [
-        { email: 'Alice.Sync@Gmail.COM', name: 'Alice', is_self: true, status: 'accepted' },
-      ],
-    });
-    await renderWithHost(
-      <CalendarEventDetailPane
-        eventDocument={oneOnOneInvite}
-        calendars={[SYNCED_GOOGLE_CAL, LOCAL_WORK_CAL]}
-        apiClient={apiClient}
-      />,
-    );
-    await fireEvent.press(screen.getByTestId('calendar-detail-more-button'));
-    await fireEvent.press(
-      await screen.findByTestId('calendar-detail-actions-sheet-action-email-guests'),
-    );
-    expect(composerSeeds).toEqual([
-      expect.objectContaining({
+      // 3) Detail ⋯ menu -> Email guests (only external guests, never self!)
+      await fireEvent.press(screen.getByTestId('calendar-detail-more-button'));
+      expect(await screen.findByTestId('calendar-detail-actions-sheet')).toBeTruthy();
+      await fireEvent.press(
+        screen.getByTestId('calendar-detail-actions-sheet-action-email-guests'),
+      );
+      expect(composerSeeds).toHaveLength(1);
+      expect(composerSeeds[0]).toMatchObject({
         mode: 'new',
-        subject: '1:1 Sync',
-        to: [{ email: 'boss@external.org' }],
-      }),
-    ]);
+        subject: 'Design Review',
+        to: [{ email: 'bob@example.org', name: 'Bob Builder' }],
+      });
 
-    void Sharing;
+      // 4) Detail ⋯ menu -> Duplicate
+      await fireEvent.press(screen.getByTestId('calendar-detail-more-button'));
+      await fireEvent.press(
+        await screen.findByTestId('calendar-detail-actions-sheet-action-duplicate'),
+      );
+      await waitFor(() => {
+        expect(duplicateCalls).toHaveLength(1);
+      });
+
+      // 5) Detail ⋯ menu -> Move calendar
+      await fireEvent.press(screen.getByTestId('calendar-detail-more-button'));
+      await fireEvent.press(
+        await screen.findByTestId('calendar-detail-actions-sheet-action-move-calendar'),
+      );
+      expect(await screen.findByTestId('calendar-detail-move-calendar-sheet')).toBeTruthy();
+      await fireEvent.press(
+        screen.getByTestId(`calendar-detail-move-calendar-sheet-action-${SYNCED_GOOGLE_CAL.id}`),
+      );
+      await waitFor(() => {
+        expect(patchCalls).toHaveLength(1);
+      });
+      expect(patchCalls[0]).toMatchObject({
+        body: { calendar_id: SYNCED_GOOGLE_CAL.id },
+      });
+
+      // 6) Detail ⋯ menu -> Export .ics
+      await fireEvent.press(screen.getByTestId('calendar-detail-more-button'));
+      await fireEvent.press(
+        await screen.findByTestId('calendar-detail-actions-sheet-action-export-ics'),
+      );
+      await waitFor(() => {
+        expect(exportedCalls).toEqual([{ eventId: 'evt_rich_detail', summary: 'Design Review' }]);
+      });
+
+      await cleanup();
+
+      // 7) Birthday detail -> Open Contact opens contact overlay
+      const birthdayItem: ProjectedBirthdayItem = {
+        kind: 'birthday',
+        key: 'birthday:cnt_maya/2026-12-09',
+        contactId: 'cnt_maya',
+        birthday: { contact_id: 'cnt_maya', date: '2026-12-09', summary: "Maya's birthday" },
+        start: '2026-12-09',
+        end: '2026-12-10',
+        rawStart: '2026-12-09',
+        rawEnd: '2026-12-10',
+        firstDay: '2026-12-09',
+        lastDay: '2026-12-09',
+        allDay: true,
+        color: '#a855f7',
+        calendarName: 'Birthdays',
+        title: "Maya's birthday",
+        readOnly: true,
+        sourceZone: null,
+      };
+      await renderWithHost(
+        <CalendarEventDetailPane
+          birthday={birthdayItem}
+          calendars={[LOCAL_WORK_CAL]}
+          apiClient={apiClient}
+        />,
+      );
+      await fireEvent.press(screen.getByTestId('calendar-birthday-open-contact'));
+      expect(
+        getOverlayDetailStack().some(
+          (e) => e.target.kind === 'contact' && e.target.id === 'cnt_maya',
+        ),
+      ).toBe(true);
+
+      await cleanup();
+
+      // 8) 1-on-1 Received Invitation (has_guests=false, external organizer): Email guests includes the external organizer
+      composerSeeds.length = 0;
+      const oneOnOneInvite = makeSyncedSoloDoc({
+        id: 'evt_1on1_email_org',
+        summary: '1:1 Sync',
+        has_guests: false,
+        organizer: 'boss@external.org',
+        participation: 'accepted',
+        attendees: ['Alice.Sync@Gmail.COM'],
+        attendee_statuses: [
+          { email: 'Alice.Sync@Gmail.COM', name: 'Alice', is_self: true, status: 'accepted' },
+        ],
+      });
+      await renderWithHost(
+        <CalendarEventDetailPane
+          eventDocument={oneOnOneInvite}
+          calendars={[SYNCED_GOOGLE_CAL, LOCAL_WORK_CAL]}
+          apiClient={apiClient}
+        />,
+      );
+      await fireEvent.press(screen.getByTestId('calendar-detail-more-button'));
+      await fireEvent.press(
+        await screen.findByTestId('calendar-detail-actions-sheet-action-email-guests'),
+      );
+      expect(composerSeeds).toEqual([
+        expect.objectContaining({
+          mode: 'new',
+          subject: '1:1 Sync',
+          to: [{ email: 'boss@external.org' }],
+        }),
+      ]);
+
+      void Sharing;
     } finally {
       unsubscribeComposer();
     }
@@ -792,10 +813,10 @@ describe('Ticket #1215 — CalendarScreen offline cancel-by-ID Undo, online Tras
       });
       queryClient.setQueryData(CALENDAR_QUERY_KEYS.calendars, [SYNCED_GOOGLE_CAL, LOCAL_WORK_CAL]);
       queryClient.setQueryData(CALENDAR_QUERY_KEYS.eventDetail(soloDoc.id, null), soloDoc);
-      queryClient.setQueryData(
-        CALENDAR_QUERY_KEYS.occurrences('2026-11-25', '2027-01-24', 'UTC'),
-        { items: [soloOcc], incomplete: false },
-      );
+      queryClient.setQueryData(CALENDAR_QUERY_KEYS.occurrences('2026-11-25', '2027-01-24', 'UTC'), {
+        items: [soloOcc],
+        incomplete: false,
+      });
 
       await renderWithHost(
         <CalendarScreen
@@ -938,9 +959,7 @@ describe('Ticket #1215 — CalendarScreen offline cancel-by-ID Undo, online Tras
     await waitFor(() => {
       expect(deleteCalls).toHaveLength(1);
     });
-    expect(
-      await screen.findByLabelText('Moved "Weekly Planning" to Trash'),
-    ).toBeTruthy();
+    expect(await screen.findByLabelText('Moved "Weekly Planning" to Trash')).toBeTruthy();
   });
 
   it('keeps sibling occurrences visible when deleting a single occurrence of a repeating event, and triggers delete scope directly from Agenda long-press Delete', async () => {
@@ -998,15 +1017,20 @@ describe('Ticket #1215 — CalendarScreen offline cancel-by-ID Undo, online Tras
         }
         return { data: { items: [] }, response: { ok: true, status: 200, headers: new Headers() } };
       }),
-      DELETE: jest.fn(async (reqPath: string, opts: { params?: { query?: { scope?: string; recurrence_id?: string } } }) => {
-        if (reqPath === '/api/v1/calendar/events/{id}') {
-          deleteCalls.push(opts);
-          if (opts?.params?.query?.scope === 'occurrence') {
-            liveOccurrences = [occ2];
+      DELETE: jest.fn(
+        async (
+          reqPath: string,
+          opts: { params?: { query?: { scope?: string; recurrence_id?: string } } },
+        ) => {
+          if (reqPath === '/api/v1/calendar/events/{id}') {
+            deleteCalls.push(opts);
+            if (opts?.params?.query?.scope === 'occurrence') {
+              liveOccurrences = [occ2];
+            }
           }
-        }
-        return { data: undefined, response: { ok: true, status: 204, headers: new Headers() } };
-      }),
+          return { data: undefined, response: { ok: true, status: 204, headers: new Headers() } };
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     await renderWithHost(
@@ -1074,10 +1098,16 @@ describe('Ticket #1215 — CalendarScreen offline cancel-by-ID Undo, online Tras
     const apiClient = {
       GET: jest.fn(async (reqPath: string) => {
         if (reqPath === '/api/v1/calendars') {
-          return { data: { items: [LOCAL_WORK_CAL] }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { items: [LOCAL_WORK_CAL] },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }
         if (reqPath === '/api/v1/calendar/occurrences') {
-          return { data: { items: liveOccurrences, incomplete: false }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { items: liveOccurrences, incomplete: false },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }
         if (reqPath === '/api/v1/calendar/events/{id}') {
           return { data: doc1, response: { ok: true, status: 200, headers: new Headers() } };
@@ -1155,10 +1185,16 @@ describe('Ticket #1215 — CalendarScreen offline cancel-by-ID Undo, online Tras
     const apiClient = {
       GET: jest.fn(async (reqPath: string) => {
         if (reqPath === '/api/v1/calendars') {
-          return { data: { items: [LOCAL_WORK_CAL] }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { items: [LOCAL_WORK_CAL] },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }
         if (reqPath === '/api/v1/calendar/occurrences') {
-          return { data: { items: liveOccurrences, incomplete: false }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { items: liveOccurrences, incomplete: false },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }
         if (reqPath === '/api/v1/calendar/events/{id}') {
           return { data: doc1, response: { ok: true, status: 200, headers: new Headers() } };

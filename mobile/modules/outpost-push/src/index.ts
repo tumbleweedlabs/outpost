@@ -26,10 +26,7 @@ import type {
 } from './types';
 
 export { createMemoryOutpostPushBridge } from './memory-bridge';
-export type {
-  MemoryOutpostPushBridge,
-  MemoryOutpostPushBridgeOptions,
-} from './memory-bridge';
+export type { MemoryOutpostPushBridge, MemoryOutpostPushBridgeOptions } from './memory-bridge';
 export type * from './types';
 
 const VALID_PLATFORMS = new Set<PushPlatform>(['ios', 'android']);
@@ -164,7 +161,12 @@ function validatePendingChallengeContext(
 }
 
 function validateBadgeCount(count: number): number {
-  if (typeof count !== 'number' || !Number.isFinite(count) || !Number.isInteger(count) || count < 0) {
+  if (
+    typeof count !== 'number' ||
+    !Number.isFinite(count) ||
+    !Number.isInteger(count) ||
+    count < 0
+  ) {
     throw new OutpostPushValidationError(
       `Badge count must be a non-negative integer, got ${String(count)}.`,
     );
@@ -659,15 +661,11 @@ export function signRegistration(
   return defaultBridge.signRegistration(input);
 }
 
-export function signChallenge(
-  input: SignPushChallengeInput,
-): Promise<SignPushChallengeResult> {
+export function signChallenge(input: SignPushChallengeInput): Promise<SignPushChallengeResult> {
   return defaultBridge.signChallenge(input);
 }
 
-export function setPendingChallengeContext(
-  context: PendingChallengeContext | null,
-): Promise<void> {
+export function setPendingChallengeContext(context: PendingChallengeContext | null): Promise<void> {
   return defaultBridge.setPendingChallengeContext(context);
 }
 

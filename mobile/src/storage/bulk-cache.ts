@@ -68,7 +68,10 @@ export function isDiskFullError(error: unknown): boolean {
     if (typeof record.code === 'string' && DISK_FULL_CODES.has(record.code.toUpperCase())) {
       return true;
     }
-    if (typeof record.code === 'number' && (record.code === 640 || record.code === SQLITE_FULL_CODE)) {
+    if (
+      typeof record.code === 'number' &&
+      (record.code === 640 || record.code === SQLITE_FULL_CODE)
+    ) {
       return true;
     }
 
@@ -300,8 +303,7 @@ async function runChunkedBulkWrite<T>(
       return { writtenCount, stoppedOnDiskFull: true };
     }
     const chunk = items.slice(offset, offset + chunkSize);
-    const executeChunk = () =>
-      cache.withTransaction((tx) => writeChunk(tx, chunk), { priority });
+    const executeChunk = () => cache.withTransaction((tx) => writeChunk(tx, chunk), { priority });
 
     if (options?.diskFullGuard) {
       const res = await options.diskFullGuard.run(executeChunk);
@@ -354,9 +356,7 @@ export function containsRemoteImageProxyUrl(html: string): boolean {
  * into `cache.db`, preventing signed 24-hour remote-image proxy URLs from being
  * stored on disk.
  */
-export function isSafeBlockedMailHtmlDocument(
-  doc: unknown,
-): doc is CachedSafeMailHtmlDocument {
+export function isSafeBlockedMailHtmlDocument(doc: unknown): doc is CachedSafeMailHtmlDocument {
   if (!doc || typeof doc !== 'object') {
     return false;
   }
@@ -614,10 +614,9 @@ export async function upsertCachedMailConversations(
         effectiveRow = await tx.getFirst<{
           readonly account_id: string;
           readonly latest_at_ms: number;
-        }>(
-          'SELECT account_id, latest_at_ms FROM mail_cached_conversations WHERE thread_id = ?',
-          [threadId],
-        );
+        }>('SELECT account_id, latest_at_ms FROM mail_cached_conversations WHERE thread_id = ?', [
+          threadId,
+        ]);
       }
       const effectiveAccountId = effectiveRow?.account_id ?? accountId;
       const effectiveLatestMs = Number(effectiveRow?.latest_at_ms ?? latestAtMs);
@@ -1407,10 +1406,9 @@ export async function upsertCachedMailMessages(
           readonly thread_id: string;
           readonly account_id: string;
           readonly date_ms: number;
-        }>(
-          'SELECT thread_id, account_id, date_ms FROM mail_cached_messages WHERE message_id = ?',
-          [messageId],
-        );
+        }>('SELECT thread_id, account_id, date_ms FROM mail_cached_messages WHERE message_id = ?', [
+          messageId,
+        ]);
         const effectiveThreadId = effectiveRow?.thread_id ?? threadId;
         const effectiveAccountId = effectiveRow?.account_id ?? accountId;
         const effectiveDateMs = Number(effectiveRow?.date_ms ?? dateMs);
@@ -2623,9 +2621,7 @@ export async function countCachedContacts(
           'SELECT COUNT(*) AS count FROM contacts_cached_items WHERE address_book_id = ?',
           [trimmed],
         )
-      : await db.getFirst<{ count: number }>(
-          'SELECT COUNT(*) AS count FROM contacts_cached_items',
-        );
+      : await db.getFirst<{ count: number }>('SELECT COUNT(*) AS count FROM contacts_cached_items');
     return Number(row?.count ?? 0);
   });
 }
@@ -2753,7 +2749,9 @@ export async function removeGroupFromCachedContacts(
         const rows = await tx.getAll<{
           readonly contact_id: string;
           readonly group_ids_json: string;
-        }>("SELECT contact_id, group_ids_json FROM contacts_cached_items WHERE group_ids_json <> '[]'");
+        }>(
+          "SELECT contact_id, group_ids_json FROM contacts_cached_items WHERE group_ids_json <> '[]'",
+        );
         let updated = 0;
         for (const row of rows) {
           const existing = parseJsonStringArray(row.group_ids_json);
@@ -2761,10 +2759,10 @@ export async function removeGroupFromCachedContacts(
             continue;
           }
           const next = existing.filter((id) => id !== trimmed);
-          await tx.run(
-            'UPDATE contacts_cached_items SET group_ids_json = ? WHERE contact_id = ?',
-            [JSON.stringify(next), row.contact_id],
-          );
+          await tx.run('UPDATE contacts_cached_items SET group_ids_json = ? WHERE contact_id = ?', [
+            JSON.stringify(next),
+            row.contact_id,
+          ]);
           updated += 1;
         }
         return updated;
@@ -2829,10 +2827,10 @@ export async function setCachedContactGroupMembers(
           const next = shouldHave
             ? dedupeStrings([...existing, trimmedGroup])
             : existing.filter((id) => id !== trimmedGroup);
-          await tx.run(
-            'UPDATE contacts_cached_items SET group_ids_json = ? WHERE contact_id = ?',
-            [JSON.stringify(next), row.contact_id],
-          );
+          await tx.run('UPDATE contacts_cached_items SET group_ids_json = ? WHERE contact_id = ?', [
+            JSON.stringify(next),
+            row.contact_id,
+          ]);
           updated += 1;
         }
         return updated;
@@ -3288,10 +3286,9 @@ export async function getCachedDriveBreadcrumbs(
         readonly parent_id: string;
         readonly name: string;
         readonly path: string;
-      }>(
-        'SELECT item_id, parent_id, name, path FROM drive_cached_items WHERE item_id = ?',
-        [lookupId],
-      );
+      }>('SELECT item_id, parent_id, name, path FROM drive_cached_items WHERE item_id = ?', [
+        lookupId,
+      ]);
       if (!row) {
         // Missing ancestor in a partial cache — never return a misleading
         // partial trail that looks anchored at Drive root.
@@ -3415,9 +3412,7 @@ export async function reconcileCachedDriveTree(
               'SELECT item_id FROM drive_cached_items WHERE cached_at <= ?',
               [cutoffIso],
             )
-          : await tx.getAll<{ readonly item_id: string }>(
-              'SELECT item_id FROM drive_cached_items',
-            );
+          : await tx.getAll<{ readonly item_id: string }>('SELECT item_id FROM drive_cached_items');
 
         const deletedIds: string[] = [];
         let deletedCount = 0;
@@ -4218,10 +4213,10 @@ export async function deleteCachedTaskItems(
           const parsed = safeJsonParse<unknown>(parentRow.payload_json);
           const pruned = pruneDeletedSubtasksFromPayload(parsed, toDelete);
           if (pruned.changed) {
-            await tx.run(
-              'UPDATE tasks_cached_items SET payload_json = ? WHERE task_id = ?',
-              [JSON.stringify(pruned.payload), parentId],
-            );
+            await tx.run('UPDATE tasks_cached_items SET payload_json = ? WHERE task_id = ?', [
+              JSON.stringify(pruned.payload),
+              parentId,
+            ]);
           }
         }
 

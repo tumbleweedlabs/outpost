@@ -20,7 +20,7 @@ import { createFakeEnv, driveFile, fakeResponse, offlineFile } from './preview-t
 jest.mock('expo-file-system', () => {
   const FileMock = jest.fn().mockImplementation((...parts: unknown[]) => {
     const uri = parts
-      .map((part) => (typeof part === 'string' ? part : (part as { uri?: string })?.uri ?? ''))
+      .map((part) => (typeof part === 'string' ? part : ((part as { uri?: string })?.uri ?? '')))
       .join('/');
     return {
       uri,
@@ -39,13 +39,17 @@ const photo = driveFile('itm_photo', 'Beach.jpg', { size_bytes: 4_000_000 });
 
 describe('Drive preview file source', () => {
   it('serves an Available Offline copy without touching the network', async () => {
-    const disk = new Map([['file:///durable/available-offline/photos/Beach.jpg', new Uint8Array([9])]]);
+    const disk = new Map([
+      ['file:///durable/available-offline/photos/Beach.jpg', new Uint8Array([9])],
+    ]);
     const { env, fetchImpl, downloadToCache } = createFakeEnv({
       disk,
       offlineFiles: [offlineFile('itm_photo', 'photos/Beach.jpg')],
     });
 
-    await expect(loadDriveImage(env, photo, { variant: 'preview', isOffline: false })).resolves.toEqual({
+    await expect(
+      loadDriveImage(env, photo, { variant: 'preview', isOffline: false }),
+    ).resolves.toEqual({
       status: 'ready',
       uri: 'file:///durable/available-offline/photos/Beach.jpg',
       source: 'offline',
@@ -59,7 +63,9 @@ describe('Drive preview file source', () => {
   });
 
   it('uses the Available Offline copy even for thumbnails, whatever form its stored path takes', async () => {
-    const disk = new Map([['file:///durable/available-offline/photos/Beach.jpg', new Uint8Array([9])]]);
+    const disk = new Map([
+      ['file:///durable/available-offline/photos/Beach.jpg', new Uint8Array([9])],
+    ]);
     const fetchImpl = jest.fn();
     const { env } = createFakeEnv({
       disk,
@@ -67,7 +73,9 @@ describe('Drive preview file source', () => {
       offlineFiles: [offlineFile('itm_photo', 'available-offline/photos/Beach.jpg')],
     });
 
-    await expect(loadDriveImage(env, photo, { variant: 'thumbnail', isOffline: false })).resolves.toEqual({
+    await expect(
+      loadDriveImage(env, photo, { variant: 'thumbnail', isOffline: false }),
+    ).resolves.toEqual({
       status: 'ready',
       uri: 'file:///durable/available-offline/photos/Beach.jpg',
       source: 'offline',
@@ -76,21 +84,29 @@ describe('Drive preview file source', () => {
   });
 
   it('asks for hidden items with show_hidden, so dot-files open like any other', async () => {
-    const fetchImpl = jest
-      .fn()
-      .mockResolvedValue(fakeResponse({ status: 200, headers: { 'Content-Type': 'image/png' }, body: new Uint8Array([1]) }));
+    const fetchImpl = jest.fn().mockResolvedValue(
+      fakeResponse({
+        status: 200,
+        headers: { 'Content-Type': 'image/png' },
+        body: new Uint8Array([1]),
+      }),
+    );
     const { env } = createFakeEnv({ fetchImpl });
     const hidden = driveFile('itm_dot', '.cover.png', { hidden: true });
 
     await loadDriveImage(env, hidden, { variant: 'thumbnail', isOffline: false });
-    expect(String(fetchImpl.mock.calls[0][0])).toMatch(/\/api\/v1\/drive\/items\/itm_dot\/thumbnail\?show_hidden=true$/u);
+    expect(String(fetchImpl.mock.calls[0][0])).toMatch(
+      /\/api\/v1\/drive\/items\/itm_dot\/thumbnail\?show_hidden=true$/u,
+    );
 
     await loadDriveImage(env, photo, { variant: 'thumbnail', isOffline: false });
     expect(String(fetchImpl.mock.calls[1][0])).not.toContain('show_hidden');
   });
 
   it('skips Available Offline rows whose bytes are not on disk yet', async () => {
-    const { env } = createFakeEnv({ offlineFiles: [offlineFile('itm_photo', 'photos/Beach.jpg', 'downloading')] });
+    const { env } = createFakeEnv({
+      offlineFiles: [offlineFile('itm_photo', 'photos/Beach.jpg', 'downloading')],
+    });
     await expect(ensureLocalDriveFile(env, photo, { isOffline: true })).rejects.toBeInstanceOf(
       DrivePreviewNeedsConnectionError,
     );
@@ -101,11 +117,17 @@ describe('Drive preview file source', () => {
       .fn()
       .mockResolvedValueOnce(fakeResponse({ status: 202, headers: { 'Retry-After': '3' } }))
       .mockResolvedValueOnce(
-        fakeResponse({ status: 200, headers: { ETag: '"p1"', 'Content-Type': 'image/jpeg' }, body: new Uint8Array([7, 7]) }),
+        fakeResponse({
+          status: 200,
+          headers: { ETag: '"p1"', 'Content-Type': 'image/jpeg' },
+          body: new Uint8Array([7, 7]),
+        }),
       );
     const { env, cache, disk } = createFakeEnv({ fetchImpl });
 
-    await expect(loadDriveImage(env, photo, { variant: 'preview', isOffline: false })).resolves.toEqual({
+    await expect(
+      loadDriveImage(env, photo, { variant: 'preview', isOffline: false }),
+    ).resolves.toEqual({
       status: 'pending',
       retryAfterMs: 3000,
     });
@@ -113,18 +135,29 @@ describe('Drive preview file source', () => {
     expect(ready).toMatchObject({ status: 'ready', source: 'download' });
     expect(fetchImpl).toHaveBeenLastCalledWith(
       'https://outpost.example.test/api/v1/drive/items/itm_photo/preview',
-      expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer token-123' }) }),
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer token-123' }),
+      }),
     );
-    expect(cache.put).toHaveBeenCalledWith(expect.objectContaining({ cacheKey: 'drive-preview:preview:itm_photo', contentEtag: '"p1"' }));
+    expect(cache.put).toHaveBeenCalledWith(
+      expect.objectContaining({ cacheKey: 'drive-preview:preview:itm_photo', contentEtag: '"p1"' }),
+    );
     expect(disk.get((ready as { uri: string }).uri)).toEqual(new Uint8Array([7, 7]));
   });
 
   it('revalidates a cached display preview with If-None-Match and reuses it on 304', async () => {
     const fetchImpl = jest.fn().mockResolvedValue(fakeResponse({ status: 304 }));
     const { env, cache } = createFakeEnv({ fetchImpl });
-    const seeded = cache.seed('drive-preview:preview:itm_photo', 'previews/p.jpg', new Uint8Array([1]), '"p1"');
+    const seeded = cache.seed(
+      'drive-preview:preview:itm_photo',
+      'previews/p.jpg',
+      new Uint8Array([1]),
+      '"p1"',
+    );
 
-    await expect(loadDriveImage(env, photo, { variant: 'preview', isOffline: false })).resolves.toEqual({
+    await expect(
+      loadDriveImage(env, photo, { variant: 'preview', isOffline: false }),
+    ).resolves.toEqual({
       status: 'ready',
       uri: seeded.absolutePath,
       source: 'cache',
@@ -136,7 +169,11 @@ describe('Drive preview file source', () => {
     const fetchImpl = jest.fn().mockResolvedValue(fakeResponse({ status: 415 }));
     const { env, downloadToCache } = createFakeEnv({ fetchImpl });
 
-    const result = await loadDriveImage(env, photo, { variant: 'preview', isOffline: false, etag: '"c1"' });
+    const result = await loadDriveImage(env, photo, {
+      variant: 'preview',
+      isOffline: false,
+      etag: '"c1"',
+    });
     expect(result).toMatchObject({ status: 'ready', source: 'download' });
     expect(downloadToCache).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -151,10 +188,18 @@ describe('Drive preview file source', () => {
   it('offline: uses whatever image is cached and says unavailable otherwise', async () => {
     const fetchImpl = jest.fn();
     const { env, cache } = createFakeEnv({ fetchImpl });
-    await expect(loadDriveImage(env, photo, { variant: 'thumbnail', isOffline: true })).resolves.toEqual({ status: 'unavailable' });
+    await expect(
+      loadDriveImage(env, photo, { variant: 'thumbnail', isOffline: true }),
+    ).resolves.toEqual({ status: 'unavailable' });
 
-    const seeded = cache.seed('drive-preview:thumbnail:itm_photo', 'previews/t.jpg', new Uint8Array([1]));
-    await expect(loadDriveImage(env, photo, { variant: 'thumbnail', isOffline: true })).resolves.toMatchObject({
+    const seeded = cache.seed(
+      'drive-preview:thumbnail:itm_photo',
+      'previews/t.jpg',
+      new Uint8Array([1]),
+    );
+    await expect(
+      loadDriveImage(env, photo, { variant: 'thumbnail', isOffline: true }),
+    ).resolves.toMatchObject({
       status: 'ready',
       uri: seeded.absolutePath,
     });
@@ -181,16 +226,33 @@ describe('Drive preview file source', () => {
     const { env } = createFakeEnv({ fetchImpl });
     const log = driveFile('itm_log', 'server.log', { size_bytes: 50_000_000 });
 
-    const result = await loadDriveText(env, log, { isOffline: false, truncated: true, maxPreviewBytes: 9 });
+    const result = await loadDriveText(env, log, {
+      isOffline: false,
+      truncated: true,
+      maxPreviewBytes: 9,
+    });
     expect(result).toEqual({ text: 'hello wor', truncated: true, shownBytes: 9 });
     expect(fetchImpl.mock.calls[0][1].headers.Range).toBe('bytes=0-8');
   });
 
   it('reads offline text from the device and flags a long file as truncated', async () => {
-    const disk = new Map([['file:///durable/available-offline/a.txt', new TextEncoder().encode('abcdef')]]);
-    const { env, fetchImpl } = createFakeEnv({ disk, offlineFiles: [offlineFile('itm_txt', 'a.txt')] });
-    const result = await loadDriveText(env, driveFile('itm_txt', 'a.txt'), { isOffline: true, maxPreviewBytes: 4 });
-    expect(result).toEqual({ text: 'abcd', truncated: true, shownBytes: 4, contentEtag: 'etag-offline' });
+    const disk = new Map([
+      ['file:///durable/available-offline/a.txt', new TextEncoder().encode('abcdef')],
+    ]);
+    const { env, fetchImpl } = createFakeEnv({
+      disk,
+      offlineFiles: [offlineFile('itm_txt', 'a.txt')],
+    });
+    const result = await loadDriveText(env, driveFile('itm_txt', 'a.txt'), {
+      isOffline: true,
+      maxPreviewBytes: 4,
+    });
+    expect(result).toEqual({
+      text: 'abcd',
+      truncated: true,
+      shownBytes: 4,
+      contentEtag: 'etag-offline',
+    });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -200,15 +262,17 @@ describe('Drive preview file source', () => {
     const log = driveFile('itm_log', 'server.log', { size_bytes: 50_000_000 });
 
     await loadDriveText(env, log, { isOffline: false, truncated: true, maxPreviewBytes: 9 });
-    await expect(loadDriveText(env, log, { isOffline: true, truncated: true, maxPreviewBytes: 9 })).resolves.toEqual({
+    await expect(
+      loadDriveText(env, log, { isOffline: true, truncated: true, maxPreviewBytes: 9 }),
+    ).resolves.toEqual({
       text: 'hello wor',
       truncated: true,
       shownBytes: 9,
     });
     // A different cap never reuses that prefix as if it were the whole file.
-    await expect(loadDriveText(env, log, { isOffline: true, truncated: true, maxPreviewBytes: 20 })).rejects.toBeInstanceOf(
-      DrivePreviewNeedsConnectionError,
-    );
+    await expect(
+      loadDriveText(env, log, { isOffline: true, truncated: true, maxPreviewBytes: 20 }),
+    ).rejects.toBeInstanceOf(DrivePreviewNeedsConnectionError);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
@@ -216,7 +280,11 @@ describe('Drive preview file source', () => {
     const { env, cache } = createFakeEnv();
     const notes = driveFile('itm_md', 'notes.txt', { size_bytes: 5 });
     const { subDir, filename } = driveFileCacheLocation(notes);
-    cache.seed(buildScopedCacheKey(subDir, filename), `${subDir}/${filename}`, new TextEncoder().encode('hello'));
+    cache.seed(
+      buildScopedCacheKey(subDir, filename),
+      `${subDir}/${filename}`,
+      new TextEncoder().encode('hello'),
+    );
 
     await expect(loadDriveText(env, notes, { isOffline: true })).resolves.toEqual({
       text: 'hello',
@@ -253,7 +321,9 @@ describe('Drive preview file source', () => {
   });
 
   it('parses CSV and TSV with quoted fields and a row cap', () => {
-    expect(parseDelimitedRows('name,notes\n"Lin, Maya","said ""hi""\nthen left"\r\nBo,ok\n')).toEqual([
+    expect(
+      parseDelimitedRows('name,notes\n"Lin, Maya","said ""hi""\nthen left"\r\nBo,ok\n'),
+    ).toEqual([
       ['name', 'notes'],
       ['Lin, Maya', 'said "hi"\nthen left'],
       ['Bo', 'ok'],
@@ -268,26 +338,28 @@ describe('Drive preview file source', () => {
     const fileItem = driveFile('itm_vid', 'Demo.mp4', { size_bytes: 1000 });
     const progressEvents: { bytesWritten: number; totalBytes: number }[] = [];
     const deleteSpy = jest.fn();
-    const downloadToCache = jest.fn(async (input: {
-      subDir: string;
-      filename: string;
-      onProgress?: (p: { bytesWritten: number; totalBytes: number }) => void;
-      signal?: AbortSignal;
-    }) => {
-      input.onProgress?.({ bytesWritten: 500, totalBytes: 1000 });
-      if (input.signal?.aborted) {
-        const err = new Error('Aborted');
-        err.name = 'AbortError';
-        throw err;
-      }
-      input.onProgress?.({ bytesWritten: 1000, totalBytes: 1000 });
-      return {
-        status: 'downloaded' as const,
-        uri: `file:///tmp/${input.subDir}/${input.filename}`,
-        file: { uri: `file:///tmp/${input.subDir}/${input.filename}`, delete: deleteSpy },
-        evictedKeys: [],
-      };
-    });
+    const downloadToCache = jest.fn(
+      async (input: {
+        subDir: string;
+        filename: string;
+        onProgress?: (p: { bytesWritten: number; totalBytes: number }) => void;
+        signal?: AbortSignal;
+      }) => {
+        input.onProgress?.({ bytesWritten: 500, totalBytes: 1000 });
+        if (input.signal?.aborted) {
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          throw err;
+        }
+        input.onProgress?.({ bytesWritten: 1000, totalBytes: 1000 });
+        return {
+          status: 'downloaded' as const,
+          uri: `file:///tmp/${input.subDir}/${input.filename}`,
+          file: { uri: `file:///tmp/${input.subDir}/${input.filename}`, delete: deleteSpy },
+          evictedKeys: [],
+        };
+      },
+    );
 
     const { env } = createFakeEnv({ downloadToCache });
     expect(await hasLocalDriveFile(env, fileItem)).toBe(false);
@@ -331,17 +403,21 @@ describe('Drive preview file source', () => {
     };
     const downloadMock = (File as unknown as { downloadFileAsync: jest.Mock }).downloadFileAsync;
     let downloadedDest: { uri: string; delete: jest.Mock } | undefined;
-    downloadMock.mockImplementationOnce(async (_url: string, dest: { uri: string; delete: jest.Mock }) => {
-      downloadedDest = dest;
-      const err = new Error('Cancelled');
-      err.name = 'AbortError';
-      throw err;
-    });
+    downloadMock.mockImplementationOnce(
+      async (_url: string, dest: { uri: string; delete: jest.Mock }) => {
+        downloadedDest = dest;
+        const err = new Error('Cancelled');
+        err.name = 'AbortError';
+        throw err;
+      },
+    );
 
     const controller = new AbortController();
     await expect(
       downloadScopedCacheFile({
-        automaticCache: fakeCache as unknown as Parameters<typeof downloadScopedCacheFile>[0]['automaticCache'],
+        automaticCache: fakeCache as unknown as Parameters<
+          typeof downloadScopedCacheFile
+        >[0]['automaticCache'],
         automaticCacheDir: 'file:///cache/auto',
         subDir: 'drive-files/itm_1',
         filename: 'Report.pdf',

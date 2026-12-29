@@ -133,7 +133,9 @@ export function isActiveShareLink(link: Pick<ShareLink, 'status' | 'revoked_at'>
   return link.status === 'active' && !link.revoked_at;
 }
 
-export function countActiveShareLinks(links: readonly Pick<ShareLink, 'status' | 'revoked_at'>[]): number {
+export function countActiveShareLinks(
+  links: readonly Pick<ShareLink, 'status' | 'revoked_at'>[],
+): number {
   return links.reduce((count, link) => (isActiveShareLink(link) ? count + 1 : count), 0);
 }
 
@@ -158,7 +160,9 @@ export function getCachedActiveShareCount(queryClient: QueryClient, itemId: stri
     shareLinksQueryKeys.list(null, 'current'),
   );
   if (everything) {
-    return countActiveShareLinks(flattenShareLinkPages(everything).filter((link) => link.item_id === itemId));
+    return countActiveShareLinks(
+      flattenShareLinkPages(everything).filter((link) => link.item_id === itemId),
+    );
   }
   return null;
 }
@@ -176,7 +180,8 @@ export function useShareLinksQuery(
   options: UseShareLinksQueryOptions = {},
 ): UseInfiniteQueryResult<InfiniteData<ShareLinkPage>, Error> {
   const runtime = useOptionalCoreRuntime();
-  const apiClient = options.apiClient !== undefined ? options.apiClient : (runtime?.apiClient ?? null);
+  const apiClient =
+    options.apiClient !== undefined ? options.apiClient : (runtime?.apiClient ?? null);
   const lifecycle = options.lifecycle ?? 'current';
   return useInfiniteQuery<
     ShareLinkPage,

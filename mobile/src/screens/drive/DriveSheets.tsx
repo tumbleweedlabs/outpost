@@ -14,7 +14,15 @@ import {
   List,
 } from 'lucide-react-native';
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 
 import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
 import {
@@ -82,7 +90,14 @@ export interface DriveActionSheetProps {
 }
 
 /** A swipe-down sheet of actions (item `⋯` menu, `+ New`), backed by shared `ActionSheet`. */
-export function DriveActionSheet({ visible, title, subtitle, actions, onDismiss, testID }: DriveActionSheetProps) {
+export function DriveActionSheet({
+  visible,
+  title,
+  subtitle,
+  actions,
+  onDismiss,
+  testID,
+}: DriveActionSheetProps) {
   const mapped: ActionSheetAction[] = actions.map((action) => ({
     id: action.key,
     label: action.label,
@@ -126,7 +141,12 @@ export interface DriveNameSheetProps {
 
 export function DriveNameSheet(props: DriveNameSheetProps) {
   return (
-    <SwipeDismissSheet visible={props.visible} onDismiss={props.onDismiss} testID={props.testID} tabletMaxWidth={420}>
+    <SwipeDismissSheet
+      visible={props.visible}
+      onDismiss={props.onDismiss}
+      testID={props.testID}
+      tabletMaxWidth={420}
+    >
       {/* Remount per open so the field starts from the current name. */}
       {props.visible ? <DriveNameSheetBody {...props} /> : null}
     </SwipeDismissSheet>
@@ -198,7 +218,11 @@ function DriveNameSheetBody({
         accessibilityLabel={confirmLabel}
         style={({ pressed }) => [
           styles.primaryButton,
-          { borderRadius: radii.sm, backgroundColor: pressed ? colors.accentHover : colors.accent, opacity: busy ? 0.6 : 1 },
+          {
+            borderRadius: radii.sm,
+            backgroundColor: pressed ? colors.accentHover : colors.accent,
+            opacity: busy ? 0.6 : 1,
+          },
         ]}
       >
         {busy ? <ActivityIndicator color={colors.accentFg} /> : null}
@@ -226,7 +250,12 @@ export function DrivePathSheet({ visible, breadcrumbs, onSelect, onDismiss }: Dr
     ...breadcrumbs.map((crumb) => ({ id: crumb.id, name: crumb.name })),
   ];
   return (
-    <SwipeDismissSheet visible={visible} onDismiss={onDismiss} testID="drive-path-sheet" tabletMaxWidth={420}>
+    <SwipeDismissSheet
+      visible={visible}
+      onDismiss={onDismiss}
+      testID="drive-path-sheet"
+      tabletMaxWidth={420}
+    >
       <SwipeDismissSheetScrollView contentContainerStyle={{ paddingBottom: spacing.md }}>
         <View style={[styles.sheetHeader, { paddingHorizontal: spacing.lg }]}>
           <Text style={[typography.bodySemibold, { color: colors.textPrimary }]}>Path</Text>
@@ -251,7 +280,11 @@ export function DrivePathSheet({ visible, breadcrumbs, onSelect, onDismiss }: Dr
               <Icon size={17} color={current ? colors.accentText : colors.textSecondary} />
               <Text
                 numberOfLines={1}
-                style={[current ? typography.bodySemibold : typography.body, styles.flex, { color: current ? colors.accentText : colors.textPrimary }]}
+                style={[
+                  current ? typography.bodySemibold : typography.body,
+                  styles.flex,
+                  { color: current ? colors.accentText : colors.textPrimary },
+                ]}
               >
                 {level.name}
               </Text>
@@ -309,7 +342,12 @@ export function DriveFolderMenuSheet({
     },
   ];
   return (
-    <SwipeDismissSheet visible={visible} onDismiss={onDismiss} testID="drive-folder-menu" tabletMaxWidth={400}>
+    <SwipeDismissSheet
+      visible={visible}
+      onDismiss={onDismiss}
+      testID="drive-folder-menu"
+      tabletMaxWidth={400}
+    >
       <SwipeDismissSheetScrollView contentContainerStyle={{ padding: spacing.lg, gap: spacing.md }}>
         <Text numberOfLines={1} style={[typography.bodySemibold, { color: colors.textPrimary }]}>
           {title}
@@ -327,9 +365,14 @@ export function DriveFolderMenuSheet({
                 accessibilityRole="radio"
                 accessibilityState={{ selected }}
                 accessibilityLabel={`Sort by ${DRIVE_SORT_LABELS[value]}`}
-                style={({ pressed }) => [styles.menuRow, pressed && { backgroundColor: colors.bgHover }]}
+                style={({ pressed }) => [
+                  styles.menuRow,
+                  pressed && { backgroundColor: colors.bgHover },
+                ]}
               >
-                <Text style={[typography.body, styles.flex, { color: colors.textPrimary }]}>{DRIVE_SORT_LABELS[value]}</Text>
+                <Text style={[typography.body, styles.flex, { color: colors.textPrimary }]}>
+                  {DRIVE_SORT_LABELS[value]}
+                </Text>
                 {selected ? <Check size={16} color={colors.accentText} strokeWidth={2.4} /> : null}
               </Pressable>
             );
@@ -375,17 +418,23 @@ export function DriveFolderMenuSheet({
               ) : (
                 <LayoutGrid size={15} color={colors.textSecondary} />
               )}
-              <Text style={[typography.caption, { color: colors.textPrimary }]}>{value === 'list' ? 'List' : 'Grid'}</Text>
+              <Text style={[typography.caption, { color: colors.textPrimary }]}>
+                {value === 'list' ? 'List' : 'Grid'}
+              </Text>
             </Pressable>
           ))}
         </View>
         {layoutSavesPerFolder ? (
-          <Text style={[typography.caption, { color: colors.textMuted }]}>Remembered for this folder on all your devices.</Text>
+          <Text style={[typography.caption, { color: colors.textMuted }]}>
+            Remembered for this folder on all your devices.
+          </Text>
         ) : null}
 
         {canToggleHidden ? (
           <View style={styles.menuRow}>
-            <Text style={[typography.body, styles.flex, { color: colors.textPrimary }]}>Show hidden files</Text>
+            <Text style={[typography.body, styles.flex, { color: colors.textPrimary }]}>
+              Show hidden files
+            </Text>
             <Switch
               testID="drive-folder-menu-hidden"
               value={showHidden}
@@ -471,9 +520,12 @@ function DriveFolderPickerBody({
   const coreRuntime = useOptionalCoreRuntime();
   const mobileRuntime = useOptionalMobileRuntime();
   const queryClient = useQueryClient();
-  const cacheStore = cacheStoreProp !== undefined ? cacheStoreProp : (mobileRuntime?.storage?.cache ?? null);
-  const queueEngine = queueEngineProp !== undefined ? queueEngineProp : (mobileRuntime?.queueEngine ?? null);
-  const durableStore = durableStoreProp !== undefined ? durableStoreProp : (mobileRuntime?.storage?.durable ?? null);
+  const cacheStore =
+    cacheStoreProp !== undefined ? cacheStoreProp : (mobileRuntime?.storage?.cache ?? null);
+  const queueEngine =
+    queueEngineProp !== undefined ? queueEngineProp : (mobileRuntime?.queueEngine ?? null);
+  const durableStore =
+    durableStoreProp !== undefined ? durableStoreProp : (mobileRuntime?.storage?.durable ?? null);
   const isOffline =
     isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
   const canCreateFolderOffline = queueEngine !== null && durableStore !== null;
@@ -677,7 +729,12 @@ function DriveFolderPickerBody({
 
   return (
     <View style={styles.pickerRoot}>
-      <View style={[styles.pickerHeader, { paddingHorizontal: spacing.md, borderBottomColor: colors.borderHairline }]}>
+      <View
+        style={[
+          styles.pickerHeader,
+          { paddingHorizontal: spacing.md, borderBottomColor: colors.borderHairline },
+        ]}
+      >
         {current ? (
           <Pressable
             testID={`${testID}-up`}
@@ -702,7 +759,11 @@ function DriveFolderPickerBody({
         ) : null}
         <View style={styles.flex}>
           <Text style={[typography.caption, { color: colors.textMuted }]}>{title}</Text>
-          <Text testID={`${testID}-current`} numberOfLines={1} style={[typography.bodySemibold, { color: colors.textPrimary }]}>
+          <Text
+            testID={`${testID}-current`}
+            numberOfLines={1}
+            style={[typography.bodySemibold, { color: colors.textPrimary }]}
+          >
             {current?.name ?? 'All files'}
           </Text>
         </View>
@@ -720,7 +781,11 @@ function DriveFolderPickerBody({
             }
           }}
           accessibilityRole="button"
-          accessibilityLabel={newFolderDisabled && !canCreateFolder ? `New folder (${NEEDS_CONNECTION})` : 'New folder'}
+          accessibilityLabel={
+            newFolderDisabled && !canCreateFolder
+              ? `New folder (${NEEDS_CONNECTION})`
+              : 'New folder'
+          }
           accessibilityState={{ disabled: newFolderDisabled, expanded: newFolderOpen }}
           style={({ pressed }) => [
             styles.newFolderTrigger,
@@ -737,7 +802,15 @@ function DriveFolderPickerBody({
           ]}
         >
           <FolderPlus size={16} color={newFolderDisabled ? colors.textMuted : colors.accentText} />
-          <Text style={[typography.caption, { color: newFolderDisabled ? colors.textMuted : colors.accentText, fontWeight: '600' }]}>
+          <Text
+            style={[
+              typography.caption,
+              {
+                color: newFolderDisabled ? colors.textMuted : colors.accentText,
+                fontWeight: '600',
+              },
+            ]}
+          >
             New folder
           </Text>
         </Pressable>
@@ -811,7 +884,9 @@ function DriveFolderPickerBody({
                 },
               ]}
             >
-              <Text style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}>Cancel</Text>
+              <Text style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}>
+                Cancel
+              </Text>
             </Pressable>
             <Pressable
               testID={`${testID}-new-folder-submit`}
@@ -830,7 +905,9 @@ function DriveFolderPickerBody({
               ]}
             >
               {creatingFolder ? <ActivityIndicator size="small" color={colors.accentFg} /> : null}
-              <Text style={[typography.caption, { color: colors.accentFg, fontWeight: '600' }]}>Create</Text>
+              <Text style={[typography.caption, { color: colors.accentFg, fontWeight: '600' }]}>
+                Create
+              </Text>
             </Pressable>
           </View>
         </View>
@@ -870,16 +947,29 @@ function DriveFolderPickerBody({
             ]}
           >
             <Folder size={18} color={colors.accentText} />
-            <Text numberOfLines={1} style={[typography.body, styles.flex, { color: colors.textPrimary }]}>
+            <Text
+              numberOfLines={1}
+              style={[typography.body, styles.flex, { color: colors.textPrimary }]}
+            >
               {folder.name}
             </Text>
             <ChevronRight size={16} color={colors.textMuted} />
           </Pressable>
         )}
       />
-      <View style={{ padding: spacing.md, gap: spacing.sm, borderTopWidth: 1, borderTopColor: colors.borderHairline }}>
+      <View
+        style={{
+          padding: spacing.md,
+          gap: spacing.sm,
+          borderTopWidth: 1,
+          borderTopColor: colors.borderHairline,
+        }}
+      >
         {errorMessage ? (
-          <Text testID={`${testID}-error`} style={[typography.caption, { color: colors.statusErr }]}>
+          <Text
+            testID={`${testID}-error`}
+            style={[typography.caption, { color: colors.statusErr }]}
+          >
             {errorMessage}
           </Text>
         ) : null}
@@ -891,11 +981,17 @@ function DriveFolderPickerBody({
           accessibilityLabel={`${confirmLabel} to ${current?.name ?? 'All files'}`}
           style={({ pressed }) => [
             styles.primaryButton,
-            { borderRadius: radii.sm, backgroundColor: pressed ? colors.accentHover : colors.accent, opacity: busy || creatingFolder ? 0.6 : 1 },
+            {
+              borderRadius: radii.sm,
+              backgroundColor: pressed ? colors.accentHover : colors.accent,
+              opacity: busy || creatingFolder ? 0.6 : 1,
+            },
           ]}
         >
           {busy ? <ActivityIndicator color={colors.accentFg} /> : null}
-          <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>{`${confirmLabel} here`}</Text>
+          <Text
+            style={[typography.bodySemibold, { color: colors.accentFg }]}
+          >{`${confirmLabel} here`}</Text>
         </Pressable>
       </View>
     </View>

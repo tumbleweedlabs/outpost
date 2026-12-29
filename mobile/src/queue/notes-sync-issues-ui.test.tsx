@@ -246,7 +246,9 @@ describe('SyncIssuesSheet — Notes and Scratchpad', () => {
     const harness = await createNotesQueueHarness();
     try {
       harness.setFetchHandler((pathname) =>
-        pathname === '/api/v1/notes/nte_gone' ? problem(404, 'not_found') : problem(500, 'unexpected_request'),
+        pathname === '/api/v1/notes/nte_gone'
+          ? problem(404, 'not_found')
+          : problem(500, 'unexpected_request'),
       );
       const rename = await enqueueNoteRetitle(harness.engine, harness.notesStagingStore, {
         serverNoteId: 'nte_gone',

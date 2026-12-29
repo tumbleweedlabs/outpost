@@ -32,7 +32,9 @@ describe('composer local send checks', () => {
       expect(detectForgottenAttachment('No attachment needed for this update.', false)).toBe(false);
       expect(detectForgottenAttachment('Sent without attachments.', false)).toBe(false);
       expect(detectForgottenAttachment('No strings attached to this offer.', false)).toBe(false);
-      expect(detectForgottenAttachment("I'm not emotionally attached to this idea.", false)).toBe(false);
+      expect(detectForgottenAttachment("I'm not emotionally attached to this idea.", false)).toBe(
+        false,
+      );
     });
 
     it('clears when satisfied by an attachment, inline image, or filled calendar invite', () => {
@@ -64,7 +66,8 @@ describe('composer local send checks', () => {
       expect(
         evaluateSendChecks({
           ...base,
-          bodyHTML: '<p>See the attached photo:</p><img src="/api/v1/mail/drafts/drf_1/attachments/att_1">',
+          bodyHTML:
+            '<p>See the attached photo:</p><img src="/api/v1/mail/drafts/drf_1/attachments/att_1">',
         }).map((c) => c.kind),
       ).not.toContain('forgotten_attachment');
     });
@@ -100,7 +103,9 @@ describe('composer local send checks', () => {
         'Sarah Chen',
         'David',
       ]);
-      expect(extractNamedRecipientCandidates('Hi Sarah, I spoke with David yesterday.')).toEqual([]);
+      expect(extractNamedRecipientCandidates('Hi Sarah, I spoke with David yesterday.')).toEqual(
+        [],
+      );
       expect(extractNamedRecipientCandidates('Not adding Sarah to this thread.')).toEqual([]);
     });
 
@@ -183,7 +188,11 @@ describe('composer local send checks', () => {
           zone: 'America/New_York',
           now,
         }),
-      ).toMatchObject({ matchedPhrase: 'tomorrow', nowDate: '2026-05-11', deliverDate: '2026-05-12' });
+      ).toMatchObject({
+        matchedPhrase: 'tomorrow',
+        nowDate: '2026-05-11',
+        deliverDate: '2026-05-12',
+      });
 
       expect(
         detectRelativeDaySchedule({

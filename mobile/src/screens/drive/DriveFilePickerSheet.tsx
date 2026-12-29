@@ -82,7 +82,8 @@ function DriveFilePickerBody({
   const mobileRuntime = useOptionalMobileRuntime();
 
   const apiClient = apiClientProp !== undefined ? apiClientProp : (coreRuntime?.apiClient ?? null);
-  const cacheStore = cacheStoreProp !== undefined ? cacheStoreProp : (mobileRuntime?.storage?.cache ?? null);
+  const cacheStore =
+    cacheStoreProp !== undefined ? cacheStoreProp : (mobileRuntime?.storage?.cache ?? null);
   const isOffline =
     isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
 
@@ -199,7 +200,11 @@ function DriveFilePickerBody({
   const visibleItems = useMemo(() => {
     const query = searchText.trim().toLowerCase();
     return rawItems.filter((item) => {
-      if (query && !item.name.toLowerCase().includes(query) && !item.path.toLowerCase().includes(query)) {
+      if (
+        query &&
+        !item.name.toLowerCase().includes(query) &&
+        !item.path.toLowerCase().includes(query)
+      ) {
         return false;
       }
       return true;
@@ -226,15 +231,19 @@ function DriveFilePickerBody({
     });
   };
 
-  const isLoading = isOffline || apiClient === null ? offlineQuery.isLoading : listingQuery.isLoading;
+  const isLoading =
+    isOffline || apiClient === null ? offlineQuery.isLoading : listingQuery.isLoading;
   const confirmText =
-    selectedFiles.length > 0
-      ? `${confirmLabel} (${selectedFiles.length})`
-      : confirmLabel;
+    selectedFiles.length > 0 ? `${confirmLabel} (${selectedFiles.length})` : confirmLabel;
 
   return (
     <View style={styles.root}>
-      <View style={[styles.header, { paddingHorizontal: spacing.md, borderBottomColor: colors.borderHairline }]}>
+      <View
+        style={[
+          styles.header,
+          { paddingHorizontal: spacing.md, borderBottomColor: colors.borderHairline },
+        ]}
+      >
         {current ? (
           <Pressable
             testID={`${testID}-up`}
@@ -252,13 +261,26 @@ function DriveFilePickerBody({
         ) : null}
         <View style={styles.flex}>
           <Text style={[typography.caption, { color: colors.textMuted }]}>{title}</Text>
-          <Text testID={`${testID}-current`} numberOfLines={1} style={[typography.bodySemibold, { color: colors.textPrimary }]}>
+          <Text
+            testID={`${testID}-current`}
+            numberOfLines={1}
+            style={[typography.bodySemibold, { color: colors.textPrimary }]}
+          >
             {current?.name ?? 'All files'}
           </Text>
         </View>
       </View>
 
-      <View style={[styles.searchRow, { paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderBottomColor: colors.borderHairline }]}>
+      <View
+        style={[
+          styles.searchRow,
+          {
+            paddingHorizontal: spacing.md,
+            paddingVertical: spacing.xs,
+            borderBottomColor: colors.borderHairline,
+          },
+        ]}
+      >
         <Search size={15} color={colors.textMuted} />
         <SingleLineSearchInput
           testID={`${testID}-search`}
@@ -301,7 +323,8 @@ function DriveFilePickerBody({
         }
         renderItem={({ item }) => {
           const isFolder = item.kind === 'folder';
-          const tooLarge = !isFolder && maxFileBytes !== undefined && item.size_bytes > maxFileBytes;
+          const tooLarge =
+            !isFolder && maxFileBytes !== undefined && item.size_bytes > maxFileBytes;
           const wrongType =
             !isFolder && allowedExtSet !== null && !allowedExtSet.has(driveItemExtension(item));
           const disabled = !isFolder && (tooLarge || wrongType);
@@ -339,7 +362,13 @@ function DriveFilePickerBody({
                 <Text numberOfLines={1} style={[typography.body, { color: colors.textPrimary }]}>
                   {item.name}
                 </Text>
-                <Text numberOfLines={1} style={[typography.caption, { color: tooLarge ? colors.statusErr : colors.textMuted }]}>
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    typography.caption,
+                    { color: tooLarge ? colors.statusErr : colors.textMuted },
+                  ]}
+                >
                   {subtitle}
                 </Text>
               </View>
@@ -363,9 +392,19 @@ function DriveFilePickerBody({
         }}
       />
 
-      <View style={{ padding: spacing.md, gap: spacing.sm, borderTopWidth: 1, borderTopColor: colors.borderHairline }}>
+      <View
+        style={{
+          padding: spacing.md,
+          gap: spacing.sm,
+          borderTopWidth: 1,
+          borderTopColor: colors.borderHairline,
+        }}
+      >
         {errorMessage ? (
-          <Text testID={`${testID}-error`} style={[typography.caption, { color: colors.statusErr }]}>
+          <Text
+            testID={`${testID}-error`}
+            style={[typography.caption, { color: colors.statusErr }]}
+          >
             {errorMessage}
           </Text>
         ) : null}

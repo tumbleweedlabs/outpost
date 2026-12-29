@@ -226,7 +226,9 @@ describe('Mobile POP3 Trash/Spam 500 MiB storage cap & inline Trash/Spam banner 
     });
 
     expect(
-      screen.getByText(/Personal POP: POP3 Trash & Spam limit reached \(500 MiB of 500 MiB, 100%\)/),
+      screen.getByText(
+        /Personal POP: POP3 Trash & Spam limit reached \(500 MiB of 500 MiB, 100%\)/,
+      ),
     ).toBeTruthy();
     expect(
       screen.getByText(/Archive POP: POP3 Trash & Spam over 500 MiB \(540 MiB, 108%\)/),
@@ -286,7 +288,12 @@ describe('Mobile POP3 Trash/Spam 500 MiB storage cap & inline Trash/Spam banner 
         trash_usage: usage,
       },
     });
-    const trash = makeFolder({ id: 'mfl_trash_1', role: 'trash', total_count: 3, pop3_trash_usage: usage });
+    const trash = makeFolder({
+      id: 'mfl_trash_1',
+      role: 'trash',
+      total_count: 3,
+      pop3_trash_usage: usage,
+    });
     const spam = makeFolder({
       id: 'mfl_spam_1',
       imap_name: 'Spam',
@@ -330,7 +337,12 @@ describe('Mobile POP3 Trash/Spam 500 MiB storage cap & inline Trash/Spam banner 
         trash_usage: usage,
       },
     });
-    const trash = makeFolder({ id: 'mfl_trash_1', role: 'trash', total_count: 4, pop3_trash_usage: usage });
+    const trash = makeFolder({
+      id: 'mfl_trash_1',
+      role: 'trash',
+      total_count: 4,
+      pop3_trash_usage: usage,
+    });
 
     await renderListPane({
       selection: { kind: 'unified', id: 'all_inboxes' },
@@ -361,7 +373,12 @@ describe('Mobile POP3 Trash/Spam 500 MiB storage cap & inline Trash/Spam banner 
         trash_usage: usage,
       },
     });
-    const trash = makeFolder({ id: 'mfl_trash_1', role: 'trash', total_count: 2, pop3_trash_usage: usage });
+    const trash = makeFolder({
+      id: 'mfl_trash_1',
+      role: 'trash',
+      total_count: 2,
+      pop3_trash_usage: usage,
+    });
 
     expect(
       selectPop3TrashWarningBanners({

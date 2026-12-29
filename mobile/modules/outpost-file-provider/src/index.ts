@@ -27,7 +27,12 @@ function parseDomainInfo(raw: unknown): FileProviderDomainInfo | null {
     return null;
   }
   const obj = raw as Record<string, unknown>;
-  if (typeof obj.id !== 'string' || !obj.id.trim() || typeof obj.displayName !== 'string' || !obj.displayName.trim()) {
+  if (
+    typeof obj.id !== 'string' ||
+    !obj.id.trim() ||
+    typeof obj.displayName !== 'string' ||
+    !obj.displayName.trim()
+  ) {
     return null;
   }
   return {
@@ -88,12 +93,12 @@ export function createNativeFileProviderBridge(): NativeFileProviderBridge {
       if (!Array.isArray(rawList)) {
         return [];
       }
-      return rawList.map(parseDomainInfo).filter((item): item is FileProviderDomainInfo => item !== null);
+      return rawList
+        .map(parseDomainInfo)
+        .filter((item): item is FileProviderDomainInfo => item !== null);
     },
 
-    async signalEnumerator(
-      options: SignalFileProviderEnumeratorOptions = {},
-    ): Promise<boolean> {
+    async signalEnumerator(options: SignalFileProviderEnumeratorOptions = {}): Promise<boolean> {
       const mod = getNativeModule();
       if (!mod) {
         return false;
@@ -119,10 +124,7 @@ export type {
   MemoryFileProviderBridgeOptions,
   MemoryFileProviderSignalEvent,
 } from './memory-bridge';
-export {
-  DEFAULT_FILE_PROVIDER_DISPLAY_NAME,
-  DEFAULT_FILE_PROVIDER_DOMAIN_ID,
-} from './types';
+export { DEFAULT_FILE_PROVIDER_DISPLAY_NAME, DEFAULT_FILE_PROVIDER_DOMAIN_ID } from './types';
 export type {
   FileProviderDomainInfo,
   FileProviderSignalContainer,

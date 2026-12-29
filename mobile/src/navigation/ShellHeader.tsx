@@ -174,19 +174,13 @@ export function ShellHeader({
                     <View
                       pointerEvents="none"
                       testID="shell-workbench-badge-dot"
-                      style={[
-                        styles.workbenchBadgeDot,
-                        { backgroundColor: colors.accent },
-                      ]}
+                      style={[styles.workbenchBadgeDot, { backgroundColor: colors.accent }]}
                     />
                   ) : workbenchBadge.kind === 'count' ? (
                     <View
                       pointerEvents="none"
                       testID="shell-workbench-badge-count"
-                      style={[
-                        styles.workbenchBadgeCount,
-                        { backgroundColor: colors.accent },
-                      ]}
+                      style={[styles.workbenchBadgeCount, { backgroundColor: colors.accent }]}
                     >
                       <Text
                         numberOfLines={1}

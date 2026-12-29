@@ -1,4 +1,9 @@
-import { instantToWallClock, isValidTimeZone, normalizeTimeZone, wallClockToInstant } from './timezone';
+import {
+  instantToWallClock,
+  isValidTimeZone,
+  normalizeTimeZone,
+  wallClockToInstant,
+} from './timezone';
 import type {
   CalendarDateFormat,
   CalendarDateTimePreferences,
@@ -11,12 +16,13 @@ import type {
   WeekdayMeta,
 } from './types';
 
-export const DEFAULT_CALENDAR_DATE_TIME_PREFS: Readonly<CalendarDateTimePreferences> = Object.freeze({
-  timezone: '',
-  timeFormat: '12h',
-  weekStart: 'sunday',
-  dateFormat: 'auto',
-});
+export const DEFAULT_CALENDAR_DATE_TIME_PREFS: Readonly<CalendarDateTimePreferences> =
+  Object.freeze({
+    timezone: '',
+    timeFormat: '12h',
+    weekStart: 'sunday',
+    dateFormat: 'auto',
+  });
 
 export const ALL_WEEKDAYS: readonly WeekdayMeta[] = Object.freeze([
   { code: 'SU', index: 0, long: 'Sunday', short: 'Sun', narrow: 'S' },
@@ -77,9 +83,7 @@ export function parseWeekStart(value: unknown): CalendarWeekStart {
 }
 
 export function parseDateFormat(value: unknown): CalendarDateFormat {
-  return value === 'mdy' || value === 'dmy' || value === 'ymd' || value === 'auto'
-    ? value
-    : 'auto';
+  return value === 'mdy' || value === 'dmy' || value === 'ymd' || value === 'auto' ? value : 'auto';
 }
 
 /** Extracts normalized `CalendarDateTimePreferences` from server `/api/v1/me/preferences`. */
@@ -233,7 +237,7 @@ export function monthGridDays(date: string, weekStart: CalendarWeekStart): strin
   const gridStart = firstOfWeek(firstOfMonth, weekStart);
   const gridEnd = addCivilDays(firstOfWeek(lastOfMonth, weekStart), 6);
   const days: string[] = [];
-  for (let current = gridStart; current && current <= gridEnd; ) {
+  for (let current = gridStart; current && current <= gridEnd;) {
     days.push(current);
     if (current === gridEnd) break;
     current = addCivilDays(current, 1);
@@ -317,11 +321,7 @@ export function parseClockTime(value: string): ClockTimeParts | null {
  * Combines a civil date (`YYYY-MM-DD`) and clock time (`HH:MM`, `HH:MM:SS`, `24:00`, or 12h text)
  * into a canonical wall-clock string (`YYYY-MM-DDTHH:MM:SS`). `24:00` rolls to next day `00:00:00`.
  */
-export function combineWallDateTime(
-  date: string,
-  time: string,
-  fallbackTime = '09:00',
-): string {
+export function combineWallDateTime(date: string, time: string, fallbackTime = '09:00'): string {
   if (!isValidCivilDate(date)) return '';
   const trimmedTime = time.trim();
   if (trimmedTime === '24:00' || trimmedTime === '24:00:00') {
@@ -369,10 +369,7 @@ type ResolvedInput = {
   readonly second: string;
 };
 
-function resolveDateInput(
-  input: Date | string,
-  effectiveTimezone: string,
-): ResolvedInput | null {
+function resolveDateInput(input: Date | string, effectiveTimezone: string): ResolvedInput | null {
   if (input instanceof Date) {
     if (Number.isNaN(input.getTime())) return null;
     const wall = instantToWallClock(input, effectiveTimezone);
@@ -584,7 +581,10 @@ export function formatWallTime(
 export function formatWallDateTimeLabel(
   input: Date | string,
   prefs?: Partial<CalendarDateTimePreferences>,
-  options?: { readonly dateStyle?: 'numeric' | 'short' | 'medium' | 'long'; readonly seconds?: boolean },
+  options?: {
+    readonly dateStyle?: 'numeric' | 'short' | 'medium' | 'long';
+    readonly seconds?: boolean;
+  },
 ): string {
   const datePart = formatWallDate(input, prefs, options?.dateStyle ?? 'medium');
   if (!datePart) return '';
@@ -620,7 +620,8 @@ export function formatEventRange(
   if (options.allDay) {
     const startDay = start.slice(0, 10);
     const endDay = end ? end.slice(0, 10) : '';
-    const inclusiveLast = endDay && isValidCivilDate(endDay) ? allDayExclusiveEndToInclusive(endDay) : startDay;
+    const inclusiveLast =
+      endDay && isValidCivilDate(endDay) ? allDayExclusiveEndToInclusive(endDay) : startDay;
     const startLabel = formatWallDate(startDay, effectivePrefs, 'medium');
     const dateLabel =
       inclusiveLast && inclusiveLast > startDay
@@ -905,10 +906,10 @@ export function toggleAllDayWindow(
       : remembered?.endTime || '10:00:00';
     const endsAtNextMidnight = Boolean(
       !current.allDay &&
-        validStartDay &&
-        validEndDay &&
-        validEndDay > validStartDay &&
-        endClock === '00:00:00',
+      validStartDay &&
+      validEndDay &&
+      validEndDay > validStartDay &&
+      endClock === '00:00:00',
     );
     const nextRemembered: RememberedTimedWindow = {
       startTime: startClock,

@@ -85,11 +85,17 @@ export function NotesTrashView({
         >
           <Icon size={16} color={colors.textSecondary} strokeWidth={1.9} />
           <View style={styles.text}>
-            <Text numberOfLines={1} style={[typography.bodySemibold, { color: colors.textPrimary }]}>
+            <Text
+              numberOfLines={1}
+              style={[typography.bodySemibold, { color: colors.textPrimary }]}
+            >
               {name}
             </Text>
             <Text numberOfLines={1} style={[typography.caption, { color: colors.textMuted }]}>
-              {[from ? `From ${from}` : null, left !== null ? `${left} ${left === 1 ? 'day' : 'days'} left` : null]
+              {[
+                from ? `From ${from}` : null,
+                left !== null ? `${left} ${left === 1 ? 'day' : 'days'} left` : null,
+              ]
                 .filter(Boolean)
                 .join(' · ')}
             </Text>
@@ -104,7 +110,12 @@ export function NotesTrashView({
               accessibilityState={{ disabled: busy || isOffline }}
               style={({ pressed }) => [
                 styles.iconButton,
-                { borderRadius: radii.sm, borderColor: colors.borderHairline, backgroundColor: pressed ? colors.bgHover : colors.bgSubtle, opacity: isOffline ? 0.45 : 1 },
+                {
+                  borderRadius: radii.sm,
+                  borderColor: colors.borderHairline,
+                  backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
+                  opacity: isOffline ? 0.45 : 1,
+                },
               ]}
             >
               <RotateCcw size={15} color={colors.textPrimary} strokeWidth={2} />
@@ -118,7 +129,12 @@ export function NotesTrashView({
               accessibilityState={{ disabled: busy || isOffline }}
               style={({ pressed }) => [
                 styles.iconButton,
-                { borderRadius: radii.sm, borderColor: colors.borderHairline, backgroundColor: pressed ? colors.bgHover : colors.bgSubtle, opacity: isOffline ? 0.45 : 1 },
+                {
+                  borderRadius: radii.sm,
+                  borderColor: colors.borderHairline,
+                  backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
+                  opacity: isOffline ? 0.45 : 1,
+                },
               ]}
             >
               <Trash2 size={15} color={colors.statusErr} strokeWidth={2} />
@@ -127,14 +143,30 @@ export function NotesTrashView({
         </View>
       );
     },
-    [busyId, colors, isOffline, items.length, onRestore, radii, spacing, surfaceMetrics, typography],
+    [
+      busyId,
+      colors,
+      isOffline,
+      items.length,
+      onRestore,
+      radii,
+      spacing,
+      surfaceMetrics,
+      typography,
+    ],
   );
 
   if (isOffline) {
     return (
-      <View testID="notes-trash-view" style={[styles.center, { padding: spacing.xxl, gap: spacing.sm }]}>
+      <View
+        testID="notes-trash-view"
+        style={[styles.center, { padding: spacing.xxl, gap: spacing.sm }]}
+      >
         <CloudOff size={22} color={colors.textMuted} strokeWidth={1.8} />
-        <Text testID="notes-trash-offline" style={[typography.bodyMedium, { color: colors.textPrimary }]}>
+        <Text
+          testID="notes-trash-offline"
+          style={[typography.bodyMedium, { color: colors.textPrimary }]}
+        >
           {NEEDS_CONNECTION_LABEL}
         </Text>
         <Text style={[typography.secondary, styles.centerText, { color: colors.textSecondary }]}>
@@ -148,7 +180,11 @@ export function NotesTrashView({
     <Text
       style={[
         typography.caption,
-        { color: colors.textMuted, paddingHorizontal: surfaceMetrics.contentPaddingHorizontal, paddingVertical: spacing.sm },
+        {
+          color: colors.textMuted,
+          paddingHorizontal: surfaceMetrics.contentPaddingHorizontal,
+          paddingVertical: spacing.sm,
+        },
       ]}
     >
       {`Deleted notes stay here for ${retentionDays} days.`}
@@ -165,9 +201,13 @@ export function NotesTrashView({
         >
           <Text
             testID={error ? 'notes-trash-error' : 'notes-trash-empty'}
-            style={[typography.secondary, styles.centerText, { color: error ? colors.statusErr : colors.textSecondary }]}
+            style={[
+              typography.secondary,
+              styles.centerText,
+              { color: error ? colors.statusErr : colors.textSecondary },
+            ]}
           >
-            {isLoading ? 'Loading…' : error ?? 'Trash is empty.'}
+            {isLoading ? 'Loading…' : (error ?? 'Trash is empty.')}
           </Text>
         </ScrollView>
       </View>

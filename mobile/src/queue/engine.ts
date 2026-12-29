@@ -15,10 +15,7 @@ import {
   classifyReachabilityFailure,
   type InstanceReachabilityTracker,
 } from '../sync/reachability';
-import {
-  createSystemSyncClock,
-  type SyncTimerHandle,
-} from '../sync/types';
+import { createSystemSyncClock, type SyncTimerHandle } from '../sync/types';
 import type {
   CancelPendingChangeResult,
   EnqueuePendingActionInput,
@@ -114,10 +111,7 @@ export interface PendingChangesEngine {
    * Resets a single queued item (`failed`, `conflict`, `waiting_user`, or waiting
    * retry) back to `pending` with optional `ifMatch`/`payload` overrides and triggers drain.
    */
-  retryItem(
-    id: string,
-    overrides?: RetryPendingItemOverrides,
-  ): Promise<PendingChangeRecord | null>;
+  retryItem(id: string, overrides?: RetryPendingItemOverrides): Promise<PendingChangeRecord | null>;
   /**
    * Resets stuck (`failed`, `waiting_user`, and optionally `conflict`) and
    * backoff-waiting items back to `pending` and triggers drain.
@@ -346,7 +340,9 @@ export function createPendingChangesEngine(
     };
   }
 
-  function emitSnapshot(items: readonly PendingChangeRecord[] = itemsCache): PendingChangesSnapshot {
+  function emitSnapshot(
+    items: readonly PendingChangeRecord[] = itemsCache,
+  ): PendingChangesSnapshot {
     itemsCache = items;
     const next = buildSnapshot(items);
     snapshot = next;
@@ -632,7 +628,13 @@ export function createPendingChangesEngine(
         // concurrent discardItem()/cancelItem() that completed before this worker
         // launched can never send a cancelled mutation over the network.
         const stillPresent = await durableStore.getPendingChangeById(record.id);
-        if (!stillPresent || signal.aborted || !started || haltedState !== null || isDiscarding(record.id)) {
+        if (
+          !stillPresent ||
+          signal.aborted ||
+          !started ||
+          haltedState !== null ||
+          isDiscarding(record.id)
+        ) {
           if (stillPresent && !isDiscarding(record.id)) {
             await resetRowToPendingSafe(record.id);
           }
@@ -760,12 +762,7 @@ export function createPendingChangesEngine(
           lastDrainAt = nowIso;
           if (removed && cacheStore && rule.onSuccessCache) {
             try {
-              await rule.onSuccessCache(
-                cacheStore,
-                record,
-                outcome.data,
-                outcome.etag ?? null,
-              );
+              await rule.onSuccessCache(cacheStore, record, outcome.data, outcome.etag ?? null);
             } catch {
               // Cache is disposable/rebuildable (ADR-0036); never fail or re-queue a
               // server-committed mutation because a cache projection threw.
@@ -1036,12 +1033,7 @@ export function createPendingChangesEngine(
       unsubscribeReachability = reachability.subscribe((next) => {
         const previous = lastReachabilityStatus;
         lastReachabilityStatus = next.status;
-        if (
-          started &&
-          haltedState === null &&
-          next.status === 'online' &&
-          previous !== 'online'
-        ) {
+        if (started && haltedState === null && next.status === 'online' && previous !== 'online') {
           scheduleDrain({ ignoreBackoff: true });
         }
       });
@@ -1204,9 +1196,7 @@ export function createPendingChangesEngine(
     return updated;
   }
 
-  async function retryAll(
-    retryOptions: RetryAllPendingChangesOptions = {},
-  ): Promise<number> {
+  async function retryAll(retryOptions: RetryAllPendingChangesOptions = {}): Promise<number> {
     const includeConflicts = retryOptions.includeConflicts === true;
     const items = await durableStore.listPendingChanges();
     const nowIso = clock.nowIso();

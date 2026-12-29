@@ -1,7 +1,15 @@
 import type { components, OutpostApiClient } from '@outpost/api-client';
 import { AlertTriangle, Code2, FileText, WifiOff } from 'lucide-react-native';
 import { useQuery } from '@tanstack/react-query';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { AppState, Pressable, StyleSheet, View } from 'react-native';
 
 import { useOptionalMobileRuntime } from '@/core';
@@ -139,7 +147,9 @@ async function fetchNoteDocument(apiClient: OutpostApiClient, id: string): Promi
   const res = await apiClient.GET('/api/v1/notes/{id}', { params: { path: { id } } });
   if (!res.data) {
     if (res.response.status === 413) {
-      throw new Error('This file is too large to edit on a phone. Share it to another app to open it.');
+      throw new Error(
+        'This file is too large to edit on a phone. Share it to another app to open it.',
+      );
     }
     throw new Error(`Couldn’t open this file (HTTP ${res.response.status}).`);
   }
@@ -186,7 +196,10 @@ async function loadMarkdown(
   // Offline: read the `Available Offline` (or cached) copy. Only allow editing when
   // the cached bytes carry their own matching version ETag and are not truncated, so
   // stale bytes are never paired with a newer listing ETag or truncated >10 MiB.
-  const text = await loadDriveText(env, item, { isOffline: true, maxPreviewBytes: OFFLINE_MARKDOWN_MAX_BYTES });
+  const text = await loadDriveText(env, item, {
+    isOffline: true,
+    maxPreviewBytes: OFFLINE_MARKDOWN_MAX_BYTES,
+  });
   const bytesEtag = text.contentEtag?.trim() || null;
   const editableOffline = canQueueOfflineEdit && Boolean(bytesEtag) && !text.truncated;
   return {
@@ -260,7 +273,10 @@ export function MarkdownFilePreview({
   const editorRef = useRef<MarkdownEditorSheetHandle>(null);
   const [mode, setMode] = useState<EditorMode>('styled');
   // After Reload latest, the editor shows the stored version (bumping `revision` reloads it).
-  const [editorDoc, setEditorDoc] = useState<{ readonly content: string; readonly revision: number } | null>(null);
+  const [editorDoc, setEditorDoc] = useState<{
+    readonly content: string;
+    readonly revision: number;
+  } | null>(null);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [conflictHidden, setConflictHidden] = useState(false);
   const [closeNotice, setCloseNotice] = useState<string | null>(null);
@@ -308,8 +324,10 @@ export function MarkdownFilePreview({
     // offers Try again, so Reload / Overwrite never act on a version that never loaded.
     setConflict({ latest: null, etag: null, error: null, busy: false });
     fetchNoteDocument(apiClient, item.id).then(
-      (latest) => setConflict({ latest: latest.content, etag: latest.etag, error: null, busy: false }),
-      (error: unknown) => setConflict({ latest: null, etag: null, error: describePreviewError(error), busy: false }),
+      (latest) =>
+        setConflict({ latest: latest.content, etag: latest.etag, error: null, busy: false }),
+      (error: unknown) =>
+        setConflict({ latest: null, etag: null, error: describePreviewError(error), busy: false }),
     );
   }, [apiClient, item.id]);
   const getLoadLatest = useLiveRefGetter(loadLatest);
@@ -378,12 +396,19 @@ export function MarkdownFilePreview({
           openConflict();
           return { ok: false, conflict: true };
         }
-        return { ok: false, conflict: false, message: `Couldn’t save (HTTP ${res.response.status}).` };
+        return {
+          ok: false,
+          conflict: false,
+          message: `Couldn’t save (HTTP ${res.response.status}).`,
+        };
       },
     });
   }, [getLiveSaveDeps, getLoadLatest, item.id, item.name, loaded]);
 
-  const subscribe = useCallback((listener: () => void) => (autosave ? autosave.subscribe(listener) : () => undefined), [autosave]);
+  const subscribe = useCallback(
+    (listener: () => void) => (autosave ? autosave.subscribe(listener) : () => undefined),
+    [autosave],
+  );
   const getSnapshot = useCallback(() => autosave?.snapshot() ?? null, [autosave]);
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const conflictOpen = snapshot?.status === 'conflict';
@@ -478,7 +503,10 @@ export function MarkdownFilePreview({
   const attachParentId = loaded?.parentId ?? null;
   const attachNoteFolderId = loaded?.noteFolderId ?? null;
   const attachTarget = useMemo<MarkdownAttachTarget | undefined>(
-    () => (loaded && !loaded.readOnly ? { parentId: attachParentId, noteFolderId: attachNoteFolderId } : undefined),
+    () =>
+      loaded && !loaded.readOnly
+        ? { parentId: attachParentId, noteFolderId: attachNoteFolderId }
+        : undefined,
     [attachNoteFolderId, attachParentId, loaded],
   );
 
@@ -503,7 +531,9 @@ export function MarkdownFilePreview({
     if (result.status === 'conflict') {
       setConflictHidden(false);
     } else if (result.status === 'failed') {
-      setCloseNotice(`Couldn’t save your changes${result.error ? `: ${result.error}` : '.'} Close again to discard them.`);
+      setCloseNotice(
+        `Couldn’t save your changes${result.error ? `: ${result.error}` : '.'} Close again to discard them.`,
+      );
     }
     return false;
   }, [autosave, closeNotice, saveNow]);
@@ -545,7 +575,8 @@ export function MarkdownFilePreview({
     [close, embedded, saveNow],
   );
   const openAttachmentOutside = useCallback(
-    (id: string, name: string) => openLinkOutside(`outpost-item://file/${encodeURIComponent(id)}`, name),
+    (id: string, name: string) =>
+      openLinkOutside(`outpost-item://file/${encodeURIComponent(id)}`, name),
     [openLinkOutside],
   );
 
@@ -561,13 +592,22 @@ export function MarkdownFilePreview({
     return {
       ...itemActions,
       ...(itemActions.onRename
-        ? { onRename: (target: DriveItem) => void saveNow().finally(() => itemActions.onRename?.(target)) }
+        ? {
+            onRename: (target: DriveItem) =>
+              void saveNow().finally(() => itemActions.onRename?.(target)),
+          }
         : {}),
       ...(itemActions.onMove
-        ? { onMove: (target: DriveItem) => void saveNow().finally(() => itemActions.onMove?.(target)) }
+        ? {
+            onMove: (target: DriveItem) =>
+              void saveNow().finally(() => itemActions.onMove?.(target)),
+          }
         : {}),
       ...(itemActions.onCopy
-        ? { onCopy: (target: DriveItem) => void saveNow().finally(() => itemActions.onCopy?.(target)) }
+        ? {
+            onCopy: (target: DriveItem) =>
+              void saveNow().finally(() => itemActions.onCopy?.(target)),
+          }
         : {}),
       ...(itemActions.onTrash
         ? {
@@ -591,7 +631,10 @@ export function MarkdownFilePreview({
   const reloadLatest = () => {
     if (!autosave || !conflict?.etag || conflict.latest === null) return;
     autosave.reloadLatest(conflict.latest, conflict.etag);
-    setEditorDoc((prev) => ({ content: conflict.latest ?? '', revision: (prev?.revision ?? 0) + 1 }));
+    setEditorDoc((prev) => ({
+      content: conflict.latest ?? '',
+      revision: (prev?.revision ?? 0) + 1,
+    }));
     setConflict(null);
   };
 
@@ -615,7 +658,11 @@ export function MarkdownFilePreview({
           onPress={() => setConflictHidden(false)}
           accessibilityRole="button"
           accessibilityLabel="Compare versions"
-          style={({ pressed }) => [styles.iconButton, { borderRadius: radii.sm }, pressed && { backgroundColor: colors.bgHover }]}
+          style={({ pressed }) => [
+            styles.iconButton,
+            { borderRadius: radii.sm },
+            pressed && { backgroundColor: colors.bgHover },
+          ]}
         >
           <AlertTriangle size={20} color={colors.statusWarn} />
         </Pressable>
@@ -629,9 +676,17 @@ export function MarkdownFilePreview({
         }}
         accessibilityRole="button"
         accessibilityLabel={mode === 'styled' ? 'Show Markdown source' : 'Show formatted text'}
-        style={({ pressed }) => [styles.iconButton, { borderRadius: radii.sm }, pressed && { backgroundColor: colors.bgHover }]}
+        style={({ pressed }) => [
+          styles.iconButton,
+          { borderRadius: radii.sm },
+          pressed && { backgroundColor: colors.bgHover },
+        ]}
       >
-        {mode === 'styled' ? <Code2 size={20} color={colors.textPrimary} /> : <FileText size={20} color={colors.textPrimary} />}
+        {mode === 'styled' ? (
+          <Code2 size={20} color={colors.textPrimary} />
+        ) : (
+          <FileText size={20} color={colors.textPrimary} />
+        )}
       </Pressable>
     </>
   ) : null;
@@ -642,7 +697,9 @@ export function MarkdownFilePreview({
     body = (
       <PreviewMessage
         testID="drive-md-error"
-        icon={offline ? <WifiOff size={44} color={colors.textMuted} strokeWidth={1.4} /> : undefined}
+        icon={
+          offline ? <WifiOff size={44} color={colors.textMuted} strokeWidth={1.4} /> : undefined
+        }
         title={offline ? 'Not saved on this device' : 'Couldn’t open this file'}
         detail={describePreviewError(doc.error)}
         actions={
@@ -695,7 +752,11 @@ export function MarkdownFilePreview({
   return (
     <PreviewFrame
       item={item}
-      subtitle={loaded ? describeSaveStatus(snapshot, loaded.readOnly, savedOfflineQueued || isOffline) : null}
+      subtitle={
+        loaded
+          ? describeSaveStatus(snapshot, loaded.readOnly, savedOfflineQueued || isOffline)
+          : null
+      }
       onClose={() => void close()}
       onOpenDetails={onOpenDetails}
       onShare={shareMarkdown}
@@ -705,7 +766,9 @@ export function MarkdownFilePreview({
       isOffline={isOffline}
       isAvailableOffline={isAvailableOffline}
       itemActions={wrappedItemActions}
-      notice={closeNotice ?? share.notice ?? (snapshot?.status === 'failed' ? snapshot.error : null)}
+      notice={
+        closeNotice ?? share.notice ?? (snapshot?.status === 'failed' ? snapshot.error : null)
+      }
       toolbarActions={toolbarActions}
       embedded={embedded}
       testID="drive-md-preview"

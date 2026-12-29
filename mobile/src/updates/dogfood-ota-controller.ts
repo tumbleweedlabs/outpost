@@ -462,7 +462,7 @@ export function createDogfoodOtaController(
         const nextPendingGitSha = fetchedRollback
           ? null
           : (extractGitShaFromManifest(fetchResult.manifest) ??
-              extractGitShaFromManifest(checkResult.manifest));
+            extractGitShaFromManifest(checkResult.manifest));
         const nextDismissKey = pendingDismissKey(nextPendingUpdateId, fetchedRollback);
         const stillDismissed = dismissedPendingKey === nextDismissKey;
         hasPendingUpdate = true;
@@ -510,10 +510,7 @@ export function createDogfoodOtaController(
     if (disposed || !hasPendingUpdate) {
       return;
     }
-    dismissedPendingKey = pendingDismissKey(
-      snapshot.pendingUpdateId,
-      snapshot.isRollbackPending,
-    );
+    dismissedPendingKey = pendingDismissKey(snapshot.pendingUpdateId, snapshot.isRollbackPending);
     emitSnapshot({ isDismissed: true });
   }
 

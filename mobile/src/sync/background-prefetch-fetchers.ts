@@ -111,7 +111,8 @@ export function createBackgroundPrefetchFetchers(
       }
       const tags = [c, ...rest].filter((tag): tag is string => typeof tag === 'string');
       const view = a as 'all' | 'today' | 'upcoming';
-      return (signal) => fetchTasksForView(apiClient, { view, timezone: b, tags, signal, cacheStore });
+      return (signal) =>
+        fetchTasksForView(apiClient, { view, timezone: b, tags, signal, cacheStore });
     }
 
     return null;
@@ -276,11 +277,7 @@ export interface CreateMailBackgroundPrefetchRunnerDeps {
   readonly cacheStore: CacheStore;
   readonly queryClient?: QueryClient;
   readonly instanceUrl?: string | null;
-  readonly getAccessToken?: () =>
-    | Promise<string | null | undefined>
-    | string
-    | null
-    | undefined;
+  readonly getAccessToken?: () => Promise<string | null | undefined> | string | null | undefined;
   readonly fetchImpl?: typeof fetch;
   readonly protocolRevision?: number;
   readonly capabilities?: CapabilitySource;

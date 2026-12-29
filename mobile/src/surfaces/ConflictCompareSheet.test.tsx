@@ -63,9 +63,9 @@ describe('ConflictCompareSheet', () => {
     expect(screen.getByTestId('md-conflict-remote')).toHaveTextContent(/# Remote heading/);
     expect(screen.getByTestId('md-conflict-local')).toHaveTextContent(/Your draft/);
     expect(screen.getByTestId('md-conflict-local')).toHaveTextContent(/# Local draft/);
-    expect(StyleSheet.flatten(screen.getByTestId('md-conflict-versions').props.style).flexDirection).toBe(
-      'column',
-    );
+    expect(
+      StyleSheet.flatten(screen.getByTestId('md-conflict-versions').props.style).flexDirection,
+    ).toBe('column');
 
     await fireEvent.press(screen.getByTestId('md-conflict-reload'));
     await fireEvent.press(screen.getByTestId('md-conflict-overwrite'));

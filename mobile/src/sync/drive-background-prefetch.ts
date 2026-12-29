@@ -1,11 +1,7 @@
 import { parseLatestSeq, type OutpostApiClient } from '@outpost/api-client';
 import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
 
-import {
-  MOBILE_CAPABILITIES,
-  hasCapability,
-  type CapabilitySource,
-} from '../auth/capabilities';
+import { MOBILE_CAPABILITIES, hasCapability, type CapabilitySource } from '../auth/capabilities';
 import type { DriveItem, DriveListing } from '../screens/drive/drive-logic';
 import {
   DRIVE_RECURSIVE_DEFAULT_LIMIT,
@@ -602,9 +598,7 @@ async function runDriveBackgroundPrefetchSerialized(
     } else {
       itemsCached += filtered.length;
     }
-    const ftsRes = await diskFullGuard.run(() =>
-      upsertDriveItemsFromListing(cacheStore, filtered),
-    );
+    const ftsRes = await diskFullGuard.run(() => upsertDriveItemsFromListing(cacheStore, filtered));
     return ftsRes.ok;
   };
 
@@ -807,7 +801,12 @@ async function runDriveBackgroundPrefetchSerialized(
       },
     );
 
-    if (!folderPathChanged && !targetFetchFailed && !signal?.aborted && !diskFullGuard.isDiskFull()) {
+    if (
+      !folderPathChanged &&
+      !targetFetchFailed &&
+      !signal?.aborted &&
+      !diskFullGuard.isDiskFull()
+    ) {
       if (fetchedTargets.length > 0) {
         if (!(await persistBatch(fetchedTargets))) {
           return makeResult(true);

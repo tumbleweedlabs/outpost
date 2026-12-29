@@ -1,12 +1,6 @@
 import { Lock } from 'lucide-react-native';
 import React, { useCallback, useEffect, useSyncExternalStore } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useOptionalCoreRuntime } from '../core/root-providers';
@@ -21,10 +15,7 @@ import {
   type AppLockController,
   type AppLockSnapshot,
 } from './app-lock';
-import {
-  AppLockOverlayContext,
-  useAppLockOverlayActive,
-} from './app-lock-overlay-context';
+import { AppLockOverlayContext, useAppLockOverlayActive } from './app-lock-overlay-context';
 
 export { useAppLockOverlayActive };
 
@@ -93,10 +84,7 @@ export function AppLockGate({
     (listener: () => void) => appStateSource.subscribe(() => listener()),
     [appStateSource],
   );
-  const getAppState = useCallback(
-    () => appStateSource.getCurrentState(),
-    [appStateSource],
-  );
+  const getAppState = useCallback(() => appStateSource.getCurrentState(), [appStateSource]);
   const appState = useSyncExternalStore(subscribeAppState, getAppState, getAppState);
 
   useEffect(() => {

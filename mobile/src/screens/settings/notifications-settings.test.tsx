@@ -26,9 +26,7 @@ import type { MeCapabilities } from '@/settings/me-capabilities';
 import { ThemeProvider, type ModePreference, type PaletteId } from '@/theme';
 
 import { createMemoryOutpostPushBridge } from '../../../modules/outpost-push/src';
-import {
-  APPEARANCE_PREFERENCES_QUERY_KEY,
-} from './appearance-sync';
+import { APPEARANCE_PREFERENCES_QUERY_KEY } from './appearance-sync';
 import {
   buildNotificationPreferencePatchBody,
   classifyNotificationPermissionSnapshot,
@@ -287,9 +285,7 @@ describe('Settings -> NotificationsSettingsScreen', () => {
     );
     expect(screen.queryByTestId('notifications-admin-guidance')).toBeNull();
     await fireEvent.press(screen.getByTestId('notifications-fix-instance-push'));
-    expect(screen.getByTestId('notifications-admin-guidance')).toHaveTextContent(
-      /Admin → General/,
-    );
+    expect(screen.getByTestId('notifications-admin-guidance')).toHaveTextContent(/Admin → General/);
     expect(screen.getByTestId('notifications-category-mail')).toHaveTextContent(
       /never polls mail in the background/i,
     );
@@ -688,7 +684,8 @@ function createFakePushManager(
     emit({
       osPermission: 'granted',
       osNotificationsEnabled: true,
-      registrationState: snapshot.instancePushStatus === 'enabled' ? 'active' : snapshot.registrationState,
+      registrationState:
+        snapshot.instancePushStatus === 'enabled' ? 'active' : snapshot.registrationState,
       remotePushCoverage: snapshot.instancePushStatus === 'enabled' ? 'active' : 'inactive',
       remotePushActive: snapshot.instancePushStatus === 'enabled',
     });
@@ -721,13 +718,17 @@ function createFakePushManager(
     return emit({
       deviceEnabled: enabled,
       remotePushCoverage:
-        enabled && snapshot.instancePushStatus === 'enabled' && snapshot.registrationState === 'active'
+        enabled &&
+        snapshot.instancePushStatus === 'enabled' &&
+        snapshot.registrationState === 'active'
           ? 'active'
           : snapshot.instancePushStatus === 'enabled'
             ? 'unknown'
             : 'inactive',
       remotePushActive:
-        enabled && snapshot.instancePushStatus === 'enabled' && snapshot.registrationState === 'active',
+        enabled &&
+        snapshot.instancePushStatus === 'enabled' &&
+        snapshot.registrationState === 'active',
     });
   });
 
@@ -931,8 +932,7 @@ function createLiveMockApiClient(options?: {
       webPush: options?.webPushEnabled ?? true,
     });
 
-  let remaining412Failures =
-    options?.failPatch412Count ?? (options?.failNextPatchWith412 ? 1 : 0);
+  let remaining412Failures = options?.failPatch412Count ?? (options?.failNextPatchWith412 ? 1 : 0);
   const mobilePushEnabled = options?.mobilePushEnabled ?? true;
   const mobilePushRevoked = options?.mobilePushRevoked ?? false;
   const webPushEnabled = options?.webPushEnabled ?? true;
@@ -1090,27 +1090,19 @@ function createLiveMockApiClient(options?: {
     },
   );
 
-  const DELETE = jest.fn(
-    async (
-      path: string,
-      init?: { params?: { path?: { id?: string } } },
-    ) => {
-      const id = init?.params?.path?.id;
-      if (
-        path === '/api/v1/push/mobile/devices/{id}' ||
-        path === '/api/v1/push/subscriptions/{id}'
-      ) {
-        devices = devices.filter((d) => d.id !== id);
-        return {
-          response: { ok: true, status: 204, headers: makeHeaders() },
-        };
-      }
+  const DELETE = jest.fn(async (path: string, init?: { params?: { path?: { id?: string } } }) => {
+    const id = init?.params?.path?.id;
+    if (path === '/api/v1/push/mobile/devices/{id}' || path === '/api/v1/push/subscriptions/{id}') {
+      devices = devices.filter((d) => d.id !== id);
       return {
-        response: { ok: false, status: 404, headers: makeHeaders() },
-        error: { title: 'Not Found' },
+        response: { ok: true, status: 204, headers: makeHeaders() },
       };
-    },
-  );
+    }
+    return {
+      response: { ok: false, status: 404, headers: makeHeaders() },
+      error: { title: 'Not Found' },
+    };
+  });
 
   return {
     apiClient: { GET, PATCH, DELETE } as unknown as OutpostApiClient,
@@ -1459,10 +1451,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
     await render(
       <Wrapper>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </Wrapper>,
     );
 
@@ -1510,10 +1499,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
     await render(
       <Wrapper>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </Wrapper>,
     );
 
@@ -1562,10 +1548,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
     await render(
       <Wrapper>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </Wrapper>,
     );
 
@@ -1592,15 +1575,13 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
     });
 
     // Regression guard: fresh JSON objects from /api/v1/me/capabilities must never loop fetches.
-    expect(
-      mock.GET.mock.calls.filter(([path]) => path === '/api/v1/me/capabilities'),
-    ).toHaveLength(1);
-    expect(
-      mock.GET.mock.calls.filter(([path]) => path === '/api/v1/me/preferences'),
-    ).toHaveLength(1);
-    expect(
-      mock.GET.mock.calls.filter(([path]) => path === '/api/v1/push/devices'),
-    ).toHaveLength(1);
+    expect(mock.GET.mock.calls.filter(([path]) => path === '/api/v1/me/capabilities')).toHaveLength(
+      1,
+    );
+    expect(mock.GET.mock.calls.filter(([path]) => path === '/api/v1/me/preferences')).toHaveLength(
+      1,
+    );
+    expect(mock.GET.mock.calls.filter(([path]) => path === '/api/v1/push/devices')).toHaveLength(1);
 
     // Toggle Follow-up reminders ON -> chains ETag ("prefs-v2").
     await fireEvent(
@@ -1650,10 +1631,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
     const view = await render(
       <WrapperAllOff>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </WrapperAllOff>,
     );
 
@@ -1714,10 +1692,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
     await render(
       <WrapperOneOn>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </WrapperOneOn>,
     );
 
@@ -1787,10 +1762,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
     await render(
       <Wrapper>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </Wrapper>,
     );
 
@@ -1874,10 +1846,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
     await render(
       <Wrapper>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </Wrapper>,
     );
 
@@ -2001,10 +1970,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
     const view = await render(
       <Wrapper>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </Wrapper>,
     );
 
@@ -2053,25 +2019,23 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
     });
     const conflictView = await render(
       <ConflictWrapper>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </ConflictWrapper>,
     );
     await waitFor(() => {
-      expect(
-        screen.getByTestId('notifications-badge-mode-dot').props.accessibilityState,
-      ).toEqual({ selected: true, disabled: false });
+      expect(screen.getByTestId('notifications-badge-mode-dot').props.accessibilityState).toEqual({
+        selected: true,
+        disabled: false,
+      });
     });
     await fireEvent.press(screen.getByTestId('notifications-badge-mode-off'));
     await waitFor(() => {
       expect(screen.getByTestId('notifications-error-banner')).toHaveTextContent(
         /changed in another session/i,
       );
-      expect(
-        screen.getByTestId('notifications-badge-mode-count').props.accessibilityState,
-      ).toEqual({ selected: true, disabled: false });
+      expect(screen.getByTestId('notifications-badge-mode-count').props.accessibilityState).toEqual(
+        { selected: true, disabled: false },
+      );
     });
     await conflictView.unmount();
 
@@ -2099,10 +2063,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
     await render(
       <RevokedWrapper>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </RevokedWrapper>,
     );
 
@@ -2143,10 +2104,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
     const view = await render(
       <Wrapper>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </Wrapper>,
     );
 
@@ -2202,10 +2160,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
     await render(
       <DisabledWrapper>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </DisabledWrapper>,
     );
 
@@ -2325,10 +2280,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
     await render(
       <Wrapper>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </Wrapper>,
     );
 
@@ -2390,10 +2342,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
     const view = await render(
       <Wrapper>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </Wrapper>,
     );
 
@@ -2422,15 +2371,15 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
     expect(screen.queryByTestId('notifications-fix-instance-push')).toBeNull();
 
     // OS permission action remains enabled offline; category switches report disabled accessibilityState.
-    expect(
-      screen.getByTestId('notifications-fix-os-permission').props.accessibilityState,
-    ).toEqual({ disabled: false });
+    expect(screen.getByTestId('notifications-fix-os-permission').props.accessibilityState).toEqual({
+      disabled: false,
+    });
     expect(
       screen.getByTestId('notifications-category-switch-mail').props.accessibilityState,
     ).toEqual({ disabled: true });
-    expect(
-      screen.getByTestId('notifications-refresh-devices').props.accessibilityState,
-    ).toEqual({ disabled: false });
+    expect(screen.getByTestId('notifications-refresh-devices').props.accessibilityState).toEqual({
+      disabled: false,
+    });
 
     await view.unmount();
 
@@ -2450,10 +2399,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
     await render(
       <ProxyWrapper>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </ProxyWrapper>,
     );
 
@@ -2495,10 +2441,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
     const view = await render(
       <Wrapper>
-        <NotificationsSettingsScreen
-          nowMs={FIXED_NOW_MS}
-          permissionsAdapter={perms.adapter}
-        />
+        <NotificationsSettingsScreen nowMs={FIXED_NOW_MS} permissionsAdapter={perms.adapter} />
       </Wrapper>,
     );
 
@@ -2824,10 +2767,7 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
 
       const view = await render(
         <Wrapper>
-          <NotificationsSettingsScreen
-            platform="android"
-            permissionsAdapter={perms.adapter}
-          />
+          <NotificationsSettingsScreen platform="android" permissionsAdapter={perms.adapter} />
         </Wrapper>,
       );
 
@@ -3358,8 +3298,12 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
     // Browser and healthy mobile devices render zero attention pills.
     expect(screen.queryByTestId('notifications-device-pill-paused-dev_browser')).toBeNull();
     expect(screen.queryByTestId('notifications-device-pill-pending-dev_healthy')).toBeNull();
-    expect(screen.queryByTestId('notifications-device-pill-needs_reregister-dev_healthy')).toBeNull();
-    expect(screen.queryByTestId('notifications-device-pill-system_alerts_off-dev_healthy')).toBeNull();
+    expect(
+      screen.queryByTestId('notifications-device-pill-needs_reregister-dev_healthy'),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId('notifications-device-pill-system_alerts_off-dev_healthy'),
+    ).toBeNull();
     expect(screen.queryByTestId('notifications-device-pill-paused-dev_healthy')).toBeNull();
 
     // Pending pill -> yellow warning border & text.
@@ -3403,7 +3347,9 @@ describe('Settings -> NotificationsSettingsScreen (live wiring #1184)', () => {
       screen.getByTestId('notifications-device-pill-needs_reregister-dev_paused_reregister_os_off'),
     ).toHaveTextContent('Needs re-register');
     expect(
-      screen.getByTestId('notifications-device-pill-system_alerts_off-dev_paused_reregister_os_off'),
+      screen.getByTestId(
+        'notifications-device-pill-system_alerts_off-dev_paused_reregister_os_off',
+      ),
     ).toHaveTextContent('System alerts off');
     expect(
       screen.getByTestId('notifications-device-pill-paused-dev_paused_reregister_os_off'),

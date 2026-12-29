@@ -175,40 +175,49 @@ describe('Drive folder-tree snapshot publisher (#1241)', () => {
     await publisher.recordLastUsedFolderId(scope, 'fld_sub');
 
     const apiClient = {
-      GET: jest.fn(async (_path: string, opts?: { params?: { query?: { parent_id?: string } } }) => {
-        const parentId = opts?.params?.query?.parent_id ?? null;
-        if (parentId === null) {
+      GET: jest.fn(
+        async (_path: string, opts?: { params?: { query?: { parent_id?: string } } }) => {
+          const parentId = opts?.params?.query?.parent_id ?? null;
+          if (parentId === null) {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  makeFolderItem({
+                    id: 'fld_root1',
+                    name: 'Projects',
+                    parent_id: null,
+                    path: '/Projects',
+                  }),
+                ],
+                has_more: false,
+                next_cursor: null,
+              },
+            };
+          }
+          if (parentId === 'fld_root1') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  makeFolderItem({
+                    id: 'fld_sub',
+                    name: 'Wave 5',
+                    parent_id: 'fld_root1',
+                    path: '/Projects/Wave 5',
+                  }),
+                ],
+                has_more: false,
+                next_cursor: null,
+              },
+            };
+          }
           return {
             response: new Response(null, { status: 200 }),
-            data: {
-              items: [makeFolderItem({ id: 'fld_root1', name: 'Projects', parent_id: null, path: '/Projects' })],
-              has_more: false,
-              next_cursor: null,
-            },
+            data: { items: [], has_more: false, next_cursor: null },
           };
-        }
-        if (parentId === 'fld_root1') {
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              items: [
-                makeFolderItem({
-                  id: 'fld_sub',
-                  name: 'Wave 5',
-                  parent_id: 'fld_root1',
-                  path: '/Projects/Wave 5',
-                }),
-              ],
-              has_more: false,
-              next_cursor: null,
-            },
-          };
-        }
-        return {
-          response: new Response(null, { status: 200 }),
-          data: { items: [], has_more: false, next_cursor: null },
-        };
-      }),
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     const refreshed = await publisher.refreshFromApi(scope, apiClient);
@@ -238,38 +247,43 @@ describe('Drive folder-tree snapshot publisher (#1241)', () => {
     });
 
     const apiClient = {
-      GET: jest.fn(async (_path: string, opts?: { params?: { query?: { parent_id?: string } } }) => {
-        const parentId = opts?.params?.query?.parent_id ?? null;
-        if (parentId === null) {
-          rootRefreshStarts += 1;
-          inFlightRootRefreshes += 1;
-          maxConcurrentRootRefreshes = Math.max(maxConcurrentRootRefreshes, inFlightRootRefreshes);
-          const runNumber = rootRefreshStarts;
-          if (runNumber === 1) {
-            await firstRootGate;
+      GET: jest.fn(
+        async (_path: string, opts?: { params?: { query?: { parent_id?: string } } }) => {
+          const parentId = opts?.params?.query?.parent_id ?? null;
+          if (parentId === null) {
+            rootRefreshStarts += 1;
+            inFlightRootRefreshes += 1;
+            maxConcurrentRootRefreshes = Math.max(
+              maxConcurrentRootRefreshes,
+              inFlightRootRefreshes,
+            );
+            const runNumber = rootRefreshStarts;
+            if (runNumber === 1) {
+              await firstRootGate;
+            }
+            inFlightRootRefreshes -= 1;
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  makeFolderItem({
+                    id: `fld_run_${runNumber}`,
+                    name: `Run ${runNumber}`,
+                    parent_id: null,
+                    path: `/Run ${runNumber}`,
+                  }),
+                ],
+                has_more: false,
+                next_cursor: null,
+              },
+            };
           }
-          inFlightRootRefreshes -= 1;
           return {
             response: new Response(null, { status: 200 }),
-            data: {
-              items: [
-                makeFolderItem({
-                  id: `fld_run_${runNumber}`,
-                  name: `Run ${runNumber}`,
-                  parent_id: null,
-                  path: `/Run ${runNumber}`,
-                }),
-              ],
-              has_more: false,
-              next_cursor: null,
-            },
+            data: { items: [], has_more: false, next_cursor: null },
           };
-        }
-        return {
-          response: new Response(null, { status: 200 }),
-          data: { items: [], has_more: false, next_cursor: null },
-        };
-      }),
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     const calls = Array.from({ length: 20 }, () => publisher.refreshFromApi(scope, apiClient));
@@ -305,23 +319,28 @@ describe('Drive folder-tree snapshot publisher (#1241)', () => {
       { mode: 'replace' },
     );
 
-    const apiGet = jest.fn(async (_path: string, opts?: { signal?: AbortSignal; params?: { query?: { parent_id?: string } } }) => {
-      if (opts?.signal?.aborted) {
-        const err = new Error('aborted');
-        err.name = 'AbortError';
-        throw err;
-      }
-      return {
-        response: new Response(null, { status: 200 }),
-        data: {
-          items: opts?.params?.query?.parent_id
-            ? []
-            : [makeFolderItem({ id: 'fld_fresh', name: 'Fresh' })],
-          has_more: false,
-          next_cursor: null,
-        },
-      };
-    });
+    const apiGet = jest.fn(
+      async (
+        _path: string,
+        opts?: { signal?: AbortSignal; params?: { query?: { parent_id?: string } } },
+      ) => {
+        if (opts?.signal?.aborted) {
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          throw err;
+        }
+        return {
+          response: new Response(null, { status: 200 }),
+          data: {
+            items: opts?.params?.query?.parent_id
+              ? []
+              : [makeFolderItem({ id: 'fld_fresh', name: 'Fresh' })],
+            has_more: false,
+            next_cursor: null,
+          },
+        };
+      },
+    );
     const apiClient = { GET: apiGet } as unknown as OutpostApiClient;
 
     // 1. Pre-aborted signal makes zero API calls and leaves existing snapshot intact.
@@ -331,7 +350,9 @@ describe('Drive folder-tree snapshot publisher (#1241)', () => {
       publisher.refreshFromApi(scope, apiClient, { signal: preAborted.signal }),
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(apiGet).not.toHaveBeenCalled();
-    expect((await bridge.getSharedDriveFolders!())?.folders.map((f) => f.id)).toEqual(['fld_existing']);
+    expect((await bridge.getSharedDriveFolders!())?.folders.map((f) => f.id)).toEqual([
+      'fld_existing',
+    ]);
 
     // 2. Aborting sole in-flight caller aborts the underlying request and leaves existing snapshot intact.
     let sawSignal: AbortSignal | undefined;
@@ -356,12 +377,16 @@ describe('Drive folder-tree snapshot publisher (#1241)', () => {
     } as unknown as OutpostApiClient;
 
     const soleController = new AbortController();
-    const solePromise = publisher.refreshFromApi(scope, slowClient, { signal: soleController.signal });
+    const solePromise = publisher.refreshFromApi(scope, slowClient, {
+      signal: soleController.signal,
+    });
     soleController.abort();
     expect(sawSignal?.aborted).toBe(true);
     releaseHold();
     await expect(solePromise).rejects.toMatchObject({ name: 'AbortError' });
-    expect((await bridge.getSharedDriveFolders!())?.folders.map((f) => f.id)).toEqual(['fld_existing']);
+    expect((await bridge.getSharedDriveFolders!())?.folders.map((f) => f.id)).toEqual([
+      'fld_existing',
+    ]);
 
     // 3. Aborting one trailing caller rejects only that caller while the remaining trailing caller succeeds.
     let releaseFirst!: () => void;
@@ -370,24 +395,26 @@ describe('Drive folder-tree snapshot publisher (#1241)', () => {
     });
     let runs = 0;
     const mixedClient = {
-      GET: jest.fn(async (_path: string, opts?: { params?: { query?: { parent_id?: string } } }) => {
-        if (!opts?.params?.query?.parent_id) {
-          runs += 1;
-          if (runs === 1) await firstHold;
+      GET: jest.fn(
+        async (_path: string, opts?: { params?: { query?: { parent_id?: string } } }) => {
+          if (!opts?.params?.query?.parent_id) {
+            runs += 1;
+            if (runs === 1) await firstHold;
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [makeFolderItem({ id: `fld_v${runs}`, name: `V${runs}` })],
+                has_more: false,
+                next_cursor: null,
+              },
+            };
+          }
           return {
             response: new Response(null, { status: 200 }),
-            data: {
-              items: [makeFolderItem({ id: `fld_v${runs}`, name: `V${runs}` })],
-              has_more: false,
-              next_cursor: null,
-            },
+            data: { items: [], has_more: false, next_cursor: null },
           };
-        }
-        return {
-          response: new Response(null, { status: 200 }),
-          data: { items: [], has_more: false, next_cursor: null },
-        };
-      }),
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     const first = publisher.refreshFromApi(scope, mixedClient);
@@ -415,7 +442,9 @@ describe('Drive folder-tree snapshot publisher (#1241)', () => {
         folders: [],
         updatedAt: '2026-12-22T09:50:00.000Z',
       }));
-      const publisher = { refreshFromApi } as unknown as ReturnType<typeof createDriveFolderSnapshotPublisher>;
+      const publisher = { refreshFromApi } as unknown as ReturnType<
+        typeof createDriveFolderSnapshotPublisher
+      >;
       const apiClient = {} as OutpostApiClient;
       const scope = { instanceUrl: 'https://outpost.example.com', userId: 'usr_alice' };
 

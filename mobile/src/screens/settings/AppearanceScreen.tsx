@@ -6,18 +6,9 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-nat
 
 import { useDeferAppIconSync } from '../../../modules/outpost-app-icon/src';
 import type { PreFirstPaintAppearanceStore } from '@/auth';
-import {
-  useOptionalCoreRuntime,
-  useOptionalMobileRuntime,
-  useOptionalQueryClient,
-} from '@/core';
+import { useOptionalCoreRuntime, useOptionalMobileRuntime, useOptionalQueryClient } from '@/core';
 import { useIsShellRouteActive } from '@/navigation';
-import {
-  shadowTokenToStyle,
-  SurfaceRow,
-  SurfaceSection,
-  WorkSurface,
-} from '@/surfaces';
+import { shadowTokenToStyle, SurfaceRow, SurfaceSection, WorkSurface } from '@/surfaces';
 import {
   MODE_PREFERENCE_OPTIONS,
   useTheme,
@@ -205,12 +196,7 @@ export function AppearanceScreen({
               setDesktopSurface(result.latest.desktopSurface);
               setPaletteId(result.latest.paletteId);
               setMode(result.latest.mode);
-              persistLocalAppearance(
-                result.latest.paletteId,
-                result.latest.mode,
-                false,
-                true,
-              );
+              persistLocalAppearance(result.latest.paletteId, result.latest.mode, false, true);
             }
             setSyncNotice(result.message);
             break;
@@ -300,12 +286,7 @@ export function AppearanceScreen({
       setDesktopSurface(result.appearance.desktopSurface);
       setPaletteId(result.appearance.paletteId);
       setMode(result.appearance.mode);
-      persistLocalAppearance(
-        result.appearance.paletteId,
-        result.appearance.mode,
-        false,
-        true,
-      );
+      persistLocalAppearance(result.appearance.paletteId, result.appearance.mode, false, true);
     })();
 
     return () => {
@@ -538,9 +519,7 @@ export function AppearanceScreen({
         <SurfaceSection
           title="Palette (14)"
           description={
-            syncWithAccount
-              ? 'Syncs across web and mobile.'
-              : 'Applies to this device only.'
+            syncWithAccount ? 'Syncs across web and mobile.' : 'Applies to this device only.'
           }
         >
           <PaletteSwatchGrid onSelectPalette={handleSelectPalette} />

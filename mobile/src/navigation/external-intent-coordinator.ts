@@ -105,7 +105,12 @@ export type ExternalIntentResult =
     }
   | {
       readonly status: 'ignored';
-      readonly reason: 'empty' | 'oauth_callback' | 'unrecognized_url' | 'invalid_origin' | 'disposed';
+      readonly reason:
+        | 'empty'
+        | 'oauth_callback'
+        | 'unrecognized_url'
+        | 'invalid_origin'
+        | 'disposed';
     };
 
 export interface CreateExternalIntentCoordinatorOptions {
@@ -202,7 +207,12 @@ export function isExternalIntentPath(rawPath: string): boolean {
     if (lower.startsWith(prefix)) {
       const rest = lower.slice(prefix.length);
       const action = rest.split(/[/?#]/, 1)[0] ?? '';
-      if (action === 'open' || action === 'share' || action === 'import' || action === 'subscribe') {
+      if (
+        action === 'open' ||
+        action === 'share' ||
+        action === 'import' ||
+        action === 'subscribe'
+      ) {
         return true;
       }
       return false;

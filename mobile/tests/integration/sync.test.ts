@@ -197,7 +197,9 @@ function createSignedInAuthSession(
         default:
           return {
             status: 'transient_error',
-            error: new Error(result.status === 'transient_error' ? result.message : 'No credentials'),
+            error: new Error(
+              result.status === 'transient_error' ? result.message : 'No credentials',
+            ),
           };
       }
     },
@@ -312,7 +314,8 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
         lifecycle.emit('foreground');
         const resumed = await waitForSnapshot(
           engine,
-          (s) => s.sseState === 'connected' && s.cursor !== null && BigInt(s.cursor) > cursorAfterLive,
+          (s) =>
+            s.sseState === 'connected' && s.cursor !== null && BigInt(s.cursor) > cursorAfterLive,
         );
         assert.deepEqual(requestOrder.slice(0, 4), ['catch-up', 'sse', 'catch-up', 'sse']);
         assert.equal(queryClient.getQueryState(['me', 'preferences'])?.isInvalidated, true);
@@ -497,7 +500,9 @@ describe('Mobile delta catch-up, foreground SSE, and Instance reachability again
       const serverDb = new DatabaseSync(path.join(server.dataDir, 'outpost.db'));
       try {
         serverDb
-          .prepare("UPDATE oauth_tokens SET expires_at = '2000-01-01T00:00:00.000000Z' WHERE kind = 'access'")
+          .prepare(
+            "UPDATE oauth_tokens SET expires_at = '2000-01-01T00:00:00.000000Z' WHERE kind = 'access'",
+          )
           .run();
       } finally {
         serverDb.close();

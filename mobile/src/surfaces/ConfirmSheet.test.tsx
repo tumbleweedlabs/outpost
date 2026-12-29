@@ -47,9 +47,7 @@ describe('ConfirmSheet', () => {
     expect(screen.getByTestId('empty-trash-confirm-grab-handle')).toBeTruthy();
     expect(screen.getByText('Empty Trash?')).toBeTruthy();
     expect(
-      screen.getByText(
-        'All messages in Trash will be permanently deleted. This cannot be undone.',
-      ),
+      screen.getByText('All messages in Trash will be permanently deleted. This cannot be undone.'),
     ).toBeTruthy();
 
     const confirmBtn = screen.getByTestId('empty-trash-confirm-confirm');

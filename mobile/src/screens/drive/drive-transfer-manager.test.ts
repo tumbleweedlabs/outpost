@@ -24,7 +24,11 @@ import {
   type GlobalTransportEventHandlers,
   type TransportTransferSnapshot,
 } from './drive-transfer-manager';
-import { getDriveExtensions, registerDriveExtensions, resetDriveExtensions } from './drive-extensions';
+import {
+  getDriveExtensions,
+  registerDriveExtensions,
+  resetDriveExtensions,
+} from './drive-extensions';
 import { registerBackgroundAvailableOffline } from './drive-offline-handlers';
 import type { DriveItem } from './drive-logic';
 import { createDriveAvailableOfflineController } from './drive-offline';
@@ -131,9 +135,28 @@ describe('DriveTransferManager', () => {
   });
 
   it('handles overlapping marks, delta ETag refresh, move-out cleanup, and 100 MiB cellular pause + Download now override', async () => {
-    const contents = new Map<string, { bytes: Uint8Array; etag: string; parentId: string | null; name: string }>([
-      ['itm_shared', { bytes: new TextEncoder().encode('v1-shared'), etag: '"e-shared-1"', parentId: 'fld_a', name: 'Shared.txt' }],
-      ['itm_only_a', { bytes: new TextEncoder().encode('v1-only-a'), etag: '"e-only-a-1"', parentId: 'fld_a', name: 'OnlyA.txt' }],
+    const contents = new Map<
+      string,
+      { bytes: Uint8Array; etag: string; parentId: string | null; name: string }
+    >([
+      [
+        'itm_shared',
+        {
+          bytes: new TextEncoder().encode('v1-shared'),
+          etag: '"e-shared-1"',
+          parentId: 'fld_a',
+          name: 'Shared.txt',
+        },
+      ],
+      [
+        'itm_only_a',
+        {
+          bytes: new TextEncoder().encode('v1-only-a'),
+          etag: '"e-only-a-1"',
+          parentId: 'fld_a',
+          name: 'OnlyA.txt',
+        },
+      ],
     ]);
 
     let network: NetworkKind = 'wifi';
@@ -147,7 +170,12 @@ describe('DriveTransferManager', () => {
         const items: DriveItem[] = [];
         for (const [id, entry] of contents.entries()) {
           if (entry.parentId === parentId) {
-            items.push(makeItem(id, entry.name, { parent_id: parentId ?? undefined, size_bytes: entry.bytes.byteLength }));
+            items.push(
+              makeItem(id, entry.name, {
+                parent_id: parentId ?? undefined,
+                size_bytes: entry.bytes.byteLength,
+              }),
+            );
           }
         }
         return new Response(
@@ -167,7 +195,12 @@ describe('DriveTransferManager', () => {
         const entry = contents.get(id);
         if (!entry) return new Response(JSON.stringify({ title: 'Not found' }), { status: 404 });
         return new Response(
-          JSON.stringify(makeItem(id, entry.name, { parent_id: entry.parentId ?? undefined, size_bytes: entry.bytes.byteLength })),
+          JSON.stringify(
+            makeItem(id, entry.name, {
+              parent_id: entry.parentId ?? undefined,
+              size_bytes: entry.bytes.byteLength,
+            }),
+          ),
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
       }
@@ -223,8 +256,12 @@ describe('DriveTransferManager', () => {
     });
 
     // Mark both Folder A and the file Shared.txt directly (overlapping marks).
-    await manager.markAvailableOffline(makeItem('fld_a', 'Folder A', { kind: 'folder', size_bytes: 0 }));
-    await manager.markAvailableOffline(makeItem('itm_shared', 'Shared.txt', { parent_id: 'fld_a', size_bytes: 9 }));
+    await manager.markAvailableOffline(
+      makeItem('fld_a', 'Folder A', { kind: 'folder', size_bytes: 0 }),
+    );
+    await manager.markAvailableOffline(
+      makeItem('itm_shared', 'Shared.txt', { parent_id: 'fld_a', size_bytes: 9 }),
+    );
 
     const sharedPath = path.join(storage.layout.availableOfflineDir, 'itm_shared', 'Shared.txt');
     const onlyAPath = path.join(storage.layout.availableOfflineDir, 'itm_only_a', 'OnlyA.txt');
@@ -246,8 +283,24 @@ describe('DriveTransferManager', () => {
     });
 
     await manager.syncFromDriveChanges([
-      { seq: 10, pillar: 'drive', resource_type: 'item', resource_id: 'itm_shared', parent_id: 'fld_a', op: 'upsert', etag: '"e-shared-2"' },
-      { seq: 11, pillar: 'drive', resource_type: 'item', resource_id: 'itm_only_a', parent_id: 'fld_other', op: 'upsert', etag: '"e-only-a-1"' },
+      {
+        seq: 10,
+        pillar: 'drive',
+        resource_type: 'item',
+        resource_id: 'itm_shared',
+        parent_id: 'fld_a',
+        op: 'upsert',
+        etag: '"e-shared-2"',
+      },
+      {
+        seq: 11,
+        pillar: 'drive',
+        resource_type: 'item',
+        resource_id: 'itm_only_a',
+        parent_id: 'fld_other',
+        op: 'upsert',
+        etag: '"e-only-a-1"',
+      },
     ]);
 
     expect(await readFile(sharedPath, 'utf8')).toBe('v2-shared');
@@ -263,12 +316,24 @@ describe('DriveTransferManager', () => {
     });
     const downloadsBeforeScratchpad = downloadCalls.length;
     await manager.syncFromDriveChanges([
-      { seq: 12, pillar: 'notes', resource_type: 'scratchpad', resource_id: 'scratchpad', op: 'upsert' },
+      {
+        seq: 12,
+        pillar: 'notes',
+        resource_type: 'scratchpad',
+        resource_id: 'scratchpad',
+        op: 'upsert',
+      },
     ]);
     expect(downloadCalls.length).toBe(downloadsBeforeScratchpad);
     expect(await readFile(sharedPath, 'utf8')).toBe('v2-shared');
     await manager.syncFromDriveChanges([
-      { seq: 13, pillar: 'notes', resource_type: 'note_metadata', resource_id: 'itm_shared', op: 'upsert' },
+      {
+        seq: 13,
+        pillar: 'notes',
+        resource_type: 'note_metadata',
+        resource_id: 'itm_shared',
+        op: 'upsert',
+      },
     ]);
     expect(await readFile(sharedPath, 'utf8')).toBe('v2b-note-edit');
 
@@ -327,7 +392,14 @@ describe('DriveTransferManager', () => {
     });
 
     await managerCellular.syncFromDriveChanges([
-      { seq: 12, pillar: 'drive', resource_type: 'item', resource_id: 'itm_shared', op: 'upsert', etag: '"e-shared-3"' },
+      {
+        seq: 12,
+        pillar: 'drive',
+        resource_type: 'item',
+        resource_id: 'itm_shared',
+        op: 'upsert',
+        etag: '"e-shared-3"',
+      },
     ]);
 
     const heldJob = managerCellular.getSnapshot().downloads.find((j) => j.itemId === 'itm_shared');
@@ -352,14 +424,20 @@ describe('DriveTransferManager', () => {
     await writeFile(sourceSmall, 'small-v2');
     await writeFile(sourceLarge, Buffer.alloc(6 * MiB, 0x41));
 
-    const requests: { method: string; path: string; headers: Headers; query: URLSearchParams }[] = [];
+    const requests: { method: string; path: string; headers: Headers; query: URLSearchParams }[] =
+      [];
     let tusSessionCounter = 0;
     let expiredFirstSession = false;
 
     const fakeFetch: typeof fetch = async (input, init) => {
       const req = input instanceof Request ? input : new Request(String(input), init);
       const url = new URL(req.url);
-      requests.push({ method: req.method, path: url.pathname, headers: req.headers, query: url.searchParams });
+      requests.push({
+        method: req.method,
+        path: url.pathname,
+        headers: req.headers,
+        query: url.searchParams,
+      });
 
       if (url.pathname === '/api/v1/drive/items/upload' && req.method === 'POST') {
         const collision = url.searchParams.get('collision');
@@ -373,18 +451,27 @@ describe('DriveTransferManager', () => {
               etag: '"write-etag-1"',
               existing_name: 'small.txt',
             }),
-            { status: 409, headers: { 'content-type': 'application/problem+json', ETag: '"write-etag-1"' } },
+            {
+              status: 409,
+              headers: { 'content-type': 'application/problem+json', ETag: '"write-etag-1"' },
+            },
           );
         }
         if (collision === 'replace') {
           expect(req.headers.get('if-match')).toBe('"write-etag-1"');
           return new Response(
             JSON.stringify({ ...makeItem('itm_small', 'small.txt'), etag: '"write-etag-2"' }),
-            { status: 200, headers: { 'content-type': 'application/json', ETag: '"write-etag-2"' } },
+            {
+              status: 200,
+              headers: { 'content-type': 'application/json', ETag: '"write-etag-2"' },
+            },
           );
         }
         return new Response(
-          JSON.stringify({ ...makeItem('itm_small_copy', 'small (1).txt'), etag: '"write-etag-3"' }),
+          JSON.stringify({
+            ...makeItem('itm_small_copy', 'small (1).txt'),
+            etag: '"write-etag-3"',
+          }),
           { status: 201, headers: { 'content-type': 'application/json', ETag: '"write-etag-3"' } },
         );
       }
@@ -498,7 +585,9 @@ describe('DriveTransferManager', () => {
     expect(largeJob.targetItemId).toBe('itm_large_1');
     const tusCreates = requests.filter((r) => r.method === 'POST' && r.path === '/api/v1/uploads');
     expect(tusCreates).toHaveLength(2);
-    expect(tusCreates[0]!.headers.get('idempotency-key')).not.toBe(tusCreates[1]!.headers.get('idempotency-key'));
+    expect(tusCreates[0]!.headers.get('idempotency-key')).not.toBe(
+      tusCreates[1]!.headers.get('idempotency-key'),
+    );
 
     // 4. Cancel an active/paused tus upload sends DELETE /api/v1/uploads/{id}.
     const stagedCancel = await uploadStore.enqueueUploadJob({
@@ -516,8 +605,12 @@ describe('DriveTransferManager', () => {
     await writeFile(path.join(storage.layout.tusStagingDir, 'upl_cancel_1'), 'partial');
     await manager.refreshSnapshot();
     await manager.cancelUpload(stagedCancel.id);
-    expect(requests.some((r) => r.method === 'DELETE' && r.path === '/api/v1/uploads/tus_3')).toBe(true);
-    expect(await filesystem.exists(path.join(storage.layout.tusStagingDir, 'upl_cancel_1'))).toBe(false);
+    expect(requests.some((r) => r.method === 'DELETE' && r.path === '/api/v1/uploads/tus_3')).toBe(
+      true,
+    );
+    expect(await filesystem.exists(path.join(storage.layout.tusStagingDir, 'upl_cancel_1'))).toBe(
+      false,
+    );
 
     await manager.dispose();
   });
@@ -539,7 +632,12 @@ describe('DriveTransferManager', () => {
         const nativeFile = path.join(nativeOfflineRoot, req.relativePath);
         await filesystem.ensureDir(path.dirname(nativeFile));
         await writeFile(nativeFile, 'overlay-offline-bytes');
-        await cb?.onTerminal?.({ status: 'completed', fileUri: `file://${nativeFile}`, etag: '"e1"', byteSize: 21 });
+        await cb?.onTerminal?.({
+          status: 'completed',
+          fileUri: `file://${nativeFile}`,
+          etag: '"e1"',
+          byteSize: 21,
+        });
       },
       async pauseTransfer() {
         return true;
@@ -557,7 +655,10 @@ describe('DriveTransferManager', () => {
     const fakeFetch: typeof fetch = async (input, init) => {
       const req = input instanceof Request ? input : new Request(String(input), init);
       if (new URL(req.url).pathname.endsWith('/download') && req.method === 'HEAD') {
-        return new Response(null, { status: 200, headers: { ETag: '"e1"', 'Content-Length': '21' } });
+        return new Response(null, {
+          status: 200,
+          headers: { ETag: '"e1"', 'Content-Length': '21' },
+        });
       }
       return new Response(JSON.stringify({ title: 'Not found' }), { status: 404 });
     };
@@ -583,8 +684,9 @@ describe('DriveTransferManager', () => {
       ...realManager,
       markAvailableOffline: (...args: Parameters<typeof realManager.markAvailableOffline>) =>
         (markWork = realManager.markAvailableOffline(...args)),
-      cleanupUnmarkedOfflineItem: (...args: Parameters<typeof realManager.cleanupUnmarkedOfflineItem>) =>
-        (cleanupWork = realManager.cleanupUnmarkedOfflineItem(...args)),
+      cleanupUnmarkedOfflineItem: (
+        ...args: Parameters<typeof realManager.cleanupUnmarkedOfflineItem>
+      ) => (cleanupWork = realManager.cleanupUnmarkedOfflineItem(...args)),
     };
 
     // What RootProviders registers once the transfer manager exists; the Drive tab never mounts.
@@ -608,7 +710,9 @@ describe('DriveTransferManager', () => {
     // order they registered in, and the app-wide one comes back when Drive unmounts.
     const screenConfirm = jest.fn(async () => false);
     const unregisterScreen = registerDriveExtensions({ confirmAvailableOffline: screenConfirm });
-    const lateFallback = registerBackgroundAvailableOffline(manager, { confirmFolder: async () => true });
+    const lateFallback = registerBackgroundAvailableOffline(manager, {
+      confirmFolder: async () => true,
+    });
     expect(getDriveExtensions().confirmAvailableOffline).toBe(screenConfirm);
     unregisterScreen();
     expect(getDriveExtensions().confirmAvailableOffline).toBeDefined();
@@ -633,10 +737,17 @@ describe('DriveTransferManager', () => {
         return [];
       },
       async startTusUpload(req, cb) {
-        nativeStarts.push({ id: req.transferId, collision: req.collision, sourceUri: req.sourceUri });
+        nativeStarts.push({
+          id: req.transferId,
+          collision: req.collision,
+          sourceUri: req.sourceUri,
+        });
         // Real native outpost-tus refuses a source it cannot open with `invalid_source`.
         const sourcePath = req.sourceUri.replace(/^file:\/\//, '');
-        if (!(await filesystem.exists(sourcePath)) || (await filesystem.sizeBytes(sourcePath)) !== req.byteSize) {
+        if (
+          !(await filesystem.exists(sourcePath)) ||
+          (await filesystem.sizeBytes(sourcePath)) !== req.byteSize
+        ) {
           await cb?.onTerminal?.({ status: 'failed', errorMessage: 'invalid_source' });
           return;
         }
@@ -646,10 +757,18 @@ describe('DriveTransferManager', () => {
           return;
         }
         if (!req.collision && req.fileName.startsWith('clash')) {
-          await cb?.onTerminal?.({ status: 'collision', errorMessage: 'Name conflict', etag: '"write-etag-1"' });
+          await cb?.onTerminal?.({
+            status: 'collision',
+            errorMessage: 'Name conflict',
+            etag: '"write-etag-1"',
+          });
           return;
         }
-        await cb?.onTerminal?.({ status: 'completed', itemId: `itm_${req.transferId}`, etag: '"e1"' });
+        await cb?.onTerminal?.({
+          status: 'completed',
+          itemId: `itm_${req.transferId}`,
+          etag: '"e1"',
+        });
       },
       async startDownload() {},
       async pauseTransfer() {
@@ -665,7 +784,8 @@ describe('DriveTransferManager', () => {
         return [];
       },
     };
-    const fakeFetch: typeof fetch = async () => new Response(JSON.stringify({ title: 'Not found' }), { status: 404 });
+    const fakeFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ title: 'Not found' }), { status: 404 });
 
     const manager = createDriveTransferManager({
       instanceUrl: INSTANCE_URL,
@@ -692,18 +812,29 @@ describe('DriveTransferManager', () => {
 
     // Keep both: the first attempt collides, then the picker's temp file is cleared before the user answers.
     const keepPath = await pickVideo('clash-keep.mov');
-    const keepJob = await manager.enqueueUpload({ sourceUri: `file://${keepPath}`, fileName: 'clash-keep.mov' });
+    const keepJob = await manager.enqueueUpload({
+      sourceUri: `file://${keepPath}`,
+      fileName: 'clash-keep.mov',
+    });
     expect(keepJob.status).toBe('collision');
     await rm(keepPath);
     const kept = await manager.resolveUploadCollision(keepJob.id, 'keep_both');
     expect(kept?.status).toBe('completed');
-    expect(nativeStarts.filter((s) => s.id === keepJob.id).map((s) => s.collision)).toEqual([null, 'keep_both']);
+    expect(nativeStarts.filter((s) => s.id === keepJob.id).map((s) => s.collision)).toEqual([
+      null,
+      'keep_both',
+    ]);
     // Staged copy is removed once the upload lands.
-    expect(await filesystem.exists(path.join(storage.layout.tusStagingDir, keepJob.localRelPath))).toBe(false);
+    expect(
+      await filesystem.exists(path.join(storage.layout.tusStagingDir, keepJob.localRelPath)),
+    ).toBe(false);
 
     // Replace: same, answered with Replace.
     const replacePath = await pickVideo('clash-replace.mov');
-    const replaceJob = await manager.enqueueUpload({ sourceUri: `file://${replacePath}`, fileName: 'clash-replace.mov' });
+    const replaceJob = await manager.enqueueUpload({
+      sourceUri: `file://${replacePath}`,
+      fileName: 'clash-replace.mov',
+    });
     expect(replaceJob.status).toBe('collision');
     await rm(replacePath);
     const replaced = await manager.resolveUploadCollision(replaceJob.id, 'replace');
@@ -713,11 +844,16 @@ describe('DriveTransferManager', () => {
     // Retry: a transient failure keeps the staged copy so Retry can run it again.
     const retryPath = await pickVideo('retry.mov');
     failNextStartTransiently = true;
-    const retryJob = await manager.enqueueUpload({ sourceUri: `file://${retryPath}`, fileName: 'retry.mov' });
+    const retryJob = await manager.enqueueUpload({
+      sourceUri: `file://${retryPath}`,
+      fileName: 'retry.mov',
+    });
     expect(retryJob.status).toBe('failed');
     expect(retryJob.lastError).toBe('network_lost');
     await rm(retryPath);
-    expect(await filesystem.exists(path.join(storage.layout.tusStagingDir, retryJob.localRelPath))).toBe(true);
+    expect(
+      await filesystem.exists(path.join(storage.layout.tusStagingDir, retryJob.localRelPath)),
+    ).toBe(true);
     await manager.retryUpload(retryJob.id);
     const retried = await uploadStore.getUploadJob(retryJob.id);
     expect(retried?.status).toBe('completed');
@@ -741,7 +877,13 @@ describe('DriveTransferManager', () => {
 
     let globalHandlers: GlobalTransportEventHandlers | null = null;
     const cancelledNativeIds: string[] = [];
-    const startedNativeUploads: { id: string; sourceUri: string; byteSize: number; collision: string | null; ifMatch: string | null }[] = [];
+    const startedNativeUploads: {
+      id: string;
+      sourceUri: string;
+      byteSize: number;
+      collision: string | null;
+      ifMatch: string | null;
+    }[] = [];
     const startedNativeDownloads: string[] = [];
     let throwOnNextNativeStart = false;
     let nativeSnapshots: TransportTransferSnapshot[] = [];
@@ -819,8 +961,18 @@ describe('DriveTransferManager', () => {
         // Probe for native 409 WriteETag (large >5 MiB file).
         if (length > 5 * MiB) {
           return new Response(
-            JSON.stringify({ code: 'name_conflict', etag: '"probed-write-etag-1"', existing_name: 'video.mov' }),
-            { status: 409, headers: { 'content-type': 'application/problem+json', ETag: '"probed-write-etag-1"' } },
+            JSON.stringify({
+              code: 'name_conflict',
+              etag: '"probed-write-etag-1"',
+              existing_name: 'video.mov',
+            }),
+            {
+              status: 409,
+              headers: {
+                'content-type': 'application/problem+json',
+                ETag: '"probed-write-etag-1"',
+              },
+            },
           );
         }
         // Small-cap HTTP tus fallback (3 MiB when max_simple_upload_bytes = 2 MiB).
@@ -841,7 +993,10 @@ describe('DriveTransferManager', () => {
         });
       }
       if (url.pathname.endsWith('/download') && req.method === 'HEAD') {
-        return new Response(null, { status: 200, headers: { ETag: '"native-etag-1"', 'Content-Length': '20' } });
+        return new Response(null, {
+          status: 200,
+          headers: { ETag: '"native-etag-1"', 'Content-Length': '20' },
+        });
       }
       return new Response(JSON.stringify({ title: 'Not found' }), { status: 404 });
     };
@@ -867,7 +1022,9 @@ describe('DriveTransferManager', () => {
     await manager.markAvailableOffline(makeItem('itm_nat_1', 'Doc.pdf', { size_bytes: 20 }));
     const scopedOfflinePath = path.join(storage.layout.availableOfflineDir, 'itm_nat_1', 'Doc.pdf');
     expect(await readFile(scopedOfflinePath, 'utf8')).toBe('native-offline-bytes');
-    expect(await filesystem.exists(path.join(nativeOfflineRoot, 'itm_nat_1', 'Doc.pdf'))).toBe(false);
+    expect(await filesystem.exists(path.join(nativeOfflineRoot, 'itm_nat_1', 'Doc.pdf'))).toBe(
+      false,
+    );
 
     // 2. Drive UI unmark path (`createDriveAvailableOfflineController.unmark` -> `cleanupUnmarkedOfflineItem`)
     //    deletes orphaned bytes AND cancels any active transfer cleanly.
@@ -1097,7 +1254,10 @@ describe('DriveTransferManager', () => {
     expect(manager.getSnapshot().transferredBytes).toBe(700);
 
     // Failing and retrying starts a fresh attempt (attemptCount increments) and resets cleanly.
-    await activeCallbacks!.onTerminal?.({ status: 'needs_retry', errorMessage: 'Connection reset' });
+    await activeCallbacks!.onTerminal?.({
+      status: 'needs_retry',
+      errorMessage: 'Connection reset',
+    });
     await manager.retryDownload(jobId);
     expect(manager.getSnapshot().downloads[0]!.attemptCount).toBe(2);
     expect(manager.getSnapshot().downloads[0]!.bytesDownloaded).toBe(0);
@@ -1128,7 +1288,10 @@ describe('DriveTransferManager', () => {
     let tusCallbacks: {
       onProgress?: (bytes: number, total: number) => void;
       onTusSessionUrl?: (uploadUrl: string | null, idempotencyKey?: string) => Promise<void> | void;
-      onTerminal?: (outcome: { status: 'completed' | 'needs_retry'; itemId?: string }) => Promise<void> | void;
+      onTerminal?: (outcome: {
+        status: 'completed' | 'needs_retry';
+        itemId?: string;
+      }) => Promise<void> | void;
     } | null = null;
 
     const fakeTransport: DriveTransferTransport = {
@@ -1202,29 +1365,41 @@ describe('DriveTransferManager', () => {
     });
 
     // 1. Multi-file folder download: completing file 1 & file 2 keeps batch totalBytes=300 and advances monotonically.
-    await manager.markAvailableOffline(makeItem('fld_batch', 'Trip', { kind: 'folder', size_bytes: 0 }));
+    await manager.markAvailableOffline(
+      makeItem('fld_batch', 'Trip', { kind: 'folder', size_bytes: 0 }),
+    );
     const downloads = manager.getSnapshot().downloads;
     expect(downloads).toHaveLength(3);
-    const [dl1, dl2, dl3] = downloads as [typeof downloads[0], typeof downloads[0], typeof downloads[0]];
+    const [dl1, dl2, dl3] = downloads as [
+      (typeof downloads)[0],
+      (typeof downloads)[0],
+      (typeof downloads)[0],
+    ];
     const batch1 = manager.getSnapshot().batchId;
     expect(manager.getSnapshot().totalBytes).toBe(300);
 
     downloadCallbacks.get(dl1.id)!.onProgress?.(60, 100);
     expect(manager.getSnapshot().transferredBytes).toBe(60);
-    await downloadCallbacks.get(dl1.id)!.onTerminal?.({ status: 'completed', byteSize: 100, etag: '"e1"' });
+    await downloadCallbacks
+      .get(dl1.id)!
+      .onTerminal?.({ status: 'completed', byteSize: 100, etag: '"e1"' });
     expect(manager.getSnapshot().batchId).toBe(batch1);
     expect(manager.getSnapshot().totalBytes).toBe(300);
     expect(manager.getSnapshot().transferredBytes).toBe(100);
 
     downloadCallbacks.get(dl2.id)!.onProgress?.(50, 100);
     expect(manager.getSnapshot().transferredBytes).toBe(150);
-    await downloadCallbacks.get(dl2.id)!.onTerminal?.({ status: 'completed', byteSize: 100, etag: '"e2"' });
+    await downloadCallbacks
+      .get(dl2.id)!
+      .onTerminal?.({ status: 'completed', byteSize: 100, etag: '"e2"' });
     expect(manager.getSnapshot().totalBytes).toBe(300);
     expect(manager.getSnapshot().transferredBytes).toBe(200);
 
     downloadCallbacks.get(dl3.id)!.onProgress?.(80, 100);
     expect(manager.getSnapshot().transferredBytes).toBe(280);
-    await downloadCallbacks.get(dl3.id)!.onTerminal?.({ status: 'completed', byteSize: 100, etag: '"e3"' });
+    await downloadCallbacks
+      .get(dl3.id)!
+      .onTerminal?.({ status: 'completed', byteSize: 100, etag: '"e3"' });
     expect(manager.getSnapshot().activeCount).toBe(0);
 
     // 2. Simple upload retry resets bytesUploaded to 0 before starting attempt 2.
@@ -1247,9 +1422,13 @@ describe('DriveTransferManager', () => {
       interactive: false,
     });
     expect(tusCallbacks).not.toBeNull();
-    const attemptBeforeReset = manager.getSnapshot().uploads.find((u) => u.id === tusJob.id)!.attemptCount;
+    const attemptBeforeReset = manager
+      .getSnapshot()
+      .uploads.find((u) => u.id === tusJob.id)!.attemptCount;
     tusCallbacks!.onProgress?.(4 * MiB, 6 * MiB);
-    expect(manager.getSnapshot().uploads.find((u) => u.id === tusJob.id)!.bytesUploaded).toBe(4 * MiB);
+    expect(manager.getSnapshot().uploads.find((u) => u.id === tusJob.id)!.bytesUploaded).toBe(
+      4 * MiB,
+    );
 
     // Server returns 404/410 on tus session -> transport resets session URL to null and restarts from byte 0.
     await tusCallbacks!.onTusSessionUrl?.(null, '22222222-2222-4222-8222-222222222222');
@@ -1258,7 +1437,9 @@ describe('DriveTransferManager', () => {
     expect(afterReset.bytesUploaded).toBe(0);
 
     tusCallbacks!.onProgress?.(1 * MiB, 6 * MiB);
-    expect(manager.getSnapshot().uploads.find((u) => u.id === tusJob.id)!.bytesUploaded).toBe(1 * MiB);
+    expect(manager.getSnapshot().uploads.find((u) => u.id === tusJob.id)!.bytesUploaded).toBe(
+      1 * MiB,
+    );
 
     await manager.dispose();
   });
@@ -1331,7 +1512,10 @@ describe('DriveTransferManager', () => {
 
     const manager = createDriveTransferManager({
       instanceUrl: INSTANCE_URL,
-      apiClient: createOutpostClient({ baseUrl: INSTANCE_URL, fetch: jest.fn() as unknown as typeof fetch }),
+      apiClient: createOutpostClient({
+        baseUrl: INSTANCE_URL,
+        fetch: jest.fn() as unknown as typeof fetch,
+      }),
       durableStore: storage.durable,
       availableOfflineStore: offlineStore,
       uploadJobsStore: uploadStore,

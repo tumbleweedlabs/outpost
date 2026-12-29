@@ -48,10 +48,7 @@ import {
   clearRebuildableCache,
   formatStorageBytes,
 } from '../../src/screens/settings/storage-service';
-import {
-  attachQueryCachePersistence,
-  openMobileStorage,
-} from '../../src/storage';
+import { attachQueryCachePersistence, openMobileStorage } from '../../src/storage';
 import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
@@ -507,7 +504,8 @@ describe('Mobile settings, full wipe, and crash recovery against live TLS Outpos
 
       let preferenceGetCount = 0;
       const countingFetch: typeof fetch = (input, init) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
         if (url.endsWith('/api/v1/me/preferences') && method === 'GET') {
           preferenceGetCount += 1;
@@ -723,11 +721,16 @@ describe('Mobile settings, full wipe, and crash recovery against live TLS Outpos
       const listed = await fetchSignedInDevices(session.apiClient);
       assert.equal(listed.status, 'ok');
       const sorted = sortDevicesWithCurrentFirst(listed.items, session.familyId);
-      assert.ok(sorted.length >= 3, `expected >= 3 devices (browser + 2 mobile), got ${sorted.length}`);
+      assert.ok(
+        sorted.length >= 3,
+        `expected >= 3 devices (browser + 2 mobile), got ${sorted.length}`,
+      );
       assert.equal(sorted[0]?.id, session.familyId);
       assert.equal(isCurrentDevice(sorted[0]!, session.familyId), true);
       assert.ok(sorted.some((d) => d.kind === 'browser' && d.id.startsWith('ses_')));
-      assert.ok(sorted.some((d) => d.id === secondDevice.familyId && !isCurrentDevice(d, session.familyId)));
+      assert.ok(
+        sorted.some((d) => d.id === secondDevice.familyId && !isCurrentDevice(d, session.familyId)),
+      );
 
       // 2. Remote sign-out of the secondary mobile device removes it and revokes its refresh token.
       const revokeOther = await revokeSignedInDevice(session.apiClient, secondDevice.familyId);

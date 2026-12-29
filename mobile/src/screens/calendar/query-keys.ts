@@ -1,7 +1,4 @@
-import {
-  CALENDARS_QUERY_KEY,
-  PREFERENCES_QUERY_KEY,
-} from '../../calendar-primitives/calendars';
+import { CALENDARS_QUERY_KEY, PREFERENCES_QUERY_KEY } from '../../calendar-primitives/calendars';
 import { TASKS_QUERY_KEYS } from '../tasks/query-keys';
 
 /**
@@ -21,8 +18,7 @@ export const CALENDAR_QUERY_KEYS = {
   eventDetailRoot: (eventId: string) => ['calendar', 'event', eventId] as const,
   eventDetail: (eventId: string, recurrenceId?: string | null) =>
     ['calendar', 'event', eventId, recurrenceId ?? ''] as const,
-  attendeePhotos: (addressesKey: string) =>
-    ['calendar', 'attendee-photos', addressesKey] as const,
+  attendeePhotos: (addressesKey: string) => ['calendar', 'attendee-photos', addressesKey] as const,
   sendingIdentities: ['calendar', 'sending-identities'] as const,
   occurrencesRoot: ['calendar', 'occurrences'] as const,
   occurrences: (start: string, end: string, timezone: string) =>

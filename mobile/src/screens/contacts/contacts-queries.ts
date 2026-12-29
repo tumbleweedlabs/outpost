@@ -17,11 +17,7 @@ import {
 } from '@tanstack/react-query';
 
 import { type CapabilitySource } from '@/auth';
-import {
-  isAbortError,
-  useOptionalMobileRuntime,
-  useSeedQueryFromCache,
-} from '@/core';
+import { isAbortError, useOptionalMobileRuntime, useSeedQueryFromCache } from '@/core';
 import type { ComposerRecipient } from '@/navigation';
 import {
   deleteCachedContacts,
@@ -166,7 +162,8 @@ export const contactsQueryKeys = {
   trash: () => ['contacts', 'trash'] as const,
   trashDetail: (trashId: string) => ['contacts', 'trash', 'detail', trashId] as const,
   trashBooks: () => ['contacts', 'trash-books'] as const,
-  trashBookDetail: (trashBookId: string) => ['contacts', 'trash-books', 'detail', trashBookId] as const,
+  trashBookDetail: (trashBookId: string) =>
+    ['contacts', 'trash-books', 'detail', trashBookId] as const,
 } as const;
 
 /**
@@ -392,7 +389,9 @@ export function getContactsSyncIssues(
     conflictCount: 0,
     errorCount,
     headline:
-      errorCount === 1 ? 'Contacts sync connection needs attention' : `${errorCount} sync connections need attention`,
+      errorCount === 1
+        ? 'Contacts sync connection needs attention'
+        : `${errorCount} sync connections need attention`,
     detail: firstErrorDetail ?? 'Open web Settings → Calendar & Contacts to reconnect.',
     connectionId: firstProblemId,
   };
@@ -621,9 +620,7 @@ export async function writeCachedAddressBooksToDb(
   return res.ok;
 }
 
-export async function readCachedAddressBooksFromDb(
-  cacheStore: CacheStore,
-): Promise<AddressBook[]> {
+export async function readCachedAddressBooksFromDb(cacheStore: CacheStore): Promise<AddressBook[]> {
   if (typeof cacheStore.getValue !== 'function') {
     return [];
   }
@@ -824,10 +821,7 @@ export async function readCachedContactsPageFromDb(
   const limit = options.limit ?? CONTACTS_PAGE_SIZE;
   let offset = 0;
   if (isCacheContactsCursor(options.cursor)) {
-    const parsed = Number.parseInt(
-      options.cursor!.slice(CACHE_CONTACTS_CURSOR_PREFIX.length),
-      10,
-    );
+    const parsed = Number.parseInt(options.cursor!.slice(CACHE_CONTACTS_CURSOR_PREFIX.length), 10);
     if (Number.isFinite(parsed) && parsed > 0) {
       offset = parsed;
     }
@@ -1626,11 +1620,7 @@ export function useContactsIndexQuery(
   const enabled = options?.enabled ?? true;
   const activeScope = scope && scope.kind !== 'trash' ? scope : null;
   const scopeKey =
-    activeScope === null
-      ? 'none'
-      : activeScope.kind === 'all'
-        ? 'all'
-        : activeScope.bookId;
+    activeScope === null ? 'none' : activeScope.kind === 'all' ? 'all' : activeScope.bookId;
   const groupId = activeScope?.kind === 'group' ? activeScope.groupId : null;
   const queryKey = contactsQueryKeys.index(scopeKey, sort, groupId);
   const queryEnabled =
@@ -1712,11 +1702,7 @@ export function useContactsListQuery(
   const enabled = options?.enabled ?? true;
   const activeScope = scope && scope.kind !== 'trash' ? scope : null;
   const scopeKey =
-    activeScope === null
-      ? 'none'
-      : activeScope.kind === 'all'
-        ? 'all'
-        : activeScope.bookId;
+    activeScope === null ? 'none' : activeScope.kind === 'all' ? 'all' : activeScope.bookId;
   const groupId = activeScope?.kind === 'group' ? activeScope.groupId : null;
   const queryKey = contactsQueryKeys.list(scopeKey, sort, groupId, anchorCursor);
   const queryEnabled =
@@ -1836,10 +1822,7 @@ export function useContactsListQuery(
   });
 }
 
-export function useSyncConnectionsQuery(
-  apiClient: OutpostApiClient | null,
-  enabled = true,
-) {
+export function useSyncConnectionsQuery(apiClient: OutpostApiClient | null, enabled = true) {
   return useQuery({
     queryKey: contactsQueryKeys.syncConnections(),
     queryFn: () => fetchSyncConnections(apiClient!),
@@ -1904,18 +1887,16 @@ export const CONTACT_ADDRESS_FIELD_KEYS = [
 
 export type ContactAddressFieldKey = (typeof CONTACT_ADDRESS_FIELD_KEYS)[number];
 
-export const CONTACT_ADDRESS_FIELD_LABELS: readonly (readonly [
-  ContactAddressFieldKey,
-  string,
-])[] = [
-  ['street', 'Street address'],
-  ['extended', 'Apartment or suite'],
-  ['po_box', 'PO box'],
-  ['locality', 'City'],
-  ['region', 'State or region'],
-  ['postal_code', 'Postal code'],
-  ['country', 'Country'],
-] as const;
+export const CONTACT_ADDRESS_FIELD_LABELS: readonly (readonly [ContactAddressFieldKey, string])[] =
+  [
+    ['street', 'Street address'],
+    ['extended', 'Apartment or suite'],
+    ['po_box', 'PO box'],
+    ['locality', 'City'],
+    ['region', 'State or region'],
+    ['postal_code', 'Postal code'],
+    ['country', 'Country'],
+  ] as const;
 
 export const CONTACT_LABEL_CHOICES: Readonly<
   Partial<Record<ContactDetailField['kind'], readonly string[]>>
@@ -2166,10 +2147,7 @@ export function nextLabelForFieldKind(
 ): string {
   const preferred = DEFAULT_FIELD_LABELS[kind];
   const presets = CONTACT_LABEL_CHOICES[kind] ?? [];
-  const candidates = [
-    ...(preferred ? [preferred] : []),
-    ...presets.filter((c) => c !== preferred),
-  ];
+  const candidates = [...(preferred ? [preferred] : []), ...presets.filter((c) => c !== preferred)];
   if (candidates.length === 0) {
     return '';
   }
@@ -2271,8 +2249,8 @@ export function buildSurgicalContactEdit(
     const addressChanged = CONTACT_ADDRESS_FIELD_KEYS.some(
       (k) => (detail.address?.[k] ?? '') !== (old?.address?.[k] ?? ''),
     );
-    const hasAddressContent = CONTACT_ADDRESS_FIELD_KEYS.some(
-      (k) => Boolean(detail.address?.[k]?.trim()),
+    const hasAddressContent = CONTACT_ADDRESS_FIELD_KEYS.some((k) =>
+      Boolean(detail.address?.[k]?.trim()),
     );
     const dirty = old
       ? detail.value !== old.value || detail.label !== old.label || addressChanged
@@ -2513,9 +2491,7 @@ export async function fetchMailAccounts(
   }
 }
 
-export async function fetchMailVIPs(
-  apiClient: OutpostApiClient,
-): Promise<MailVIPListResponse> {
+export async function fetchMailVIPs(apiClient: OutpostApiClient): Promise<MailVIPListResponse> {
   const res = await apiClient.GET('/api/v1/mail/vips');
   return requireData(res);
 }
@@ -2860,7 +2836,12 @@ export async function prefetchAllContactsToCache(
     };
   }
   if (signal?.aborted) {
-    return { booksCount: books.length, summariesCached: 0, detailsHydrated: 0, detailsSkippedFresh: 0 };
+    return {
+      booksCount: books.length,
+      summariesCached: 0,
+      detailsHydrated: 0,
+      detailsSkippedFresh: 0,
+    };
   }
 
   queryClient.setQueryData(contactsQueryKeys.addressBooks(), books);
@@ -2881,7 +2862,12 @@ export async function prefetchAllContactsToCache(
     return null;
   });
   if (signal?.aborted) {
-    return { booksCount: books.length, summariesCached: 0, detailsHydrated: 0, detailsSkippedFresh: 0 };
+    return {
+      booksCount: books.length,
+      summariesCached: 0,
+      detailsHydrated: 0,
+      detailsSkippedFresh: 0,
+    };
   }
   if (groupsByBook) {
     queryClient.setQueryData(contactsQueryKeys.groups(bookIdsKey), groupsByBook);

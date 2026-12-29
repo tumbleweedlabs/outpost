@@ -1314,7 +1314,11 @@ export function computeTaskSnoozeTarget({
 
   if (targetStartMinutes !== undefined && targetStartMinutes !== null) {
     const nextTime = formatMinutesHHMM(
-      clamp(snapMinutesToIncrement(targetStartMinutes, CALENDAR_DRAG_SNAP_MINUTES), 0, DAY_END_MINUTES - 15),
+      clamp(
+        snapMinutesToIncrement(targetStartMinutes, CALENDAR_DRAG_SNAP_MINUTES),
+        0,
+        DAY_END_MINUTES - 15,
+      ),
     );
     const changed = targetDate !== prevDate || nextTime !== prevTime;
     return {

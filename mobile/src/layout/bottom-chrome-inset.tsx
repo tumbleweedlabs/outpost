@@ -36,11 +36,7 @@ export interface BottomChromeInsetStore {
  * `BottomChromeInsetProvider`. Multiple registrations in the same slot take
  * their `Math.max`; distinct slots stack vertically.
  */
-export type BottomChromeInsetSlot =
-  | 'tab-bar'
-  | 'minimize-bar'
-  | 'bulk-action-bar'
-  | (string & {});
+export type BottomChromeInsetSlot = 'tab-bar' | 'minimize-bar' | 'bulk-action-bar' | (string & {});
 
 export interface RegisterBottomChromeInsetOptions {
   /**
@@ -93,10 +89,7 @@ function normalizePositiveHeight(height: number | null | undefined): number {
   return height;
 }
 
-function snapshotsEqual(
-  a: RegisteredBottomChromeInset,
-  b: RegisteredBottomChromeInset,
-): boolean {
+function snapshotsEqual(a: RegisteredBottomChromeInset, b: RegisteredBottomChromeInset): boolean {
   return (
     a.totalHeight === b.totalHeight &&
     a.tabBarHeight === b.tabBarHeight &&
@@ -303,9 +296,7 @@ function BottomChromeRegistrySync({
 
       registry.set(
         primaryId,
-        primary > 0
-          ? { layerId, slot: 'tab-bar', height: primary, consumesBottomSafeArea }
-          : null,
+        primary > 0 ? { layerId, slot: 'tab-bar', height: primary, consumesBottomSafeArea } : null,
       );
       registry.set(
         extraId,
@@ -473,10 +464,7 @@ export interface BottomChromeInsetOffsetProps {
   readonly children: React.ReactNode;
 }
 
-export function BottomChromeInsetOffset({
-  amount,
-  children,
-}: BottomChromeInsetOffsetProps) {
+export function BottomChromeInsetOffset({ amount, children }: BottomChromeInsetOffsetProps) {
   const parent = useContext(BottomChromeInsetContext);
   const normalized = amount > 0 ? amount : 0;
 
@@ -496,9 +484,7 @@ export function BottomChromeInsetOffset({
   }
 
   return (
-    <BottomChromeInsetContext.Provider value={value}>
-      {children}
-    </BottomChromeInsetContext.Provider>
+    <BottomChromeInsetContext.Provider value={value}>{children}</BottomChromeInsetContext.Provider>
   );
 }
 

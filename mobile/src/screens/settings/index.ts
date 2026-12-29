@@ -10,10 +10,7 @@ export {
   type AppVersionScreenProps,
   type NativeAppVersionMetadata,
 } from './AppVersionScreen';
-export {
-  CalendarSettingsScreen,
-  type CalendarSettingsScreenProps,
-} from './CalendarSettingsScreen';
+export { CalendarSettingsScreen, type CalendarSettingsScreenProps } from './CalendarSettingsScreen';
 export {
   CALENDAR_DATE_FORMAT_OPTIONS,
   CALENDAR_TIME_FORMAT_OPTIONS,
@@ -182,11 +179,7 @@ export {
   type SignedInDevice,
   type SignedInDevicesPage,
 } from './security-service';
-export {
-  SettingsScreen,
-  type SettingsScreenProps,
-  type SettingsSectionId,
-} from './SettingsScreen';
+export { SettingsScreen, type SettingsScreenProps, type SettingsSectionId } from './SettingsScreen';
 export { StorageScreen, type StorageScreenProps } from './StorageScreen';
 export { TasksSettingsScreen, type TasksSettingsScreenProps } from './TasksSettingsScreen';
 export {

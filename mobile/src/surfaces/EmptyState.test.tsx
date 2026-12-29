@@ -48,11 +48,7 @@ describe('EmptyState', () => {
 
   it('renders cleanly in compact mode without actions', async () => {
     await renderWithProviders(
-      <EmptyState
-        compact
-        title="No matching time zones."
-        testID="tz-empty"
-      />,
+      <EmptyState compact title="No matching time zones." testID="tz-empty" />,
     );
 
     expect(screen.getByTestId('tz-empty')).toBeTruthy();

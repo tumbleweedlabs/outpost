@@ -362,15 +362,22 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
     }
   });
 
-  it('hydrates photo lookups as plain records: keeps records, converts an older build\'s Map, drops unreadable data', async () => {
+  it("hydrates photo lookups as plain records: keeps records, converts an older build's Map, drops unreadable data", async () => {
     const driver = createNodeSqliteDriver();
-    const { store } = await openCacheDatabase({ dbPath: path.join(tempDir, 'photo-cache.db'), driver });
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'photo-cache.db'),
+      driver,
+    });
     try {
       const writer = new QueryClient();
       const persistence = attachQueryCachePersistence(writer, store, {
         shouldPersistQuery: () => true,
       });
-      const entry = { source: 'contact', address: 'ada@example.com', photo_url: '/api/v1/contacts/cnt_1/photo' };
+      const entry = {
+        source: 'contact',
+        address: 'ada@example.com',
+        photo_url: '/api/v1/contacts/cnt_1/photo',
+      };
       const recordKey = ['mail', 'sender-photos', 'ada'] as const;
       const legacyMapKey = ['calendar', 'attendee-photos', 'ada'] as const;
       const brokenKey = ['unified-search', 'sender-photos', 'ada'] as const;
@@ -391,7 +398,9 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
       expect(converted).toEqual({ 'email:ada@example.com': entry });
       expect(reader.getQueryData(brokenKey)).toBeUndefined();
       // The unreadable snapshot is gone, so the next start does not trip on it again.
-      expect((await store.listQuerySnapshots()).map((row) => row.queryKey)).not.toContainEqual([...brokenKey]);
+      expect((await store.listQuerySnapshots()).map((row) => row.queryKey)).not.toContainEqual([
+        ...brokenKey,
+      ]);
       writer.clear();
       reader.clear();
     } finally {
@@ -401,7 +410,10 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
 
   it('never persists empty {} or empty Map photo lookup snapshots and drops legacy empty photo snapshots on hydration', async () => {
     const driver = createNodeSqliteDriver();
-    const { store } = await openCacheDatabase({ dbPath: path.join(tempDir, 'empty-photo-cache.db'), driver });
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'empty-photo-cache.db'),
+      driver,
+    });
     const writer = new QueryClient();
     const reader = new QueryClient();
     const persistence = attachQueryCachePersistence(writer, store);
@@ -512,9 +524,9 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
       fileSizeBytes: jest.fn(async () => 0),
     };
 
-    await expect(
-      openCacheDatabase({ dbPath: cachePath, driver: busyDriver }),
-    ).rejects.toThrow('SQLITE_BUSY');
+    await expect(openCacheDatabase({ dbPath: cachePath, driver: busyDriver })).rejects.toThrow(
+      'SQLITE_BUSY',
+    );
     expect(deleted).toBe(false);
   });
 

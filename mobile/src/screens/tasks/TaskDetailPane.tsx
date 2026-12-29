@@ -90,30 +90,15 @@ import {
   useSwipeDismissSheet,
   shadowTokenToStyle,
 } from '@/surfaces';
-import {
-  TagPicker,
-  TagPillList,
-  normalizeTagList,
-  tagsQueryKeys,
-  type SharedTag,
-} from '@/tags';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-} from '@/theme';
+import { TagPicker, TagPillList, normalizeTagList, tagsQueryKeys, type SharedTag } from '@/tags';
+import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 import { useDirtyDraftGuard, type DirtyDraftStatus } from '@/updates';
 
 import { TaskDescriptionConflictModal } from './TaskDescriptionConflictModal';
-import {
-  FollowDetachConfirmModal,
-  TaskFollowSection,
-} from './TaskFollowSection';
+import { FollowDetachConfirmModal, TaskFollowSection } from './TaskFollowSection';
 import { TaskLinkPicker } from './TaskLinkPicker';
 import { TASK_LONG_PRESS_LIFT_MS } from './TaskListRow';
-import {
-  TaskWaitingOnPicker,
-  type TaskWaitingContactCandidate,
-} from './TaskWaitingOnPicker';
+import { TaskWaitingOnPicker, type TaskWaitingContactCandidate } from './TaskWaitingOnPicker';
 import {
   buildQuickAddRawInputFromDraft,
   type TasksQuickAddExpandDraft,
@@ -299,10 +284,7 @@ const SubtaskDraggableRow = memo(function SubtaskDraggableRow({
   }, [dragTranslateY, isLifted]);
 
   const animatedDragStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateY: dragTranslateY.value },
-      { scale: isLifted ? 1.015 : 1 },
-    ],
+    transform: [{ translateY: dragTranslateY.value }, { scale: isLifted ? 1.015 : 1 }],
   }));
 
   const panGesture = useMemo(
@@ -394,24 +376,13 @@ const SubtaskDraggableRow = memo(function SubtaskDraggableRow({
               style={[
                 styles.subtaskCheck,
                 {
-                  borderRadius:
-                    effectiveSurface === 'flat' ? radii.xs : radii.sm,
-                  borderColor: subDone
-                    ? colors.accent
-                    : colors.borderStrong,
-                  backgroundColor: subDone
-                    ? colors.accent
-                    : 'transparent',
+                  borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.sm,
+                  borderColor: subDone ? colors.accent : colors.borderStrong,
+                  backgroundColor: subDone ? colors.accent : 'transparent',
                 },
               ]}
             >
-              {subDone ? (
-                <Check
-                  size={11}
-                  color={colors.accentFg}
-                  strokeWidth={2.5}
-                />
-              ) : null}
+              {subDone ? <Check size={11} color={colors.accentFg} strokeWidth={2.5} /> : null}
             </Pressable>
           </TaskCheckMotion>
 
@@ -449,32 +420,18 @@ const SubtaskDraggableRow = memo(function SubtaskDraggableRow({
               style={[
                 typography.secondary,
                 {
-                  color: subDone
-                    ? colors.textMuted
-                    : colors.textPrimary,
-                  textDecorationLine: subDone
-                    ? 'line-through'
-                    : 'none',
+                  color: subDone ? colors.textMuted : colors.textPrimary,
+                  textDecorationLine: subDone ? 'line-through' : 'none',
                   flex: 1,
                 },
               ]}
             >
               {sub.title}
             </Text>
-            <Text
-              style={[
-                typography.monoSmall,
-                styles.tabular,
-                { color: colors.textMuted },
-              ]}
-            >
+            <Text style={[typography.monoSmall, styles.tabular, { color: colors.textMuted }]}>
               {sub.ref}
             </Text>
-            <ChevronRight
-              size={14}
-              color={colors.textMuted}
-              strokeWidth={2}
-            />
+            <ChevronRight size={14} color={colors.textMuted} strokeWidth={2} />
           </Pressable>
         </Animated.View>
       </GestureDetector>
@@ -584,9 +541,7 @@ interface PendingDetachAction {
   readonly apply: () => void;
 }
 
-function taskRecurrenceToCalendarRule(
-  rec: TaskResource['recurrence'],
-): RecurrenceRule | null {
+function taskRecurrenceToCalendarRule(rec: TaskResource['recurrence']): RecurrenceRule | null {
   if (!rec) return null;
   return {
     frequency: rec.frequency,
@@ -661,10 +616,7 @@ function buildDraftSyntheticTask(
   nowIso: string,
 ): TaskResource {
   const defaultStageId =
-    draft.stageId ??
-    stages.find((s) => s.role === 'inbox')?.id ??
-    stages[0]?.id ??
-    '';
+    draft.stageId ?? stages.find((s) => s.role === 'inbox')?.id ?? stages[0]?.id ?? '';
   return {
     id: '__draft__',
     task_number: 0,
@@ -778,8 +730,7 @@ export function TaskDetailPane({
   const timezone = explicitTimezone ?? getDeviceTimeZone();
   const today = useMemo(
     () =>
-      explicitToday ??
-      todayDateKeyInTimeZone(timezone, explicitNow ? explicitNow() : new Date()),
+      explicitToday ?? todayDateKeyInTimeZone(timezone, explicitNow ? explicitNow() : new Date()),
     [explicitNow, explicitToday, timezone],
   );
   const layout = useResponsiveLayout();
@@ -794,17 +745,11 @@ export function TaskDetailPane({
   const { colors, radii, spacing, typography } = theme;
 
   const apiClient =
-    explicitApiClient !== undefined
-      ? explicitApiClient
-      : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
   const cacheStore =
-    explicitCacheStore !== undefined
-      ? explicitCacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined
-      ? explicitQueueEngine
-      : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
   const stagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
@@ -821,16 +766,11 @@ export function TaskDetailPane({
   // Same-sheet navigation stack (e.g. Parent -> Subtask -> back to Parent)
   const [navStack, setNavStack] = useState<readonly string[]>([]);
   const [localTaskOverride, setLocalTaskOverride] = useState<TaskResource | null>(null);
-  const [draftState, setDraftState] = useState<TasksQuickAddExpandDraft | null>(
-    initialDraft,
-  );
+  const [draftState, setDraftState] = useState<TasksQuickAddExpandDraft | null>(initialDraft);
   const draftDirtyRef = useRef(false);
   const [creatingDraft, setCreatingDraft] = useState(false);
   const updateDraftState = useCallback(
-    (
-      updater: (prev: TasksQuickAddExpandDraft) => TasksQuickAddExpandDraft,
-      markDirty = true,
-    ) => {
+    (updater: (prev: TasksQuickAddExpandDraft) => TasksQuickAddExpandDraft, markDirty = true) => {
       if (markDirty) {
         draftDirtyRef.current = true;
       }
@@ -859,9 +799,10 @@ export function TaskDetailPane({
   const latestTaskByIdRef = useRef<Map<string, TaskResource>>(new Map());
   const lastSavedTitleByIdRef = useRef<Map<string, string>>(new Map());
   const lastSavedDescriptionByIdRef = useRef<Map<string, string>>(new Map());
-  const pendingTitleEditRef = useRef<{ readonly task: TaskResource; readonly title: string } | null>(
-    null,
-  );
+  const pendingTitleEditRef = useRef<{
+    readonly task: TaskResource;
+    readonly title: string;
+  } | null>(null);
   const markdownSheetRef = useRef<MarkdownEditorSheetHandle | null>(null);
   const liveEditorMarkdownRef = useRef<string>('');
   const lastDescriptionSaveErrorRef = useRef<{
@@ -900,14 +841,10 @@ export function TaskDetailPane({
     draftDirtyRef.current = false;
   }, [initialDraft]);
 
-  const currentNavTargetId =
-    navStack.length > 0 ? navStack[navStack.length - 1]! : rootTargetId;
+  const currentNavTargetId = navStack.length > 0 ? navStack[navStack.length - 1]! : rootTargetId;
 
   const detailQuery = useTaskDetailQuery(apiClient, {
-    idOrRef:
-      currentNavTargetId && currentNavTargetId !== '__draft__'
-        ? currentNavTargetId
-        : null,
+    idOrRef: currentNavTargetId && currentNavTargetId !== '__draft__' ? currentNavTargetId : null,
     timezone,
     cacheStore,
     isOffline,
@@ -951,7 +888,10 @@ export function TaskDetailPane({
         return matchedDetail;
       }
     }
-    if (externalTask && (!currentNavTargetId || matchesTaskIdOrRef(externalTask, currentNavTargetId))) {
+    if (
+      externalTask &&
+      (!currentNavTargetId || matchesTaskIdOrRef(externalTask, currentNavTargetId))
+    ) {
       return externalTask;
     }
     if (currentNavTargetId) {
@@ -1004,9 +944,7 @@ export function TaskDetailPane({
   const titleDraftRef = useRef(titleDraft);
   const titleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [descriptionDraft, setDescriptionDraft] = useState(
-    activeTask?.description ?? '',
-  );
+  const [descriptionDraft, setDescriptionDraft] = useState(activeTask?.description ?? '');
 
   useEffect(() => {
     titleDraftRef.current = titleDraft;
@@ -1014,8 +952,7 @@ export function TaskDetailPane({
 
   const [markdownEditorOpen, setMarkdownEditorOpen] = useState(false);
   const [markdownEditorRevision, setMarkdownEditorRevision] = useState(1);
-  const [activeConflict, setActiveConflict] =
-    useState<ActiveDescriptionConflict | null>(null);
+  const [activeConflict, setActiveConflict] = useState<ActiveDescriptionConflict | null>(null);
   const [conflictModalVisible, setConflictModalVisible] = useState(false);
 
   // Pickers / sub-modals
@@ -1037,8 +974,7 @@ export function TaskDetailPane({
     };
   }, []);
   const [liftedSubtaskId, setLiftedSubtaskId] = useState<string | null>(null);
-  const [subtaskDropTarget, setSubtaskDropTarget] =
-    useState<SubtaskDropTarget | null>(null);
+  const [subtaskDropTarget, setSubtaskDropTarget] = useState<SubtaskDropTarget | null>(null);
   const subtaskHeightsRef = useRef<Map<string, number>>(new Map());
   const subtaskDropTargetRef = useRef<SubtaskDropTarget | null>(null);
   const [returnLeadDaysText, setReturnLeadDaysText] = useState<string>(
@@ -1058,10 +994,7 @@ export function TaskDetailPane({
     ) {
       lastDescriptionSaveErrorRef.current = null;
     }
-    if (
-      lastTitleSaveErrorRef.current &&
-      lastTitleSaveErrorRef.current.taskId !== activeTaskId
-    ) {
+    if (lastTitleSaveErrorRef.current && lastTitleSaveErrorRef.current.taskId !== activeTaskId) {
       lastTitleSaveErrorRef.current = null;
     }
   }, [activeTaskId]);
@@ -1155,9 +1088,7 @@ export function TaskDetailPane({
           });
           setConflictModalVisible(true);
         } else {
-          setActiveConflict((prev) =>
-            prev?.pendingChangeId ? null : prev,
-          );
+          setActiveConflict((prev) => (prev?.pendingChangeId ? null : prev));
         }
       })
       .catch(() => undefined);
@@ -1213,14 +1144,10 @@ export function TaskDetailPane({
    * server-updated ETag & Task snapshot to each queued mutation (B1).
    */
   const enqueueSerialized = useCallback(
-    <T,>(
-      snapshot: TaskResource,
-      work: (latestTask: TaskResource) => Promise<T>,
-    ): Promise<T> => {
+    <T,>(snapshot: TaskResource, work: (latestTask: TaskResource) => Promise<T>): Promise<T> => {
       const run = saveQueueRef.current.then(async () => {
         const cached = latestTaskByIdRef.current.get(snapshot.id);
-        const latest =
-          cached && cached.version >= snapshot.version ? cached : snapshot;
+        const latest = cached && cached.version >= snapshot.version ? cached : snapshot;
         return work(latest);
       });
       saveQueueRef.current = run.then(
@@ -1233,13 +1160,15 @@ export function TaskDetailPane({
   );
 
   const recordPendingDraftEdit = useCallback(
-    (updater: (prev: {
-      title?: string;
-      scalarPatch: TaskScalarPatchFieldsPayload;
-      stageId?: string;
-      tags?: string[];
-      description?: string;
-    }) => void) => {
+    (
+      updater: (prev: {
+        title?: string;
+        scalarPatch: TaskScalarPatchFieldsPayload;
+        stageId?: string;
+        tags?: string[];
+        description?: string;
+      }) => void,
+    ) => {
       if (!pendingDraftEditsRef.current) {
         pendingDraftEditsRef.current = { scalarPatch: {} };
       }
@@ -1515,12 +1444,8 @@ export function TaskDetailPane({
               title: nextTitle,
               ...(patch.column_id !== undefined ? { stageId: patch.column_id } : {}),
               ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
-              ...(patch.due_date !== undefined
-                ? { dueDate: patch.due_date || undefined }
-                : {}),
-              ...(patch.due_time !== undefined
-                ? { dueTime: patch.due_time || undefined }
-                : {}),
+              ...(patch.due_date !== undefined ? { dueDate: patch.due_date || undefined } : {}),
+              ...(patch.due_time !== undefined ? { dueTime: patch.due_time || undefined } : {}),
               ...(patch.start_date !== undefined
                 ? { startDate: patch.start_date || undefined }
                 : {}),
@@ -1570,12 +1495,8 @@ export function TaskDetailPane({
             ...(patch.title !== undefined ? { title: patch.title } : {}),
             ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
             ...(patch.column_id !== undefined ? { column_id: patch.column_id } : {}),
-            ...(patch.due_date !== undefined
-              ? { due_date: patch.due_date || undefined }
-              : {}),
-            ...(patch.due_time !== undefined
-              ? { due_time: patch.due_time || undefined }
-              : {}),
+            ...(patch.due_date !== undefined ? { due_date: patch.due_date || undefined } : {}),
+            ...(patch.due_time !== undefined ? { due_time: patch.due_time || undefined } : {}),
             ...(patch.start_date !== undefined
               ? { start_date: patch.start_date || undefined }
               : {}),
@@ -1602,9 +1523,7 @@ export function TaskDetailPane({
                 ? { reminder: undefined }
                 : {
                     reminder: {
-                      kind: patch.reminder.kind as NonNullable<
-                        TaskResource['reminder']
-                      >['kind'],
+                      kind: patch.reminder.kind as NonNullable<TaskResource['reminder']>['kind'],
                       ...(typeof patch.reminder.offset_minutes === 'number'
                         ? { offset_minutes: patch.reminder.offset_minutes }
                         : {}),
@@ -1672,11 +1591,7 @@ export function TaskDetailPane({
       pendingTitleEditRef.current = null;
       const target = explicitTask ?? pending?.task ?? activeTask;
       if (!target) return;
-      const trimmed = (
-        explicitValue ??
-        pending?.title ??
-        titleDraftRef.current
-      ).trim();
+      const trimmed = (explicitValue ?? pending?.title ?? titleDraftRef.current).trim();
 
       if (target.id === '__draft__') {
         if (deferDraftCreate) {
@@ -1696,8 +1611,7 @@ export function TaskDetailPane({
         return;
       }
 
-      const lastSaved =
-        lastSavedTitleByIdRef.current.get(target.id) ?? target.title;
+      const lastSaved = lastSavedTitleByIdRef.current.get(target.id) ?? target.title;
       if (!trimmed) {
         if (target.id === activeTask?.id) {
           setTitleDraft(lastSaved);
@@ -1977,9 +1891,7 @@ export function TaskDetailPane({
             if (!base?.subtasks) return prev;
             return {
               ...base,
-              subtasks: base.subtasks.map((s) =>
-                s.id === nextTask.id ? nextTask : s,
-              ),
+              subtasks: base.subtasks.map((s) => (s.id === nextTask.id ? nextTask : s)),
             };
           });
         }
@@ -2348,10 +2260,7 @@ export function TaskDetailPane({
   );
 
   const handleAddLink = useCallback(
-    async (
-      link: TaskLinkInputPayload,
-      optimisticMeta?: Partial<TaskLinkResource>,
-    ) => {
+    async (link: TaskLinkInputPayload, optimisticMeta?: Partial<TaskLinkResource>) => {
       if (!activeTask || activeTask.id === '__draft__') return;
       const key = `${link.kind}:${link.target_id}`;
       const metaMap = optimisticMeta ? new Map([[key, optimisticMeta]]) : undefined;
@@ -2481,12 +2390,7 @@ export function TaskDetailPane({
       const list = (activeTask?.subtasks ?? []).filter(
         (s) => !s.deleted_at && (activeTask?.archived_at ? true : !s.archived_at),
       );
-      const target = resolveSubtaskDropTarget(
-        subId,
-        translationY,
-        list,
-        subtaskHeightsRef.current,
-      );
+      const target = resolveSubtaskDropTarget(subId, translationY, list, subtaskHeightsRef.current);
       const prev = subtaskDropTargetRef.current;
       if (
         prev?.indicatorTaskId === target?.indicatorTaskId &&
@@ -2515,12 +2419,7 @@ export function TaskDetailPane({
       );
       const drop =
         subtaskDropTargetRef.current ??
-        resolveSubtaskDropTarget(
-          subId,
-          translationY,
-          list,
-          subtaskHeightsRef.current,
-        );
+        resolveSubtaskDropTarget(subId, translationY, list, subtaskHeightsRef.current);
       setLiftedSubtaskId(null);
       subtaskDropTargetRef.current = null;
       setSubtaskDropTarget(null);
@@ -2673,9 +2572,7 @@ export function TaskDetailPane({
         }
       })
       .catch((err) => {
-        handleSubtaskError(
-          err instanceof Error ? err.message : 'Could not create subtask.',
-        );
+        handleSubtaskError(err instanceof Error ? err.message : 'Could not create subtask.');
       });
   }, [
     activeTask,
@@ -2972,9 +2869,7 @@ export function TaskDetailPane({
           const runServerRestore = async () => {
             const liveClient = coreRuntime?.apiClient ?? apiClient;
             const liveOffline =
-              coreRuntime !== null
-                ? coreRuntime.reachability.status === 'offline'
-                : isOffline;
+              coreRuntime !== null ? coreRuntime.reachability.status === 'offline' : isOffline;
             const restoreRes = await executeTaskRestore({
               apiClient: liveClient,
               isOffline: liveOffline,
@@ -3122,8 +3017,7 @@ export function TaskDetailPane({
       if (finalMarkdown === undefined) {
         try {
           finalMarkdown =
-            (await markdownSheetRef.current?.flushMarkdown()) ??
-            liveEditorMarkdownRef.current;
+            (await markdownSheetRef.current?.flushMarkdown()) ?? liveEditorMarkdownRef.current;
         } catch {
           finalMarkdown = liveEditorMarkdownRef.current;
         }
@@ -3238,8 +3132,7 @@ export function TaskDetailPane({
       };
     }
     if (state.markdownEditorOpen) {
-      const base =
-        descriptionEditSessionRef.current?.baseDescription ?? state.descriptionDraft;
+      const base = descriptionEditSessionRef.current?.baseDescription ?? state.descriptionDraft;
       if (liveEditorMarkdownRef.current !== base) {
         return {
           label: 'Task description',
@@ -3390,10 +3283,7 @@ export function TaskDetailPane({
       for (const shared of sharedList) {
         const normalized = normalizeTagList([shared.path])[0];
         if (normalized) {
-          tagCounts.set(
-            normalized,
-            Math.max(tagCounts.get(normalized) ?? 0, shared.count ?? 1),
-          );
+          tagCounts.set(normalized, Math.max(tagCounts.get(normalized) ?? 0, shared.count ?? 1));
         }
       }
     }
@@ -3475,9 +3365,7 @@ export function TaskDetailPane({
             </Text>
           </>
         ) : (
-          <Text style={[typography.secondary, { color: colors.textMuted }]}>
-            Task not found.
-          </Text>
+          <Text style={[typography.secondary, { color: colors.textMuted }]}>Task not found.</Text>
         )}
       </View>
     );
@@ -3513,9 +3401,7 @@ export function TaskDetailPane({
   const currentReminderValue: ReminderSelectValue = hasDueDate
     ? reminderToSelectValue(activeTask.reminder, hasDueTime, defaultDateHHMM)
     : 'none';
-  const activeReminderOptions = hasDueTime
-    ? TIMED_REMINDER_PRESETS
-    : dateReminderOptions;
+  const activeReminderOptions = hasDueTime ? TIMED_REMINDER_PRESETS : dateReminderOptions;
   const currentReminderLabel =
     currentReminderValue === 'custom' && activeTask.reminder
       ? formatCustomReminderLabel(activeTask.reminder, dateTimePrefs)
@@ -3556,11 +3442,9 @@ export function TaskDetailPane({
   ) : null;
 
   const recurrenceSupportsLeadDays =
-    activeTask.recurrence?.frequency === 'monthly' ||
-    activeTask.recurrence?.frequency === 'yearly';
+    activeTask.recurrence?.frequency === 'monthly' || activeTask.recurrence?.frequency === 'yearly';
   const hasRecurrenceLeadDays =
-    recurrenceSupportsLeadDays &&
-    activeTask.recurrence?.show_days_before_due !== undefined;
+    recurrenceSupportsLeadDays && activeTask.recurrence?.show_days_before_due !== undefined;
 
   const parentBreadcrumbLabel = parentTask
     ? `${parentTask.ref} · ${parentTask.title}`
@@ -3619,9 +3503,7 @@ export function TaskDetailPane({
             {
               backgroundColor: colors.bgCanvas,
               borderBottomColor:
-                effectiveSurface === 'flat'
-                  ? colors.borderStrong
-                  : colors.borderHairline,
+                effectiveSurface === 'flat' ? colors.borderStrong : colors.borderHairline,
               paddingTop: applyPhoneSafeArea
                 ? Math.max(spacing.sm, phoneSheetTopInset)
                 : spacing.sm,
@@ -3665,9 +3547,7 @@ export function TaskDetailPane({
               </Text>
             </View>
             {isOffline ? (
-              <Text style={[typography.micro, { color: colors.statusWarn }]}>
-                Offline
-              </Text>
+              <Text style={[typography.micro, { color: colors.statusWarn }]}>Offline</Text>
             ) : null}
           </View>
 
@@ -3720,9 +3600,7 @@ export function TaskDetailPane({
                 onPress={() => void handleArchiveToggle()}
                 hitSlop={8}
                 accessibilityRole="button"
-                accessibilityLabel={
-                  activeTask.archived_at ? 'Unarchive task' : 'Archive task'
-                }
+                accessibilityLabel={activeTask.archived_at ? 'Unarchive task' : 'Archive task'}
                 style={styles.iconBtn}
               >
                 {activeTask.archived_at ? (
@@ -3809,338 +3687,690 @@ export function TaskDetailPane({
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
             >
-          {/* Archived banner */}
-          {activeTask.archived_at && !activeTask.deleted_at ? (
-            <View
-              testID="task-detail-archived-banner"
-              style={[
-                styles.statusBanner,
-                {
-                  backgroundColor: colors.bgSubtle,
-                  borderColor: colors.borderStrong,
-                  borderRadius: controlRadius,
-                },
-              ]}
-            >
-              <Text style={[typography.caption, { color: colors.textSecondary, flex: 1 }]}>
-                This task is archived.
-              </Text>
-              <Pressable
-                testID="task-detail-unarchive-banner-button"
-                onPress={() => void handleArchiveToggle()}
-                style={[
-                  styles.smallActionBtn,
-                  {
-                    borderRadius: controlRadius,
-                    borderColor: colors.borderHairline,
-                    backgroundColor: colors.bgElevated,
-                  },
-                ]}
-              >
-                <Text style={[typography.caption, { color: colors.accentText }]}>
-                  Unarchive
-                </Text>
-              </Pressable>
-            </View>
-          ) : null}
-
-          {/* Unresolved description conflict banner */}
-          {activeConflict ? (
-            <Pressable
-              testID="task-detail-conflict-banner"
-              onPress={() => setConflictModalVisible(true)}
-              accessibilityRole="button"
-              accessibilityLabel="Resolve description conflict"
-              style={[
-                styles.statusBanner,
-                {
-                  backgroundColor: colors.waitingSurface,
-                  borderColor: colors.statusWarn,
-                  borderRadius: controlRadius,
-                },
-              ]}
-            >
-              <AlertTriangle size={15} color={colors.statusWarn} strokeWidth={2} />
-              <Text style={[typography.caption, { color: colors.textPrimary, flex: 1 }]}>
-                Description changed elsewhere. Tap to compare versions.
-              </Text>
-              <Text style={[typography.caption, { color: colors.accentText }]}>
-                Compare
-              </Text>
-            </Pressable>
-          ) : null}
-
-          {/* 1. Checkbox + Editable Title */}
-          {renderSection(
-            <View style={styles.titleRow}>
-              <TaskCheckMotion
-                checked={isDone}
-                haptics={false}
-                testID="task-detail-check-motion"
-              >
-                <Pressable
-                  testID="task-detail-complete-button"
-                  disabled={readOnlyFields || isDraftMode}
-                  onPress={() => void handleToggleComplete(activeTask)}
-                  accessibilityRole="checkbox"
-                  accessibilityLabel={isDone ? 'Mark incomplete' : 'Mark complete'}
-                  accessibilityState={{ checked: isDone, disabled: readOnlyFields }}
+              {/* Archived banner */}
+              {activeTask.archived_at && !activeTask.deleted_at ? (
+                <View
+                  testID="task-detail-archived-banner"
                   style={[
-                    styles.checkCircle,
+                    styles.statusBanner,
                     {
-                      borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.pill,
-                      borderColor: isDone ? colors.accent : colors.borderStrong,
-                      backgroundColor: isDone ? colors.accent : 'transparent',
+                      backgroundColor: colors.bgSubtle,
+                      borderColor: colors.borderStrong,
+                      borderRadius: controlRadius,
                     },
                   ]}
                 >
-                  {isDone ? (
-                    <Check size={14} color={colors.accentFg} strokeWidth={2.5} />
-                  ) : null}
-                </Pressable>
-              </TaskCheckMotion>
-              <TextInput
-                ref={titleInputRef}
-                testID="task-detail-title-input"
-                value={titleDraft}
-                onChangeText={handleTitleChange}
-                onBlur={() => void flushTitleSave()}
-                onSubmitEditing={() => void flushTitleSave()}
-                editable={!readOnlyFields}
-                multiline
-                placeholder="Task title"
-                placeholderTextColor={colors.textMuted}
-                accessibilityLabel="Task title"
-                style={[
-                  typography.title,
-                  styles.titleInput,
-                  {
-                    color: isDone ? colors.textMuted : colors.textPrimary,
-                    textDecorationLine: isDone ? 'line-through' : 'none',
-                  },
-                ]}
-              />
-            </View>,
-            'title',
-            'task-detail-section-title',
-          )}
-
-          <HairlineDivider />
-
-          {/* 2. Description -> Full-screen MarkdownEditorSheet */}
-          {renderSection(
-            <View style={styles.sectionBlock}>
-              <View style={styles.sectionHeaderRow}>
-                <Text style={[typography.micro, { color: colors.textMuted }]}>
-                  DESCRIPTION
-                </Text>
-              </View>
-
-              <NativeMarkdownView
-                testID="task-detail-description-view"
-                markdown={descriptionDraft}
-                placeholder="Tap to add description"
-                editableCheckboxes={!readOnlyFields && !isDraftMode}
-                onChangeMarkdown={(nextMd) => {
-                  void saveDescription(nextMd);
-                }}
-                onPressTaskLink={(ref) => handleNavigateToTask(ref)}
-                onPressNoteLink={onOpenNoteLink}
-                onPressTag={onPressTag}
-                onPressBody={
-                  !readOnlyFields && (!isDraftMode || deferDraftCreate)
-                    ? openMarkdownEditor
-                    : undefined
-                }
-              />
-            </View>,
-            'description',
-            'task-detail-section-description',
-          )}
-
-          <HairlineDivider />
-
-          {/* 3. Stage & Priority */}
-          {renderSection(
-            <View style={styles.sectionBlock}>
-              {stages.length > 0 ? (
-                <View style={styles.fieldGroup}>
-                  <Text style={[typography.micro, { color: colors.textMuted }]}>
-                    STAGE
+                  <Text style={[typography.caption, { color: colors.textSecondary, flex: 1 }]}>
+                    This task is archived.
                   </Text>
-                  <View style={styles.pillsWrap}>
-                    {stages.map((stage) => {
-                      const selected = activeTask.column_id === stage.id;
-                      const stageDisabled =
-                        readOnlyFields || Boolean(activeTask.parent_id);
-                      return (
-                        <Pressable
-                          key={stage.id}
-                          testID={`task-detail-stage-${stage.id}`}
-                          disabled={stageDisabled}
-                          onPress={() => void handleMoveStage(stage)}
-                          accessibilityRole="radio"
-                          accessibilityLabel={`Stage ${stage.name}`}
-                          accessibilityState={{ selected, disabled: stageDisabled }}
-                          style={[
-                            styles.choicePill,
-                            {
-                              borderRadius: controlRadius,
-                              borderColor: selected
-                                ? colors.selectionBorder
-                                : colors.borderHairline,
-                              backgroundColor: selected
-                                ? colors.selectionBg
-                                : colors.bgSubtle,
-                              opacity: stageDisabled && !selected ? 0.5 : 1,
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              typography.caption,
-                              {
-                                color: selected
-                                  ? colors.accentText
-                                  : colors.textSecondary,
-                              },
-                            ]}
-                          >
-                            {stage.name}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
-              ) : null}
-
-              <View style={styles.fieldGroup}>
-                <Text style={[typography.micro, { color: colors.textMuted }]}>
-                  PRIORITY
-                </Text>
-                <View style={styles.pillsWrap}>
-                  {PRIORITY_OPTIONS.map((opt) => {
-                    const selected = activeTask.priority === opt.id;
-                    return (
-                      <Pressable
-                        key={opt.id}
-                        testID={`task-detail-priority-${opt.id}`}
-                        disabled={readOnlyFields}
-                        onPress={() => {
-                          if (!selected) {
-                            void runScalarPatch(
-                              { priority: opt.id },
-                              `Set priority to ${opt.label}`,
-                            );
-                          }
-                        }}
-                        accessibilityRole="radio"
-                        accessibilityLabel={`Priority ${opt.label}`}
-                        accessibilityState={{ selected, disabled: readOnlyFields }}
-                        style={[
-                          styles.choicePill,
-                          {
-                            borderRadius: controlRadius,
-                            borderColor: selected
-                              ? colors.selectionBorder
-                              : colors.borderHairline,
-                            backgroundColor: selected
-                              ? colors.selectionBg
-                              : colors.bgSubtle,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            typography.caption,
-                            {
-                              color: selected
-                                ? colors.accentText
-                                : opt.id === 'high'
-                                  ? colors.statusErr
-                                  : opt.id === 'medium'
-                                    ? colors.statusWarn
-                                    : colors.textSecondary,
-                            },
-                          ]}
-                        >
-                          {opt.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-            </View>,
-            'stage-priority',
-            'task-detail-section-stage',
-          )}
-
-          <HairlineDivider />
-
-          {/* 4. Schedule: Due date/time, Reminder, Snooze, Show on Board from, Recurrence, Event/Birthday Following */}
-          {renderSection(
-            <View style={styles.sectionBlock}>
-              {/* Due date & time row */}
-              <View style={styles.fieldGroup}>
-                <Text style={[typography.micro, { color: colors.textMuted }]}>
-                  DUE DATE & TIME
-                </Text>
-                <View style={styles.inlineActionRow}>
-                  <View
-                    testID="task-detail-due-date-pill-group"
+                  <Pressable
+                    testID="task-detail-unarchive-banner-button"
+                    onPress={() => void handleArchiveToggle()}
                     style={[
-                      styles.dueDatePillGroup,
+                      styles.smallActionBtn,
                       {
                         borderRadius: controlRadius,
                         borderColor: colors.borderHairline,
-                        backgroundColor: colors.bgSubtle,
+                        backgroundColor: colors.bgElevated,
                       },
                     ]}
                   >
+                    <Text style={[typography.caption, { color: colors.accentText }]}>
+                      Unarchive
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
+
+              {/* Unresolved description conflict banner */}
+              {activeConflict ? (
+                <Pressable
+                  testID="task-detail-conflict-banner"
+                  onPress={() => setConflictModalVisible(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Resolve description conflict"
+                  style={[
+                    styles.statusBanner,
+                    {
+                      backgroundColor: colors.waitingSurface,
+                      borderColor: colors.statusWarn,
+                      borderRadius: controlRadius,
+                    },
+                  ]}
+                >
+                  <AlertTriangle size={15} color={colors.statusWarn} strokeWidth={2} />
+                  <Text style={[typography.caption, { color: colors.textPrimary, flex: 1 }]}>
+                    Description changed elsewhere. Tap to compare versions.
+                  </Text>
+                  <Text style={[typography.caption, { color: colors.accentText }]}>Compare</Text>
+                </Pressable>
+              ) : null}
+
+              {/* 1. Checkbox + Editable Title */}
+              {renderSection(
+                <View style={styles.titleRow}>
+                  <TaskCheckMotion
+                    checked={isDone}
+                    haptics={false}
+                    testID="task-detail-check-motion"
+                  >
                     <Pressable
-                      testID="task-detail-due-date-button"
-                      disabled={readOnlyFields}
-                      onPress={() => setDueDatePickerOpen(true)}
-                      accessibilityRole="button"
-                      accessibilityLabel="Pick due date"
-                      style={({ pressed }) => [
-                        styles.dueDatePillTrigger,
+                      testID="task-detail-complete-button"
+                      disabled={readOnlyFields || isDraftMode}
+                      onPress={() => void handleToggleComplete(activeTask)}
+                      accessibilityRole="checkbox"
+                      accessibilityLabel={isDone ? 'Mark incomplete' : 'Mark complete'}
+                      accessibilityState={{ checked: isDone, disabled: readOnlyFields }}
+                      style={[
+                        styles.checkCircle,
                         {
-                          backgroundColor: pressed ? colors.bgHover : 'transparent',
+                          borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.pill,
+                          borderColor: isDone ? colors.accent : colors.borderStrong,
+                          backgroundColor: isDone ? colors.accent : 'transparent',
                         },
                       ]}
                     >
-                      <Calendar size={14} color={colors.accentText} strokeWidth={2} />
-                      <Text
-                        testID="task-detail-due-date-value"
+                      {isDone ? (
+                        <Check size={14} color={colors.accentFg} strokeWidth={2.5} />
+                      ) : null}
+                    </Pressable>
+                  </TaskCheckMotion>
+                  <TextInput
+                    ref={titleInputRef}
+                    testID="task-detail-title-input"
+                    value={titleDraft}
+                    onChangeText={handleTitleChange}
+                    onBlur={() => void flushTitleSave()}
+                    onSubmitEditing={() => void flushTitleSave()}
+                    editable={!readOnlyFields}
+                    multiline
+                    placeholder="Task title"
+                    placeholderTextColor={colors.textMuted}
+                    accessibilityLabel="Task title"
+                    style={[
+                      typography.title,
+                      styles.titleInput,
+                      {
+                        color: isDone ? colors.textMuted : colors.textPrimary,
+                        textDecorationLine: isDone ? 'line-through' : 'none',
+                      },
+                    ]}
+                  />
+                </View>,
+                'title',
+                'task-detail-section-title',
+              )}
+
+              <HairlineDivider />
+
+              {/* 2. Description -> Full-screen MarkdownEditorSheet */}
+              {renderSection(
+                <View style={styles.sectionBlock}>
+                  <View style={styles.sectionHeaderRow}>
+                    <Text style={[typography.micro, { color: colors.textMuted }]}>DESCRIPTION</Text>
+                  </View>
+
+                  <NativeMarkdownView
+                    testID="task-detail-description-view"
+                    markdown={descriptionDraft}
+                    placeholder="Tap to add description"
+                    editableCheckboxes={!readOnlyFields && !isDraftMode}
+                    onChangeMarkdown={(nextMd) => {
+                      void saveDescription(nextMd);
+                    }}
+                    onPressTaskLink={(ref) => handleNavigateToTask(ref)}
+                    onPressNoteLink={onOpenNoteLink}
+                    onPressTag={onPressTag}
+                    onPressBody={
+                      !readOnlyFields && (!isDraftMode || deferDraftCreate)
+                        ? openMarkdownEditor
+                        : undefined
+                    }
+                  />
+                </View>,
+                'description',
+                'task-detail-section-description',
+              )}
+
+              <HairlineDivider />
+
+              {/* 3. Stage & Priority */}
+              {renderSection(
+                <View style={styles.sectionBlock}>
+                  {stages.length > 0 ? (
+                    <View style={styles.fieldGroup}>
+                      <Text style={[typography.micro, { color: colors.textMuted }]}>STAGE</Text>
+                      <View style={styles.pillsWrap}>
+                        {stages.map((stage) => {
+                          const selected = activeTask.column_id === stage.id;
+                          const stageDisabled = readOnlyFields || Boolean(activeTask.parent_id);
+                          return (
+                            <Pressable
+                              key={stage.id}
+                              testID={`task-detail-stage-${stage.id}`}
+                              disabled={stageDisabled}
+                              onPress={() => void handleMoveStage(stage)}
+                              accessibilityRole="radio"
+                              accessibilityLabel={`Stage ${stage.name}`}
+                              accessibilityState={{ selected, disabled: stageDisabled }}
+                              style={[
+                                styles.choicePill,
+                                {
+                                  borderRadius: controlRadius,
+                                  borderColor: selected
+                                    ? colors.selectionBorder
+                                    : colors.borderHairline,
+                                  backgroundColor: selected ? colors.selectionBg : colors.bgSubtle,
+                                  opacity: stageDisabled && !selected ? 0.5 : 1,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  typography.caption,
+                                  {
+                                    color: selected ? colors.accentText : colors.textSecondary,
+                                  },
+                                ]}
+                              >
+                                {stage.name}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  ) : null}
+
+                  <View style={styles.fieldGroup}>
+                    <Text style={[typography.micro, { color: colors.textMuted }]}>PRIORITY</Text>
+                    <View style={styles.pillsWrap}>
+                      {PRIORITY_OPTIONS.map((opt) => {
+                        const selected = activeTask.priority === opt.id;
+                        return (
+                          <Pressable
+                            key={opt.id}
+                            testID={`task-detail-priority-${opt.id}`}
+                            disabled={readOnlyFields}
+                            onPress={() => {
+                              if (!selected) {
+                                void runScalarPatch(
+                                  { priority: opt.id },
+                                  `Set priority to ${opt.label}`,
+                                );
+                              }
+                            }}
+                            accessibilityRole="radio"
+                            accessibilityLabel={`Priority ${opt.label}`}
+                            accessibilityState={{ selected, disabled: readOnlyFields }}
+                            style={[
+                              styles.choicePill,
+                              {
+                                borderRadius: controlRadius,
+                                borderColor: selected
+                                  ? colors.selectionBorder
+                                  : colors.borderHairline,
+                                backgroundColor: selected ? colors.selectionBg : colors.bgSubtle,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                typography.caption,
+                                {
+                                  color: selected
+                                    ? colors.accentText
+                                    : opt.id === 'high'
+                                      ? colors.statusErr
+                                      : opt.id === 'medium'
+                                        ? colors.statusWarn
+                                        : colors.textSecondary,
+                                },
+                              ]}
+                            >
+                              {opt.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                </View>,
+                'stage-priority',
+                'task-detail-section-stage',
+              )}
+
+              <HairlineDivider />
+
+              {/* 4. Schedule: Due date/time, Reminder, Snooze, Show on Board from, Recurrence, Event/Birthday Following */}
+              {renderSection(
+                <View style={styles.sectionBlock}>
+                  {/* Due date & time row */}
+                  <View style={styles.fieldGroup}>
+                    <Text style={[typography.micro, { color: colors.textMuted }]}>
+                      DUE DATE & TIME
+                    </Text>
+                    <View style={styles.inlineActionRow}>
+                      <View
+                        testID="task-detail-due-date-pill-group"
                         style={[
-                          typography.bodyMedium,
+                          styles.dueDatePillGroup,
                           {
-                            color: activeTask.due_date
-                              ? colors.textPrimary
-                              : colors.textMuted,
+                            borderRadius: controlRadius,
+                            borderColor: colors.borderHairline,
+                            backgroundColor: colors.bgSubtle,
                           },
                         ]}
                       >
-                        {dueLabel ?? 'No due date'}
+                        <Pressable
+                          testID="task-detail-due-date-button"
+                          disabled={readOnlyFields}
+                          onPress={() => setDueDatePickerOpen(true)}
+                          accessibilityRole="button"
+                          accessibilityLabel="Pick due date"
+                          style={({ pressed }) => [
+                            styles.dueDatePillTrigger,
+                            {
+                              backgroundColor: pressed ? colors.bgHover : 'transparent',
+                            },
+                          ]}
+                        >
+                          <Calendar size={14} color={colors.accentText} strokeWidth={2} />
+                          <Text
+                            testID="task-detail-due-date-value"
+                            style={[
+                              typography.bodyMedium,
+                              {
+                                color: activeTask.due_date ? colors.textPrimary : colors.textMuted,
+                              },
+                            ]}
+                          >
+                            {dueLabel ?? 'No due date'}
+                          </Text>
+                        </Pressable>
+
+                        {activeTask.due_date &&
+                        (!activeTask.has_recurrence || Boolean(activeTask.follow)) &&
+                        !readOnlyFields ? (
+                          <Pressable
+                            testID="task-detail-due-date-clear"
+                            onPress={() => {
+                              const apply = () =>
+                                void runScalarPatch({
+                                  ...(activeTask.follow ? { follow: { kind: 'none' } } : {}),
+                                  due_date: '',
+                                  due_time: '',
+                                });
+                              if (activeTask.follow) {
+                                setPendingDetach({ follow: activeTask.follow, apply });
+                              } else {
+                                apply();
+                              }
+                            }}
+                            hitSlop={6}
+                            accessibilityRole="button"
+                            accessibilityLabel="Clear due date"
+                            style={({ pressed }) => [
+                              styles.dueDateClearBtn,
+                              {
+                                borderLeftColor: colors.borderHairline,
+                                backgroundColor: pressed ? colors.bgHover : 'transparent',
+                              },
+                            ]}
+                          >
+                            <X size={14} color={colors.textMuted} strokeWidth={2.2} />
+                          </Pressable>
+                        ) : null}
+                      </View>
+
+                      <Pressable
+                        testID="task-detail-due-time-button"
+                        disabled={readOnlyFields || !activeTask.due_date}
+                        onPress={() => setDueTimePickerOpen(true)}
+                        accessibilityRole="button"
+                        accessibilityLabel="Pick due time"
+                        style={({ pressed }) => [
+                          styles.pickerTrigger,
+                          {
+                            borderRadius: controlRadius,
+                            borderColor: colors.borderHairline,
+                            backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
+                            opacity: !activeTask.due_date ? 0.5 : 1,
+                          },
+                        ]}
+                      >
+                        <Clock size={14} color={colors.textSecondary} strokeWidth={2} />
+                        <Text
+                          testID="task-detail-due-time-value"
+                          style={[
+                            typography.caption,
+                            {
+                              color: activeTask.due_time ? colors.textPrimary : colors.textMuted,
+                            },
+                          ]}
+                        >
+                          {activeTask.due_time
+                            ? formatTaskClockTime(activeTask.due_time, dateTimePrefs)
+                            : 'Add time'}
+                        </Text>
+                      </Pressable>
+
+                      {!readOnlyFields && !isDraftMode ? (
+                        <Pressable
+                          testID="task-detail-snooze-button"
+                          onPress={() => setSnoozeModalOpen(true)}
+                          accessibilityRole="button"
+                          accessibilityLabel="Snooze task"
+                          style={({ pressed }) => [
+                            styles.pickerTrigger,
+                            {
+                              borderRadius: controlRadius,
+                              borderColor: colors.borderHairline,
+                              backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
+                            },
+                          ]}
+                        >
+                          <Clock size={14} color={colors.statusWarn} strokeWidth={2} />
+                          <Text style={[typography.caption, { color: colors.statusWarn }]}>
+                            Snooze
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+
+                    {activeTask.scheduled_due_date &&
+                    activeTask.due_date &&
+                    activeTask.scheduled_due_date !== activeTask.due_date ? (
+                      <Text
+                        testID="task-detail-scheduled-hint"
+                        style={[typography.caption, { color: colors.textMuted }]}
+                      >
+                        Scheduled{' '}
+                        {formatTaskShortDate(activeTask.scheduled_due_date, today, dateTimePrefs)}
+                      </Text>
+                    ) : null}
+                  </View>
+
+                  {/* Reminder */}
+                  <View style={styles.fieldGroup}>
+                    <Text style={[typography.micro, { color: colors.textMuted }]}>REMINDER</Text>
+                    <Pressable
+                      testID="task-detail-reminder-button"
+                      disabled={readOnlyFields || !hasDueDate}
+                      onPress={() => setReminderModalOpen(true)}
+                      accessibilityRole="button"
+                      accessibilityLabel="Set reminder"
+                      style={({ pressed }) => [
+                        styles.pickerTrigger,
+                        {
+                          borderRadius: controlRadius,
+                          borderColor: colors.borderHairline,
+                          backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
+                          opacity: !hasDueDate ? 0.5 : 1,
+                        },
+                      ]}
+                    >
+                      <Bell size={14} color={colors.textSecondary} strokeWidth={2} />
+                      <Text
+                        testID="task-detail-reminder-value"
+                        style={[typography.caption, { color: colors.textPrimary }]}
+                      >
+                        {hasDueDate ? currentReminderLabel : 'Set a due date first'}
                       </Text>
                     </Pressable>
+                  </View>
 
-                    {activeTask.due_date &&
-                    (!activeTask.has_recurrence || Boolean(activeTask.follow)) &&
-                    !readOnlyFields ? (
-                      <Pressable
-                        testID="task-detail-due-date-clear"
-                        onPress={() => {
+                  {/* Event / Birthday Following (includes its own Show on Board from lead time when active) */}
+                  <TaskFollowSection
+                    task={activeTask}
+                    today={today}
+                    timezone={timezone}
+                    dateTimePrefs={dateTimePrefs}
+                    apiClient={apiClient}
+                    isOffline={isOffline}
+                    disabled={readOnlyFields || isDraftMode}
+                    keepingDeleted={busyFlag}
+                    deletingTask={busyFlag}
+                    onChangeFollow={(follow: TaskFollowInputPayload) =>
+                      void runScalarPatch({ follow }, 'Update event following')
+                    }
+                    onRequestDetachFollow={() => {
+                      if (!activeTask.follow) return;
+                      setPendingDetach({
+                        follow: activeTask.follow,
+                        apply: () =>
+                          void runScalarPatch({ follow: { kind: 'none' } }, 'Stop following event'),
+                      });
+                    }}
+                    onKeepAfterEventDeleted={handleKeepAfterEventDeleted}
+                    onDeleteTask={handleDeleteTask}
+                    showNowFooter={showNowFooter}
+                  />
+
+                  {/* Show on Board from (Start date OR Recurring return lead time when NOT following) */}
+                  {!activeTask.follow ? (
+                    !activeTask.parent_id && activeTask.has_recurrence && activeTask.recurrence ? (
+                      <View testID="task-detail-recurring-show-from" style={styles.fieldGroup}>
+                        <Text style={[typography.micro, { color: colors.textMuted }]}>
+                          SHOW ON BOARD FROM
+                        </Text>
+                        {recurrenceSupportsLeadDays ? (
+                          <View style={styles.sectionBlock}>
+                            <View style={styles.pillsWrap}>
+                              <Pressable
+                                testID="task-detail-return-mode-week"
+                                disabled={readOnlyFields}
+                                onPress={() => {
+                                  if (!activeTask.recurrence) return;
+                                  void runScalarPatch({
+                                    recurrence: {
+                                      frequency: activeTask.recurrence.frequency,
+                                      interval: activeTask.recurrence.interval,
+                                    },
+                                  });
+                                }}
+                                style={[
+                                  styles.choicePill,
+                                  {
+                                    borderRadius: controlRadius,
+                                    borderColor: !hasRecurrenceLeadDays
+                                      ? colors.selectionBorder
+                                      : colors.borderHairline,
+                                    backgroundColor: !hasRecurrenceLeadDays
+                                      ? colors.selectionBg
+                                      : colors.bgSubtle,
+                                  },
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    typography.caption,
+                                    {
+                                      color: !hasRecurrenceLeadDays
+                                        ? colors.accentText
+                                        : colors.textSecondary,
+                                    },
+                                  ]}
+                                >
+                                  Start of the week it’s due
+                                </Text>
+                              </Pressable>
+                              <Pressable
+                                testID="task-detail-return-mode-days"
+                                disabled={readOnlyFields}
+                                onPress={() => {
+                                  if (!activeTask.recurrence) return;
+                                  const parsed = Number.parseInt(returnLeadDaysText, 10);
+                                  const days = Number.isNaN(parsed)
+                                    ? 7
+                                    : Math.max(0, Math.min(365, parsed));
+                                  setReturnLeadDaysText(String(days));
+                                  void runScalarPatch({
+                                    recurrence: {
+                                      frequency: activeTask.recurrence.frequency,
+                                      interval: activeTask.recurrence.interval,
+                                      show_days_before_due: days,
+                                    },
+                                  });
+                                }}
+                                style={[
+                                  styles.choicePill,
+                                  {
+                                    borderRadius: controlRadius,
+                                    borderColor: hasRecurrenceLeadDays
+                                      ? colors.selectionBorder
+                                      : colors.borderHairline,
+                                    backgroundColor: hasRecurrenceLeadDays
+                                      ? colors.selectionBg
+                                      : colors.bgSubtle,
+                                  },
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    typography.caption,
+                                    {
+                                      color: hasRecurrenceLeadDays
+                                        ? colors.accentText
+                                        : colors.textSecondary,
+                                    },
+                                  ]}
+                                >
+                                  Days before due
+                                </Text>
+                              </Pressable>
+                            </View>
+                            {hasRecurrenceLeadDays ? (
+                              <View style={styles.inlineActionRow}>
+                                <TextInput
+                                  testID="task-detail-return-lead-days"
+                                  value={returnLeadDaysText}
+                                  onChangeText={setReturnLeadDaysText}
+                                  onBlur={() => {
+                                    if (!activeTask.recurrence) return;
+                                    const parsed = Number.parseInt(returnLeadDaysText.trim(), 10);
+                                    const clamped = Number.isNaN(parsed)
+                                      ? (activeTask.recurrence.show_days_before_due ?? 7)
+                                      : Math.max(0, Math.min(365, parsed));
+                                    setReturnLeadDaysText(String(clamped));
+                                    void runScalarPatch({
+                                      recurrence: {
+                                        frequency: activeTask.recurrence.frequency,
+                                        interval: activeTask.recurrence.interval,
+                                        show_days_before_due: clamped,
+                                      },
+                                    });
+                                  }}
+                                  keyboardType="number-pad"
+                                  editable={!readOnlyFields}
+                                  accessibilityLabel="Days before due"
+                                  style={[
+                                    typography.bodyMedium,
+                                    styles.daysInput,
+                                    {
+                                      color: colors.textPrimary,
+                                      borderColor: colors.borderStrong,
+                                      backgroundColor: colors.bgSubtle,
+                                      borderRadius: controlRadius,
+                                    },
+                                  ]}
+                                />
+                                <Text style={[typography.caption, { color: colors.textSecondary }]}>
+                                  days before due
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+                        ) : (
+                          <Text style={[typography.caption, { color: colors.textSecondary }]}>
+                            Start of the week it’s due
+                          </Text>
+                        )}
+                        {showNowFooter}
+                      </View>
+                    ) : (
+                      <View style={styles.fieldGroup}>
+                        <Text style={[typography.micro, { color: colors.textMuted }]}>
+                          SHOW ON BOARD FROM
+                        </Text>
+                        <View style={styles.inlineActionRow}>
+                          <Pressable
+                            testID="task-detail-start-date-button"
+                            disabled={readOnlyFields}
+                            onPress={() => setStartDatePickerOpen(true)}
+                            accessibilityRole="button"
+                            accessibilityLabel="Pick Show on Board from start date"
+                            style={({ pressed }) => [
+                              styles.pickerTrigger,
+                              {
+                                borderRadius: controlRadius,
+                                borderColor: colors.borderHairline,
+                                backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
+                              },
+                            ]}
+                          >
+                            <Calendar size={14} color={colors.textSecondary} strokeWidth={2} />
+                            <Text
+                              testID="task-detail-start-date-value"
+                              style={[
+                                typography.caption,
+                                {
+                                  color: activeTask.start_date
+                                    ? colors.textPrimary
+                                    : colors.textMuted,
+                                },
+                              ]}
+                            >
+                              {activeTask.start_date
+                                ? formatTaskShortDate(activeTask.start_date, today, dateTimePrefs)
+                                : 'Immediately'}
+                            </Text>
+                          </Pressable>
+                          {activeTask.start_date && !readOnlyFields ? (
+                            <Pressable
+                              testID="task-detail-start-date-clear"
+                              onPress={() => void runScalarPatch({ start_date: '' })}
+                              hitSlop={8}
+                              accessibilityRole="button"
+                              accessibilityLabel="Clear start date"
+                              style={styles.clearSmallBtn}
+                            >
+                              <X size={15} color={colors.textMuted} strokeWidth={2} />
+                            </Pressable>
+                          ) : null}
+                        </View>
+                        {showNowFooter}
+                      </View>
+                    )
+                  ) : null}
+
+                  {/* Recurrence (!task.parent_id) */}
+                  {!activeTask.parent_id ? (
+                    <View style={styles.fieldGroup}>
+                      <RecurrenceEditor
+                        testID="task-detail-recurrence-editor"
+                        value={taskRecurrenceToCalendarRule(activeTask.recurrence)}
+                        start={activeTask.due_date ?? today}
+                        weekStart={dateTimePrefs?.weekStart}
+                        dateFormat={dateTimePrefs?.dateFormat}
+                        collapsible
+                        defaultExpanded={Boolean(activeTask.has_recurrence)}
+                        disabled={
+                          readOnlyFields || (!activeTask.due_date && !activeTask.has_recurrence)
+                        }
+                        onChange={(rule) => {
+                          const nextRec = calendarRuleToTaskRecurrence(
+                            rule,
+                            activeTask.recurrence?.show_days_before_due,
+                          );
+                          if (nextRec.frequency === 'none') {
+                            void handleStopRepeating();
+                            return;
+                          }
                           const apply = () =>
                             void runScalarPatch({
-                              ...(activeTask.follow
-                                ? { follow: { kind: 'none' } }
-                                : {}),
-                              due_date: '',
-                              due_time: '',
+                              ...(activeTask.follow ? { follow: { kind: 'none' } } : {}),
+                              recurrence: nextRec,
                             });
                           if (activeTask.follow) {
                             setPendingDetach({ follow: activeTask.follow, apply });
@@ -4148,726 +4378,307 @@ export function TaskDetailPane({
                             apply();
                           }
                         }}
-                        hitSlop={6}
-                        accessibilityRole="button"
-                        accessibilityLabel="Clear due date"
-                        style={({ pressed }) => [
-                          styles.dueDateClearBtn,
-                          {
-                            borderLeftColor: colors.borderHairline,
-                            backgroundColor: pressed ? colors.bgHover : 'transparent',
-                          },
-                        ]}
-                      >
-                        <X size={14} color={colors.textMuted} strokeWidth={2.2} />
-                      </Pressable>
-                    ) : null}
-                  </View>
-
-                  <Pressable
-                    testID="task-detail-due-time-button"
-                    disabled={readOnlyFields || !activeTask.due_date}
-                    onPress={() => setDueTimePickerOpen(true)}
-                    accessibilityRole="button"
-                    accessibilityLabel="Pick due time"
-                    style={({ pressed }) => [
-                      styles.pickerTrigger,
-                      {
-                        borderRadius: controlRadius,
-                        borderColor: colors.borderHairline,
-                        backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
-                        opacity: !activeTask.due_date ? 0.5 : 1,
-                      },
-                    ]}
-                  >
-                    <Clock size={14} color={colors.textSecondary} strokeWidth={2} />
-                    <Text
-                      testID="task-detail-due-time-value"
-                      style={[
-                        typography.caption,
-                        {
-                          color: activeTask.due_time
-                            ? colors.textPrimary
-                            : colors.textMuted,
-                        },
-                      ]}
-                    >
-                      {activeTask.due_time
-                        ? formatTaskClockTime(activeTask.due_time, dateTimePrefs)
-                        : 'Add time'}
-                    </Text>
-                  </Pressable>
-
-                  {!readOnlyFields && !isDraftMode ? (
-                    <Pressable
-                      testID="task-detail-snooze-button"
-                      onPress={() => setSnoozeModalOpen(true)}
-                      accessibilityRole="button"
-                      accessibilityLabel="Snooze task"
-                      style={({ pressed }) => [
-                        styles.pickerTrigger,
-                        {
-                          borderRadius: controlRadius,
-                          borderColor: colors.borderHairline,
-                          backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
-                        },
-                      ]}
-                    >
-                      <Clock size={14} color={colors.statusWarn} strokeWidth={2} />
-                      <Text style={[typography.caption, { color: colors.statusWarn }]}>
-                        Snooze
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-
-                {activeTask.scheduled_due_date &&
-                activeTask.due_date &&
-                activeTask.scheduled_due_date !== activeTask.due_date ? (
-                  <Text
-                    testID="task-detail-scheduled-hint"
-                    style={[typography.caption, { color: colors.textMuted }]}
-                  >
-                    Scheduled{' '}
-                    {formatTaskShortDate(
-                      activeTask.scheduled_due_date,
-                      today,
-                      dateTimePrefs,
-                    )}
-                  </Text>
-                ) : null}
-              </View>
-
-              {/* Reminder */}
-              <View style={styles.fieldGroup}>
-                <Text style={[typography.micro, { color: colors.textMuted }]}>
-                  REMINDER
-                </Text>
-                <Pressable
-                  testID="task-detail-reminder-button"
-                  disabled={readOnlyFields || !hasDueDate}
-                  onPress={() => setReminderModalOpen(true)}
-                  accessibilityRole="button"
-                  accessibilityLabel="Set reminder"
-                  style={({ pressed }) => [
-                    styles.pickerTrigger,
-                    {
-                      borderRadius: controlRadius,
-                      borderColor: colors.borderHairline,
-                      backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
-                      opacity: !hasDueDate ? 0.5 : 1,
-                    },
-                  ]}
-                >
-                  <Bell size={14} color={colors.textSecondary} strokeWidth={2} />
-                  <Text
-                    testID="task-detail-reminder-value"
-                    style={[typography.caption, { color: colors.textPrimary }]}
-                  >
-                    {hasDueDate ? currentReminderLabel : 'Set a due date first'}
-                  </Text>
-                </Pressable>
-              </View>
-
-              {/* Event / Birthday Following (includes its own Show on Board from lead time when active) */}
-              <TaskFollowSection
-                task={activeTask}
-                today={today}
-                timezone={timezone}
-                dateTimePrefs={dateTimePrefs}
-                apiClient={apiClient}
-                isOffline={isOffline}
-                disabled={readOnlyFields || isDraftMode}
-                keepingDeleted={busyFlag}
-                deletingTask={busyFlag}
-                onChangeFollow={(follow: TaskFollowInputPayload) =>
-                  void runScalarPatch({ follow }, 'Update event following')
-                }
-                onRequestDetachFollow={() => {
-                  if (!activeTask.follow) return;
-                  setPendingDetach({
-                    follow: activeTask.follow,
-                    apply: () =>
-                      void runScalarPatch(
-                        { follow: { kind: 'none' } },
-                        'Stop following event',
-                      ),
-                  });
-                }}
-                onKeepAfterEventDeleted={handleKeepAfterEventDeleted}
-                onDeleteTask={handleDeleteTask}
-                showNowFooter={showNowFooter}
-              />
-
-              {/* Show on Board from (Start date OR Recurring return lead time when NOT following) */}
-              {!activeTask.follow ? (
-                !activeTask.parent_id &&
-                activeTask.has_recurrence &&
-                activeTask.recurrence ? (
-                  <View
-                    testID="task-detail-recurring-show-from"
-                    style={styles.fieldGroup}
-                  >
-                    <Text style={[typography.micro, { color: colors.textMuted }]}>
-                      SHOW ON BOARD FROM
-                    </Text>
-                    {recurrenceSupportsLeadDays ? (
-                      <View style={styles.sectionBlock}>
-                        <View style={styles.pillsWrap}>
+                      />
+                      {!activeTask.due_date && !activeTask.has_recurrence ? (
+                        <Text style={[typography.caption, { color: colors.textMuted }]}>
+                          Set a due date to repeat
+                        </Text>
+                      ) : null}
+                      {activeTask.has_recurrence ? (
+                        <View style={styles.recurrenceMetaRow}>
                           <Pressable
-                            testID="task-detail-return-mode-week"
-                            disabled={readOnlyFields}
-                            onPress={() => {
-                              if (!activeTask.recurrence) return;
-                              void runScalarPatch({
-                                recurrence: {
-                                  frequency: activeTask.recurrence.frequency,
-                                  interval: activeTask.recurrence.interval,
-                                },
-                              });
-                            }}
-                            style={[
-                              styles.choicePill,
+                            testID="task-detail-stop-repeating"
+                            disabled={readOnlyFields || busyFlag}
+                            onPress={() => void handleStopRepeating()}
+                            accessibilityRole="button"
+                            accessibilityLabel="Stop repeating"
+                            style={({ pressed }) => [
+                              styles.smallActionBtn,
                               {
                                 borderRadius: controlRadius,
-                                borderColor: !hasRecurrenceLeadDays
-                                  ? colors.selectionBorder
-                                  : colors.borderHairline,
-                                backgroundColor: !hasRecurrenceLeadDays
-                                  ? colors.selectionBg
-                                  : colors.bgSubtle,
+                                borderColor: colors.borderStrong,
+                                backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
                               },
                             ]}
                           >
-                            <Text
-                              style={[
-                                typography.caption,
-                                {
-                                  color: !hasRecurrenceLeadDays
-                                    ? colors.accentText
-                                    : colors.textSecondary,
-                                },
-                              ]}
-                            >
-                              Start of the week it’s due
+                            <Repeat size={13} color={colors.textSecondary} strokeWidth={2} />
+                            <Text style={[typography.caption, { color: colors.textPrimary }]}>
+                              Stop repeating
                             </Text>
                           </Pressable>
-                          <Pressable
-                            testID="task-detail-return-mode-days"
-                            disabled={readOnlyFields}
-                            onPress={() => {
-                              if (!activeTask.recurrence) return;
-                              const parsed = Number.parseInt(returnLeadDaysText, 10);
-                              const days = Number.isNaN(parsed)
-                                ? 7
-                                : Math.max(0, Math.min(365, parsed));
-                              setReturnLeadDaysText(String(days));
-                              void runScalarPatch({
-                                recurrence: {
-                                  frequency: activeTask.recurrence.frequency,
-                                  interval: activeTask.recurrence.interval,
-                                  show_days_before_due: days,
-                                },
-                              });
-                            }}
-                            style={[
-                              styles.choicePill,
-                              {
-                                borderRadius: controlRadius,
-                                borderColor: hasRecurrenceLeadDays
-                                  ? colors.selectionBorder
-                                  : colors.borderHairline,
-                                backgroundColor: hasRecurrenceLeadDays
-                                  ? colors.selectionBg
-                                  : colors.bgSubtle,
-                              },
-                            ]}
+                          <Text
+                            testID="task-detail-recurrence-history"
+                            style={[typography.caption, { color: colors.textMuted }]}
                           >
-                            <Text
-                              style={[
-                                typography.caption,
-                                {
-                                  color: hasRecurrenceLeadDays
-                                    ? colors.accentText
-                                    : colors.textSecondary,
-                                },
-                              ]}
-                            >
-                              Days before due
-                            </Text>
-                          </Pressable>
+                            {formatRecurrenceHistory(
+                              activeTask.completion_count,
+                              activeTask.last_completed_at,
+                              (iso) =>
+                                formatIsoTimestampDay(iso, today, timezone, dateTimePrefs) ??
+                                iso.slice(0, 10),
+                            )}
+                          </Text>
                         </View>
-                        {hasRecurrenceLeadDays ? (
-                          <View style={styles.inlineActionRow}>
-                            <TextInput
-                              testID="task-detail-return-lead-days"
-                              value={returnLeadDaysText}
-                              onChangeText={setReturnLeadDaysText}
-                              onBlur={() => {
-                                if (!activeTask.recurrence) return;
-                                const parsed = Number.parseInt(
-                                  returnLeadDaysText.trim(),
-                                  10,
-                                );
-                                const clamped = Number.isNaN(parsed)
-                                  ? (activeTask.recurrence.show_days_before_due ?? 7)
-                                  : Math.max(0, Math.min(365, parsed));
-                                setReturnLeadDaysText(String(clamped));
-                                void runScalarPatch({
-                                  recurrence: {
-                                    frequency: activeTask.recurrence.frequency,
-                                    interval: activeTask.recurrence.interval,
-                                    show_days_before_due: clamped,
-                                  },
-                                });
-                              }}
-                              keyboardType="number-pad"
-                              editable={!readOnlyFields}
-                              accessibilityLabel="Days before due"
-                              style={[
-                                typography.bodyMedium,
-                                styles.daysInput,
-                                {
-                                  color: colors.textPrimary,
-                                  borderColor: colors.borderStrong,
-                                  backgroundColor: colors.bgSubtle,
-                                  borderRadius: controlRadius,
-                                },
-                              ]}
-                            />
-                            <Text
-                              style={[typography.caption, { color: colors.textSecondary }]}
-                            >
-                              days before due
-                            </Text>
-                          </View>
-                        ) : null}
-                      </View>
-                    ) : (
-                      <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                        Start of the week it’s due
-                      </Text>
-                    )}
-                    {showNowFooter}
-                  </View>
-                ) : (
-                  <View style={styles.fieldGroup}>
-                    <Text style={[typography.micro, { color: colors.textMuted }]}>
-                      SHOW ON BOARD FROM
-                    </Text>
-                    <View style={styles.inlineActionRow}>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>,
+                'schedule',
+                'task-detail-section-schedule',
+              )}
+
+              <HairlineDivider />
+
+              {/* 5. Tags (#1112 TagPillList + TagPicker) */}
+              {renderSection(
+                <View style={styles.sectionBlock}>
+                  <View style={styles.sectionHeaderRow}>
+                    <View style={styles.labelRow}>
+                      <Tag size={13} color={colors.textMuted} strokeWidth={2} />
+                      <Text style={[typography.micro, { color: colors.textMuted }]}>TAGS</Text>
+                    </View>
+                    {!readOnlyFields ? (
                       <Pressable
-                        testID="task-detail-start-date-button"
-                        disabled={readOnlyFields}
-                        onPress={() => setStartDatePickerOpen(true)}
+                        testID="task-detail-add-tag-button"
+                        onPress={() => setTagPickerOpen(true)}
                         accessibilityRole="button"
-                        accessibilityLabel="Pick Show on Board from start date"
+                        accessibilityLabel="Add tag"
                         style={({ pressed }) => [
-                          styles.pickerTrigger,
+                          styles.smallActionBtn,
                           {
-                            borderRadius: controlRadius,
+                            borderRadius: chipRadius,
                             borderColor: colors.borderHairline,
                             backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
                           },
                         ]}
                       >
-                        <Calendar size={14} color={colors.textSecondary} strokeWidth={2} />
-                        <Text
-                          testID="task-detail-start-date-value"
+                        <Hash size={12} color={colors.accentText} strokeWidth={2} />
+                        <Text style={[typography.caption, { color: colors.accentText }]}>
+                          Add tag
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+
+                  {(activeTask.tags?.length ?? 0) > 0 ? (
+                    <TagPillList
+                      testID="task-detail-tags"
+                      tags={activeTask.tags}
+                      size="regular"
+                      onTagPress={onPressTag}
+                      onRemoveTag={
+                        !readOnlyFields
+                          ? (tag) => {
+                              const next = (activeTask.tags ?? []).filter((t) => t !== tag);
+                              void handleChangeTags(next);
+                            }
+                          : undefined
+                      }
+                    />
+                  ) : (
+                    <Text style={[typography.caption, { color: colors.textMuted }]}>No tags</Text>
+                  )}
+                </View>,
+                'tags',
+                'task-detail-section-tags',
+              )}
+
+              <HairlineDivider />
+
+              {/* 6. Subtasks (1 level deep, inline tick, long-press drag reorder, swipe-vs-tap guard, + Add subtask) */}
+              {!activeTask.parent_id
+                ? renderSection(
+                    <View testID="task-detail-subtasks-section" style={styles.sectionBlock}>
+                      <View style={styles.sectionHeaderRow}>
+                        <Text style={[typography.micro, { color: colors.textMuted }]}>
+                          SUBTASKS
+                        </Text>
+                        {subtaskProgress ? (
+                          <Text
+                            testID="task-detail-subtask-count"
+                            style={[
+                              typography.monoSmall,
+                              styles.tabular,
+                              { color: colors.textMuted },
+                            ]}
+                          >
+                            {subtaskProgress.label}
+                          </Text>
+                        ) : null}
+                      </View>
+
+                      {activeSubtasks.length > 0 ? (
+                        <View style={styles.subtasksList}>
+                          {activeSubtasks.map((sub) => {
+                            const subDone = isTaskEffectivelyDone(sub, today);
+                            const isLifted = liftedSubtaskId === sub.id;
+                            const dropIndicator =
+                              subtaskDropTarget?.indicatorTaskId === sub.id
+                                ? subtaskDropTarget.indicatorEdge
+                                : null;
+                            return (
+                              <SubtaskDraggableRow
+                                key={sub.id}
+                                sub={sub}
+                                subDone={subDone}
+                                total={activeSubtasks.length}
+                                readOnlyFields={readOnlyFields}
+                                effectiveSurface={effectiveSurface}
+                                controlRadius={controlRadius}
+                                isLifted={isLifted}
+                                dropIndicator={dropIndicator}
+                                anyLifted={liftedSubtaskId !== null}
+                                onLayoutHeight={handleSubtaskLayoutHeight}
+                                onToggleComplete={(s) => void handleToggleComplete(s)}
+                                onNavigate={handleNavigateToTask}
+                                onDragStart={handleSubtaskDragStart}
+                                onDragUpdate={handleSubtaskDragUpdate}
+                                onDragEnd={handleSubtaskDragEnd}
+                                onDragCancel={handleSubtaskDragCancel}
+                              />
+                            );
+                          })}
+                        </View>
+                      ) : null}
+
+                      {!readOnlyFields && !isDraftMode ? (
+                        <View
                           style={[
-                            typography.caption,
+                            styles.addSubtaskRow,
                             {
-                              color: activeTask.start_date
-                                ? colors.textPrimary
-                                : colors.textMuted,
+                              borderRadius: controlRadius,
+                              borderColor: colors.borderHairline,
+                              backgroundColor: colors.bgSubtle,
                             },
                           ]}
                         >
-                          {activeTask.start_date
-                            ? formatTaskShortDate(
-                                activeTask.start_date,
-                                today,
-                                dateTimePrefs,
-                              )
-                            : 'Immediately'}
-                        </Text>
-                      </Pressable>
-                      {activeTask.start_date && !readOnlyFields ? (
-                        <Pressable
-                          testID="task-detail-start-date-clear"
-                          onPress={() => void runScalarPatch({ start_date: '' })}
-                          hitSlop={8}
-                          accessibilityRole="button"
-                          accessibilityLabel="Clear start date"
-                          style={styles.clearSmallBtn}
-                        >
-                          <X size={15} color={colors.textMuted} strokeWidth={2} />
-                        </Pressable>
+                          <Plus size={15} color={colors.textMuted} strokeWidth={2} />
+                          <TextInput
+                            testID="task-detail-add-subtask-input"
+                            value={newSubtaskTitle}
+                            onChangeText={setNewSubtaskTitle}
+                            onSubmitEditing={handleAddSubtask}
+                            placeholder="Add subtask"
+                            placeholderTextColor={colors.textMuted}
+                            returnKeyType="default"
+                            submitBehavior="submit"
+                            editable={true}
+                            accessibilityLabel="Add subtask"
+                            style={[
+                              typography.secondary,
+                              styles.addSubtaskInput,
+                              { color: colors.textPrimary },
+                            ]}
+                          />
+                          {newSubtaskTitle.trim().length > 0 ? (
+                            <Pressable
+                              testID="task-detail-add-subtask-submit"
+                              onPress={handleAddSubtask}
+                              accessibilityRole="button"
+                              accessibilityLabel="Create subtask"
+                              style={[
+                                styles.smallActionBtn,
+                                {
+                                  borderRadius: radii.xs,
+                                  backgroundColor: colors.accent,
+                                  borderColor: colors.accent,
+                                },
+                              ]}
+                            >
+                              <Text style={[typography.caption, { color: colors.accentFg }]}>
+                                Add
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
                       ) : null}
-                    </View>
-                    {showNowFooter}
-                  </View>
-                )
-              ) : null}
-
-              {/* Recurrence (!task.parent_id) */}
-              {!activeTask.parent_id ? (
-                <View style={styles.fieldGroup}>
-                  <RecurrenceEditor
-                    testID="task-detail-recurrence-editor"
-                    value={taskRecurrenceToCalendarRule(activeTask.recurrence)}
-                    start={activeTask.due_date ?? today}
-                    weekStart={dateTimePrefs?.weekStart}
-                    dateFormat={dateTimePrefs?.dateFormat}
-                    collapsible
-                    defaultExpanded={Boolean(activeTask.has_recurrence)}
-                    disabled={
-                      readOnlyFields || (!activeTask.due_date && !activeTask.has_recurrence)
-                    }
-                    onChange={(rule) => {
-                      const nextRec = calendarRuleToTaskRecurrence(
-                        rule,
-                        activeTask.recurrence?.show_days_before_due,
-                      );
-                      if (nextRec.frequency === 'none') {
-                        void handleStopRepeating();
-                        return;
-                      }
-                      const apply = () =>
-                        void runScalarPatch({
-                          ...(activeTask.follow
-                            ? { follow: { kind: 'none' } }
-                            : {}),
-                          recurrence: nextRec,
-                        });
-                      if (activeTask.follow) {
-                        setPendingDetach({ follow: activeTask.follow, apply });
-                      } else {
-                        apply();
-                      }
-                    }}
-                  />
-                  {!activeTask.due_date && !activeTask.has_recurrence ? (
-                    <Text style={[typography.caption, { color: colors.textMuted }]}>
-                      Set a due date to repeat
-                    </Text>
-                  ) : null}
-                  {activeTask.has_recurrence ? (
-                    <View style={styles.recurrenceMetaRow}>
+                    </View>,
+                    'subtasks',
+                    'task-detail-section-subtasks',
+                  )
+                : renderSection(
+                    <View style={styles.sectionBlock}>
                       <Pressable
-                        testID="task-detail-stop-repeating"
+                        testID="task-detail-make-task"
                         disabled={readOnlyFields || busyFlag}
-                        onPress={() => void handleStopRepeating()}
+                        onPress={() => void handlePromoteSubtask()}
                         accessibilityRole="button"
-                        accessibilityLabel="Stop repeating"
+                        accessibilityLabel="Promote subtask to top-level task"
                         style={({ pressed }) => [
                           styles.smallActionBtn,
                           {
+                            alignSelf: 'flex-start',
                             borderRadius: controlRadius,
                             borderColor: colors.borderStrong,
                             backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
                           },
                         ]}
                       >
-                        <Repeat size={13} color={colors.textSecondary} strokeWidth={2} />
-                        <Text
-                          style={[typography.caption, { color: colors.textPrimary }]}
-                        >
-                          Stop repeating
+                        <Text style={[typography.caption, { color: colors.textPrimary }]}>
+                          Make task
                         </Text>
                       </Pressable>
-                      <Text
-                        testID="task-detail-recurrence-history"
-                        style={[typography.caption, { color: colors.textMuted }]}
-                      >
-                        {formatRecurrenceHistory(
-                          activeTask.completion_count,
-                          activeTask.last_completed_at,
-                          (iso) =>
-                            formatIsoTimestampDay(iso, today, timezone, dateTimePrefs) ??
-                            iso.slice(0, 10),
-                        )}
-                      </Text>
-                    </View>
-                  ) : null}
+                    </View>,
+                    'promote-subtask',
+                  )}
+
+              <HairlineDivider />
+
+              {/* 7. Waiting On */}
+              {renderSection(
+                <TaskWaitingOnPicker
+                  task={activeTask}
+                  knownTasks={knownTasks}
+                  knownContacts={knownContacts}
+                  apiClient={apiClient}
+                  isOffline={isOffline}
+                  disabled={readOnlyFields || isDraftMode}
+                  timezone={timezone}
+                  onAddWaitingOn={handleAddWaitingOn}
+                  onRemoveWaitingOn={handleRemoveWaitingOn}
+                  onDismissDeletedBlocker={handleDismissDeletedBlocker}
+                  onPressTaskBlocker={handleNavigateToTask}
+                  onPressEmailBlocker={handlePressEmailBlocker}
+                />,
+                'waiting-on',
+                'task-detail-section-waiting',
+              )}
+
+              <HairlineDivider />
+
+              {/* 8. Cross-App Links */}
+              {renderSection(
+                <TaskLinkPicker
+                  task={activeTask}
+                  today={today}
+                  timezone={timezone}
+                  knownTasks={knownTasks}
+                  knownContacts={knownContacts}
+                  apiClient={apiClient}
+                  isOffline={isOffline}
+                  disabled={readOnlyFields || isDraftMode}
+                  onAddLink={handleAddLink}
+                  onRemoveLink={handleRemoveLink}
+                  onOpenLink={handleOpenLinkTarget}
+                  onNavigateTask={handleNavigateToTask}
+                />,
+                'links',
+                'task-detail-section-links',
+              )}
+
+              {/* Footer metadata */}
+              {!isDraftMode && (activeTask.created_at || activeTask.updated_at) ? (
+                <View testID="task-detail-footer" style={styles.footer}>
+                  <Text style={[typography.micro, { color: colors.textMuted }]}>
+                    Created{' '}
+                    {formatIsoTimestampDay(activeTask.created_at, today, timezone, dateTimePrefs) ??
+                      (activeTask.created_at ? activeTask.created_at.slice(0, 10) : '—')}{' '}
+                    · Updated{' '}
+                    {formatIsoTimestampDay(activeTask.updated_at, today, timezone, dateTimePrefs) ??
+                      (activeTask.updated_at ? activeTask.updated_at.slice(0, 10) : '—')}
+                  </Text>
                 </View>
               ) : null}
-            </View>,
-            'schedule',
-            'task-detail-section-schedule',
-          )}
-
-          <HairlineDivider />
-
-          {/* 5. Tags (#1112 TagPillList + TagPicker) */}
-          {renderSection(
-            <View style={styles.sectionBlock}>
-              <View style={styles.sectionHeaderRow}>
-                <View style={styles.labelRow}>
-                  <Tag size={13} color={colors.textMuted} strokeWidth={2} />
-                  <Text style={[typography.micro, { color: colors.textMuted }]}>
-                    TAGS
-                  </Text>
-                </View>
-                {!readOnlyFields ? (
-                  <Pressable
-                    testID="task-detail-add-tag-button"
-                    onPress={() => setTagPickerOpen(true)}
-                    accessibilityRole="button"
-                    accessibilityLabel="Add tag"
-                    style={({ pressed }) => [
-                      styles.smallActionBtn,
-                      {
-                        borderRadius: chipRadius,
-                        borderColor: colors.borderHairline,
-                        backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
-                      },
-                    ]}
-                  >
-                    <Hash size={12} color={colors.accentText} strokeWidth={2} />
-                    <Text style={[typography.caption, { color: colors.accentText }]}>
-                      Add tag
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
-
-              {(activeTask.tags?.length ?? 0) > 0 ? (
-                <TagPillList
-                  testID="task-detail-tags"
-                  tags={activeTask.tags}
-                  size="regular"
-                  onTagPress={onPressTag}
-                  onRemoveTag={
-                    !readOnlyFields
-                      ? (tag) => {
-                          const next = (activeTask.tags ?? []).filter((t) => t !== tag);
-                          void handleChangeTags(next);
-                        }
-                      : undefined
-                  }
-                />
-              ) : (
-                <Text style={[typography.caption, { color: colors.textMuted }]}>
-                  No tags
-                </Text>
-              )}
-            </View>,
-            'tags',
-            'task-detail-section-tags',
-          )}
-
-          <HairlineDivider />
-
-          {/* 6. Subtasks (1 level deep, inline tick, long-press drag reorder, swipe-vs-tap guard, + Add subtask) */}
-          {!activeTask.parent_id ? (
-            renderSection(
-              <View
-                testID="task-detail-subtasks-section"
-                style={styles.sectionBlock}
-              >
-                <View style={styles.sectionHeaderRow}>
-                  <Text style={[typography.micro, { color: colors.textMuted }]}>
-                    SUBTASKS
-                  </Text>
-                  {subtaskProgress ? (
-                    <Text
-                      testID="task-detail-subtask-count"
-                      style={[
-                        typography.monoSmall,
-                        styles.tabular,
-                        { color: colors.textMuted },
-                      ]}
-                    >
-                      {subtaskProgress.label}
-                    </Text>
-                  ) : null}
-                </View>
-
-                {activeSubtasks.length > 0 ? (
-                  <View style={styles.subtasksList}>
-                    {activeSubtasks.map((sub) => {
-                      const subDone = isTaskEffectivelyDone(sub, today);
-                      const isLifted = liftedSubtaskId === sub.id;
-                      const dropIndicator =
-                        subtaskDropTarget?.indicatorTaskId === sub.id
-                          ? subtaskDropTarget.indicatorEdge
-                          : null;
-                      return (
-                        <SubtaskDraggableRow
-                          key={sub.id}
-                          sub={sub}
-                          subDone={subDone}
-                          total={activeSubtasks.length}
-                          readOnlyFields={readOnlyFields}
-                          effectiveSurface={effectiveSurface}
-                          controlRadius={controlRadius}
-                          isLifted={isLifted}
-                          dropIndicator={dropIndicator}
-                          anyLifted={liftedSubtaskId !== null}
-                          onLayoutHeight={handleSubtaskLayoutHeight}
-                          onToggleComplete={(s) => void handleToggleComplete(s)}
-                          onNavigate={handleNavigateToTask}
-                          onDragStart={handleSubtaskDragStart}
-                          onDragUpdate={handleSubtaskDragUpdate}
-                          onDragEnd={handleSubtaskDragEnd}
-                          onDragCancel={handleSubtaskDragCancel}
-                        />
-                      );
-                    })}
-                  </View>
-                ) : null}
-
-                {!readOnlyFields && !isDraftMode ? (
-                  <View
-                    style={[
-                      styles.addSubtaskRow,
-                      {
-                        borderRadius: controlRadius,
-                        borderColor: colors.borderHairline,
-                        backgroundColor: colors.bgSubtle,
-                      },
-                    ]}
-                  >
-                    <Plus size={15} color={colors.textMuted} strokeWidth={2} />
-                    <TextInput
-                      testID="task-detail-add-subtask-input"
-                      value={newSubtaskTitle}
-                      onChangeText={setNewSubtaskTitle}
-                      onSubmitEditing={handleAddSubtask}
-                      placeholder="Add subtask"
-                      placeholderTextColor={colors.textMuted}
-                      returnKeyType="default"
-                      submitBehavior="submit"
-                      editable={true}
-                      accessibilityLabel="Add subtask"
-                      style={[
-                        typography.secondary,
-                        styles.addSubtaskInput,
-                        { color: colors.textPrimary },
-                      ]}
-                    />
-                    {newSubtaskTitle.trim().length > 0 ? (
-                      <Pressable
-                        testID="task-detail-add-subtask-submit"
-                        onPress={handleAddSubtask}
-                        accessibilityRole="button"
-                        accessibilityLabel="Create subtask"
-                        style={[
-                          styles.smallActionBtn,
-                          {
-                            borderRadius: radii.xs,
-                            backgroundColor: colors.accent,
-                            borderColor: colors.accent,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[typography.caption, { color: colors.accentFg }]}
-                        >
-                          Add
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-                ) : null}
-              </View>,
-              'subtasks',
-              'task-detail-section-subtasks',
-            )
-          ) : (
-            renderSection(
-              <View style={styles.sectionBlock}>
-                <Pressable
-                  testID="task-detail-make-task"
-                  disabled={readOnlyFields || busyFlag}
-                  onPress={() => void handlePromoteSubtask()}
-                  accessibilityRole="button"
-                  accessibilityLabel="Promote subtask to top-level task"
-                  style={({ pressed }) => [
-                    styles.smallActionBtn,
-                    {
-                      alignSelf: 'flex-start',
-                      borderRadius: controlRadius,
-                      borderColor: colors.borderStrong,
-                      backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
-                    },
-                  ]}
-                >
-                  <Text style={[typography.caption, { color: colors.textPrimary }]}>
-                    Make task
-                  </Text>
-                </Pressable>
-              </View>,
-              'promote-subtask',
-            )
-          )}
-
-          <HairlineDivider />
-
-          {/* 7. Waiting On */}
-          {renderSection(
-            <TaskWaitingOnPicker
-              task={activeTask}
-              knownTasks={knownTasks}
-              knownContacts={knownContacts}
-              apiClient={apiClient}
-              isOffline={isOffline}
-              disabled={readOnlyFields || isDraftMode}
-              timezone={timezone}
-              onAddWaitingOn={handleAddWaitingOn}
-              onRemoveWaitingOn={handleRemoveWaitingOn}
-              onDismissDeletedBlocker={handleDismissDeletedBlocker}
-              onPressTaskBlocker={handleNavigateToTask}
-              onPressEmailBlocker={handlePressEmailBlocker}
-            />,
-            'waiting-on',
-            'task-detail-section-waiting',
-          )}
-
-          <HairlineDivider />
-
-          {/* 8. Cross-App Links */}
-          {renderSection(
-            <TaskLinkPicker
-              task={activeTask}
-              today={today}
-              timezone={timezone}
-              knownTasks={knownTasks}
-              knownContacts={knownContacts}
-              apiClient={apiClient}
-              isOffline={isOffline}
-              disabled={readOnlyFields || isDraftMode}
-              onAddLink={handleAddLink}
-              onRemoveLink={handleRemoveLink}
-              onOpenLink={handleOpenLinkTarget}
-              onNavigateTask={handleNavigateToTask}
-            />,
-            'links',
-            'task-detail-section-links',
-          )}
-
-          {/* Footer metadata */}
-          {!isDraftMode && (activeTask.created_at || activeTask.updated_at) ? (
-            <View testID="task-detail-footer" style={styles.footer}>
-              <Text style={[typography.micro, { color: colors.textMuted }]}>
-                Created{' '}
-                {formatIsoTimestampDay(
-                  activeTask.created_at,
-                  today,
-                  timezone,
-                  dateTimePrefs,
-                ) ?? (activeTask.created_at ? activeTask.created_at.slice(0, 10) : '—')}{' '}
-                · Updated{' '}
-                {formatIsoTimestampDay(
-                  activeTask.updated_at,
-                  today,
-                  timezone,
-                  dateTimePrefs,
-                ) ?? (activeTask.updated_at ? activeTask.updated_at.slice(0, 10) : '—')}
-              </Text>
-            </View>
-          ) : null}
             </KeyboardAwareScrollView>
           );
           return overlayScroll.gesture ? (
@@ -4912,9 +4723,7 @@ export function TaskDetailPane({
                   onDone={(markdown) => void closeMarkdownEditorAndSave(markdown)}
                   onClose={() => void closeMarkdownEditorAndSave()}
                   onOpenTask={(ref) =>
-                    void closeMarkdownEditorAndSave(undefined, () =>
-                      handleNavigateToTask(ref),
-                    )
+                    void closeMarkdownEditorAndSave(undefined, () => handleNavigateToTask(ref))
                   }
                   onOpenNote={(id) =>
                     void closeMarkdownEditorAndSave(undefined, () => {
@@ -5061,16 +4870,11 @@ export function TaskDetailPane({
           testID="task-detail-reminder"
           sheetTestID="task-detail-reminder-modal"
         >
-          <View
-            style={[styles.pickerModalHeader, { borderBottomColor: colors.borderHairline }]}
-          >
+          <View style={[styles.pickerModalHeader, { borderBottomColor: colors.borderHairline }]}>
             <Bell size={15} color={colors.accentText} strokeWidth={2} />
             <Text
               accessibilityRole="header"
-              style={[
-                typography.bodySemibold,
-                { color: colors.textPrimary, flex: 1 },
-              ]}
+              style={[typography.bodySemibold, { color: colors.textPrimary, flex: 1 }]}
             >
               Reminder
             </Text>
@@ -5084,10 +4888,7 @@ export function TaskDetailPane({
                 onPress={() => {
                   setReminderModalOpen(false);
                   void runScalarPatch({
-                    reminder: selectValueToReminderInput(
-                      opt.value,
-                      activeTask.reminder,
-                    ),
+                    reminder: selectValueToReminderInput(opt.value, activeTask.reminder),
                   });
                 }}
                 accessibilityRole="button"
@@ -5112,9 +4913,7 @@ export function TaskDetailPane({
                 >
                   {opt.label}
                 </Text>
-                {selected ? (
-                  <Check size={15} color={colors.accentText} strokeWidth={2.2} />
-                ) : null}
+                {selected ? <Check size={15} color={colors.accentText} strokeWidth={2.2} /> : null}
               </Pressable>
             );
           })}
@@ -5129,16 +4928,11 @@ export function TaskDetailPane({
           testID="task-detail-snooze"
           sheetTestID="task-detail-snooze-modal"
         >
-          <View
-            style={[styles.pickerModalHeader, { borderBottomColor: colors.borderHairline }]}
-          >
+          <View style={[styles.pickerModalHeader, { borderBottomColor: colors.borderHairline }]}>
             <Clock size={15} color={colors.statusWarn} strokeWidth={2} />
             <Text
               accessibilityRole="header"
-              style={[
-                typography.bodySemibold,
-                { color: colors.textPrimary, flex: 1 },
-              ]}
+              style={[typography.bodySemibold, { color: colors.textPrimary, flex: 1 }]}
             >
               Snooze
             </Text>
@@ -5164,12 +4958,8 @@ export function TaskDetailPane({
                 },
               ]}
             >
-              <Text style={[typography.body, { color: colors.textPrimary }]}>
-                {preset.label}
-              </Text>
-              <Text style={[typography.caption, { color: colors.textMuted }]}>
-                {preset.hint}
-              </Text>
+              <Text style={[typography.body, { color: colors.textPrimary }]}>{preset.label}</Text>
+              <Text style={[typography.caption, { color: colors.textMuted }]}>{preset.hint}</Text>
             </Pressable>
           ))}
           <Pressable
@@ -5186,12 +4976,8 @@ export function TaskDetailPane({
               },
             ]}
           >
-            <Text style={[typography.bodyMedium, { color: colors.accentText }]}>
-              Custom…
-            </Text>
-            <Text style={[typography.caption, { color: colors.textMuted }]}>
-              Pick a date
-            </Text>
+            <Text style={[typography.bodyMedium, { color: colors.accentText }]}>Custom…</Text>
+            <Text style={[typography.caption, { color: colors.textMuted }]}>Pick a date</Text>
           </Pressable>
         </SwipeDismissSheet>
 

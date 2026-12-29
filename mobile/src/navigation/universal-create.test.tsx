@@ -1,5 +1,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, userEvent, waitFor } from '@testing-library/react-native';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  userEvent,
+  waitFor,
+} from '@testing-library/react-native';
 import { useMemo } from 'react';
 import { Dimensions, Text } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -37,7 +45,12 @@ function NewButtonScreen({
     () => ({
       title: <Text>{route}</Text>,
       rightActions: (
-        <ShellHeaderNewButton testID="screen-new-button" accessibilityLabel="New" onPress={onPress} disabled={disabled} />
+        <ShellHeaderNewButton
+          testID="screen-new-button"
+          accessibilityLabel="New"
+          onPress={onPress}
+          disabled={disabled}
+        />
       ),
     }),
     [disabled, onPress, route],
@@ -55,7 +68,9 @@ async function renderShell(options: {
 }) {
   const { width, height, route = 'email' } = options;
   jest.spyOn(Dimensions, 'get').mockReturnValue({ width, height, scale: 2, fontScale: 1 });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   queryClient.setQueryData(PREFERENCES_QUERY_KEY, {
     etag: '"p1"',
     notes_templates_folder_id: options.templatesFolderId ?? '',
@@ -65,7 +80,10 @@ async function renderShell(options: {
   await render(
     <QueryClientProvider client={queryClient}>
       <SafeAreaProvider
-        initialMetrics={{ frame: { x: 0, y: 0, width, height }, insets: { top: 20, right: 0, bottom: 20, left: 0 } }}
+        initialMetrics={{
+          frame: { x: 0, y: 0, width, height },
+          insets: { top: 20, right: 0, bottom: 20, left: 0 },
+        }}
       >
         <ThemeProvider initialPaletteId="graphite" initialMode="light">
           <AppShell activeRoute={route} onNavigate={onNavigate}>
@@ -100,7 +118,14 @@ describe('Universal Create (long-press + New)', () => {
 
     await openUniversalCreate();
     expect(onPressNew).toHaveBeenCalledTimes(1);
-    for (const label of ['New Email', 'New Event', 'New Task', 'New Note', 'Scratchpad', 'Upload to Drive']) {
+    for (const label of [
+      'New Email',
+      'New Event',
+      'New Task',
+      'New Note',
+      'Scratchpad',
+      'Upload to Drive',
+    ]) {
       expect(screen.getByText(label)).toBeTruthy();
     }
     // No templates folder configured → no "New from template".
@@ -111,7 +136,12 @@ describe('Universal Create (long-press + New)', () => {
   });
 
   it('a disabled + New (Contacts offline) ignores taps but still opens Universal Create on long-press', async () => {
-    const { onPressNew } = await renderShell({ width: 390, height: 844, route: 'contacts', newDisabled: true });
+    const { onPressNew } = await renderShell({
+      width: 390,
+      height: 844,
+      route: 'contacts',
+      newDisabled: true,
+    });
     // A real touch (fireEvent.press would call the wrapper's own onPress prop directly).
     await userEvent.setup().press(screen.getByTestId('screen-new-button'));
     expect(onPressNew).not.toHaveBeenCalled();
@@ -125,7 +155,11 @@ describe('Universal Create (long-press + New)', () => {
   it('offers "New from template" only when a templates folder is set, and routes it to Notes', async () => {
     const notesRequests: NotesCreateRequest[] = [];
     subscribeNotesCreateRequests((request) => notesRequests.push(request));
-    const { onNavigate } = await renderShell({ width: 390, height: 844, templatesFolderId: 'itm_templates' });
+    const { onNavigate } = await renderShell({
+      width: 390,
+      height: 844,
+      templatesFolderId: 'itm_templates',
+    });
 
     await openUniversalCreate();
     await fireEvent.press(screen.getByTestId('universal-create-note-template'));

@@ -263,7 +263,9 @@ async function syncAccountAndWaitFor<T>(
     (outcome) => {
       if (!settled) {
         finishError(
-          new Error(`Mail SSE stream ended before condition met (${outcome.kind}):\n${server.logs()}`),
+          new Error(
+            `Mail SSE stream ended before condition met (${outcome.kind}):\n${server.logs()}`,
+          ),
         );
       }
     },
@@ -377,7 +379,9 @@ async function waitForSmtpCountSettled(
     (outcome) => {
       if (!settled) {
         finishError(
-          new Error(`Mail SSE stream ended waiting for SMTP count ${expectedCount} (${outcome.kind})`),
+          new Error(
+            `Mail SSE stream ended waiting for SMTP count ${expectedCount} (${outcome.kind})`,
+          ),
         );
       }
     },
@@ -678,9 +682,7 @@ describe('Wave 1 Mail Pending Changes integration against live outpost + outpost
         const res = await session.apiClient.GET('/api/v1/mail/messages', {
           params: { query: { folder_id: inboxFolder.id } },
         });
-        return (
-          res.data?.items?.find((m) => m.subject === 'Re: Quarterly review thread') ?? null
-        );
+        return res.data?.items?.find((m) => m.subject === 'Re: Quarterly review thread') ?? null;
       },
       t.signal,
     );
@@ -869,10 +871,18 @@ describe('Wave 1 Mail Pending Changes integration against live outpost + outpost
         return resp;
       }
 
-      if (method === 'GET' && createdReplayDraftId && url.pathname === `/api/v1/mail/drafts/${createdReplayDraftId}`) {
+      if (
+        method === 'GET' &&
+        createdReplayDraftId &&
+        url.pathname === `/api/v1/mail/drafts/${createdReplayDraftId}`
+      ) {
         sawGetBeforePut = true;
       }
-      if (method === 'PUT' && createdReplayDraftId && url.pathname === `/api/v1/mail/drafts/${createdReplayDraftId}`) {
+      if (
+        method === 'PUT' &&
+        createdReplayDraftId &&
+        url.pathname === `/api/v1/mail/drafts/${createdReplayDraftId}`
+      ) {
         const ifMatch = new Headers(init?.headers).get('If-Match');
         if (advancedEtag && ifMatch === advancedEtag) {
           putSawFreshEtag = true;
@@ -937,7 +947,8 @@ describe('Wave 1 Mail Pending Changes integration against live outpost + outpost
     assert.equal(fetchedDraft.subject, 'Offline edit after replayed create');
 
     // --- Part C: >=24h manual re-confirm reuses the recorded serverDraftId without duplicating ---
-    const draftsBeforeSend = requireData(await session.apiClient.GET('/api/v1/mail/drafts')).items ?? [];
+    const draftsBeforeSend =
+      requireData(await session.apiClient.GET('/api/v1/mail/drafts')).items ?? [];
     assert.equal(draftsBeforeSend.length, 1);
     assert.equal(draftsBeforeSend[0]?.id, createdReplayDraftId);
 
@@ -962,7 +973,10 @@ describe('Wave 1 Mail Pending Changes integration against live outpost + outpost
       fetchImpl: async (input, init) => {
         const resp = await fetch(input, init);
         const url = typeof input === 'string' ? input : input.toString();
-        if (init?.method === 'POST' && url.endsWith(`/api/v1/mail/drafts/${createdReplayDraftId}/send`)) {
+        if (
+          init?.method === 'POST' &&
+          url.endsWith(`/api/v1/mail/drafts/${createdReplayDraftId}/send`)
+        ) {
           const data = (await resp.clone().json()) as { id?: string };
           if (data.id) {
             reconfirmedOutboxId = data.id;
@@ -989,8 +1003,13 @@ describe('Wave 1 Mail Pending Changes integration against live outpost + outpost
       signal: t.signal,
     });
     assert.equal(termC.status, 'sent');
-    const draftsAfterSend = requireData(await session.apiClient.GET('/api/v1/mail/drafts')).items ?? [];
-    assert.equal(draftsAfterSend.length, 0, 'Expected zero duplicate drafts after >=24h re-confirm');
+    const draftsAfterSend =
+      requireData(await session.apiClient.GET('/api/v1/mail/drafts')).items ?? [];
+    assert.equal(
+      draftsAfterSend.length,
+      0,
+      'Expected zero duplicate drafts after >=24h re-confirm',
+    );
 
     const allSmtp = await fakeMail.smtpMessages();
     assert.equal(allSmtp.length, 2);
@@ -1196,7 +1215,10 @@ describe('Wave 1 Mail Pending Changes integration against live outpost + outpost
     const seenKeys: string[] = [];
     const flakyFetch: typeof fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (init?.method === 'POST' && url.endsWith(`/api/v1/mail/messages/${inviteMsg.id}/invitation/response`)) {
+      if (
+        init?.method === 'POST' &&
+        url.endsWith(`/api/v1/mail/messages/${inviteMsg.id}/invitation/response`)
+      ) {
         replyAttempts += 1;
         const key = new Headers(init.headers).get('Idempotency-Key');
         assert.ok(key && isValidUuid(key));
@@ -1241,7 +1263,11 @@ describe('Wave 1 Mail Pending Changes integration against live outpost + outpost
     assert.equal(afterReplay.counts.total, 0);
 
     const delivered = await waitForSmtpCountSettled(server, session, 1, t.signal);
-    assert.equal(delivered.length, 1, 'Expected zero duplicate organizer emails on idempotent replay');
+    assert.equal(
+      delivered.length,
+      1,
+      'Expected zero duplicate organizer emails on idempotent replay',
+    );
     assert.deepEqual([...delivered[0]!.to], ['organizer@partner.example']);
     assert.match(delivered[0]!.data, /METHOD:REPLY/);
     assert.match(delivered[0]!.data, /PARTSTAT=(?:3D)?ACCEPTED/);
@@ -1433,7 +1459,10 @@ describe('Wave 1 Mail Pending Changes integration against live outpost + outpost
     assert.equal(snap.counts.conflict, 2);
     assert.equal(snap.counts.failed, 1);
     assert.equal(snap.counts.waitingUser, 1);
-    assert.equal(snap.items.find((i) => i.id === schedRecord.id)?.lastErrorCode, 'mail_schedule_time_passed');
+    assert.equal(
+      snap.items.find((i) => i.id === schedRecord.id)?.lastErrorCode,
+      'mail_schedule_time_passed',
+    );
 
     const pinnedMsg = requireData(
       await session.apiClient.GET('/api/v1/mail/messages/{id}', {

@@ -736,7 +736,9 @@ describe('OutpostAuthStore', () => {
 
     // A background wakeup sets the limit; a 401 retry's refresh gives up instead of waiting.
     store.setDefaultLockTimeout?.(() => 20);
-    await expect(store.refreshSession({ force: true, staleAccessToken: 'at_old' })).resolves.toMatchObject({
+    await expect(
+      store.refreshSession({ force: true, staleAccessToken: 'at_old' }),
+    ).resolves.toMatchObject({
       status: 'transient_error',
       errorCode: AUTH_LOCK_TIMEOUT_ERROR_CODE,
     });
@@ -1290,7 +1292,10 @@ describe('OutpostAuthStore', () => {
     });
     await raceStore.initialize();
 
-    const pendingRefresh = raceStore.refreshSession({ force: true, staleAccessToken: 'at_pre_rotation' });
+    const pendingRefresh = raceStore.refreshSession({
+      force: true,
+      staleAccessToken: 'at_pre_rotation',
+    });
     // Read wins before bridge.refresh takes the native lock -> sees pre-rotation token, must NOT cache it.
     expect(await raceStore.getAccessToken()).toBe('at_pre_rotation');
     refreshStartGate.resolve();

@@ -15,10 +15,7 @@ import {
   type DogfoodOtaUpdatesAdapter,
 } from './dogfood-ota-controller';
 import { DogfoodOtaUpdateBanner } from './DogfoodOtaUpdateBanner';
-import {
-  GuardedReloadConfirmSheet,
-  useGuardedUpdateReload,
-} from './use-guarded-reload';
+import { GuardedReloadConfirmSheet, useGuardedUpdateReload } from './use-guarded-reload';
 
 const INITIAL_METRICS = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
@@ -74,35 +71,33 @@ async function createReadyOtaFixture(options?: { readonly enabled?: boolean }) {
     isEmergencyLaunch: false,
     emergencyLaunchReason: null,
     manifest: {},
-    checkForUpdateAsync: jest.fn(
-      async (): Promise<Updates.UpdateCheckResult> =>
-        enabled
-          ? {
-              isAvailable: true,
-              manifest: manifest as unknown as Updates.Manifest,
-              isRollBackToEmbedded: false,
-              reason: undefined,
-            }
-          : {
-              isAvailable: false,
-              manifest: undefined,
-              isRollBackToEmbedded: false,
-              reason: Updates.UpdateCheckResultNotAvailableReason.NO_UPDATE_AVAILABLE_ON_SERVER,
-            },
+    checkForUpdateAsync: jest.fn(async (): Promise<Updates.UpdateCheckResult> =>
+      enabled
+        ? {
+            isAvailable: true,
+            manifest: manifest as unknown as Updates.Manifest,
+            isRollBackToEmbedded: false,
+            reason: undefined,
+          }
+        : {
+            isAvailable: false,
+            manifest: undefined,
+            isRollBackToEmbedded: false,
+            reason: Updates.UpdateCheckResultNotAvailableReason.NO_UPDATE_AVAILABLE_ON_SERVER,
+          },
     ),
-    fetchUpdateAsync: jest.fn(
-      async (): Promise<Updates.UpdateFetchResult> =>
-        enabled
-          ? {
-              isNew: true,
-              manifest: manifest as unknown as Updates.Manifest,
-              isRollBackToEmbedded: false,
-            }
-          : {
-              isNew: false,
-              manifest: undefined,
-              isRollBackToEmbedded: false,
-            },
+    fetchUpdateAsync: jest.fn(async (): Promise<Updates.UpdateFetchResult> =>
+      enabled
+        ? {
+            isNew: true,
+            manifest: manifest as unknown as Updates.Manifest,
+            isRollBackToEmbedded: false,
+          }
+        : {
+            isNew: false,
+            manifest: undefined,
+            isRollBackToEmbedded: false,
+          },
     ),
     reloadAsync: jest.fn(async () => undefined),
   };
@@ -522,10 +517,7 @@ describe('DogfoodOtaUpdateBanner and shared useGuardedUpdateReload', () => {
       latestConfirm = guarded.confirmSheetProps.onConfirm;
       return (
         <>
-          <Pressable
-            testID="race-trigger"
-            onPress={() => void guarded.requestReload()}
-          >
+          <Pressable testID="race-trigger" onPress={() => void guarded.requestReload()}>
             <Text>Trigger</Text>
           </Pressable>
           <GuardedReloadConfirmSheet {...guarded.confirmSheetProps} />

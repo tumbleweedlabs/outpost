@@ -1,6 +1,14 @@
 import { newIdempotencyKey, type OutpostApiClient } from '@outpost/api-client';
 import { QueryClientContext } from '@tanstack/react-query';
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import {
   getDeviceTimeZone,
@@ -61,15 +69,9 @@ import {
   ScheduleSendPickerModal,
   SignaturePickerModal,
 } from './ComposerPickers';
-import {
-  evaluateSuggestedFollowUp,
-  type FollowUpSuggestion,
-} from './follow-up-detector';
+import { evaluateSuggestedFollowUp, type FollowUpSuggestion } from './follow-up-detector';
 import { htmlToPlainText, plainTextToHtml } from './html-text';
-import {
-  createDefaultCalendarInvite,
-  validateDraftCalendarInvite,
-} from './InviteStrip';
+import { createDefaultCalendarInvite, validateDraftCalendarInvite } from './InviteStrip';
 import { MailComposerSheet } from './MailComposerSheet';
 import {
   evaluateSendChecks,
@@ -237,10 +239,14 @@ export function MailComposerHost({
   const mobileRuntime = useOptionalMobileRuntime();
   const queryClient = useContext(QueryClientContext);
 
-  const apiClient = providedApiClient !== undefined ? providedApiClient : (coreRuntime?.apiClient ?? null);
-  const queueEngine = providedQueueEngine !== undefined ? providedQueueEngine : (mobileRuntime?.queueEngine ?? null);
+  const apiClient =
+    providedApiClient !== undefined ? providedApiClient : (coreRuntime?.apiClient ?? null);
+  const queueEngine =
+    providedQueueEngine !== undefined ? providedQueueEngine : (mobileRuntime?.queueEngine ?? null);
   const stagingStore =
-    providedStagingStore !== undefined ? providedStagingStore : (mobileRuntime?.mailStagingStore ?? null);
+    providedStagingStore !== undefined
+      ? providedStagingStore
+      : (mobileRuntime?.mailStagingStore ?? null);
   const cacheStore =
     providedCacheStore !== undefined ? providedCacheStore : (mobileRuntime?.storage?.cache ?? null);
   const waitingMailReminder =
@@ -438,9 +444,18 @@ export function MailComposerHost({
         mode: serverDraft.source_kind ? serverDraft.source_kind : 'draft',
         sourceMessageId: serverDraft.source_message_id ?? '',
         sourceKind: serverDraft.source_kind ?? '',
-        to: (serverDraft.to ?? []).map((a) => ({ email: a.address, ...(a.name ? { name: a.name } : {}) })),
-        cc: (serverDraft.cc ?? []).map((a) => ({ email: a.address, ...(a.name ? { name: a.name } : {}) })),
-        bcc: (serverDraft.bcc ?? []).map((a) => ({ email: a.address, ...(a.name ? { name: a.name } : {}) })),
+        to: (serverDraft.to ?? []).map((a) => ({
+          email: a.address,
+          ...(a.name ? { name: a.name } : {}),
+        })),
+        cc: (serverDraft.cc ?? []).map((a) => ({
+          email: a.address,
+          ...(a.name ? { name: a.name } : {}),
+        })),
+        bcc: (serverDraft.bcc ?? []).map((a) => ({
+          email: a.address,
+          ...(a.name ? { name: a.name } : {}),
+        })),
         subject: serverDraft.subject ?? '',
         plainText: Boolean(serverDraft.plain_text),
         bodyHtml: extracted.bodyHtml || '<p></p>',
@@ -492,7 +507,8 @@ export function MailComposerHost({
                     ? obj.email.trim()
                     : '';
               if (!email) continue;
-              const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : undefined;
+              const name =
+                typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : undefined;
               chips.push(name ? { email, name } : { email });
             }
             return chips;
@@ -509,8 +525,8 @@ export function MailComposerHost({
           const targetIdentity =
             (rawIdentityId ? boot.identities.find((i) => i.id === rawIdentityId) : undefined) ??
             (rawAccountId
-              ? boot.identities.find((i) => i.account_id === rawAccountId && i.is_primary) ??
-                boot.identities.find((i) => i.account_id === rawAccountId)
+              ? (boot.identities.find((i) => i.account_id === rawAccountId && i.is_primary) ??
+                boot.identities.find((i) => i.account_id === rawAccountId))
               : undefined) ??
             boot.identities[0];
           const targetAccount =
@@ -650,8 +666,14 @@ export function MailComposerHost({
                 mode: seed.mode,
                 sourceMessageId: replySeed.source_message_id,
                 sourceKind: replySeed.source_kind,
-                to: (replySeed.to ?? []).map((a) => ({ email: a.address, ...(a.name ? { name: a.name } : {}) })),
-                cc: (replySeed.cc ?? []).map((a) => ({ email: a.address, ...(a.name ? { name: a.name } : {}) })),
+                to: (replySeed.to ?? []).map((a) => ({
+                  email: a.address,
+                  ...(a.name ? { name: a.name } : {}),
+                })),
+                cc: (replySeed.cc ?? []).map((a) => ({
+                  email: a.address,
+                  ...(a.name ? { name: a.name } : {}),
+                })),
                 bcc: [],
                 subject: replySeed.subject ?? '',
                 plainText,
@@ -695,8 +717,8 @@ export function MailComposerHost({
         const targetIdentity =
           (seed.identityId ? boot.identities.find((i) => i.id === seed.identityId) : undefined) ??
           (preferredAccountId
-            ? boot.identities.find((i) => i.account_id === preferredAccountId && i.is_primary) ??
-              boot.identities.find((i) => i.account_id === preferredAccountId)
+            ? (boot.identities.find((i) => i.account_id === preferredAccountId && i.is_primary) ??
+              boot.identities.find((i) => i.account_id === preferredAccountId))
             : undefined) ??
           boot.identities[0];
         const targetAccount =
@@ -707,7 +729,11 @@ export function MailComposerHost({
         const seededHtml = seed.bodyHtml
           ? extractEditableBodyAndSignature(seed.bodyHtml, boot.signatures)
           : seed.body
-            ? { bodyHtml: plainTextToHtml(seed.body), signatureHtml: base.signatureHtml, signatureId: base.signatureId }
+            ? {
+                bodyHtml: plainTextToHtml(seed.body),
+                signatureHtml: base.signatureHtml,
+                signatureId: base.signatureId,
+              }
             : null;
         const nextDraft: ComposerDraftState = {
           ...base,
@@ -722,12 +748,12 @@ export function MailComposerHost({
           bodyText: seed.body !== undefined ? seed.body : base.bodyText,
           dirty: Boolean(
             seed.to?.length ||
-              seed.cc?.length ||
-              seed.bcc?.length ||
-              seed.subject ||
-              seed.body ||
-              seed.bodyHtml ||
-              seed.attachments?.length,
+            seed.cc?.length ||
+            seed.bcc?.length ||
+            seed.subject ||
+            seed.body ||
+            seed.bodyHtml ||
+            seed.attachments?.length,
           ),
         };
         draftRef.current = nextDraft;
@@ -803,7 +829,14 @@ export function MailComposerHost({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [draft.bodyHtml, draft.bodyText, draft.plainText, preferences.mail_send_checks_enabled, presentation, searchSuggestions]);
+  }, [
+    draft.bodyHtml,
+    draft.bodyText,
+    draft.plainText,
+    preferences.mail_send_checks_enabled,
+    presentation,
+    searchSuggestions,
+  ]);
 
   // 2-second online autosave + shared in-flight tracking for pre-reload flush
   const persistDraftWithResult = useCallback(
@@ -1067,7 +1100,8 @@ export function MailComposerHost({
     (nextIdentity: MailIdentityResource) => {
       setDraft((prev) => {
         const oldIdentity = identities.find((i) => i.id === prev.identityId);
-        const isReplyOrForward = prev.mode === 'reply' || prev.mode === 'reply_all' || prev.mode === 'forward';
+        const isReplyOrForward =
+          prev.mode === 'reply' || prev.mode === 'reply_all' || prev.mode === 'forward';
         const oldDefault = resolveIdentityDefaultSignature(oldIdentity, isReplyOrForward);
         const nextDefault = resolveIdentityDefaultSignature(nextIdentity, isReplyOrForward);
         const targetAccount = accounts.find((a) => a.id === nextIdentity.account_id);
@@ -1144,7 +1178,7 @@ export function MailComposerHost({
     setDraft((prev) => {
       if (!prev.plainText) {
         const activeSig = prev.signatureId
-          ? signatures.find((s) => s.id === prev.signatureId) ?? null
+          ? (signatures.find((s) => s.id === prev.signatureId) ?? null)
           : null;
         const plain = convertRichPartsToPlainBody(prev.bodyHtml, activeSig, prev.signatureHtml);
         return {
@@ -1293,7 +1327,16 @@ export function MailComposerHost({
         setSizeError(err instanceof Error ? err.message : 'Failed to upload attachment.');
       }
     },
-    [activeAccount?.smtp_max_message_bytes, apiClient, instanceUrl, isOffline, persistDraftNow, pickers, resolveAccessToken, stagingStore],
+    [
+      activeAccount?.smtp_max_message_bytes,
+      apiClient,
+      instanceUrl,
+      isOffline,
+      persistDraftNow,
+      pickers,
+      resolveAccessToken,
+      stagingStore,
+    ],
   );
   useEffect(() => {
     handleAttachFileRef.current = handleAttachFile;
@@ -1358,8 +1401,7 @@ export function MailComposerHost({
         const attachedCount = files.filter((f) => attachedDriveItemIdsRef.current.has(f.id)).length;
         const prefix =
           attachedCount > 0 ? `Attached ${attachedCount} of ${files.length} files. ` : '';
-        const detail =
-          err instanceof Error ? err.message : 'Could not attach file from Drive.';
+        const detail = err instanceof Error ? err.message : 'Could not attach file from Drive.';
         setDriveAttachError(`${prefix}${detail}`);
       } finally {
         attachingFromDriveRef.current = false;
@@ -1502,7 +1544,7 @@ export function MailComposerHost({
       const current = draftRef.current;
       const latestHtml = current.plainText
         ? current.bodyHtml
-        : (await editorRef.current?.flushHtml()) ?? current.bodyHtml;
+        : ((await editorRef.current?.flushHtml()) ?? current.bodyHtml);
       const finalDraft: ComposerDraftState = { ...current, bodyHtml: latestHtml };
 
       const inviteError = validateDraftCalendarInvite(finalDraft.calendarInvite);
@@ -1732,8 +1774,7 @@ export function MailComposerHost({
 
   useDirtyDraftGuard({
     host: 'mail_composer',
-    enabled:
-      presentation !== 'closed' || saveStatus === 'saving' || saveStatus === 'error',
+    enabled: presentation !== 'closed' || saveStatus === 'saving' || saveStatus === 'error',
     getStatus: (): DirtyDraftStatus => {
       const current = draftRef.current;
       const label = mailDraftLabel(current);
@@ -1754,9 +1795,7 @@ export function MailComposerHost({
           label,
           dirty: true,
           reason:
-            presentationRef.current === 'minimized'
-              ? 'Minimized unsaved draft'
-              : 'Unsaved draft',
+            presentationRef.current === 'minimized' ? 'Minimized unsaved draft' : 'Unsaved draft',
         };
       }
       return { label, dirty: false };
@@ -1843,112 +1882,115 @@ export function MailComposerHost({
     <>
       {hasMountedSheet ? (
         <MailComposerSheet
-        presentation={presentation}
-        modalSubsheetOpen={
-          identityPickerOpen ||
-          signaturePickerOpen ||
-          schedulePickerOpen ||
-          followUpPickerOpen ||
-          attachPickerOpen ||
-          driveFilePickerOpen
-        }
-        draft={draft}
-        accounts={accounts}
-        identities={identities}
-        preferences={preferences}
-        calendars={calendars}
-        apiClient={apiClient}
-        queryClient={queryClient}
-        instanceUrl={instanceUrl}
-        isOffline={isOffline}
-        saveStatus={saveStatus}
-        sendError={sendError}
-        sizeError={sizeError}
-        sending={sending}
-        zone={zone}
-        sendChecks={sendChecks}
-        pendingSendConfirmPhase={pendingSendConfirm?.phase ?? null}
-        followUpSuggestion={followUpSuggestion}
-        editorRef={editorRef}
-        onMinimize={() => setPresentation('minimized')}
-        onClose={handleCloseComposer}
-        onDiscard={handleDiscardDraft}
-        onOpenIdentityPicker={() => setIdentityPickerOpen(true)}
-        onChangeTo={(to) => setDraft((prev) => ({ ...prev, to, dirty: true }))}
-        onChangeCc={(cc) => setDraft((prev) => ({ ...prev, cc, dirty: true }))}
-        onChangeBcc={(bcc) => setDraft((prev) => ({ ...prev, bcc, dirty: true }))}
-        onSearchSuggestions={searchSuggestions}
-        onChangeSubject={(subject) => setDraft((prev) => ({ ...prev, subject, dirty: true }))}
-        onTogglePlainText={handleTogglePlainText}
-        onBodyHtmlChange={(bodyHtml) => setDraft((prev) => ({ ...prev, bodyHtml, dirty: true }))}
-        onBodyTextChange={(bodyText) => setDraft((prev) => ({ ...prev, bodyText, dirty: true }))}
-        onOpenSignaturePicker={() => setSignaturePickerOpen(true)}
-        onRemoveSignature={() => handleSelectSignature(null)}
-        onQuoteInline={handleQuoteInline}
-        onRemoveQuote={() => setDraft((prev) => ({ ...prev, quoteHtml: '', dirty: true }))}
-        onOpenAttachPicker={() => setAttachPickerOpen(true)}
-        onInsertInlinePhoto={() => void handleInsertInlineImage('library')}
-        onRemoveAttachment={(id) => {
-          const target = draftRef.current.attachments.find((att) => att.id === id);
-          if (target?.localStagedId && stagingStore) {
-            void stagingStore.deleteStagedAttachment(target.localStagedId).catch(() => undefined);
+          presentation={presentation}
+          modalSubsheetOpen={
+            identityPickerOpen ||
+            signaturePickerOpen ||
+            schedulePickerOpen ||
+            followUpPickerOpen ||
+            attachPickerOpen ||
+            driveFilePickerOpen
           }
-          setDraft((prev) => ({
-            ...prev,
-            attachments: prev.attachments.filter((att) => att.id !== id),
-            dirty: true,
-          }));
-        }}
-        onToggleInvite={() =>
-          setDraft((prev) => ({
-            ...prev,
-            calendarInvite: prev.calendarInvite ? null : createDefaultCalendarInvite(preferences),
-            dirty: true,
-          }))
-        }
-        onChangeInvite={(calendarInvite: MailDraftCalendarInvite) =>
-          setDraft((prev) => ({ ...prev, calendarInvite, dirty: true }))
-        }
-        onRemoveInvite={() =>
-          setDraft((prev) => ({ ...prev, calendarInvite: null, dirty: true }))
-        }
-        onOpenSchedulePicker={() => setSchedulePickerOpen(true)}
-        onOpenFollowUpPicker={() => setFollowUpPickerOpen(true)}
-        onAcceptFollowUpSuggestion={(suggestion) => {
-          setDraft((prev) => ({
-            ...prev,
-            followUp: { remind_at: suggestion.remindAt.toISOString() },
-            dirty: true,
-          }));
-        }}
-        onDismissFollowUpSuggestion={() => setDismissedFollowUpSuggest(true)}
-        onAddMissingRecipient={(suggestion) => {
-          setDraft((prev) => ({
-            ...prev,
-            cc: [
-              ...prev.cc,
-              { email: suggestion.address, ...(suggestion.name ? { name: suggestion.name } : {}) },
-            ],
-            dirty: true,
-          }));
-        }}
-        onDismissSendCheck={(dismissKey) => {
-          setDismissedChecks((prev) => {
-            const next = new Set(prev);
-            next.add(dismissKey);
-            return next;
-          });
-        }}
-        onPressSend={() => attemptSend('send')}
-        onConfirmSendAnyway={() => void executeSend(pendingSendConfirm?.deliverAt)}
-        onCancelSendConfirm={() => setPendingSendConfirm(null)}
-        onComposeMailto={(url) => {
-          const parsed = parseMailtoUrl(url);
-          if (parsed) {
-            openComposer(parsed);
+          draft={draft}
+          accounts={accounts}
+          identities={identities}
+          preferences={preferences}
+          calendars={calendars}
+          apiClient={apiClient}
+          queryClient={queryClient}
+          instanceUrl={instanceUrl}
+          isOffline={isOffline}
+          saveStatus={saveStatus}
+          sendError={sendError}
+          sizeError={sizeError}
+          sending={sending}
+          zone={zone}
+          sendChecks={sendChecks}
+          pendingSendConfirmPhase={pendingSendConfirm?.phase ?? null}
+          followUpSuggestion={followUpSuggestion}
+          editorRef={editorRef}
+          onMinimize={() => setPresentation('minimized')}
+          onClose={handleCloseComposer}
+          onDiscard={handleDiscardDraft}
+          onOpenIdentityPicker={() => setIdentityPickerOpen(true)}
+          onChangeTo={(to) => setDraft((prev) => ({ ...prev, to, dirty: true }))}
+          onChangeCc={(cc) => setDraft((prev) => ({ ...prev, cc, dirty: true }))}
+          onChangeBcc={(bcc) => setDraft((prev) => ({ ...prev, bcc, dirty: true }))}
+          onSearchSuggestions={searchSuggestions}
+          onChangeSubject={(subject) => setDraft((prev) => ({ ...prev, subject, dirty: true }))}
+          onTogglePlainText={handleTogglePlainText}
+          onBodyHtmlChange={(bodyHtml) => setDraft((prev) => ({ ...prev, bodyHtml, dirty: true }))}
+          onBodyTextChange={(bodyText) => setDraft((prev) => ({ ...prev, bodyText, dirty: true }))}
+          onOpenSignaturePicker={() => setSignaturePickerOpen(true)}
+          onRemoveSignature={() => handleSelectSignature(null)}
+          onQuoteInline={handleQuoteInline}
+          onRemoveQuote={() => setDraft((prev) => ({ ...prev, quoteHtml: '', dirty: true }))}
+          onOpenAttachPicker={() => setAttachPickerOpen(true)}
+          onInsertInlinePhoto={() => void handleInsertInlineImage('library')}
+          onRemoveAttachment={(id) => {
+            const target = draftRef.current.attachments.find((att) => att.id === id);
+            if (target?.localStagedId && stagingStore) {
+              void stagingStore.deleteStagedAttachment(target.localStagedId).catch(() => undefined);
+            }
+            setDraft((prev) => ({
+              ...prev,
+              attachments: prev.attachments.filter((att) => att.id !== id),
+              dirty: true,
+            }));
+          }}
+          onToggleInvite={() =>
+            setDraft((prev) => ({
+              ...prev,
+              calendarInvite: prev.calendarInvite ? null : createDefaultCalendarInvite(preferences),
+              dirty: true,
+            }))
           }
-        }}
-      />
+          onChangeInvite={(calendarInvite: MailDraftCalendarInvite) =>
+            setDraft((prev) => ({ ...prev, calendarInvite, dirty: true }))
+          }
+          onRemoveInvite={() =>
+            setDraft((prev) => ({ ...prev, calendarInvite: null, dirty: true }))
+          }
+          onOpenSchedulePicker={() => setSchedulePickerOpen(true)}
+          onOpenFollowUpPicker={() => setFollowUpPickerOpen(true)}
+          onAcceptFollowUpSuggestion={(suggestion) => {
+            setDraft((prev) => ({
+              ...prev,
+              followUp: { remind_at: suggestion.remindAt.toISOString() },
+              dirty: true,
+            }));
+          }}
+          onDismissFollowUpSuggestion={() => setDismissedFollowUpSuggest(true)}
+          onAddMissingRecipient={(suggestion) => {
+            setDraft((prev) => ({
+              ...prev,
+              cc: [
+                ...prev.cc,
+                {
+                  email: suggestion.address,
+                  ...(suggestion.name ? { name: suggestion.name } : {}),
+                },
+              ],
+              dirty: true,
+            }));
+          }}
+          onDismissSendCheck={(dismissKey) => {
+            setDismissedChecks((prev) => {
+              const next = new Set(prev);
+              next.add(dismissKey);
+              return next;
+            });
+          }}
+          onPressSend={() => attemptSend('send')}
+          onConfirmSendAnyway={() => void executeSend(pendingSendConfirm?.deliverAt)}
+          onCancelSendConfirm={() => setPendingSendConfirm(null)}
+          onComposeMailto={(url) => {
+            const parsed = parseMailtoUrl(url);
+            if (parsed) {
+              openComposer(parsed);
+            }
+          }}
+        />
       ) : null}
 
       <IdentityPickerModal
@@ -2000,9 +2042,7 @@ export function MailComposerHost({
           setDriveAttachError(null);
           setDriveFilePickerOpen(true);
         }}
-        onPickDocument={() =>
-          void pickers.pickDocument().then((file) => handleAttachFile(file))
-        }
+        onPickDocument={() => void pickers.pickDocument().then((file) => handleAttachFile(file))}
         onClose={() => setAttachPickerOpen(false)}
       />
 

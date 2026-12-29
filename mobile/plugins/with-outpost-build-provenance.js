@@ -227,9 +227,7 @@ function validateHttpsUpdatesUrl(rawUrl) {
     );
   }
   if (parsed.protocol !== 'https:' || !parsed.hostname) {
-    throw new Error(
-      `${OUTPOST_MOBILE_UPDATES_URL_ENV} must use HTTPS (got "${rawUrl}").`,
-    );
+    throw new Error(`${OUTPOST_MOBILE_UPDATES_URL_ENV} must use HTTPS (got "${rawUrl}").`);
   }
   if (parsed.username || parsed.password) {
     throw new Error(
@@ -242,9 +240,7 @@ function validateHttpsUpdatesUrl(rawUrl) {
 function resolveCodeSigningCertificatePath(projectRoot, rawCertPath, allowTestOtaConfig) {
   const hasExplicitOverride = typeof rawCertPath === 'string' && rawCertPath.trim().length > 0;
   const trimmed = hasExplicitOverride ? rawCertPath.trim() : DEFAULT_DOGFOOD_CERT_RELATIVE_PATH;
-  const absolutePath = path.isAbsolute(trimmed)
-    ? trimmed
-    : path.resolve(projectRoot, trimmed);
+  const absolutePath = path.isAbsolute(trimmed) ? trimmed : path.resolve(projectRoot, trimmed);
   const defaultAbsolutePath = path.resolve(projectRoot, DEFAULT_DOGFOOD_CERT_RELATIVE_PATH);
   const testAbsolutePath = path.resolve(projectRoot, TEST_DOGFOOD_CERT_RELATIVE_PATH);
 
@@ -265,8 +261,7 @@ function resolveCodeSigningCertificatePath(projectRoot, rawCertPath, allowTestOt
   const pem = fs.readFileSync(absolutePath, 'utf8');
   const cert = validateCodeSigningCertificatePem(pem, absolutePath);
 
-  const isTestCert =
-    absolutePath === testAbsolutePath || /NOT FOR PRODUCTION/i.test(cert.subject);
+  const isTestCert = absolutePath === testAbsolutePath || /NOT FOR PRODUCTION/i.test(cert.subject);
   if (isTestCert && !allowTestOtaConfig) {
     throw new Error(
       `Refusing to embed test code-signing certificate ("${cert.subject}") without ${OUTPOST_MOBILE_ALLOW_TEST_OTA_CONFIG_ENV}=1.`,
@@ -341,11 +336,7 @@ function resolveDogfoodOtaConfig({ variant, projectRoot, env = process.env }) {
 
 function resolveNativeBuildProvenance({ variant, dogfoodOtaEnabled, env = process.env }) {
   const expectedChannel =
-    variant === 'development'
-      ? 'development'
-      : dogfoodOtaEnabled
-        ? 'dogfood'
-        : 'release';
+    variant === 'development' ? 'development' : dogfoodOtaEnabled ? 'dogfood' : 'release';
 
   const rawChannel = env?.[OUTPOST_MOBILE_BUILD_CHANNEL_ENV];
   if (rawChannel !== undefined && rawChannel !== null && String(rawChannel).trim() !== '') {

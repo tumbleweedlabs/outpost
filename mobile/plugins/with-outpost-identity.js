@@ -29,11 +29,7 @@ const ANDROID_MAILTO_INTENT_ACTIONS = Object.freeze([
   'android.intent.action.SENDTO',
   'android.intent.action.VIEW',
 ]);
-const ANDROID_IMPORT_MIME_TYPES = Object.freeze([
-  'text/calendar',
-  'text/vcard',
-  'text/x-vcard',
-]);
+const ANDROID_IMPORT_MIME_TYPES = Object.freeze(['text/calendar', 'text/vcard', 'text/x-vcard']);
 const ANDROID_WEBCAL_SCHEMES = Object.freeze(['webcal', 'webcals']);
 const IOS_IMPORT_DOCUMENT_TYPES = Object.freeze([
   Object.freeze({
@@ -424,9 +420,7 @@ function applyIosHelperPodfileTarget(podfileContents, helper) {
 }
 
 function hasTargetByName(project, targetName) {
-  return Boolean(
-    project.pbxTargetByName(targetName) || project.pbxTargetByName(`"${targetName}"`),
-  );
+  return Boolean(project.pbxTargetByName(targetName) || project.pbxTargetByName(`"${targetName}"`));
 }
 
 function addIosHelperTargetToXcodeProject(project, helper, iosTeamId) {
@@ -1012,10 +1006,7 @@ function applyIosSharedCorePodsToPodfile(podfileContents) {
   ].join('\n');
 
   if (/^[ \t]*use_expo_modules![ \t]*$/m.test(podfileContents)) {
-    return podfileContents.replace(
-      /^([ \t]*use_expo_modules![ \t]*)$/m,
-      `$1\n${block}`,
-    );
+    return podfileContents.replace(/^([ \t]*use_expo_modules![ \t]*)$/m, `$1\n${block}`);
   }
   throw new Error(
     'applyIosSharedCorePodsToPodfile: expected `use_expo_modules!` line in Podfile so shared Core pods stay inside the main app target.',
@@ -1057,7 +1048,7 @@ function applyIosSpmSubspecSupportToPodfile(podfileContents) {
     '      outpost_orig_apply_on_post_install(installer)',
     '      spm_names = spm_targets.map(&:name).uniq',
     '      unless spm_names.empty?',
-    '        search_path = \'${SYMROOT}/${CONFIGURATION}${EFFECTIVE_PLATFORM_NAME}/\'',
+    "        search_path = '${SYMROOT}/${CONFIGURATION}${EFFECTIVE_PLATFORM_NAME}/'",
     '        transitive_dependents = spm_names.dup',
     '        loop do',
     '          added = false',
@@ -1076,10 +1067,10 @@ function applyIosSpmSubspecSupportToPodfile(podfileContents) {
     '          next unless is_spm_pod || depends_on_spm_pod',
     '          target.build_configurations.each do |config|',
     '            settings = target.build_settings(config.name)',
-    '            settings.delete(\'CONFIGURATION_BUILD_DIR\') if is_spm_pod',
-    '            settings[\'SWIFT_INCLUDE_PATHS\'] ||= [\'$(inherited)\']',
-    '            unless settings[\'SWIFT_INCLUDE_PATHS\'].include?(search_path)',
-    '              settings[\'SWIFT_INCLUDE_PATHS\'].push(search_path)',
+    "            settings.delete('CONFIGURATION_BUILD_DIR') if is_spm_pod",
+    "            settings['SWIFT_INCLUDE_PATHS'] ||= ['$(inherited)']",
+    "            unless settings['SWIFT_INCLUDE_PATHS'].include?(search_path)",
+    "              settings['SWIFT_INCLUDE_PATHS'].push(search_path)",
     '            end',
     '          end',
     '        end',
@@ -1102,7 +1093,7 @@ function applyIosSpmSubspecSupportToPodfile(podfileContents) {
     '              end',
     '            end',
     '            if needs_spm_search',
-    '              swift_paths = config_file.attributes[\'SWIFT_INCLUDE_PATHS\'] || \'$(inherited)\'',
+    "              swift_paths = config_file.attributes['SWIFT_INCLUDE_PATHS'] || '$(inherited)'",
     '              unless swift_paths.include?(search_path)',
     '                config_file.attributes[\'SWIFT_INCLUDE_PATHS\'] = "#{swift_paths} \\"#{search_path}\\""',
     '                changed = true',
@@ -1216,7 +1207,11 @@ function ensureHostTargetDependency(project, nse, extensionTargetUuid, excludedT
   });
 }
 
-function consolidateHostExtensionCopyFilesPhase(project, excludedTargetNames, productBuildFileUuids) {
+function consolidateHostExtensionCopyFilesPhase(
+  project,
+  excludedTargetNames,
+  productBuildFileUuids,
+) {
   const objs = project.hash?.project?.objects;
   if (!objs || typeof objs !== 'object') {
     return;
@@ -1259,7 +1254,9 @@ function consolidateHostExtensionCopyFilesPhase(project, excludedTargetNames, pr
   }
 
   const seenBuildFileUuids = new Set(
-    primaryPhase.files.map((entry) => (typeof entry === 'string' ? entry : entry?.value)).filter(Boolean),
+    primaryPhase.files
+      .map((entry) => (typeof entry === 'string' ? entry : entry?.value))
+      .filter(Boolean),
   );
 
   for (const duplicateUuid of hostCopyPhaseUuids.slice(1)) {
@@ -1379,12 +1376,7 @@ function addSystemFrameworkToTarget(project, frameworkName, targetUuid, framewor
   });
 }
 
-function addIosExtensionTargetToXcodeProject(
-  project,
-  ext,
-  iosTeamId,
-  options = {},
-) {
+function addIosExtensionTargetToXcodeProject(project, ext, iosTeamId, options = {}) {
   if (hasTargetByName(project, ext.targetName)) {
     return;
   }
@@ -1436,7 +1428,12 @@ function addIosExtensionTargetToXcodeProject(
   project.addFile(`${ext.targetName}.entitlements`, group.uuid);
 
   project.addBuildPhase([], 'PBXSourcesBuildPhase', 'Sources', target.uuid);
-  const frameworksPhase = project.addBuildPhase([], 'PBXFrameworksBuildPhase', 'Frameworks', target.uuid);
+  const frameworksPhase = project.addBuildPhase(
+    [],
+    'PBXFrameworksBuildPhase',
+    'Frameworks',
+    target.uuid,
+  );
   project.addBuildPhase([], 'PBXResourcesBuildPhase', 'Resources', target.uuid);
   for (const swiftFile of sourceFiles) {
     project.addSourceFile(swiftFile, { target: target.uuid }, group.uuid);
@@ -1499,12 +1496,7 @@ function addIosExtensionTargetToXcodeProject(
   }
 }
 
-function addIosNotificationServiceTargetToXcodeProject(
-  project,
-  nse,
-  iosTeamId,
-  options = {},
-) {
+function addIosNotificationServiceTargetToXcodeProject(project, nse, iosTeamId, options = {}) {
   return addIosExtensionTargetToXcodeProject(project, nse, iosTeamId, options);
 }
 
@@ -1640,10 +1632,7 @@ function applyAndroidMainActivityMailtoSendTo(contents) {
 
   let next = contents;
   if (!/\bimport\s+android\.content\.Intent\b/.test(next)) {
-    next = next.replace(
-      /(import\s+android\.os\.Bundle\s*\n)/,
-      'import android.content.Intent\n$1',
-    );
+    next = next.replace(/(import\s+android\.os\.Bundle\s*\n)/, 'import android.content.Intent\n$1');
   }
 
   const onCreateAnchor = /(\s*super\.onCreate\([^\n]*\))/;
@@ -1706,9 +1695,7 @@ function withOutpostIdentity(config, { identity, env = process.env }) {
   // Always declare the shared Core pods and SPM Podfile support in the main app target
   // so Expo bridge pods resolve them locally even when extensions/helper targets are disabled.
   nextConfig = withPodfile(nextConfig, (modConfig) => {
-    modConfig.modResults.contents = applyIosSharedCorePodsToPodfile(
-      modConfig.modResults.contents,
-    );
+    modConfig.modResults.contents = applyIosSharedCorePodsToPodfile(modConfig.modResults.contents);
     modConfig.modResults.contents = applyIosSpmSubspecSupportToPodfile(
       modConfig.modResults.contents,
     );
@@ -1781,11 +1768,7 @@ function withOutpostIdentity(config, { identity, env = process.env }) {
           renderIosExtensionEntitlementsPlist(ext),
           'utf8',
         );
-        fs.writeFileSync(
-          path.join(extDir, 'Info.plist'),
-          renderIosExtensionInfoPlist(ext),
-          'utf8',
-        );
+        fs.writeFileSync(path.join(extDir, 'Info.plist'), renderIosExtensionInfoPlist(ext), 'utf8');
 
         const customDir = path.join(modConfig.modRequest.projectRoot, ...ext.sourceDirParts);
         const customSwiftFiles = listCustomExtensionSwiftFiles(

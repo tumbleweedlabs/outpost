@@ -356,8 +356,7 @@ async function assertDriveWriteEtagEditInPlaceLifecycle(
 
   // 2. Folder List and single-item GET both return matching write_etag + mime_type;
   //    folders omit both fields.
-  const rootItems =
-    requireData(await session.apiClient.GET('/api/v1/drive/items')).items ?? [];
+  const rootItems = requireData(await session.apiClient.GET('/api/v1/drive/items')).items ?? [];
   const listedFolder = rootItems.find((item) => item.id === folder.id);
   assert.ok(listedFolder, `[${backendLabel}] expected folder ${folderName} in root list`);
   assert.equal(listedFolder.write_etag, undefined);
@@ -879,8 +878,7 @@ describe('Wave 5 live TLS OS integration suite (#1247)', () => {
     assert.equal(icsJob.status, 'succeeded', `ICS import failed: ${icsJob.last_error ?? ''}`);
     assert.equal(icsJob.last_error, null);
 
-    const calendars =
-      requireData(await session.apiClient.GET('/api/v1/calendars')).items ?? [];
+    const calendars = requireData(await session.apiClient.GET('/api/v1/calendars')).items ?? [];
     const importedCalendar = calendars.find((cal) => cal.name === 'Wave 5 Imported Calendar');
     assert.ok(importedCalendar, 'Expected newly created Calendar from .ics import');
 
@@ -895,10 +893,10 @@ describe('Wave 5 live TLS OS integration suite (#1247)', () => {
         }),
       ).items ?? []
     ).filter((ev) => ev.calendar_id === importedCalendar.id);
-    assert.deepEqual(
-      importedEvents.map((ev) => ev.summary).sort(),
-      ['Wave 5 Architecture Kickoff', 'Wave 5 Release Review'],
-    );
+    assert.deepEqual(importedEvents.map((ev) => ev.summary).sort(), [
+      'Wave 5 Architecture Kickoff',
+      'Wave 5 Release Review',
+    ]);
 
     // Re-previewing against the target Calendar detects both existing UIDs as collisions.
     const icsCollisionPreview = await previewCalendarIcsImport(
@@ -987,10 +985,10 @@ describe('Wave 5 live TLS OS integration suite (#1247)', () => {
           params: { path: { id: vcfAccepted.address_book_id } },
         }),
       ).items ?? [];
-    assert.deepEqual(
-      importedContacts.map((contact) => contact.display_name).sort(),
-      ['Ada Lovelace', 'Grace Hopper'],
-    );
+    assert.deepEqual(importedContacts.map((contact) => contact.display_name).sort(), [
+      'Ada Lovelace',
+      'Grace Hopper',
+    ]);
 
     // Re-previewing against the target Address Book detects both existing UIDs as collisions.
     const vcfCollisionPreview = await previewContactsVcfImport(

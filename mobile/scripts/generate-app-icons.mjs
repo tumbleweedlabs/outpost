@@ -65,11 +65,7 @@ for (const palette of Object.values(parsed.palettes)) {
     const ink = colors.textPrimary;
     // Graphite uses the signature warm amber lookout beacon; every other palette uses its own accent.
     const beacon =
-      palette.id === 'graphite'
-        ? mode === 'dark'
-          ? '#f59e0b'
-          : '#d97706'
-        : colors.accent;
+      palette.id === 'graphite' ? (mode === 'dark' ? '#f59e0b' : '#d97706') : colors.accent;
 
     const svg = buildIconSvg({ bg, ink, beacon });
     const outPath = path.join(outputDir, `${palette.id}-${mode}.png`);
@@ -79,7 +75,13 @@ for (const palette of Object.values(parsed.palettes)) {
 }
 
 // Keep top-level default light & dark icons in sync with Graphite.
-fs.copyFileSync(path.join(outputDir, 'graphite-light.png'), path.join(mobileRoot, 'assets', 'icon.png'));
-fs.copyFileSync(path.join(outputDir, 'graphite-dark.png'), path.join(mobileRoot, 'assets', 'icon-dark.png'));
+fs.copyFileSync(
+  path.join(outputDir, 'graphite-light.png'),
+  path.join(mobileRoot, 'assets', 'icon.png'),
+);
+fs.copyFileSync(
+  path.join(outputDir, 'graphite-dark.png'),
+  path.join(mobileRoot, 'assets', 'icon-dark.png'),
+);
 
 console.log(`Generated ${count} theme-aware Outpost app icons in ${outputDir}`);

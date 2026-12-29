@@ -93,10 +93,7 @@ describe('address-book-trash capability gating & bundle helpers', () => {
       deleted_at: '2026-12-22T12:00:00Z',
     };
 
-    const merged = mergeContactsTrashEntries(
-      [soloOlder, soloSameTime],
-      [bookSameTime, bookNewest],
-    );
+    const merged = mergeContactsTrashEntries([soloOlder, soloSameTime], [bookSameTime, bookNewest]);
     expect(merged.map((e) => `${e.kind}:${e.id}`)).toEqual([
       'book:ab_newest',
       'book:ab_trashed',

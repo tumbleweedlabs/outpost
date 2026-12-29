@@ -28,10 +28,7 @@ import {
 } from '../../src/screens/search';
 import { setTabFocused } from '../../src/sync';
 import { useTheme } from '../../src/theme';
-import {
-  DogfoodOtaUpdateBanner,
-  useShouldShowDogfoodOtaUpdateBanner,
-} from '../../src/updates';
+import { DogfoodOtaUpdateBanner, useShouldShowDogfoodOtaUpdateBanner } from '../../src/updates';
 
 type TabsComponentProps = React.ComponentProps<typeof Tabs>;
 type TabsLayoutRenderer = NonNullable<TabsComponentProps['layout']>;
@@ -168,8 +165,11 @@ function TabsShellHost({
   }, []);
 
   const handleNavigate = useCallback((routeId: ShellRouteId) => {
-    const { activeRoute: currentRoute, stateKey: target, dispatch: navDispatch } =
-      latestRef.current;
+    const {
+      activeRoute: currentRoute,
+      stateKey: target,
+      dispatch: navDispatch,
+    } = latestRef.current;
     if (routeId === currentRoute) {
       return;
     }
@@ -215,9 +215,7 @@ export default function TabsLayout() {
     return (
       <>
         {showCompatibilityBanner ? (
-          <SignedInCompatibilityBanner
-            onDismiss={() => setDismissedBannerKey(sessionBannerKey)}
-          />
+          <SignedInCompatibilityBanner onDismiss={() => setDismissedBannerKey(sessionBannerKey)} />
         ) : null}
         {showDogfoodUpdateBanner ? <DogfoodOtaUpdateBanner /> : null}
       </>

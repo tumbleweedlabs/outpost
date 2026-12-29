@@ -1,6 +1,14 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react-native';
 import React from 'react';
 import { Dimensions, StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -20,10 +28,7 @@ import {
 import { CalendarDrawerContent } from './CalendarDrawerContent';
 import { CalendarScreen } from './CalendarScreen';
 import { CalendarTimeGrid, HOUR_HEIGHT_PT } from './CalendarTimeGrid';
-import {
-  CalendarSyncConflictBanner,
-  CalendarTrashView,
-} from './CalendarTrashView';
+import { CalendarSyncConflictBanner, CalendarTrashView } from './CalendarTrashView';
 import { CalendarWeekStackedView } from './CalendarWeekStackedView';
 import { resetCalendarNavigationBus } from './calendar-nav-bus';
 import {
@@ -102,14 +107,40 @@ describe('Slice 1: overlap layout, palette, sync banner, HTTPS URL validation, a
   it('assigns non-overlapping columns to concurrent timed events and clamps short/multi-day spans', () => {
     const projected = projectScheduleItems({
       events: [
-        makeEvent({ id: 'e1', summary: 'Standup', start: '2026-12-09T09:00:00Z', end: '2026-12-09T10:00:00Z' }),
-        makeEvent({ id: 'e2', summary: 'Pairing', start: '2026-12-09T09:30:00Z', end: '2026-12-09T10:30:00Z' }),
-        makeEvent({ id: 'e3', summary: 'Quick ping', start: '2026-12-09T09:45:00Z', end: '2026-12-09T09:50:00Z' }),
-        makeEvent({ id: 'e4', summary: 'Lunch', start: '2026-12-09T12:00:00Z', end: '2026-12-09T13:00:00Z' }),
+        makeEvent({
+          id: 'e1',
+          summary: 'Standup',
+          start: '2026-12-09T09:00:00Z',
+          end: '2026-12-09T10:00:00Z',
+        }),
+        makeEvent({
+          id: 'e2',
+          summary: 'Pairing',
+          start: '2026-12-09T09:30:00Z',
+          end: '2026-12-09T10:30:00Z',
+        }),
+        makeEvent({
+          id: 'e3',
+          summary: 'Quick ping',
+          start: '2026-12-09T09:45:00Z',
+          end: '2026-12-09T09:50:00Z',
+        }),
+        makeEvent({
+          id: 'e4',
+          summary: 'Lunch',
+          start: '2026-12-09T12:00:00Z',
+          end: '2026-12-09T13:00:00Z',
+        }),
       ],
       calendars: [WORK_CAL],
       tasks: [
-        makeTask({ id: 't_timed', ref: 'T-07', title: 'Send build', due_date: '2026-12-09', due_time: '14:15' }),
+        makeTask({
+          id: 't_timed',
+          ref: 'T-07',
+          title: 'Send build',
+          due_date: '2026-12-09',
+          due_time: '14:15',
+        }),
       ],
       today: '2026-12-09',
       displayTimeZone: 'UTC',
@@ -118,16 +149,43 @@ describe('Slice 1: overlap layout, palette, sync banner, HTTPS URL validation, a
     const blocks = layoutTimedGridItems(projected, '2026-12-09');
     expect(blocks).toHaveLength(5);
 
-    const byId = new Map(blocks.map((b) => [b.item.kind === 'event' ? b.item.event.id : b.item.task.id, b]));
+    const byId = new Map(
+      blocks.map((b) => [b.item.kind === 'event' ? b.item.event.id : b.item.task.id, b]),
+    );
     // e1, e2, e3 form one connected overlap cluster of 3 columns
-    expect(byId.get('e1')).toMatchObject({ startMinutes: 540, endMinutes: 600, column: 0, columnCount: 3 });
-    expect(byId.get('e2')).toMatchObject({ startMinutes: 570, endMinutes: 630, column: 1, columnCount: 3 });
+    expect(byId.get('e1')).toMatchObject({
+      startMinutes: 540,
+      endMinutes: 600,
+      column: 0,
+      columnCount: 3,
+    });
+    expect(byId.get('e2')).toMatchObject({
+      startMinutes: 570,
+      endMinutes: 630,
+      column: 1,
+      columnCount: 3,
+    });
     // e3 (5 min) gets clamped to minimum 30 min visual height
-    expect(byId.get('e3')).toMatchObject({ startMinutes: 585, endMinutes: 615, column: 2, columnCount: 3 });
+    expect(byId.get('e3')).toMatchObject({
+      startMinutes: 585,
+      endMinutes: 615,
+      column: 2,
+      columnCount: 3,
+    });
     // e4 is disjoint -> full width (1 column)
-    expect(byId.get('e4')).toMatchObject({ startMinutes: 720, endMinutes: 780, column: 0, columnCount: 1 });
+    expect(byId.get('e4')).toMatchObject({
+      startMinutes: 720,
+      endMinutes: 780,
+      column: 0,
+      columnCount: 1,
+    });
     // Timed task at 14:15 gets minimum 30 min block
-    expect(byId.get('t_timed')).toMatchObject({ startMinutes: 855, endMinutes: 885, column: 0, columnCount: 1 });
+    expect(byId.get('t_timed')).toMatchObject({
+      startMinutes: 855,
+      endMinutes: 885,
+      column: 0,
+      columnCount: 1,
+    });
 
     // Nit 11: late-night event (23:45-23:55) keeps exact startMinutes (1425) and clamps end to 1440
     const lateProjected = projectScheduleItems({
@@ -197,9 +255,9 @@ describe('Slice 1: overlap layout, palette, sync banner, HTTPS URL validation, a
     expect(buildCalendarSyncSettingsUrl('https://outpost.example.com')).toBe(
       'https://outpost.example.com/settings/calendar-contacts',
     );
-    expect(buildCalendarSyncSettingsUrl('https://outpost.example.com:8443/app', 'sync_conflict')).toBe(
-      'https://outpost.example.com:8443/settings/calendar-contacts/sync_conflict',
-    );
+    expect(
+      buildCalendarSyncSettingsUrl('https://outpost.example.com:8443/app', 'sync_conflict'),
+    ).toBe('https://outpost.example.com:8443/settings/calendar-contacts/sync_conflict');
     expect(buildCalendarSyncSettingsUrl('http://outpost.example.com')).toBeNull();
     expect(buildCalendarSyncSettingsUrl('javascript:alert(1)')).toBeNull();
     expect(buildCalendarSyncSettingsUrl('https://user:pass@outpost.example.com')).toBeNull();
@@ -295,7 +353,10 @@ describe('Slice 1: overlap layout, palette, sync banner, HTTPS URL validation, a
       }),
     );
 
-    const updated = await updateCalendar(apiClient, WORK_CAL, { name: 'Work HQ', color: '#ea580c' });
+    const updated = await updateCalendar(apiClient, WORK_CAL, {
+      name: 'Work HQ',
+      color: '#ea580c',
+    });
     expect(updated.name).toBe('Work HQ');
     expect(apiClient.PATCH).toHaveBeenCalledWith(
       '/api/v1/calendars/{id}',
@@ -363,10 +424,7 @@ async function renderCalendarUi(
       }}
     >
       <QueryClientProvider client={queryClient}>
-        <ThemeProvider
-          initialPaletteId="graphite"
-          initialMode={options.mode ?? 'light'}
-        >
+        <ThemeProvider initialPaletteId="graphite" initialMode={options.mode ?? 'light'}>
           {ui}
         </ThemeProvider>
       </QueryClientProvider>
@@ -391,9 +449,24 @@ describe('Slice 2: CalendarTimeGrid', () => {
 
     const items = projectScheduleItems({
       events: [
-        makeEvent({ id: 'evt_a', summary: 'Alpha Review', start: '2026-12-09T09:00:00Z', end: '2026-12-09T10:00:00Z' }),
-        makeEvent({ id: 'evt_b', summary: 'Beta Sync', start: '2026-12-09T09:30:00Z', end: '2026-12-09T10:30:00Z' }),
-        makeEvent({ id: 'evt_allday', summary: 'Company Offsite', start: '2026-12-09', end: '2026-12-10' }),
+        makeEvent({
+          id: 'evt_a',
+          summary: 'Alpha Review',
+          start: '2026-12-09T09:00:00Z',
+          end: '2026-12-09T10:00:00Z',
+        }),
+        makeEvent({
+          id: 'evt_b',
+          summary: 'Beta Sync',
+          start: '2026-12-09T09:30:00Z',
+          end: '2026-12-09T10:30:00Z',
+        }),
+        makeEvent({
+          id: 'evt_allday',
+          summary: 'Company Offsite',
+          start: '2026-12-09',
+          end: '2026-12-10',
+        }),
       ],
       calendars: [WORK_CAL],
       birthdays: [{ contact_id: 'cnt_maya', summary: "Maya Lin's birthday", date: '2026-12-09' }],
@@ -420,7 +493,12 @@ describe('Slice 2: CalendarTimeGrid', () => {
         now={now}
         items={items}
         dualTimeZone={dualTz}
-        dateTimePrefs={{ timeFormat: '12h', weekStart: 'sunday', dateFormat: 'mdy', locale: 'en-US' }}
+        dateTimePrefs={{
+          timeFormat: '12h',
+          weekStart: 'sunday',
+          dateFormat: 'mdy',
+          locale: 'en-US',
+        }}
         onToggleTask={onToggleTask}
         onSelectEvent={onSelectEvent}
         onLongPressSlot={onLongPressSlot}
@@ -438,7 +516,9 @@ describe('Slice 2: CalendarTimeGrid', () => {
     expect(screen.getByTestId('calendar-time-grid-secondary-gutter')).toBeTruthy();
     expect(screen.getByTestId('calendar-time-grid-tz-primary')).toBeTruthy();
     expect(screen.getByTestId('calendar-time-grid-tz-secondary')).toBeTruthy();
-    expect(screen.getByTestId('calendar-time-grid-secondary-hour-8').props.children).toContain(':30');
+    expect(screen.getByTestId('calendar-time-grid-secondary-hour-8').props.children).toContain(
+      ':30',
+    );
 
     // All-day strip shows all-day event, Birthday, and fixed-height tickable Task in Day view
     expect(screen.getByText('Company Offsite')).toBeTruthy();
@@ -447,7 +527,10 @@ describe('Slice 2: CalendarTimeGrid', () => {
     expect(StyleSheet.flatten(taskChip.props.style).height).toBe(TASK_CHIP_FIXED_HEIGHT);
 
     await fireEvent.press(screen.getByTestId('calendar-grid-task-check-T-11'));
-    expect(onToggleTask).toHaveBeenCalledWith(expect.objectContaining({ title: 'Ship grid view' }), true);
+    expect(onToggleTask).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Ship grid view' }),
+      true,
+    );
 
     // Overlap columns: Alpha Review (col 0/2) and Beta Sync (col 1/2) render side by side
     const blockA = StyleSheet.flatten(screen.getByTestId('calendar-grid-event-evt_a').props.style);
@@ -468,7 +551,9 @@ describe('Slice 2: CalendarTimeGrid', () => {
     expect(onSelectEvent).toHaveBeenCalledWith(expect.objectContaining({ title: 'Alpha Review' }));
 
     await fireEvent(screen.getByTestId('calendar-grid-event-evt_a'), 'longPress');
-    expect(onLongPressEvent).toHaveBeenCalledWith(expect.objectContaining({ title: 'Alpha Review' }));
+    expect(onLongPressEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Alpha Review' }),
+    );
 
     await fireEvent(screen.getByTestId('calendar-grid-slot-2026-12-09-11'), 'longPress');
     expect(onLongPressSlot).toHaveBeenCalledWith({
@@ -478,7 +563,9 @@ describe('Slice 2: CalendarTimeGrid', () => {
     });
 
     await fireEvent(screen.getByTestId('calendar-grid-resize-evt_a'), 'pressIn');
-    expect(onResizeEventStart).toHaveBeenCalledWith(expect.objectContaining({ title: 'Alpha Review' }));
+    expect(onResizeEventStart).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Alpha Review' }),
+    );
   });
 });
 
@@ -545,7 +632,12 @@ describe('Slice 3: CalendarWeekStackedView', () => {
         today="2026-12-09"
         items={items}
         dualTimeZone={dualTz}
-        dateTimePrefs={{ timeFormat: '12h', weekStart: 'sunday', dateFormat: 'mdy', locale: 'en-US' }}
+        dateTimePrefs={{
+          timeFormat: '12h',
+          weekStart: 'sunday',
+          dateFormat: 'mdy',
+          locale: 'en-US',
+        }}
         onOpenDay={onOpenDay}
         onSelectEvent={onSelectEvent}
         onLongPressEvent={onLongPressEvent}
@@ -580,7 +672,9 @@ describe('Slice 3: CalendarWeekStackedView', () => {
 
     // Tapping & long-pressing event + task invoke selection and #1122 drag seams
     await fireEvent.press(screen.getByTestId('calendar-week-event-evt_wk_1'));
-    expect(onSelectEvent).toHaveBeenCalledWith(expect.objectContaining({ title: 'Roadmap Kickoff' }));
+    expect(onSelectEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Roadmap Kickoff' }),
+    );
 
     await fireEvent(screen.getByTestId('calendar-week-event-evt_wk_1'), 'longPress');
     expect(onLongPressEvent).toHaveBeenCalledWith(
@@ -807,7 +901,12 @@ describe('Slice 5: CalendarTrashView & CalendarSyncConflictBanner', () => {
           items={[trashItem]}
           retentionDays={30}
           timezone="UTC"
-          dateTimePrefs={{ timeFormat: '12h', weekStart: 'sunday', dateFormat: 'mdy', locale: 'en-US' }}
+          dateTimePrefs={{
+            timeFormat: '12h',
+            weekStart: 'sunday',
+            dateFormat: 'mdy',
+            locale: 'en-US',
+          }}
           isLoading={false}
           onBack={onBack}
           onRestore={onRestore}
@@ -905,7 +1004,12 @@ describe('Slice 5: CalendarTrashView & CalendarSyncConflictBanner', () => {
         supportsCalendarTrash
         retentionDays={30}
         timezone="UTC"
-        dateTimePrefs={{ timeFormat: '12h', weekStart: 'sunday', dateFormat: 'mdy', locale: 'en-US' }}
+        dateTimePrefs={{
+          timeFormat: '12h',
+          weekStart: 'sunday',
+          dateFormat: 'mdy',
+          locale: 'en-US',
+        }}
         isLoading={false}
         onBack={jest.fn()}
         onRestore={jest.fn()}
@@ -922,7 +1026,9 @@ describe('Slice 5: CalendarTrashView & CalendarSyncConflictBanner', () => {
     expect(screen.getByText('2 events')).toBeTruthy();
     expect(screen.getByText('Formerly in Projects')).toBeTruthy();
 
-    await fireEvent.press(screen.getByTestId('calendar-trash-calendar-preview-trigger-cal_bundle_1'));
+    await fireEvent.press(
+      screen.getByTestId('calendar-trash-calendar-preview-trigger-cal_bundle_1'),
+    );
     expect(onLoadCalendarDetail).toHaveBeenCalledWith('cal_bundle_1');
     expect(await screen.findByText('Kickoff Meeting')).toBeTruthy();
 
@@ -959,24 +1065,26 @@ describe('Slice 5: CalendarTrashView & CalendarSyncConflictBanner', () => {
       return origGet(path as never, opts as never);
     }) as typeof mockWithCap.client.GET;
     const origDelete = mockWithCap.client.DELETE;
-    mockWithCap.client.DELETE = jest.fn(async (path: string, opts?: { params?: { path?: { id?: string } } }) => {
-      if (path === '/api/v1/calendars/{id}') {
-        const id = opts?.params?.path?.id ?? '';
-        mockWithCap.state.calendars = mockWithCap.state.calendars.filter((c) => c.id !== id);
-        calTrashBundles.push({
-          id,
-          name: 'Work',
-          slug: 'work',
-          color: '#3b82f6',
-          hidden: false,
-          dav_exposed: true,
-          event_count: 1,
-          deleted_at: '2026-12-10T10:00:00Z',
-        });
-        return { data: undefined, response: new Response(null, { status: 204 }) };
-      }
-      return origDelete(path as never, opts as never);
-    }) as typeof mockWithCap.client.DELETE;
+    mockWithCap.client.DELETE = jest.fn(
+      async (path: string, opts?: { params?: { path?: { id?: string } } }) => {
+        if (path === '/api/v1/calendars/{id}') {
+          const id = opts?.params?.path?.id ?? '';
+          mockWithCap.state.calendars = mockWithCap.state.calendars.filter((c) => c.id !== id);
+          calTrashBundles.push({
+            id,
+            name: 'Work',
+            slug: 'work',
+            color: '#3b82f6',
+            hidden: false,
+            dav_exposed: true,
+            event_count: 1,
+            deleted_at: '2026-12-10T10:00:00Z',
+          });
+          return { data: undefined, response: new Response(null, { status: 204 }) };
+        }
+        return origDelete(path as never, opts as never);
+      },
+    ) as typeof mockWithCap.client.DELETE;
 
     const fixedNow = new Date('2026-12-09T12:00:00Z');
     // 1. Without calendar_trash: local calendar delete is hidden and /api/v1/calendar/trash/calendars is NEVER called.
@@ -1032,21 +1140,23 @@ describe('Slice 5: CalendarTrashView & CalendarSyncConflictBanner', () => {
   });
 });
 
-function createFullMockApiClient(options: {
-  readonly calendars?: CalendarResource[];
-  readonly events?: CalendarEventResource[];
-  readonly syncConnections?: CalendarSyncConnection[];
-  readonly trashItems?: {
-    readonly id: string;
-    readonly calendar_id: string;
-    readonly calendar_name: string;
-    readonly calendar_color: string;
-    readonly summary: string;
-    readonly starts_at: string;
-    readonly deleted_at: string;
-  }[];
-  readonly preferences?: Record<string, unknown>;
-} = {}) {
+function createFullMockApiClient(
+  options: {
+    readonly calendars?: CalendarResource[];
+    readonly events?: CalendarEventResource[];
+    readonly syncConnections?: CalendarSyncConnection[];
+    readonly trashItems?: {
+      readonly id: string;
+      readonly calendar_id: string;
+      readonly calendar_name: string;
+      readonly calendar_color: string;
+      readonly summary: string;
+      readonly starts_at: string;
+      readonly deleted_at: string;
+    }[];
+    readonly preferences?: Record<string, unknown>;
+  } = {},
+) {
   const state = {
     calendars: [...(options.calendars ?? [WORK_CAL])],
     events: [
@@ -1078,22 +1188,37 @@ function createFullMockApiClient(options: {
   const client = {
     GET: jest.fn(async (path: string) => {
       if (path === '/api/v1/calendars') {
-        return { data: { items: [...state.calendars], next_cursor: null }, response: new Response(null, { status: 200 }) };
+        return {
+          data: { items: [...state.calendars], next_cursor: null },
+          response: new Response(null, { status: 200 }),
+        };
       }
       if (path === '/api/v1/me/preferences') {
         return { data: { ...state.preferences }, response: new Response(null, { status: 200 }) };
       }
       if (path === '/api/v1/calendar/occurrences') {
-        return { data: { items: [...state.events], incomplete: false, next_cursor: null }, response: new Response(null, { status: 200 }) };
+        return {
+          data: { items: [...state.events], incomplete: false, next_cursor: null },
+          response: new Response(null, { status: 200 }),
+        };
       }
       if (path === '/api/v1/calendar/birthdays') {
-        return { data: { items: [], next_cursor: null }, response: new Response(null, { status: 200 }) };
+        return {
+          data: { items: [], next_cursor: null },
+          response: new Response(null, { status: 200 }),
+        };
       }
       if (path === '/api/v1/tasks') {
-        return { data: { items: [], has_more: false, next_cursor: null }, response: new Response(null, { status: 200 }) };
+        return {
+          data: { items: [], has_more: false, next_cursor: null },
+          response: new Response(null, { status: 200 }),
+        };
       }
       if (path === '/api/v1/sync/connections') {
-        return { data: { items: [...state.syncConnections], has_more: false, next_cursor: null }, response: new Response(null, { status: 200 }) };
+        return {
+          data: { items: [...state.syncConnections], has_more: false, next_cursor: null },
+          response: new Response(null, { status: 200 }),
+        };
       }
       if (path === '/api/v1/calendar/trash') {
         return {
@@ -1108,49 +1233,63 @@ function createFullMockApiClient(options: {
       }
       throw new Error(`Unexpected GET ${path}`);
     }),
-    POST: jest.fn(async (path: string, opts?: { body?: { name?: string; color?: string }; params?: { path?: { id?: string } } }) => {
-      if (path === '/api/v1/calendars') {
-        const created: CalendarResource = {
-          id: `cal_created_${state.calendars.length + 1}`,
-          name: opts?.body?.name ?? 'New Cal',
-          slug: 'new-cal',
-          color: opts?.body?.color ?? '#16a34a',
-          order: state.calendars.length,
-          hidden: false,
-          read_only: false,
-          dav_exposed: true,
-          etag: '"cal-new-1"',
-        };
-        state.calendars.push(created);
-        return { data: created, response: new Response(null, { status: 201 }) };
-      }
-      if (path === '/api/v1/calendar/trash/{id}/restore') {
-        const id = opts?.params?.path?.id;
-        state.trashItems = state.trashItems.filter((item) => item.id !== id);
-        return { data: { id }, response: new Response(null, { status: 200 }) };
-      }
-      if (path === '/api/v1/calendar/trash/empty') {
-        state.trashItems = [];
-        return { data: { deleted: 1 }, response: new Response(null, { status: 200 }) };
-      }
-      throw new Error(`Unexpected POST ${path}`);
-    }),
-    PATCH: jest.fn(async (path: string, opts?: { body?: Record<string, unknown>; params?: { path?: { id?: string } } }) => {
-      if (path === '/api/v1/calendars/{id}') {
-        const id = opts?.params?.path?.id;
-        const idx = state.calendars.findIndex((c) => c.id === id);
-        if (idx >= 0) {
-          const updated = { ...state.calendars[idx]!, ...(opts?.body ?? {}), etag: '"cal-updated"' };
-          state.calendars[idx] = updated;
-          return { data: updated, response: new Response(null, { status: 200 }) };
+    POST: jest.fn(
+      async (
+        path: string,
+        opts?: { body?: { name?: string; color?: string }; params?: { path?: { id?: string } } },
+      ) => {
+        if (path === '/api/v1/calendars') {
+          const created: CalendarResource = {
+            id: `cal_created_${state.calendars.length + 1}`,
+            name: opts?.body?.name ?? 'New Cal',
+            slug: 'new-cal',
+            color: opts?.body?.color ?? '#16a34a',
+            order: state.calendars.length,
+            hidden: false,
+            read_only: false,
+            dav_exposed: true,
+            etag: '"cal-new-1"',
+          };
+          state.calendars.push(created);
+          return { data: created, response: new Response(null, { status: 201 }) };
         }
-      }
-      if (path === '/api/v1/me/preferences') {
-        state.preferences = { ...state.preferences, ...(opts?.body ?? {}), etag: '"prefs-2"' };
-        return { data: { ...state.preferences }, response: new Response(null, { status: 200 }) };
-      }
-      throw new Error(`Unexpected PATCH ${path}`);
-    }),
+        if (path === '/api/v1/calendar/trash/{id}/restore') {
+          const id = opts?.params?.path?.id;
+          state.trashItems = state.trashItems.filter((item) => item.id !== id);
+          return { data: { id }, response: new Response(null, { status: 200 }) };
+        }
+        if (path === '/api/v1/calendar/trash/empty') {
+          state.trashItems = [];
+          return { data: { deleted: 1 }, response: new Response(null, { status: 200 }) };
+        }
+        throw new Error(`Unexpected POST ${path}`);
+      },
+    ),
+    PATCH: jest.fn(
+      async (
+        path: string,
+        opts?: { body?: Record<string, unknown>; params?: { path?: { id?: string } } },
+      ) => {
+        if (path === '/api/v1/calendars/{id}') {
+          const id = opts?.params?.path?.id;
+          const idx = state.calendars.findIndex((c) => c.id === id);
+          if (idx >= 0) {
+            const updated = {
+              ...state.calendars[idx]!,
+              ...(opts?.body ?? {}),
+              etag: '"cal-updated"',
+            };
+            state.calendars[idx] = updated;
+            return { data: updated, response: new Response(null, { status: 200 }) };
+          }
+        }
+        if (path === '/api/v1/me/preferences') {
+          state.preferences = { ...state.preferences, ...(opts?.body ?? {}), etag: '"prefs-2"' };
+          return { data: { ...state.preferences }, response: new Response(null, { status: 200 }) };
+        }
+        throw new Error(`Unexpected PATCH ${path}`);
+      },
+    ),
     DELETE: jest.fn(async (path: string, opts?: { params?: { path?: { id?: string } } }) => {
       if (path === '/api/v1/calendar/trash/{id}') {
         const id = opts?.params?.path?.id;
@@ -1236,7 +1375,9 @@ describe('Slice 6: CalendarScreen Part 2 integration', () => {
     // Tablet defaults to Week hour grid and exposes all 5 views
     expect(screen.getByTestId('calendar-view-tab-day')).toBeTruthy();
     expect(screen.getByTestId('calendar-view-tab-work-week')).toBeTruthy();
-    expect(screen.getByTestId('calendar-view-tab-week').props.accessibilityState?.selected).toBe(true);
+    expect(screen.getByTestId('calendar-view-tab-week').props.accessibilityState?.selected).toBe(
+      true,
+    );
     expect(screen.getByTestId('calendar-view-tab-month')).toBeTruthy();
     expect(screen.getByTestId('calendar-view-tab-agenda')).toBeTruthy();
     expect(await screen.findByTestId('calendar-time-grid')).toBeTruthy();
@@ -1244,7 +1385,9 @@ describe('Slice 6: CalendarScreen Part 2 integration', () => {
     // Dual time-zone banner + fractional second hour column (+05:30)
     expect(await screen.findByTestId('calendar-dual-timezone-banner')).toBeTruthy();
     expect(screen.getByTestId('calendar-time-grid-secondary-gutter')).toBeTruthy();
-    expect(screen.getByTestId('calendar-time-grid-secondary-hour-8').props.children).toContain(':30');
+    expect(screen.getByTestId('calendar-time-grid-secondary-hour-8').props.children).toContain(
+      ':30',
+    );
 
     // Switch to Work week -> 5 weekday columns (Mon Dec 7 .. Fri Dec 11)
     await fireEvent.press(screen.getByTestId('calendar-view-tab-work-week'));
@@ -1274,7 +1417,9 @@ describe('Slice 6: CalendarScreen Part 2 integration', () => {
     });
 
     expect(screen.queryByTestId('calendar-view-tab-work-week')).toBeNull();
-    expect(screen.getByTestId('calendar-view-tab-week').props.accessibilityState?.selected).toBe(true);
+    expect(screen.getByTestId('calendar-view-tab-week').props.accessibilityState?.selected).toBe(
+      true,
+    );
     expect(screen.queryByTestId('calendar-detail-panel')).toBeNull();
     // Narrowed portrait tablet (< 768pt) switches cleanly to portrait stacked Week view (not squeezed 7-col grid)
     expect(screen.getByTestId('calendar-week-stacked-view')).toBeTruthy();
@@ -1359,7 +1504,10 @@ describe('Slice 6: CalendarScreen Part 2 integration', () => {
         '/api/v1/calendars/{id}',
         expect.objectContaining({
           body: expect.objectContaining({ name: 'Work Renamed' }),
-          params: expect.objectContaining({ path: { id: 'cal_work' }, header: { 'If-Match': '"cal-work-1"' } }),
+          params: expect.objectContaining({
+            path: { id: 'cal_work' },
+            header: { 'If-Match': '"cal-work-1"' },
+          }),
         }),
       );
     });
@@ -1559,10 +1707,16 @@ describe('Slice 6: CalendarScreen Part 2 integration', () => {
           };
         }
         if (path === '/api/v1/calendar/birthdays') {
-          return { data: { items: [], next_cursor: null }, response: new Response(null, { status: 200 }) };
+          return {
+            data: { items: [], next_cursor: null },
+            response: new Response(null, { status: 200 }),
+          };
         }
         if (path === '/api/v1/tasks') {
-          return { data: { items: [], has_more: false, next_cursor: null }, response: new Response(null, { status: 200 }) };
+          return {
+            data: { items: [], has_more: false, next_cursor: null },
+            response: new Response(null, { status: 200 }),
+          };
         }
         if (path === '/api/v1/sync/connections') {
           return {
@@ -1665,7 +1819,9 @@ describe('Slice 6: CalendarScreen Part 2 integration', () => {
 
     expect(await screen.findByTestId('calendar-drawer-offline')).toBeTruthy();
     expect(await screen.findByText('Sprint Planning')).toBeTruthy();
-    expect(screen.getByTestId('calendar-drawer-cal-cal_work').props.accessibilityState?.disabled).toBe(true);
+    expect(
+      screen.getByTestId('calendar-drawer-cal-cal_work').props.accessibilityState?.disabled,
+    ).toBe(true);
     await fireEvent.press(screen.getByTestId('calendar-drawer-cal-cal_work'));
     // Event stays visible and zero PATCH calls sent
     expect(screen.getByText('Sprint Planning')).toBeTruthy();
@@ -2000,13 +2156,22 @@ describe('Calendar pull-to-refresh upstream sync and SSE job.updated sequencing 
           };
         }
         if (path === '/api/v1/calendar/birthdays') {
-          return { data: { items: [], next_cursor: null }, response: new Response(null, { status: 200 }) };
+          return {
+            data: { items: [], next_cursor: null },
+            response: new Response(null, { status: 200 }),
+          };
         }
         if (path === '/api/v1/tasks') {
-          return { data: { items: [], has_more: false, next_cursor: null }, response: new Response(null, { status: 200 }) };
+          return {
+            data: { items: [], has_more: false, next_cursor: null },
+            response: new Response(null, { status: 200 }),
+          };
         }
         if (path === '/api/v1/me/preferences') {
-          return { data: { calendar_timezone: 'UTC' }, response: new Response(null, { status: 200 }) };
+          return {
+            data: { calendar_timezone: 'UTC' },
+            response: new Response(null, { status: 200 }),
+          };
         }
         if (path === '/api/v1/mail/accounts') {
           return { data: { items: [] }, response: new Response(null, { status: 200 }) };
@@ -2140,7 +2305,10 @@ describe('Calendar pull-to-refresh upstream sync and SSE job.updated sequencing 
           if (id === 'con_throw') {
             throw new Error('network error');
           }
-          return { data: { job_id: 'job_slow_cal' }, response: new Response(null, { status: 202 }) };
+          return {
+            data: { job_id: 'job_slow_cal' },
+            response: new Response(null, { status: 202 }),
+          };
         }),
       } as unknown as OutpostApiClient;
 
@@ -2233,20 +2401,35 @@ describe('Calendar pull-to-refresh upstream sync and SSE job.updated sequencing 
           return { data: { items: liveCalendars }, response: new Response(null, { status: 200 }) };
         }
         if (path === '/api/v1/sync/connections') {
-          return { data: { items: [], has_more: false, next_cursor: null }, response: new Response(null, { status: 200 }) };
+          return {
+            data: { items: [], has_more: false, next_cursor: null },
+            response: new Response(null, { status: 200 }),
+          };
         }
         if (path === '/api/v1/calendar/occurrences') {
-          return { data: { items: [], incomplete: false, next_cursor: null }, response: new Response(null, { status: 200 }) };
+          return {
+            data: { items: [], incomplete: false, next_cursor: null },
+            response: new Response(null, { status: 200 }),
+          };
         }
         if (path === '/api/v1/calendar/birthdays') {
-          return { data: { items: [], next_cursor: null }, response: new Response(null, { status: 200 }) };
+          return {
+            data: { items: [], next_cursor: null },
+            response: new Response(null, { status: 200 }),
+          };
         }
         if (path === '/api/v1/tasks') {
           taskFetches += 1;
-          return { data: { items: [], has_more: false, next_cursor: null }, response: new Response(null, { status: 200 }) };
+          return {
+            data: { items: [], has_more: false, next_cursor: null },
+            response: new Response(null, { status: 200 }),
+          };
         }
         if (path === '/api/v1/me/preferences') {
-          return { data: { calendar_timezone: 'UTC' }, response: new Response(null, { status: 200 }) };
+          return {
+            data: { calendar_timezone: 'UTC' },
+            response: new Response(null, { status: 200 }),
+          };
         }
         if (path === '/api/v1/mail/accounts') {
           return { data: { items: [] }, response: new Response(null, { status: 200 }) };

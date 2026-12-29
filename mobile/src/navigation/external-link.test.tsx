@@ -12,14 +12,8 @@ import { CalendarEventDetailPane } from '../screens/calendar/CalendarEventDetail
 import { resolveDualTimeZoneContext } from '../screens/calendar/calendar-projection';
 import { resetToastStore } from '../surfaces/toast-store';
 import { resetComposerBus, subscribeComposerRequests, type ComposerSeed } from './composer-bus';
-import {
-  openExternalLink,
-  parseSignedInInstanceWorkspaceUrl,
-} from './external-link';
-import {
-  getOverlayDetailStack,
-  resetLinkRouter,
-} from './link-router';
+import { openExternalLink, parseSignedInInstanceWorkspaceUrl } from './external-link';
+import { getOverlayDetailStack, resetLinkRouter } from './link-router';
 
 function createSignedInAuthSession(instanceUrl: string): AuthSessionProvider {
   return {
@@ -64,13 +58,19 @@ describe('shared in-app external-link helper (#1238)', () => {
       target: { kind: 'email-thread', appId: 'email', id: 'thr_9' },
     });
     expect(
-      parseSignedInInstanceWorkspaceUrl('https://outpost.example.com/contacts?contact=cnt_5', instance),
+      parseSignedInInstanceWorkspaceUrl(
+        'https://outpost.example.com/contacts?contact=cnt_5',
+        instance,
+      ),
     ).toMatchObject({
       type: 'workspace-item',
       target: { kind: 'contact', appId: 'contacts', id: 'cnt_5' },
     });
     expect(
-      parseSignedInInstanceWorkspaceUrl('https://outpost.example.com/calendar?event=evt_3', instance),
+      parseSignedInInstanceWorkspaceUrl(
+        'https://outpost.example.com/calendar?event=evt_3',
+        instance,
+      ),
     ).toMatchObject({
       type: 'workspace-item',
       target: { kind: 'calendar-event', appId: 'calendar', id: 'evt_3' },

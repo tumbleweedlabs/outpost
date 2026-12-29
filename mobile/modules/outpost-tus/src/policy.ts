@@ -36,7 +36,10 @@ export class OutpostTusValidationError extends Error {
 
 function assertByteSize(byteSize: number, field: string): void {
   if (!Number.isSafeInteger(byteSize) || byteSize < 0) {
-    throw new OutpostTusValidationError('invalid_byte_size', `${field} must be a non-negative integer.`);
+    throw new OutpostTusValidationError(
+      'invalid_byte_size',
+      `${field} must be a non-negative integer.`,
+    );
   }
 }
 
@@ -56,7 +59,9 @@ export type NetworkKind = 'wifi' | 'ethernet' | 'cellular' | 'unknown';
 
 /** 16 MiB chunks on Wi-Fi/Ethernet; 4 MiB on cellular or when the network is unknown. */
 export function tusChunkSizeForNetwork(network: NetworkKind): number {
-  return network === 'wifi' || network === 'ethernet' ? TUS_CHUNK_BYTES_WIFI : TUS_CHUNK_BYTES_CELLULAR;
+  return network === 'wifi' || network === 'ethernet'
+    ? TUS_CHUNK_BYTES_WIFI
+    : TUS_CHUNK_BYTES_CELLULAR;
 }
 
 function assertUuid(value: string, field: string): void {
@@ -71,14 +76,20 @@ export function normalizeInstanceOrigin(raw: string): string {
   try {
     url = new URL(raw.trim());
   } catch {
-    throw new OutpostTusValidationError('invalid_instance_url', 'instanceUrl must be an absolute URL.');
+    throw new OutpostTusValidationError(
+      'invalid_instance_url',
+      'instanceUrl must be an absolute URL.',
+    );
   }
   const isLoopback = LOOPBACK_HOSTS.has(url.hostname);
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) {
     throw new OutpostTusValidationError('invalid_instance_url', 'instanceUrl must use HTTPS.');
   }
   if (url.username || url.password) {
-    throw new OutpostTusValidationError('invalid_instance_url', 'instanceUrl must not carry credentials.');
+    throw new OutpostTusValidationError(
+      'invalid_instance_url',
+      'instanceUrl must not carry credentials.',
+    );
   }
   const path = url.pathname.replace(/\/+$/, '');
   return `${url.protocol}//${url.host}${path}`;
@@ -98,7 +109,9 @@ function isStrongEtag(value: string): boolean {
   return /^"[^"]*"$/.test(value);
 }
 
-export function validateStartTusUploadOptions(options: StartTusUploadOptions): StartTusUploadOptions {
+export function validateStartTusUploadOptions(
+  options: StartTusUploadOptions,
+): StartTusUploadOptions {
   assertUuid(options.transferId, 'transferId');
   assertUuid(options.idempotencyKey, 'idempotencyKey');
   const instanceUrl = normalizeInstanceOrigin(options.instanceUrl);
@@ -107,7 +120,10 @@ export function validateStartTusUploadOptions(options: StartTusUploadOptions): S
   }
   const fileName = typeof options.fileName === 'string' ? options.fileName.trim() : '';
   if (!fileName || fileName.includes('/') || fileName === '.' || fileName === '..') {
-    throw new OutpostTusValidationError('invalid_file_name', 'fileName must be a single non-empty name.');
+    throw new OutpostTusValidationError(
+      'invalid_file_name',
+      'fileName must be a single non-empty name.',
+    );
   }
   assertByteSize(options.byteSize, 'byteSize');
   if (options.ownerProcess !== undefined && !ALLOWED_PROCESSES.has(options.ownerProcess)) {
@@ -130,10 +146,19 @@ export function validateStartTusUploadOptions(options: StartTusUploadOptions): S
       );
     }
   } else if (options.ifMatch !== undefined) {
-    throw new OutpostTusValidationError('invalid_if_match', 'ifMatch is only sent with collision: replace.');
+    throw new OutpostTusValidationError(
+      'invalid_if_match',
+      'ifMatch is only sent with collision: replace.',
+    );
   }
-  if (options.parentId != null && (typeof options.parentId !== 'string' || options.parentId.trim() === '')) {
-    throw new OutpostTusValidationError('invalid_parent', 'parentId must be a non-empty string or null.');
+  if (
+    options.parentId != null &&
+    (typeof options.parentId !== 'string' || options.parentId.trim() === '')
+  ) {
+    throw new OutpostTusValidationError(
+      'invalid_parent',
+      'parentId must be a non-empty string or null.',
+    );
   }
   return { ...options, instanceUrl, fileName };
 }

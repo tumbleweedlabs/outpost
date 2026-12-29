@@ -8,9 +8,10 @@ import {
 function deps(overrides: Partial<MapsHandoffDeps> & { installed?: readonly string[] } = {}) {
   const installed = new Set(overrides.installed ?? []);
   const opened: string[] = [];
-  const chooser = jest.fn<ReturnType<MapsHandoffDeps['chooseApp']>, Parameters<MapsHandoffDeps['chooseApp']>>(
-    async () => null,
-  );
+  const chooser = jest.fn<
+    ReturnType<MapsHandoffDeps['chooseApp']>,
+    Parameters<MapsHandoffDeps['chooseApp']>
+  >(async () => null);
   const value: MapsHandoffDeps = {
     platform: overrides.platform ?? 'ios',
     canOpenURL: overrides.canOpenURL ?? (async (url) => installed.has(url)),
@@ -52,7 +53,11 @@ describe('openLocationInMaps', () => {
     const d = deps();
     const result = await openLocationInMaps('Blue Bottle Hayes Valley', { enabled: true }, d.value);
     expect(d.chooser).not.toHaveBeenCalled();
-    expect(result).toEqual({ kind: 'opened', app: 'apple', url: 'maps://?q=Blue%20Bottle%20Hayes%20Valley' });
+    expect(result).toEqual({
+      kind: 'opened',
+      app: 'apple',
+      url: 'maps://?q=Blue%20Bottle%20Hayes%20Valley',
+    });
   });
 
   it('offers a chooser of installed apps on iOS and opens the one picked, for a venue name', async () => {
@@ -60,22 +65,32 @@ describe('openLocationInMaps', () => {
     d.chooser.mockResolvedValueOnce('waze');
     const result = await openLocationInMaps('Ferry Building', { enabled: true }, d.value);
     expect(d.chooser).toHaveBeenCalledTimes(1);
-    expect(d.chooser.mock.calls[0]![0].map((option) => option.id)).toEqual(['apple', 'google', 'waze']);
+    expect(d.chooser.mock.calls[0]![0].map((option) => option.id)).toEqual([
+      'apple',
+      'google',
+      'waze',
+    ]);
     expect(result).toEqual({ kind: 'opened', app: 'waze', url: 'waze://?q=Ferry%20Building' });
     expect(d.opened).toEqual(['waze://?q=Ferry%20Building']);
   });
 
   it('opens nothing when the User cancels the chooser', async () => {
     const d = deps({ installed: ['comgooglemaps://'] });
-    await expect(openLocationInMaps('Ferry Building', { enabled: true }, d.value)).resolves.toEqual({
-      kind: 'cancelled',
-    });
+    await expect(openLocationInMaps('Ferry Building', { enabled: true }, d.value)).resolves.toEqual(
+      {
+        kind: 'cancelled',
+      },
+    );
     expect(d.opened).toEqual([]);
   });
 
   it('hands a street address to the Android system chooser with geo:0,0?q=', async () => {
     const d = deps({ platform: 'android' });
-    const result = await openLocationInMaps('1600 Amphitheatre Pkwy\nMountain View', { enabled: true }, d.value);
+    const result = await openLocationInMaps(
+      '1600 Amphitheatre Pkwy\nMountain View',
+      { enabled: true },
+      d.value,
+    );
     expect(result).toEqual({
       kind: 'opened',
       app: 'system',
@@ -105,6 +120,8 @@ describe('openLocationInMaps', () => {
   });
 
   it('escapes characters that would break the URL', () => {
-    expect(buildMapsAppUrl('google', 'Café & Bar #2')).toBe('comgooglemaps://?q=Caf%C3%A9%20%26%20Bar%20%232');
+    expect(buildMapsAppUrl('google', 'Café & Bar #2')).toBe(
+      'comgooglemaps://?q=Caf%C3%A9%20%26%20Bar%20%232',
+    );
   });
 });

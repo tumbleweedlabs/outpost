@@ -2,11 +2,7 @@ import { syntheticMailThreads } from './mail';
 import type { SyntheticMailThread } from './types';
 
 export { syntheticMailThreads } from './mail';
-export {
-  syntheticContacts,
-  syntheticSummary,
-  syntheticUser,
-} from './workspace';
+export { syntheticContacts, syntheticSummary, syntheticUser } from './workspace';
 export type {
   SyntheticContact,
   SyntheticMailAddress,

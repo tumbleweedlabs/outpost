@@ -47,9 +47,7 @@ export interface RequestGuardedUpdateReloadOptions extends PrepareGuardedUpdateR
    * Prompt invoked when one or more editors remain dirty after async flushing.
    * Resolves `true` to discard unsaved edits and reload, or `false` to defer reload.
    */
-  readonly confirmDiscard: (
-    dirtyDrafts: readonly DirtyDraftSummaryItem[],
-  ) => Promise<boolean>;
+  readonly confirmDiscard: (dirtyDrafts: readonly DirtyDraftSummaryItem[]) => Promise<boolean>;
 }
 
 export interface DirtyDraftsConfirmCopy {

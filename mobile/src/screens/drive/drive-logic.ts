@@ -68,7 +68,9 @@ export function isFolderScope(
 
 /** Sort a view opens with, matching web: Recent by newest first, everything else by name. */
 export function defaultDriveSort(scope: DriveScope): { sort: DriveSort; order: DriveOrder } {
-  return scope.kind === 'recent' ? { sort: 'modified', order: 'desc' } : { sort: 'name', order: 'asc' };
+  return scope.kind === 'recent'
+    ? { sort: 'modified', order: 'desc' }
+    : { sort: 'name', order: 'asc' };
 }
 
 /** Order to use when picking a new sort column: dates and sizes read best largest/newest first. */
@@ -86,7 +88,8 @@ export function driveScopeTitle(
       if (!scope.folderId) {
         return 'All files';
       }
-      const current = breadcrumbs.find((crumb) => crumb.id === scope.folderId) ?? breadcrumbs.at(-1);
+      const current =
+        breadcrumbs.find((crumb) => crumb.id === scope.folderId) ?? breadcrumbs.at(-1);
       return current?.name ?? 'Folder';
     }
     case 'recent':
@@ -124,7 +127,8 @@ export interface ResolveDriveLayoutInput {
 export function resolveDriveLayout(input: ResolveDriveLayoutInput): DriveLayout {
   const fallback: DriveLayout = input.fallback === 'grid' ? 'grid' : 'list';
   const topFolder = input.breadcrumbs?.[0]?.name;
-  const inherited: DriveLayout = topFolder === 'Photos' || topFolder === 'Videos' ? 'grid' : fallback;
+  const inherited: DriveLayout =
+    topFolder === 'Photos' || topFolder === 'Videos' ? 'grid' : fallback;
   if (input.scope.kind !== 'folder') {
     return fallback;
   }
@@ -165,7 +169,11 @@ export function pluralize(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-const SHORT_DATE = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const SHORT_DATE = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+});
 
 /** `Dec 3, 2026`, or `''` for a missing or bad date. */
 export function formatDriveDate(iso: string | null | undefined): string {
@@ -179,7 +187,9 @@ export function formatDriveDate(iso: string | null | undefined): string {
 /** Second line of a row: `3 items` for folders, `1.4 MB · Dec 3, 2026` for files. */
 export function describeDriveItem(item: DriveItem): string {
   if (item.kind === 'folder') {
-    return typeof item.item_count === 'number' ? pluralize(item.item_count, 'item', 'items') : 'Folder';
+    return typeof item.item_count === 'number'
+      ? pluralize(item.item_count, 'item', 'items')
+      : 'Folder';
   }
   const date = formatDriveDate(item.modified_at);
   return date ? `${formatDriveSize(item.size_bytes)} · ${date}` : formatDriveSize(item.size_bytes);
@@ -242,9 +252,7 @@ export function planDriveBulkActions(
   const single = count === 1 ? items[0]! : null;
   const markedOfflineIds = options.markedOfflineIds;
   const offlineTarget =
-    markedOfflineIds && some
-      ? items.some((item) => !markedOfflineIds.has(item.id))
-      : true;
+    markedOfflineIds && some ? items.some((item) => !markedOfflineIds.has(item.id)) : true;
   return {
     count,
     canMove: some && (online || Boolean(options.canQueueOfflineMove)),
@@ -257,8 +265,7 @@ export function planDriveBulkActions(
     starTarget: items.some((item) => !item.starred),
     offlineTarget,
     canAddToTasks: online && single !== null && canAddToTasks(single),
-    disabledReason:
-      some && !online ? (options.structuralOfflineReason ?? NEEDS_CONNECTION) : null,
+    disabledReason: some && !online ? (options.structuralOfflineReason ?? NEEDS_CONNECTION) : null,
   };
 }
 
@@ -277,7 +284,9 @@ export function isDriveJobActive(status: DriveJobStatus): boolean {
   return status === 'queued' || status === 'running';
 }
 
-const JOB_VERBS: Readonly<Record<DriveS3Job['operation'], { readonly active: string; readonly done: string }>> = {
+const JOB_VERBS: Readonly<
+  Record<DriveS3Job['operation'], { readonly active: string; readonly done: string }>
+> = {
   move: { active: 'Moving', done: 'Moved' },
   copy: { active: 'Copying', done: 'Copied' },
   rename: { active: 'Renaming', done: 'Renamed' },
@@ -288,7 +297,9 @@ const JOB_VERBS: Readonly<Record<DriveS3Job['operation'], { readonly active: str
 };
 
 /** One line for the S3 job banner, e.g. `Moving to Trash “Photos” · 3 of 10`. */
-export function describeDriveJob(job: Pick<DriveS3Job, 'operation' | 'status' | 'name' | 'progress' | 'error'>): string {
+export function describeDriveJob(
+  job: Pick<DriveS3Job, 'operation' | 'status' | 'name' | 'progress' | 'error'>,
+): string {
   const verbs = JOB_VERBS[job.operation] ?? { active: 'Working on', done: 'Finished' };
   const subject = job.name?.trim() ? ` “${job.name.trim()}”` : '';
   if (job.status === 'failed') {
@@ -302,7 +313,9 @@ export function describeDriveJob(job: Pick<DriveS3Job, 'operation' | 'status' | 
   }
   const progress = job.progress;
   const counter =
-    progress && progress.total > 0 ? ` · ${Math.min(progress.completed, progress.total)} of ${progress.total}` : '';
+    progress && progress.total > 0
+      ? ` · ${Math.min(progress.completed, progress.total)} of ${progress.total}`
+      : '';
   return `${verbs.active}${subject}…${counter}`;
 }
 
@@ -338,9 +351,14 @@ export function searchHitToDriveItem(hit: DriveSearchHit): DriveItem {
  * Sorts rows the way Drive listings do (folders first) for views the server cannot sort,
  * such as Offline and Shared.
  */
-export function sortDriveItems(items: readonly DriveItem[], sort: DriveSort, order: DriveOrder): DriveItem[] {
+export function sortDriveItems(
+  items: readonly DriveItem[],
+  sort: DriveSort,
+  order: DriveOrder,
+): DriveItem[] {
   const direction = order === 'desc' ? -1 : 1;
-  const byName = (a: DriveItem, b: DriveItem) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  const byName = (a: DriveItem, b: DriveItem) =>
+    a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
   return [...items].sort((a, b) => {
     if (a.kind !== b.kind) {
       return a.kind === 'folder' ? -1 : 1;

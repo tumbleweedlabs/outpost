@@ -35,11 +35,7 @@ import {
 import type { CacheStore } from '../storage';
 import { useTheme } from '../theme';
 import type { AppId, ShellRouteId } from './apps';
-import {
-  EMPTY_SHELL_BADGES,
-  useShellBadgeCounts,
-  type ShellBadgeSnapshot,
-} from './badge-counts';
+import { EMPTY_SHELL_BADGES, useShellBadgeCounts, type ShellBadgeSnapshot } from './badge-counts';
 import { BottomTabBar, type BottomTabBarProps } from './BottomTabBar';
 import { computePhoneBottomBarHeight } from './bottom-bar-metrics';
 import {
@@ -59,17 +55,11 @@ import { NavLabelOverlay, type LongPressNavItem } from './NavLabelOverlay';
 import { NavigationRail, type NavigationRailProps } from './NavigationRail';
 import { OverlayDetailHost } from './OverlayDetailHost';
 import { ShellHeader, type ShellHeaderProps } from './ShellHeader';
-import {
-  ShellHeaderSlotProvider,
-  useActiveShellHeaderSlot,
-} from './ShellHeaderSlot';
+import { ShellHeaderSlotProvider, useActiveShellHeaderSlot } from './ShellHeaderSlot';
 import { ShellContext, useOptionalShell, useShell, type ShellContextValue } from './shell-context';
 import { SidewaysIconStrip, type SidewaysIconStripProps } from './SidewaysIconStrip';
 import { UniversalCreateSheet, type UniversalCreateRoutes } from './UniversalCreateSheet';
-import {
-  WorkbenchDrawer,
-  shouldAutoCloseWorkbenchOnNavigate,
-} from './WorkbenchDrawer';
+import { WorkbenchDrawer, shouldAutoCloseWorkbenchOnNavigate } from './WorkbenchDrawer';
 import {
   INITIAL_WORKBENCH_SHELL_STATE,
   WORKBENCH_DOCK_PREFS_KEY,
@@ -162,10 +152,7 @@ export function useTabletSearchShortcut({
     hardwareKeyListeners.add(handleShortcut);
 
     const globalTarget = globalThis as unknown as {
-      addEventListener?: (
-        type: string,
-        listener: (ev: HardwareKeyShortcutEvent) => void,
-      ) => void;
+      addEventListener?: (type: string, listener: (ev: HardwareKeyShortcutEvent) => void) => void;
       removeEventListener?: (
         type: string,
         listener: (ev: HardwareKeyShortcutEvent) => void,
@@ -236,10 +223,7 @@ interface ShellChromeSlotsStore {
   readonly getMinimizeBarHeight: () => number;
   readonly subscribeMinimizeBarHeight: (listener: () => void) => () => void;
 
-  readonly setSearchTrigger: (
-    ownerId: string,
-    handler: ShellSearchTriggerHandler | null,
-  ) => void;
+  readonly setSearchTrigger: (ownerId: string, handler: ShellSearchTriggerHandler | null) => void;
   readonly clearSearchTrigger: (ownerId: string) => void;
   readonly hasSearchTrigger: () => boolean;
   readonly invokeSearchTrigger: (context: ShellSearchTriggerContext) => boolean;
@@ -446,8 +430,7 @@ function createShellBadgesStore(initial: ShellBadgeSnapshot): ShellBadgesStore {
     getSnapshot: () => current,
     getHeaderSnapshot: () => currentHeader,
     setSnapshot: (next) => {
-      const headerChanged =
-        current.mode !== next.mode || current.tasksDue !== next.tasksDue;
+      const headerChanged = current.mode !== next.mode || current.tasksDue !== next.tasksDue;
       const anyChanged = headerChanged || current.mailUnread !== next.mailUnread;
       if (!anyChanged) {
         return;
@@ -686,11 +669,7 @@ function ConnectedMinimizeBarSlot() {
   }
 
   return (
-    <View
-      testID="shell-minimize-bar-slot"
-      onLayout={handleLayout}
-      style={styles.minimizeBarSlot}
-    >
+    <View testID="shell-minimize-bar-slot" onLayout={handleLayout} style={styles.minimizeBarSlot}>
       {minimizeNode}
     </View>
   );
@@ -882,7 +861,12 @@ export function AppShell({
   }, [workbenchCtx]);
   const dockTouchedRef = useRef(false);
   const dispatchWorkbench = useCallback((action: WorkbenchShellAction) => {
-    if (action.type === 'toggle-pin' || action.type === 'toggle' || action.type === 'open' || action.type === 'close') {
+    if (
+      action.type === 'toggle-pin' ||
+      action.type === 'toggle' ||
+      action.type === 'open' ||
+      action.type === 'close'
+    ) {
       dockTouchedRef.current = true;
     }
     setWorkbenchState((prev) => reduceWorkbenchShellState(prev, action, workbenchCtxRef.current));
@@ -892,9 +876,7 @@ export function AppShell({
 
   const [routeStore] = useState<ShellRouteStore>(() => createShellRouteStore(activeRoute));
   const [reselectBus] = useState<ShellReselectBus>(() => createShellReselectBus());
-  const [chromeSlotsStore] = useState<ShellChromeSlotsStore>(() =>
-    createShellChromeSlotsStore(),
-  );
+  const [chromeSlotsStore] = useState<ShellChromeSlotsStore>(() => createShellChromeSlotsStore());
   const [badgesStore] = useState<ShellBadgesStore>(() =>
     createShellBadgesStore(badges ?? EMPTY_SHELL_BADGES),
   );
@@ -908,9 +890,7 @@ export function AppShell({
   useLayoutEffect(() => {
     activeRouteRef.current = activeRoute;
     onNavigateRef.current = onNavigate;
-    shouldAutoCloseWorkbenchRef.current = shouldAutoCloseWorkbenchOnNavigate(
-      layout.windowWidth,
-    );
+    shouldAutoCloseWorkbenchRef.current = shouldAutoCloseWorkbenchOnNavigate(layout.windowWidth);
     routeStore.setActiveRoute(activeRoute);
   }, [activeRoute, layout.windowWidth, onNavigate, routeStore]);
 
@@ -1445,8 +1425,7 @@ export function AppShell({
     : isSidewaysPhone
       ? insets.bottom
       : 0;
-  const contentConsumesBottomSafeArea =
-    isUprightPhone || (isSidewaysPhone && insets.bottom > 0);
+  const contentConsumesBottomSafeArea = isUprightPhone || (isSidewaysPhone && insets.bottom > 0);
 
   const contentColumn = (
     <View style={styles.mainColumn}>
@@ -1611,11 +1590,11 @@ export function AppShell({
 
                     {overlayHost}
 
-                  <UniversalCreateSheet
-                    visible={universalCreateOpen}
-                    onDismiss={closeUniversalCreate}
-                    routes={universalCreateRoutes}
-                  />
+                    <UniversalCreateSheet
+                      visible={universalCreateOpen}
+                      onDismiss={closeUniversalCreate}
+                      routes={universalCreateRoutes}
+                    />
 
                     <OverlayDetailHost onNavigateToApp={handleSelectApp} />
                   </View>
@@ -1698,9 +1677,7 @@ export function useShellMinimizeBar(content: React.ReactNode | null): boolean {
  * Uses a ref-backed wrapper so inline callbacks never cause re-registration churn.
  * Returns `true` when mounted inside an `AppShell` host.
  */
-export function useShellSearchTrigger(
-  handler: ShellSearchTriggerHandler | null,
-): boolean {
+export function useShellSearchTrigger(handler: ShellSearchTriggerHandler | null): boolean {
   const store = useContext(ShellChromeSlotsContext);
   const ownerId = useId();
   const handlerRef = useRef<ShellSearchTriggerHandler | null>(handler);
@@ -1730,7 +1707,6 @@ export function useShellSearchTrigger(
   return store !== null;
 }
 
-
 /**
  * Subscribes to the current active shell route (`null` when rendered standalone
  * outside `AppShell`). Prefer `useIsShellRouteActive(route)` inside tab screens
@@ -1739,10 +1715,7 @@ export function useShellSearchTrigger(
 export function useShellActiveRoute(): ShellRouteId | null {
   const store = useContext(ShellRouteStoreContext);
   const subscribe = store ? store.subscribe : NOOP_SUBSCRIBE;
-  const getSnapshot = useCallback(
-    () => (store ? store.getActiveRoute() : null),
-    [store],
-  );
+  const getSnapshot = useCallback(() => (store ? store.getActiveRoute() : null), [store]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
@@ -1770,10 +1743,7 @@ export function useIsShellRouteActive(
  * taps the already-active tab again to pop to root). Never triggers re-renders
  * on route switches or when another tab is re-selected.
  */
-export function useShellRouteReselect(
-  route: ShellRouteId,
-  onReselect: () => void,
-): void {
+export function useShellRouteReselect(route: ShellRouteId, onReselect: () => void): void {
   const bus = useContext(ShellReselectContext);
   const callbackRef = useRef(onReselect);
 

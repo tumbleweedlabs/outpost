@@ -16,12 +16,7 @@ import {
   Trash2,
 } from 'lucide-react-native';
 import { memo, useCallback, useMemo } from 'react';
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import {
   PersonAvatar,
@@ -156,10 +151,7 @@ function areAvatarsEqual(a: ResolvedRowAvatar, b: ResolvedRowAvatar): boolean {
   return false;
 }
 
-function areMailAddressesEqual(
-  a?: MailAddress | null,
-  b?: MailAddress | null,
-): boolean {
+function areMailAddressesEqual(a?: MailAddress | null, b?: MailAddress | null): boolean {
   if (a === b) {
     return true;
   }
@@ -405,8 +397,7 @@ export const EmailRow = memo(function EmailRow({
     }
 
     const avatarSize = isCompact ? 30 : 36;
-    const photoUrl =
-      avatar.kind === 'contact' || avatar.kind === 'bimi' ? avatar.url : null;
+    const photoUrl = avatar.kind === 'contact' || avatar.kind === 'bimi' ? avatar.url : null;
     const photoSource = avatar.kind === 'bimi' ? 'bimi' : 'contact';
     const effectiveAvatarSender = avatarSender !== undefined ? avatarSender : item.from;
     const avatarDisplayName =
@@ -459,10 +450,7 @@ export const EmailRow = memo(function EmailRow({
     [isCard, isLast, spacing.md, surfaceMetrics.itemGap, surfaceMetrics.itemRadius],
   );
 
-  const foregroundStyle = useMemo(
-    () => ({ backgroundColor: colors.bgCanvas }),
-    [colors.bgCanvas],
-  );
+  const foregroundStyle = useMemo(() => ({ backgroundColor: colors.bgCanvas }), [colors.bgCanvas]);
 
   return (
     <SwipeableRow
@@ -480,198 +468,194 @@ export const EmailRow = memo(function EmailRow({
       containerStyle={outerCardStyle}
       foregroundStyle={foregroundStyle}
     >
-        {showAccountColorBar && accountColor ? (
-          <View
-            testID={`email-account-color-bar-${item.id}`}
-            pointerEvents="none"
-            style={[styles.accountColorBar, { backgroundColor: accountColor }]}
-          />
-        ) : null}
+      {showAccountColorBar && accountColor ? (
+        <View
+          testID={`email-account-color-bar-${item.id}`}
+          pointerEvents="none"
+          style={[styles.accountColorBar, { backgroundColor: accountColor }]}
+        />
+      ) : null}
 
-        <SurfaceRow
-          testID={`email-row-${item.id}`}
-          selected={selected || checked}
-          isLast={isLast}
-          accessibilityLabel={`${item.isRead ? '' : 'Unread, '}${senderLabel}: ${item.subject}`}
-          onPress={() => {
-            if (openSwipeSide !== null) {
-              onOpenSwipeChange(item.id, null);
-              return;
-            }
-            if (selectionMode) {
-              onToggleCheck(item);
-              return;
-            }
-            onPress(item);
-          }}
-          onLongPress={() => {
-            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined);
-            onLongPress(item);
-          }}
-          style={[
-            isCard && styles.cardInsideSwipe,
-            isCompact ? styles.compactRowPadding : styles.comfortableRowPadding,
-            showAccountColorBar && accountColor ? styles.rowWithColorBarPadding : null,
-          ]}
-        >
-          <View style={styles.rowLayout}>
-            {renderAvatarOrCheckbox()}
+      <SurfaceRow
+        testID={`email-row-${item.id}`}
+        selected={selected || checked}
+        isLast={isLast}
+        accessibilityLabel={`${item.isRead ? '' : 'Unread, '}${senderLabel}: ${item.subject}`}
+        onPress={() => {
+          if (openSwipeSide !== null) {
+            onOpenSwipeChange(item.id, null);
+            return;
+          }
+          if (selectionMode) {
+            onToggleCheck(item);
+            return;
+          }
+          onPress(item);
+        }}
+        onLongPress={() => {
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined);
+          onLongPress(item);
+        }}
+        style={[
+          isCard && styles.cardInsideSwipe,
+          isCompact ? styles.compactRowPadding : styles.comfortableRowPadding,
+          showAccountColorBar && accountColor ? styles.rowWithColorBarPadding : null,
+        ]}
+      >
+        <View style={styles.rowLayout}>
+          {renderAvatarOrCheckbox()}
 
-            <View style={styles.contentColumn}>
-              {/* Top line: unread dot, pin, sender, thread count, attachment, time */}
-              <View style={styles.topLine}>
-                <View style={styles.senderCluster}>
-                  {!item.isRead ? (
-                    <View
-                      testID={`email-unread-dot-${item.id}`}
-                      style={[styles.unreadDot, { backgroundColor: colors.accent }]}
-                    />
-                  ) : null}
-                  {item.isPinned ? (
-                    <Pin
-                      testID={`email-pin-icon-${item.id}`}
-                      size={11}
-                      color={colors.accentText}
-                      strokeWidth={2.2}
-                    />
-                  ) : null}
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      item.isRead ? typography.bodyMedium : typography.bodySemibold,
-                      styles.senderText,
-                      { color: colors.textPrimary },
-                    ]}
-                  >
-                    {senderLabel}
-                  </Text>
-                  {item.mode === 'grouped' && item.messageCount > 1 ? (
-                    <View
-                      testID={`email-count-pill-${item.id}`}
-                      style={[
-                        styles.countPill,
-                        { backgroundColor: colors.badgeBg, borderRadius: radii.xs },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          typography.monoSmall,
-                          styles.tabular,
-                          { color: colors.badgeText },
-                        ]}
-                      >
-                        {item.messageCount}
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-
-                <View style={styles.metaRight}>
-                  {item.hasAttachments ? (
-                    <Paperclip
-                      testID={`email-attachment-icon-${item.id}`}
-                      size={12}
-                      color={colors.textMuted}
-                      strokeWidth={2}
-                    />
-                  ) : null}
-                  <Text
-                    style={[
-                      typography.monoSmall,
-                      styles.tabular,
-                      { color: item.isRead ? colors.textMuted : colors.accentText },
-                    ]}
-                  >
-                    {timeLabel}
-                  </Text>
-                </View>
-              </View>
-
-              {/* Subject + Star button */}
-              <View style={styles.subjectLine}>
+          <View style={styles.contentColumn}>
+            {/* Top line: unread dot, pin, sender, thread count, attachment, time */}
+            <View style={styles.topLine}>
+              <View style={styles.senderCluster}>
+                {!item.isRead ? (
+                  <View
+                    testID={`email-unread-dot-${item.id}`}
+                    style={[styles.unreadDot, { backgroundColor: colors.accent }]}
+                  />
+                ) : null}
+                {item.isPinned ? (
+                  <Pin
+                    testID={`email-pin-icon-${item.id}`}
+                    size={11}
+                    color={colors.accentText}
+                    strokeWidth={2.2}
+                  />
+                ) : null}
                 <Text
                   numberOfLines={1}
                   style={[
-                    item.isRead ? typography.body : typography.bodyMedium,
-                    styles.subjectText,
+                    item.isRead ? typography.bodyMedium : typography.bodySemibold,
+                    styles.senderText,
                     { color: colors.textPrimary },
                   ]}
                 >
-                  {item.subject}
+                  {senderLabel}
                 </Text>
-                <Pressable
-                  testID={`email-star-button-${item.id}`}
-                  onPress={(event) => {
-                    event?.stopPropagation?.();
-                    triggerAction({
-                      actionKind: item.isFlagged ? 'unstar' : 'star',
-                      label: item.isFlagged ? 'Unstar' : 'Star',
-                      shortLabel: item.isFlagged ? 'Unstar' : 'Star',
-                      tone: 'warn',
-                      onlineOnly: false,
-                    });
-                  }}
-                  hitSlop={10}
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    item.isFlagged ? `Unstar ${item.subject}` : `Star ${item.subject}`
-                  }
-                  accessibilityState={{ selected: item.isFlagged }}
-                  style={styles.starButton}
-                >
-                  <Star
-                    size={15}
-                    color={item.isFlagged ? colors.statusWarn : colors.textMuted}
-                    fill={item.isFlagged ? colors.statusWarn : 'transparent'}
-                    strokeWidth={1.85}
-                  />
-                </Pressable>
+                {item.mode === 'grouped' && item.messageCount > 1 ? (
+                  <View
+                    testID={`email-count-pill-${item.id}`}
+                    style={[
+                      styles.countPill,
+                      { backgroundColor: colors.badgeBg, borderRadius: radii.xs },
+                    ]}
+                  >
+                    <Text
+                      style={[typography.monoSmall, styles.tabular, { color: colors.badgeText }]}
+                    >
+                      {item.messageCount}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
 
-              {/* Snippet */}
-              {item.snippet ? (
+              <View style={styles.metaRight}>
+                {item.hasAttachments ? (
+                  <Paperclip
+                    testID={`email-attachment-icon-${item.id}`}
+                    size={12}
+                    color={colors.textMuted}
+                    strokeWidth={2}
+                  />
+                ) : null}
                 <Text
-                  numberOfLines={isCompact ? 1 : 2}
-                  style={[typography.secondary, styles.snippet, { color: colors.textSecondary }]}
-                >
-                  {item.snippet}
-                </Text>
-              ) : null}
-
-              {/* ThreadDraftCard surfaced in grouped mode when a draft is linked to the conversation */}
-              {item.hasDraft ? (
-                <Pressable
-                  testID={`email-thread-draft-card-${item.id}`}
-                  onPress={(event) => {
-                    event?.stopPropagation?.();
-                    onOpenDraft?.(item);
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Open draft for ${item.subject}`}
-                  style={({ pressed }) => [
-                    styles.draftCard,
-                    {
-                      backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
-                      borderColor: colors.borderHairline,
-                      borderRadius: radii.xs,
-                    },
+                  style={[
+                    typography.monoSmall,
+                    styles.tabular,
+                    { color: item.isRead ? colors.textMuted : colors.accentText },
                   ]}
                 >
-                  <FileEdit size={12} color={colors.statusErr} strokeWidth={2} />
-                  <Text style={[typography.caption, { color: colors.statusErr, fontWeight: '600' }]}>
-                    {item.draftCount > 1 ? `Drafts (${item.draftCount})` : 'Draft'}
-                  </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={[typography.caption, styles.draftSnippet, { color: colors.textSecondary }]}
-                  >
-                    {item.draftSnippet || 'Continue editing draft'}
-                  </Text>
-                </Pressable>
-              ) : null}
+                  {timeLabel}
+                </Text>
+              </View>
             </View>
+
+            {/* Subject + Star button */}
+            <View style={styles.subjectLine}>
+              <Text
+                numberOfLines={1}
+                style={[
+                  item.isRead ? typography.body : typography.bodyMedium,
+                  styles.subjectText,
+                  { color: colors.textPrimary },
+                ]}
+              >
+                {item.subject}
+              </Text>
+              <Pressable
+                testID={`email-star-button-${item.id}`}
+                onPress={(event) => {
+                  event?.stopPropagation?.();
+                  triggerAction({
+                    actionKind: item.isFlagged ? 'unstar' : 'star',
+                    label: item.isFlagged ? 'Unstar' : 'Star',
+                    shortLabel: item.isFlagged ? 'Unstar' : 'Star',
+                    tone: 'warn',
+                    onlineOnly: false,
+                  });
+                }}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  item.isFlagged ? `Unstar ${item.subject}` : `Star ${item.subject}`
+                }
+                accessibilityState={{ selected: item.isFlagged }}
+                style={styles.starButton}
+              >
+                <Star
+                  size={15}
+                  color={item.isFlagged ? colors.statusWarn : colors.textMuted}
+                  fill={item.isFlagged ? colors.statusWarn : 'transparent'}
+                  strokeWidth={1.85}
+                />
+              </Pressable>
+            </View>
+
+            {/* Snippet */}
+            {item.snippet ? (
+              <Text
+                numberOfLines={isCompact ? 1 : 2}
+                style={[typography.secondary, styles.snippet, { color: colors.textSecondary }]}
+              >
+                {item.snippet}
+              </Text>
+            ) : null}
+
+            {/* ThreadDraftCard surfaced in grouped mode when a draft is linked to the conversation */}
+            {item.hasDraft ? (
+              <Pressable
+                testID={`email-thread-draft-card-${item.id}`}
+                onPress={(event) => {
+                  event?.stopPropagation?.();
+                  onOpenDraft?.(item);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`Open draft for ${item.subject}`}
+                style={({ pressed }) => [
+                  styles.draftCard,
+                  {
+                    backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
+                    borderColor: colors.borderHairline,
+                    borderRadius: radii.xs,
+                  },
+                ]}
+              >
+                <FileEdit size={12} color={colors.statusErr} strokeWidth={2} />
+                <Text style={[typography.caption, { color: colors.statusErr, fontWeight: '600' }]}>
+                  {item.draftCount > 1 ? `Drafts (${item.draftCount})` : 'Draft'}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  style={[typography.caption, styles.draftSnippet, { color: colors.textSecondary }]}
+                >
+                  {item.draftSnippet || 'Continue editing draft'}
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
-        </SurfaceRow>
+        </View>
+      </SurfaceRow>
     </SwipeableRow>
   );
 }, areEmailRowPropsEqual);

@@ -16,10 +16,7 @@ export {
   type QrPairingScannerScreenProps,
   type ScannerCameraProps,
 } from './QrPairingScannerScreen';
-export {
-  SignInFlowScreen,
-  type SignInFlowScreenProps,
-} from './SignInFlowScreen';
+export { SignInFlowScreen, type SignInFlowScreenProps } from './SignInFlowScreen';
 export {
   UnreadableCredentialsScreen,
   type UnreadableCredentialsScreenProps,

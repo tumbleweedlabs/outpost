@@ -17,7 +17,10 @@ import {
 } from 'react-native';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 
-import { CalendarDatePickerModal, CalendarTimePickerModal } from '@/calendar-primitives/DateTimePickerModal';
+import {
+  CalendarDatePickerModal,
+  CalendarTimePickerModal,
+} from '@/calendar-primitives/DateTimePickerModal';
 import { getDeviceTimeZone, instantToWallClock } from '@/calendar-primitives/timezone';
 import { addCivilDays, formatWallDate, formatWallTime } from '@/calendar-primitives/wall-clock';
 import { useOptionalCoreRuntime } from '@/core';
@@ -103,7 +106,12 @@ type SheetView =
   | { readonly kind: 'create' }
   | { readonly kind: 'edit'; readonly link: ShareLink }
   | { readonly kind: 'password'; readonly link: ShareLink }
-  | { readonly kind: 'done'; readonly link: ShareLink; readonly password: string | null; readonly heading: string };
+  | {
+      readonly kind: 'done';
+      readonly link: ShareLink;
+      readonly password: string | null;
+      readonly heading: string;
+    };
 
 /**
  * Native Share Link create & manage sheet, shared by Drive and Notes.
@@ -253,7 +261,11 @@ function ShareLinkSheetBody({
       try {
         await work();
       } catch (reason) {
-        setError(reason instanceof Error && reason.message ? reason.message : 'Something went wrong. Try again.');
+        setError(
+          reason instanceof Error && reason.message
+            ? reason.message
+            : 'Something went wrong. Try again.',
+        );
       } finally {
         setBusy(null);
       }
@@ -351,7 +363,11 @@ function ShareLinkSheetBody({
             styles.buttonText,
             {
               color:
-                tone === 'primary' ? colors.accentFg : tone === 'danger' ? colors.statusErr : colors.textPrimary,
+                tone === 'primary'
+                  ? colors.accentFg
+                  : tone === 'danger'
+                    ? colors.statusErr
+                    : colors.textPrimary,
             },
           ]}
         >
@@ -362,7 +378,12 @@ function ShareLinkSheetBody({
   };
 
   const header = (title: string, subtitle: string) => (
-    <View style={[styles.header, { paddingHorizontal: horizontalPad, borderBottomColor: colors.borderHairline }]}>
+    <View
+      style={[
+        styles.header,
+        { paddingHorizontal: horizontalPad, borderBottomColor: colors.borderHairline },
+      ]}
+    >
       <Text accessibilityRole="header" style={[typography.heading, { color: colors.textPrimary }]}>
         {title}
       </Text>
@@ -375,12 +396,20 @@ function ShareLinkSheetBody({
   const banners = (
     <>
       {error ? (
-        <Text testID={`${testID}-error`} accessibilityRole="alert" style={[typography.caption, { color: colors.statusErr }]}>
+        <Text
+          testID={`${testID}-error`}
+          accessibilityRole="alert"
+          style={[typography.caption, { color: colors.statusErr }]}
+        >
           {error}
         </Text>
       ) : null}
       {notice ? (
-        <Text testID={`${testID}-notice`} accessibilityLiveRegion="polite" style={[typography.caption, { color: colors.textSecondary }]}>
+        <Text
+          testID={`${testID}-notice`}
+          accessibilityLiveRegion="polite"
+          style={[typography.caption, { color: colors.textSecondary }]}
+        >
           {notice}
         </Text>
       ) : null}
@@ -394,7 +423,11 @@ function ShareLinkSheetBody({
         {header('Share Links', target.name)}
         <SwipeDismissSheetScrollView
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingHorizontal: horizontalPad, paddingVertical: spacing.md, gap: spacing.md }}
+          contentContainerStyle={{
+            paddingHorizontal: horizontalPad,
+            paddingVertical: spacing.md,
+            gap: spacing.md,
+          }}
         >
           {banners}
           {linksQuery.isPending ? (
@@ -406,10 +439,17 @@ function ShareLinkSheetBody({
               <Text style={[typography.body, { color: colors.textSecondary }]}>
                 Couldn’t load Share Links. Check your connection and try again.
               </Text>
-              {renderButton({ id: 'retry', label: 'Try again', onPress: () => void linksQuery.refetch() })}
+              {renderButton({
+                id: 'retry',
+                label: 'Try again',
+                onPress: () => void linksQuery.refetch(),
+              })}
             </View>
           ) : links.length === 0 ? (
-            <Text testID={`${testID}-empty`} style={[typography.body, { color: colors.textSecondary }]}>
+            <Text
+              testID={`${testID}-empty`}
+              style={[typography.body, { color: colors.textSecondary }]}
+            >
               No Share Links yet. Anyone with a link can view this item without signing in.
             </Text>
           ) : (
@@ -425,7 +465,10 @@ function ShareLinkSheetBody({
                   ) : (
                     <Link2 size={14} color={colors.textSecondary} />
                   )}
-                  <Text numberOfLines={1} style={[typography.bodyMedium, styles.flex, { color: colors.textPrimary }]}>
+                  <Text
+                    numberOfLines={1}
+                    style={[typography.bodyMedium, styles.flex, { color: colors.textPrimary }]}
+                  >
                     {shareLinkDisplayName(link)}
                   </Text>
                 </View>
@@ -435,12 +478,24 @@ function ShareLinkSheetBody({
                 </Text>
                 <View style={[styles.actions, { gap: spacing.xs }]}>
                   {link.can_copy && link.url
-                    ? renderButton({ id: `copy-${link.id}`, label: 'Copy link', onPress: () => void copyLink(link) })
+                    ? renderButton({
+                        id: `copy-${link.id}`,
+                        label: 'Copy link',
+                        onPress: () => void copyLink(link),
+                      })
                     : null}
                   {link.can_copy && link.url
-                    ? renderButton({ id: `share-${link.id}`, label: 'Share', onPress: () => void shareLink(link) })
+                    ? renderButton({
+                        id: `share-${link.id}`,
+                        label: 'Share',
+                        onPress: () => void shareLink(link),
+                      })
                     : null}
-                  {renderButton({ id: `edit-${link.id}`, label: 'Edit', onPress: () => goTo({ kind: 'edit', link }) })}
+                  {renderButton({
+                    id: `edit-${link.id}`,
+                    label: 'Edit',
+                    onPress: () => goTo({ kind: 'edit', link }),
+                  })}
                   {renderButton({
                     id: `password-${link.id}`,
                     label: link.password_protected ? 'Change password' : 'Add password',
@@ -520,7 +575,12 @@ function ShareLinkSheetBody({
                 ...(values.password ? { password: values.password } : {}),
               });
               await refresh();
-              goTo({ kind: 'done', link: created, password: values.password, heading: 'Link ready' });
+              goTo({
+                kind: 'done',
+                link: created,
+                password: values.password,
+                heading: 'Link ready',
+              });
             })
           }
         />
@@ -529,7 +589,10 @@ function ShareLinkSheetBody({
   } else if (view.kind === 'password') {
     body = (
       <>
-        {header(view.link.password_protected ? 'Change password' : 'Add password', shareLinkDisplayName(view.link))}
+        {header(
+          view.link.password_protected ? 'Change password' : 'Add password',
+          shareLinkDisplayName(view.link),
+        )}
         <PasswordForm
           testID={testID}
           busy={busy !== null}
@@ -556,11 +619,19 @@ function ShareLinkSheetBody({
       <>
         {header(heading, shareLinkDisplayName(link))}
         <SwipeDismissSheetScrollView
-          contentContainerStyle={{ paddingHorizontal: horizontalPad, paddingVertical: spacing.md, gap: spacing.md }}
+          contentContainerStyle={{
+            paddingHorizontal: horizontalPad,
+            paddingVertical: spacing.md,
+            gap: spacing.md,
+          }}
         >
           {banners}
           {link.url ? (
-            <Text testID={`${testID}-url`} selectable style={[typography.body, { color: colors.textPrimary }]}>
+            <Text
+              testID={`${testID}-url`}
+              selectable
+              style={[typography.body, { color: colors.textPrimary }]}
+            >
               {link.url}
             </Text>
           ) : null}
@@ -569,13 +640,21 @@ function ShareLinkSheetBody({
               testID={`${testID}-password-once`}
               style={[
                 styles.passwordBox,
-                { borderColor: colors.borderHairline, backgroundColor: colors.bgSubtle, borderRadius: buttonRadius },
+                {
+                  borderColor: colors.borderHairline,
+                  backgroundColor: colors.bgSubtle,
+                  borderRadius: buttonRadius,
+                },
               ]}
             >
               <Text style={[typography.caption, { color: colors.textSecondary }]}>
                 Password — shown only now. Copy it before you close this.
               </Text>
-              <Text testID={`${testID}-password-value`} selectable style={[typography.bodyMedium, { color: colors.textPrimary }]}>
+              <Text
+                testID={`${testID}-password-value`}
+                selectable
+                style={[typography.bodyMedium, { color: colors.textPrimary }]}
+              >
                 {password}
               </Text>
               {renderButton({
@@ -650,7 +729,10 @@ type RenderButton = (options: {
 
 interface ShareLinkFormValues {
   readonly label: string;
-  readonly expiry: { readonly kind: 'keep' } | { readonly kind: 'clear' } | { readonly kind: 'set'; readonly at: string };
+  readonly expiry:
+    | { readonly kind: 'keep' }
+    | { readonly kind: 'clear' }
+    | { readonly kind: 'set'; readonly at: string };
   readonly password: string | null;
 }
 
@@ -741,7 +823,11 @@ function ShareLinkForm({
           },
         ]}
       >
-        <Text style={[typography.caption, { color: selected ? colors.accentText : colors.textPrimary }]}>{text}</Text>
+        <Text
+          style={[typography.caption, { color: selected ? colors.accentText : colors.textPrimary }]}
+        >
+          {text}
+        </Text>
       </Pressable>
     );
   };
@@ -749,17 +835,28 @@ function ShareLinkForm({
   const inputStyle = [
     typography.body,
     styles.input,
-    { color: colors.textPrimary, borderColor: colors.borderStrong, borderRadius: controlRadius, backgroundColor: colors.bgCanvas },
+    {
+      color: colors.textPrimary,
+      borderColor: colors.borderStrong,
+      borderRadius: controlRadius,
+      backgroundColor: colors.bgCanvas,
+    },
   ];
 
   return (
     <SwipeDismissSheetScrollView
       keyboardShouldPersistTaps="handled"
-      contentContainerStyle={{ paddingHorizontal: horizontalPad, paddingVertical: spacing.md, gap: spacing.md }}
+      contentContainerStyle={{
+        paddingHorizontal: horizontalPad,
+        paddingVertical: spacing.md,
+        gap: spacing.md,
+      }}
     >
       {banners}
       <View style={styles.stack}>
-        <Text style={[typography.caption, { color: colors.textSecondary }]}>Link name (optional)</Text>
+        <Text style={[typography.caption, { color: colors.textSecondary }]}>
+          Link name (optional)
+        </Text>
         <TextInput
           testID={`${testID}-label`}
           value={label}
@@ -776,7 +873,9 @@ function ShareLinkForm({
         <Text style={[typography.caption, { color: colors.textSecondary }]}>Expires</Text>
         {maxHours > 0 ? (
           <Text style={[typography.caption, { color: colors.textMuted }]}>
-            {editing ? 'Saving keeps expiry within this server’s limit.' : 'This server limits how long links last.'}
+            {editing
+              ? 'Saving keeps expiry within this server’s limit.'
+              : 'This server limits how long links last.'}
           </Text>
         ) : null}
         <View accessibilityRole="radiogroup" style={[styles.actions, { gap: spacing.xs }]}>
@@ -802,7 +901,9 @@ function ShareLinkForm({
       {!editing ? (
         <View style={styles.stack}>
           <View style={styles.switchRow}>
-            <Text style={[typography.body, styles.flex, { color: colors.textPrimary }]}>Require a password</Text>
+            <Text style={[typography.body, styles.flex, { color: colors.textPrimary }]}>
+              Require a password
+            </Text>
             <Switch
               testID={`${testID}-password-toggle`}
               value={usePassword}
@@ -825,7 +926,11 @@ function ShareLinkForm({
                 accessibilityLabel="Share Link password"
                 style={[inputStyle, styles.flex]}
               />
-              {renderButton({ id: 'generate', label: 'Generate', onPress: () => setPassword(generateSharePassword()) })}
+              {renderButton({
+                id: 'generate',
+                label: 'Generate',
+                onPress: () => setPassword(generateSharePassword()),
+              })}
             </View>
           ) : null}
         </View>
@@ -889,7 +994,11 @@ function PasswordForm({
   return (
     <SwipeDismissSheetScrollView
       keyboardShouldPersistTaps="handled"
-      contentContainerStyle={{ paddingHorizontal: horizontalPad, paddingVertical: spacing.md, gap: spacing.md }}
+      contentContainerStyle={{
+        paddingHorizontal: horizontalPad,
+        paddingVertical: spacing.md,
+        gap: spacing.md,
+      }}
     >
       {banners}
       <Text style={[typography.caption, { color: colors.textSecondary }]}>
@@ -911,10 +1020,19 @@ function PasswordForm({
             typography.body,
             styles.input,
             styles.flex,
-            { color: colors.textPrimary, borderColor: colors.borderStrong, borderRadius: controlRadius, backgroundColor: colors.bgCanvas },
+            {
+              color: colors.textPrimary,
+              borderColor: colors.borderStrong,
+              borderRadius: controlRadius,
+              backgroundColor: colors.bgCanvas,
+            },
           ]}
         />
-        {renderButton({ id: 'generate', label: 'Generate', onPress: () => setPassword(generateSharePassword()) })}
+        {renderButton({
+          id: 'generate',
+          label: 'Generate',
+          onPress: () => setPassword(generateSharePassword()),
+        })}
       </View>
       <View style={[styles.actions, { gap: spacing.xs }]}>
         {renderButton({ id: 'cancel', label: 'Cancel', onPress: onCancel })}

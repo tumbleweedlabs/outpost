@@ -49,11 +49,25 @@ export function installJsdomGlobals(): { dom: JSDOM; restore: () => void } {
   const rangeProto = dom.window.Range.prototype;
   if (!rangeProto.getClientRects) {
     rangeProto.getClientRects = () =>
-      ({ length: 0, item: () => null, [Symbol.iterator]: function* () {} }) as unknown as DOMRectList;
+      ({
+        length: 0,
+        item: () => null,
+        [Symbol.iterator]: function* () {},
+      }) as unknown as DOMRectList;
   }
   if (!rangeProto.getBoundingClientRect) {
     rangeProto.getBoundingClientRect = () =>
-      ({ x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0, toJSON: () => ({}) }) as DOMRect;
+      ({
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
   }
   return {
     dom,
@@ -62,7 +76,11 @@ export function installJsdomGlobals(): { dom: JSDOM; restore: () => void } {
         if (saved[key] === undefined) {
           delete (globalThis as Record<string, unknown>)[key];
         } else {
-          Object.defineProperty(globalThis, key, { value: saved[key], configurable: true, writable: true });
+          Object.defineProperty(globalThis, key, {
+            value: saved[key],
+            configurable: true,
+            writable: true,
+          });
         }
       }
       dom.window.close();

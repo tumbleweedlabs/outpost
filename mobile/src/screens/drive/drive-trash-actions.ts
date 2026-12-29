@@ -86,7 +86,10 @@ export async function executeDriveRestoreItems(
       showToast({ message: driveErrorMessage(error, fallback), tone: 'error' });
     });
   if (!apiClient || isOffline) {
-    showToast({ message: `${NEEDS_CONNECTION}. Try again when you’re back online.`, tone: 'error' });
+    showToast({
+      message: `${NEEDS_CONNECTION}. Try again when you’re back online.`,
+      tone: 'error',
+    });
     return false;
   }
   options.onBeforeRestore?.(restored.map((item) => item.id));
@@ -196,7 +199,10 @@ export async function executeDriveMoveToTrash(
     }
     const { queueEngine } = options;
     if (!queueEngine) {
-      showToast({ message: `${NEEDS_CONNECTION}. Try again when you’re back online.`, tone: 'error' });
+      showToast({
+        message: `${NEEDS_CONNECTION}. Try again when you’re back online.`,
+        tone: 'error',
+      });
       options.onResetRows?.(ids);
       return false;
     }

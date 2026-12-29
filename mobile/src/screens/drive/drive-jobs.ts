@@ -73,12 +73,15 @@ export function useDriveJobTracker(options: {
       if (!apiClient) {
         return EMPTY_SNAPSHOT;
       }
-      const previous = queryClient.getQueryData<DriveJobsSnapshot>(driveQueryKeys.jobs) ?? EMPTY_SNAPSHOT;
+      const previous =
+        queryClient.getQueryData<DriveJobsSnapshot>(driveQueryKeys.jobs) ?? EMPTY_SNAPSHOT;
       const next = await fetchDriveJobs(apiClient, signal);
       // A job that just finished changed Drive (and maybe revoked Share Links): refresh
       // everything except this list.
       const finished = next.some(
-        (job) => job.status === 'succeeded' && previous.jobs.find((prior) => prior.id === job.id)?.status !== 'succeeded',
+        (job) =>
+          job.status === 'succeeded' &&
+          previous.jobs.find((prior) => prior.id === job.id)?.status !== 'succeeded',
       );
       if (finished) {
         void queryClient.invalidateQueries({

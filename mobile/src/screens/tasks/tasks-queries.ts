@@ -279,8 +279,7 @@ function useSeedTasksQueryFromCache<T>(options: UseSeedTasksQueryFromCacheOption
     if (!enabled || !cacheStore) {
       return;
     }
-    const { queryKey: currentKey, read: currentRead, hasData: currentHasData } =
-      latestRef.current;
+    const { queryKey: currentKey, read: currentRead, hasData: currentHasData } = latestRef.current;
     if (queryClient.getQueryData(currentKey) !== undefined) {
       return;
     }
@@ -688,9 +687,7 @@ export function useTasksViewQuery(
   const normalizedTags = useMemo(() => normalizeTagList(tags), [tags]);
   const queryKey = TASKS_QUERY_KEYS.list(view, timezone, normalizedTags);
   const queryEnabled =
-    (Boolean(apiClient) || Boolean(cacheStore)) &&
-    (!isOffline || Boolean(cacheStore)) &&
-    enabled;
+    (Boolean(apiClient) || Boolean(cacheStore)) && (!isOffline || Boolean(cacheStore)) && enabled;
 
   useSeedTasksQueryFromCache<readonly TaskResource[]>({
     enabled: queryEnabled && Boolean(cacheStore),
@@ -812,9 +809,7 @@ export function usePagedTasksQuery(
   const queryKey = TASKS_QUERY_KEYS.paged(view, timezone, limit);
   const canReadOffline = view === 'archive' && Boolean(cacheStore);
   const queryEnabled =
-    (Boolean(apiClient) || canReadOffline) &&
-    (!isOffline || canReadOffline) &&
-    enabled;
+    (Boolean(apiClient) || canReadOffline) && (!isOffline || canReadOffline) && enabled;
 
   useSeedTasksQueryFromCache<InfiniteData<TasksPageResource, string | undefined>>({
     enabled: queryEnabled && canReadOffline,
@@ -844,15 +839,13 @@ export function usePagedTasksQuery(
     networkMode: 'always',
     refetchOnReconnect: 'always',
     placeholderData: keepPreviousData,
-    getNextPageParam: (page) =>
-      page.has_more && page.next_cursor ? page.next_cursor : undefined,
+    getNextPageParam: (page) => (page.has_more && page.next_cursor ? page.next_cursor : undefined),
     queryFn: async ({ pageParam, signal }) => {
       const offline = isTasksEffectivelyOffline(isOffline);
       if (offline || !apiClient) {
         if (view === 'archive') {
-          const existing = queryClient.getQueryData<
-            InfiniteData<TasksPageResource, string | undefined>
-          >(queryKey);
+          const existing =
+            queryClient.getQueryData<InfiniteData<TasksPageResource, string | undefined>>(queryKey);
           if (existing && existing.pages.length > 0 && pageParam === undefined) {
             return existing.pages[0]!;
           }
@@ -880,9 +873,8 @@ export function usePagedTasksQuery(
           cacheStore &&
           pageParam === undefined
         ) {
-          const existing = queryClient.getQueryData<
-            InfiniteData<TasksPageResource, string | undefined>
-          >(queryKey);
+          const existing =
+            queryClient.getQueryData<InfiniteData<TasksPageResource, string | undefined>>(queryKey);
           if (existing && (existing.pages[0]?.items?.length ?? 0) > 0) {
             return existing.pages[0]!;
           }
@@ -903,10 +895,7 @@ export function usePagedTasksQuery(
  * (`CoreRuntime.foregroundLifecycle` or React Native `AppState`), invalidating
  * `['tasks']` queries so Today, Overdue, and Upcoming stay accurate across midnight.
  */
-export function useLocalToday(
-  timeZone: string,
-  options?: { readonly now?: () => Date },
-): string {
+export function useLocalToday(timeZone: string, options?: { readonly now?: () => Date }): string {
   const queryClient = useQueryClient();
   const coreRuntime = useOptionalCoreRuntime();
   const getNow = options?.now;
@@ -917,10 +906,7 @@ export function useLocalToday(
 
   useEffect(() => {
     const syncToday = () => {
-      const nextToday = todayDateKeyInTimeZone(
-        timeZone,
-        getNow ? getNow() : new Date(),
-      );
+      const nextToday = todayDateKeyInTimeZone(timeZone, getNow ? getNow() : new Date());
       if (nextToday !== todayRef.current) {
         todayRef.current = nextToday;
         setToday(nextToday);
@@ -932,10 +918,7 @@ export function useLocalToday(
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
-      const delay = msUntilNextMidnightInTimeZone(
-        timeZone,
-        getNow ? getNow() : new Date(),
-      );
+      const delay = msUntilNextMidnightInTimeZone(timeZone, getNow ? getNow() : new Date());
       timer = setTimeout(() => {
         syncToday();
         schedule();
@@ -1153,9 +1136,7 @@ export async function executeTaskScalarPatch(
                 ...(typeof patch.reminder.offset_minutes === 'number'
                   ? { offset_minutes: patch.reminder.offset_minutes }
                   : {}),
-                ...(typeof patch.reminder.time === 'string'
-                  ? { time: patch.reminder.time }
-                  : {}),
+                ...(typeof patch.reminder.time === 'string' ? { time: patch.reminder.time } : {}),
               },
             }
         : {}),
@@ -1177,7 +1158,9 @@ export async function executeTaskScalarPatch(
                     ? { show_days_before: patch.follow.show_days_before_due }
                     : {}),
                 ...(prev.follow?.target_title ? { target_title: prev.follow.target_title } : {}),
-                ...(prev.follow?.repeating !== undefined ? { repeating: prev.follow.repeating } : {}),
+                ...(prev.follow?.repeating !== undefined
+                  ? { repeating: prev.follow.repeating }
+                  : {}),
               },
             }
         : {}),
@@ -1223,9 +1206,7 @@ export async function executeTaskScalarPatch(
                 : {}),
               ...(patch.recurrence.weekdays !== undefined
                 ? {
-                    weekdays: patch.recurrence.weekdays
-                      ? [...patch.recurrence.weekdays]
-                      : null,
+                    weekdays: patch.recurrence.weekdays ? [...patch.recurrence.weekdays] : null,
                   }
                 : {}),
               ...(patch.recurrence.show_days_before_due !== undefined &&
@@ -1244,9 +1225,7 @@ export async function executeTaskScalarPatch(
               ...(typeof patch.reminder.offset_minutes === 'number'
                 ? { offset_minutes: patch.reminder.offset_minutes }
                 : {}),
-              ...(typeof patch.reminder.time === 'string'
-                ? { time: patch.reminder.time }
-                : {}),
+              ...(typeof patch.reminder.time === 'string' ? { time: patch.reminder.time } : {}),
             },
           }
         : {}),
@@ -1431,9 +1410,7 @@ export async function executeTaskListOps(
   } = input;
 
   const mergedTags = tags ? mergeTagsWithOps(task.tags, tags) : undefined;
-  const mergedLinks = links
-    ? mergeLinksWithOps(task.links, links, optimisticLinkMeta)
-    : undefined;
+  const mergedLinks = links ? mergeLinksWithOps(task.links, links, optimisticLinkMeta) : undefined;
   const mergedWaiting = waitingOn
     ? mergeWaitingOnWithOps(task.waiting_on, waitingOn, optimisticWaitingMeta)
     : undefined;
@@ -1556,8 +1533,7 @@ export async function executeTaskDescriptionUpdate(
     queryClient,
   } = input;
 
-  const effectiveIfMatch =
-    ifMatchOverride !== undefined ? ifMatchOverride : (task.etag || null);
+  const effectiveIfMatch = ifMatchOverride !== undefined ? ifMatchOverride : task.etag || null;
 
   const enqueueOffline = async (): Promise<TaskDescriptionUpdateOutcome> => {
     if (!queueEngine || !stagingStore) {
@@ -1644,8 +1620,7 @@ export async function executeTaskStopRepeating(
     readonly timezone: string;
   },
 ): Promise<TaskMutationOutcome<TaskResource>> {
-  const { apiClient, queueEngine, stagingStore, isOffline, task, timezone, queryClient } =
-    input;
+  const { apiClient, queueEngine, stagingStore, isOffline, task, timezone, queryClient } = input;
 
   if (isOffline) {
     return executeTaskScalarPatch({
@@ -1850,14 +1825,11 @@ export async function executeTaskShowNow(
     readonly timezone: string;
   },
 ): Promise<TaskMutationOutcome<TaskResource>> {
-  const { apiClient, queueEngine, stagingStore, isOffline, task, timezone, queryClient } =
-    input;
+  const { apiClient, queueEngine, stagingStore, isOffline, task, timezone, queryClient } = input;
 
   const isReturningRecurring = Boolean(task.completed_at && task.return_date);
 
-  const enqueueStartDateClearOffline = async (): Promise<
-    TaskMutationOutcome<TaskResource>
-  > => {
+  const enqueueStartDateClearOffline = async (): Promise<TaskMutationOutcome<TaskResource>> => {
     if (isReturningRecurring) {
       return {
         status: 'offline_blocked',
@@ -1922,20 +1894,17 @@ export function restoreTasksIntoListCaches(
   if (tasks.length === 0) {
     return;
   }
-  queryClient.setQueriesData<readonly TaskResource[]>(
-    { queryKey: ['tasks', 'list'] },
-    (prev) => {
-      if (!prev) {
-        return prev;
-      }
-      const existingIds = new Set(prev.map((item) => item.id));
-      const toRestore = tasks.filter((task) => !existingIds.has(task.id));
-      if (toRestore.length === 0) {
-        return prev;
-      }
-      return [...toRestore, ...prev];
-    },
-  );
+  queryClient.setQueriesData<readonly TaskResource[]>({ queryKey: ['tasks', 'list'] }, (prev) => {
+    if (!prev) {
+      return prev;
+    }
+    const existingIds = new Set(prev.map((item) => item.id));
+    const toRestore = tasks.filter((task) => !existingIds.has(task.id));
+    if (toRestore.length === 0) {
+      return prev;
+    }
+    return [...toRestore, ...prev];
+  });
 }
 
 export async function executeTaskPermanentDelete(
@@ -2201,16 +2170,12 @@ export async function executeStageDelete(
       await apiClient.DELETE('/api/v1/tasks/columns/{id}', {
         params: {
           path: { id: stage.id },
-          query: transferToStageId
-            ? { transfer_to_column_id: transferToStageId }
-            : undefined,
+          query: transferToStageId ? { transfer_to_column_id: transferToStageId } : undefined,
           header: { 'If-Match': stage.etag },
         },
       }),
     );
-    patchStagesCache(queryClient, (prev) =>
-      prev.filter((item) => item.id !== stage.id),
-    );
+    patchStagesCache(queryClient, (prev) => prev.filter((item) => item.id !== stage.id));
     invalidateTasksQueries(queryClient);
     return { status: 'sent' };
   } catch (err) {
@@ -2435,7 +2400,9 @@ export async function executeBulkTasks(
         },
       }),
     );
-    invalidateTasksQueries(queryClient, { includeTags: action === 'tag' || action === 'archive' || action === 'delete' });
+    invalidateTasksQueries(queryClient, {
+      includeTags: action === 'tag' || action === 'archive' || action === 'delete',
+    });
     return { status: 'sent', data: res };
   } catch (err) {
     if (isLikelyNetworkError(err) && queueEngine && stagingStore) {
@@ -2472,9 +2439,7 @@ function parseTaskListPreferencesJson(raw: string): TaskListPreferences | null {
     const groupBy = isTaskListGroupBy(rec.groupBy)
       ? rec.groupBy
       : DEFAULT_TASK_LIST_PREFERENCES.groupBy;
-    const sortBy = isTaskListSortBy(rec.sortBy)
-      ? rec.sortBy
-      : DEFAULT_TASK_LIST_PREFERENCES.sortBy;
+    const sortBy = isTaskListSortBy(rec.sortBy) ? rec.sortBy : DEFAULT_TASK_LIST_PREFERENCES.sortBy;
     return { groupBy, sortBy };
   } catch {
     return null;
@@ -2491,10 +2456,7 @@ export function createTasksListPreferencesStore(
     'persistentScopeDir' in layoutOrConfig
       ? layoutOrConfig
       : buildStorageLayout(layoutOrConfig.roots, layoutOrConfig.scope);
-  const filePath = joinStoragePath(
-    resolved.persistentScopeDir,
-    TASKS_LIST_PREFERENCES_FILENAME,
-  );
+  const filePath = joinStoragePath(resolved.persistentScopeDir, TASKS_LIST_PREFERENCES_FILENAME);
 
   return {
     filePath,
@@ -2538,9 +2500,7 @@ function getDefaultListTextFiles(): TextFileStore {
   return defaultListTextFiles;
 }
 
-export function setTasksListPreferencesTextFileStore(
-  textFiles: TextFileStore | null,
-): void {
+export function setTasksListPreferencesTextFileStore(textFiles: TextFileStore | null): void {
   defaultListTextFiles = textFiles;
 }
 
@@ -2585,10 +2545,7 @@ export function setTasksListPreferences(next: Partial<TaskListPreferences>): voi
     next.sortBy !== undefined && isTaskListSortBy(next.sortBy)
       ? next.sortBy
       : currentListPrefs.sortBy;
-  if (
-    nextGroupBy === currentListPrefs.groupBy &&
-    nextSortBy === currentListPrefs.sortBy
-  ) {
+  if (nextGroupBy === currentListPrefs.groupBy && nextSortBy === currentListPrefs.sortBy) {
     return;
   }
   listMutationSeq += 1;
@@ -2621,10 +2578,7 @@ export async function hydrateTasksListPreferences(
     return currentListPrefs;
   }
   const next = persisted ?? DEFAULT_TASK_LIST_PREFERENCES;
-  if (
-    next.groupBy !== currentListPrefs.groupBy ||
-    next.sortBy !== currentListPrefs.sortBy
-  ) {
+  if (next.groupBy !== currentListPrefs.groupBy || next.sortBy !== currentListPrefs.sortBy) {
     currentListPrefs = next;
     notifyListPrefListeners();
   }

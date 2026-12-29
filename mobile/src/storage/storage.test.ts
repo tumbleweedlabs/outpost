@@ -4,16 +4,9 @@ import path from 'node:path';
 
 import { hashKey } from '@tanstack/react-query';
 
-import {
-  createNodeSqliteDriver,
-  createNodeStorageFilesystem,
-} from './node-sqlite-adapter';
+import { createNodeSqliteDriver, createNodeStorageFilesystem } from './node-sqlite-adapter';
 import type { StorageRootPaths } from './paths';
-import {
-  CacheProjectionError,
-  openMobileStorage,
-  wipeAllMobileStorage,
-} from './storage';
+import { CacheProjectionError, openMobileStorage, wipeAllMobileStorage } from './storage';
 
 describe('MobileStorage facade, durable-before-cache discipline, cache clear, and wipe (ADR-0036)', () => {
   let tempDir: string;

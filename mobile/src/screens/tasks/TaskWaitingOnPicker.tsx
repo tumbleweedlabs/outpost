@@ -12,18 +12,9 @@ import {
   X,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import {
-  MOBILE_CAPABILITIES,
-  hasCapability,
-  type CapabilitySource,
-} from '@/auth/capabilities';
+import { MOBILE_CAPABILITIES, hasCapability, type CapabilitySource } from '@/auth/capabilities';
 import { useOptionalCoreRuntime } from '@/core';
 import { openInAppLink } from '@/navigation';
 import type { TaskWaitingOnInputPayload, TaskWaitingOnKind } from '@/queue';
@@ -35,16 +26,9 @@ import {
   SwipeDismissSheetScrollView,
 } from '@/surfaces';
 import { useSharedTagsQuery } from '@/tags';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-} from '@/theme';
+import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
-import {
-  wouldCreateWaitingCycle,
-  type TaskResource,
-  type TaskWaitingOnResource,
-} from './types';
+import { wouldCreateWaitingCycle, type TaskResource, type TaskWaitingOnResource } from './types';
 
 export interface TaskWaitingContactCandidate {
   readonly id: string;
@@ -197,9 +181,7 @@ export function TaskWaitingOnPicker({
 
   const visibleTabs = useMemo(
     () =>
-      emailWaitingSupported
-        ? WAITING_TABS
-        : WAITING_TABS.filter((item) => item.id !== 'email'),
+      emailWaitingSupported ? WAITING_TABS : WAITING_TABS.filter((item) => item.id !== 'email'),
     [emailWaitingSupported],
   );
   const activeTab: WaitingTab = tab === 'email' && !emailWaitingSupported ? 'all' : tab;
@@ -230,7 +212,8 @@ export function TaskWaitingOnPicker({
       ? `${effectiveTab}:${emailWaitingSupported ? '1' : '0'}:${strippedQuery}`
       : '';
   const remoteTasks = useMemo(
-    () => (remoteSearchKey && remoteResult.key === remoteSearchKey ? remoteResult.tasks : EMPTY_TASKS),
+    () =>
+      remoteSearchKey && remoteResult.key === remoteSearchKey ? remoteResult.tasks : EMPTY_TASKS,
     [remoteResult, remoteSearchKey],
   );
   const remoteContacts = useMemo(
@@ -242,9 +225,7 @@ export function TaskWaitingOnPicker({
   );
   const remoteEmails = useMemo(
     () =>
-      remoteSearchKey && remoteResult.key === remoteSearchKey
-        ? remoteResult.emails
-        : EMPTY_EMAILS,
+      remoteSearchKey && remoteResult.key === remoteSearchKey ? remoteResult.emails : EMPTY_EMAILS,
     [remoteResult, remoteSearchKey],
   );
 
@@ -319,10 +300,7 @@ export function TaskWaitingOnPicker({
             if (res.data?.items) {
               nextContacts = res.data.items.map((item) => ({
                 id: item.id,
-                label:
-                  item.name_highlight?.text?.trim() ||
-                  item.emails?.[0] ||
-                  'Unnamed contact',
+                label: item.name_highlight?.text?.trim() || item.emails?.[0] || 'Unnamed contact',
                 email: item.emails?.[0] ?? null,
                 photoUrl: item.photo_url ?? null,
               }));
@@ -390,10 +368,7 @@ export function TaskWaitingOnPicker({
       .filter((candidate) => {
         if (existingKeys.has(`task:${candidate.id}`)) return false;
         if (!q) return true;
-        return (
-          candidate.title.toLowerCase().includes(q) ||
-          candidate.ref.toLowerCase().includes(q)
-        );
+        return candidate.title.toLowerCase().includes(q) || candidate.ref.toLowerCase().includes(q);
       })
       .slice(0, 12)
       .map((candidate) => ({
@@ -422,10 +397,7 @@ export function TaskWaitingOnPicker({
       .filter((c) => {
         if (existingKeys.has(`contact:${c.id}`)) return false;
         if (!q) return true;
-        return (
-          c.label.toLowerCase().includes(q) ||
-          (c.email?.toLowerCase().includes(q) ?? false)
-        );
+        return c.label.toLowerCase().includes(q) || (c.email?.toLowerCase().includes(q) ?? false);
       })
       .slice(0, 10);
   }, [effectiveTab, existingKeys, knownContacts, remoteContacts, strippedQuery]);
@@ -434,9 +406,7 @@ export function TaskWaitingOnPicker({
     if (!emailWaitingSupported || (effectiveTab !== 'all' && effectiveTab !== 'email')) {
       return EMPTY_EMAILS;
     }
-    return remoteEmails
-      .filter((item) => !existingKeys.has(`email:${item.id}`))
-      .slice(0, 10);
+    return remoteEmails.filter((item) => !existingKeys.has(`email:${item.id}`)).slice(0, 10);
   }, [effectiveTab, emailWaitingSupported, existingKeys, remoteEmails]);
 
   const tagCandidates = useMemo(() => {
@@ -461,7 +431,11 @@ export function TaskWaitingOnPicker({
     }
     if (q) {
       const normalizedQuery = normalizeTag(q);
-      if (normalizedQuery && !seen.has(normalizedQuery) && !existingKeys.has(`tag:${normalizedQuery}`)) {
+      if (
+        normalizedQuery &&
+        !seen.has(normalizedQuery) &&
+        !existingKeys.has(`tag:${normalizedQuery}`)
+      ) {
         out.unshift(normalizedQuery);
       }
     }
@@ -672,9 +646,7 @@ export function TaskWaitingOnPicker({
                         },
                       ]}
                     >
-                      <Text style={[typography.micro, { color: colors.textPrimary }]}>
-                        Dismiss
-                      </Text>
+                      <Text style={[typography.micro, { color: colors.textPrimary }]}>Dismiss</Text>
                     </Pressable>
                   ) : null}
                 </View>
@@ -687,9 +659,7 @@ export function TaskWaitingOnPicker({
                     numberOfLines={1}
                     style={[typography.caption, { color: colors.accentText }]}
                   >
-                    {blocker.task_ref
-                      ? `${blocker.task_ref} · ${safeLabel}`
-                      : safeLabel}
+                    {blocker.task_ref ? `${blocker.task_ref} · ${safeLabel}` : safeLabel}
                   </Text>
                 </Pressable>
               ) : blocker.kind === 'email' && !isDeleted ? (
@@ -757,16 +727,9 @@ export function TaskWaitingOnPicker({
       testID="task-waiting-picker"
       sheetTestID="task-waiting-picker-modal"
     >
-      <View
-        style={[styles.modalHeader, { borderBottomColor: colors.borderHairline }]}
-      >
+      <View style={[styles.modalHeader, { borderBottomColor: colors.borderHairline }]}>
         <Hourglass size={16} color={colors.statusWarn} strokeWidth={2} />
-        <Text
-          style={[
-            typography.bodySemibold,
-            { color: colors.textPrimary, flex: 1 },
-          ]}
-        >
+        <Text style={[typography.bodySemibold, { color: colors.textPrimary, flex: 1 }]}>
           Waiting on
         </Text>
         <Pressable
@@ -781,352 +744,299 @@ export function TaskWaitingOnPicker({
       </View>
 
       {!renderInlineSection && blockersListView ? (
-        <View style={{ paddingHorizontal: 16, paddingTop: 10 }}>
-          {blockersListView}
-        </View>
+        <View style={{ paddingHorizontal: 16, paddingTop: 10 }}>{blockersListView}</View>
       ) : null}
 
-        {/* Kind tabs */}
-        <View style={styles.tabsRow}>
-          {visibleTabs.map((t) => {
-            const active = activeTab === t.id;
-            return (
-              <Pressable
-                key={t.id}
-                testID={`task-waiting-tab-${t.id}`}
-                onPress={() => {
-                  setTab(t.id);
-                  setErrorMsg(null);
-                }}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
+      {/* Kind tabs */}
+      <View style={styles.tabsRow}>
+        {visibleTabs.map((t) => {
+          const active = activeTab === t.id;
+          return (
+            <Pressable
+              key={t.id}
+              testID={`task-waiting-tab-${t.id}`}
+              onPress={() => {
+                setTab(t.id);
+                setErrorMsg(null);
+              }}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: active }}
+              style={[
+                styles.tabPill,
+                {
+                  borderRadius: chipRadius,
+                  borderColor: active ? colors.selectionBorder : colors.borderHairline,
+                  backgroundColor: active ? colors.selectionBg : colors.bgSubtle,
+                },
+              ]}
+            >
+              <Text
                 style={[
-                  styles.tabPill,
+                  typography.caption,
+                  { color: active ? colors.accentText : colors.textSecondary },
+                ]}
+              >
+                {t.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {/* Centered single-line search input */}
+      <View
+        style={[
+          styles.searchBox,
+          {
+            backgroundColor: colors.bgSubtle,
+            borderColor: colors.borderHairline,
+            borderRadius: controlRadius,
+          },
+        ]}
+      >
+        <Search size={15} color={colors.textMuted} strokeWidth={2} />
+        <SingleLineSearchInput
+          testID="task-waiting-search-input"
+          value={query}
+          onChangeText={(next) => {
+            setQuery(next);
+            if (errorMsg) setErrorMsg(null);
+          }}
+          placeholder={
+            emailWaitingSupported
+              ? 'Search task, @contact, email, #tag, or text…'
+              : 'Search task, @contact, #tag, or type text…'
+          }
+          placeholderTextColor={colors.textMuted}
+          accessibilityLabel="Search Waiting On blocker"
+          returnKeyType="search"
+          autoFocus
+          style={[typography.body, { color: colors.textPrimary }]}
+        />
+        {query.length > 0 ? (
+          <Pressable
+            testID="task-waiting-search-clear"
+            onPress={() => setQuery('')}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel="Clear search"
+          >
+            <X size={14} color={colors.textMuted} strokeWidth={2} />
+          </Pressable>
+        ) : null}
+      </View>
+
+      {errorMsg ? (
+        <Text
+          testID="task-waiting-cycle-error"
+          accessibilityRole="alert"
+          style={[typography.caption, styles.errorText, { color: colors.statusErr }]}
+        >
+          {errorMsg}
+        </Text>
+      ) : null}
+
+      <SwipeDismissSheetScrollView
+        style={styles.resultsList}
+        contentContainerStyle={styles.resultsContent}
+        keyboardShouldPersistTaps="handled"
+      >
+        {taskCandidates.length > 0 ? (
+          <View style={styles.group}>
+            <Text style={[typography.micro, { color: colors.textMuted }]}>TASKS</Text>
+            {taskCandidates.map(({ task: candidate, isCycle }) => (
+              <Pressable
+                key={candidate.id}
+                testID={`task-waiting-option-task-${candidate.id}`}
+                onPress={() => void handleSelectTaskBlocker(candidate, isCycle)}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  isCycle
+                    ? `${candidate.ref} ${candidate.title} (would create cycle)`
+                    : `${candidate.ref} ${candidate.title}`
+                }
+                accessibilityState={{ disabled: isCycle }}
+                style={({ pressed }) => [
+                  styles.optionRow,
                   {
-                    borderRadius: chipRadius,
-                    borderColor: active
-                      ? colors.selectionBorder
-                      : colors.borderHairline,
-                    backgroundColor: active
-                      ? colors.selectionBg
-                      : colors.bgSubtle,
+                    borderRadius: controlRadius,
+                    backgroundColor: pressed ? colors.bgHover : 'transparent',
+                    opacity: isCycle ? 0.55 : 1,
                   },
                 ]}
               >
-                <Text
-                  style={[
-                    typography.caption,
-                    { color: active ? colors.accentText : colors.textSecondary },
-                  ]}
-                >
-                  {t.label}
+                <CheckSquare size={15} color={colors.textSecondary} strokeWidth={2} />
+                <Text style={[typography.monoSmall, { color: colors.textMuted }]}>
+                  {candidate.ref}
                 </Text>
+                <Text
+                  numberOfLines={1}
+                  style={[typography.body, styles.optionTitle, { color: colors.textPrimary }]}
+                >
+                  {candidate.title}
+                </Text>
+                {isCycle ? (
+                  <Text
+                    testID={`task-waiting-cycle-badge-${candidate.id}`}
+                    style={[typography.micro, { color: colors.statusErr }]}
+                  >
+                    Cycle
+                  </Text>
+                ) : null}
               </Pressable>
-            );
-          })}
-        </View>
-
-        {/* Centered single-line search input */}
-        <View
-          style={[
-            styles.searchBox,
-            {
-              backgroundColor: colors.bgSubtle,
-              borderColor: colors.borderHairline,
-              borderRadius: controlRadius,
-            },
-          ]}
-        >
-          <Search size={15} color={colors.textMuted} strokeWidth={2} />
-          <SingleLineSearchInput
-            testID="task-waiting-search-input"
-            value={query}
-            onChangeText={(next) => {
-              setQuery(next);
-              if (errorMsg) setErrorMsg(null);
-            }}
-            placeholder={
-              emailWaitingSupported
-                ? 'Search task, @contact, email, #tag, or text…'
-                : 'Search task, @contact, #tag, or type text…'
-            }
-            placeholderTextColor={colors.textMuted}
-            accessibilityLabel="Search Waiting On blocker"
-            returnKeyType="search"
-            autoFocus
-            style={[typography.body, { color: colors.textPrimary }]}
-          />
-          {query.length > 0 ? (
-            <Pressable
-              testID="task-waiting-search-clear"
-              onPress={() => setQuery('')}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel="Clear search"
-            >
-              <X size={14} color={colors.textMuted} strokeWidth={2} />
-            </Pressable>
-          ) : null}
-        </View>
-
-        {errorMsg ? (
-          <Text
-            testID="task-waiting-cycle-error"
-            accessibilityRole="alert"
-            style={[
-              typography.caption,
-              styles.errorText,
-              { color: colors.statusErr },
-            ]}
-          >
-            {errorMsg}
-          </Text>
+            ))}
+          </View>
         ) : null}
 
-        <SwipeDismissSheetScrollView
-          style={styles.resultsList}
-          contentContainerStyle={styles.resultsContent}
-          keyboardShouldPersistTaps="handled"
-        >
-                {taskCandidates.length > 0 ? (
-                  <View style={styles.group}>
-                    <Text style={[typography.micro, { color: colors.textMuted }]}>
-                      TASKS
+        {contactCandidates.length > 0 ? (
+          <View style={styles.group}>
+            <Text style={[typography.micro, { color: colors.textMuted }]}>CONTACTS</Text>
+            {contactCandidates.map((contact) => (
+              <Pressable
+                key={contact.id}
+                testID={`task-waiting-option-contact-${contact.id}`}
+                onPress={() => void handleSelectContactBlocker(contact)}
+                accessibilityRole="button"
+                accessibilityLabel={`Wait on ${contact.label}`}
+                style={({ pressed }) => [
+                  styles.optionRow,
+                  {
+                    borderRadius: controlRadius,
+                    backgroundColor: pressed ? colors.bgHover : 'transparent',
+                  },
+                ]}
+              >
+                <PersonAvatar
+                  testID={`task-waiting-option-avatar-${contact.id}`}
+                  name={contact.label}
+                  email={contact.email ?? null}
+                  photoUrl={contact.photoUrl ?? null}
+                  size={24}
+                />
+                <View style={styles.optionCopy}>
+                  <Text numberOfLines={1} style={[typography.body, { color: colors.textPrimary }]}>
+                    @{contact.label}
+                  </Text>
+                  {contact.email ? (
+                    <Text numberOfLines={1} style={[typography.micro, { color: colors.textMuted }]}>
+                      {contact.email}
                     </Text>
-                    {taskCandidates.map(({ task: candidate, isCycle }) => (
-                      <Pressable
-                        key={candidate.id}
-                        testID={`task-waiting-option-task-${candidate.id}`}
-                        onPress={() => void handleSelectTaskBlocker(candidate, isCycle)}
-                        accessibilityRole="button"
-                        accessibilityLabel={
-                          isCycle
-                            ? `${candidate.ref} ${candidate.title} (would create cycle)`
-                            : `${candidate.ref} ${candidate.title}`
-                        }
-                        accessibilityState={{ disabled: isCycle }}
-                        style={({ pressed }) => [
-                          styles.optionRow,
-                          {
-                            borderRadius: controlRadius,
-                            backgroundColor: pressed ? colors.bgHover : 'transparent',
-                            opacity: isCycle ? 0.55 : 1,
-                          },
-                        ]}
-                      >
-                        <CheckSquare size={15} color={colors.textSecondary} strokeWidth={2} />
-                        <Text
-                          style={[
-                            typography.monoSmall,
-                            { color: colors.textMuted },
-                          ]}
-                        >
-                          {candidate.ref}
-                        </Text>
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            typography.body,
-                            styles.optionTitle,
-                            { color: colors.textPrimary },
-                          ]}
-                        >
-                          {candidate.title}
-                        </Text>
-                        {isCycle ? (
-                          <Text
-                            testID={`task-waiting-cycle-badge-${candidate.id}`}
-                            style={[typography.micro, { color: colors.statusErr }]}
-                          >
-                            Cycle
-                          </Text>
-                        ) : null}
-                      </Pressable>
-                    ))}
-                  </View>
-                ) : null}
+                  ) : null}
+                </View>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
 
-                {contactCandidates.length > 0 ? (
-                  <View style={styles.group}>
-                    <Text style={[typography.micro, { color: colors.textMuted }]}>
-                      CONTACTS
+        {emailCandidates.length > 0 ? (
+          <View style={styles.group}>
+            <Text style={[typography.micro, { color: colors.textMuted }]}>EMAILS</Text>
+            {emailCandidates.map((email) => (
+              <Pressable
+                key={email.id}
+                testID={`task-waiting-option-email-${email.id}`}
+                onPress={() => void handleSelectEmailBlocker(email)}
+                accessibilityRole="button"
+                accessibilityLabel={`Wait on email ${email.subject}`}
+                style={({ pressed }) => [
+                  styles.optionRow,
+                  {
+                    borderRadius: controlRadius,
+                    backgroundColor: pressed ? colors.bgHover : 'transparent',
+                  },
+                ]}
+              >
+                <Mail size={15} color={colors.accentText} strokeWidth={2} />
+                <View style={styles.optionCopy}>
+                  <Text numberOfLines={1} style={[typography.body, { color: colors.textPrimary }]}>
+                    {email.subject}
+                  </Text>
+                  {email.subtitle ? (
+                    <Text numberOfLines={1} style={[typography.micro, { color: colors.textMuted }]}>
+                      {email.subtitle}
                     </Text>
-                    {contactCandidates.map((contact) => (
-                      <Pressable
-                        key={contact.id}
-                        testID={`task-waiting-option-contact-${contact.id}`}
-                        onPress={() => void handleSelectContactBlocker(contact)}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Wait on ${contact.label}`}
-                        style={({ pressed }) => [
-                          styles.optionRow,
-                          {
-                            borderRadius: controlRadius,
-                            backgroundColor: pressed ? colors.bgHover : 'transparent',
-                          },
-                        ]}
-                      >
-                        <PersonAvatar
-                          testID={`task-waiting-option-avatar-${contact.id}`}
-                          name={contact.label}
-                          email={contact.email ?? null}
-                          photoUrl={contact.photoUrl ?? null}
-                          size={24}
-                        />
-                        <View style={styles.optionCopy}>
-                          <Text
-                            numberOfLines={1}
-                            style={[typography.body, { color: colors.textPrimary }]}
-                          >
-                            @{contact.label}
-                          </Text>
-                          {contact.email ? (
-                            <Text
-                              numberOfLines={1}
-                              style={[typography.micro, { color: colors.textMuted }]}
-                            >
-                              {contact.email}
-                            </Text>
-                          ) : null}
-                        </View>
-                      </Pressable>
-                    ))}
-                  </View>
-                ) : null}
+                  ) : null}
+                </View>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
 
-                {emailCandidates.length > 0 ? (
-                  <View style={styles.group}>
-                    <Text style={[typography.micro, { color: colors.textMuted }]}>
-                      EMAILS
-                    </Text>
-                    {emailCandidates.map((email) => (
-                      <Pressable
-                        key={email.id}
-                        testID={`task-waiting-option-email-${email.id}`}
-                        onPress={() => void handleSelectEmailBlocker(email)}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Wait on email ${email.subject}`}
-                        style={({ pressed }) => [
-                          styles.optionRow,
-                          {
-                            borderRadius: controlRadius,
-                            backgroundColor: pressed ? colors.bgHover : 'transparent',
-                          },
-                        ]}
-                      >
-                        <Mail size={15} color={colors.accentText} strokeWidth={2} />
-                        <View style={styles.optionCopy}>
-                          <Text
-                            numberOfLines={1}
-                            style={[typography.body, { color: colors.textPrimary }]}
-                          >
-                            {email.subject}
-                          </Text>
-                          {email.subtitle ? (
-                            <Text
-                              numberOfLines={1}
-                              style={[typography.micro, { color: colors.textMuted }]}
-                            >
-                              {email.subtitle}
-                            </Text>
-                          ) : null}
-                        </View>
-                      </Pressable>
-                    ))}
-                  </View>
-                ) : null}
+        {tagCandidates.length > 0 ? (
+          <View style={styles.group}>
+            <Text style={[typography.micro, { color: colors.textMuted }]}>TAGS</Text>
+            {tagCandidates.map((tag) => (
+              <Pressable
+                key={tag}
+                testID={`task-waiting-option-tag-${tag}`}
+                onPress={() => void handleSelectTagBlocker(tag)}
+                accessibilityRole="button"
+                accessibilityLabel={`Wait on #${tag}`}
+                style={({ pressed }) => [
+                  styles.optionRow,
+                  {
+                    borderRadius: controlRadius,
+                    backgroundColor: pressed ? colors.bgHover : 'transparent',
+                  },
+                ]}
+              >
+                <Hash size={15} color={colors.accentText} strokeWidth={2} />
+                <Text
+                  numberOfLines={1}
+                  style={[typography.body, styles.optionTitle, { color: colors.textPrimary }]}
+                >
+                  #{tag}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
 
-                {tagCandidates.length > 0 ? (
-                  <View style={styles.group}>
-                    <Text style={[typography.micro, { color: colors.textMuted }]}>
-                      TAGS
-                    </Text>
-                    {tagCandidates.map((tag) => (
-                      <Pressable
-                        key={tag}
-                        testID={`task-waiting-option-tag-${tag}`}
-                        onPress={() => void handleSelectTagBlocker(tag)}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Wait on #${tag}`}
-                        style={({ pressed }) => [
-                          styles.optionRow,
-                          {
-                            borderRadius: controlRadius,
-                            backgroundColor: pressed ? colors.bgHover : 'transparent',
-                          },
-                        ]}
-                      >
-                        <Hash size={15} color={colors.accentText} strokeWidth={2} />
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            typography.body,
-                            styles.optionTitle,
-                            { color: colors.textPrimary },
-                          ]}
-                        >
-                          #{tag}
-                        </Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                ) : null}
+        {plainTextCandidate ? (
+          <View style={styles.group}>
+            <Text style={[typography.micro, { color: colors.textMuted }]}>PLAIN TEXT</Text>
+            <Pressable
+              testID="task-waiting-option-text"
+              onPress={() => void handleSelectTextBlocker(plainTextCandidate)}
+              accessibilityRole="button"
+              accessibilityLabel={`Wait on ${plainTextCandidate}`}
+              style={({ pressed }) => [
+                styles.optionRow,
+                {
+                  borderRadius: controlRadius,
+                  backgroundColor: pressed ? colors.bgHover : 'transparent',
+                },
+              ]}
+            >
+              <MessageSquareText size={15} color={colors.textSecondary} strokeWidth={2} />
+              <Text
+                numberOfLines={1}
+                style={[typography.body, styles.optionTitle, { color: colors.textPrimary }]}
+              >
+                Add “{plainTextCandidate}”
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
 
-                {plainTextCandidate ? (
-                  <View style={styles.group}>
-                    <Text style={[typography.micro, { color: colors.textMuted }]}>
-                      PLAIN TEXT
-                    </Text>
-                    <Pressable
-                      testID="task-waiting-option-text"
-                      onPress={() => void handleSelectTextBlocker(plainTextCandidate)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Wait on ${plainTextCandidate}`}
-                      style={({ pressed }) => [
-                        styles.optionRow,
-                        {
-                          borderRadius: controlRadius,
-                          backgroundColor: pressed ? colors.bgHover : 'transparent',
-                        },
-                      ]}
-                    >
-                      <MessageSquareText
-                        size={15}
-                        color={colors.textSecondary}
-                        strokeWidth={2}
-                      />
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          typography.body,
-                          styles.optionTitle,
-                          { color: colors.textPrimary },
-                        ]}
-                      >
-                        Add “{plainTextCandidate}”
-                      </Text>
-                    </Pressable>
-                  </View>
-                ) : null}
-
-                {taskCandidates.length === 0 &&
-                contactCandidates.length === 0 &&
-                emailCandidates.length === 0 &&
-                tagCandidates.length === 0 &&
-                !plainTextCandidate ? (
-                  <View style={styles.emptyWrap}>
-                    <User size={18} color={colors.textMuted} strokeWidth={1.8} />
-                    <Text style={[typography.caption, { color: colors.textMuted }]}>
-                      {effectiveTab === 'email' && !strippedQuery
-                        ? 'Type to search emails'
-                        : emailWaitingSupported
-                          ? 'Type to search tasks, @contacts, emails, #tags, or add a note'
-                          : 'Type to search tasks, @contacts, #tags, or add a note'}
-                    </Text>
-                  </View>
-                ) : null}
-        </SwipeDismissSheetScrollView>
-      </SwipeDismissSheet>
+        {taskCandidates.length === 0 &&
+        contactCandidates.length === 0 &&
+        emailCandidates.length === 0 &&
+        tagCandidates.length === 0 &&
+        !plainTextCandidate ? (
+          <View style={styles.emptyWrap}>
+            <User size={18} color={colors.textMuted} strokeWidth={1.8} />
+            <Text style={[typography.caption, { color: colors.textMuted }]}>
+              {effectiveTab === 'email' && !strippedQuery
+                ? 'Type to search emails'
+                : emailWaitingSupported
+                  ? 'Type to search tasks, @contacts, emails, #tags, or add a note'
+                  : 'Type to search tasks, @contacts, #tags, or add a note'}
+            </Text>
+          </View>
+        ) : null}
+      </SwipeDismissSheetScrollView>
+    </SwipeDismissSheet>
   );
 
   if (!renderInlineSection) {
@@ -1138,9 +1048,7 @@ export function TaskWaitingOnPicker({
       <View style={styles.headerRow}>
         <View style={styles.labelRow}>
           <Hourglass size={13} color={colors.statusWarn} strokeWidth={2} />
-          <Text style={[typography.micro, { color: colors.textMuted }]}>
-            WAITING ON
-          </Text>
+          <Text style={[typography.micro, { color: colors.textMuted }]}>WAITING ON</Text>
         </View>
         {!disabled ? (
           <Pressable
@@ -1163,9 +1071,7 @@ export function TaskWaitingOnPicker({
             ]}
           >
             <Plus size={12} color={colors.accentText} strokeWidth={2.2} />
-            <Text style={[typography.caption, { color: colors.accentText }]}>
-              Add blocker
-            </Text>
+            <Text style={[typography.caption, { color: colors.accentText }]}>Add blocker</Text>
           </Pressable>
         ) : null}
       </View>

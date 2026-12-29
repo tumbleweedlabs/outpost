@@ -73,14 +73,10 @@ export function planDriveUpload(input: PlanDriveUploadInput): DriveUploadPlan {
       : TUS_CHUNK_BYTES_CELLULAR;
   const chunkSizeBytes = Math.max(1, desiredChunk);
   const nativeChunkSizeBytes: 4194304 | 16777216 =
-    isUnmetered && chunkSizeBytes >= DEFAULT_TUS_CHUNK_BYTES_WIFI
-      ? 16_777_216
-      : 4_194_304;
+    isUnmetered && chunkSizeBytes >= DEFAULT_TUS_CHUNK_BYTES_WIFI ? 16_777_216 : 4_194_304;
 
   const requiresUnmeteredNetwork =
-    byteSize > CELLULAR_HOLD_BYTES &&
-    !input.allowCellularLargeTransfers &&
-    !input.forceCellular;
+    byteSize > CELLULAR_HOLD_BYTES && !input.allowCellularLargeTransfers && !input.forceCellular;
   const initialStatus: 'queued' | 'waiting_wifi' =
     requiresUnmeteredNetwork && input.network === 'cellular' ? 'waiting_wifi' : 'queued';
 
@@ -114,9 +110,7 @@ export interface OfflineDownloadPlan {
 export function planOfflineDownload(input: PlanOfflineDownloadInput): OfflineDownloadPlan {
   const byteSize = Math.max(0, Math.floor(input.byteSize));
   const requiresUnmeteredNetwork =
-    byteSize > CELLULAR_HOLD_BYTES &&
-    !input.allowCellularLargeTransfers &&
-    !input.forceCellular;
+    byteSize > CELLULAR_HOLD_BYTES && !input.allowCellularLargeTransfers && !input.forceCellular;
   const initialStatus: 'queued' | 'waiting_wifi' =
     requiresUnmeteredNetwork && input.network === 'cellular' ? 'waiting_wifi' : 'queued';
   return {
@@ -138,7 +132,6 @@ export function buildOfflineLocalRelPath(itemId: string, filename: string): stri
   const cleanId = itemId.trim().replace(/[^A-Za-z0-9_-]/g, '_');
   const lastSegment = filename.split(/[/\\]/).filter(Boolean).at(-1) ?? 'file';
   const cleanName = lastSegment.replace(/\0/g, '').trim();
-  const safeName =
-    !cleanName || cleanName === '.' || cleanName === '..' ? 'file' : cleanName;
+  const safeName = !cleanName || cleanName === '.' || cleanName === '..' ? 'file' : cleanName;
   return `${cleanId || 'item'}/${safeName}`;
 }

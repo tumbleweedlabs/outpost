@@ -15,20 +15,16 @@ import { closeAllOverlayDetails, getOverlayDetailStack } from '@/navigation';
 import { resetToastStore } from '@/surfaces';
 import { getToastSnapshot } from '@/surfaces/toast-store';
 
-import {
-  ThemeProvider,
-  fontFamilies,
-  resolveTheme,
-  type ResolvedColorMode,
-} from '@/theme';
+import { ThemeProvider, fontFamilies, resolveTheme, type ResolvedColorMode } from '@/theme';
 
-import {
-  MIN_AUTOCOMPLETE_ROW_HEIGHT,
-  computeAutocompletePlacement,
-} from './autocomplete-position';
+import { MIN_AUTOCOMPLETE_ROW_HEIGHT, computeAutocompletePlacement } from './autocomplete-position';
 import { Gate1MarkdownHarness } from './Gate1MarkdownHarness';
 import * as MarkdownEditorBarrel from './index';
-import { parseInlineMarkdown, parseNativeMarkdownBlocks, toggleChecklistAtLine } from './markdown-parser';
+import {
+  parseInlineMarkdown,
+  parseNativeMarkdownBlocks,
+  toggleChecklistAtLine,
+} from './markdown-parser';
 import { IOS_MODAL_DISMISS_HANDOFF_MS, MarkdownEditorSheet } from './MarkdownEditorSheet';
 import { MarkdownFormattingBar } from './MarkdownFormattingBar';
 import { NativeMarkdownView } from './NativeMarkdownView';
@@ -333,7 +329,14 @@ describe('NativeMarkdownView (zero-WebView native RN Markdown renderer)', () => 
   it('keeps single line breaks inside a paragraph and shows extra blank lines as space', async () => {
     const markdown = 'Line one\nLine two\n\n\n\nAfter a gap\n- item\n\nTail\n\n';
     const blocks = parseNativeMarkdownBlocks(markdown);
-    expect(blocks.map((block) => block.kind)).toEqual(['paragraph', 'blank', 'paragraph', 'bullet', 'blank', 'paragraph']);
+    expect(blocks.map((block) => block.kind)).toEqual([
+      'paragraph',
+      'blank',
+      'paragraph',
+      'bullet',
+      'blank',
+      'paragraph',
+    ]);
     expect(blocks[1]).toMatchObject({ kind: 'blank', lines: 3, lineIndex: 2 });
     expect(blocks[4]).toMatchObject({ kind: 'blank', lines: 1 });
     // Trailing blank lines add nothing; leading ones neither.
@@ -425,7 +428,9 @@ describe('NativeMarkdownView (zero-WebView native RN Markdown renderer)', () => 
     expect(onPressTaskLink).toHaveBeenCalledWith('T-12', 'Fix swipe bug');
 
     // Tappable safe external link
-    await fireEvent.press(screen.getByTestId('native-md-external-link-https://outpost.example/docs'));
+    await fireEvent.press(
+      screen.getByTestId('native-md-external-link-https://outpost.example/docs'),
+    );
     expect(onPressExternalLink).toHaveBeenCalledWith('https://outpost.example/docs');
 
     // Dangerous javascript: link must NOT render as an interactive external link
@@ -437,7 +442,9 @@ describe('NativeMarkdownView (zero-WebView native RN Markdown renderer)', () => 
     await render(
       <TestProviders>
         <NativeMarkdownView
-          markdown={'# Bold Heading\n\nShip **bold text** now\n- [ ] Verify iOS Simulator\n- [x] Verify Android Emulator'}
+          markdown={
+            '# Bold Heading\n\nShip **bold text** now\n- [ ] Verify iOS Simulator\n- [x] Verify Android Emulator'
+          }
           onChangeMarkdown={jest.fn()}
           onPressBody={onPressBody}
         />
@@ -732,7 +739,9 @@ describe('MarkdownFormattingBar (<KeyboardStickyView> formatting bar)', () => {
     };
     const keyboardStateSpy = jest
       .spyOn(KeyboardController, 'useKeyboardState')
-      .mockImplementation((selector) => (selector ? selector(kbState as never) : (kbState as never)));
+      .mockImplementation((selector) =>
+        selector ? selector(kbState as never) : (kbState as never),
+      );
 
     try {
       Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
@@ -998,7 +1007,13 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
       {
         kind: 'task' as const,
         items: [
-          { kind: 'task' as const, targetID: 'tsk_9', title: 'Ship the editor', taskRef: 'T-9', subtitle: 'T-9 · Doing' },
+          {
+            kind: 'task' as const,
+            targetID: 'tsk_9',
+            title: 'Ship the editor',
+            taskRef: 'T-9',
+            subtitle: 'T-9 · Doing',
+          },
           { kind: 'task' as const, targetID: 'nte_self', title: 'Self', taskRef: 'T-10' },
         ],
       },
@@ -1023,17 +1038,32 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
     await fireEvent.press(row);
     expect(mockDomHarness.calls.insertItemLink).toEqual([
       {
-        candidate: { kind: 'task', targetID: 'tsk_9', title: 'Ship the editor', taskRef: 'T-9', subtitle: 'T-9 · Doing' },
+        candidate: {
+          kind: 'task',
+          targetID: 'tsk_9',
+          title: 'Ship the editor',
+          taskRef: 'T-9',
+          subtitle: 'T-9 · Doing',
+        },
         siblings: [],
       },
     ]);
-    expect(searchItems).toHaveBeenCalledWith(expect.objectContaining({ q: 'ship' }), expect.any(AbortSignal));
+    expect(searchItems).toHaveBeenCalledWith(
+      expect.objectContaining({ q: 'ship' }),
+      expect.any(AbortSignal),
+    );
   });
 
   it('opens with the cursor at the end and the keyboard up', async () => {
     await render(
       <TestProviders>
-        <MarkdownEditorSheet visible warmImmediately docKey="nte_1" initialMarkdown="Hello" surface="note" />
+        <MarkdownEditorSheet
+          visible
+          warmImmediately
+          docKey="nte_1"
+          initialMarkdown="Hello"
+          surface="note"
+        />
       </TestProviders>,
     );
     const first = JSON.parse(mockDomHarness.calls.loadDocument[0]!) as Record<string, unknown>;
@@ -1054,7 +1084,10 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
           initialMarkdown="Hello world"
           surface="note"
           autoFocus={false}
-          positionStore={{ read: (key) => (key === 'note:nte_2' ? position : undefined), save: jest.fn() }}
+          positionStore={{
+            read: (key) => (key === 'note:nte_2' ? position : undefined),
+            save: jest.fn(),
+          }}
         />
       </TestProviders>,
     );
@@ -1083,21 +1116,39 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
       searchNotes: true,
       searchItems: false,
     });
-    const onHostRequest = mockDomHarness.lastProps?.onHostRequest as (id: string, kind: string, json: string) => void;
+    const onHostRequest = mockDomHarness.lastProps?.onHostRequest as (
+      id: string,
+      kind: string,
+      json: string,
+    ) => void;
     await act(async () => {
       onHostRequest('mdh_1', 'searchNotes', JSON.stringify({ query: 'Plan' }));
     });
     await waitFor(() =>
       expect(mockDomHarness.calls.hostResponses).toEqual([
-        { requestId: 'mdh_1', responseJson: JSON.stringify({ ok: true, value: [{ target: 'Plan', label: 'Plan' }] }) },
+        {
+          requestId: 'mdh_1',
+          responseJson: JSON.stringify({ ok: true, value: [{ target: 'Plan', label: 'Plan' }] }),
+        },
       ]),
     );
 
-    const onSavePosition = mockDomHarness.lastProps?.onSavePosition as (key: string, json: string) => void;
-    onSavePosition('note:nte_3', JSON.stringify({ anchor: 1, head: 1, scrollTop: 5, scrollLeft: 0 }));
+    const onSavePosition = mockDomHarness.lastProps?.onSavePosition as (
+      key: string,
+      json: string,
+    ) => void;
+    onSavePosition(
+      'note:nte_3',
+      JSON.stringify({ anchor: 1, head: 1, scrollTop: 5, scrollLeft: 0 }),
+    );
     onSavePosition('note:nte_3', 'not json');
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith('note:nte_3', { anchor: 1, head: 1, scrollTop: 5, scrollLeft: 0 });
+    expect(save).toHaveBeenCalledWith('note:nte_3', {
+      anchor: 1,
+      head: 1,
+      scrollTop: 5,
+      scrollLeft: 0,
+    });
   });
 
   it('long-pressing an Item Link offers Open, Edit and Copy; Edit reveals the link source', async () => {
@@ -1115,7 +1166,10 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
       </TestProviders>,
     );
     const longPress = mockDomHarness.lastProps?.onItemLinkLongPress as (
-      uri: string, label: string, source: string, pos: number,
+      uri: string,
+      label: string,
+      source: string,
+      pos: number,
     ) => void;
     await act(async () => {
       longPress('outpost-item://task/tsk_1', 'Ship', '[Ship](outpost-item://task/tsk_1)', 4);
@@ -1132,7 +1186,7 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
     expect(onOpenItemLink).toHaveBeenCalledWith('outpost-item://task/tsk_1', 'Ship');
   });
 
-  it('Attach lists the screen\'s sources and inserts what the chosen source returns for that request', async () => {
+  it("Attach lists the screen's sources and inserts what the chosen source returns for that request", async () => {
     const run = jest.fn(async () => '![[photo.jpg]]');
     await render(
       <TestProviders>
@@ -1147,25 +1201,39 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
       </TestProviders>,
     );
     expect(screen.getByTestId('md-tool-attach')).toBeTruthy();
-    const requestAttach = mockDomHarness.lastProps?.onRequestAttach as (token: string, query: string) => void;
+    const requestAttach = mockDomHarness.lastProps?.onRequestAttach as (
+      token: string,
+      query: string,
+    ) => void;
     await act(async () => {
       requestAttach('att_1', '');
     });
     await fireEvent.press(screen.getByTestId('md-attach-menu-source:library'));
     await waitFor(() =>
-      expect(mockDomHarness.calls.completeAttachment).toEqual([{ token: 'att_1', source: '![[photo.jpg]]' }]),
+      expect(mockDomHarness.calls.completeAttachment).toEqual([
+        { token: 'att_1', source: '![[photo.jpg]]' },
+      ]),
     );
   });
 
   it('Attach with nowhere to attach from releases the spot instead of opening an empty tray', async () => {
     await render(
       <TestProviders>
-        <MarkdownEditorSheet visible warmImmediately docKey="nte_6" initialMarkdown="" surface="note" />
+        <MarkdownEditorSheet
+          visible
+          warmImmediately
+          docKey="nte_6"
+          initialMarkdown=""
+          surface="note"
+        />
       </TestProviders>,
     );
     expect(mockDomHarness.lastProps?.canAttach).toBe(false);
     expect(screen.queryByTestId('md-tool-attach')).toBeNull();
-    const requestAttach = mockDomHarness.lastProps?.onRequestAttach as (token: string, query: string) => void;
+    const requestAttach = mockDomHarness.lastProps?.onRequestAttach as (
+      token: string,
+      query: string,
+    ) => void;
     await act(async () => {
       requestAttach('att_9', '');
     });
@@ -1185,30 +1253,47 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
       const body = req.method === 'POST' ? JSON.parse(await req.text()) : undefined;
       requests.push({ method: req.method, path: url.pathname, body });
       if (req.method === 'POST' && url.pathname === '/api/v1/drive/items/folders') {
-        return new Response(JSON.stringify({ id: 'fld_attachments', name: 'attachments', kind: 'folder' }), {
-          status: 201,
-          headers: { 'content-type': 'application/json' },
-        });
+        return new Response(
+          JSON.stringify({ id: 'fld_attachments', name: 'attachments', kind: 'folder' }),
+          {
+            status: 201,
+            headers: { 'content-type': 'application/json' },
+          },
+        );
       }
       const itemMatch = /^\/api\/v1\/drive\/items\/([^/]+)$/.exec(url.pathname);
       if (req.method === 'GET' && itemMatch && uploadedItems[itemMatch[1]!]) {
         const item = uploadedItems[itemMatch[1]!]!;
         return new Response(
-          JSON.stringify({ id: itemMatch[1], kind: 'file', hidden: false, starred: false, size_bytes: 10, ...item }),
+          JSON.stringify({
+            id: itemMatch[1],
+            kind: 'file',
+            hidden: false,
+            starred: false,
+            size_bytes: 10,
+            ...item,
+          }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
       }
       return new Response(JSON.stringify({ title: 'Not found' }), { status: 404 });
     };
-    const apiClient = createOutpostClient({ baseUrl: 'https://outpost.example.test', fetch: fakeFetch });
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      fetch: fakeFetch,
+    });
     const upload = jest.fn(async (asset: { name: string }, parentId: string | null) => {
       expect(parentId).toBe('fld_attachments');
       return { id: asset.name.endsWith('.jpg') ? 'itm_photo' : 'itm_doc' };
     });
     const pickers = {
-      pickLibrary: jest.fn(async () => [{ uri: 'file:///picker/IMG_0042.jpg', name: 'IMG_0042.jpg', mimeType: 'image/jpeg' }]),
+      pickLibrary: jest.fn(async () => [
+        { uri: 'file:///picker/IMG_0042.jpg', name: 'IMG_0042.jpg', mimeType: 'image/jpeg' },
+      ]),
       captureCamera: jest.fn(async () => []),
-      pickDocuments: jest.fn(async () => [{ uri: 'file:///picker/budget.pdf', name: 'Budget (v2).pdf' }]),
+      pickDocuments: jest.fn(async () => [
+        { uri: 'file:///picker/budget.pdf', name: 'Budget (v2).pdf' },
+      ]),
     };
     const host = {
       searchImages: jest.fn(async () => []),
@@ -1235,7 +1320,10 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
         />
       </TestProviders>,
     );
-    const requestAttach = mockDomHarness.lastProps?.onRequestAttach as (token: string, query: string) => void;
+    const requestAttach = mockDomHarness.lastProps?.onRequestAttach as (
+      token: string,
+      query: string,
+    ) => void;
 
     await act(async () => {
       requestAttach('att_photo', '');
@@ -1274,7 +1362,10 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
     });
     await fireEvent.press(screen.getByTestId('md-attach-menu-source:camera'));
     await waitFor(() =>
-      expect(mockDomHarness.calls.completeAttachment.at(-1)).toEqual({ token: 'att_camera', source: '' }),
+      expect(mockDomHarness.calls.completeAttachment.at(-1)).toEqual({
+        token: 'att_camera',
+        source: '',
+      }),
     );
     expect(upload).toHaveBeenCalledTimes(1);
 
@@ -1307,7 +1398,10 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
         />
       </TestProviders>,
     );
-    const requestAttach = mockDomHarness.lastProps?.onRequestAttach as (token: string, query: string) => void;
+    const requestAttach = mockDomHarness.lastProps?.onRequestAttach as (
+      token: string,
+      query: string,
+    ) => void;
     await act(async () => {
       requestAttach('att_off', '');
     });
@@ -1364,10 +1458,10 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
         );
       }
       if (url.pathname === '/api/v1/me/preferences') {
-        return new Response(
-          JSON.stringify({ notes_attachment_syntax: 'markdown' }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ notes_attachment_syntax: 'markdown' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
       }
       return new Response(JSON.stringify({ title: 'Not found' }), { status: 404 });
     };
@@ -1508,10 +1602,13 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
       const req = input instanceof Request ? input : new Request(String(input), init);
       const url = new URL(req.url);
       if (req.method === 'POST' && url.pathname === '/api/v1/drive/items/folders') {
-        return new Response(JSON.stringify({ id: 'fld_att', name: 'attachments', kind: 'folder' }), {
-          status: 201,
-          headers: { 'content-type': 'application/json' },
-        });
+        return new Response(
+          JSON.stringify({ id: 'fld_att', name: 'attachments', kind: 'folder' }),
+          {
+            status: 201,
+            headers: { 'content-type': 'application/json' },
+          },
+        );
       }
       if (req.method === 'GET' && url.pathname === '/api/v1/drive/items/itm_lib') {
         return new Response(
@@ -1529,7 +1626,10 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
       }
       return new Response(JSON.stringify({ title: 'Not found' }), { status: 404 });
     };
-    const apiClient = createOutpostClient({ baseUrl: 'https://outpost.example.test', fetch: fakeFetch });
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      fetch: fakeFetch,
+    });
     const pickLibrary = jest.fn(async () => [
       { uri: 'file:///lib/IMG_1.jpg', name: 'IMG_1.jpg', mimeType: 'image/jpeg' },
     ]);
@@ -1557,7 +1657,10 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
         </TestProviders>,
       );
 
-      const requestAttach = mockDomHarness.lastProps?.onRequestAttach as (token: string, query: string) => void;
+      const requestAttach = mockDomHarness.lastProps?.onRequestAttach as (
+        token: string,
+        query: string,
+      ) => void;
       await act(async () => {
         requestAttach('att_ios_1', '');
       });
@@ -1619,7 +1722,10 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
       // On Android, modal closes first and picker launches immediately with no iOS delay.
       Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
       pickLibrary.mockClear();
-      const requestAttachAndroid = mockDomHarness.lastProps?.onRequestAttach as (token: string, query: string) => void;
+      const requestAttachAndroid = mockDomHarness.lastProps?.onRequestAttach as (
+        token: string,
+        query: string,
+      ) => void;
       await act(async () => {
         requestAttachAndroid('att_android_1', '');
       });
@@ -1647,25 +1753,40 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
       const req = input instanceof Request ? input : new Request(String(input), init);
       const url = new URL(req.url);
       if (req.method === 'POST' && url.pathname === '/api/v1/drive/items/folders') {
-        return new Response(JSON.stringify({ id: 'fld_att', name: 'attachments', kind: 'folder' }), {
-          status: 201,
-          headers: { 'content-type': 'application/json' },
-        });
+        return new Response(
+          JSON.stringify({ id: 'fld_att', name: 'attachments', kind: 'folder' }),
+          {
+            status: 201,
+            headers: { 'content-type': 'application/json' },
+          },
+        );
       }
       const match = /^\/api\/v1\/drive\/items\/([^/]+)$/.exec(url.pathname);
       if (req.method === 'GET' && match && uploadedItems[match[1]!]) {
         const item = uploadedItems[match[1]!]!;
         return new Response(
-          JSON.stringify({ id: match[1], kind: 'file', hidden: false, starred: false, size_bytes: 512, ...item }),
+          JSON.stringify({
+            id: match[1],
+            kind: 'file',
+            hidden: false,
+            starred: false,
+            size_bytes: 512,
+            ...item,
+          }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
       }
       return new Response(JSON.stringify({ title: 'Not found' }), { status: 404 });
     };
-    const apiClient = createOutpostClient({ baseUrl: 'https://outpost.example.test', fetch: fakeFetch });
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      fetch: fakeFetch,
+    });
 
     // --- Case A: WebView evicted & reloaded BEFORE Camera upload finishes ---
-    let resolveCameraA!: (value: readonly { uri: string; name: string; mimeType: string }[]) => void;
+    let resolveCameraA!: (
+      value: readonly { uri: string; name: string; mimeType: string }[],
+    ) => void;
     const captureCameraA = jest.fn(
       () =>
         new Promise<readonly { uri: string; name: string; mimeType: string }[]>((resolve) => {
@@ -1674,14 +1795,16 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
     );
     const convertHeicToJpeg = jest.fn(async (uri: string) => ({ uri: `${uri}.tmp.jpg` }));
     const deleteTempFile = jest.fn(async () => undefined);
-    const uploadA = jest.fn(async (asset: { uri: string; name: string; mimeType?: string | null }) => {
-      expect(asset).toEqual({
-        uri: 'file:///camera/IMG_77.HEIC.tmp.jpg',
-        name: 'IMG_77.jpg',
-        mimeType: 'image/jpeg',
-      });
-      return { id: 'itm_77' };
-    });
+    const uploadA = jest.fn(
+      async (asset: { uri: string; name: string; mimeType?: string | null }) => {
+        expect(asset).toEqual({
+          uri: 'file:///camera/IMG_77.HEIC.tmp.jpg',
+          name: 'IMG_77.jpg',
+          mimeType: 'image/jpeg',
+        });
+        return { id: 'itm_77' };
+      },
+    );
     const onChangeA = jest.fn();
     const initialDocA = '---\ntags: [field]\n---\nSite notes';
 
@@ -1721,7 +1844,10 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
         );
       });
 
-      const requestAttachA = mockDomHarness.lastProps?.onRequestAttach as (token: string, query: string) => void;
+      const requestAttachA = mockDomHarness.lastProps?.onRequestAttach as (
+        token: string,
+        query: string,
+      ) => void;
       await act(async () => {
         requestAttachA('att_cam_a', '');
       });
@@ -1738,7 +1864,9 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
       // recovered WebView via completeAttachment with fallbackOffset (never clobbering
       // live typing with a wholesale loadDocument).
       await act(async () => {
-        resolveCameraA([{ uri: 'file:///camera/IMG_77.HEIC', name: 'IMG_77.HEIC', mimeType: 'image/heic' }]);
+        resolveCameraA([
+          { uri: 'file:///camera/IMG_77.HEIC', name: 'IMG_77.HEIC', mimeType: 'image/heic' },
+        ]);
       });
 
       await waitFor(() => {
@@ -1775,7 +1903,11 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
             deviceAttach={{
               pickers: {
                 captureCamera: async () => [
-                  { uri: 'file:///camera/IMG_88.HEIC', name: 'IMG_88.HEIC', mimeType: 'image/heic' },
+                  {
+                    uri: 'file:///camera/IMG_88.HEIC',
+                    name: 'IMG_88.HEIC',
+                    mimeType: 'image/heic',
+                  },
                 ],
               },
               upload: async () => ({ id: 'itm_88' }),
@@ -1787,7 +1919,10 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
         </TestProviders>,
       );
 
-      const requestAttachB = mockDomHarness.lastProps?.onRequestAttach as (token: string, query: string) => void;
+      const requestAttachB = mockDomHarness.lastProps?.onRequestAttach as (
+        token: string,
+        query: string,
+      ) => void;
       await act(async () => {
         requestAttachB('att_cam_b', '');
       });
@@ -1812,7 +1947,9 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
       await act(async () => {
         mockDomHarness.triggerDomReady();
       });
-      const reloadedAgainB = JSON.parse(mockDomHarness.calls.loadDocument.at(-1)!) as { doc: string };
+      const reloadedAgainB = JSON.parse(mockDomHarness.calls.loadDocument.at(-1)!) as {
+        doc: string;
+      };
       expect(reloadedAgainB.doc).toBe('Morning log\n![](attachments/IMG_88.jpg)');
       await viewB.unmount();
 
@@ -1845,7 +1982,10 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
         </TestProviders>,
       );
 
-      const requestAttachC = mockDomHarness.lastProps?.onRequestAttach as (token: string, query: string) => void;
+      const requestAttachC = mockDomHarness.lastProps?.onRequestAttach as (
+        token: string,
+        query: string,
+      ) => void;
       await act(async () => {
         requestAttachC('att_cam_c', '');
       });
@@ -1861,14 +2001,19 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
       // A doc change that merely already contains the same link does NOT falsely clear pending
       // without `onAttachmentCompleted`; once `onAttachmentCompleted` acks, reload won't duplicate.
       await act(async () => {
-        mockDomHarness.triggerDocChange('Existing ![](attachments/IMG_99.jpg)\n![](attachments/IMG_99.jpg)', 1);
+        mockDomHarness.triggerDocChange(
+          'Existing ![](attachments/IMG_99.jpg)\n![](attachments/IMG_99.jpg)',
+          1,
+        );
         mockDomHarness.triggerAttachmentCompleted('att_cam_c', true);
       });
       await act(async () => {
         mockDomHarness.triggerDomReady();
       });
       const recoveredC = JSON.parse(mockDomHarness.calls.loadDocument.at(-1)!) as { doc: string };
-      expect(recoveredC.doc).toBe('Existing ![](attachments/IMG_99.jpg)\n![](attachments/IMG_99.jpg)');
+      expect(recoveredC.doc).toBe(
+        'Existing ![](attachments/IMG_99.jpg)\n![](attachments/IMG_99.jpg)',
+      );
       await viewC.unmount();
     } finally {
       Object.defineProperty(Platform, 'OS', { value: originalOs, configurable: true });
@@ -1895,10 +2040,13 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
       const req = input instanceof Request ? input : new Request(String(input), init);
       const url = new URL(req.url);
       if (req.method === 'POST' && url.pathname === '/api/v1/drive/items/folders') {
-        return new Response(JSON.stringify({ id: 'fld_att', name: 'attachments', kind: 'folder' }), {
-          status: 201,
-          headers: { 'content-type': 'application/json' },
-        });
+        return new Response(
+          JSON.stringify({ id: 'fld_att', name: 'attachments', kind: 'folder' }),
+          {
+            status: 201,
+            headers: { 'content-type': 'application/json' },
+          },
+        );
       }
       if (req.method === 'GET' && url.pathname === '/api/v1/drive/items') {
         return new Response(
@@ -1908,7 +2056,10 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
       }
       return new Response(JSON.stringify({ title: 'Not found' }), { status: 404 });
     };
-    const apiClient = createOutpostClient({ baseUrl: 'https://outpost.example.test', fetch: fakeFetch });
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      fetch: fakeFetch,
+    });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
     try {
@@ -1947,7 +2098,10 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
         </QueryClientProvider>,
       );
 
-      const requestAttach = mockDomHarness.lastProps?.onRequestAttach as (token: string, query: string) => void;
+      const requestAttach = mockDomHarness.lastProps?.onRequestAttach as (
+        token: string,
+        query: string,
+      ) => void;
       await act(async () => {
         requestAttach('att_err_1', '');
       });
@@ -2009,7 +2163,10 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
         </QueryClientProvider>,
       );
 
-      const requestAttachToast = mockDomHarness.lastProps?.onRequestAttach as (token: string, query: string) => void;
+      const requestAttachToast = mockDomHarness.lastProps?.onRequestAttach as (
+        token: string,
+        query: string,
+      ) => void;
       await act(async () => {
         requestAttachToast('att_err_toast', '');
       });
@@ -2038,10 +2195,28 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
     closeAllOverlayDetails();
     const resolveItemLink = jest.fn(async ({ targetID }: { targetID: string }) =>
       targetID === 'tsk_gone'
-        ? { kind: 'task' as const, status: 'deleted' as const, target_id: 'tsk_gone', title: '', canonical_uri: 'outpost-item://task/tsk_gone' }
+        ? {
+            kind: 'task' as const,
+            status: 'deleted' as const,
+            target_id: 'tsk_gone',
+            title: '',
+            canonical_uri: 'outpost-item://task/tsk_gone',
+          }
         : targetID === 'tsk_old'
-          ? { kind: 'task' as const, status: 'trashed' as const, target_id: 'tsk_old', title: 'Old', canonical_uri: 'outpost-item://task/tsk_old' }
-          : { kind: 'contact' as const, status: 'live' as const, target_id: 'cnt_new', title: 'Maya Lin', canonical_uri: 'outpost-item://contact/cnt_new' },
+          ? {
+              kind: 'task' as const,
+              status: 'trashed' as const,
+              target_id: 'tsk_old',
+              title: 'Old',
+              canonical_uri: 'outpost-item://task/tsk_old',
+            }
+          : {
+              kind: 'contact' as const,
+              status: 'live' as const,
+              target_id: 'cnt_new',
+              title: 'Maya Lin',
+              canonical_uri: 'outpost-item://contact/cnt_new',
+            },
     );
     await render(
       <TestProviders>
@@ -2069,13 +2244,19 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
         open('outpost-item://task/tsk_old', 'Old');
       });
       await waitFor(() => expect(getOverlayDetailStack()).toHaveLength(1));
-      expect(getOverlayDetailStack()[0]).toMatchObject({ status: 'trashed', statusMessage: 'This task is in the trash.' });
+      expect(getOverlayDetailStack()[0]).toMatchObject({
+        status: 'trashed',
+        statusMessage: 'This task is in the trash.',
+      });
 
       await act(async () => {
         open('outpost-item://contact/cnt_old', 'Maya');
       });
       await waitFor(() => expect(getOverlayDetailStack()).toHaveLength(2));
-      expect(getOverlayDetailStack()[1]!.target).toMatchObject({ id: 'cnt_new', label: 'Maya Lin' });
+      expect(getOverlayDetailStack()[1]!.target).toMatchObject({
+        id: 'cnt_new',
+        label: 'Maya Lin',
+      });
       expect(resolveItemLink).toHaveBeenCalledTimes(3);
     } finally {
       closeAllOverlayDetails();
@@ -2085,17 +2266,32 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
   it('a pre-warmed sheet opened before its web view is ready still focuses with the keyboard up', async () => {
     const view = await render(
       <TestProviders>
-        <MarkdownEditorSheet visible={false} warmImmediately docKey="nte_w" initialMarkdown="Draft" surface="note" />
+        <MarkdownEditorSheet
+          visible={false}
+          warmImmediately
+          docKey="nte_w"
+          initialMarkdown="Draft"
+          surface="note"
+        />
       </TestProviders>,
     );
     await view.rerender(
       <TestProviders>
-        <MarkdownEditorSheet visible warmImmediately docKey="nte_w" initialMarkdown="Draft" surface="note" />
+        <MarkdownEditorSheet
+          visible
+          warmImmediately
+          docKey="nte_w"
+          initialMarkdown="Draft"
+          surface="note"
+        />
       </TestProviders>,
     );
     // The mock web view reports DOM_READY when it mounts, which here is after the sheet was shown.
     await waitFor(() => expect(mockDomHarness.calls.loadDocument).toHaveLength(1));
-    const load = JSON.parse(mockDomHarness.calls.loadDocument[0]!) as { docKey: string; autoFocus?: boolean };
+    const load = JSON.parse(mockDomHarness.calls.loadDocument[0]!) as {
+      docKey: string;
+      autoFocus?: boolean;
+    };
     expect(load).toMatchObject({ docKey: 'nte_w', autoFocus: true });
   });
 
@@ -2180,7 +2376,14 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
     const onChangeMarkdown = jest.fn();
     const view = await render(
       <TestProviders>
-        <MarkdownEditorSheet visible warmImmediately docKey="nte_a" initialMarkdown="A" surface="note" onChangeMarkdown={onChangeMarkdown} />
+        <MarkdownEditorSheet
+          visible
+          warmImmediately
+          docKey="nte_a"
+          initialMarkdown="A"
+          surface="note"
+          onChangeMarkdown={onChangeMarkdown}
+        />
       </TestProviders>,
     );
     await act(async () => {
@@ -2188,10 +2391,21 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
     });
     await view.rerender(
       <TestProviders>
-        <MarkdownEditorSheet visible warmImmediately docKey="nte_b" initialMarkdown="B" surface="note" onChangeMarkdown={onChangeMarkdown} />
+        <MarkdownEditorSheet
+          visible
+          warmImmediately
+          docKey="nte_b"
+          initialMarkdown="B"
+          surface="note"
+          onChangeMarkdown={onChangeMarkdown}
+        />
       </TestProviders>,
     );
-    const onDocChange = mockDomHarness.lastProps?.onDocChange as (doc: string, rev: number, docKey: string | null) => void;
+    const onDocChange = mockDomHarness.lastProps?.onDocChange as (
+      doc: string,
+      rev: number,
+      docKey: string | null,
+    ) => void;
     await act(async () => {
       onDocChange('A plus late typing', 1, 'nte_a');
     });
@@ -2243,7 +2457,9 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
 
     // Initial draft loaded on first DOM_READY and notifies onDocumentLoaded
     expect(mockDomHarness.calls.loadDocument).toHaveLength(1);
-    expect(JSON.parse(mockDomHarness.calls.loadDocument[0]!).doc).toBe('# Plan\n- [ ] Ship Gate 1b');
+    expect(JSON.parse(mockDomHarness.calls.loadDocument[0]!).doc).toBe(
+      '# Plan\n- [ ] Ship Gate 1b',
+    );
     expect(onDocumentLoaded).toHaveBeenCalledWith('task-42', 1, 1);
 
     // Toggle Styled -> Raw -> Styled: even though mock DOM echoes onModeChange, callback fires ONCE per change

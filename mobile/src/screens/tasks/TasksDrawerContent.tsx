@@ -156,9 +156,7 @@ export const TasksDrawerContent = memo(function TasksDrawerContent({
         testID={rowTestID}
         onPress={() => onSelectView(view)}
         accessibilityRole="button"
-        accessibilityLabel={
-          count !== undefined && count > 0 ? `${label}, ${count}` : label
-        }
+        accessibilityLabel={count !== undefined && count > 0 ? `${label}, ${count}` : label}
         accessibilityState={{ selected }}
         style={({ pressed }) => [
           styles.navRow,
@@ -257,11 +255,7 @@ export const TasksDrawerContent = memo(function TasksDrawerContent({
               <ChevronRight size={14} color={colors.textMuted} strokeWidth={2} />
             )}
             <Text
-              style={[
-                typography.micro,
-                styles.sectionHeadingText,
-                { color: colors.textMuted },
-              ]}
+              style={[typography.micro, styles.sectionHeadingText, { color: colors.textMuted }]}
             >
               TAGS
             </Text>
@@ -305,9 +299,7 @@ export const TasksDrawerContent = memo(function TasksDrawerContent({
                   accessibilityLabel="Reload tags"
                   style={styles.retryButton}
                 >
-                  <Text style={[typography.caption, { color: colors.accentText }]}>
-                    Retry
-                  </Text>
+                  <Text style={[typography.caption, { color: colors.accentText }]}>Retry</Text>
                 </Pressable>
               ) : null}
             </View>
@@ -387,9 +379,7 @@ export const TasksDrawerContent = memo(function TasksDrawerContent({
                   accessibilityLabel="Show more tags"
                   style={styles.moreButton}
                 >
-                  <Text style={[typography.caption, { color: colors.accentText }]}>
-                    Show more
-                  </Text>
+                  <Text style={[typography.caption, { color: colors.accentText }]}>Show more</Text>
                 </Pressable>
               ) : null}
 
@@ -401,9 +391,7 @@ export const TasksDrawerContent = memo(function TasksDrawerContent({
                   accessibilityLabel="Show fewer tags"
                   style={styles.moreButton}
                 >
-                  <Text style={[typography.caption, { color: colors.accentText }]}>
-                    Show less
-                  </Text>
+                  <Text style={[typography.caption, { color: colors.accentText }]}>Show less</Text>
                 </Pressable>
               ) : null}
             </View>

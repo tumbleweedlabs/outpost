@@ -226,9 +226,7 @@ export function DeclineInvitationSheet({
                   },
                 ]}
               >
-                <Text style={[typography.bodyMedium, { color: colors.textSecondary }]}>
-                  Back
-                </Text>
+                <Text style={[typography.bodyMedium, { color: colors.textSecondary }]}>Back</Text>
               </Pressable>
             </View>
           </View>
@@ -267,7 +265,8 @@ export function DeclineInvitationSheet({
               style={({ pressed }) => [
                 styles.actionBtn,
                 {
-                  backgroundColor: pressed && !notifyActionDisabled ? colors.bgHover : colors.bgCanvas,
+                  backgroundColor:
+                    pressed && !notifyActionDisabled ? colors.bgHover : colors.bgCanvas,
                   borderColor: colors.borderStrong,
                   borderRadius: controlRadius,
                   opacity: notifyActionDisabled ? 0.45 : 1,

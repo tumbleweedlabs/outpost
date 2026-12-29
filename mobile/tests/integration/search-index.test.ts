@@ -334,7 +334,10 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
     const msgStay = syncedMessages.find((m) => m.subject.includes('review'));
     const msgMove = syncedMessages.find((m) => m.subject.includes('move'));
     const msgDelete = syncedMessages.find((m) => m.subject.includes('tombstone'));
-    assert.ok(msgStay, `Expected stay message in ${JSON.stringify(syncedMessages.map((m) => m.subject))}`);
+    assert.ok(
+      msgStay,
+      `Expected stay message in ${JSON.stringify(syncedMessages.map((m) => m.subject))}`,
+    );
     assert.ok(msgMove, 'Expected move message');
     assert.ok(msgDelete, 'Expected delete message');
 
@@ -520,10 +523,7 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       );
       const targetSeq = BigInt(syncSnapshot.latest_seq);
 
-      await waitForSnapshot(
-        engine,
-        (s) => s.cursor !== null && BigInt(s.cursor) >= targetSeq,
-      );
+      await waitForSnapshot(engine, (s) => s.cursor !== null && BigInt(s.cursor) >= targetSeq);
 
       // 7. Offline search must NEVER return deleted or moved items.
       const mailAfterLive = await searchMailOffline(storage.cache, 'cafe');
@@ -715,7 +715,10 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       assert.deepEqual(await searchMailOffline(storage.cache, 'cafe'), []);
       assert.deepEqual(await searchContactsOffline(storage.cache, 'jose'), []);
       assert.deepEqual(await searchCalendarOffline(storage.cache, 'cafe'), []);
-      assert.deepEqual(await searchTasksOffline(storage.cache, 'resume', { today: '2026-12-20' }), []);
+      assert.deepEqual(
+        await searchTasksOffline(storage.cache, 'resume', { today: '2026-12-20' }),
+        [],
+      );
       assert.deepEqual(await listRecentSearches(storage.cache), []);
       assert.deepEqual(await listRecentOpenedItems(storage.cache), []);
 
@@ -946,25 +949,17 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
 
     try {
       // 3. Hydrate Calendar & Tasks FTS5 tables from real server responses.
-      await upsertCalendarEventsFromDocuments(
-        storage.cache,
-        [evtRepeatStay, evtMove, evtDelete],
-        {
-          calendarNameById: {
-            [workCal.id]: workCal.name,
-            [archiveCal.id]: archiveCal.name,
-          },
+      await upsertCalendarEventsFromDocuments(storage.cache, [evtRepeatStay, evtMove, evtDelete], {
+        calendarNameById: {
+          [workCal.id]: workCal.name,
+          [archiveCal.id]: archiveCal.name,
         },
-      );
-      await upsertTasksFromResources(
-        storage.cache,
-        [taskStay, taskArchive, taskTrash],
-        {
-          columnMetaById: Object.fromEntries(
-            columns.map((col) => [col.id, { name: col.name, role: col.role }]),
-          ),
-        },
-      );
+      });
+      await upsertTasksFromResources(storage.cache, [taskStay, taskArchive, taskTrash], {
+        columnMetaById: Object.fromEntries(
+          columns.map((col) => [col.id, { name: col.name, role: col.role }]),
+        ),
+      });
       await recordRecentOpenedItem(storage.cache, {
         pillar: 'calendar',
         itemId: evtDelete.id,
@@ -1022,7 +1017,9 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
         [taskStay.id],
       );
       assert.deepEqual(
-        (await searchTasksOffline(storage.cache, '', { today, overdue: true })).map((h) => h.taskId),
+        (await searchTasksOffline(storage.cache, '', { today, overdue: true })).map(
+          (h) => h.taskId,
+        ),
         [taskArchive.id],
       );
 

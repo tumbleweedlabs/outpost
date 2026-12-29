@@ -2,11 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 
-import {
-  createOutpostClient,
-  getQuerySeq,
-  recordQuerySeqValue,
-} from '@outpost/api-client';
+import { createOutpostClient, getQuerySeq, recordQuerySeqValue } from '@outpost/api-client';
 import { QueryClient, hashKey } from '@tanstack/react-query';
 import { createParser } from 'eventsource-parser';
 

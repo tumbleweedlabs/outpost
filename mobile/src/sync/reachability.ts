@@ -12,11 +12,7 @@ import {
   normalizeInstanceUrl,
   type HostHttpScheduler,
 } from '../core/http';
-import {
-  createSystemSyncClock,
-  type SyncClock,
-  type SyncTimerHandle,
-} from './types';
+import { createSystemSyncClock, type SyncClock, type SyncTimerHandle } from './types';
 
 export const DEFAULT_OFFLINE_DEBOUNCE_MS = 3_000;
 export const DEFAULT_HEALTH_PROBE_TIMEOUT_MS = 5_000;
@@ -108,11 +104,7 @@ export function classifyReachabilityFailure(
 }
 
 function statesEqual(a: InstanceReachabilityState, b: InstanceReachabilityState): boolean {
-  return (
-    a.status === b.status &&
-    a.lastReachableAt === b.lastReachableAt &&
-    a.reason === b.reason
-  );
+  return a.status === b.status && a.lastReachableAt === b.lastReachableAt && a.reason === b.reason;
 }
 
 /**

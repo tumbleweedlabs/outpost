@@ -235,7 +235,12 @@ describe('Wave 2 Tasks Pending Changes replay rules (#1117)', () => {
         }
         expect(req.headers.get('If-Match')).toBe('"tsk_v2"');
         return jsonResponse(
-          { id: 'tsk_parent_1', title: 'Launch checklist (final)', priority: 'high', etag: '"tsk_v3"' },
+          {
+            id: 'tsk_parent_1',
+            title: 'Launch checklist (final)',
+            priority: 'high',
+            etag: '"tsk_v3"',
+          },
           200,
           { ETag: '"tsk_v3"' },
         );
@@ -274,7 +279,8 @@ describe('Wave 2 Tasks Pending Changes replay rules (#1117)', () => {
 
     // Same Idempotency-Key reused across parent create retry.
     const parentPosts = requests.filter(
-      (r) => r.method === 'POST' && (r.body as Record<string, unknown>)?.title === 'Launch checklist',
+      (r) =>
+        r.method === 'POST' && (r.body as Record<string, unknown>)?.title === 'Launch checklist',
     );
     expect(parentPosts).toHaveLength(2);
     expect(parentPosts[0]!.headers.get('Idempotency-Key')).toBe(parent.idempotencyKey);
@@ -343,7 +349,11 @@ describe('Wave 2 Tasks Pending Changes replay rules (#1117)', () => {
       if (req.method === 'POST' && req.url.endsWith('/api/v1/tasks')) {
         const body = req.body as Record<string, unknown>;
         return jsonResponse(
-          { id: body.title === 'Recovered task' ? 'tsk_saved_new' : 'tsk_sibling', title: body.title, etag: '"sib_v1"' },
+          {
+            id: body.title === 'Recovered task' ? 'tsk_saved_new' : 'tsk_sibling',
+            title: body.title,
+            etag: '"sib_v1"',
+          },
           201,
           { ETag: '"sib_v1"' },
         );
@@ -373,7 +383,9 @@ describe('Wave 2 Tasks Pending Changes replay rules (#1117)', () => {
     expect(snap.counts.total).toBe(1);
     expect(snap.items[0]?.id).toBe(goneRecord.id);
     expect(isTaskSyncIssueNotFound(snap.items[0]!)).toBe(true);
-    expect(await stagingStore.resolveServerId('task', siblingCreate.localTaskId)).toBe('tsk_sibling');
+    expect(await stagingStore.resolveServerId('task', siblingCreate.localTaskId)).toBe(
+      'tsk_sibling',
+    );
 
     // Save as new replaces the stuck 404 record with a fresh create.
     const savedNew = await resolveTaskSyncIssueSaveAsNew(engine, stagingStore, goneRecord.id, {
@@ -502,7 +514,10 @@ describe('Wave 2 Tasks Pending Changes replay rules (#1117)', () => {
         remove: [{ kind: 'email', target_id: 'msg_drop' }],
       },
       waitingOn: {
-        add: [{ kind: 'contact', target_id: 'cnt_maya' }, { kind: 'tag', target_id: '#Finance' }],
+        add: [
+          { kind: 'contact', target_id: 'cnt_maya' },
+          { kind: 'tag', target_id: '#Finance' },
+        ],
         remove: [{ kind: 'text', label: 'Old blocker' }],
       },
     });
@@ -632,7 +647,9 @@ describe('Wave 2 Tasks Pending Changes replay rules (#1117)', () => {
     expect(snap.items[0]?.lastErrorCode).toBe(TASK_QUEUE_ERROR_CODES.DESCRIPTION_CONFLICT);
     expect(serverDesc).toBe('## Server rewrite\nEdited on desktop while mobile was offline.');
 
-    const persisted = await stagingStore.getTaskDescriptionConflictByPendingChangeId(conflictRec.id);
+    const persisted = await stagingStore.getTaskDescriptionConflictByPendingChangeId(
+      conflictRec.id,
+    );
     expect(persisted).not.toBeNull();
     expect(persisted?.taskId).toBe('tsk_prose');
     expect(persisted?.baseEtag).toBe('"desc_v1"');
@@ -650,11 +667,15 @@ describe('Wave 2 Tasks Pending Changes replay rules (#1117)', () => {
     });
     expect(copied.text).toBe('## Mobile train notes\nNever lose this typed prose!');
     expect(copiedText).toBe('## Mobile train notes\nNever lose this typed prose!');
-    expect(await stagingStore.getTaskDescriptionConflictByPendingChangeId(conflictRec.id)).not.toBeNull();
+    expect(
+      await stagingStore.getTaskDescriptionConflictByPendingChangeId(conflictRec.id),
+    ).not.toBeNull();
 
     // 3. Overwrite sends fresh If-Match, overwrites on server, and cleans up task_description_conflicts!
     await resolveTaskDescriptionConflictOverwrite(engine, stagingStore, conflictRec.id);
-    expect(await stagingStore.getTaskDescriptionConflictByPendingChangeId(conflictRec.id)).toBeNull();
+    expect(
+      await stagingStore.getTaskDescriptionConflictByPendingChangeId(conflictRec.id),
+    ).toBeNull();
     const afterOverwrite = await engine.flush();
     expect(afterOverwrite.counts.total).toBe(0);
     expect(serverDesc).toBe('## Mobile train notes\nNever lose this typed prose!');
@@ -669,7 +690,9 @@ describe('Wave 2 Tasks Pending Changes replay rules (#1117)', () => {
     });
     const snap2 = await engine.flush();
     expect(snap2.counts.conflict).toBe(1);
-    expect(await stagingStore.getTaskDescriptionConflictByPendingChangeId(conflictRec2.id)).not.toBeNull();
+    expect(
+      await stagingStore.getTaskDescriptionConflictByPendingChangeId(conflictRec2.id),
+    ).not.toBeNull();
 
     const reloaded = await resolveTaskDescriptionConflictReloadLatest(
       engine,
@@ -681,7 +704,9 @@ describe('Wave 2 Tasks Pending Changes replay rules (#1117)', () => {
     expect(reloaded.serverEtag).toBe('"desc_v4"');
     expect(reloaded.discardedLocalDescription).toBe('## Discarded mobile edit');
     expect(engine.getSnapshot().counts.total).toBe(0);
-    expect(await stagingStore.getTaskDescriptionConflictByPendingChangeId(conflictRec2.id)).toBeNull();
+    expect(
+      await stagingStore.getTaskDescriptionConflictByPendingChangeId(conflictRec2.id),
+    ).toBeNull();
     expect(await stagingStore.getTaskDescriptionConflict('tsk_prose')).toBeNull();
   });
 
@@ -928,11 +953,9 @@ describe('Wave 2 Tasks Pending Changes replay rules (#1117)', () => {
           }
           expect(req.headers.get('If-Match')).toBe('"m_v2"');
           expect(req.body).toEqual({ column_id: 'col_progress', after_id: 'tsk_anchor' });
-          return jsonResponse(
-            { id: 'tsk_ops', column_id: 'col_progress', etag: '"m_v3"' },
-            200,
-            { ETag: '"m_v3"' },
-          );
+          return jsonResponse({ id: 'tsk_ops', column_id: 'col_progress', etag: '"m_v3"' }, 200, {
+            ETag: '"m_v3"',
+          });
         }
         if (req.method === 'POST' && req.url.endsWith('/snooze')) {
           snoozeCalls += 1;
@@ -953,11 +976,9 @@ describe('Wave 2 Tasks Pending Changes replay rules (#1117)', () => {
         }
         if (req.method === 'POST' && req.url.endsWith('/unarchive')) {
           unarchiveCalls += 1;
-          return jsonResponse(
-            { id: 'tsk_ops', archived_at: null, etag: '"m_v7"' },
-            200,
-            { ETag: '"m_v7"' },
-          );
+          return jsonResponse({ id: 'tsk_ops', archived_at: null, etag: '"m_v7"' }, 200, {
+            ETag: '"m_v7"',
+          });
         }
         if (req.method === 'GET') {
           if (archiveCalls > 0) {
@@ -1147,7 +1168,9 @@ describe('Wave 2 Tasks Pending Changes replay rules (#1117)', () => {
     const snap2 = await engine.flush();
     expect(snap2.counts.conflict).toBe(1);
     expect(serverDesc).toBe('Version 3 from tablet (unreviewed!)');
-    const updatedConflict = await stagingStore.getTaskDescriptionConflictByPendingChangeId(descRec.id);
+    const updatedConflict = await stagingStore.getTaskDescriptionConflictByPendingChangeId(
+      descRec.id,
+    );
     expect(updatedConflict?.serverDescription).toBe('Version 3 from tablet (unreviewed!)');
     expect(updatedConflict?.serverEtag).toBe('"p_v3"');
 
@@ -1245,7 +1268,12 @@ describe('Wave 2 Tasks Pending Changes replay rules (#1117)', () => {
           postCalls.push({ path: req.url, ifMatch: req.headers.get('If-Match') });
           expect(req.headers.get('If-Match')).toBe('"mne_v2"');
           return jsonResponse(
-            { id: 'tsk_move_no_etag', due_date: '2027-01-03', completion_count: 2, etag: '"mne_v3"' },
+            {
+              id: 'tsk_move_no_etag',
+              due_date: '2027-01-03',
+              completion_count: 2,
+              etag: '"mne_v3"',
+            },
             200,
             { ETag: '"mne_v3"' },
           );
@@ -1350,10 +1378,7 @@ describe('Wave 2 Tasks Pending Changes replay rules (#1117)', () => {
         }
         if (req.method === 'PATCH') {
           if (req.headers.get('If-Match') !== serverCombo.etag) {
-            return jsonResponse(
-              { code: 'version_conflict', current_etag: serverCombo.etag },
-              412,
-            );
+            return jsonResponse({ code: 'version_conflict', current_etag: serverCombo.etag }, 412);
           }
           const body = req.body as Record<string, unknown>;
           if (typeof body.priority === 'string') {

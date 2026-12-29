@@ -124,8 +124,9 @@ export function describeShareExpiry(
  */
 export function generateSharePassword(): string {
   const bytes = new Uint8Array(16);
-  const cryptoApi = (globalThis as { crypto?: { getRandomValues?: (array: Uint8Array) => Uint8Array } })
-    .crypto;
+  const cryptoApi = (
+    globalThis as { crypto?: { getRandomValues?: (array: Uint8Array) => Uint8Array } }
+  ).crypto;
   if (typeof cryptoApi?.getRandomValues !== 'function') {
     throw new Error('No secure random generator is available.');
   }

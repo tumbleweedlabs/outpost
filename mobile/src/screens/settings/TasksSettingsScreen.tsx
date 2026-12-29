@@ -82,8 +82,7 @@ export function TasksSettingsScreen({
       ? prefsFetchState.status
       : 'loading';
 
-  const loadErrorMessage =
-    prefsLoadState === 'error' ? prefsFetchState.errorMessage : null;
+  const loadErrorMessage = prefsLoadState === 'error' ? prefsFetchState.errorMessage : null;
 
   const mountedRef = useRef(true);
   const prefsReadyRef = useRef(false);
@@ -223,10 +222,7 @@ export function TasksSettingsScreen({
   const handleSelectAutoArchive = useCallback(
     (autoArchive: TasksAutoArchive) => {
       void Haptics.selectionAsync().catch(() => undefined);
-      enqueuePatch(
-        (prev) => ({ ...prev, autoArchive }),
-        { autoArchive },
-      );
+      enqueuePatch((prev) => ({ ...prev, autoArchive }), { autoArchive });
     },
     [enqueuePatch],
   );
@@ -235,10 +231,7 @@ export function TasksSettingsScreen({
     (defaultTimedReminder: TasksDefaultTimedReminder) => {
       void Haptics.selectionAsync().catch(() => undefined);
       setTimedPickerExpanded(false);
-      enqueuePatch(
-        (prev) => ({ ...prev, defaultTimedReminder }),
-        { defaultTimedReminder },
-      );
+      enqueuePatch((prev) => ({ ...prev, defaultTimedReminder }), { defaultTimedReminder });
     },
     [enqueuePatch],
   );
@@ -246,10 +239,7 @@ export function TasksSettingsScreen({
   const handleSelectDateReminder = useCallback(
     (defaultDateReminder: TasksDefaultDateReminder) => {
       void Haptics.selectionAsync().catch(() => undefined);
-      enqueuePatch(
-        (prev) => ({ ...prev, defaultDateReminder }),
-        { defaultDateReminder },
-      );
+      enqueuePatch((prev) => ({ ...prev, defaultDateReminder }), { defaultDateReminder });
     },
     [enqueuePatch],
   );
@@ -261,10 +251,9 @@ export function TasksSettingsScreen({
         return;
       }
       void Haptics.selectionAsync().catch(() => undefined);
-      enqueuePatch(
-        (prev) => ({ ...prev, dateReminderTime: normalized }),
-        { dateReminderTime: normalized },
-      );
+      enqueuePatch((prev) => ({ ...prev, dateReminderTime: normalized }), {
+        dateReminderTime: normalized,
+      });
     },
     [enqueuePatch],
   );

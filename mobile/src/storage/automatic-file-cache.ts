@@ -115,7 +115,10 @@ export interface AutomaticFileCache {
   registerExistingFile(
     input: RegisterAutomaticCacheFileInput,
   ): Promise<PutAutomaticCacheFileResult>;
-  get(cacheKey: string, options?: GetAutomaticCacheFileOptions): Promise<AutomaticCacheEntry | null>;
+  get(
+    cacheKey: string,
+    options?: GetAutomaticCacheFileOptions,
+  ): Promise<AutomaticCacheEntry | null>;
   getByContentEtag(
     contentEtag: string,
     options?: { readonly category?: string; readonly touch?: boolean },
@@ -187,19 +190,12 @@ export function normalizeAutomaticCacheRelativePath(rawRelativePath: string): st
   return segments.join('/');
 }
 
-function deriveRelativePath(
-  cacheKey: string,
-  category: string,
-  extension?: string,
-): string {
+function deriveRelativePath(cacheKey: string, category: string, extension?: string): string {
   const ext = normalizeExtension(extension);
   return `${category}/${sha256Hex(cacheKey).slice(0, 32)}${ext}`;
 }
 
-function rowToEntry(
-  row: RawAutomaticCacheRow,
-  automaticCacheDir: string,
-): AutomaticCacheEntry {
+function rowToEntry(row: RawAutomaticCacheRow, automaticCacheDir: string): AutomaticCacheEntry {
   return {
     cacheKey: row.cache_key,
     contentEtag: row.content_etag,
@@ -258,9 +254,7 @@ async function evictToBudgetTx(
     if (protectedCacheKey && candidate.cache_key === protectedCacheKey) {
       continue;
     }
-    await tx.run('DELETE FROM automatic_cache_entries WHERE cache_key = ?', [
-      candidate.cache_key,
-    ]);
+    await tx.run('DELETE FROM automatic_cache_entries WHERE cache_key = ?', [candidate.cache_key]);
     totalBytes = Math.max(0, totalBytes - Number(candidate.size_bytes));
     evictedKeys.push(candidate.cache_key);
     evictedRelativePaths.push(candidate.relative_path);
@@ -316,7 +310,9 @@ export function createAutomaticFileCache(
       relativePaths.map((rel) =>
         binaryFiles
           .deleteFile(joinStoragePath(automaticCacheDir, rel))
-          .catch(() => filesystem.remove(joinStoragePath(automaticCacheDir, rel)).catch(() => undefined)),
+          .catch(() =>
+            filesystem.remove(joinStoragePath(automaticCacheDir, rel)).catch(() => undefined),
+          ),
       ),
     );
   }
@@ -639,10 +635,9 @@ export function createAutomaticFileCache(
         if (rows.length === 0) {
           return { keys: [] as string[], paths: [] as string[] };
         }
-        await tx.run(
-          "DELETE FROM automatic_cache_entries WHERE cache_key LIKE ? ESCAPE '\\'",
-          [`${escaped}%`],
-        );
+        await tx.run("DELETE FROM automatic_cache_entries WHERE cache_key LIKE ? ESCAPE '\\'", [
+          `${escaped}%`,
+        ]);
         return {
           keys: rows.map((r) => r.cache_key),
           paths: rows.map((r) => r.relative_path),

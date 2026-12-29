@@ -1,11 +1,6 @@
 import { X } from 'lucide-react-native';
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { SingleLineSearchInput } from '../../../surfaces';
 import { useTheme } from '../../../theme';
@@ -18,7 +13,10 @@ export function isValidEmailAddress(email: string): boolean {
 }
 
 export function parseTypedRecipient(raw: string): ComposerRecipientChip | null {
-  const trimmed = raw.trim().replace(/[,;]+$/, '').trim();
+  const trimmed = raw
+    .trim()
+    .replace(/[,;]+$/, '')
+    .trim();
   if (!trimmed) return null;
   const angleMatch = /^(.*)<([^<>]+)>$/.exec(trimmed);
   if (angleMatch) {
@@ -161,7 +159,11 @@ export function RecipientField({
                   hitSlop={6}
                   style={styles.chipRemove}
                 >
-                  <X size={12} color={valid ? colors.textMuted : colors.statusErr} strokeWidth={2} />
+                  <X
+                    size={12}
+                    color={valid ? colors.textMuted : colors.statusErr}
+                    strokeWidth={2}
+                  />
                 </Pressable>
               </View>
             );
@@ -231,10 +233,7 @@ export function RecipientField({
                   {item.name || item.address}
                 </Text>
                 {item.name ? (
-                  <Text
-                    numberOfLines={1}
-                    style={[typography.caption, { color: colors.textMuted }]}
-                  >
+                  <Text numberOfLines={1} style={[typography.caption, { color: colors.textMuted }]}>
                     {item.address}
                     {item.organization ? ` · ${item.organization}` : ''}
                   </Text>

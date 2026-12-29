@@ -136,7 +136,10 @@ export function applyWorkspaceWidth(
     windowWidth: workspaceWidth,
     fullWindowWidth: layout.fullWindowWidth,
     paneCount: narrowed.paneCount,
-    presentation: layout.navigationMode === 'rail' && narrowed.paneCount === 1 ? 'rail-one-pane' : narrowed.presentation,
+    presentation:
+      layout.navigationMode === 'rail' && narrowed.paneCount === 1
+        ? 'rail-one-pane'
+        : narrowed.presentation,
     canShowTasksBoard: narrowed.canShowTasksBoard,
   };
 }

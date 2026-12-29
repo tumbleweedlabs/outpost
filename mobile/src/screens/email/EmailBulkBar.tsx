@@ -21,11 +21,7 @@ import {
 } from 'lucide-react-native';
 import { useMemo } from 'react';
 
-import {
-  BulkActionBar,
-  type BulkActionIconComponent,
-  type BulkActionItem,
-} from '@/surfaces';
+import { BulkActionBar, type BulkActionIconComponent, type BulkActionItem } from '@/surfaces';
 import { useTheme } from '@/theme';
 
 import { availableActionsForRole, type MailTriageActionKind } from './mail-queries';
@@ -344,19 +340,13 @@ export function EmailBulkBar({
         onPress: onOpenViewsPicker,
       });
     }
-    if (
-      currentMailViewSupportsOverrides &&
-      currentMailViewName &&
-      onRemoveFromCurrentView
-    ) {
+    if (currentMailViewSupportsOverrides && currentMailViewName && onRemoveFromCurrentView) {
       list.push({
         id: 'remove-view',
         scope: 'both',
         placement: 'overflow',
         label: `Remove from ${currentMailViewName}`,
-        renderIcon: ({ size }) => (
-          <Layers size={size} color={statusWarnColor} strokeWidth={1.85} />
-        ),
+        renderIcon: ({ size }) => <Layers size={size} color={statusWarnColor} strokeWidth={1.85} />,
         testID: 'email-bulk-overflow-remove-view',
         onPress: onRemoveFromCurrentView,
       });
@@ -436,9 +426,7 @@ export function EmailBulkBar({
           : { singular: 'message', plural: 'messages' }
       }
       selectAllAccessibilityLabel={
-        conversationMode
-          ? 'Select all visible conversations'
-          : 'Select all visible messages'
+        conversationMode ? 'Select all visible conversations' : 'Select all visible messages'
       }
       overflowTitle={overflowTitle}
       overflowAccessibilityLabel="More actions"

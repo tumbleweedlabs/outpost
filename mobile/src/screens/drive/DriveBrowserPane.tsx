@@ -117,7 +117,10 @@ export function DriveBrowserPane(props: DriveBrowserPaneProps) {
   const [width, setWidth] = useState(0);
   const listRef = useRef<FlatList<DriveItem> | null>(null);
   const columns = layout === 'grid' ? gridColumnsForWidth(width - spacing.sm * 2) : 1;
-  const cellWidth = layout === 'grid' && width > 0 ? Math.floor((width - spacing.sm * 2) / columns) : DRIVE_GRID_MIN_CELL_WIDTH;
+  const cellWidth =
+    layout === 'grid' && width > 0
+      ? Math.floor((width - spacing.sm * 2) / columns)
+      : DRIVE_GRID_MIN_CELL_WIDTH;
   const inFolder = scope.kind === 'folder' && scope.folderId !== null;
 
   const handleLayout = useCallback((event: LayoutChangeEvent) => {
@@ -134,14 +137,24 @@ export function DriveBrowserPane(props: DriveBrowserPaneProps) {
       return;
     }
     try {
-      listRef.current?.scrollToIndex({ index: Math.floor(index / columns), viewPosition: 0.4, animated: false });
+      listRef.current?.scrollToIndex({
+        index: Math.floor(index / columns),
+        viewPosition: 0.4,
+        animated: false,
+      });
     } catch {
       // Not measured yet; the highlight still shows the item.
     }
     onScrolledToItem();
   }, [columns, items, onScrolledToItem, scrollToItemId]);
 
-  const iconButton = (testID: string, label: string, onPress: () => void, icon: React.ReactNode, selected = false) => (
+  const iconButton = (
+    testID: string,
+    label: string,
+    onPress: () => void,
+    icon: React.ReactNode,
+    selected = false,
+  ) => (
     <Pressable
       testID={testID}
       onPress={onPress}
@@ -150,7 +163,10 @@ export function DriveBrowserPane(props: DriveBrowserPaneProps) {
       accessibilityState={{ selected }}
       style={({ pressed }) => [
         styles.iconButton,
-        { borderRadius: radii.sm, backgroundColor: selected ? colors.selectionBg : pressed ? colors.bgHover : 'transparent' },
+        {
+          borderRadius: radii.sm,
+          backgroundColor: selected ? colors.selectionBg : pressed ? colors.bgHover : 'transparent',
+        },
       ]}
     >
       {icon}
@@ -160,7 +176,12 @@ export function DriveBrowserPane(props: DriveBrowserPaneProps) {
   const parentId = breadcrumbs.length >= 2 ? breadcrumbs[breadcrumbs.length - 2]!.id : null;
 
   const toolbar = (
-    <View style={[styles.toolbar, { paddingHorizontal: spacing.sm, borderBottomColor: colors.borderHairline }]}>
+    <View
+      style={[
+        styles.toolbar,
+        { paddingHorizontal: spacing.sm, borderBottomColor: colors.borderHairline },
+      ]}
+    >
       {isWide ? (
         <ScrollView
           horizontal
@@ -170,31 +191,39 @@ export function DriveBrowserPane(props: DriveBrowserPaneProps) {
           testID="drive-breadcrumbs"
         >
           {scope.kind === 'folder' ? (
-            [{ id: null as string | null, name: 'All files' }, ...breadcrumbs.map((crumb) => ({ id: crumb.id as string | null, name: crumb.name }))].map(
-              (crumb, index, all) => {
-                const last = index === all.length - 1;
-                return (
-                  <View key={crumb.id ?? 'root'} style={styles.crumbRow}>
-                    <Pressable
-                      testID={`drive-crumb-${crumb.id ?? 'root'}`}
-                      onPress={() => onSelectCrumb(crumb.id)}
-                      disabled={last}
-                      accessibilityRole="button"
-                      accessibilityLabel={crumb.name}
-                      style={({ pressed }) => [styles.crumb, { borderRadius: radii.sm }, pressed && { backgroundColor: colors.bgHover }]}
+            [
+              { id: null as string | null, name: 'All files' },
+              ...breadcrumbs.map((crumb) => ({ id: crumb.id as string | null, name: crumb.name })),
+            ].map((crumb, index, all) => {
+              const last = index === all.length - 1;
+              return (
+                <View key={crumb.id ?? 'root'} style={styles.crumbRow}>
+                  <Pressable
+                    testID={`drive-crumb-${crumb.id ?? 'root'}`}
+                    onPress={() => onSelectCrumb(crumb.id)}
+                    disabled={last}
+                    accessibilityRole="button"
+                    accessibilityLabel={crumb.name}
+                    style={({ pressed }) => [
+                      styles.crumb,
+                      { borderRadius: radii.sm },
+                      pressed && { backgroundColor: colors.bgHover },
+                    ]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        last ? typography.bodySemibold : typography.bodyMedium,
+                        { color: last ? colors.textPrimary : colors.accentText },
+                      ]}
                     >
-                      <Text
-                        numberOfLines={1}
-                        style={[last ? typography.bodySemibold : typography.bodyMedium, { color: last ? colors.textPrimary : colors.accentText }]}
-                      >
-                        {crumb.name}
-                      </Text>
-                    </Pressable>
-                    {!last ? <ChevronRight size={14} color={colors.textMuted} /> : null}
-                  </View>
-                );
-              },
-            )
+                      {crumb.name}
+                    </Text>
+                  </Pressable>
+                  {!last ? <ChevronRight size={14} color={colors.textMuted} /> : null}
+                </View>
+              );
+            })
           ) : (
             <Text style={[typography.bodySemibold, { color: colors.textPrimary }]}>{title}</Text>
           )}
@@ -212,20 +241,41 @@ export function DriveBrowserPane(props: DriveBrowserPaneProps) {
             onPress={onOpenPathSheet}
             accessibilityRole="button"
             accessibilityLabel={`${title}. Show path`}
-            style={({ pressed }) => [styles.pathButton, { borderRadius: radii.sm }, pressed && { backgroundColor: colors.bgHover }]}
+            style={({ pressed }) => [
+              styles.pathButton,
+              { borderRadius: radii.sm },
+              pressed && { backgroundColor: colors.bgHover },
+            ]}
           >
-            <Text numberOfLines={1} style={[typography.bodySemibold, { color: colors.textPrimary }]}>
+            <Text
+              numberOfLines={1}
+              style={[typography.bodySemibold, { color: colors.textPrimary }]}
+            >
               {title}
             </Text>
           </Pressable>
         </>
       ) : (
-        <Text testID="drive-view-title" numberOfLines={1} style={[typography.bodySemibold, styles.flex, styles.titlePad, { color: colors.textPrimary }]}>
+        <Text
+          testID="drive-view-title"
+          numberOfLines={1}
+          style={[
+            typography.bodySemibold,
+            styles.flex,
+            styles.titlePad,
+            { color: colors.textPrimary },
+          ]}
+        >
           {title}
         </Text>
       )}
       {scope.kind !== 'trash'
-        ? iconButton('drive-folder-menu-button', `${title} options`, onOpenFolderMenu, <Ellipsis size={20} color={colors.textSecondary} />)
+        ? iconButton(
+            'drive-folder-menu-button',
+            `${title} options`,
+            onOpenFolderMenu,
+            <Ellipsis size={20} color={colors.textSecondary} />,
+          )
         : null}
       {isWide
         ? iconButton(
@@ -241,12 +291,21 @@ export function DriveBrowserPane(props: DriveBrowserPaneProps) {
 
   const renderEmpty = () => {
     if (isLoading) {
-      return <ActivityIndicator testID="drive-loading" style={{ margin: spacing.xl }} color={colors.textMuted} />;
+      return (
+        <ActivityIndicator
+          testID="drive-loading"
+          style={{ margin: spacing.xl }}
+          color={colors.textMuted}
+        />
+      );
     }
     if (errorMessage) {
       return (
         <View style={[styles.empty, { padding: spacing.xl, gap: spacing.sm }]}>
-          <Text testID="drive-error" style={[typography.secondary, styles.center, { color: colors.textSecondary }]}>
+          <Text
+            testID="drive-error"
+            style={[typography.secondary, styles.center, { color: colors.textSecondary }]}
+          >
             {errorMessage}
           </Text>
           <Pressable testID="drive-retry" onPress={onRetry} accessibilityRole="button" hitSlop={8}>
@@ -257,7 +316,10 @@ export function DriveBrowserPane(props: DriveBrowserPaneProps) {
     }
     return (
       <View style={[styles.empty, { padding: spacing.xl }]}>
-        <Text testID="drive-empty" style={[typography.secondary, styles.center, { color: colors.textMuted }]}>
+        <Text
+          testID="drive-empty"
+          style={[typography.secondary, styles.center, { color: colors.textMuted }]}
+        >
           {emptyMessage}
         </Text>
       </View>
@@ -294,7 +356,11 @@ export function DriveBrowserPane(props: DriveBrowserPaneProps) {
             )
           }
           ListEmptyComponent={renderEmpty}
-          ListFooterComponent={hasMore && items.length > 0 ? <ActivityIndicator style={{ margin: spacing.md }} color={colors.textMuted} /> : undefined}
+          ListFooterComponent={
+            hasMore && items.length > 0 ? (
+              <ActivityIndicator style={{ margin: spacing.md }} color={colors.textMuted} />
+            ) : undefined
+          }
           extraData={{
             markedIds,
             selectedIds,

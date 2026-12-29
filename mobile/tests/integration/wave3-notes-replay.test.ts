@@ -630,9 +630,15 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
         if (jobPolls === 1) {
           const row = await storage.durable.getPendingChangeById(queuedId);
           const stored = (row?.payload as { trashJobId?: string } | null)?.trashJobId;
-          jobIdStoredBeforeFirstPoll = stored === decodeURIComponent(url.pathname.split('/').pop()!);
+          jobIdStoredBeforeFirstPoll =
+            stored === decodeURIComponent(url.pathname.split('/').pop()!);
           return new Response(
-            JSON.stringify({ type: 'about:blank', title: 'Unavailable', status: 503, code: 'unavailable' }),
+            JSON.stringify({
+              type: 'about:blank',
+              title: 'Unavailable',
+              status: 503,
+              code: 'unavailable',
+            }),
             { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
           );
         }
@@ -653,7 +659,10 @@ describe('Wave 3 Notes Pending Changes against a live outpost (#1140)', () => {
     assert.equal(jobIdStoredBeforeFirstPoll, true);
     const durable = await storage.durable.getPendingChangeById(queued.id);
     const jobId = (durable?.payload as { trashJobId?: string } | null)?.trashJobId;
-    assert.ok(jobId, `expected the delete to stay queued with its job ID: ${JSON.stringify(durable)}`);
+    assert.ok(
+      jobId,
+      `expected the delete to stay queued with its job ID: ${JSON.stringify(durable)}`,
+    );
 
     let jobStatus = '';
     await waitForServerState(server, session, t.signal, async () => {

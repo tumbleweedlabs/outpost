@@ -392,14 +392,11 @@ export async function uploadBundleToGooglePlay({
     bundleAttempt = await fetchWithRetry(
       'upload .aab bundle',
       () =>
-        fetchImpl(
-          `${uploadBase}/edits/${encodeURIComponent(editId)}/bundles?uploadType=media`,
-          {
-            method: 'POST',
-            headers: { ...authHeaders, 'Content-Type': 'application/octet-stream' },
-            body: aabBytes,
-          },
-        ),
+        fetchImpl(`${uploadBase}/edits/${encodeURIComponent(editId)}/bundles?uploadType=media`, {
+          method: 'POST',
+          headers: { ...authHeaders, 'Content-Type': 'application/octet-stream' },
+          body: aabBytes,
+        }),
       {
         ...retryOpts,
         onRetryableFailure: () => {

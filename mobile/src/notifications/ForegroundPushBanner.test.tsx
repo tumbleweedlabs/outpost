@@ -143,7 +143,9 @@ describe('ForegroundPushBanner (#1182)', () => {
         'Calendar reminder',
       );
       expect(screen.getByTestId('foreground-push-banner-title').props.children).toBe('Design sync');
-      expect(announceSpy).toHaveBeenCalledWith('Calendar reminder. Design sync. Starts in 10 minutes');
+      expect(announceSpy).toHaveBeenCalledWith(
+        'Calendar reminder. Design sync. Starts in 10 minutes',
+      );
 
       await darkView.unmount();
     } finally {
@@ -234,10 +236,7 @@ describe('ForegroundPushBanner (#1182)', () => {
       const view = await render(
         <SafeAreaProvider initialMetrics={initialMetrics}>
           <ThemeProvider initialPaletteId="graphite" initialMode="light">
-            <ForegroundPushBannerHost
-              pushBridge={pushBridge}
-              autoDismissMs={5_000}
-            />
+            <ForegroundPushBannerHost pushBridge={pushBridge} autoDismissMs={5_000} />
           </ThemeProvider>
         </SafeAreaProvider>,
       );

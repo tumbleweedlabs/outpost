@@ -5,7 +5,10 @@ import React from 'react';
 import { Dimensions, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { getSharedScratchpadSession, createApiScratchpadTransport } from '@/notes/scratchpad-session';
+import {
+  getSharedScratchpadSession,
+  createApiScratchpadTransport,
+} from '@/notes/scratchpad-session';
 import { createNotesQueueHarness, type NotesQueueHarness } from '@/queue/notes-queue-test-harness';
 import { ScratchpadView } from '@/screens/notes/ScratchpadView';
 import { ToastHost, resetToastStore } from '@/surfaces';
@@ -92,7 +95,9 @@ describe('Workbench Scratchpad (dual warm editor)', () => {
   let queryClient: QueryClient;
 
   beforeEach(async () => {
-    jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 1024, height: 768, scale: 2, fontScale: 1 });
+    jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 1024, height: 768, scale: 2, fontScale: 1 });
     harness = await createNotesQueueHarness();
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     mockDoms.clear();
@@ -115,7 +120,10 @@ describe('Workbench Scratchpad (dual warm editor)', () => {
     const apiClient = {
       GET: jest.fn(async () => {
         await loadGate;
-        return { data: { content: 'Loaded later', etag: '"s1"' }, response: new Response(null, { status: 200 }) };
+        return {
+          data: { content: 'Loaded later', etag: '"s1"' },
+          response: new Response(null, { status: 200 }),
+        };
       }),
     } as unknown as OutpostApiClient;
     const tree = (focusRequest: number) => (

@@ -1,5 +1,10 @@
 import type { components, OutpostApiClient } from '@outpost/api-client';
-import { QueryClient, QueryClientContext, useQuery, type UseQueryResult } from '@tanstack/react-query';
+import {
+  QueryClient,
+  QueryClientContext,
+  useQuery,
+  type UseQueryResult,
+} from '@tanstack/react-query';
 import { useContext } from 'react';
 
 import { useOptionalCoreRuntime } from '@/core';
@@ -62,7 +67,8 @@ export function useMeCapabilitiesQuery(
   options: UseMeCapabilitiesQueryOptions = {},
 ): UseQueryResult<MeCapabilities, Error> {
   const runtime = useOptionalCoreRuntime();
-  const apiClient = options.apiClient !== undefined ? options.apiClient : (runtime?.apiClient ?? null);
+  const apiClient =
+    options.apiClient !== undefined ? options.apiClient : (runtime?.apiClient ?? null);
   const signedIn = !runtime || runtime.authSession.state.status === 'signed_in';
   // Screens rendered outside a QueryClientProvider (isolated previews) get an inert query.
   const hasQueryClient = useContext(QueryClientContext) !== undefined;

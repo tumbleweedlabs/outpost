@@ -37,7 +37,13 @@ export const NON_BLOCKING_CI_JOBS = Object.freeze([
 const HEX_SHA_40_RE = /^[0-9a-f]{40}$/i;
 const MOBILE_UNIT_JOB_RE = /^mobile-unit(?: \(\d+\/\d+\))?$/;
 const NON_BLOCKING_JOB_SET = new Set(NON_BLOCKING_CI_JOBS);
-const FAILURE_CONCLUSIONS = new Set(['failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure']);
+const FAILURE_CONCLUSIONS = new Set([
+  'failure',
+  'cancelled',
+  'timed_out',
+  'action_required',
+  'startup_failure',
+]);
 
 export class PlannerError extends Error {
   constructor(code, message, details) {
@@ -117,7 +123,9 @@ export function verifySubstantiveCiRun({
 
   const normExpectedRepo = String(expectedRepo).trim().toLowerCase();
   const repoFullName =
-    typeof run.repository?.full_name === 'string' ? run.repository.full_name.trim().toLowerCase() : '';
+    typeof run.repository?.full_name === 'string'
+      ? run.repository.full_name.trim().toLowerCase()
+      : '';
   const headRepoFullName =
     typeof run.head_repository?.full_name === 'string'
       ? run.head_repository.full_name.trim().toLowerCase()
@@ -131,7 +139,11 @@ export function verifySubstantiveCiRun({
       run,
     });
   }
-  if (run.head_repository !== undefined && run.head_repository !== null && headRepoFullName !== normExpectedRepo) {
+  if (
+    run.head_repository !== undefined &&
+    run.head_repository !== null &&
+    headRepoFullName !== normExpectedRepo
+  ) {
     return ciResult({
       ok: false,
       reasonCode: 'invalid_repository',
@@ -569,7 +581,10 @@ export async function selectVerifiedCandidate({
   if (mode === 'workflow_run') {
     const normRunId = normalizePositiveInt(runId);
     if (normRunId === null) {
-      throw new PlannerError('INVALID_INPUT', 'runId must be a positive integer for mode="workflow_run".');
+      throw new PlannerError(
+        'INVALID_INPUT',
+        'runId must be a positive integer for mode="workflow_run".',
+      );
     }
     const run = await ci.getWorkflowRun(normRunId);
     if (!run) {
@@ -580,7 +595,8 @@ export async function selectVerifiedCandidate({
         reason: `CI workflow run ${normRunId} was not found.`,
       });
     }
-    const effectiveAttempt = normalizePositiveInt(runAttempt) ?? normalizePositiveInt(run.run_attempt);
+    const effectiveAttempt =
+      normalizePositiveInt(runAttempt) ?? normalizePositiveInt(run.run_attempt);
     const jobs =
       effectiveAttempt !== null ? await ci.listRunAttemptJobs(normRunId, effectiveAttempt) : [];
     const verification = verifySubstantiveCiRun({
@@ -752,12 +768,18 @@ function addSafePackagePrefix(targetSet, rawRel) {
   if (typeof rawRel !== 'string') {
     return;
   }
-  const normalized = rawRel.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const normalized = rawRel
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '');
   if (!normalized || !normalized.startsWith('packages/')) {
     return;
   }
   const parts = normalized.split('/');
-  if (parts.length < 2 || parts.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+  if (
+    parts.length < 2 ||
+    parts.some((segment) => segment === '' || segment === '.' || segment === '..')
+  ) {
     return;
   }
   targetSet.add(`packages/${parts[1]}/`);
@@ -846,7 +868,10 @@ function parseTimestampMs(raw, label) {
   if (typeof raw === 'string' && raw.trim() !== '') {
     const ms = Date.parse(raw.trim());
     if (!Number.isFinite(ms)) {
-      throw new PlannerError('INVALID_INPUT', `Invalid ${label}: "${raw}" is not a valid timestamp.`);
+      throw new PlannerError(
+        'INVALID_INPUT',
+        `Invalid ${label}: "${raw}" is not a valid timestamp.`,
+      );
     }
     return ms;
   }
@@ -884,7 +909,8 @@ function planSinglePlatform({
   }
 
   const registeredFingerprint =
-    typeof fingerprintRecord?.fingerprint === 'string' && fingerprintRecord.fingerprint.trim() !== ''
+    typeof fingerprintRecord?.fingerprint === 'string' &&
+    fingerprintRecord.fingerprint.trim() !== ''
       ? fingerprintRecord.fingerprint.trim()
       : null;
   const hasFingerprint = registeredFingerprint !== null;
@@ -912,7 +938,8 @@ function planSinglePlatform({
       : null;
   const lastDeliveredGitSha = normalizeGitSha(deliveryStateRecord?.lastDeliveredGitSha);
   const lastDeliveredKind =
-    deliveryStateRecord?.lastDeliveredKind === 'ota' || deliveryStateRecord?.lastDeliveredKind === 'native'
+    deliveryStateRecord?.lastDeliveredKind === 'ota' ||
+    deliveryStateRecord?.lastDeliveredKind === 'native'
       ? deliveryStateRecord.lastDeliveredKind
       : null;
 
@@ -1019,7 +1046,9 @@ function planSinglePlatform({
     if (!diff || !diff.ok) {
       diffFailed = true;
     } else {
-      matchedPaths = [...new Set(diff.paths.filter((p) => isMobileRelevantPath(p, mobilePackagePrefixes)))].sort();
+      matchedPaths = [
+        ...new Set(diff.paths.filter((p) => isMobileRelevantPath(p, mobilePackagePrefixes))),
+      ].sort();
     }
   }
 
@@ -1159,7 +1188,9 @@ function computeOtaCreatedAt(nowMs, fingerprints, deliveryState) {
       }
     }
   }
-  const effectiveMs = Number.isFinite(latestStoredMs) ? Math.max(nowMs, latestStoredMs + 1000) : nowMs;
+  const effectiveMs = Number.isFinite(latestStoredMs)
+    ? Math.max(nowMs, latestStoredMs + 1000)
+    : nowMs;
   return new Date(effectiveMs).toISOString();
 }
 
@@ -1191,7 +1222,10 @@ export function planMobileDogfood({
     throw new PlannerError('INVALID_INPUT', 'computedFingerprints ({ ios, android }) is required.');
   }
   for (const platform of PLATFORMS) {
-    if (typeof computedFingerprints[platform] !== 'string' || computedFingerprints[platform].trim() === '') {
+    if (
+      typeof computedFingerprints[platform] !== 'string' ||
+      computedFingerprints[platform].trim() === ''
+    ) {
       throw new PlannerError(
         'INVALID_INPUT',
         `computedFingerprints.${platform} must be a non-empty fingerprint string.`,
@@ -1205,7 +1239,10 @@ export function planMobileDogfood({
     );
   }
   if (typeof forceOta !== 'boolean') {
-    throw new PlannerError('INVALID_INPUT', `Invalid forceOta "${String(forceOta)}": expected boolean.`);
+    throw new PlannerError(
+      'INVALID_INPUT',
+      `Invalid forceOta "${String(forceOta)}": expected boolean.`,
+    );
   }
   if (forceOta && forceNative !== 'none') {
     throw new PlannerError(
@@ -1215,7 +1252,10 @@ export function planMobileDogfood({
     );
   }
   if (typeof renewalDays !== 'number' || !Number.isFinite(renewalDays) || renewalDays <= 0) {
-    throw new PlannerError('INVALID_INPUT', `Invalid renewalDays "${String(renewalDays)}": expected positive number.`);
+    throw new PlannerError(
+      'INVALID_INPUT',
+      `Invalid renewalDays "${String(renewalDays)}": expected positive number.`,
+    );
   }
 
   const nowMs = parseTimestampMs(now, 'now');
@@ -1298,7 +1338,8 @@ function runGitSync(repoDir, args, { binary = false } = {}) {
   return {
     status: result.status ?? 1,
     stdout: result.stdout ?? (binary ? new Uint8Array(0) : ''),
-    stderr: typeof result.stderr === 'string' ? result.stderr : result.stderr?.toString('utf8') ?? '',
+    stderr:
+      typeof result.stderr === 'string' ? result.stderr : (result.stderr?.toString('utf8') ?? ''),
   };
 }
 
@@ -1309,7 +1350,12 @@ export function createGitAdapter(repoDir = '.') {
       if (typeof ref !== 'string' || ref.trim() === '') {
         return null;
       }
-      const res = runGitSync(resolvedDir, ['rev-parse', '--verify', '--quiet', `${ref.trim()}^{commit}`]);
+      const res = runGitSync(resolvedDir, [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `${ref.trim()}^{commit}`,
+      ]);
       if (res.status !== 0) {
         return null;
       }
@@ -1423,7 +1469,9 @@ function parseNextLinkHeader(linkHeader, expectedOrigin) {
     try {
       const nextUrl = new URL(match[1]);
       if (nextUrl.origin !== expectedOrigin) {
-        throw new Error(`Refusing cross-origin pagination link "${nextUrl.origin}" (expected "${expectedOrigin}").`);
+        throw new Error(
+          `Refusing cross-origin pagination link "${nextUrl.origin}" (expected "${expectedOrigin}").`,
+        );
       }
       return nextUrl.toString();
     } catch (err) {
@@ -1473,7 +1521,10 @@ export function createGitHubCiAdapter({
 } = {}) {
   const trimmedRepo = String(repo).trim();
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmedRepo)) {
-    throw new PlannerError('INVALID_INPUT', `Invalid GitHub repo "${repo}": expected "owner/repo".`);
+    throw new PlannerError(
+      'INVALID_INPUT',
+      `Invalid GitHub repo "${repo}": expected "owner/repo".`,
+    );
   }
   const parsedBase = new URL(apiBaseUrl);
   const baseOrigin = parsedBase.origin;
@@ -1536,7 +1587,9 @@ export function createGitHubCiAdapter({
           await sleep(delayMs);
           continue;
         }
-        throw new Error(`GitHub API GET ${url} failed with HTTP ${response.status}: ${sanitizeSingleLine(bodyText)}`);
+        throw new Error(
+          `GitHub API GET ${url} failed with HTTP ${response.status}: ${sanitizeSingleLine(bodyText)}`,
+        );
       }
       let data;
       try {
@@ -1669,12 +1722,16 @@ export function formatCandidateMarkdownSummary(result) {
     `- **Candidate SHA:** ${result.candidateSha ? `\`${result.candidateSha}\`` : '(none)'}`,
   ];
   if (result.runId !== null) {
-    lines.push(`- **Verified CI Run:** \`${result.runId}\` (attempt \`${result.runAttempt ?? ''}\`)`);
+    lines.push(
+      `- **Verified CI Run:** \`${result.runId}\` (attempt \`${result.runAttempt ?? ''}\`)`,
+    );
   }
   if (Array.isArray(result.skippedCommits) && result.skippedCommits.length > 0) {
     lines.push('- **Skipped newer commits:**');
     for (const skipped of result.skippedCommits) {
-      lines.push(`  - \`${skipped.sha.slice(0, 7)}\`: \`${skipped.reasonCode}\` — ${sanitizeSingleLine(skipped.reason)}`);
+      lines.push(
+        `  - \`${skipped.sha.slice(0, 7)}\`: \`${skipped.reasonCode}\` — ${sanitizeSingleLine(skipped.reason)}`,
+      );
     }
   }
   lines.push('');
@@ -1972,8 +2029,14 @@ async function runCli(argv) {
     let ci;
     if (opts.ciRunJson) {
       const runDoc = readJsonFile(opts.ciRunJson, '--ci-run-json');
-      const jobsDoc = opts.ciJobsJson ? readJsonFile(opts.ciJobsJson, '--ci-jobs-json') : { jobs: [] };
-      const jobsList = Array.isArray(jobsDoc) ? jobsDoc : Array.isArray(jobsDoc?.jobs) ? jobsDoc.jobs : [];
+      const jobsDoc = opts.ciJobsJson
+        ? readJsonFile(opts.ciJobsJson, '--ci-jobs-json')
+        : { jobs: [] };
+      const jobsList = Array.isArray(jobsDoc)
+        ? jobsDoc
+        : Array.isArray(jobsDoc?.jobs)
+          ? jobsDoc.jobs
+          : [];
       ci = {
         async getWorkflowRun() {
           return runDoc ?? null;
@@ -2007,15 +2070,21 @@ async function runCli(argv) {
       candidateSha: opts.candidateSha,
       runId: opts.runId !== undefined ? parsePositiveIntArg(opts.runId, '--run-id') : undefined,
       runAttempt:
-        opts.runAttempt !== undefined ? parsePositiveIntArg(opts.runAttempt, '--run-attempt') : undefined,
+        opts.runAttempt !== undefined
+          ? parsePositiveIntArg(opts.runAttempt, '--run-attempt')
+          : undefined,
       expectedRepo: opts.githubRepo ?? DEFAULT_REPO,
       expectedWorkflowPath: opts.workflowPath ?? DEFAULT_CI_WORKFLOW_PATH,
       expectedWorkflowName: opts.workflowName ?? DEFAULT_CI_WORKFLOW_NAME,
       expectedWorkflowId:
-        opts.workflowId !== undefined ? parsePositiveIntArg(opts.workflowId, '--workflow-id') : undefined,
+        opts.workflowId !== undefined
+          ? parsePositiveIntArg(opts.workflowId, '--workflow-id')
+          : undefined,
       expectedBranch: opts.expectedBranch ?? DEFAULT_BRANCH,
       maxLookback:
-        opts.maxLookback !== undefined ? parsePositiveIntArg(opts.maxLookback, '--max-lookback') : 30,
+        opts.maxLookback !== undefined
+          ? parsePositiveIntArg(opts.maxLookback, '--max-lookback')
+          : 30,
     });
 
     const ghOut = formatCandidateGitHubOutputs(result);
@@ -2037,7 +2106,10 @@ async function runCli(argv) {
   const candidateRef = opts.candidateSha ?? 'HEAD';
   const candidateSha = git.resolveCommit(candidateRef) ?? normalizeGitSha(candidateRef);
   if (!candidateSha) {
-    throw new PlannerError('INVALID_INPUT', `Unable to resolve candidate commit "${candidateRef}".`);
+    throw new PlannerError(
+      'INVALID_INPUT',
+      `Unable to resolve candidate commit "${candidateRef}".`,
+    );
   }
   if (opts.mainRef) {
     const mainHead = git.resolveCommit(opts.mainRef);
@@ -2121,7 +2193,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     })
     .catch((err) => {
       const prefix = err instanceof PlannerError ? `${err.code}: ` : '';
-      console.error(`plan-mobile-dogfood: ${prefix}${err instanceof Error ? err.message : String(err)}`);
+      console.error(
+        `plan-mobile-dogfood: ${prefix}${err instanceof Error ? err.message : String(err)}`,
+      );
       process.exit(1);
     });
 }

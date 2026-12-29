@@ -90,7 +90,10 @@ export function createCoalescedDriveSnapshotRefresher(
   options: CreateCoalescedDriveSnapshotRefresherOptions,
 ): CoalescedDriveSnapshotRefresher {
   const debounceMs = Math.max(0, Math.floor(options.debounceMs ?? DEFAULT_COALESCE_DEBOUNCE_MS));
-  const maxWaitMs = Math.max(debounceMs, Math.floor(options.maxWaitMs ?? DEFAULT_COALESCE_MAX_WAIT_MS));
+  const maxWaitMs = Math.max(
+    debounceMs,
+    Math.floor(options.maxWaitMs ?? DEFAULT_COALESCE_MAX_WAIT_MS),
+  );
 
   let disposed = false;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -373,7 +376,9 @@ export function createDriveFolderSnapshotPublisher(
     return null;
   }
 
-  async function commitSnapshot(snapshot: SharedDriveFolderSnapshot): Promise<SharedDriveFolderSnapshot> {
+  async function commitSnapshot(
+    snapshot: SharedDriveFolderSnapshot,
+  ): Promise<SharedDriveFolderSnapshot> {
     await options.writeSnapshot(snapshot);
     cached = snapshot;
     return snapshot;
@@ -387,7 +392,10 @@ export function createDriveFolderSnapshotPublisher(
     return false;
   }
 
-  function attachAbortWatchers(flight: ScopeRefreshFlight, signals: ReadonlySet<AbortSignal>): void {
+  function attachAbortWatchers(
+    flight: ScopeRefreshFlight,
+    signals: ReadonlySet<AbortSignal>,
+  ): void {
     for (const sig of signals) {
       if (sig.aborted) continue;
       const onAbort = () => {
@@ -443,7 +451,11 @@ export function createDriveFolderSnapshotPublisher(
       visitedParents.add(key);
 
       let cursor: string | null = null;
-      for (let page = 0; page < MAX_API_PAGES_PER_PARENT && collected.length < limitCap; page += 1) {
+      for (
+        let page = 0;
+        page < MAX_API_PAGES_PER_PARENT && collected.length < limitCap;
+        page += 1
+      ) {
         if (signal.aborted) {
           throw createAbortError();
         }

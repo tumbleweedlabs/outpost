@@ -75,7 +75,9 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
         GET: jest.fn(async (route: string, opts?: { params?: Record<string, unknown> }) => {
           seenRoutes.push(route);
           if (route === '/api/v1/sync/changes') {
-            expect((opts?.params as { query?: { since?: number; pillars?: string } })?.query).toMatchObject({
+            expect(
+              (opts?.params as { query?: { since?: number; pillars?: string } })?.query,
+            ).toMatchObject({
               since: 10,
               pillars: 'mail',
             });
@@ -165,9 +167,9 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
             };
           }
           if (route === '/api/v1/mail/messages/{id}/html') {
-            expect((opts?.params as { query?: { load_remote?: boolean } })?.query?.load_remote).toBe(
-              false,
-            );
+            expect(
+              (opts?.params as { query?: { load_remote?: boolean } })?.query?.load_remote,
+            ).toBe(false);
             return {
               response: new Response(null, { status: 200 }),
               data: {
@@ -579,12 +581,8 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
       expect(await readCachedTaskStagesFromDb(store)).toHaveLength(1);
       expect(await readCachedTaskCountsFromDb(store)).toMatchObject({ today: 1 });
       expect(await readCachedTasksForViewFromDb(store, 'today')).toHaveLength(1);
-      expect(queryClient.getQueryData(TASKS_QUERY_KEYS.detail('tsk_rem_1'))).toEqual(
-        taskResource,
-      );
-      expect(queryClient.getQueryData(TASKS_QUERY_KEYS.detail('T-42'))).toEqual(
-        taskResource,
-      );
+      expect(queryClient.getQueryData(TASKS_QUERY_KEYS.detail('tsk_rem_1'))).toEqual(taskResource);
+      expect(queryClient.getQueryData(TASKS_QUERY_KEYS.detail('T-42'))).toEqual(taskResource);
     } finally {
       queryClient.clear();
       await store.close();
@@ -718,7 +716,9 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
             foregrounded = true;
             return {
               response: new Response(null, { status: 200 }),
-              data: { items: [{ id: 'cal_1', name: 'Personal', color: '#2563eb', read_only: false }] },
+              data: {
+                items: [{ id: 'cal_1', name: 'Personal', color: '#2563eb', read_only: false }],
+              },
             };
           }
           return { response: new Response(null, { status: 200 }), data: { items: [] } };

@@ -14,11 +14,7 @@ import {
   type NotesListRequest,
   type NotesSort,
 } from '../screens/notes/notes-queries';
-import {
-  createDiskFullGuard,
-  isDiskFullError,
-  type DiskFullGuard,
-} from '../storage/bulk-cache';
+import { createDiskFullGuard, isDiskFullError, type DiskFullGuard } from '../storage/bulk-cache';
 import type { CacheStore } from '../storage/cache-db';
 import {
   createOfflineNotesHydrator,
@@ -182,15 +178,16 @@ export async function runNotesBackgroundPrefetch(
       if (queryClient && !signal?.aborted) {
         const listKey = NOTES_QUERY_KEYS.list(listRequest);
         const existing =
-          queryClient.getQueryData<InfiniteData<components['schemas']['NoteList'], string | undefined>>(
-            listKey,
-          );
+          queryClient.getQueryData<
+            InfiniteData<components['schemas']['NoteList'], string | undefined>
+          >(listKey);
         // Never shrink a multi-page list already loaded in memory; only seed/replace page 1.
         if (!existing || existing.pages.length <= 1) {
-          const infiniteData: InfiniteData<components['schemas']['NoteList'], string | undefined> = {
-            pages: [page1],
-            pageParams: [undefined],
-          };
+          const infiniteData: InfiniteData<components['schemas']['NoteList'], string | undefined> =
+            {
+              pages: [page1],
+              pageParams: [undefined],
+            };
           queryClient.setQueryData(listKey, infiniteData);
           if (!(await persistIfRequested(listKey))) {
             return makeResult(true);
@@ -272,7 +269,8 @@ export async function runNotesBackgroundPrefetch(
       const targetNoteIds = (options.targetNoteIds ?? [])
         .map((id) => id.trim())
         .filter((id) => id.length > 0);
-      const shouldHydrateAll = options.hydrateAllBodies ?? (budget === 'full' || budget === 'short');
+      const shouldHydrateAll =
+        options.hydrateAllBodies ?? (budget === 'full' || budget === 'short');
       if (targetNoteIds.length > 0) {
         const refreshed = await hydrator.refreshNoteIds(targetNoteIds, { signal });
         hydratedNoteIds = refreshed.hydratedIds;

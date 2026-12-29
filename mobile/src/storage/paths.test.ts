@@ -114,9 +114,7 @@ describe('mobile storage scoped path layout (ADR-0036)', () => {
 
   it('resolves shared transfer staging, shared metadata, and Android no_backup hand-off roots (ADR-0036)', () => {
     const namespaces = resolveStorageNamespaceRoots(TEST_ROOTS);
-    expect(namespaces.handoffNamespaceDir).toBe(
-      `${TEST_ROOTS.handoffBaseDir}/outpost-handoff`,
-    );
+    expect(namespaces.handoffNamespaceDir).toBe(`${TEST_ROOTS.handoffBaseDir}/outpost-handoff`);
     expect(namespaces.sharedTransferStagingDir).toBe(
       `${TEST_ROOTS.handoffBaseDir}/${SHARED_TRANSFER_STAGING_NAMESPACE}`,
     );
@@ -127,28 +125,34 @@ describe('mobile storage scoped path layout (ADR-0036)', () => {
     expect(
       resolveAndroidNoBackupBaseDir('file:///data/user/0/com.tumbleweedlabs.outpost/files/'),
     ).toBe('file:///data/user/0/com.tumbleweedlabs.outpost/no_backup');
-    expect(
-      resolveAndroidNoBackupBaseDir('/data/user/0/com.tumbleweedlabs.outpost/files'),
-    ).toBe('/data/user/0/com.tumbleweedlabs.outpost/no_backup');
+    expect(resolveAndroidNoBackupBaseDir('/data/user/0/com.tumbleweedlabs.outpost/files')).toBe(
+      '/data/user/0/com.tumbleweedlabs.outpost/no_backup',
+    );
   });
 
   it('detects Android no_backup paths accurately without false positives on files/cache subfolders or traversals', () => {
+    expect(isAndroidNoBackupPath('file:///data/user/0/com.tumbleweedlabs.outpost/no_backup')).toBe(
+      true,
+    );
     expect(
-      isAndroidNoBackupPath('file:///data/user/0/com.tumbleweedlabs.outpost/no_backup'),
+      isAndroidNoBackupPath(
+        'file:///data/user/0/com.tumbleweedlabs.outpost/no_backup/outpost-intake/a.ics',
+      ),
     ).toBe(true);
     expect(
-      isAndroidNoBackupPath('file:///data/user/0/com.tumbleweedlabs.outpost/no_backup/outpost-intake/a.ics'),
+      isAndroidNoBackupPath(
+        '/data/user/0/com.tumbleweedlabs.outpost/no_backup/outpost-handoff/captures/c1.json',
+      ),
     ).toBe(true);
-    expect(
-      isAndroidNoBackupPath('/data/user/0/com.tumbleweedlabs.outpost/no_backup/outpost-handoff/captures/c1.json'),
-    ).toBe(true);
-    expect(
-      isAndroidNoBackupPath('file:///data/app/no_backup/outpost-intake/my%20file.vcf'),
-    ).toBe(true);
+    expect(isAndroidNoBackupPath('file:///data/app/no_backup/outpost-intake/my%20file.vcf')).toBe(
+      true,
+    );
 
     // Must NOT match filesDir / cacheDir paths, substring collisions, non-file schemes, or escapes.
     expect(
-      isAndroidNoBackupPath('file:///data/user/0/com.tumbleweedlabs.outpost/files/outpost-storage/x'),
+      isAndroidNoBackupPath(
+        'file:///data/user/0/com.tumbleweedlabs.outpost/files/outpost-storage/x',
+      ),
     ).toBe(false);
     expect(
       isAndroidNoBackupPath(
@@ -159,16 +163,20 @@ describe('mobile storage scoped path layout (ADR-0036)', () => {
       isAndroidNoBackupPath('file:///data/user/0/com.tumbleweedlabs.outpost/no_backup_other/a.txt'),
     ).toBe(false);
     expect(
-      isAndroidNoBackupPath('file:///data/user/0/com.tumbleweedlabs.outpost/no_backup/../files/cache.db'),
+      isAndroidNoBackupPath(
+        'file:///data/user/0/com.tumbleweedlabs.outpost/no_backup/../files/cache.db',
+      ),
     ).toBe(false);
-    expect(isAndroidNoBackupPath('content://com.android.providers.downloads/no_backup/1')).toBe(false);
+    expect(isAndroidNoBackupPath('content://com.android.providers.downloads/no_backup/1')).toBe(
+      false,
+    );
     expect(isAndroidNoBackupPath('')).toBe(false);
 
     // Explicit noBackupBaseDir confines matching strictly to that base directory.
     const explicitBase = 'file:///data/user/10/com.tumbleweedlabs.outpost/no_backup';
-    expect(
-      isAndroidNoBackupPath(`${explicitBase}/outpost-transfers/a.part`, explicitBase),
-    ).toBe(true);
+    expect(isAndroidNoBackupPath(`${explicitBase}/outpost-transfers/a.part`, explicitBase)).toBe(
+      true,
+    );
     expect(
       isAndroidNoBackupPath(
         'file:///data/user/0/com.tumbleweedlabs.outpost/no_backup/outpost-transfers/a.part',

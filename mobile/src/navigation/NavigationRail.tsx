@@ -95,13 +95,8 @@ export function NavigationRail({
             const Icon = app.icon;
             const tint = highlighted ? colors.accentText : colors.textSecondary;
             const badgeCount =
-              app.id === 'email'
-                ? badges.mailUnread
-                : app.id === 'tasks'
-                  ? badges.tasksDue
-                  : 0;
-            const badgeTarget =
-              app.id === 'email' ? 'mail' : app.id === 'tasks' ? 'tasks' : null;
+              app.id === 'email' ? badges.mailUnread : app.id === 'tasks' ? badges.tasksDue : 0;
+            const badgeTarget = app.id === 'email' ? 'mail' : app.id === 'tasks' ? 'tasks' : null;
             const badge = badgeTarget
               ? formatShellBadge(badgeCount, badges.mode)
               : { kind: 'none' as const };

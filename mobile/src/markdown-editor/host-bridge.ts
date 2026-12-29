@@ -30,9 +30,15 @@ export interface MobileResolvedAttachment extends ResolvedAttachment {
  */
 export interface MarkdownEditorHost {
   /** Live Note search for `[[`, used once the preloaded suggestions run out. */
-  readonly searchNotes?: (query: string, signal: AbortSignal) => Promise<readonly WikilinkSuggestion[]>;
+  readonly searchNotes?: (
+    query: string,
+    signal: AbortSignal,
+  ) => Promise<readonly WikilinkSuggestion[]>;
   /** Live Task search for `[[T-`. */
-  readonly searchTasks?: (query: string, signal: AbortSignal) => Promise<readonly TaskWikilinkCandidate[]>;
+  readonly searchTasks?: (
+    query: string,
+    signal: AbortSignal,
+  ) => Promise<readonly TaskWikilinkCandidate[]>;
   /** Resolves a `[[Note]]` target so the link renders as found or missing. */
   readonly resolveNote?: (target: string, signal: AbortSignal) => Promise<WikilinkResolution>;
   /** Workspace search for `@` Item Links, grouped by kind. */
@@ -56,7 +62,10 @@ export interface MarkdownEditorHost {
     signal: AbortSignal,
   ) => Promise<MobileResolvedAttachment | null>;
   /** Drive image search for `![[` autocomplete. */
-  readonly searchImages?: (query: string, signal: AbortSignal) => Promise<readonly AttachmentImageSuggestion[]>;
+  readonly searchImages?: (
+    query: string,
+    signal: AbortSignal,
+  ) => Promise<readonly AttachmentImageSuggestion[]>;
   /**
    * Native only (never asked for by the web view): looks up a tapped Item
    * Link through `POST /api/v1/notes/resolve-item-link`, so the editor can
@@ -67,25 +76,53 @@ export interface MarkdownEditorHost {
     signal: AbortSignal,
   ) => Promise<components['schemas']['ItemLinkResolution'] | null>;
   /** Markdown source (`![[name]]` or a relative link) for an existing Drive item. */
-  readonly attachmentSourceForItem?: (itemId: string, signal: AbortSignal) => Promise<string | null>;
+  readonly attachmentSourceForItem?: (
+    itemId: string,
+    signal: AbortSignal,
+  ) => Promise<string | null>;
 }
 
 export interface MarkdownHostRequestMap {
-  readonly searchNotes: { readonly req: { readonly query: string }; readonly res: readonly WikilinkSuggestion[] };
-  readonly searchTasks: { readonly req: { readonly query: string }; readonly res: readonly TaskWikilinkCandidate[] };
-  readonly resolveNote: { readonly req: { readonly target: string }; readonly res: WikilinkResolution };
+  readonly searchNotes: {
+    readonly req: { readonly query: string };
+    readonly res: readonly WikilinkSuggestion[];
+  };
+  readonly searchTasks: {
+    readonly req: { readonly query: string };
+    readonly res: readonly TaskWikilinkCandidate[];
+  };
+  readonly resolveNote: {
+    readonly req: { readonly target: string };
+    readonly res: WikilinkResolution;
+  };
   readonly searchItems: {
-    readonly req: { readonly q: string; readonly kinds: readonly ItemLinkKind[]; readonly limit: number };
+    readonly req: {
+      readonly q: string;
+      readonly kinds: readonly ItemLinkKind[];
+      readonly limit: number;
+    };
     readonly res: readonly ItemLinkCandidateGroup[];
   };
-  readonly resolveCanonicalURI: { readonly req: ItemLinkURIParams; readonly res: ItemLinkCanonicalResolution | null };
+  readonly resolveCanonicalURI: {
+    readonly req: ItemLinkURIParams;
+    readonly res: ItemLinkCanonicalResolution | null;
+  };
   readonly resolveNoteWikilinkTarget: {
     readonly req: Pick<ItemLinkCandidate, 'targetID' | 'title' | 'subtitle'>;
     readonly res: string | null;
   };
-  readonly resolveAttachment: { readonly req: AttachmentResolveRequest; readonly res: MobileResolvedAttachment | null };
-  readonly searchImages: { readonly req: { readonly query: string }; readonly res: readonly AttachmentImageSuggestion[] };
-  readonly attachmentSourceForItem: { readonly req: { readonly itemId: string }; readonly res: string | null };
+  readonly resolveAttachment: {
+    readonly req: AttachmentResolveRequest;
+    readonly res: MobileResolvedAttachment | null;
+  };
+  readonly searchImages: {
+    readonly req: { readonly query: string };
+    readonly res: readonly AttachmentImageSuggestion[];
+  };
+  readonly attachmentSourceForItem: {
+    readonly req: { readonly itemId: string };
+    readonly res: string | null;
+  };
 }
 
 export type MarkdownHostRequestKind = keyof MarkdownHostRequestMap;
@@ -105,7 +142,9 @@ export const MARKDOWN_HOST_REQUEST_KINDS: readonly MarkdownHostRequestKind[] = [
 /** Which host services exist, sent to the web view as JSON so it only enables working features. */
 export type MarkdownHostFeatures = Readonly<Record<MarkdownHostRequestKind, boolean>>;
 
-export function markdownHostFeatures(host: MarkdownEditorHost | null | undefined): MarkdownHostFeatures {
+export function markdownHostFeatures(
+  host: MarkdownEditorHost | null | undefined,
+): MarkdownHostFeatures {
   const features = {} as Record<MarkdownHostRequestKind, boolean>;
   for (const kind of MARKDOWN_HOST_REQUEST_KINDS) {
     features[kind] = typeof host?.[kind] === 'function';
@@ -122,7 +161,9 @@ export function parseMarkdownHostFeatures(json: string | undefined): MarkdownHos
     parsed = null;
   }
   for (const kind of MARKDOWN_HOST_REQUEST_KINDS) {
-    features[kind] = Boolean(parsed && typeof parsed === 'object' && (parsed as Record<string, unknown>)[kind] === true);
+    features[kind] = Boolean(
+      parsed && typeof parsed === 'object' && (parsed as Record<string, unknown>)[kind] === true,
+    );
   }
   return features;
 }
@@ -177,14 +218,19 @@ export function createDomHostRequester(
 ): DomHostRequester {
   const timeoutMs = options.timeoutMs ?? DEFAULT_HOST_REQUEST_TIMEOUT_MS;
   const setTimer = options.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
-  const clearTimer = options.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  const clearTimer =
+    options.clearTimer ??
+    ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   let seq = 0;
-  const pending = new Map<string, {
-    resolve: (value: unknown) => void;
-    reject: (error: HostRequestError) => void;
-    timer: unknown;
-    cleanup: () => void;
-  }>();
+  const pending = new Map<
+    string,
+    {
+      resolve: (value: unknown) => void;
+      reject: (error: HostRequestError) => void;
+      timer: unknown;
+      cleanup: () => void;
+    }
+  >();
 
   const settle = (requestId: string) => {
     const entry = pending.get(requestId);
@@ -203,7 +249,10 @@ export function createDomHostRequester(
       return new Promise((resolve, reject) => {
         const onAbort = () => settle(requestId)?.reject(new HostRequestError('aborted'));
         signal?.addEventListener('abort', onAbort);
-        const timer = setTimer(() => settle(requestId)?.reject(new HostRequestError('timeout')), timeoutMs);
+        const timer = setTimer(
+          () => settle(requestId)?.reject(new HostRequestError('timeout')),
+          timeoutMs,
+        );
         pending.set(requestId, {
           resolve: resolve as (value: unknown) => void,
           reject,
@@ -260,15 +309,23 @@ const FAILED_ENVELOPE = JSON.stringify({ ok: false } satisfies HostResponseEnvel
  * older one), and always resolves with a JSON envelope — never throws across
  * the bridge.
  */
-export function createNativeHostResponder(getHost: () => MarkdownEditorHost | null | undefined): NativeHostResponder {
-  const inFlight = new Map<string, { kind: MarkdownHostRequestKind; controller: AbortController }>();
+export function createNativeHostResponder(
+  getHost: () => MarkdownEditorHost | null | undefined,
+): NativeHostResponder {
+  const inFlight = new Map<
+    string,
+    { kind: MarkdownHostRequestKind; controller: AbortController }
+  >();
   const latestByKind = new Map<MarkdownHostRequestKind, string>();
 
   return {
     async answer(requestId, kind, payloadJson) {
-      if (!(MARKDOWN_HOST_REQUEST_KINDS as readonly string[]).includes(kind)) return FAILED_ENVELOPE;
+      if (!(MARKDOWN_HOST_REQUEST_KINDS as readonly string[]).includes(kind))
+        return FAILED_ENVELOPE;
       const typedKind = kind as MarkdownHostRequestKind;
-      const service = getHost()?.[typedKind] as ((payload: unknown, signal: AbortSignal) => Promise<unknown>) | undefined;
+      const service = getHost()?.[typedKind] as
+        | ((payload: unknown, signal: AbortSignal) => Promise<unknown>)
+        | undefined;
       if (typeof service !== 'function') return FAILED_ENVELOPE;
       let payload: unknown;
       try {

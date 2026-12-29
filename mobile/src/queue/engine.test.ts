@@ -2,16 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import type {
-  AuthSessionState,
-  RefreshTokenResult,
-  TerminalWipeEvent,
-} from '../core/contracts';
-import {
-  CacheProjectionError,
-  openMobileStorage,
-  type StorageRootPaths,
-} from '../storage';
+import type { AuthSessionState, RefreshTokenResult, TerminalWipeEvent } from '../core/contracts';
+import { CacheProjectionError, openMobileStorage, type StorageRootPaths } from '../storage';
 import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
@@ -700,9 +692,7 @@ describe('PendingChangesEngine', () => {
       expect(after426.counts.total).toBe(1);
       expect(after426.items[0]?.id).toBe('chg_net');
       expect(after426.items[0]?.status).toBe('pending');
-      expect(appTooOldEvents).toEqual([
-        { minMobileProtocolRevision: 4 },
-      ]);
+      expect(appTooOldEvents).toEqual([{ minMobileProtocolRevision: 4 }]);
       expect(wipeEvents).toEqual([]);
     } finally {
       await engine.stop();
@@ -1003,9 +993,7 @@ describe('PendingChangesEngine', () => {
       expect(snap.engineState).toBe('paused_app_too_old');
       expect(snap.counts.total).toBe(1);
       expect(snap.items[0]?.status).toBe('pending');
-      expect(appTooOldEvents).toEqual([
-        { minMobileProtocolRevision: 5, serverVersion: '2.1.0' },
-      ]);
+      expect(appTooOldEvents).toEqual([{ minMobileProtocolRevision: 5, serverVersion: '2.1.0' }]);
       expect(wipeEvents).toEqual([]);
     } finally {
       await engine.stop();
@@ -1029,7 +1017,12 @@ describe('PendingChangesEngine', () => {
           return { kind: 'succeeded' };
         }
         if (ctx.record.payload.kind === 'conflict') {
-          return { kind: 'conflict', statusCode: 412, code: 'version_conflict', message: 'Conflict' };
+          return {
+            kind: 'conflict',
+            statusCode: 412,
+            code: 'version_conflict',
+            message: 'Conflict',
+          };
         }
         if (ctx.record.payload.kind === 'failed') {
           return { kind: 'permanent_failed', statusCode: 400, code: 'bad_request', message: 'Bad' };

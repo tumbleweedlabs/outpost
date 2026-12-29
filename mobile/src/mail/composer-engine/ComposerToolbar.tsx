@@ -25,29 +25,15 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { useState } from 'react';
-import {
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
-import {
-  KeyboardStickyView,
-  useKeyboardState,
-} from 'react-native-keyboard-controller';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardStickyView, useKeyboardState } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useResponsiveLayout } from '@/layout';
 import { HairlineDivider } from '@/surfaces';
 import { useTheme } from '@/theme';
 
-import type {
-  ComposerFormatCommand,
-  ComposerToolbarState,
-  SelectedComposerImage,
-} from './types';
+import type { ComposerFormatCommand, ComposerToolbarState, SelectedComposerImage } from './types';
 
 export const COMPOSER_TOOLBAR_HEIGHT = 44;
 export const COMPOSER_TOOLBAR_COMPACT_HEIGHT = 40;
@@ -335,8 +321,7 @@ export function ComposerToolbar({
                     styles.styleChip,
                     {
                       borderRadius: radii.sm,
-                      backgroundColor:
-                        active || pressed ? colors.selectionBg : colors.bgSubtle,
+                      backgroundColor: active || pressed ? colors.selectionBg : colors.bgSubtle,
                       borderColor: active ? colors.selectionBorder : colors.borderHairline,
                     },
                   ]}
@@ -373,8 +358,7 @@ export function ComposerToolbar({
                     styles.iconChip,
                     {
                       borderRadius: radii.sm,
-                      backgroundColor:
-                        active || pressed ? colors.selectionBg : 'transparent',
+                      backgroundColor: active || pressed ? colors.selectionBg : 'transparent',
                     },
                   ]}
                 >
@@ -523,11 +507,7 @@ export function ComposerToolbar({
               {imageDims ? (
                 <Text
                   testID="composer-image-dimensions"
-                  style={[
-                    typography.caption,
-                    styles.dimReadout,
-                    { color: colors.textSecondary },
-                  ]}
+                  style={[typography.caption, styles.dimReadout, { color: colors.textSecondary }]}
                 >
                   {imageDims.height !== null
                     ? `${imageDims.width}×${imageDims.height}`
@@ -601,7 +581,9 @@ export function ComposerToolbar({
                   },
                 ]}
               >
-                <Text style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}>
+                <Text
+                  style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}
+                >
                   Done
                 </Text>
               </Pressable>
@@ -743,11 +725,7 @@ export function ComposerToolbar({
                   },
                 ]}
               >
-                <ListIndentIncrease
-                  size={iconSize}
-                  color={colors.textPrimary}
-                  strokeWidth={1.9}
-                />
+                <ListIndentIncrease size={iconSize} color={colors.textPrimary} strokeWidth={1.9} />
               </Pressable>
 
               {/* Outdent */}
@@ -769,11 +747,7 @@ export function ComposerToolbar({
                   },
                 ]}
               >
-                <ListIndentDecrease
-                  size={iconSize}
-                  color={colors.textPrimary}
-                  strokeWidth={1.9}
-                />
+                <ListIndentDecrease size={iconSize} color={colors.textPrimary} strokeWidth={1.9} />
               </Pressable>
 
               {/* Link */}
@@ -800,9 +774,7 @@ export function ComposerToolbar({
                     minHeight: buttonSize,
                     borderRadius: radii.sm,
                     backgroundColor:
-                      toolbarState.link || linkOpen || pressed
-                        ? colors.selectionBg
-                        : 'transparent',
+                      toolbarState.link || linkOpen || pressed ? colors.selectionBg : 'transparent',
                   },
                 ]}
               >

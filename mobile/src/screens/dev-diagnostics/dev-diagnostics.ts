@@ -21,14 +21,11 @@ export interface DevDiagnosticsGateOptions {
  */
 export function isDevDiagnosticsEnabled(options: DevDiagnosticsGateOptions = {}): boolean {
   const isDevFlag =
-    options.isDev !== undefined
-      ? options.isDev
-      : typeof __DEV__ === 'boolean' && __DEV__;
+    options.isDev !== undefined ? options.isDev : typeof __DEV__ === 'boolean' && __DEV__;
   if (isDevFlag) {
     return true;
   }
-  const variant =
-    options.variant !== undefined ? options.variant : getRuntimeIdentityVariant();
+  const variant = options.variant !== undefined ? options.variant : getRuntimeIdentityVariant();
   return variant === 'development';
 }
 

@@ -16,8 +16,12 @@ const GiB = 1024 * MiB;
 describe('drive-transfer-policy', () => {
   it('routes <=5 MiB to simple upload (capped by capabilities.limits.max_simple_upload_bytes) and >5 MiB to tus', () => {
     expect(planDriveUpload({ byteSize: 0, network: 'wifi' }).tier).toBe('simple');
-    expect(planDriveUpload({ byteSize: DEFAULT_SIMPLE_UPLOAD_MAX_BYTES, network: 'wifi' }).tier).toBe('simple');
-    expect(planDriveUpload({ byteSize: DEFAULT_SIMPLE_UPLOAD_MAX_BYTES + 1, network: 'wifi' }).tier).toBe('tus');
+    expect(
+      planDriveUpload({ byteSize: DEFAULT_SIMPLE_UPLOAD_MAX_BYTES, network: 'wifi' }).tier,
+    ).toBe('simple');
+    expect(
+      planDriveUpload({ byteSize: DEFAULT_SIMPLE_UPLOAD_MAX_BYTES + 1, network: 'wifi' }).tier,
+    ).toBe('tus');
 
     // Server cap lower than 5 MiB caps simple upload size too.
     expect(
@@ -125,13 +129,25 @@ describe('drive-transfer-policy', () => {
   });
 
   it('requires confirmation whenever a folder summary totals >= 1 GiB', () => {
-    expect(shouldConfirmFolderOffline({ file_count: 10, folder_count: 2, total_bytes: GiB - 1 })).toBe(false);
-    expect(shouldConfirmFolderOffline({ file_count: 10, folder_count: 2, total_bytes: AVAILABLE_OFFLINE_CONFIRM_BYTES })).toBe(true);
-    expect(shouldConfirmFolderOffline({ file_count: 100, folder_count: 5, total_bytes: 2 * GiB })).toBe(true);
+    expect(
+      shouldConfirmFolderOffline({ file_count: 10, folder_count: 2, total_bytes: GiB - 1 }),
+    ).toBe(false);
+    expect(
+      shouldConfirmFolderOffline({
+        file_count: 10,
+        folder_count: 2,
+        total_bytes: AVAILABLE_OFFLINE_CONFIRM_BYTES,
+      }),
+    ).toBe(true);
+    expect(
+      shouldConfirmFolderOffline({ file_count: 100, folder_count: 5, total_bytes: 2 * GiB }),
+    ).toBe(true);
   });
 
   it('builds safe, deterministic offline relative paths without traversal segments', () => {
-    expect(buildOfflineLocalRelPath('itm_123', 'Report Final.pdf')).toBe('itm_123/Report Final.pdf');
+    expect(buildOfflineLocalRelPath('itm_123', 'Report Final.pdf')).toBe(
+      'itm_123/Report Final.pdf',
+    );
     expect(buildOfflineLocalRelPath('itm_123', '../etc/passwd')).toBe('itm_123/passwd');
     expect(buildOfflineLocalRelPath('itm_123', '..')).toBe('itm_123/file');
   });

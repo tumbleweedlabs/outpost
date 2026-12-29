@@ -5,11 +5,20 @@ import path from 'node:path';
 import { createOutpostClient } from '@outpost/api-client';
 
 import { NOTE_PENDING_ACTIONS } from '@/queue/notes-replay-rules';
-import { createNotesQueueHarness, json, type NotesQueueHarness } from '@/queue/notes-queue-test-harness';
+import {
+  createNotesQueueHarness,
+  json,
+  type NotesQueueHarness,
+} from '@/queue/notes-queue-test-harness';
 import { openCacheDatabase } from '@/storage/cache-db';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import { getOfflineNoteText, upsertNotesOfflineText } from '@/storage/search-index';
-import type { SyncEngineEvent, SyncEngineEventListener, SyncEngineListener, SyncEngineSnapshot } from '@/sync';
+import type {
+  SyncEngineEvent,
+  SyncEngineEventListener,
+  SyncEngineListener,
+  SyncEngineSnapshot,
+} from '@/sync';
 
 import {
   createMobileNoteRefreshSubscribe,
@@ -54,15 +63,32 @@ function createFakeServer() {
     size_bytes: note.content.length,
   });
 
-  function handle(method: string, path: string, body: unknown, ifMatch: string | null, idempotencyKey: string | null): Response {
+  function handle(
+    method: string,
+    path: string,
+    body: unknown,
+    ifMatch: string | null,
+    idempotencyKey: string | null,
+  ): Response {
     calls.push({ method, path, body, ifMatch });
     if (path === '/api/v1/notes' && method === 'POST') {
-      const input = body as { name?: string; content?: string; parent_id?: string; template_id?: string };
+      const input = body as {
+        name?: string;
+        content?: string;
+        parent_id?: string;
+        template_id?: string;
+      };
       // Idempotent like the real server: a replayed key returns the same Note.
-      const existing = idempotencyKey ? [...notes.values()].find((n) => n.id === `nte_idem_${idempotencyKey}`) : null;
+      const existing = idempotencyKey
+        ? [...notes.values()].find((n) => n.id === `nte_idem_${idempotencyKey}`)
+        : null;
       if (existing) return json(doc(existing), 201);
       created += 1;
-      const title = input.name ? input.name.replace(/\.md$/, '') : created === 1 ? 'Untitled' : `Untitled ${created}`;
+      const title = input.name
+        ? input.name.replace(/\.md$/, '')
+        : created === 1
+          ? 'Untitled'
+          : `Untitled ${created}`;
       const note: FakeNote = {
         id: idempotencyKey ? `nte_idem_${idempotencyKey}` : `nte_new${created}`,
         title,
@@ -75,7 +101,9 @@ function createFakeServer() {
     }
     const templateMatch = /^\/api\/v1\/notes\/([^/]+)\/template$/.exec(path);
     if (templateMatch && method === 'POST') {
-      return json({ content: `## Agenda (${(body as { template_id: string }).template_id})\n- [ ] ` });
+      return json({
+        content: `## Agenda (${(body as { template_id: string }).template_id})\n- [ ] `,
+      });
     }
     const match = /^\/api\/v1\/notes\/([^/]+)$/.exec(path);
     const note = match ? notes.get(match[1]!) : undefined;
@@ -198,7 +226,8 @@ describe('note editor controller', () => {
   });
 
   afterEach(async () => {
-    for (const controller of controllers.splice(0)) await controller.dispose().catch(() => undefined);
+    for (const controller of controllers.splice(0))
+      await controller.dispose().catch(() => undefined);
     await harness.cleanup();
   });
 
@@ -225,7 +254,9 @@ describe('note editor controller', () => {
     expect(shownNoteTitle('Untitled plans')).toBe('Untitled plans');
     expect(findTemplateCommand('one\n/template\nthree')).toEqual({ from: 4, to: 13 });
     expect(findTemplateCommand('see /template inline')).toBeNull();
-    expect(replaceTemplateCommand('Intro\n/Template\nEnd', '## Agenda\n- [ ] \n')).toBe('Intro\n## Agenda\n- [ ] \nEnd');
+    expect(replaceTemplateCommand('Intro\n/Template\nEnd', '## Agenda\n- [ ] \n')).toBe(
+      'Intro\n## Agenda\n- [ ] \nEnd',
+    );
   });
 
   it('creates nothing for + New until the first character, then creates in the active folder and autosaves', async () => {
@@ -241,7 +272,9 @@ describe('note editor controller', () => {
 
     controller.setContent('M');
     await until(() => controller.getSnapshot().phase === 'ready', 'new note created and loaded');
-    const post = server.calls.find((call) => call.method === 'POST' && call.path === '/api/v1/notes')!;
+    const post = server.calls.find(
+      (call) => call.method === 'POST' && call.path === '/api/v1/notes',
+    )!;
     expect(post.body).toEqual({ parent_id: 'itm_work', content: 'M', auto_number: true });
     expect(created).toEqual([controller.getSnapshot().serverNoteId]);
     expect(controller.getSnapshot().title).toBe('');
@@ -264,7 +297,10 @@ describe('note editor controller', () => {
     expect(controller.getSnapshot().draft).toBe('Weekly notes');
 
     const flushed = controller.flush();
-    await until(() => [...server.notes.values()][0]!.content === 'Weekly notes', 'typed body saved');
+    await until(
+      () => [...server.notes.values()][0]!.content === 'Weekly notes',
+      'typed body saved',
+    );
     await flushed;
     expect(controller.getSnapshot()).toMatchObject({ phase: 'ready', draft: 'Weekly notes' });
     // The server's empty copy was never pushed into the editor over the typed text.
@@ -277,10 +313,16 @@ describe('note editor controller', () => {
     expect(controller.getSnapshot().phase).toBe('creating');
     controller.setContent('First line');
     await controller.dispose();
-    const posted = server.calls.find((call) => call.method === 'POST' && call.path === '/api/v1/notes')!;
+    const posted = server.calls.find(
+      (call) => call.method === 'POST' && call.path === '/api/v1/notes',
+    )!;
     expect(posted.body).toMatchObject({ content: 'F' });
-    const saves = (await harness.engine.refreshSnapshot()).items.filter((item) => item.action === 'notes.note.save');
-    expect(saves.map((item) => (item.payload as { content: string }).content)).toEqual(['First line']);
+    const saves = (await harness.engine.refreshSnapshot()).items.filter(
+      (item) => item.action === 'notes.note.save',
+    );
+    expect(saves.map((item) => (item.payload as { content: string }).content)).toEqual([
+      'First line',
+    ]);
   });
 
   it('queues the typed body durably when the editor closes before a new Note has loaded', async () => {
@@ -289,8 +331,12 @@ describe('note editor controller', () => {
     await until(() => controller.getSnapshot().mode === 'live', 'new note created');
     controller.setContent('Typed, then closed');
     await controller.dispose();
-    const saves = (await harness.engine.refreshSnapshot()).items.filter((item) => item.action === 'notes.note.save');
-    expect(saves.map((item) => (item.payload as { content: string }).content)).toEqual(['Typed, then closed']);
+    const saves = (await harness.engine.refreshSnapshot()).items.filter(
+      (item) => item.action === 'notes.note.save',
+    );
+    expect(saves.map((item) => (item.payload as { content: string }).content)).toEqual([
+      'Typed, then closed',
+    ]);
   });
 
   it('names a + New Note from the title only when the title is committed, and Return then blur renames once', async () => {
@@ -303,7 +349,10 @@ describe('note editor controller', () => {
     expect(server.calls.filter((call) => call.method === 'PATCH')).toHaveLength(0);
 
     // Return commits and the title field's blur commits the same text right after.
-    const [first, second] = await Promise.all([controller.commitTitle('Weekly'), controller.commitTitle('Weekly')]);
+    const [first, second] = await Promise.all([
+      controller.commitTitle('Weekly'),
+      controller.commitTitle('Weekly'),
+    ]);
     expect(first).toBe(true);
     expect(second).toBe(true);
     const patches = server.calls.filter((call) => call.method === 'PATCH');
@@ -329,7 +378,12 @@ describe('note editor controller', () => {
   });
 
   it('opens a two-version compare on 412 and Overwrite saves against the latest version', async () => {
-    const note = server.seed({ id: 'nte_plan', title: 'Plan', content: 'Original', parentId: 'itm_root' });
+    const note = server.seed({
+      id: 'nte_plan',
+      title: 'Plan',
+      content: 'Original',
+      parentId: 'itm_root',
+    });
     const controller = make();
     await until(() => controller.getSnapshot().phase === 'ready', 'note loaded');
 
@@ -350,12 +404,19 @@ describe('note editor controller', () => {
 
     await controller.overwrite();
     await until(() => note.content === 'Edited on the phone', 'overwrite lands');
-    expect(server.calls.filter((call) => call.method === 'PUT').at(-1)!.ifMatch).toBe('"nte_plan-v2"');
+    expect(server.calls.filter((call) => call.method === 'PUT').at(-1)!.ifMatch).toBe(
+      '"nte_plan-v2"',
+    );
     expect(controller.getSnapshot().conflict).toBeNull();
   });
 
   it('Save as Conflict Copy keeps the draft as a new Note and reloads the latest', async () => {
-    const note = server.seed({ id: 'nte_plan', title: 'Plan', content: 'Original', parentId: 'itm_root' });
+    const note = server.seed({
+      id: 'nte_plan',
+      title: 'Plan',
+      content: 'Original',
+      parentId: 'itm_root',
+    });
     const controller = make();
     await until(() => controller.getSnapshot().phase === 'ready', 'note loaded');
     note.content = 'Theirs';
@@ -373,7 +434,12 @@ describe('note editor controller', () => {
   });
 
   it('queues offline edits durably (one save per pause), then goes live after they land', async () => {
-    const note = server.seed({ id: 'nte_plan', title: 'Plan', content: 'Original', parentId: 'itm_root' });
+    const note = server.seed({
+      id: 'nte_plan',
+      title: 'Plan',
+      content: 'Original',
+      parentId: 'itm_root',
+    });
     const controller = make();
     await until(() => controller.getSnapshot().phase === 'ready', 'note loaded');
 
@@ -389,7 +455,9 @@ describe('note editor controller', () => {
       () =>
         harness.engine
           .getSnapshot()
-          .items.some((item) => (item.payload as { content?: string }).content === 'Offline 1 and 2'),
+          .items.some(
+            (item) => (item.payload as { content?: string }).content === 'Offline 1 and 2',
+          ),
       'second edit queued',
     );
     const saves = harness.engine
@@ -398,14 +466,21 @@ describe('note editor controller', () => {
     expect(saves).toHaveLength(1);
     expect(saves[0]!.ifMatch).toBe('"nte_plan-v1"');
     expect(saves[0]!.payload).toEqual(
-      expect.objectContaining({ serverNoteId: 'nte_plan', content: 'Offline 1 and 2', baseContent: 'Original' }),
+      expect.objectContaining({
+        serverNoteId: 'nte_plan',
+        content: 'Offline 1 and 2',
+        baseContent: 'Original',
+      }),
     );
 
     // Online again: the queue lands first, then the live session takes over.
     server.setOffline(false);
     controller.setOffline(false);
     await harness.engine.flush({ ignoreBackoff: true });
-    await until(() => controller.getSnapshot().mode === 'live', 'went live after the queue drained');
+    await until(
+      () => controller.getSnapshot().mode === 'live',
+      'went live after the queue drained',
+    );
     await until(() => controller.getSnapshot().phase === 'ready', 'live session ready');
     expect(note.content).toBe('Offline 1 and 2');
     expect(controller.getSnapshot().conflict).toBeNull();
@@ -473,7 +548,10 @@ describe('note editor controller', () => {
         getNote: async (id: string, signal?: AbortSignal) => {
           getStarted = true;
           await getGate;
-          const res = await server.apiClient.GET('/api/v1/notes/{id}', { signal, params: { path: { id } } });
+          const res = await server.apiClient.GET('/api/v1/notes/{id}', {
+            signal,
+            params: { path: { id } },
+          });
           return res.data!;
         },
         saveNote: async (id: string, content: string, etag: string) => {
@@ -481,7 +559,11 @@ describe('note editor controller', () => {
             params: { path: { id }, header: { 'If-Match': etag } },
             body: { content },
           });
-          if (!res.response.ok || !res.data) throw Object.assign(new Error('conflict'), { status: res.response.status, code: 'version_conflict' });
+          if (!res.response.ok || !res.data)
+            throw Object.assign(new Error('conflict'), {
+              status: res.response.status,
+              code: 'version_conflict',
+            });
           return res.data;
         },
         renameNote: async (id: string, name: string, etag?: string) => {
@@ -518,7 +600,10 @@ describe('note editor controller', () => {
       expect(afterOpen?.lastOpenedMs).toBe(fixedNow.getTime());
 
       // User types on Line 1 BEFORE the network GET returns.
-      controller.setContent('Line 1 (phone) #local\nLine 2\nLine 3', controller.getSnapshot().source.revision);
+      controller.setContent(
+        'Line 1 (phone) #local\nLine 2\nLine 3',
+        controller.getSnapshot().source.revision,
+      );
       timers.fire();
       await until(() => getStarted, 'background GET started');
 
@@ -529,7 +614,9 @@ describe('note editor controller', () => {
         'merged save lands on server',
       );
       expect(controller.getSnapshot().conflict).toBeNull();
-      expect(controller.getSnapshot().draft).toBe('Line 1 (phone) #local\nLine 2\nLine 3 (web) #remote');
+      expect(controller.getSnapshot().draft).toBe(
+        'Line 1 (phone) #local\nLine 2\nLine 3 (web) #remote',
+      );
 
       // Live save wrote straight through to cache.db, preserving pinned & last_opened_ms and updating tags.
       const afterSave = await getOfflineNoteText(cacheStore, 'nte_plan');
@@ -590,7 +677,10 @@ describe('note editor controller', () => {
       const baseTransport = {
         getNote: async (id: string, signal?: AbortSignal) => {
           await getGate;
-          const res = await server.apiClient.GET('/api/v1/notes/{id}', { signal, params: { path: { id } } });
+          const res = await server.apiClient.GET('/api/v1/notes/{id}', {
+            signal,
+            params: { path: { id } },
+          });
           return res.data!;
         },
         saveNote: async () => {
@@ -613,7 +703,10 @@ describe('note editor controller', () => {
       controller.setContent('Line 1 (phone)\nLine 2', controller.getSnapshot().source.revision);
       releaseGet?.();
 
-      await until(() => controller.getSnapshot().conflict !== null, 'overlapping edit opens conflict');
+      await until(
+        () => controller.getSnapshot().conflict !== null,
+        'overlapping edit opens conflict',
+      );
       expect(controller.getSnapshot().conflict).toEqual({
         latest: 'Line 1 (web)\nLine 2',
         draft: 'Line 1 (phone)\nLine 2',
@@ -663,13 +756,21 @@ describe('note editor controller', () => {
     await until(() => controller.getSnapshot().phase === 'ready', 'initial note loaded');
 
     // Local user edits Line 1 while remote device edits Line 3 and emits SSE item.changed.
-    controller.setContent('Line 1 (phone)\nLine 2\nLine 3', controller.getSnapshot().source.revision);
+    controller.setContent(
+      'Line 1 (phone)\nLine 2\nLine 3',
+      controller.getSnapshot().source.revision,
+    );
     serverNote.content = 'Line 1\nLine 2\nLine 3 (web)';
     serverNote.version += 1;
 
     const ev: SyncEngineEvent = {
       event: 'item.changed',
-      data: JSON.stringify({ pillar: 'drive', resource_type: 'item', resource_id: 'nte_plan', op: 'upsert' }),
+      data: JSON.stringify({
+        pillar: 'drive',
+        resource_type: 'item',
+        resource_id: 'nte_plan',
+        op: 'upsert',
+      }),
       payload: { pillar: 'drive', resource_type: 'item', resource_id: 'nte_plan', op: 'upsert' },
     };
     for (const listener of eventListeners) listener(ev);
@@ -774,7 +875,10 @@ describe('note editor controller', () => {
       const baseTransport = {
         getNote: async (id: string, signal?: AbortSignal) => {
           await getGate;
-          const res = await server.apiClient.GET('/api/v1/notes/{id}', { signal, params: { path: { id } } });
+          const res = await server.apiClient.GET('/api/v1/notes/{id}', {
+            signal,
+            params: { path: { id } },
+          });
           return res.data!;
         },
         saveNote: async (id: string, content: string, etag: string) => {
@@ -783,7 +887,10 @@ describe('note editor controller', () => {
             body: { content },
           });
           if (!res.response.ok || !res.data) {
-            throw Object.assign(new Error('conflict'), { status: res.response.status, code: 'version_conflict' });
+            throw Object.assign(new Error('conflict'), {
+              status: res.response.status,
+              code: 'version_conflict',
+            });
           }
           return res.data;
         },
@@ -893,7 +1000,9 @@ describe('note editor controller', () => {
       await harness.engine.flush({ ignoreBackoff: true });
       await until(() => controller.getSnapshot().mode === 'live', 'went live after drain');
       await until(
-        () => controller.getSnapshot().draft === 'Line 1 (phone-1)\nLine 2 (web)\nLine 3\nLine 4 (phone-3)',
+        () =>
+          controller.getSnapshot().draft ===
+          'Line 1 (phone-1)\nLine 2 (web)\nLine 3\nLine 4 (phone-3)',
         'live session loaded merged server text',
       );
 

@@ -125,11 +125,7 @@ export async function readCachedTaskCountsFromDb(
   if (stored && typeof stored === 'object' && 'data' in stored && stored.data) {
     return stored.data;
   }
-  if (
-    stored &&
-    typeof stored === 'object' &&
-    ('today_count' in stored || 'today' in stored)
-  ) {
+  if (stored && typeof stored === 'object' && ('today_count' in stored || 'today' in stored)) {
     return stored as TaskCountsResource;
   }
   return null;
@@ -155,9 +151,9 @@ export async function readCachedTaskTagsFromDb(
     return [];
   }
   const stored = await cacheStore
-    .getValue<{ readonly items?: readonly TaskTagCountResource[] } | readonly TaskTagCountResource[]>(
-      TASKS_CACHED_TAGS_KEY,
-    )
+    .getValue<
+      { readonly items?: readonly TaskTagCountResource[] } | readonly TaskTagCountResource[]
+    >(TASKS_CACHED_TAGS_KEY)
     .catch(() => null);
   if (Array.isArray(stored)) {
     return stored;
@@ -543,13 +539,9 @@ export async function fetchTasksForView(
       options.backgroundCacheWrite,
       async () => {
         if (tagFilter.length === 0) {
-          await writeCachedTasksForViewToDb(
-            cacheStore,
-            options.view,
-            options.timezone,
-            items,
-            { diskFullGuard: options.diskFullGuard },
-          );
+          await writeCachedTasksForViewToDb(cacheStore, options.view, options.timezone, items, {
+            diskFullGuard: options.diskFullGuard,
+          });
         } else if (
           items.length > 0 &&
           !options.diskFullGuard?.isDiskFull() &&
@@ -633,12 +625,9 @@ export async function fetchPagedTasksPage(
       options.backgroundCacheWrite,
       async () => {
         if (options.view === 'archive' && !options.cursor) {
-          await writeCachedArchivedTasksPage1ToDb(
-            cacheStore,
-            options.timezone,
-            normalizedPage,
-            { diskFullGuard: options.diskFullGuard },
-          );
+          await writeCachedArchivedTasksPage1ToDb(cacheStore, options.timezone, normalizedPage, {
+            diskFullGuard: options.diskFullGuard,
+          });
         } else if (
           options.view === 'archive' &&
           items.length > 0 &&
@@ -780,10 +769,7 @@ function collectMatchingTasksInArray(
       continue;
     }
     visitedRefs.add(task);
-    if (
-      task.id.toLowerCase() === needle ||
-      (task.ref ?? '').toLowerCase() === needle
-    ) {
+    if (task.id.toLowerCase() === needle || (task.ref ?? '').toLowerCase() === needle) {
       matches.push(task);
     }
     if (Array.isArray(task.subtasks) && task.subtasks.length > 0) {

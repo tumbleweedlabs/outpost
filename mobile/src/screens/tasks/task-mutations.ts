@@ -77,11 +77,7 @@ export function optimisticallyMoveTaskInListCore(
         if (idx >= 0) {
           return {
             ...parent,
-            subtasks: [
-              ...remainingSubs.slice(0, idx),
-              sub,
-              ...remainingSubs.slice(idx),
-            ],
+            subtasks: [...remainingSubs.slice(0, idx), sub, ...remainingSubs.slice(idx)],
           };
         }
       }
@@ -90,11 +86,7 @@ export function optimisticallyMoveTaskInListCore(
         if (idx >= 0) {
           return {
             ...parent,
-            subtasks: [
-              ...remainingSubs.slice(0, idx + 1),
-              sub,
-              ...remainingSubs.slice(idx + 1),
-            ],
+            subtasks: [...remainingSubs.slice(0, idx + 1), sub, ...remainingSubs.slice(idx + 1)],
           };
         }
       }
@@ -159,15 +151,9 @@ export function optimisticallyMoveTaskInListCore(
     }
   }
   if (crossStage) {
-    const firstInStage = remaining.findIndex(
-      (t) => !t.parent_id && t.column_id === targetColumnId,
-    );
+    const firstInStage = remaining.findIndex((t) => !t.parent_id && t.column_id === targetColumnId);
     if (firstInStage >= 0) {
-      return [
-        ...remaining.slice(0, firstInStage),
-        updated,
-        ...remaining.slice(firstInStage),
-      ];
+      return [...remaining.slice(0, firstInStage), updated, ...remaining.slice(firstInStage)];
     }
     return [updated, ...remaining];
   }
@@ -329,9 +315,7 @@ export function resolveDoneStageId(queryClient: QueryClient): string | undefined
 export function buildTaskQueueTargetId(
   taskId: string,
 ): { readonly localTaskId: string } | { readonly serverTaskId: string } {
-  return isLocalTaskId(taskId)
-    ? { localTaskId: taskId }
-    : { serverTaskId: taskId };
+  return isLocalTaskId(taskId) ? { localTaskId: taskId } : { serverTaskId: taskId };
 }
 
 export async function executeTaskComplete(
@@ -341,8 +325,7 @@ export async function executeTaskComplete(
     readonly nowIso?: string;
   },
 ): Promise<TaskMutationOutcome<CompleteTaskResource>> {
-  const { apiClient, queueEngine, stagingStore, isOffline, task, timezone, queryClient } =
-    input;
+  const { apiClient, queueEngine, stagingStore, isOffline, task, timezone, queryClient } = input;
   const doneStageId = resolveDoneStageId(queryClient);
   const completedAt = input.nowIso ?? new Date().toISOString();
 
@@ -503,9 +486,7 @@ export async function executeTaskUncomplete(
             ...(task.etag ? { 'If-Match': task.etag } : {}),
           },
         },
-        body: restoreSubtaskIds?.length
-          ? { restore_subtask_ids: [...restoreSubtaskIds] }
-          : {},
+        body: restoreSubtaskIds?.length ? { restore_subtask_ids: [...restoreSubtaskIds] } : {},
       }),
     );
     patchTaskAcrossListCaches(queryClient, task.id, (prev) => ({
@@ -794,9 +775,7 @@ export async function executeTaskMove(
       expectedCompletionCount: task.completion_count,
       expectedLastCompletedAt: task.last_completed_at ?? null,
       timezone,
-      displayLabel: parentId
-        ? `Make "${task.title}" a subtask`
-        : `Move "${task.title}"`,
+      displayLabel: parentId ? `Make "${task.title}" a subtask` : `Move "${task.title}"`,
     });
     if (!alreadyOptimisticallyApplied) {
       applyOptimisticMove();
@@ -959,8 +938,7 @@ export async function executeTaskCreate(
       queryClient.setQueriesData<readonly TaskResource[]>(
         {
           queryKey: TASKS_QUERY_KEYS.linkedMultiRoot(kind),
-          predicate: (query) =>
-            doesMultiLinkedQueryContainTarget(query.queryKey, kind, targetId),
+          predicate: (query) => doesMultiLinkedQueryContainTarget(query.queryKey, kind, targetId),
         },
         (prev) => {
           if (!prev) return prev;
@@ -978,9 +956,7 @@ export async function executeTaskCreate(
     const resolvedColumnId = resolveInboxOrFirstStageId();
     const res = await enqueueTaskCreate(queueEngine, stagingStore, {
       idempotencyKey,
-      ...(parentId && isLocalTaskId(parentId)
-        ? { localParentTaskId: parentId }
-        : {}),
+      ...(parentId && isLocalTaskId(parentId) ? { localParentTaskId: parentId } : {}),
       task: {
         title: trimmedTitle,
         ...(description ? { description } : {}),
@@ -998,9 +974,7 @@ export async function executeTaskCreate(
         ...(waitingOn && waitingOn.length > 0 ? { waiting_on: waitingOn } : {}),
       },
       timezone,
-      displayLabel: parentId
-        ? `Add subtask "${trimmedTitle}"`
-        : `Create "${trimmedTitle}"`,
+      displayLabel: parentId ? `Add subtask "${trimmedTitle}"` : `Create "${trimmedTitle}"`,
     });
     const ts = nowIso ?? new Date().toISOString();
     const followLead =
@@ -1009,9 +983,7 @@ export async function executeTaskCreate(
         : undefined;
     const computedStartDate =
       startDate ??
-      (dueDate && followLead !== undefined
-        ? addCivilDays(dueDate, -followLead)
-        : undefined);
+      (dueDate && followLead !== undefined ? addCivilDays(dueDate, -followLead) : undefined);
     const optimisticTask: TaskResource = {
       id: res.localTaskId,
       task_number: 0,
@@ -1031,9 +1003,7 @@ export async function executeTaskCreate(
             follow: {
               kind: follow.kind,
               ...(typeof follow.event_id === 'string' ? { event_id: follow.event_id } : {}),
-              ...(typeof follow.contact_id === 'string'
-                ? { contact_id: follow.contact_id }
-                : {}),
+              ...(typeof follow.contact_id === 'string' ? { contact_id: follow.contact_id } : {}),
               ...(followLead !== undefined ? { show_days_before: followLead } : {}),
             },
           }

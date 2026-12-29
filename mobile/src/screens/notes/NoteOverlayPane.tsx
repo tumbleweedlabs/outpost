@@ -12,11 +12,7 @@ import {
   getCachedActiveShareCount,
   type TrashImpactWarning,
 } from '@/shares';
-import {
-  getOfflineNoteText,
-  type CacheStore,
-  type DurableNotesStagingStore,
-} from '@/storage';
+import { getOfflineNoteText, type CacheStore, type DurableNotesStagingStore } from '@/storage';
 import { ConfirmSheet, showToast } from '@/surfaces';
 
 import {
@@ -71,7 +67,9 @@ function findPinnedInNotesQueryCache(
       continue;
     }
     const obj = data as {
-      readonly pages?: readonly { readonly items?: readonly { readonly id?: string; readonly pinned?: boolean }[] | null }[];
+      readonly pages?: readonly {
+        readonly items?: readonly { readonly id?: string; readonly pinned?: boolean }[] | null;
+      }[];
       readonly items?: readonly { readonly id?: string; readonly pinned?: boolean }[] | null;
     };
     if (Array.isArray(obj.items)) {
@@ -124,9 +122,7 @@ export function NoteOverlayPane({
   const stagingStore =
     stagingProp !== undefined ? stagingProp : (mobileRuntime?.notesStagingStore ?? null);
   const isOffline =
-    isOfflineProp !== undefined
-      ? isOfflineProp
-      : coreRuntime?.reachability.status === 'offline';
+    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
   const live = !isOffline && apiClient !== null;
 
   const [localPinnedOverride, setLocalPinnedOverride] = useState<boolean | undefined>(undefined);

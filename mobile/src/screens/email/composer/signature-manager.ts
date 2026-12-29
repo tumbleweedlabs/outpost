@@ -2,11 +2,7 @@ import {
   reassembleSignatureDiv,
   stripSignatureDiv,
 } from '../../../mail/composer-engine/signature-html';
-import {
-  PLAIN_SIGNATURE_SEPARATOR,
-  htmlToPlainText,
-  plainTextToHtml,
-} from './html-text';
+import { PLAIN_SIGNATURE_SEPARATOR, htmlToPlainText, plainTextToHtml } from './html-text';
 import type { MailIdentityResource, MailSignatureResource } from './types';
 
 export interface SignatureContent {
@@ -137,7 +133,12 @@ export function swapSignatureOnIdentityChangeHtml(input: {
 }): IdentitySignatureSwapResult {
   const { currentSignatureHtml, currentSignatureId, oldDefault, nextDefault } = input;
 
-  if (oldDefault && nextDefault && oldDefault.id === nextDefault.id && oldDefault.html === nextDefault.html) {
+  if (
+    oldDefault &&
+    nextDefault &&
+    oldDefault.id === nextDefault.id &&
+    oldDefault.html === nextDefault.html
+  ) {
     return {
       swapped: false,
       signatureHtml: currentSignatureHtml,
@@ -154,7 +155,8 @@ export function swapSignatureOnIdentityChangeHtml(input: {
       };
     }
     const isUntouched =
-      canonicalizeSignatureHtml(currentSignatureHtml) === canonicalizeSignatureHtml(oldDefault.html);
+      canonicalizeSignatureHtml(currentSignatureHtml) ===
+      canonicalizeSignatureHtml(oldDefault.html);
     if (!isUntouched) {
       return {
         swapped: false,
@@ -274,7 +276,12 @@ export function swapSignatureOnIdentityChangeText(
   oldDefault: SignatureContent | undefined,
   nextDefault: SignatureContent | undefined,
 ): string {
-  if (oldDefault && nextDefault && oldDefault.id === nextDefault.id && oldDefault.text === nextDefault.text) {
+  if (
+    oldDefault &&
+    nextDefault &&
+    oldDefault.id === nextDefault.id &&
+    oldDefault.text === nextDefault.text
+  ) {
     return bodyText;
   }
   const lines = bodyText.replace(/\r\n?/gu, '\n').split('\n');

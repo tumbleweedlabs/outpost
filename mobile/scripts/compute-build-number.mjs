@@ -29,9 +29,7 @@ export function parseChannel(raw, source = '--channel') {
 
   const trimmed = raw.trim();
   if (!Object.prototype.hasOwnProperty.call(CHANNEL_PARITY, trimmed)) {
-    throw new Error(
-      `Invalid ${source} "${raw}": expected "dogfood" or "release".`,
-    );
+    throw new Error(`Invalid ${source} "${raw}": expected "dogfood" or "release".`);
   }
 
   return trimmed;
@@ -39,9 +37,7 @@ export function parseChannel(raw, source = '--channel') {
 
 export function parseBuildNumber(raw, source = 'OUTPOST_MOBILE_BUILD_NUMBER') {
   if (typeof raw !== 'string' && typeof raw !== 'number') {
-    throw new Error(
-      `Invalid ${source}: expected a positive integer <= ${MAX_BUILD_NUMBER}.`,
-    );
+    throw new Error(`Invalid ${source}: expected a positive integer <= ${MAX_BUILD_NUMBER}.`);
   }
 
   const trimmed = String(raw).trim();
@@ -87,9 +83,7 @@ export function computeBuildNumber({
   env = process.env,
 } = {}) {
   const hasExplicitChannel = channel !== undefined;
-  const resolvedChannel = hasExplicitChannel
-    ? parseChannel(channel, 'channel')
-    : DEFAULT_CHANNEL;
+  const resolvedChannel = hasExplicitChannel ? parseChannel(channel, 'channel') : DEFAULT_CHANNEL;
   const parity = CHANNEL_PARITY[resolvedChannel];
   const resolvedFloor = parseMinBuildNumber(minBuildNumber, 'minBuildNumber');
 
@@ -118,16 +112,13 @@ export function computeBuildNumber({
   if (elapsedSeconds < 0) {
     const date = new Date(nowMs);
     const label = Number.isNaN(date.getTime()) ? String(nowMs) : date.toISOString();
-    throw new Error(
-      `Timestamp ${label} is before Outpost build epoch 2025-01-01T00:00:00.000Z.`,
-    );
+    throw new Error(`Timestamp ${label} is before Outpost build epoch 2025-01-01T00:00:00.000Z.`);
   }
 
   let buildNumber = BUILD_NUMBER_BASE + elapsedSeconds * 2 + parity;
   if (resolvedFloor !== null && buildNumber <= resolvedFloor) {
     const firstAboveFloor = resolvedFloor + 1;
-    buildNumber =
-      firstAboveFloor % 2 === parity ? firstAboveFloor : firstAboveFloor + 1;
+    buildNumber = firstAboveFloor % 2 === parity ? firstAboveFloor : firstAboveFloor + 1;
   }
 
   if (!Number.isSafeInteger(buildNumber) || buildNumber > MAX_BUILD_NUMBER) {
@@ -174,7 +165,11 @@ function parseCliArgs(args) {
         throw new Error('Duplicate argument: --channel');
       }
       if (arg === '--channel') {
-        if (i + 1 >= args.length || args[i + 1].trim().length === 0 || args[i + 1].startsWith('-')) {
+        if (
+          i + 1 >= args.length ||
+          args[i + 1].trim().length === 0 ||
+          args[i + 1].startsWith('-')
+        ) {
           throw new Error('Missing value for --channel');
         }
         channel = args[i + 1];

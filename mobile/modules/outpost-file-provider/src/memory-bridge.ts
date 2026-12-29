@@ -69,9 +69,7 @@ export function createMemoryFileProviderBridge(
       return [...domains.values()].map((d) => ({ ...d }));
     },
 
-    async signalEnumerator(
-      sigOptions: SignalFileProviderEnumeratorOptions = {},
-    ): Promise<boolean> {
+    async signalEnumerator(sigOptions: SignalFileProviderEnumeratorOptions = {}): Promise<boolean> {
       const domainId = sigOptions.domainId?.trim() || DEFAULT_FILE_PROVIDER_DOMAIN_ID;
       if (!domains.has(domainId)) {
         return false;

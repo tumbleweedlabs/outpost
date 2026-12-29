@@ -75,13 +75,21 @@ describe('Notes list actions on a Note still only on this device', () => {
     expect(pins[0]!.payload).toMatchObject({ localNoteId, pinned: true });
     expect(pins[0]!.payload).not.toHaveProperty('serverNoteId');
 
-    const outcome = await trashNotes(ctx, [note], { confirmedShares: true, cachedActiveShareCounts: new Map() });
+    const outcome = await trashNotes(ctx, [note], {
+      confirmedShares: true,
+      cachedActiveShareCounts: new Map(),
+    });
     expect(outcome.kind).toBe('queued');
     expect(onlineRequests).toEqual([]);
   });
 
   it('duplicates a note online by copying its content with auto_number and Idempotency-Key', async () => {
-    const requests: { method: string; path: string; body: unknown; idempotencyKey: string | null }[] = [];
+    const requests: {
+      method: string;
+      path: string;
+      body: unknown;
+      idempotencyKey: string | null;
+    }[] = [];
     const onlineCtx: NotesMutationContext = {
       ...ctx,
       apiClient: createOutpostClient({
@@ -172,11 +180,19 @@ describe('Notes list actions on a Note still only on this device', () => {
       }),
     };
 
-    const onlineRes = await renameNote(onlineCtx, listItem('nte_plan', 'Launch plan'), 'Q1 Roadmap');
+    const onlineRes = await renameNote(
+      onlineCtx,
+      listItem('nte_plan', 'Launch plan'),
+      'Q1 Roadmap',
+    );
     expect(onlineRes).toEqual({ changed: true, queued: false, title: 'Q1 Roadmap' });
     expect(patched).toEqual([{ path: '/api/v1/notes/nte_plan', body: { name: 'Q1 Roadmap.md' } }]);
 
-    const unchangedRes = await renameNote(onlineCtx, listItem('nte_plan', 'Launch plan'), 'Launch plan');
+    const unchangedRes = await renameNote(
+      onlineCtx,
+      listItem('nte_plan', 'Launch plan'),
+      'Launch plan',
+    );
     expect(unchangedRes).toEqual({ changed: false, queued: false, title: 'Launch plan' });
     expect(patched).toHaveLength(1);
 

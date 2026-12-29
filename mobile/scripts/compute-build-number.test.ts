@@ -143,9 +143,9 @@ describe('mobile/scripts/compute-build-number.mjs', () => {
     expect(computeBuildNumber({ nowMs: maxReleaseMs, channel: 'release', env: {} })).toBe(
       2_099_999_999,
     );
-    expect(() =>
-      computeBuildNumber({ nowMs: maxDogfoodMs, channel: 'release', env: {} }),
-    ).toThrow(/2100000000/);
+    expect(() => computeBuildNumber({ nowMs: maxDogfoodMs, channel: 'release', env: {} })).toThrow(
+      /2100000000/,
+    );
     expect(() =>
       computeBuildNumber({ nowMs: maxDogfoodMs + 1000, channel: 'dogfood', env: {} }),
     ).toThrow(/2100000000/);

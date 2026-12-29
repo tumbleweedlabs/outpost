@@ -255,11 +255,7 @@ describe('AlphabetRail', () => {
 
     await render(
       <ThemeProvider initialMode="light">
-        <AlphabetRail
-          sections={sections}
-          activeLetter="A"
-          onSelectLetter={onSelectLetter}
-        />
+        <AlphabetRail sections={sections} activeLetter="A" onSelectLetter={onSelectLetter} />
       </ThemeProvider>,
     );
 
@@ -299,7 +295,13 @@ describe('ContactsBulkBar', () => {
   const books = [personal, team, corp];
   const groupsByBook: Record<string, GroupSummary[]> = {
     ab_personal: [
-      { id: 'grp_vip', address_book_id: 'ab_personal', name: 'Close Friends', etag: '"g1"', member_count: 2 },
+      {
+        id: 'grp_vip',
+        address_book_id: 'ab_personal',
+        name: 'Close Friends',
+        etag: '"g1"',
+        member_count: 2,
+      },
     ],
     ab_team: [],
     ab_corp: [],
@@ -348,7 +350,9 @@ describe('ContactsBulkBar', () => {
 
     // Move and Delete are disabled on the primary bar because selection includes a read-only book.
     expect(screen.getByTestId('contacts-bulk-move').props.accessibilityState?.disabled).toBe(true);
-    expect(screen.getByTestId('contacts-bulk-delete').props.accessibilityState?.disabled).toBe(true);
+    expect(screen.getByTestId('contacts-bulk-delete').props.accessibilityState?.disabled).toBe(
+      true,
+    );
     expect(screen.getByText(MIXED_BOOK_GROUP_DISABLED_REASON)).toBeTruthy();
 
     // Open overflow sheet: Copy is always enabled, Group is disabled with mixed-book explanation, no Merge.
@@ -356,9 +360,9 @@ describe('ContactsBulkBar', () => {
     expect(screen.queryByText(/merge/i)).toBeNull();
     const copyBtn = screen.getByTestId('contacts-bulk-copy');
     expect(copyBtn.props.accessibilityState?.disabled).toBe(false);
-    expect(screen.getByTestId('contacts-bulk-add-to-group').props.accessibilityState?.disabled).toBe(
-      true,
-    );
+    expect(
+      screen.getByTestId('contacts-bulk-add-to-group').props.accessibilityState?.disabled,
+    ).toBe(true);
 
     // Opening Copy picker ActionSheet shows writable books only (not Corp Directory).
     await fireEvent.press(copyBtn);
@@ -738,9 +742,9 @@ describe('ContactsDrawerContent', () => {
           'This permanently deletes this address book, its groups, and all of its contacts. This cannot be undone.',
         ),
       ).toBeTruthy();
-      expect(screen.getByTestId('drawer-book-delete-confirm-confirm').props.accessibilityLabel).toBe(
-        'Delete permanently',
-      );
+      expect(
+        screen.getByTestId('drawer-book-delete-confirm-confirm').props.accessibilityLabel,
+      ).toBe('Delete permanently');
       await fireEvent.press(screen.getByTestId('drawer-book-delete-confirm-cancel'));
 
       // With address_book_trash: Move to Trash menu item and 30-day recoverable Trash copy via ConfirmSheet.
@@ -921,7 +925,14 @@ function createFakeContactsServer(options?: {
     return {
       ok: status >= 200 && status < 300,
       status,
-      statusText: status === 200 ? 'OK' : status === 201 ? 'Created' : status === 204 ? 'No Content' : 'Error',
+      statusText:
+        status === 200
+          ? 'OK'
+          : status === 201
+            ? 'Created'
+            : status === 204
+              ? 'No Content'
+              : 'Error',
       headers: new Headers({ 'content-type': 'application/json' }),
       json: async () => payload,
       text: async () => (payload === undefined ? '' : JSON.stringify(payload)),
@@ -930,8 +941,10 @@ function createFakeContactsServer(options?: {
 
   function sortItems(list: readonly ContactSummary[], sort: string): ContactSummary[] {
     return [...list].sort((a, b) => {
-      const aKey = sort === 'last' ? `${a.last_name} ${a.first_name}` : `${a.first_name} ${a.last_name}`;
-      const bKey = sort === 'last' ? `${b.last_name} ${b.first_name}` : `${b.first_name} ${b.last_name}`;
+      const aKey =
+        sort === 'last' ? `${a.last_name} ${a.first_name}` : `${a.first_name} ${a.last_name}`;
+      const bKey =
+        sort === 'last' ? `${b.last_name} ${b.first_name}` : `${b.first_name} ${b.last_name}`;
       return aKey.localeCompare(bKey);
     });
   }
@@ -958,14 +971,22 @@ function createFakeContactsServer(options?: {
   }
 
   const fakeFetch: typeof fetch = async (input, init) => {
-    const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const rawUrl =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     const url = new URL(rawUrl);
-    const method = (init?.method ?? (typeof input !== 'string' && !(input instanceof URL) ? input.method : 'GET') ?? 'GET').toUpperCase();
+    const method = (
+      init?.method ??
+      (typeof input !== 'string' && !(input instanceof URL) ? input.method : 'GET') ??
+      'GET'
+    ).toUpperCase();
     const rawBody =
       typeof init?.body === 'string'
         ? init.body
         : typeof input !== 'string' && !(input instanceof URL)
-          ? await input.clone().text().catch(() => '')
+          ? await input
+              .clone()
+              .text()
+              .catch(() => '')
           : '';
     let parsedBody: unknown = undefined;
     if (rawBody) {
@@ -976,7 +997,9 @@ function createFakeContactsServer(options?: {
       }
     }
     const headerMap: Record<string, string> = {};
-    const rawHeaders = init?.headers ?? (typeof input !== 'string' && !(input instanceof URL) ? input.headers : undefined);
+    const rawHeaders =
+      init?.headers ??
+      (typeof input !== 'string' && !(input instanceof URL) ? input.headers : undefined);
     if (rawHeaders instanceof Headers) {
       rawHeaders.forEach((v, k) => {
         headerMap[k.toLowerCase()] = v;
@@ -1023,7 +1046,11 @@ function createFakeContactsServer(options?: {
       const body = parsedBody as { name?: string; color?: string };
       books = books.map((b) =>
         b.id === bookId
-          ? { ...b, ...(body.name ? { name: body.name } : {}), ...(body.color ? { color: body.color } : {}) }
+          ? {
+              ...b,
+              ...(body.name ? { name: body.name } : {}),
+              ...(body.color ? { color: body.color } : {}),
+            }
           : b,
       );
       const updated = books.find((b) => b.id === bookId);
@@ -1084,7 +1111,9 @@ function createFakeContactsServer(options?: {
     }
 
     // GET /api/v1/address-books/{id}/contacts/index
-    const bookIndexMatch = /^\/api\/v1\/address-books\/([^/]+)\/contacts\/index$/.exec(url.pathname);
+    const bookIndexMatch = /^\/api\/v1\/address-books\/([^/]+)\/contacts\/index$/.exec(
+      url.pathname,
+    );
     if (method === 'GET' && bookIndexMatch) {
       const bookId = bookIndexMatch[1]!;
       const sort = url.searchParams.get('sort') ?? 'first';
@@ -1266,9 +1295,9 @@ describe('ContactsScreen end-to-end directory integration', () => {
       // Hydrated contacts are indexed into SQLite FTS5 cache.db.
       await waitFor(async () => {
         const hits = await searchContactsOffline(cacheStore, 'Ada');
-        expect(hits.some((h) => h.contactId === 'cnt_ada' && h.addressBookId === 'ab_personal')).toBe(
-          true,
-        );
+        expect(
+          hits.some((h) => h.contactId === 'cnt_ada' && h.addressBookId === 'ab_personal'),
+        ).toBe(true);
       });
 
       // A–Z # rail jump to 'Z' (beyond page 1) fetches with start_cursor + fires haptic tick, revealing read-only contact Zoe with lock icon.
@@ -1295,9 +1324,7 @@ describe('ContactsScreen end-to-end directory integration', () => {
         expect(
           server.requests.some(
             (r) =>
-              r.method === 'GET' &&
-              r.path === '/api/v1/contacts' &&
-              r.search.includes('sort=last'),
+              r.method === 'GET' && r.path === '/api/v1/contacts' && r.search.includes('sort=last'),
           ),
         ).toBe(true);
       });
@@ -1419,9 +1446,7 @@ describe('ContactsScreen end-to-end directory integration', () => {
         expect(pending).not.toBeNull();
         expect(pending?.seed.source).toBe('contacts-group');
         expect(pending?.seed.bcc).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({ email: 'ada@example.com' }),
-          ]),
+          expect.arrayContaining([expect.objectContaining({ email: 'ada@example.com' })]),
         );
       });
 
@@ -1441,13 +1466,10 @@ describe('ContactsScreen end-to-end directory integration', () => {
       await waitFor(() => {
         const copyFromPersonal = server.requests.find(
           (r) =>
-            r.method === 'POST' &&
-            r.path === '/api/v1/address-books/ab_personal/contacts/bulk',
+            r.method === 'POST' && r.path === '/api/v1/address-books/ab_personal/contacts/bulk',
         );
         const copyFromCorp = server.requests.find(
-          (r) =>
-            r.method === 'POST' &&
-            r.path === '/api/v1/address-books/ab_corp/contacts/bulk',
+          (r) => r.method === 'POST' && r.path === '/api/v1/address-books/ab_corp/contacts/bulk',
         );
         expect(copyFromPersonal?.body).toEqual({
           action: 'copy',
@@ -1584,47 +1606,44 @@ describe('ContactsScreen end-to-end directory integration', () => {
     ['hybrid', 'dark'],
     ['flat', 'light'],
     ['flat', 'dark'],
-  ])(
-    'renders tablet 2-pane framing cleanly for %s surface in %s mode',
-    async (_surface, mode) => {
-      const metrics = mockViewport(1024, 768);
-      const server = createFakeContactsServer();
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  ])('renders tablet 2-pane framing cleanly for %s surface in %s mode', async (_surface, mode) => {
+    const metrics = mockViewport(1024, 768);
+    const server = createFakeContactsServer();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+
+    const view = await render(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <QueryClientProvider client={queryClient}>
+          <ThemeProvider initialMode={mode}>
+            <ContactsScreen
+              apiClient={server.apiClient}
+              capabilities={[
+                MOBILE_CAPABILITIES.UNIFIED_CONTACTS,
+                MOBILE_CAPABILITIES.ADDRESS_BOOK_COLORS,
+              ]}
+              instanceUrl="https://outpost.example.test"
+            />
+          </ThemeProvider>
+        </QueryClientProvider>
+      </SafeAreaProvider>,
+    );
+
+    try {
+      await waitFor(() => {
+        expect(screen.getByTestId('contacts-two-pane-list-pane')).toBeTruthy();
+        expect(screen.getByTestId('contacts-two-pane-detail-pane')).toBeTruthy();
+        expect(screen.getByText('Ada Lovelace')).toBeTruthy();
       });
 
-      const view = await render(
-        <SafeAreaProvider initialMetrics={metrics}>
-          <QueryClientProvider client={queryClient}>
-            <ThemeProvider initialMode={mode}>
-              <ContactsScreen
-                apiClient={server.apiClient}
-                capabilities={[
-                  MOBILE_CAPABILITIES.UNIFIED_CONTACTS,
-                  MOBILE_CAPABILITIES.ADDRESS_BOOK_COLORS,
-                ]}
-                instanceUrl="https://outpost.example.test"
-              />
-            </ThemeProvider>
-          </QueryClientProvider>
-        </SafeAreaProvider>,
-      );
-
-      try {
-        await waitFor(() => {
-          expect(screen.getByTestId('contacts-two-pane-list-pane')).toBeTruthy();
-          expect(screen.getByTestId('contacts-two-pane-detail-pane')).toBeTruthy();
-          expect(screen.getByText('Ada Lovelace')).toBeTruthy();
-        });
-
-        // Persistent drawer is docked open at >=1024pt.
-        expect(screen.getByTestId('contacts-app-drawer-panel')).toBeTruthy();
-      } finally {
-        await view.unmount();
-        queryClient.clear();
-      }
-    },
-  );
+      // Persistent drawer is docked open at >=1024pt.
+      expect(screen.getByTestId('contacts-app-drawer-panel')).toBeTruthy();
+    } finally {
+      await view.unmount();
+      queryClient.clear();
+    }
+  });
 
   it('renders contact.photo_url in ContactsListPane directory rows via PersonAvatar with initials fallback', async () => {
     const book = makeBook({ id: 'ab_personal', name: 'Personal' });
@@ -1896,8 +1915,20 @@ describe('ContactsScreen end-to-end directory integration', () => {
 
     const books = [makeBook({ id: 'ab_personal', name: 'Personal', writable: true })];
     let serverContacts = [
-      makeContact({ id: 'cnt_ada', address_book_id: 'ab_personal', display_name: 'Ada Lovelace', etag: '"e1"' }),
-      makeContact({ id: 'cnt_bob', address_book_id: 'ab_personal', display_name: 'Bob Smith', first_name: 'Bob', last_name: 'Smith', etag: '"e2"' }),
+      makeContact({
+        id: 'cnt_ada',
+        address_book_id: 'ab_personal',
+        display_name: 'Ada Lovelace',
+        etag: '"e1"',
+      }),
+      makeContact({
+        id: 'cnt_bob',
+        address_book_id: 'ab_personal',
+        display_name: 'Bob Smith',
+        first_name: 'Bob',
+        last_name: 'Smith',
+        etag: '"e2"',
+      }),
     ];
 
     let holdNextListFetch = false;
@@ -1927,10 +1958,10 @@ describe('ContactsScreen end-to-end directory integration', () => {
         );
       }
       if (url.pathname === '/api/v1/address-books/ab_personal/contacts/index') {
-        return new Response(
-          JSON.stringify({ total_count: serverContacts.length, sections: [] }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ total_count: serverContacts.length, sections: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       if (url.pathname === '/api/v1/address-books/ab_personal/groups') {
         return new Response(JSON.stringify({ items: [], has_more: false, next_cursor: null }), {
@@ -1938,7 +1969,10 @@ describe('ContactsScreen end-to-end directory integration', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.pathname === '/api/v1/sync/connections' || url.pathname === '/api/v1/contacts/trash') {
+      if (
+        url.pathname === '/api/v1/sync/connections' ||
+        url.pathname === '/api/v1/contacts/trash'
+      ) {
         return new Response(
           JSON.stringify({ items: [], retention_days: 30, has_more: false, next_cursor: null }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -2197,7 +2231,3 @@ describe('ContactsScreen end-to-end directory integration', () => {
     }
   });
 });
-
-
-
-

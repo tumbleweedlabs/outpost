@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   Image,
   StyleSheet,
@@ -89,7 +96,12 @@ function decodeBase64ToBytes(encoded: string): Uint8Array | null {
     const ch3 = clean[i + 3];
     const c2 = ch2 === '=' || ch2 === undefined ? -1 : BASE64_ALPHABET.indexOf(ch2);
     const c3 = ch3 === '=' || ch3 === undefined ? -1 : BASE64_ALPHABET.indexOf(ch3);
-    if (c0 < 0 || c1 < 0 || (ch2 !== '=' && ch2 !== undefined && c2 < 0) || (ch3 !== '=' && ch3 !== undefined && c3 < 0)) {
+    if (
+      c0 < 0 ||
+      c1 < 0 ||
+      (ch2 !== '=' && ch2 !== undefined && c2 < 0) ||
+      (ch3 !== '=' && ch3 !== undefined && c3 < 0)
+    ) {
       return null;
     }
     const triple = (c0 << 18) | (c1 << 12) | ((c2 >= 0 ? c2 : 0) << 6) | (c3 >= 0 ? c3 : 0);
@@ -189,7 +201,10 @@ function hasDrawableSvgContent(node: {
 }
 
 function isLatin1Declared(bytes: Uint8Array, rawContentType?: string | null): boolean {
-  if (rawContentType && /charset\s*=\s*["']?(?:iso-?8859-1|latin-?1|windows-1252)\b/i.test(rawContentType)) {
+  if (
+    rawContentType &&
+    /charset\s*=\s*["']?(?:iso-?8859-1|latin-?1|windows-1252)\b/i.test(rawContentType)
+  ) {
     return true;
   }
   // Inspect ASCII prefix for <?xml ... encoding="iso-8859-1"?> (e.g. apple.com BIMI logos).
@@ -250,10 +265,7 @@ export function sanitizeSvgXml(rawXml: string): string | null {
   // Strip inline event handlers (onload=..., onclick=..., etc.) and javascript: hrefs.
   xml = xml
     .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(
-      /\s+(?:xlink:)?href\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi,
-      '',
-    )
+    .replace(/\s+(?:xlink:)?href\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, '')
     .trim();
 
   if (!/^<svg\b/i.test(xml)) {
@@ -463,11 +475,11 @@ export function useAuthorizedImageUri(options: UseAuthorizedImageUriOptions): {
   const automaticCacheDir =
     options.automaticCacheDir !== undefined
       ? options.automaticCacheDir
-      : mobileRuntime?.storage?.layout.automaticCacheDir ?? null;
+      : (mobileRuntime?.storage?.layout.automaticCacheDir ?? null);
   const automaticFileCache =
     options.automaticFileCache !== undefined
       ? options.automaticFileCache
-      : mobileRuntime?.automaticFileCache ?? null;
+      : (mobileRuntime?.automaticFileCache ?? null);
   const runtimeApiFetch = mobileRuntime?.apiFetch ?? null;
   const usedRuntimeApiFetch = !options.fetchImpl && Boolean(runtimeApiFetch);
   const fetchFn = options.fetchImpl ?? runtimeApiFetch ?? globalThis.fetch;
@@ -492,17 +504,15 @@ export function useAuthorizedImageUri(options: UseAuthorizedImageUriOptions): {
     };
   }, [target]);
 
-  const cachedEntry = target?.requiresAuth
-    ? getBoundedAuthorizedImageCache(target.url)
-    : undefined;
+  const cachedEntry = target?.requiresAuth ? getBoundedAuthorizedImageCache(target.url) : undefined;
 
   const needsAsyncAuthFetch = Boolean(
     target &&
-      target.requiresAuth &&
-      !cachedEntry &&
-      getAccessToken &&
-      typeof fetchFn === 'function' &&
-      /^https?:\/\//iu.test(target.url),
+    target.requiresAuth &&
+    !cachedEntry &&
+    getAccessToken &&
+    typeof fetchFn === 'function' &&
+    /^https?:\/\//iu.test(target.url),
   );
 
   const [state, setState] = useState<{
@@ -559,7 +569,11 @@ export function useAuthorizedImageUri(options: UseAuthorizedImageUriOptions): {
             const cachedBytes = await automaticFileCache
               .readBytes(diskCacheKey, { touch: false })
               .catch(() => null);
-            if (!cachedBytes || cachedBytes.byteLength === 0 || cachedBytes.byteLength > MAX_SVG_BYTES) {
+            if (
+              !cachedBytes ||
+              cachedBytes.byteLength === 0 ||
+              cachedBytes.byteLength > MAX_SVG_BYTES
+            ) {
               return null;
             }
             const sanitized = sanitizeSvgXml(decodeSvgBytes(cachedBytes, touched.mimeType));
@@ -635,8 +649,7 @@ export function useAuthorizedImageUri(options: UseAuthorizedImageUriOptions): {
             return null;
           }
           const rawContentType = res.headers.get('content-type');
-          const contentType =
-            rawContentType?.split(';')[0]?.trim().toLowerCase() || 'image/jpeg';
+          const contentType = rawContentType?.split(';')[0]?.trim().toLowerCase() || 'image/jpeg';
           const buffer = await res.arrayBuffer();
           const bytes = new Uint8Array(buffer);
           if (bytes.byteLength === 0) {

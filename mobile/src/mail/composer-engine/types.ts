@@ -64,10 +64,7 @@ export const INITIAL_COMPOSER_TOOLBAR_STATE: ComposerToolbarState = {
   isFocused: false,
 };
 
-export function areToolbarStatesEqual(
-  a: ComposerToolbarState,
-  b: ComposerToolbarState,
-): boolean {
+export function areToolbarStatesEqual(a: ComposerToolbarState, b: ComposerToolbarState): boolean {
   return (
     a.bold === b.bold &&
     a.italic === b.italic &&

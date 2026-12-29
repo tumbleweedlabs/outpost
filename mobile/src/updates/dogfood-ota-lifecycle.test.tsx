@@ -22,10 +22,7 @@ import {
   createNodeStorageFilesystem,
   createNodeTextFileStore,
 } from '../storage/node-sqlite-adapter';
-import {
-  useDogfoodOtaSnapshot,
-  type DogfoodOtaUpdatesAdapter,
-} from './index';
+import { useDogfoodOtaSnapshot, type DogfoodOtaUpdatesAdapter } from './index';
 
 const INITIAL_METRICS = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
@@ -135,13 +132,11 @@ describe('RootProviders dogfood OTA lifecycle wiring', () => {
           isRollBackToEmbedded: false,
           reason: undefined,
         }),
-      fetchUpdateAsync: jest.fn(
-        async (): Promise<Updates.UpdateFetchResult> => ({
-          isNew: true,
-          manifest,
-          isRollBackToEmbedded: false,
-        }),
-      ),
+      fetchUpdateAsync: jest.fn(async (): Promise<Updates.UpdateFetchResult> => ({
+        isNew: true,
+        manifest,
+        isRollBackToEmbedded: false,
+      })),
       reloadAsync: jest.fn(async () => undefined),
     };
 

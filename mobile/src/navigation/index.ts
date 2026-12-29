@@ -229,10 +229,7 @@ export {
   type RequestedSettingsSectionId,
 } from './settings-section-bus';
 export { ShellHeader, type ShellHeaderProps } from './ShellHeader';
-export {
-  ShellHeaderNewButton,
-  type ShellHeaderNewButtonProps,
-} from './ShellHeaderNewButton';
+export { ShellHeaderNewButton, type ShellHeaderNewButtonProps } from './ShellHeaderNewButton';
 export {
   ShellHeaderPicker,
   type ShellHeaderPickerOption,

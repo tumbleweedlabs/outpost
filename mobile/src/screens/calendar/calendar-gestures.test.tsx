@@ -73,10 +73,7 @@ import {
   type ProjectedEventItem,
   type ProjectedTaskItem,
 } from './calendar-projection';
-import {
-  CALENDAR_QUERY_KEYS,
-  resetCalendarViewPreferences,
-} from './calendar-queries';
+import { CALENDAR_QUERY_KEYS, resetCalendarViewPreferences } from './calendar-queries';
 
 type CalendarEventDocument = components['schemas']['CalendarEventDocument'];
 
@@ -87,9 +84,9 @@ interface MockGesture {
 }
 
 const getMockGesture = (testId: string): MockGesture | undefined =>
-  (RNGH as unknown as { __getMockGestureByTestId: (id: string) => MockGesture | undefined }).__getMockGestureByTestId(
-    testId,
-  );
+  (
+    RNGH as unknown as { __getMockGestureByTestId: (id: string) => MockGesture | undefined }
+  ).__getMockGestureByTestId(testId);
 
 const clearMockGestures = (): void => {
   (RNGH as unknown as { __clearMockGestures: () => void }).__clearMockGestures();
@@ -98,7 +95,10 @@ const clearMockGestures = (): void => {
 async function firePan2D(
   testId: string,
   steps: {
-    readonly updates?: readonly { readonly translationX?: number; readonly translationY?: number }[];
+    readonly updates?: readonly {
+      readonly translationX?: number;
+      readonly translationY?: number;
+    }[];
     readonly end: { readonly translationX?: number; readonly translationY?: number };
     readonly success?: boolean;
     readonly onDuringDrag?: () => void;
@@ -888,7 +888,11 @@ interface MockCalendarApiOptions {
   readonly events?: readonly CalendarEventResource[];
   readonly eventDocs?: Readonly<Record<string, CalendarEventDocument>>;
   readonly tasks?: readonly CalendarTaskResource[];
-  readonly birthdays?: readonly { readonly contact_id: string; readonly date: string; readonly summary: string }[];
+  readonly birthdays?: readonly {
+    readonly contact_id: string;
+    readonly date: string;
+    readonly summary: string;
+  }[];
   readonly sendingIdentities?: readonly {
     readonly id: string;
     readonly account_id: string;
@@ -931,142 +935,187 @@ function createMockCalendarApi(options: MockCalendarApiOptions = {}) {
   let etagCounter = 10;
 
   const client = {
-    GET: jest.fn(async (url: string, init?: { params?: { path?: Record<string, string>; query?: Record<string, string> } }) => {
-      if (url === '/api/v1/me/preferences') {
-        return {
-          data: {
-            calendar_timezone: 'UTC',
-            calendar_week_start: 'sunday',
-            calendar_time_format: '24h',
-            calendar_date_format: 'mdy',
-            calendar_default_id: calendars[0]?.id ?? 'cal_work',
-            calendar_birthdays_enabled: true,
-            calendar_birthdays_visible: true,
-            calendar_tasks_enabled: true,
-            calendar_tasks_visible: true,
-            etag: '"prefs-1"',
-          },
-          response: { ok: true, status: 200 },
-        };
-      }
-      if (url === '/api/v1/calendars') {
-        return { data: { items: calendars, has_more: false, next_cursor: null }, response: { ok: true, status: 200 } };
-      }
-      if (url === '/api/v1/sync/connections') {
-        return { data: { items: [], has_more: false, next_cursor: null }, response: { ok: true, status: 200 } };
-      }
-      if (url === '/api/v1/calendar/occurrences') {
-        return {
-          data: { items: events, incomplete: false, next_cursor: null },
-          response: { ok: true, status: 200 },
-        };
-      }
-      if (url === '/api/v1/calendar/birthdays') {
-        return { data: { items: birthdays, next_cursor: null }, response: { ok: true, status: 200 } };
-      }
-      if (url === '/api/v1/tasks') {
-        return { data: { items: tasks, has_more: false, next_cursor: null }, response: { ok: true, status: 200 } };
-      }
-      if (url === '/api/v1/calendar/events/{id}') {
-        const id = init?.params?.path?.id ?? '';
-        const recurrenceId = init?.params?.query?.recurrence_id;
-        detailCalls.push({ id, recurrenceId });
-        const doc = eventDocs[id];
-        if (!doc) {
-          return { error: { title: 'Not found', status: 404 }, response: { ok: false, status: 404 } };
+    GET: jest.fn(
+      async (
+        url: string,
+        init?: { params?: { path?: Record<string, string>; query?: Record<string, string> } },
+      ) => {
+        if (url === '/api/v1/me/preferences') {
+          return {
+            data: {
+              calendar_timezone: 'UTC',
+              calendar_week_start: 'sunday',
+              calendar_time_format: '24h',
+              calendar_date_format: 'mdy',
+              calendar_default_id: calendars[0]?.id ?? 'cal_work',
+              calendar_birthdays_enabled: true,
+              calendar_birthdays_visible: true,
+              calendar_tasks_enabled: true,
+              calendar_tasks_visible: true,
+              etag: '"prefs-1"',
+            },
+            response: { ok: true, status: 200 },
+          };
         }
-        return { data: doc, response: { ok: true, status: 200 } };
-      }
-      if (url === '/api/v1/mail/accounts') {
-        return {
-          data: { items: [{ id: 'acc_1', has_smtp: true, state: 'ready' }] },
-          response: { ok: true, status: 200 },
-        };
-      }
-      if (url === '/api/v1/mail/identities') {
-        return { data: { items: identities }, response: { ok: true, status: 200 } };
-      }
-      return { data: { items: [] }, response: { ok: true, status: 200 } };
-    }),
-    PATCH: jest.fn(async (url: string, init?: { params?: { path?: Record<string, string>; query?: Record<string, unknown>; header?: Record<string, unknown> }; body?: Record<string, unknown> }) => {
-      if (url === '/api/v1/calendar/events/{id}') {
-        const id = init?.params?.path?.id ?? '';
-        const body = init?.body ?? {};
-        patchCalls.push({
-          id,
-          body,
-          query: init?.params?.query,
-          header: init?.params?.header,
-        });
-        etagCounter += 1;
-        const nextEtag = `"evt-etag-${etagCounter}"`;
-        const prev = eventDocs[id];
-        const updated: CalendarEventDocument = {
-          ...(prev ?? {
+        if (url === '/api/v1/calendars') {
+          return {
+            data: { items: calendars, has_more: false, next_cursor: null },
+            response: { ok: true, status: 200 },
+          };
+        }
+        if (url === '/api/v1/sync/connections') {
+          return {
+            data: { items: [], has_more: false, next_cursor: null },
+            response: { ok: true, status: 200 },
+          };
+        }
+        if (url === '/api/v1/calendar/occurrences') {
+          return {
+            data: { items: events, incomplete: false, next_cursor: null },
+            response: { ok: true, status: 200 },
+          };
+        }
+        if (url === '/api/v1/calendar/birthdays') {
+          return {
+            data: { items: birthdays, next_cursor: null },
+            response: { ok: true, status: 200 },
+          };
+        }
+        if (url === '/api/v1/tasks') {
+          return {
+            data: { items: tasks, has_more: false, next_cursor: null },
+            response: { ok: true, status: 200 },
+          };
+        }
+        if (url === '/api/v1/calendar/events/{id}') {
+          const id = init?.params?.path?.id ?? '';
+          const recurrenceId = init?.params?.query?.recurrence_id;
+          detailCalls.push({ id, recurrenceId });
+          const doc = eventDocs[id];
+          if (!doc) {
+            return {
+              error: { title: 'Not found', status: 404 },
+              response: { ok: false, status: 404 },
+            };
+          }
+          return { data: doc, response: { ok: true, status: 200 } };
+        }
+        if (url === '/api/v1/mail/accounts') {
+          return {
+            data: { items: [{ id: 'acc_1', has_smtp: true, state: 'ready' }] },
+            response: { ok: true, status: 200 },
+          };
+        }
+        if (url === '/api/v1/mail/identities') {
+          return { data: { items: identities }, response: { ok: true, status: 200 } };
+        }
+        return { data: { items: [] }, response: { ok: true, status: 200 } };
+      },
+    ),
+    PATCH: jest.fn(
+      async (
+        url: string,
+        init?: {
+          params?: {
+            path?: Record<string, string>;
+            query?: Record<string, unknown>;
+            header?: Record<string, unknown>;
+          };
+          body?: Record<string, unknown>;
+        },
+      ) => {
+        if (url === '/api/v1/calendar/events/{id}') {
+          const id = init?.params?.path?.id ?? '';
+          const body = init?.body ?? {};
+          patchCalls.push({
             id,
-            calendar_id: 'cal_work',
-            summary: 'Event',
-            start: '2026-12-09T10:00:00',
-            end: '2026-12-09T11:00:00',
-            wall_start: '2026-12-09T10:00:00',
-            wall_end: '2026-12-09T11:00:00',
-            editable_start: true,
-            recurring: false,
+            body,
+            query: init?.params?.query,
+            header: init?.params?.header,
+          });
+          etagCounter += 1;
+          const nextEtag = `"evt-etag-${etagCounter}"`;
+          const prev = eventDocs[id];
+          const updated: CalendarEventDocument = {
+            ...(prev ?? {
+              id,
+              calendar_id: 'cal_work',
+              summary: 'Event',
+              start: '2026-12-09T10:00:00',
+              end: '2026-12-09T11:00:00',
+              wall_start: '2026-12-09T10:00:00',
+              wall_end: '2026-12-09T11:00:00',
+              editable_start: true,
+              recurring: false,
+              etag: nextEtag,
+              icalendar: '',
+              other_alarms: 0,
+              alarm_offsets: [],
+              attendees: [],
+              availability: 'busy',
+              can_counter: false,
+            }),
+            ...(typeof body.start === 'string'
+              ? { start: body.start, wall_start: body.start }
+              : {}),
+            ...(typeof body.end === 'string' ? { end: body.end, wall_end: body.end } : {}),
+            ...(typeof body.timezone === 'string' ? { timezone: body.timezone } : {}),
             etag: nextEtag,
-            icalendar: '',
-            other_alarms: 0,
-            alarm_offsets: [],
-            attendees: [],
-            availability: 'busy',
-            can_counter: false,
-          }),
-          ...(typeof body.start === 'string' ? { start: body.start, wall_start: body.start } : {}),
-          ...(typeof body.end === 'string' ? { end: body.end, wall_end: body.end } : {}),
-          ...(typeof body.timezone === 'string' ? { timezone: body.timezone } : {}),
-          etag: nextEtag,
-        };
-        eventDocs[id] = updated;
-        return { data: updated, response: { ok: true, status: 200 } };
-      }
-      return { data: {}, response: { ok: true, status: 200 } };
-    }),
-    POST: jest.fn(async (url: string, init?: { params?: { path?: Record<string, string>; header?: Record<string, unknown> }; body?: Record<string, unknown> }) => {
-      if (url === '/api/v1/tasks/{id}/snooze') {
-        const id = init?.params?.path?.id ?? '';
-        const body = init?.body ?? {};
-        snoozeCalls.push({ id, body, header: init?.params?.header });
-        etagCounter += 1;
-        const idx = tasks.findIndex((t) => t.id === id);
-        const existing = idx >= 0 ? tasks[idx]! : tasks[0]!;
-        const nextDueTime =
-          body.due_time === ''
-            ? undefined
-            : typeof body.due_time === 'string'
-              ? body.due_time
-              : existing.due_time;
-        const updated: CalendarTaskResource = {
-          ...existing,
-          due_date: typeof body.due_date === 'string' ? body.due_date : existing.due_date,
-          due_time: nextDueTime,
-          etag: `"tsk-etag-${etagCounter}"`,
-        };
-        if (idx >= 0) {
-          tasks[idx] = updated;
+          };
+          eventDocs[id] = updated;
+          return { data: updated, response: { ok: true, status: 200 } };
         }
-        return { data: updated, response: { ok: true, status: 200 } };
-      }
-      if (url === '/api/v1/tasks/{id}/complete') {
-        const id = init?.params?.path?.id ?? '';
-        completeCalls.push({ id, done: true });
-        return { data: { id, completed_at: '2026-12-09T12:00:00Z' }, response: { ok: true, status: 200 } };
-      }
-      if (url === '/api/v1/tasks/{id}/uncomplete') {
-        const id = init?.params?.path?.id ?? '';
-        completeCalls.push({ id, done: false });
-        return { data: { id, completed_at: undefined }, response: { ok: true, status: 200 } };
-      }
-      return { data: {}, response: { ok: true, status: 200 } };
-    }),
+        return { data: {}, response: { ok: true, status: 200 } };
+      },
+    ),
+    POST: jest.fn(
+      async (
+        url: string,
+        init?: {
+          params?: { path?: Record<string, string>; header?: Record<string, unknown> };
+          body?: Record<string, unknown>;
+        },
+      ) => {
+        if (url === '/api/v1/tasks/{id}/snooze') {
+          const id = init?.params?.path?.id ?? '';
+          const body = init?.body ?? {};
+          snoozeCalls.push({ id, body, header: init?.params?.header });
+          etagCounter += 1;
+          const idx = tasks.findIndex((t) => t.id === id);
+          const existing = idx >= 0 ? tasks[idx]! : tasks[0]!;
+          const nextDueTime =
+            body.due_time === ''
+              ? undefined
+              : typeof body.due_time === 'string'
+                ? body.due_time
+                : existing.due_time;
+          const updated: CalendarTaskResource = {
+            ...existing,
+            due_date: typeof body.due_date === 'string' ? body.due_date : existing.due_date,
+            due_time: nextDueTime,
+            etag: `"tsk-etag-${etagCounter}"`,
+          };
+          if (idx >= 0) {
+            tasks[idx] = updated;
+          }
+          return { data: updated, response: { ok: true, status: 200 } };
+        }
+        if (url === '/api/v1/tasks/{id}/complete') {
+          const id = init?.params?.path?.id ?? '';
+          completeCalls.push({ id, done: true });
+          return {
+            data: { id, completed_at: '2026-12-09T12:00:00Z' },
+            response: { ok: true, status: 200 },
+          };
+        }
+        if (url === '/api/v1/tasks/{id}/uncomplete') {
+          const id = init?.params?.path?.id ?? '';
+          completeCalls.push({ id, done: false });
+          return { data: { id, completed_at: undefined }, response: { ok: true, status: 200 } };
+        }
+        return { data: {}, response: { ok: true, status: 200 } };
+      },
+    ),
   } as unknown as OutpostApiClient;
 
   return { client, patchCalls, detailCalls, snoozeCalls, completeCalls, eventDocs };
@@ -1108,7 +1157,11 @@ const activeQueryClients: QueryClient[] = [];
 
 async function renderCalendarScreen(
   ui: React.ReactElement,
-  options: { readonly width?: number; readonly height?: number; readonly queryClient?: QueryClient } = {},
+  options: {
+    readonly width?: number;
+    readonly height?: number;
+    readonly queryClient?: QueryClient;
+  } = {},
 ) {
   const width = options.width ?? 390;
   const height = options.height ?? 844;
@@ -1607,9 +1660,7 @@ describe('Slice 3: Guest-email confirmation, offline attendee hold (#1113), and 
           has_guests: false,
           participation: 'accepted',
           attendees: ['Alice.Sync@Gmail.COM'],
-          attendee_statuses: [
-            { email: 'Alice.Sync@Gmail.COM', is_self: true, status: 'accepted' },
-          ],
+          attendee_statuses: [{ email: 'Alice.Sync@Gmail.COM', is_self: true, status: 'accepted' }],
         }),
       },
     });
@@ -1692,7 +1743,9 @@ describe('Slice 3: Guest-email confirmation, offline attendee hold (#1113), and 
     });
     expect(screen.queryByTestId('calendar-gesture-guest-confirm-modal')).toBeNull();
     const [queued] = await queueHarness.durable.listPendingChanges();
-    expect((queued?.payload as Record<string, unknown> | undefined)?.hasExternalAttendees).toBe(false);
+    expect((queued?.payload as Record<string, unknown> | undefined)?.hasExternalAttendees).toBe(
+      false,
+    );
 
     // Tapping Undo cancels the queued offline drag patch by mutation ID cleanly (0 pending items)
     await fireEvent.press(await screen.findByTestId('toast-action'));
@@ -1761,7 +1814,9 @@ describe('Slice 3: Guest-email confirmation, offline attendee hold (#1113), and 
       expect(pending).toHaveLength(1);
     });
     const [queued] = await queueHarness.durable.listPendingChanges();
-    expect((queued?.payload as Record<string, unknown> | undefined)?.hasExternalAttendees).toBe(true);
+    expect((queued?.payload as Record<string, unknown> | undefined)?.hasExternalAttendees).toBe(
+      true,
+    );
   });
 
   it('shows "This event / All events" prompt online for repeating events (shifting master date on All events, locking fixed-weekday cross-day moves) and refuses offline recurring drags', async () => {
@@ -1799,13 +1854,18 @@ describe('Slice 3: Guest-email confirmation, offline attendee hold (#1113), and 
     });
     // Return occurrence doc when recurrence_id is passed, master doc when omitted
     const origGet = api.client.GET;
-    api.client.GET = jest.fn(async (url: string, init?: { params?: { path?: Record<string, string>; query?: Record<string, string> } }) => {
-      if (url === '/api/v1/calendar/events/{id}' && init?.params?.path?.id === 'evt_rec') {
-        const recId = init?.params?.query?.recurrence_id;
-        return { data: recId ? occDoc : masterDoc, response: { ok: true, status: 200 } };
-      }
-      return (origGet as (...args: unknown[]) => unknown)(url, init);
-    }) as unknown as OutpostApiClient['GET'];
+    api.client.GET = jest.fn(
+      async (
+        url: string,
+        init?: { params?: { path?: Record<string, string>; query?: Record<string, string> } },
+      ) => {
+        if (url === '/api/v1/calendar/events/{id}' && init?.params?.path?.id === 'evt_rec') {
+          const recId = init?.params?.query?.recurrence_id;
+          return { data: recId ? occDoc : masterDoc, response: { ok: true, status: 200 } };
+        }
+        return (origGet as (...args: unknown[]) => unknown)(url, init);
+      },
+    ) as unknown as OutpostApiClient['GET'];
 
     // 1) Online: prompts "This event" vs "All events"
     const onlineRender = await renderCalendarScreen(
@@ -1824,7 +1884,9 @@ describe('Slice 3: Guest-email confirmation, offline attendee hold (#1113), and 
     });
 
     await screen.findByTestId('calendar-recurring-scope-modal');
-    expect(screen.getByTestId('calendar-recurring-scope-occurrence')).toHaveTextContent('This event');
+    expect(screen.getByTestId('calendar-recurring-scope-occurrence')).toHaveTextContent(
+      'This event',
+    );
     expect(screen.getByTestId('calendar-recurring-scope-series')).toHaveTextContent('All events');
 
     // Choose "This event" -> passes scope=occurrence & recurrence_id, NEVER sends `recurrence`
@@ -2954,14 +3016,25 @@ describe('Slice 7 (#1148): Day grid opaque elevated drag, resize proximity, day-
     });
     expect(screen.queryByTestId('calendar-grid-create-preview')).toBeNull();
     await act(async () => {
-      emptySlotGesture?.handlers.onEnd?.({ x: 80, y: 665, translationX: 0, translationY: 60 }, true);
-      emptySlotGesture?.handlers.onFinalize?.({ x: 80, y: 665, translationX: 0, translationY: 60 }, true);
+      emptySlotGesture?.handlers.onEnd?.(
+        { x: 80, y: 665, translationX: 0, translationY: 60 },
+        true,
+      );
+      emptySlotGesture?.handlers.onFinalize?.(
+        { x: 80, y: 665, translationX: 0, translationY: 60 },
+        true,
+      );
     });
     expect(screen.queryByTestId('calendar-quick-create-sheet')).toBeNull();
 
     // 2) Long-press on empty 13:00 slot (y = 780pt) and drag +105pt -> dashed preview 13:00..14:45 -> Quick Create!
     await act(async () => {
-      emptySlotGesture?.handlers.onBegin?.({ x: 80, y: 13 * 60, absoluteX: 120, absoluteY: 13 * 60 });
+      emptySlotGesture?.handlers.onBegin?.({
+        x: 80,
+        y: 13 * 60,
+        absoluteX: 120,
+        absoluteY: 13 * 60,
+      });
       emptySlotGesture?.handlers.onStart?.({
         x: 80,
         y: 13 * 60,
@@ -3142,7 +3215,9 @@ describe('Slice 8 (#1217): Month press-hold-drag multi-day creation, chip priori
 
         // Zero-reflow cell highlight covers Dec 11, 12, 13, 14, 15 across both week rows (and NOT Dec 10 / Dec 16)
         for (const day of ['2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14', '2026-12-15']) {
-          const style = StyleSheet.flatten(screen.getByTestId(`calendar-month-cell-${day}`).props.style);
+          const style = StyleSheet.flatten(
+            screen.getByTestId(`calendar-month-cell-${day}`).props.style,
+          );
           expect(style.backgroundColor).toBe(lightTokens.colors.selectionBg);
         }
         const outsideStyle = StyleSheet.flatten(

@@ -112,9 +112,7 @@ describe('ActionSheet', () => {
     expect(onDisabled).not.toHaveBeenCalled();
 
     const appleBtn = screen.getByTestId('maps-menu-action-apple');
-    expect(appleBtn.props.accessibilityState).toEqual(
-      expect.objectContaining({ selected: true }),
-    );
+    expect(appleBtn.props.accessibilityState).toEqual(expect.objectContaining({ selected: true }));
     await fireEvent.press(appleBtn);
     expect(onKeepOpen).toHaveBeenCalledTimes(1);
     expect(onDismiss).not.toHaveBeenCalled();

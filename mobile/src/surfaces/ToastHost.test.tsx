@@ -9,20 +9,14 @@ import * as Reanimated from 'react-native-reanimated';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import type { AuthSessionState } from '@/core/contracts';
-import {
-  BottomChromeInsetProvider,
-  useRegisterBottomChromeInset,
-} from '@/layout';
+import { BottomChromeInsetProvider, useRegisterBottomChromeInset } from '@/layout';
 import {
   createPendingChangesEngine,
   createPendingChangesRegistry,
   registerTestOnlyAction,
 } from '@/queue';
 import { openMobileStorage, type StorageRootPaths } from '@/storage';
-import {
-  createNodeSqliteDriver,
-  createNodeStorageFilesystem,
-} from '@/storage/node-sqlite-adapter';
+import { createNodeSqliteDriver, createNodeStorageFilesystem } from '@/storage/node-sqlite-adapter';
 import type { SyncAuthSession } from '@/sync';
 import { ThemeProvider, getPaletteTokens, radii } from '@/theme';
 
@@ -46,10 +40,7 @@ const PHONE_METRICS = {
   insets: { top: 47, right: 0, bottom: 34, left: 0 },
 };
 
-function renderWithProviders(
-  ui: React.ReactElement,
-  metrics = PHONE_METRICS,
-) {
+function renderWithProviders(ui: React.ReactElement, metrics = PHONE_METRICS) {
   return render(
     <SafeAreaProvider initialMetrics={metrics}>
       <ThemeProvider initialPaletteId="graphite" initialMode="light">
@@ -302,7 +293,11 @@ describe('ToastHost and showToast / closeToast', () => {
       setSheetOpen = setOpen;
       return (
         <BottomChromeInsetProvider>
-          <SwipeDismissSheet visible={sheetOpen} onDismiss={() => setOpen(false)} testID="detail-sheet">
+          <SwipeDismissSheet
+            visible={sheetOpen}
+            onDismiss={() => setOpen(false)}
+            testID="detail-sheet"
+          >
             <Text>Sheet body</Text>
           </SwipeDismissSheet>
           <ToastHost testID="root-toast-host" />
@@ -639,7 +634,8 @@ describe('Offline delete Undo toast wired to PendingChangesEngine.cancelItem', (
 
     registerTestOnlyAction<{ mode: 'done' | 'inflight' | 'pending' }>(registry, {
       action: 'test.offline.note_delete_edges',
-      description: 'Exercises already_completed, cancelled_in_flight, not_found, and partial bulk failure',
+      description:
+        'Exercises already_completed, cancelled_in_flight, not_found, and partial bulk failure',
       lateReplayPolicy: 'Idempotent delete',
       conflictPolicy: 'Surface error',
       execute: async (ctx) => {
@@ -764,20 +760,31 @@ describe('Offline delete Undo toast wired to PendingChangesEngine.cancelItem', (
       removeSpy.mockRestore();
 
       expect(onCancelledBulk).toHaveBeenCalledTimes(1);
-      expect(onCancelledBulk.mock.calls[0]?.[0]?.map((r: { id: string; status: string }) => ({ id: r.id, status: r.status }))).toEqual([
-        { id: 'chg_bulk_ok', status: 'cancelled' },
-      ]);
+      expect(
+        onCancelledBulk.mock.calls[0]?.[0]?.map((r: { id: string; status: string }) => ({
+          id: r.id,
+          status: r.status,
+        })),
+      ).toEqual([{ id: 'chg_bulk_ok', status: 'cancelled' }]);
 
       expect(onNeedsRestoreBulk).toHaveBeenCalledTimes(1);
-      expect(onNeedsRestoreBulk.mock.calls[0]?.[0]?.map((r: { id: string; status: string }) => ({ id: r.id, status: r.status }))).toEqual([
+      expect(
+        onNeedsRestoreBulk.mock.calls[0]?.[0]?.map((r: { id: string; status: string }) => ({
+          id: r.id,
+          status: r.status,
+        })),
+      ).toEqual([
         { id: 'chg_already_sent_1', status: 'already_completed' },
         { id: 'chg_gone', status: 'not_found' },
       ]);
 
       expect(onUndoErrorBulk).toHaveBeenCalledTimes(1);
-      expect(onUndoErrorBulk.mock.calls[0]?.[1]?.map((r: { id: string; status: string }) => ({ id: r.id, status: r.status }))).toEqual([
-        { id: 'chg_bulk_fail', status: 'error' },
-      ]);
+      expect(
+        onUndoErrorBulk.mock.calls[0]?.[1]?.map((r: { id: string; status: string }) => ({
+          id: r.id,
+          status: r.status,
+        })),
+      ).toEqual([{ id: 'chg_bulk_fail', status: 'error' }]);
     } finally {
       await engine.stop();
       await storage.close();

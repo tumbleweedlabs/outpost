@@ -142,9 +142,7 @@ export interface PendingActionReplayRule<TPayload = unknown> {
    * Executes one replay attempt against the Instance and returns a classified
    * `PendingReplayOutcome` (typically via `classifyHttpReplayResponse`).
    */
-  readonly execute: (
-    ctx: PendingReplayContext<TPayload>,
-  ) => Promise<PendingReplayOutcome>;
+  readonly execute: (ctx: PendingReplayContext<TPayload>) => Promise<PendingReplayOutcome>;
   /**
    * Optional cache update executed after the server accepts the mutation (2xx)
    * and the durable row has been removed.

@@ -1,8 +1,4 @@
-import {
-  requireData,
-  type components,
-  type OutpostApiClient,
-} from '@outpost/api-client';
+import { requireData, type components, type OutpostApiClient } from '@outpost/api-client';
 import { normalizeTag } from '@outpost/tasks-quick-add';
 import { keepPreviousData, useQuery, type UseQueryResult } from '@tanstack/react-query';
 
@@ -82,7 +78,8 @@ export function useSharedTagsQuery(
   options: UseSharedTagsQueryOptions = {},
 ): UseQueryResult<SharedTag[], Error> {
   const coreRuntime = useOptionalCoreRuntime();
-  const apiClient = options.apiClient !== undefined ? options.apiClient : (coreRuntime?.apiClient ?? null);
+  const apiClient =
+    options.apiClient !== undefined ? options.apiClient : (coreRuntime?.apiClient ?? null);
   const prefix = cleanTagSearchPrefix(options.prefix ?? '');
   const limit = clampSharedTagsLimit(options.limit);
   const enabled = (options.enabled ?? true) && apiClient !== null;
@@ -192,11 +189,7 @@ export function buildTagPickerOptions(params: {
   }
 
   // Offer "Create #x" when the canonical tag is valid and not already selected or suggested.
-  if (
-    normalizedQuery &&
-    !selectedSet.has(normalizedQuery) &&
-    !seen.has(normalizedQuery)
-  ) {
+  if (normalizedQuery && !selectedSet.has(normalizedQuery) && !seen.has(normalizedQuery)) {
     options.push({
       key: `create:${normalizedQuery}`,
       tag: normalizedQuery,

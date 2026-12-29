@@ -44,11 +44,5 @@ export {
   type UnifiedMailResultItem,
   type UnifiedSearchScope,
 } from './search-query';
-export {
-  UnifiedSearchHost,
-  type UnifiedSearchHostProps,
-} from './UnifiedSearchHost';
-export {
-  UnifiedSearchScreen,
-  type UnifiedSearchScreenProps,
-} from './UnifiedSearchScreen';
+export { UnifiedSearchHost, type UnifiedSearchHostProps } from './UnifiedSearchHost';
+export { UnifiedSearchScreen, type UnifiedSearchScreenProps } from './UnifiedSearchScreen';

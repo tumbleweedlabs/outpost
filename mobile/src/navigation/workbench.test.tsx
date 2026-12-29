@@ -28,15 +28,8 @@ import {
 import type { TaskColumnResource, TaskResource, TaskTagCountResource } from '@/screens/tasks/types';
 import { createDurableWave2StagingStore, openDurableDatabase } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
-import {
-  ToastHost,
-  resetToastStore,
-} from '@/surfaces';
-import {
-  ThemeProvider,
-  getPaletteTokens,
-  type ResolvedColorMode,
-} from '@/theme';
+import { ToastHost, resetToastStore } from '@/surfaces';
+import { ThemeProvider, getPaletteTokens, type ResolvedColorMode } from '@/theme';
 
 import { AppShell, useShellRouteReselect } from './AppShell';
 import type { ShellRouteId } from './apps';
@@ -297,40 +290,42 @@ function createStatefulWorkbenchApi(initial: {
   let prefSeq = 1;
   let nextTaskNum = 50;
 
-  const getMock = jest.fn(async (route: string, init?: { params?: { query?: { view?: string; tag?: string[] } } }) => {
-    if (route === '/api/v1/me/preferences') {
-      return okResponse(prefs, 200, prefs.etag);
-    }
-    if (route === '/api/v1/tasks/columns') {
-      return okResponse({ items: stages });
-    }
-    if (route === '/api/v1/tasks/tags') {
-      return okResponse({ items: tags });
-    }
-    if (route === '/api/v1/tags') {
-      return okResponse({ items: tags.map((t) => ({ name: t.path, count: t.count })) });
-    }
-    if (route === '/api/v1/contacts') {
-      return okResponse({ items: contacts });
-    }
-    if (route === '/api/v1/tasks') {
-      const view = init?.params?.query?.view;
-      const filterTags = init?.params?.query?.tag ?? [];
-      let items = [...tasks];
-      if (view === 'today') {
-        items = items.filter((t) => t.due_date && t.due_date <= '2026-12-20');
-      } else if (view === 'upcoming') {
-        items = items.filter((t) => Boolean(t.start_date || t.return_date));
+  const getMock = jest.fn(
+    async (route: string, init?: { params?: { query?: { view?: string; tag?: string[] } } }) => {
+      if (route === '/api/v1/me/preferences') {
+        return okResponse(prefs, 200, prefs.etag);
       }
-      if (filterTags.length > 0) {
-        items = items.filter((t) =>
-          (t.tags ?? []).some((tag) => filterTags.includes(tag.toLowerCase())),
-        );
+      if (route === '/api/v1/tasks/columns') {
+        return okResponse({ items: stages });
       }
-      return okResponse({ items, has_more: false, next_cursor: null });
-    }
-    return okResponse({ items: [] });
-  });
+      if (route === '/api/v1/tasks/tags') {
+        return okResponse({ items: tags });
+      }
+      if (route === '/api/v1/tags') {
+        return okResponse({ items: tags.map((t) => ({ name: t.path, count: t.count })) });
+      }
+      if (route === '/api/v1/contacts') {
+        return okResponse({ items: contacts });
+      }
+      if (route === '/api/v1/tasks') {
+        const view = init?.params?.query?.view;
+        const filterTags = init?.params?.query?.tag ?? [];
+        let items = [...tasks];
+        if (view === 'today') {
+          items = items.filter((t) => t.due_date && t.due_date <= '2026-12-20');
+        } else if (view === 'upcoming') {
+          items = items.filter((t) => Boolean(t.start_date || t.return_date));
+        }
+        if (filterTags.length > 0) {
+          items = items.filter((t) =>
+            (t.tags ?? []).some((tag) => filterTags.includes(tag.toLowerCase())),
+          );
+        }
+        return okResponse({ items, has_more: false, next_cursor: null });
+      }
+      return okResponse({ items: [] });
+    },
+  );
 
   const patchMock = jest.fn(
     async (
@@ -445,14 +440,16 @@ function createStatefulWorkbenchApi(initial: {
     },
   );
 
-  const deleteMock = jest.fn(async (route: string, init?: { params?: { path?: { id?: string } } }) => {
-    const id = init?.params?.path?.id;
-    if (route === '/api/v1/tasks/{id}') {
-      tasks = tasks.filter((t) => t.id !== id);
+  const deleteMock = jest.fn(
+    async (route: string, init?: { params?: { path?: { id?: string } } }) => {
+      const id = init?.params?.path?.id;
+      if (route === '/api/v1/tasks/{id}') {
+        tasks = tasks.filter((t) => t.id !== id);
+        return okResponse(undefined, 204);
+      }
       return okResponse(undefined, 204);
-    }
-    return okResponse(undefined, 204);
-  });
+    },
+  );
 
   return {
     apiClient: {
@@ -498,9 +495,7 @@ describe('Live tablet Workbench — Slice 1: pure helpers, synced filter prefs &
     expect(sunGrid.monthLabel).toBe('December 2026');
     expect(sunGrid.weekdayHeaders).toEqual(['S', 'M', 'T', 'W', 'T', 'F', 'S']);
     expect(sunGrid.weeks.length).toBeGreaterThanOrEqual(5);
-    const todayCell = sunGrid.weeks
-      .flatMap((w) => w.days)
-      .find((d) => d.date === '2026-12-20');
+    const todayCell = sunGrid.weeks.flatMap((w) => w.days).find((d) => d.date === '2026-12-20');
     expect(todayCell).toMatchObject({
       date: '2026-12-20',
       day: 20,
@@ -514,9 +509,7 @@ describe('Live tablet Workbench — Slice 1: pure helpers, synced filter prefs &
       weekStart: 'monday',
     });
     expect(monGrid.weekdayHeaders).toEqual(['M', 'T', 'W', 'T', 'F', 'S', 'S']);
-    const weekWithToday = monGrid.weeks.find((w) =>
-      w.days.some((d) => d.date === '2026-12-20'),
-    );
+    const weekWithToday = monGrid.weeks.find((w) => w.days.some((d) => d.date === '2026-12-20'));
     expect(weekWithToday?.weekNumber).toBe(51);
   });
 
@@ -550,12 +543,12 @@ describe('Live tablet Workbench — Slice 1: pure helpers, synced filter prefs &
     const twentyTags = Array.from({ length: 20 }, (_, i) => `t${i}`);
     expect(toggleWorkbenchTagFilter(twentyTags, 'overflow')).toBeNull();
 
-    expect(
-      hasActiveWorkbenchTaskFilter({ scope: 'columns', columns: [], tags: [] }, active),
-    ).toBe(false);
-    expect(
-      hasActiveWorkbenchTaskFilter({ scope: 'today', columns: [], tags: [] }, active),
-    ).toBe(true);
+    expect(hasActiveWorkbenchTaskFilter({ scope: 'columns', columns: [], tags: [] }, active)).toBe(
+      false,
+    );
+    expect(hasActiveWorkbenchTaskFilter({ scope: 'today', columns: [], tags: [] }, active)).toBe(
+      true,
+    );
     expect(
       hasActiveWorkbenchTaskFilter({ scope: 'columns', columns: ['col_inbox'], tags: [] }, active),
     ).toBe(true);
@@ -776,8 +769,14 @@ describe('Live tablet Workbench — Slice 1: pure helpers, synced filter prefs &
         },
       ],
       rowHeights: new Map([['tsk_1', 60]]),
-      headerHeights: new Map([['col_inbox', 36], ['col_next', 36]]),
-      footerHeights: new Map([['col_inbox', 34], ['col_next', 34]]),
+      headerHeights: new Map([
+        ['col_inbox', 36],
+        ['col_next', 36],
+      ]),
+      footerHeights: new Map([
+        ['col_inbox', 34],
+        ['col_next', 34],
+      ]),
       rowGap: 8,
       translationY: 85,
     });
@@ -1305,9 +1304,7 @@ describe('Live tablet Workbench — Slice 2: grouped Stages, synced filters, inl
     const tokens = getPaletteTokens('graphite', 'light').colors;
 
     const api = createStatefulWorkbenchApi({
-      tasks: [
-        makeTask({ id: 'tsk_1', ref: 'T-01', column_id: 'col_inbox', title: 'Alpha task' }),
-      ],
+      tasks: [makeTask({ id: 'tsk_1', ref: 'T-01', column_id: 'col_inbox', title: 'Alpha task' })],
     });
 
     await render(
@@ -1412,9 +1409,7 @@ describe('Live tablet Workbench — Slice 2: grouped Stages, synced filters, inl
         { path: 'release', count: 1 },
         { path: 'ops', count: 1 },
       ],
-      contacts: [
-        { id: 'cnt_ada', display_name: 'Ada Lovelace', email: 'ada@example.test' },
-      ],
+      contacts: [{ id: 'cnt_ada', display_name: 'Ada Lovelace', email: 'ada@example.test' }],
       prefs: {
         workbench_task_tags: ['release'],
       },
@@ -1498,10 +1493,13 @@ describe('Live tablet Workbench — Slice 2: grouped Stages, synced filters, inl
     });
     // Pre-populate cached stages, tasks, and preferences so offline rendering works immediately.
     queryClient.setQueryData(PREFERENCES_QUERY_KEY, api.getPrefs());
-    queryClient.setQueryData(['tasks', 'stages', 'UTC'], [
-      makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' }),
-      makeStage({ id: 'col_next', name: 'Next', role: undefined }),
-    ]);
+    queryClient.setQueryData(
+      ['tasks', 'stages', 'UTC'],
+      [
+        makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' }),
+        makeStage({ id: 'col_next', name: 'Next', role: undefined }),
+      ],
+    );
     queryClient.setQueryData(['tasks', 'list', 'all', 'UTC'], api.getTasks());
 
     const renderOfflineAware = (isOffline: boolean) => (
@@ -1553,12 +1551,15 @@ describe('Live tablet Workbench — Slice 2: grouped Stages, synced filters, inl
 
     const api = createStatefulWorkbenchApi({
       tasks: [
-        makeTask({ id: 'tsk_fail', ref: 'T-30', column_id: 'col_inbox', title: 'Keep me on error' }),
+        makeTask({
+          id: 'tsk_fail',
+          ref: 'T-30',
+          column_id: 'col_inbox',
+          title: 'Keep me on error',
+        }),
       ],
     });
-    api.deleteMock.mockImplementationOnce(
-      async () => errorResponse(500, 'Delete failed') as never,
-    );
+    api.deleteMock.mockImplementationOnce(async () => errorResponse(500, 'Delete failed') as never);
 
     await render(
       <QueryClientProvider client={queryClient}>
@@ -1595,9 +1596,7 @@ describe('Live tablet Workbench — Slice 2: grouped Stages, synced filters, inl
 
     await waitFor(() => {
       expect(screen.getByText('Delete failed')).toBeTruthy();
-      expect(
-        screen.getByTestId('toast-error-icon', { includeHiddenElements: true }),
-      ).toBeTruthy();
+      expect(screen.getByTestId('toast-error-icon', { includeHiddenElements: true })).toBeTruthy();
       expect(screen.getByTestId('workbench-task-row-tsk_fail')).toBeTruthy();
     });
     // Row is restored (not stuck collapsed at height 0).
@@ -1643,9 +1642,10 @@ describe('Live tablet Workbench — Slice 2: grouped Stages, synced filters, inl
       column_id: 'col_inbox',
       title: 'Offline removable',
     });
-    offlineQueryClient.setQueryData(['tasks', 'stages', 'UTC'], [
-      makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' }),
-    ]);
+    offlineQueryClient.setQueryData(
+      ['tasks', 'stages', 'UTC'],
+      [makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' })],
+    );
     offlineQueryClient.setQueryData(['tasks', 'list', 'all', 'UTC'], [offlineTask]);
 
     try {
@@ -1801,17 +1801,13 @@ describe('Live tablet Workbench — Slice 3: AppShell responsive rules & 3 table
     // Tap Task row at 1024pt -> opens Task sheet in OverlayDetailHost while Workbench stays open!
     await fireEvent.press(screen.getByTestId('workbench-task-row-tsk_resp_1'));
     expect(screen.getByTestId('wb-overlay-task-T-77')).toBeTruthy();
-    expect(
-      screen.getByTestId('workbench-drawer', { includeHiddenElements: true }),
-    ).toBeTruthy();
+    expect(screen.getByTestId('workbench-drawer', { includeHiddenElements: true })).toBeTruthy();
 
     // 3. Narrow below 768pt (640x900): hides Workbench while remembering its open state, WITHOUT closing the open Task sheet!
     await setViewport(640, 900);
     await view.rerender(renderShellTree());
 
-    expect(
-      screen.queryByTestId('workbench-drawer', { includeHiddenElements: true }),
-    ).toBeNull();
+    expect(screen.queryByTestId('workbench-drawer', { includeHiddenElements: true })).toBeNull();
     expect(screen.getByTestId('wb-overlay-task-T-77')).toBeTruthy();
     expect(screen.getByTestId('overlay-detail-phone-screen')).toBeTruthy();
 
@@ -1819,9 +1815,7 @@ describe('Live tablet Workbench — Slice 3: AppShell responsive rules & 3 table
     await setViewport(1024, 768);
     await view.rerender(renderShellTree());
 
-    expect(
-      screen.getByTestId('workbench-drawer', { includeHiddenElements: true }),
-    ).toBeTruthy();
+    expect(screen.getByTestId('workbench-drawer', { includeHiddenElements: true })).toBeTruthy();
     expect(screen.getByTestId('wb-overlay-task-T-77')).toBeTruthy();
     expect(screen.getByTestId('overlay-detail-tablet-sheet')).toBeTruthy();
 
@@ -1846,9 +1840,10 @@ describe('Live tablet Workbench — Slice 3: AppShell responsive rules & 3 table
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
     const tz = resolveTimeZone(getDeviceTimeZone());
-    queryClient.setQueryData(['tasks', 'stages', tz], [
-      makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' }),
-    ]);
+    queryClient.setQueryData(
+      ['tasks', 'stages', tz],
+      [makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' })],
+    );
     queryClient.setQueryData(['tasks', 'list', 'all', tz], []);
     queryClient.setQueryData(PREFERENCES_QUERY_KEY, makePreferences({ calendar_timezone: tz }));
 
@@ -1953,10 +1948,7 @@ describe('Live tablet Workbench — Slice 3: AppShell responsive rules & 3 table
     }
   });
 
-  it.each<{ mode: ResolvedColorMode }>([
-    { mode: 'light' },
-    { mode: 'dark' },
-  ])(
+  it.each<{ mode: ResolvedColorMode }>([{ mode: 'light' }, { mode: 'dark' }])(
     'renders unpinned floating card framing (12pt margins, 10pt radius, hairline border, drop shadow) and pinned flush Flat Architectural framing in $mode mode',
     async ({ mode }) => {
       const initialMetrics = mockViewport(1024, 768);

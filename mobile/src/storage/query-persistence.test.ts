@@ -171,10 +171,10 @@ describe('Compact first-frame launch snapshots (query-persistence.ts, #1313)', (
       // Non-launch queries must never be written to query_snapshots.
       writer.setQueryData(['mail', 'conversation', 'thr_page1'], { id: 'thr_page1', messages: [] });
       writer.setQueryData(['contacts', 'detail', 'cnt_1'], { id: 'cnt_1', display_name: 'Maya' });
-      writer.setQueryData(
-        ['drive', 'listing', 'folder', 'fld_sub_99', 'name', 'asc', false],
-        { pages: [{ items: [{ id: 'itm_nested' }] }], pageParams: [null] },
-      );
+      writer.setQueryData(['drive', 'listing', 'folder', 'fld_sub_99', 'name', 'asc', false], {
+        pages: [{ items: [{ id: 'itm_nested' }] }],
+        pageParams: [null],
+      });
 
       await persistence.flush();
 
@@ -282,7 +282,9 @@ describe('Compact first-frame launch snapshots (query-persistence.ts, #1313)', (
       expect(reader.getQueryData(bulkMailKey)).toBeUndefined();
 
       // Expired and non-launch rows were pruned from query_snapshots.
-      expect((await store.listQuerySnapshots()).map((r) => r.queryKey)).toEqual([[...activeCalKey]]);
+      expect((await store.listQuerySnapshots()).map((r) => r.queryKey)).toEqual([
+        [...activeCalKey],
+      ]);
     } finally {
       reader.clear();
       await store.close();
@@ -382,9 +384,9 @@ describe('Compact first-frame launch snapshots (query-persistence.ts, #1313)', (
       const htmlKey = ['mail', 'message-html', 'msg_1', 'remote'] as const;
       writer.setQueryData(htmlKey, { html: '<img src="/proxy?sig=secret" />' });
       await persistence.flush();
-      expect(
-        await persistQueryToCache(writer, store, htmlKey, { bypassLaunchFilter: true }),
-      ).toBe(false);
+      expect(await persistQueryToCache(writer, store, htmlKey, { bypassLaunchFilter: true })).toBe(
+        false,
+      );
       expect(await store.listQuerySnapshots()).toEqual([]);
 
       // Even if a legacy row somehow existed on disk, hydrateQueryClientFromCache refuses and prunes it.

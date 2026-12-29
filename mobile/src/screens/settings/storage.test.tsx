@@ -3,7 +3,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
@@ -17,10 +25,7 @@ import {
   upsertNotesOfflineText,
   type MobileStorage,
 } from '@/storage';
-import {
-  createNodeSqliteDriver,
-  createNodeStorageFilesystem,
-} from '@/storage/node-sqlite-adapter';
+import { createNodeSqliteDriver, createNodeStorageFilesystem } from '@/storage/node-sqlite-adapter';
 import { ThemeProvider } from '@/theme';
 
 import { createMemoryDocumentsProviderBridge } from '../../../modules/outpost-documents-provider/src';
@@ -222,9 +227,9 @@ describe('Settings -> Storage', () => {
     // Notes text is a different kind of data and stays.
     expect((await getOfflineNotesStorageBytes(storage.cache)).noteCount).toBe(1);
     expect(screen.getByTestId('storage-remove-offline-status')).toBeTruthy();
-    expect(screen.getByTestId('storage-remove-offline-button').props.accessibilityState).toMatchObject(
-      { disabled: true },
-    );
+    expect(
+      screen.getByTestId('storage-remove-offline-button').props.accessibilityState,
+    ).toMatchObject({ disabled: true });
   });
 
   it('"Allow large transfers over cellular" starts off, saves on this device and updates Drive transfers', async () => {
@@ -373,7 +378,9 @@ describe('Settings -> Storage', () => {
 
   it('shows an inline error notice and keeps the toggle off when native registration fails', async () => {
     const fileProvider = createMemoryFileProviderBridge();
-    jest.spyOn(fileProvider, 'registerDomain').mockRejectedValueOnce(new Error('FileProvider denied'));
+    jest
+      .spyOn(fileProvider, 'registerDomain')
+      .mockRejectedValueOnce(new Error('FileProvider denied'));
     const filesController = createFilesProviderController({
       platform: 'ios',
       fileProvider,

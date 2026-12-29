@@ -8,12 +8,7 @@ import { MOBILE_CAPABILITIES } from '@/auth';
 import type { CalendarResource } from '@/calendar-primitives';
 import type { AuthSessionProvider } from '@/core';
 import { requestSettingsSection, resetSettingsSectionRequest } from '@/navigation';
-import {
-  ThemeProvider,
-  type ModePreference,
-  type PaletteId,
-  type SurfaceStyle,
-} from '@/theme';
+import { ThemeProvider, type ModePreference, type PaletteId, type SurfaceStyle } from '@/theme';
 
 import {
   buildCalendarPreferencePatchBody,
@@ -405,17 +400,19 @@ describe('calendar-tasks-settings-service', () => {
   });
 });
 
-async function renderCalendarSettings(options: {
-  width?: number;
-  height?: number;
-  paletteId?: PaletteId;
-  mode?: ModePreference;
-  surface?: SurfaceStyle;
-  apiClient?: OutpostApiClient | null;
-  authSession?: AuthSessionProvider;
-  deviceTimezone?: string;
-  openWebBrowser?: (url: string) => Promise<void>;
-} = {}) {
+async function renderCalendarSettings(
+  options: {
+    width?: number;
+    height?: number;
+    paletteId?: PaletteId;
+    mode?: ModePreference;
+    surface?: SurfaceStyle;
+    apiClient?: OutpostApiClient | null;
+    authSession?: AuthSessionProvider;
+    deviceTimezone?: string;
+    openWebBrowser?: (url: string) => Promise<void>;
+  } = {},
+) {
   const width = options.width ?? 375;
   const height = options.height ?? 812;
   jest.spyOn(Dimensions, 'get').mockReturnValue({
@@ -479,7 +476,9 @@ describe('Settings -> CalendarSettingsScreen', () => {
 
     // 1. Time zone via Wave 1 TimeZonePicker -> Europe/Berlin, then reset to device zone ('').
     await fireEvent.press(screen.getByTestId('calendar-settings-timezone-picker-trigger'));
-    await fireEvent.press(screen.getByTestId('calendar-settings-timezone-picker-option-Europe/Berlin'));
+    await fireEvent.press(
+      screen.getByTestId('calendar-settings-timezone-picker-option-Europe/Berlin'),
+    );
     await waitFor(() => {
       expect(screen.getByTestId('calendar-settings-timezone-reset')).toBeTruthy();
     });
@@ -725,14 +724,16 @@ describe('Settings -> CalendarSettingsScreen', () => {
   });
 });
 
-async function renderTasksSettings(options: {
-  width?: number;
-  height?: number;
-  paletteId?: PaletteId;
-  mode?: ModePreference;
-  surface?: SurfaceStyle;
-  apiClient?: OutpostApiClient | null;
-} = {}) {
+async function renderTasksSettings(
+  options: {
+    width?: number;
+    height?: number;
+    paletteId?: PaletteId;
+    mode?: ModePreference;
+    surface?: SurfaceStyle;
+    apiClient?: OutpostApiClient | null;
+  } = {},
+) {
   const width = options.width ?? 375;
   const height = options.height ?? 812;
   jest.spyOn(Dimensions, 'get').mockReturnValue({
@@ -806,9 +807,7 @@ describe('Settings -> TasksSettingsScreen', () => {
 
     // 4. Time of day for date-only reminders -> 08:30 via CalendarTimePickerModal.
     await fireEvent.press(screen.getByTestId('tasks-settings-date-reminder-time-row'));
-    await fireEvent.press(
-      screen.getByTestId('tasks-settings-date-reminder-time-modal-slot-08:30'),
-    );
+    await fireEvent.press(screen.getByTestId('tasks-settings-date-reminder-time-modal-slot-08:30'));
 
     await waitFor(() => {
       expect(state.patchCalls).toHaveLength(4);
@@ -1007,14 +1006,70 @@ describe('Settings -> SettingsScreen Calendar & Tasks wiring and Surface parity'
       readonly surface: SurfaceStyle;
       readonly isTablet: boolean;
     }[] = [
-      { label: 'tablet-inset-light', width: 1024, height: 768, mode: 'light', surface: 'inset', isTablet: true },
-      { label: 'tablet-inset-dark', width: 1024, height: 768, mode: 'dark', surface: 'inset', isTablet: true },
-      { label: 'tablet-hybrid-light', width: 1024, height: 768, mode: 'light', surface: 'hybrid', isTablet: true },
-      { label: 'tablet-hybrid-dark', width: 1024, height: 768, mode: 'dark', surface: 'hybrid', isTablet: true },
-      { label: 'tablet-flat-light', width: 1024, height: 768, mode: 'light', surface: 'flat', isTablet: true },
-      { label: 'tablet-flat-dark', width: 1024, height: 768, mode: 'dark', surface: 'flat', isTablet: true },
-      { label: 'phone-light', width: 375, height: 812, mode: 'light', surface: 'inset', isTablet: false },
-      { label: 'phone-dark', width: 375, height: 812, mode: 'dark', surface: 'flat', isTablet: false },
+      {
+        label: 'tablet-inset-light',
+        width: 1024,
+        height: 768,
+        mode: 'light',
+        surface: 'inset',
+        isTablet: true,
+      },
+      {
+        label: 'tablet-inset-dark',
+        width: 1024,
+        height: 768,
+        mode: 'dark',
+        surface: 'inset',
+        isTablet: true,
+      },
+      {
+        label: 'tablet-hybrid-light',
+        width: 1024,
+        height: 768,
+        mode: 'light',
+        surface: 'hybrid',
+        isTablet: true,
+      },
+      {
+        label: 'tablet-hybrid-dark',
+        width: 1024,
+        height: 768,
+        mode: 'dark',
+        surface: 'hybrid',
+        isTablet: true,
+      },
+      {
+        label: 'tablet-flat-light',
+        width: 1024,
+        height: 768,
+        mode: 'light',
+        surface: 'flat',
+        isTablet: true,
+      },
+      {
+        label: 'tablet-flat-dark',
+        width: 1024,
+        height: 768,
+        mode: 'dark',
+        surface: 'flat',
+        isTablet: true,
+      },
+      {
+        label: 'phone-light',
+        width: 375,
+        height: 812,
+        mode: 'light',
+        surface: 'inset',
+        isTablet: false,
+      },
+      {
+        label: 'phone-dark',
+        width: 375,
+        height: 812,
+        mode: 'dark',
+        surface: 'flat',
+        isTablet: false,
+      },
     ];
 
     const lightAndDarkBg = new Set<string>();
@@ -1034,10 +1089,7 @@ describe('Settings -> SettingsScreen Calendar & Tasks wiring and Surface parity'
             insets: { top: 20, right: 0, bottom: 20, left: 0 },
           }}
         >
-          <ThemeProvider
-            initialPaletteId="graphite"
-            initialMode={cfg.mode}
-          >
+          <ThemeProvider initialPaletteId="graphite" initialMode={cfg.mode}>
             <SettingsScreen initialSection="calendar" />
           </ThemeProvider>
         </SafeAreaProvider>,
@@ -1072,10 +1124,7 @@ describe('Settings -> SettingsScreen Calendar & Tasks wiring and Surface parity'
             insets: { top: 20, right: 0, bottom: 20, left: 0 },
           }}
         >
-          <ThemeProvider
-            initialPaletteId="graphite"
-            initialMode={cfg.mode}
-          >
+          <ThemeProvider initialPaletteId="graphite" initialMode={cfg.mode}>
             <SettingsScreen initialSection="tasks" />
           </ThemeProvider>
         </SafeAreaProvider>,
@@ -1255,7 +1304,10 @@ describe('Settings -> SettingsScreen Calendar & Tasks wiring and Surface parity'
               response: { ok: true, status: 200, headers: new Headers() },
             };
           }
-          return { data: { items: [] }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { items: [] },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }),
       }) as unknown as OutpostApiClient;
 
@@ -1263,11 +1315,17 @@ describe('Settings -> SettingsScreen Calendar & Tasks wiring and Surface parity'
     const qc1 = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     const view1 = await render(
       <SafeAreaProvider
-        initialMetrics={{ frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 20, right: 0, bottom: 20, left: 0 } }}
+        initialMetrics={{
+          frame: { x: 0, y: 0, width: 390, height: 844 },
+          insets: { top: 20, right: 0, bottom: 20, left: 0 },
+        }}
       >
         <QueryClientProvider client={qc1}>
           <ThemeProvider initialPaletteId="graphite" initialMode="light">
-            <CalendarSettingsScreen apiClient={makeClient({ userEnabled: true, adminAllowed: true })} calendars={[]} />
+            <CalendarSettingsScreen
+              apiClient={makeClient({ userEnabled: true, adminAllowed: true })}
+              calendars={[]}
+            />
           </ThemeProvider>
         </QueryClientProvider>
       </SafeAreaProvider>,
@@ -1284,11 +1342,17 @@ describe('Settings -> SettingsScreen Calendar & Tasks wiring and Surface parity'
     const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     const view2 = await render(
       <SafeAreaProvider
-        initialMetrics={{ frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 20, right: 0, bottom: 20, left: 0 } }}
+        initialMetrics={{
+          frame: { x: 0, y: 0, width: 390, height: 844 },
+          insets: { top: 20, right: 0, bottom: 20, left: 0 },
+        }}
       >
         <QueryClientProvider client={qc2}>
           <ThemeProvider initialPaletteId="graphite" initialMode="light">
-            <CalendarSettingsScreen apiClient={makeClient({ userEnabled: false, adminAllowed: true })} calendars={[]} />
+            <CalendarSettingsScreen
+              apiClient={makeClient({ userEnabled: false, adminAllowed: true })}
+              calendars={[]}
+            />
           </ThemeProvider>
         </QueryClientProvider>
       </SafeAreaProvider>,
@@ -1305,11 +1369,17 @@ describe('Settings -> SettingsScreen Calendar & Tasks wiring and Surface parity'
     const qc3 = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     const view3 = await render(
       <SafeAreaProvider
-        initialMetrics={{ frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 20, right: 0, bottom: 20, left: 0 } }}
+        initialMetrics={{
+          frame: { x: 0, y: 0, width: 390, height: 844 },
+          insets: { top: 20, right: 0, bottom: 20, left: 0 },
+        }}
       >
         <QueryClientProvider client={qc3}>
           <ThemeProvider initialPaletteId="graphite" initialMode="light">
-            <CalendarSettingsScreen apiClient={makeClient({ userEnabled: true, adminAllowed: false })} calendars={[]} />
+            <CalendarSettingsScreen
+              apiClient={makeClient({ userEnabled: true, adminAllowed: false })}
+              calendars={[]}
+            />
           </ThemeProvider>
         </QueryClientProvider>
       </SafeAreaProvider>,

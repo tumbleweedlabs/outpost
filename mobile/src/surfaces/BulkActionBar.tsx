@@ -86,11 +86,7 @@ function isActionDestructive(action: BulkActionItem): boolean {
   return action.tone === 'danger' || action.destructive === true;
 }
 
-function renderActionIcon(
-  action: BulkActionItem,
-  color: string,
-  size: number,
-): React.ReactNode {
+function renderActionIcon(action: BulkActionItem, color: string, size: number): React.ReactNode {
   if (action.renderIcon) {
     return action.renderIcon({ color, size });
   }
@@ -150,8 +146,7 @@ function BulkActionBarContent({
   const insets = useContext(SafeAreaInsetsContext);
   const bottomChromeInset = useBottomChromeInset();
 
-  const [overflowOpenForMode, setOverflowOpenForMode] =
-    useState<BulkSelectionMode | null>(null);
+  const [overflowOpenForMode, setOverflowOpenForMode] = useState<BulkSelectionMode | null>(null);
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
 
   const resolved = useMemo(
@@ -160,13 +155,9 @@ function BulkActionBarContent({
   );
 
   const safeAreaBottom = insets?.bottom ?? 0;
-  const applySafeAreaBottom =
-    !bottomChromeInset.consumesBottomSafeArea && safeAreaBottom > 0;
-  const paddingBottom = applySafeAreaBottom
-    ? Math.max(spacing.sm, safeAreaBottom)
-    : spacing.sm;
-  const fallbackHeight =
-    BULK_ACTION_BAR_MIN_HEIGHT + Math.max(0, paddingBottom - spacing.sm);
+  const applySafeAreaBottom = !bottomChromeInset.consumesBottomSafeArea && safeAreaBottom > 0;
+  const paddingBottom = applySafeAreaBottom ? Math.max(spacing.sm, safeAreaBottom) : spacing.sm;
+  const fallbackHeight = BULK_ACTION_BAR_MIN_HEIGHT + Math.max(0, paddingBottom - spacing.sm);
   const registeredHeight = measuredHeight ?? fallbackHeight;
 
   useRegisterBottomChromeInset('bulk-action-bar', registeredHeight, {
@@ -182,14 +173,10 @@ function BulkActionBarContent({
 
   const isFlatTablet = effectiveSurface === 'flat';
   const buttonRadius = isFlatTablet ? radii.xs : radii.sm;
-  const horizontalPadding = isFlatTablet
-    ? surfaceMetrics.contentPaddingHorizontal
-    : spacing.sm;
+  const horizontalPadding = isFlatTablet ? surfaceMetrics.contentPaddingHorizontal : spacing.sm;
   const showSelectAll =
-    typeof onSelectAll === 'function' &&
-    (totalCount === undefined || selectedCount < totalCount);
-  const showOverflowTrigger =
-    resolved.overflow.length > 0 || typeof onOverflowPress === 'function';
+    typeof onSelectAll === 'function' && (totalCount === undefined || selectedCount < totalCount);
+  const showOverflowTrigger = resolved.overflow.length > 0 || typeof onOverflowPress === 'function';
   const overflowSheetVisible =
     overflowOpenForMode !== null &&
     overflowOpenForMode === resolved.mode &&
@@ -283,11 +270,7 @@ function BulkActionBarContent({
             >
               <Text
                 numberOfLines={1}
-                style={[
-                  typography.caption,
-                  styles.selectAllLabel,
-                  { color: colors.accentText },
-                ]}
+                style={[typography.caption, styles.selectAllLabel, { color: colors.accentText }]}
               >
                 {selectAllLabel}
               </Text>
@@ -301,10 +284,7 @@ function BulkActionBarContent({
               style={[
                 typography.micro,
                 {
-                  color:
-                    subtitleTone === 'danger'
-                      ? colors.statusErr
-                      : colors.textMuted,
+                  color: subtitleTone === 'danger' ? colors.statusErr : colors.textMuted,
                 },
               ]}
             >
@@ -313,12 +293,7 @@ function BulkActionBarContent({
           ) : null}
         </View>
 
-        <View
-          style={[
-            styles.actionsCluster,
-            { gap: isFlatTablet ? spacing.xs + 2 : spacing.xs },
-          ]}
-        >
+        <View style={[styles.actionsCluster, { gap: isFlatTablet ? spacing.xs + 2 : spacing.xs }]}>
           {resolved.primary.map((action) => {
             const isDisabled = busy || Boolean(action.disabled);
             const destructive = isActionDestructive(action);
@@ -405,11 +380,7 @@ function BulkActionBarContent({
           <Text
             accessibilityRole="header"
             numberOfLines={1}
-            style={[
-              typography.bodySemibold,
-              styles.sheetTitle,
-              { color: colors.textPrimary },
-            ]}
+            style={[typography.bodySemibold, styles.sheetTitle, { color: colors.textPrimary }]}
           >
             {overflowTitle}
           </Text>
@@ -424,9 +395,7 @@ function BulkActionBarContent({
           </Pressable>
         </View>
 
-        <SwipeDismissSheetScrollView
-          contentContainerStyle={{ paddingVertical: spacing.xs }}
-        >
+        <SwipeDismissSheetScrollView contentContainerStyle={{ paddingVertical: spacing.xs }}>
           {resolved.overflow.map((action) => {
             const isDisabled = busy || Boolean(action.disabled);
             const destructive = isActionDestructive(action);
@@ -468,10 +437,7 @@ function BulkActionBarContent({
               >
                 {renderActionIcon(action, iconColor, 18)}
                 <View style={styles.sheetRowText}>
-                  <Text
-                    numberOfLines={1}
-                    style={[typography.body, { color: labelColor }]}
-                  >
+                  <Text numberOfLines={1} style={[typography.body, { color: labelColor }]}>
                     {action.label}
                   </Text>
                   {action.detail ? (

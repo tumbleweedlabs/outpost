@@ -6,11 +6,7 @@ import { hasCapability, MOBILE_CAPABILITIES, type CapabilitySource } from '@/aut
 import { useOptionalCoreRuntime } from '@/core';
 import { MOBILE_REQUEST_PRIORITY_HEADER } from '@/core/http';
 import { useMeCapabilitiesQuery } from '@/settings/me-capabilities';
-import {
-  listOfflineNoteSummaries,
-  type CacheStore,
-  type NoteOfflineSummary,
-} from '@/storage';
+import { listOfflineNoteSummaries, type CacheStore, type NoteOfflineSummary } from '@/storage';
 
 import { deriveNotePreview } from './formatting';
 
@@ -339,7 +335,9 @@ export interface NotesFolderTreeNode {
  * Folder tree for the App Drawer: the folders inside the Workspace Notes folder
  * (`folders[0]` is the Notes folder itself), nested by path.
  */
-export function buildNotesFolderTree(folders: readonly NoteFolder[]): readonly NotesFolderTreeNode[] {
+export function buildNotesFolderTree(
+  folders: readonly NoteFolder[],
+): readonly NotesFolderTreeNode[] {
   const root = folders[0];
   if (!root) {
     return [];
@@ -527,7 +525,12 @@ async function fetchSubfolders(
     }
     for (const item of result.data.items ?? []) {
       if (item.kind === 'folder') {
-        out.push({ id: item.id, name: item.name, path: item.path, has_subfolders: item.has_subfolders });
+        out.push({
+          id: item.id,
+          name: item.name,
+          path: item.path,
+          has_subfolders: item.has_subfolders,
+        });
       }
     }
     cursor = result.data.next_cursor ?? undefined;
@@ -894,8 +897,7 @@ export function useNotesLibrary({
   });
 
   const offlineItems = offlineQuery.data;
-  const liveFailedOffline =
-    liveListQuery.isError && isLikelyNotesNetworkError(liveListQuery.error);
+  const liveFailedOffline = liveListQuery.isError && isLikelyNotesNetworkError(liveListQuery.error);
   const useOfflineRows = !live || liveFailedOffline;
   const hasLiveListData = live && !liveFailedOffline && liveListQuery.data !== undefined;
   const source: 'live' | 'offline' = live && !liveFailedOffline ? 'live' : 'offline';

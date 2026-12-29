@@ -21,7 +21,16 @@ import {
   Trash2,
   Type,
 } from 'lucide-react-native';
-import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
@@ -174,7 +183,8 @@ function statusLabel(snapshot: NoteEditorSnapshot): string {
   if (snapshot.phase === 'creating') return 'Creating…';
   if (snapshot.mode === 'queued') {
     if (snapshot.status === 'dirty') return 'Edited';
-    if (snapshot.status === 'queued') return snapshot.offline ? 'Saved on this device · syncs when online' : 'Syncing…';
+    if (snapshot.status === 'queued')
+      return snapshot.offline ? 'Saved on this device · syncs when online' : 'Syncing…';
     return snapshot.offline ? 'Offline' : 'Syncing…';
   }
   switch (snapshot.status) {
@@ -247,8 +257,10 @@ export function NoteEditorPane({
   const layout = useResponsiveLayout();
   const { theme, effectiveSurface } = useTheme();
   const { colors, radii, spacing, surfaceMetrics, typography } = theme;
-  const queueEngine = queueEngineProp !== undefined ? queueEngineProp : (mobileRuntime?.queueEngine ?? null);
-  const stagingStore = stagingProp !== undefined ? stagingProp : (mobileRuntime?.notesStagingStore ?? null);
+  const queueEngine =
+    queueEngineProp !== undefined ? queueEngineProp : (mobileRuntime?.queueEngine ?? null);
+  const stagingStore =
+    stagingProp !== undefined ? stagingProp : (mobileRuntime?.notesStagingStore ?? null);
 
   // ---------------------------------------------------------------------------
   // Controller (one per opened Note / `+ New`)
@@ -402,13 +414,26 @@ export function NoteEditorPane({
         ...(attachmentSyntax ? { attachmentSyntax } : {}),
         automaticFileCache: mobileRuntime?.automaticFileCache ?? null,
         instanceUrl:
-          coreRuntime?.authSession.state.status === 'signed_in' ? coreRuntime.authSession.state.instanceUrl : null,
-        getAccessToken: coreRuntime ? async () => (await coreRuntime.authSession.getAccessToken()) ?? null : null,
+          coreRuntime?.authSession.state.status === 'signed_in'
+            ? coreRuntime.authSession.state.instanceUrl
+            : null,
+        getAccessToken: coreRuntime
+          ? async () => (await coreRuntime.authSession.getAccessToken()) ?? null
+          : null,
       }),
-    [apiClient, attachmentSyntax, coreRuntime, isOffline, mobileRuntime, snapshot.doc?.path, snapshot.serverNoteId],
+    [
+      apiClient,
+      attachmentSyntax,
+      coreRuntime,
+      isOffline,
+      mobileRuntime,
+      snapshot.doc?.path,
+      snapshot.serverNoteId,
+    ],
   );
   // Photo library / Camera / Browse files upload next to this Note (per the synced destination).
-  const noteParentId = snapshot.doc?.parent_id ?? (target.kind === 'new' ? (target.parent?.id ?? null) : null);
+  const noteParentId =
+    snapshot.doc?.parent_id ?? (target.kind === 'new' ? (target.parent?.id ?? null) : null);
   const noteFolderId = snapshot.doc?.note_folder_id ?? null;
   const attachTarget = useMemo<MarkdownAttachTarget | undefined>(
     () => (snapshot.serverNoteId ? { parentId: noteParentId, noteFolderId } : undefined),
@@ -416,7 +441,9 @@ export function NoteEditorPane({
   );
 
   const templatesEnabled = preferences.templatesFolderId !== null;
-  const shareLinksAvailable = useShareLinksAvailable(snapshot.serverNoteId ? { inTrash: false } : null);
+  const shareLinksAvailable = useShareLinksAvailable(
+    snapshot.serverNoteId ? { inTrash: false } : null,
+  );
 
   const handleChangeMarkdown = useCallback(
     (markdown: string, sourceRevision?: number) => {
@@ -463,7 +490,8 @@ export function NoteEditorPane({
 
   const exists = noteId !== null;
   const onServer = snapshot.serverNoteId !== null;
-  const editable = snapshot.phase !== 'unavailable' && snapshot.phase !== 'error' && snapshot.phase !== 'missing';
+  const editable =
+    snapshot.phase !== 'unavailable' && snapshot.phase !== 'error' && snapshot.phase !== 'missing';
   const shownTitle = titleText.trim() || snapshot.title || UNTITLED_NOTE_PLACEHOLDER;
 
   const bodyLoaded =
@@ -478,7 +506,8 @@ export function NoteEditorPane({
   /** Takes the editor's latest text (its change events are debounced), then saves it. */
   const flushEditor = useCallback(async () => {
     const markdown = await editorRef.current?.flushMarkdown().catch(() => undefined);
-    if (markdown !== undefined && markdown !== controller?.getSnapshot().draft) controller?.setContent(markdown);
+    if (markdown !== undefined && markdown !== controller?.getSnapshot().draft)
+      controller?.setContent(markdown);
     await controller?.flush();
   }, [controller]);
 
@@ -527,7 +556,8 @@ export function NoteEditorPane({
   useDirtyDraftGuard({
     host: 'note_editor',
     enabled: controller !== null,
-    getStatus: () => evaluateNoteDirtyStatus(controller?.getSnapshot() ?? null, titleTextRef.current),
+    getStatus: () =>
+      evaluateNoteDirtyStatus(controller?.getSnapshot() ?? null, titleTextRef.current),
     flushBeforeReload: async () => {
       if (!controller) {
         return { label: 'Note', dirty: false };
@@ -724,7 +754,10 @@ export function NoteEditorPane({
       icon: MessageSquareText,
       onPress: () => {
         const markdown = () => controller?.getSnapshot().draft ?? snapshot.draft;
-        void runShare(() => shareActions.shareText(shownTitle, markdown()), 'Could not share this note.');
+        void runShare(
+          () => shareActions.shareText(shownTitle, markdown()),
+          'Could not share this note.',
+        );
       },
     },
     {
@@ -735,7 +768,11 @@ export function NoteEditorPane({
       onPress: () => {
         const markdown = () => controller?.getSnapshot().draft ?? snapshot.draft;
         void runShare(
-          () => shareActions.shareMarkdownFile(noteShareFileName(snapshot.doc?.title ?? shownTitle), markdown()),
+          () =>
+            shareActions.shareMarkdownFile(
+              noteShareFileName(snapshot.doc?.title ?? shownTitle),
+              markdown(),
+            ),
           'Could not share the .md file.',
         );
       },
@@ -803,7 +840,8 @@ export function NoteEditorPane({
   const maxWidth = isTablet ? EDITOR_MAX_WIDTH[preferences.editorWidth] : undefined;
   const horizontalPadding = surfaceMetrics.contentPaddingHorizontal;
   const status = statusLabel(snapshot);
-  const showEditor = controller !== null && (snapshot.phase !== 'loading' || snapshot.source.revision > 0);
+  const showEditor =
+    controller !== null && (snapshot.phase !== 'loading' || snapshot.source.revision > 0);
   const toolbarRadius = effectiveSurface === 'flat' ? radii.xs : radii.sm;
 
   useEffect(() => {
@@ -822,17 +860,28 @@ export function NoteEditorPane({
     isOffline,
     onOpenNote,
     onAddToTasks: () => setAddToTasksOpen(true),
-    onJumpToHeading: (heading: NoteOutlineHeading) => editorRef.current?.revealSourceAt?.(heading.from),
+    onJumpToHeading: (heading: NoteOutlineHeading) =>
+      editorRef.current?.revealSourceAt?.(heading.from),
   };
 
-  const centeredContentStyle = maxWidth ? { maxWidth, width: '100%' as const, alignSelf: 'center' as const } : null;
+  const centeredContentStyle = maxWidth
+    ? { maxWidth, width: '100%' as const, alignSelf: 'center' as const }
+    : null;
 
   const editorColumn = (
     <View style={styles.column}>
-      <View style={[styles.toolbar, { paddingHorizontal: horizontalPadding, paddingTop: spacing.xs }]}>
+      <View
+        style={[styles.toolbar, { paddingHorizontal: horizontalPadding, paddingTop: spacing.xs }]}
+      >
         <View style={styles.statusRow}>
-          {snapshot.offline && exists ? <CloudOff size={13} color={colors.textMuted} strokeWidth={2} /> : null}
-          <Text testID="note-editor-status" numberOfLines={1} style={[typography.micro, { color: colors.textMuted }]}>
+          {snapshot.offline && exists ? (
+            <CloudOff size={13} color={colors.textMuted} strokeWidth={2} />
+          ) : null}
+          <Text
+            testID="note-editor-status"
+            numberOfLines={1}
+            style={[typography.micro, { color: colors.textMuted }]}
+          >
             {status}
           </Text>
         </View>
@@ -853,7 +902,13 @@ export function NoteEditorPane({
         <ToolbarIconButton
           testID="note-editor-info"
           label="Info"
-          icon={<Info size={17} color={infoOpen ? colors.accentText : colors.textSecondary} strokeWidth={1.9} />}
+          icon={
+            <Info
+              size={17}
+              color={infoOpen ? colors.accentText : colors.textSecondary}
+              strokeWidth={1.9}
+            />
+          }
           onPress={() => setInfoOpen((open) => !open)}
           selected={infoOpen && isTablet}
           disabled={!exists}
@@ -915,7 +970,10 @@ export function NoteEditorPane({
           <Text
             testID="note-editor-error"
             accessibilityRole="alert"
-            style={[typography.secondary, { color: colors.statusErr, paddingHorizontal: horizontalPadding }]}
+            style={[
+              typography.secondary,
+              { color: colors.statusErr, paddingHorizontal: horizontalPadding },
+            ]}
           >
             {snapshot.error}
           </Text>
@@ -923,7 +981,10 @@ export function NoteEditorPane({
       </View>
 
       {snapshot.phase === 'missing' ? (
-        <View testID="note-editor-missing" style={[styles.notice, { padding: spacing.lg, gap: spacing.sm }]}>
+        <View
+          testID="note-editor-missing"
+          style={[styles.notice, { padding: spacing.lg, gap: spacing.sm }]}
+        >
           <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
             This note was deleted or moved somewhere you can’t reach.
           </Text>
@@ -942,14 +1003,18 @@ export function NoteEditorPane({
               },
             ]}
           >
-            <Text style={[typography.bodyMedium, { color: colors.accentFg }]}>Save as new note</Text>
+            <Text style={[typography.bodyMedium, { color: colors.accentFg }]}>
+              Save as new note
+            </Text>
           </Pressable>
         </View>
       ) : null}
 
       {snapshot.phase === 'unavailable' ? (
         <View testID="note-editor-unavailable" style={[styles.notice, { padding: spacing.lg }]}>
-          <Text style={[typography.secondary, { color: colors.textSecondary }]}>{snapshot.error}</Text>
+          <Text style={[typography.secondary, { color: colors.textSecondary }]}>
+            {snapshot.error}
+          </Text>
         </View>
       ) : showEditor ? (
         <MarkdownEditorSheet
@@ -1026,7 +1091,9 @@ export function NoteEditorPane({
             ]}
           >
             <LayoutTemplate size={15} color={colors.textSecondary} strokeWidth={1.9} />
-            <Text style={[typography.caption, { color: colors.textPrimary }]}>New from template</Text>
+            <Text style={[typography.caption, { color: colors.textPrimary }]}>
+              New from template
+            </Text>
           </Pressable>
         </View>
       ) : null}
@@ -1044,7 +1111,11 @@ export function NoteEditorPane({
       </View>
 
       {!isTablet ? (
-        <NoteInfoSheet visible={infoOpen && exists} onDismiss={() => setInfoOpen(false)} {...infoProps} />
+        <NoteInfoSheet
+          visible={infoOpen && exists}
+          onDismiss={() => setInfoOpen(false)}
+          {...infoProps}
+        />
       ) : null}
 
       <ActionSheet
@@ -1113,7 +1184,11 @@ export function NoteEditorPane({
       />
       <AddToTasksSheet
         visible={addToTasksOpen && onServer}
-        target={snapshot.serverNoteId ? { kind: 'note', id: snapshot.serverNoteId, title: shownTitle } : null}
+        target={
+          snapshot.serverNoteId
+            ? { kind: 'note', id: snapshot.serverNoteId, title: shownTitle }
+            : null
+        }
         apiClient={apiClient}
         cacheStore={cacheStore}
         isOffline={isOffline}

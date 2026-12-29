@@ -988,7 +988,9 @@ function normalizeSeqString(seq: string | bigint): string {
 }
 
 async function configureCachePragmas(db: SqliteDatabase): Promise<void> {
-  await db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;');
+  await db.exec(
+    'PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;',
+  );
 }
 
 async function readUserVersion(db: SqliteDatabase): Promise<number> {
@@ -1173,10 +1175,7 @@ const ftsWriteQueueByStore = new WeakMap<CacheStore, Promise<void>>();
  * concurrent catch-up sync, Notes hydration, Contacts prefetch, and Drive/Mail
  * indexing never contend on overlapping `BEGIN IMMEDIATE` write locks.
  */
-export function serializeCacheFtsWrite<T>(
-  cache: CacheStore,
-  task: () => Promise<T>,
-): Promise<T> {
+export function serializeCacheFtsWrite<T>(cache: CacheStore, task: () => Promise<T>): Promise<T> {
   const prev = ftsWriteQueueByStore.get(cache) ?? Promise.resolve();
   const next = prev.then(task, task);
   const tail = next.then(
@@ -1291,10 +1290,7 @@ class SqliteCacheStore implements CacheStore {
     });
   }
 
-  saveQuerySnapshot(
-    snapshot: QuerySnapshotRecord,
-    options?: CacheOperationOptions,
-  ): Promise<void> {
+  saveQuerySnapshot(snapshot: QuerySnapshotRecord, options?: CacheOperationOptions): Promise<void> {
     return this.saveQuerySnapshots([snapshot], options);
   }
 

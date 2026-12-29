@@ -1,13 +1,6 @@
 import type { components, OutpostApiClient } from '@outpost/api-client';
 import { QueryClientContext } from '@tanstack/react-query';
-import {
-  AlertCircle,
-  ArrowLeft,
-  ArrowUpRight,
-  Trash2,
-  WifiOff,
-  X,
-} from 'lucide-react-native';
+import { AlertCircle, ArrowLeft, ArrowUpRight, Trash2, WifiOff, X } from 'lucide-react-native';
 import React, {
   Suspense,
   useCallback,
@@ -120,10 +113,7 @@ export const OverlayDetailFlatList = SwipeDismissSheetFlatList;
  */
 export const useOverlayDetailScrollCoordinator = useSwipeDismissScrollable;
 
-function shouldDismissOverlayOnRelease(
-  translationY: number,
-  velocityY: number,
-): boolean {
+function shouldDismissOverlayOnRelease(translationY: number, velocityY: number): boolean {
   'worklet';
   if (translationY <= 0) {
     return false;
@@ -133,8 +123,7 @@ function shouldDismissOverlayOnRelease(
   }
   const farEnough = translationY >= OVERLAY_SWIPE_DISMISS_DISTANCE;
   const flick =
-    velocityY >= OVERLAY_SWIPE_DISMISS_VELOCITY &&
-    translationY >= OVERLAY_SWIPE_FLICK_MIN_DISTANCE;
+    velocityY >= OVERLAY_SWIPE_DISMISS_VELOCITY && translationY >= OVERLAY_SWIPE_FLICK_MIN_DISTANCE;
   return farEnough || flick;
 }
 
@@ -148,12 +137,7 @@ export interface DeletedAppLinkChipProps {
 /**
  * Greyed non-interactive chip shown for deleted link targets across Workspace Apps.
  */
-export function DeletedAppLinkChip({
-  appId,
-  label,
-  style,
-  testID,
-}: DeletedAppLinkChipProps) {
+export function DeletedAppLinkChip({ appId, label, style, testID }: DeletedAppLinkChipProps) {
   const { theme } = useTheme();
   const { colors, radii, spacing, typography } = theme;
   const appDef = getShellRouteDefinition(appId);
@@ -268,11 +252,7 @@ function OverlayStatusNotice({
   }
 
   const Icon =
-    entry.status === 'offline'
-      ? WifiOff
-      : entry.status === 'trashed'
-        ? Trash2
-        : AlertCircle;
+    entry.status === 'offline' ? WifiOff : entry.status === 'trashed' ? Trash2 : AlertCircle;
 
   const fallbackText =
     entry.status === 'offline'
@@ -324,13 +304,7 @@ function OverlayStatusNotice({
           label={entry.target.label ?? appDef.label}
         />
       ) : null}
-      <Text
-        style={[
-          typography.body,
-          styles.statusMessageText,
-          { color: colors.textSecondary },
-        ]}
-      >
+      <Text style={[typography.body, styles.statusMessageText, { color: colors.textSecondary }]}>
         {entry.statusMessage ?? fallbackText}
       </Text>
       {trashApp && trashButtonLabel && onOpenTrash ? (
@@ -373,7 +347,10 @@ export interface CalendarEventDetailOverlayComponentProps {
   readonly apiClient?: OutpostApiClient | null;
   readonly isOffline?: boolean;
   readonly presentation?: 'panel' | 'sheet' | 'overlay';
-  readonly onDeleted?: (info: { readonly eventId: string; readonly queuedOffline: boolean }) => void;
+  readonly onDeleted?: (info: {
+    readonly eventId: string;
+    readonly queuedOffline: boolean;
+  }) => void;
   readonly onClose?: () => void;
 }
 
@@ -452,9 +429,7 @@ function LazyCalendarEventOverlayHost({
   const apiClient =
     options.apiClient !== undefined ? options.apiClient : (coreRuntime?.apiClient ?? null);
   const cacheStore =
-    options.cacheStore !== undefined
-      ? options.cacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
   const isOffline =
     options.getIsOffline !== undefined
       ? options.getIsOffline()
@@ -484,8 +459,7 @@ function LazyCalendarEventOverlayHost({
 
   // Run on initial mount (keeping the effect alive across an immediate online cache paint
   // so quiet server reconciliation is not aborted), and re-run if offline-blocked -> online.
-  const shouldFetch =
-    !resolvedOnce || (resolvedState.phase === 'offline-blocked' && !isOffline);
+  const shouldFetch = !resolvedOnce || (resolvedState.phase === 'offline-blocked' && !isOffline);
 
   useEffect(() => {
     if (!shouldFetch) {
@@ -663,9 +637,7 @@ function LazyTaskOverlayHost({
   const apiClient =
     options.apiClient !== undefined ? options.apiClient : (coreRuntime?.apiClient ?? null);
   const cacheStore =
-    options.cacheStore !== undefined
-      ? options.cacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
   const isOffline =
     options.getIsOffline !== undefined
       ? options.getIsOffline()
@@ -691,8 +663,7 @@ function LazyTaskOverlayHost({
 
   // Run on initial mount (keeping the effect alive across an immediate online cache paint
   // so quiet server reconciliation is not aborted), and re-run if offline-blocked -> online.
-  const shouldFetch =
-    !resolvedOnce || (resolvedState.phase === 'offline-blocked' && !isOffline);
+  const shouldFetch = !resolvedOnce || (resolvedState.phase === 'offline-blocked' && !isOffline);
 
   useEffect(() => {
     if (!shouldFetch) {
@@ -933,7 +904,9 @@ function LazyNoteOverlayHost({
 }: {
   readonly props: OverlayDetailRenderProps;
   readonly LazyNotePane: React.LazyExoticComponent<React.ComponentType<NoteOverlayComponentProps>>;
-  readonly LazyDrivePane: React.LazyExoticComponent<React.ComponentType<DriveOverlayComponentProps>>;
+  readonly LazyDrivePane: React.LazyExoticComponent<
+    React.ComponentType<DriveOverlayComponentProps>
+  >;
   readonly options: LazyWave3OverlayRenderersOptions;
 }) {
   const coreRuntime = useOptionalCoreRuntime();
@@ -943,9 +916,7 @@ function LazyNoteOverlayHost({
   const apiClient =
     options.apiClient !== undefined ? options.apiClient : (coreRuntime?.apiClient ?? null);
   const cacheStore =
-    options.cacheStore !== undefined
-      ? options.cacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
   const notesStagingStore =
     options.notesStagingStore !== undefined
       ? options.notesStagingStore
@@ -971,8 +942,7 @@ function LazyNoteOverlayHost({
     onUpdateStatusRef.current = props.onUpdateStatus;
   }, [props.onUpdateStatus]);
 
-  const shouldFetch =
-    !resolvedOnce || (resolvedState.phase === 'offline-blocked' && !isOffline);
+  const shouldFetch = !resolvedOnce || (resolvedState.phase === 'offline-blocked' && !isOffline);
 
   useEffect(() => {
     if (!shouldFetch) {
@@ -1107,7 +1077,15 @@ function LazyNoteOverlayHost({
       active = false;
       controller.abort();
     };
-  }, [apiClient, cacheStore, initialTarget, isOffline, notesStagingStore, queryClient, shouldFetch]);
+  }, [
+    apiClient,
+    cacheStore,
+    initialTarget,
+    isOffline,
+    notesStagingStore,
+    queryClient,
+    shouldFetch,
+  ]);
 
   const handleOpenNestedNote = useCallback(
     (nestedNoteId: string) => {
@@ -1190,7 +1168,9 @@ function LazyDriveOverlayHost({
   options,
 }: {
   readonly props: OverlayDetailRenderProps;
-  readonly LazyDrivePane: React.LazyExoticComponent<React.ComponentType<DriveOverlayComponentProps>>;
+  readonly LazyDrivePane: React.LazyExoticComponent<
+    React.ComponentType<DriveOverlayComponentProps>
+  >;
   readonly LazyNotePane: React.LazyExoticComponent<React.ComponentType<NoteOverlayComponentProps>>;
   readonly options: LazyWave3OverlayRenderersOptions;
 }) {
@@ -1201,9 +1181,7 @@ function LazyDriveOverlayHost({
   const apiClient =
     options.apiClient !== undefined ? options.apiClient : (coreRuntime?.apiClient ?? null);
   const cacheStore =
-    options.cacheStore !== undefined
-      ? options.cacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
   const isOffline =
     options.getIsOffline !== undefined
       ? options.getIsOffline()
@@ -1225,8 +1203,7 @@ function LazyDriveOverlayHost({
     onUpdateStatusRef.current = props.onUpdateStatus;
   }, [props.onUpdateStatus]);
 
-  const shouldFetch =
-    !resolvedOnce || (resolvedState.phase === 'offline-blocked' && !isOffline);
+  const shouldFetch = !resolvedOnce || (resolvedState.phase === 'offline-blocked' && !isOffline);
 
   useEffect(() => {
     if (!shouldFetch) {
@@ -1562,9 +1539,8 @@ function OverlayStackLayer({
 
   const rendererKind = entry.rendererKind ?? entry.target.kind;
   const renderer =
-    (isBuiltLinkTargetKind(rendererKind)
-      ? renderers?.[rendererKind]
-      : undefined) ?? getOverlayDetailRenderer(rendererKind);
+    (isBuiltLinkTargetKind(rendererKind) ? renderers?.[rendererKind] : undefined) ??
+    getOverlayDetailRenderer(rendererKind);
 
   const isBlockingStatus =
     entry.status === 'deleted' ||
@@ -1573,12 +1549,13 @@ function OverlayStackLayer({
     entry.status === 'loading' ||
     (entry.status === 'trashed' && Boolean(entry.trashView));
 
-  const showOfflineCachedBanner =
-    Boolean(entry.offlineCached) && entry.status === 'ready';
+  const showOfflineCachedBanner = Boolean(entry.offlineCached) && entry.status === 'ready';
 
   return (
     <View
-      testID={isTop ? 'overlay-detail-active-layer' : `overlay-detail-background-layer-${entry.entryId}`}
+      testID={
+        isTop ? 'overlay-detail-active-layer' : `overlay-detail-background-layer-${entry.entryId}`
+      }
       style={[styles.bodyFill, !isTop && styles.hiddenStackLayer]}
       pointerEvents={isTop ? 'auto' : 'none'}
       accessibilityElementsHidden={!isTop}
@@ -1613,8 +1590,7 @@ function OverlayStackLayer({
             renderer({
               entry,
               target: entry.target,
-              onUpdateStatus: (resolution) =>
-                updateOverlayDetailStatus(entry.entryId, resolution),
+              onUpdateStatus: (resolution) => updateOverlayDetailStatus(entry.entryId, resolution),
               onOpenNestedLink: openInAppLink,
               onClose: onPopOne,
               onRegisterBeforeClose: (guard) => onRegisterBeforeClose(entry.entryId, guard),
@@ -1624,9 +1600,7 @@ function OverlayStackLayer({
               testID="overlay-detail-default-body"
               style={[styles.defaultBody, { padding: spacing.lg, gap: spacing.xs }]}
             >
-              <Text style={[typography.heading, { color: colors.textPrimary }]}>
-                {titleText}
-              </Text>
+              <Text style={[typography.heading, { color: colors.textPrimary }]}>{titleText}</Text>
               <Text style={[typography.caption, { color: colors.textMuted }]}>
                 {entry.target.canonicalPath}
               </Text>
@@ -1928,7 +1902,9 @@ function OverlayDetailHostActive({
 
   const overlaySwipeGesture = useMemo(() => {
     const pan = Gesture.Pan()
-      .withTestId(isTabletSheet ? 'overlay-detail-tablet-swipe-pan' : 'overlay-detail-phone-swipe-pan')
+      .withTestId(
+        isTabletSheet ? 'overlay-detail-tablet-swipe-pan' : 'overlay-detail-phone-swipe-pan',
+      )
       .activeOffsetY(12)
       .failOffsetX([-24, 24]);
 
@@ -2210,11 +2186,7 @@ function OverlayDetailHostActive({
         <Text
           testID="overlay-detail-title"
           numberOfLines={1}
-          style={[
-            typography.heading,
-            styles.headerTitle,
-            { color: colors.textPrimary },
-          ]}
+          style={[typography.heading, styles.headerTitle, { color: colors.textPrimary }]}
         >
           {titleText}
         </Text>
@@ -2275,11 +2247,7 @@ function OverlayDetailHostActive({
       >
         <Animated.View
           pointerEvents="box-none"
-          style={[
-            styles.backdrop,
-            { backgroundColor: colors.overlayScrim },
-            backdropAnimatedStyle,
-          ]}
+          style={[styles.backdrop, { backgroundColor: colors.overlayScrim }, backdropAnimatedStyle]}
         >
           <Pressable
             testID="overlay-detail-backdrop"

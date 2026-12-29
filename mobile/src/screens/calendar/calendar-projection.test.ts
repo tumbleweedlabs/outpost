@@ -529,10 +529,30 @@ describe('calendar-projection: Tasks calendar chips, Birthdays, Agenda & Month',
 
     const items = projectScheduleItems({
       events: [
-        makeEvent({ id: 'e1', summary: 'One', start: '2026-12-09T09:00:00Z', end: '2026-12-09T10:00:00Z' }),
-        makeEvent({ id: 'e2', summary: 'Two', start: '2026-12-09T11:00:00Z', end: '2026-12-09T12:00:00Z' }),
-        makeEvent({ id: 'e3', summary: 'Three', start: '2026-12-09T13:00:00Z', end: '2026-12-09T14:00:00Z' }),
-        makeEvent({ id: 'e4', summary: 'Four', start: '2026-12-09T15:00:00Z', end: '2026-12-09T16:00:00Z' }),
+        makeEvent({
+          id: 'e1',
+          summary: 'One',
+          start: '2026-12-09T09:00:00Z',
+          end: '2026-12-09T10:00:00Z',
+        }),
+        makeEvent({
+          id: 'e2',
+          summary: 'Two',
+          start: '2026-12-09T11:00:00Z',
+          end: '2026-12-09T12:00:00Z',
+        }),
+        makeEvent({
+          id: 'e3',
+          summary: 'Three',
+          start: '2026-12-09T13:00:00Z',
+          end: '2026-12-09T14:00:00Z',
+        }),
+        makeEvent({
+          id: 'e4',
+          summary: 'Four',
+          start: '2026-12-09T15:00:00Z',
+          end: '2026-12-09T16:00:00Z',
+        }),
       ],
       calendars: [workCalendar],
       birthdays: [],
@@ -575,12 +595,32 @@ describe('calendar-projection: Tasks calendar chips, Birthdays, Agenda & Month',
         // Conference starts Dec 8 (Tue, col 2) and wraps into Week 2 (Dec 16) -> packs into lane 1 in Week 1, stays lane 1 in Week 2 below Full Sprint!
         makeEvent({ id: 'conf', summary: 'Conference', start: '2026-12-08', end: '2026-12-17' }),
         // Newly starting multi-day at start of Week 2 (Dec 13..Dec 15) -> must sit BELOW continuing Sprint & Conference!
-        makeEvent({ id: 'deploy', summary: 'Deploy Window', start: '2026-12-13', end: '2026-12-16' }),
+        makeEvent({
+          id: 'deploy',
+          summary: 'Deploy Window',
+          start: '2026-12-13',
+          end: '2026-12-16',
+        }),
         // Single-day events on Dec 10 (Thu, col 4 in Week 1, where Sprint lane 0 + Conf lane 1 occupy 2 lanes)
-        makeEvent({ id: 'single1', summary: 'Standup', start: '2026-12-10T09:00:00Z', end: '2026-12-10T09:30:00Z' }),
-        makeEvent({ id: 'single2', summary: 'Design Crit', start: '2026-12-10T11:00:00Z', end: '2026-12-10T12:00:00Z' }),
+        makeEvent({
+          id: 'single1',
+          summary: 'Standup',
+          start: '2026-12-10T09:00:00Z',
+          end: '2026-12-10T09:30:00Z',
+        }),
+        makeEvent({
+          id: 'single2',
+          summary: 'Design Crit',
+          start: '2026-12-10T11:00:00Z',
+          end: '2026-12-10T12:00:00Z',
+        }),
         // Single-day event on Dec 14 (Mon, col 1 in Week 2, where Sprint + Conf + Deploy occupy 3 lanes)
-        makeEvent({ id: 'single3', summary: 'Demo', start: '2026-12-14T15:00:00Z', end: '2026-12-14T16:00:00Z' }),
+        makeEvent({
+          id: 'single3',
+          summary: 'Demo',
+          start: '2026-12-14T15:00:00Z',
+          end: '2026-12-14T16:00:00Z',
+        }),
       ],
       calendars: [workCalendar],
       birthdays: [],
@@ -615,7 +655,14 @@ describe('calendar-projection: Tasks calendar chips, Birthdays, Agenda & Month',
       })),
     ).toEqual([
       { id: 'sprint', startCol: 0, endCol: 6, lane: 0, continuesStart: false, continuesEnd: true },
-      { id: 'kickoff', startCol: 0, endCol: 1, lane: 1, continuesStart: false, continuesEnd: false },
+      {
+        id: 'kickoff',
+        startCol: 0,
+        endCol: 1,
+        lane: 1,
+        continuesStart: false,
+        continuesEnd: false,
+      },
       { id: 'conf', startCol: 2, endCol: 6, lane: 1, continuesStart: false, continuesEnd: true },
     ]);
 
@@ -678,7 +725,15 @@ describe('calendar-projection: Tasks calendar chips, Birthdays, Agenda & Month',
     // Direct layoutMonthSpanningLanes honors preferredLanes when continuing across weeks
     const directSegments = layoutMonthSpanningLanes(
       items.filter((i) => i.firstDay !== i.lastDay),
-      ['2026-12-13', '2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19'],
+      [
+        '2026-12-13',
+        '2026-12-14',
+        '2026-12-15',
+        '2026-12-16',
+        '2026-12-17',
+        '2026-12-18',
+        '2026-12-19',
+      ],
       {
         preferredLanes: new Map([
           [items.find((i) => i.kind === 'event' && i.event.id === 'conf')!.key, 0],
@@ -686,10 +741,11 @@ describe('calendar-projection: Tasks calendar chips, Birthdays, Agenda & Month',
         ]),
       },
     );
-    expect(directSegments.slice(0, 2).map((s) => (s.item.kind === 'event' ? s.item.event.id : s.item.key))).toEqual([
-      'conf',
-      'sprint',
-    ]);
+    expect(
+      directSegments
+        .slice(0, 2)
+        .map((s) => (s.item.kind === 'event' ? s.item.event.id : s.item.key)),
+    ).toEqual(['conf', 'sprint']);
   });
 });
 
@@ -702,7 +758,10 @@ describe('calendar-nav-bus', () => {
     expect(jumpCalendarToDate('not-a-date')).toBeNull();
     expect(takePendingCalendarNavigationRequest()).toBeNull();
 
-    const queued = jumpCalendarToDate('2026-12-24', { view: 'day', source: 'workbench-mini-calendar' });
+    const queued = jumpCalendarToDate('2026-12-24', {
+      view: 'day',
+      source: 'workbench-mini-calendar',
+    });
     expect(queued).not.toBeNull();
     expect(queued?.date).toBe('2026-12-24');
     expect(queued?.view).toBe('day');
@@ -715,7 +774,11 @@ describe('calendar-nav-bus', () => {
     const unsubscribe = subscribeCalendarNavigationRequests((req) => {
       received.push(`${req.date}:${req.view ?? ''}`);
     });
-    requestCalendarNavigation({ date: '2026-12-31', view: 'month', source: 'workbench-mini-calendar' });
+    requestCalendarNavigation({
+      date: '2026-12-31',
+      view: 'month',
+      source: 'workbench-mini-calendar',
+    });
     expect(received).toEqual(['2026-12-31:month']);
     expect(takePendingCalendarNavigationRequest()).toBeNull();
     unsubscribe();
@@ -740,15 +803,36 @@ describe('calendar-queries: keys, chunked pagination, FTS5 hydration & view pref
     const taskCalls: { due_from: string; due_to: string; after?: string }[] = [];
 
     const mockClient = {
-      GET: jest.fn(async (path: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-        const q = opts?.params?.query ?? {};
-        if (path === '/api/v1/calendar/occurrences') {
-          occurrenceCalls.push({
-            start: String(q.start),
-            end: String(q.end),
-            after: q.after ? String(q.after) : undefined,
-          });
-          if (!q.after && q.start === '2026-01-01') {
+      GET: jest.fn(
+        async (path: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+          const q = opts?.params?.query ?? {};
+          if (path === '/api/v1/calendar/occurrences') {
+            occurrenceCalls.push({
+              start: String(q.start),
+              end: String(q.end),
+              after: q.after ? String(q.after) : undefined,
+            });
+            if (!q.after && q.start === '2026-01-01') {
+              return {
+                data: {
+                  items: [
+                    {
+                      id: 'evt_a',
+                      calendar_id: 'cal_work',
+                      summary: 'Kickoff',
+                      start: '2026-01-10T10:00:00Z',
+                      end: '2026-01-10T11:00:00Z',
+                      editable_start: true,
+                      recurring: false,
+                      etag: '"e1"',
+                    },
+                  ],
+                  incomplete: false,
+                  next_cursor: 'cur_2',
+                },
+                response: new Response(null, { status: 200 }),
+              };
+            }
             return {
               data: {
                 items: [
@@ -762,101 +846,82 @@ describe('calendar-queries: keys, chunked pagination, FTS5 hydration & view pref
                     recurring: false,
                     etag: '"e1"',
                   },
+                  {
+                    id: 'evt_b',
+                    calendar_id: 'cal_work',
+                    summary: 'Spring review',
+                    start: '2026-04-15T14:00:00Z',
+                    end: '2026-04-15T15:00:00Z',
+                    editable_start: true,
+                    recurring: false,
+                    etag: '"e2"',
+                  },
                 ],
                 incomplete: false,
-                next_cursor: 'cur_2',
+                next_cursor: null,
               },
               response: new Response(null, { status: 200 }),
             };
           }
-          return {
-            data: {
-              items: [
-                {
-                  id: 'evt_a',
-                  calendar_id: 'cal_work',
-                  summary: 'Kickoff',
-                  start: '2026-01-10T10:00:00Z',
-                  end: '2026-01-10T11:00:00Z',
-                  editable_start: true,
-                  recurring: false,
-                  etag: '"e1"',
-                },
-                {
-                  id: 'evt_b',
-                  calendar_id: 'cal_work',
-                  summary: 'Spring review',
-                  start: '2026-04-15T14:00:00Z',
-                  end: '2026-04-15T15:00:00Z',
-                  editable_start: true,
-                  recurring: false,
-                  etag: '"e2"',
-                },
-              ],
-              incomplete: false,
-              next_cursor: null,
-            },
-            response: new Response(null, { status: 200 }),
-          };
-        }
 
-        if (path === '/api/v1/calendar/birthdays') {
-          birthdayCalls.push({
-            from: String(q.from),
-            to: String(q.to),
-            after: q.after ? String(q.after) : undefined,
-          });
-          if (!q.after && q.from === '2026-01-01') {
-            // Empty page with next_cursor must still continue paginating!
+          if (path === '/api/v1/calendar/birthdays') {
+            birthdayCalls.push({
+              from: String(q.from),
+              to: String(q.to),
+              after: q.after ? String(q.after) : undefined,
+            });
+            if (!q.after && q.from === '2026-01-01') {
+              // Empty page with next_cursor must still continue paginating!
+              return {
+                data: { items: [], next_cursor: 'b_page_2' },
+                response: new Response(null, { status: 200 }),
+              };
+            }
             return {
-              data: { items: [], next_cursor: 'b_page_2' },
+              data: {
+                items: [{ contact_id: 'cnt_1', summary: "Ava's birthday", date: '2026-01-20' }],
+                next_cursor: null,
+              },
               response: new Response(null, { status: 200 }),
             };
           }
-          return {
-            data: {
-              items: [{ contact_id: 'cnt_1', summary: "Ava's birthday", date: '2026-01-20' }],
-              next_cursor: null,
-            },
-            response: new Response(null, { status: 200 }),
-          };
-        }
 
-        if (path === '/api/v1/tasks') {
-          taskCalls.push({
-            due_from: String(q.due_from),
-            due_to: String(q.due_to),
-            after: q.after ? String(q.after) : undefined,
-          });
-          return {
-            data: {
-              items: [
-                {
-                  id: 'tsk_1',
-                  task_number: 1,
-                  ref: 'T-01',
-                  column_id: 'col_inbox',
-                  title: 'Prepare deck',
-                  description: '',
-                  priority: 'high',
-                  due_date: '2026-01-12',
-                  position: 'a0',
-                  has_recurrence: false,
-                  created_at: '2026-01-01T00:00:00Z',
-                  updated_at: '2026-01-01T00:00:00Z',
-                  version: 1,
-                  etag: '"t1"',
-                },
-              ],
-              has_more: false,
-              next_cursor: null,
-            },
-            response: new Response(null, { status: 200 }),
-          };
-        }
+          if (path === '/api/v1/tasks') {
+            taskCalls.push({
+              due_from: String(q.due_from),
+              due_to: String(q.due_to),
+              after: q.after ? String(q.after) : undefined,
+            });
+            return {
+              data: {
+                items: [
+                  {
+                    id: 'tsk_1',
+                    task_number: 1,
+                    ref: 'T-01',
+                    column_id: 'col_inbox',
+                    title: 'Prepare deck',
+                    description: '',
+                    priority: 'high',
+                    due_date: '2026-01-12',
+                    position: 'a0',
+                    has_recurrence: false,
+                    created_at: '2026-01-01T00:00:00Z',
+                    updated_at: '2026-01-01T00:00:00Z',
+                    version: 1,
+                    etag: '"t1"',
+                  },
+                ],
+                has_more: false,
+                next_cursor: null,
+              },
+              response: new Response(null, { status: 200 }),
+            };
+          }
 
-        throw new Error(`Unexpected path: ${path}`);
-      }),
+          throw new Error(`Unexpected path: ${path}`);
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     const txSql: string[] = [];
@@ -991,10 +1056,10 @@ describe('calendar-queries: keys, chunked pagination, FTS5 hydration & view pref
     ).toEqual(['evt_dec']);
 
     // Seed a wide Agenda query range and query a narrower Day range from overlapping cache
-    queryClient.setQueryData(
-      CALENDAR_QUERY_KEYS.occurrences('2026-11-25', '2027-01-24', 'UTC'),
-      { items: [decEvent, janEvent], incomplete: false },
-    );
+    queryClient.setQueryData(CALENDAR_QUERY_KEYS.occurrences('2026-11-25', '2027-01-24', 'UTC'), {
+      items: [decEvent, janEvent],
+      incomplete: false,
+    });
 
     const overlapping = collectOverlappingCachedOccurrences(queryClient, {
       start: '2026-12-09',
@@ -1174,6 +1239,8 @@ describe('calendar-queries: keys, chunked pagination, FTS5 hydration & view pref
     });
     expect(scaledLayouts[0]?.length).toBeGreaterThan(layouts[0]!.length);
     expect(scaledLayouts[2]?.length).toBeGreaterThan(layouts[2]!.length);
-    expect(scaledLayouts[1]?.offset).toBe((scaledLayouts[0]?.offset ?? 0) + (scaledLayouts[0]?.length ?? 0));
+    expect(scaledLayouts[1]?.offset).toBe(
+      (scaledLayouts[0]?.offset ?? 0) + (scaledLayouts[0]?.length ?? 0),
+    );
   });
 });

@@ -137,11 +137,7 @@ describe('Contacts detail & surgical vCard domain helpers', () => {
       'third@org.net',
       'fourth@ignored.net',
     ]);
-    expect(query.addresses).toEqual([
-      'ada@example.com',
-      'lovelace@work.org',
-      'third@org.net',
-    ]);
+    expect(query.addresses).toEqual(['ada@example.com', 'lovelace@work.org', 'third@org.net']);
     expect(query.fullQuery).toBe(
       'with:"ada@example.com" with:"lovelace@work.org" with:"third@org.net"',
     );
@@ -251,7 +247,14 @@ describe('Contacts detail & surgical vCard domain helpers', () => {
       names: { ...blank.names, first_name: 'Ada' },
       rows: [
         ...blank.rows,
-        { key: 99, kind: 'BDAY' as const, line: -1, label: '', value: '2026-02-30', removed: false },
+        {
+          key: 99,
+          kind: 'BDAY' as const,
+          line: -1,
+          label: '',
+          value: '2026-02-30',
+          removed: false,
+        },
       ],
     };
     expect(validateContactDraft(undefined, badDate)?.field).toBe(99);
@@ -318,7 +321,13 @@ function createFakeDetailServer(options?: {
   const requests: RecordedRequest[] = [];
   const books: AddressBook[] = options?.books ?? [
     makeBook({ id: 'ab_personal', name: 'Personal', writable: true, photos_writable: true }),
-    makeBook({ id: 'ab_team', name: 'Team', color: '#10b981', writable: true, photos_writable: false }),
+    makeBook({
+      id: 'ab_team',
+      name: 'Team',
+      color: '#10b981',
+      writable: true,
+      photos_writable: false,
+    }),
     makeBook({
       id: 'ab_corp',
       name: 'Corp Directory',
@@ -369,25 +378,45 @@ function createFakeDetailServer(options?: {
 
   const groupsByBook: Record<string, GroupSummary[]> = options?.groupsByBook ?? {
     ab_personal: [
-      { id: 'grp_family', address_book_id: 'ab_personal', name: 'Family', etag: '"grp-fam-v1"', member_count: 1 },
-      { id: 'grp_vip', address_book_id: 'ab_personal', name: 'VIP Clients', etag: '"grp-vip-v1"', member_count: 0 },
+      {
+        id: 'grp_family',
+        address_book_id: 'ab_personal',
+        name: 'Family',
+        etag: '"grp-fam-v1"',
+        member_count: 1,
+      },
+      {
+        id: 'grp_vip',
+        address_book_id: 'ab_personal',
+        name: 'VIP Clients',
+        etag: '"grp-vip-v1"',
+        member_count: 0,
+      },
     ],
     ab_corp: [
-      { id: 'grp_exec', address_book_id: 'ab_corp', name: 'Leadership', etag: '"grp-exec-v1"', member_count: 1 },
+      {
+        id: 'grp_exec',
+        address_book_id: 'ab_corp',
+        name: 'Leadership',
+        etag: '"grp-exec-v1"',
+        member_count: 1,
+      },
     ],
   };
 
-  const membershipsByContact: Record<string, { items: GroupSummary[]; inline_categories: string[] }> =
-    options?.membershipsByContact ?? {
-      cnt_ada: {
-        items: [groupsByBook.ab_personal![0]!],
-        inline_categories: ['Alumni', 'Conference 2025'],
-      },
-      cnt_zoe: {
-        items: [groupsByBook.ab_corp![0]!],
-        inline_categories: ['Directory Sync'],
-      },
-    };
+  const membershipsByContact: Record<
+    string,
+    { items: GroupSummary[]; inline_categories: string[] }
+  > = options?.membershipsByContact ?? {
+    cnt_ada: {
+      items: [groupsByBook.ab_personal![0]!],
+      inline_categories: ['Alumni', 'Conference 2025'],
+    },
+    cnt_zoe: {
+      items: [groupsByBook.ab_corp![0]!],
+      inline_categories: ['Directory Sync'],
+    },
+  };
 
   const mailAccounts: MailAccountResource[] = options?.mailAccounts ?? [
     {
@@ -479,7 +508,9 @@ function createFakeDetailServer(options?: {
       position: 'a1',
       has_recurrence: false,
       is_blocked: true,
-      waiting_on: [{ kind: 'contact', target_id: 'cnt_ada', label: 'Ada Lovelace', status: 'live' }],
+      waiting_on: [
+        { kind: 'contact', target_id: 'cnt_ada', label: 'Ada Lovelace', status: 'live' },
+      ],
       version: 1,
       etag: '"t2"',
       created_at: '2026-01-01T00:00:00Z',
@@ -524,7 +555,12 @@ function createFakeDetailServer(options?: {
     const membershipsMatch = /^\/api\/v1\/contacts\/([^/]+)\/groups$/.exec(url.pathname);
     if (method === 'GET' && membershipsMatch) {
       const m = membershipsByContact[membershipsMatch[1]!] ?? { items: [], inline_categories: [] };
-      return jsonResponse({ items: m.items, inline_categories: m.inline_categories, has_more: false, next_cursor: null });
+      return jsonResponse({
+        items: m.items,
+        inline_categories: m.inline_categories,
+        has_more: false,
+        next_cursor: null,
+      });
     }
 
     const exportMatch = /^\/api\/v1\/contacts\/([^/]+)\/export$/.exec(url.pathname);
@@ -786,9 +822,9 @@ describe('ContactDetailPane', () => {
       });
 
       await waitFor(() => {
-        expect(screen.getByTestId('contact-mail-vip-toggle').props.accessibilityState?.selected).toBe(
-          true,
-        );
+        expect(
+          screen.getByTestId('contact-mail-vip-toggle').props.accessibilityState?.selected,
+        ).toBe(true);
       });
 
       await fireEvent.press(screen.getByTestId('contact-mail-vip-toggle'));
@@ -1025,8 +1061,16 @@ describe('ContactDetailPane', () => {
         const card = baseServer.detailsById.cnt_ada!;
         return jsonResponse(card, 200, { ETag: card.etag });
       }
-      if (req.method.toUpperCase() === 'GET' && url.pathname === '/api/v1/contacts/cnt_ada/groups') {
-        return jsonResponse({ items: [], inline_categories: [], has_more: false, next_cursor: null });
+      if (
+        req.method.toUpperCase() === 'GET' &&
+        url.pathname === '/api/v1/contacts/cnt_ada/groups'
+      ) {
+        return jsonResponse({
+          items: [],
+          inline_categories: [],
+          has_more: false,
+          next_cursor: null,
+        });
       }
       if (req.method.toUpperCase() === 'GET' && url.pathname === '/api/v1/tasks/linked') {
         return jsonResponse({ items: [] });
@@ -1074,7 +1118,9 @@ describe('ContactDetailPane', () => {
       expect(screen.queryByTestId('contact-mail-vip-toggle')).toBeNull();
 
       // Resolving mail accounts immediately unlocks the toggle with zero additional VIP request.
-      const vipCountBeforeResolve = requestPaths.filter((p) => p === 'GET /api/v1/mail/vips').length;
+      const vipCountBeforeResolve = requestPaths.filter(
+        (p) => p === 'GET /api/v1/mail/vips',
+      ).length;
       await act(async () => {
         resolveMailAccounts(
           jsonResponse({
@@ -1267,7 +1313,12 @@ describe('ContactEditorSheet', () => {
     const books = [
       makeBook({ id: 'ab_ro', name: 'Corp RO', writable: false, photos_writable: false }),
       makeBook({ id: 'ab_personal', name: 'Personal', writable: true, photos_writable: true }),
-      makeBook({ id: 'ab_google', name: 'Google Contacts', writable: true, photos_writable: false }),
+      makeBook({
+        id: 'ab_google',
+        name: 'Google Contacts',
+        writable: true,
+        photos_writable: false,
+      }),
     ];
 
     const requests: RecordedRequest[] = [];
@@ -1460,24 +1511,26 @@ describe('ContactEditorSheet', () => {
     const resizeCalls: { width?: number; height?: number }[] = [];
     const fakeManipulator = {
       manipulate: jest.fn(() => ({
-        crop: jest.fn((rect: { originX: number; originY: number; width: number; height: number }) => {
-          cropCalls.push(rect);
-          return {
-            resize: jest.fn((size: { width?: number; height?: number }) => {
-              resizeCalls.push(size);
-              return {
-                renderAsync: jest.fn(async () => ({
-                  saveAsync: jest.fn(async () => ({
-                    uri: 'file:///cropped.jpg',
-                    width: size.width ?? 400,
-                    height: size.height ?? 400,
-                    base64: 'CUSTOMCROP',
+        crop: jest.fn(
+          (rect: { originX: number; originY: number; width: number; height: number }) => {
+            cropCalls.push(rect);
+            return {
+              resize: jest.fn((size: { width?: number; height?: number }) => {
+                resizeCalls.push(size);
+                return {
+                  renderAsync: jest.fn(async () => ({
+                    saveAsync: jest.fn(async () => ({
+                      uri: 'file:///cropped.jpg',
+                      width: size.width ?? 400,
+                      height: size.height ?? 400,
+                      base64: 'CUSTOMCROP',
+                    })),
                   })),
-                })),
-              };
-            }),
-          };
-        }),
+                };
+              }),
+            };
+          },
+        ),
       })),
     };
 
@@ -1524,12 +1577,14 @@ describe('ContactEditorSheet', () => {
       // Pinch to 2x zoom and pan right (+200pt) to frame the left-center of the 1600x800 landscape photo
       const getMockGesture = (
         GestureHandler as unknown as {
-          __getMockGestureByTestId: (id: string) => {
-            handlers: {
-              onUpdate?: (e: Record<string, unknown>) => void;
-              onEnd?: (e: Record<string, unknown>, success: boolean) => void;
-            };
-          } | undefined;
+          __getMockGestureByTestId: (id: string) =>
+            | {
+                handlers: {
+                  onUpdate?: (e: Record<string, unknown>) => void;
+                  onEnd?: (e: Record<string, unknown>, success: boolean) => void;
+                };
+              }
+            | undefined;
         }
       ).__getMockGestureByTestId;
 
@@ -1613,21 +1668,23 @@ describe('ContactEditorSheet', () => {
     const cropCalls: { originX: number; originY: number; width: number; height: number }[] = [];
     const fakeManipulator = {
       manipulate: jest.fn(() => ({
-        crop: jest.fn((rect: { originX: number; originY: number; width: number; height: number }) => {
-          cropCalls.push(rect);
-          return {
-            resize: jest.fn((size: { width?: number; height?: number }) => ({
-              renderAsync: jest.fn(async () => ({
-                saveAsync: jest.fn(async () => ({
-                  uri: 'file:///sim.jpg',
-                  width: size.width ?? 512,
-                  height: size.height ?? 512,
-                  base64: 'SIMCROP',
+        crop: jest.fn(
+          (rect: { originX: number; originY: number; width: number; height: number }) => {
+            cropCalls.push(rect);
+            return {
+              resize: jest.fn((size: { width?: number; height?: number }) => ({
+                renderAsync: jest.fn(async () => ({
+                  saveAsync: jest.fn(async () => ({
+                    uri: 'file:///sim.jpg',
+                    width: size.width ?? 512,
+                    height: size.height ?? 512,
+                    base64: 'SIMCROP',
+                  })),
                 })),
               })),
-            })),
-          };
-        }),
+            };
+          },
+        ),
       })),
     };
 
@@ -1649,13 +1706,15 @@ describe('ContactEditorSheet', () => {
     try {
       const getMockGesture = (
         GestureHandler as unknown as {
-          __getMockGestureByTestId: (id: string) => {
-            handlers: {
-              onStart?: (e: Record<string, unknown>) => void;
-              onUpdate?: (e: Record<string, unknown>) => void;
-              onEnd?: (e: Record<string, unknown>, success: boolean) => void;
-            };
-          } | undefined;
+          __getMockGestureByTestId: (id: string) =>
+            | {
+                handlers: {
+                  onStart?: (e: Record<string, unknown>) => void;
+                  onUpdate?: (e: Record<string, unknown>) => void;
+                  onEnd?: (e: Record<string, unknown>, success: boolean) => void;
+                };
+              }
+            | undefined;
         }
       ).__getMockGestureByTestId;
 
@@ -1945,9 +2004,11 @@ describe('ContactEditorSheet', () => {
     const getMockGesture = (id: string) =>
       (
         GestureHandler as unknown as {
-          __getMockGestureByTestId: (testId: string) => {
-            handlers: Record<string, (...args: unknown[]) => unknown>;
-          } | undefined;
+          __getMockGestureByTestId: (testId: string) =>
+            | {
+                handlers: Record<string, (...args: unknown[]) => unknown>;
+              }
+            | undefined;
         }
       ).__getMockGestureByTestId(id);
 
@@ -2299,7 +2360,13 @@ function createFullContactsScreenServer(options?: {
   let restoredBookSeq = 0;
   let books: AddressBook[] = [
     makeBook({ id: 'ab_personal', name: 'Personal', writable: true, photos_writable: true }),
-    makeBook({ id: 'ab_projects', name: 'Projects', color: '#8b5cf6', writable: true, photos_writable: true }),
+    makeBook({
+      id: 'ab_projects',
+      name: 'Projects',
+      color: '#8b5cf6',
+      writable: true,
+      photos_writable: true,
+    }),
     makeBook({
       id: 'ab_synced',
       name: 'iCloud',
@@ -2342,9 +2409,7 @@ function createFullContactsScreenServer(options?: {
       phone: '+44-20-7946-0958',
       etag: '"etag-alan-v1"',
       following_task_count: 0,
-      details: [
-        { kind: 'EMAIL', line: 30, label: 'Work', value: 'alan@bletchley.example.com' },
-      ],
+      details: [{ kind: 'EMAIL', line: 30, label: 'Work', value: 'alan@bletchley.example.com' }],
     }),
   };
 
@@ -2416,7 +2481,10 @@ function createFullContactsScreenServer(options?: {
         return jsonResponse({ title: 'Not found' }, 404);
       }
       if (failBookTrashList) {
-        return jsonResponse({ title: 'Service unavailable', detail: 'Could not load trashed books' }, 503);
+        return jsonResponse(
+          { title: 'Service unavailable', detail: 'Could not load trashed books' },
+          503,
+        );
       }
       return jsonResponse({
         items: trashBooks.map(({ groups: _g, contacts: _c, ...summary }) => summary),
@@ -2735,7 +2803,9 @@ describe('ContactsScreen detail CRUD, delete confirmations, Undo toast, Trash, a
 
       // Move local Address Book to Trash -> Undo toast appears and atomically restores it under a fresh ID.
       await fireEvent.press(screen.getByTestId('drawer-book-actions-ab_projects'));
-      expect(within(screen.getByTestId('drawer-book-delete-ab_projects')).getByText('Move to Trash')).toBeTruthy();
+      expect(
+        within(screen.getByTestId('drawer-book-delete-ab_projects')).getByText('Move to Trash'),
+      ).toBeTruthy();
       await fireEvent.press(screen.getByTestId('drawer-book-delete-ab_projects'));
       expect(screen.getByText('Move "Projects" to Trash?')).toBeTruthy();
       await fireEvent.press(screen.getByTestId('drawer-book-delete-confirm-confirm'));
@@ -2774,7 +2844,9 @@ describe('ContactsScreen detail CRUD, delete confirmations, Undo toast, Trash, a
         expect(screen.getByTestId('contacts-trash-row-tr_old')).toBeTruthy();
       });
 
-      await fireEvent.press(screen.getByTestId('contacts-trash-book-preview-trigger-ab_restored_1'));
+      await fireEvent.press(
+        screen.getByTestId('contacts-trash-book-preview-trigger-ab_restored_1'),
+      );
       await waitFor(() => {
         expect(screen.getByTestId('contacts-trash-book-preview-sheet')).toBeTruthy();
         expect(screen.getByText('Core Team (1)')).toBeTruthy();
@@ -2827,8 +2899,14 @@ describe('ContactsScreen detail CRUD, delete confirmations, Undo toast, Trash, a
       });
 
       await fireEvent.press(screen.getByTestId('drawer-book-actions-ab_projects'));
-      expect(within(screen.getByTestId('drawer-book-delete-ab_projects')).queryByText('Move to Trash')).toBeNull();
-      expect(within(screen.getByTestId('drawer-book-delete-ab_projects')).getByText('Delete permanently')).toBeTruthy();
+      expect(
+        within(screen.getByTestId('drawer-book-delete-ab_projects')).queryByText('Move to Trash'),
+      ).toBeNull();
+      expect(
+        within(screen.getByTestId('drawer-book-delete-ab_projects')).getByText(
+          'Delete permanently',
+        ),
+      ).toBeTruthy();
       await fireEvent.press(screen.getByTestId('drawer-book-delete-ab_projects'));
       expect(screen.getByText('Delete "Projects" permanently?')).toBeTruthy();
       await fireEvent.press(screen.getByTestId('drawer-book-delete-confirm-confirm'));

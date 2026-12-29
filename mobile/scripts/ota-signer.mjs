@@ -113,12 +113,7 @@ export function isValidRfc3339Timestamp(value) {
   return Number.isFinite(Date.parse(value));
 }
 
-export function deriveDeterministicUpdateId({
-  platform,
-  runtimeVersion,
-  gitSha,
-  publishSequence,
-}) {
+export function deriveDeterministicUpdateId({ platform, runtimeVersion, gitSha, publishSequence }) {
   if (!isValidPlatform(platform)) {
     throw new Error(`Invalid platform "${String(platform)}": expected "ios" or "android"`);
   }
@@ -129,7 +124,9 @@ export function deriveDeterministicUpdateId({
     throw new Error(`Invalid gitSha "${String(gitSha)}": expected 40- or 64-char lowercase hex`);
   }
   if (!Number.isSafeInteger(publishSequence) || publishSequence <= 0) {
-    throw new Error(`Invalid publishSequence "${String(publishSequence)}": expected positive integer`);
+    throw new Error(
+      `Invalid publishSequence "${String(publishSequence)}": expected positive integer`,
+    );
   }
   const digest = crypto
     .createHash('sha256')
@@ -515,13 +512,17 @@ export function verifyManifestSignature({
   const cert = new crypto.X509Certificate(certificatePem);
   const publicKey = cert.publicKey;
   if (publicKey.asymmetricKeyType !== 'rsa') {
-    throw new Error(`Expected RSA public key in certificate, got "${String(publicKey.asymmetricKeyType)}"`);
+    throw new Error(
+      `Expected RSA public key in certificate, got "${String(publicKey.asymmetricKeyType)}"`,
+    );
   }
   const modulusLength = publicKey.asymmetricKeyDetails?.modulusLength ?? 0;
   if (modulusLength < 2048) {
     throw new Error(`Certificate RSA public key must be at least 2048 bits (got ${modulusLength})`);
   }
-  const validFromMs = cert.validFromDate ? cert.validFromDate.getTime() : Date.parse(cert.validFrom);
+  const validFromMs = cert.validFromDate
+    ? cert.validFromDate.getTime()
+    : Date.parse(cert.validFrom);
   const validToMs = cert.validToDate ? cert.validToDate.getTime() : Date.parse(cert.validTo);
   if (!Number.isFinite(validFromMs) || !Number.isFinite(validToMs)) {
     throw new Error('Certificate has invalid validFrom/validTo timestamps');
@@ -561,13 +562,18 @@ function normalizeBaseUrl(rawBaseUrl, allowInsecureHttp) {
   try {
     parsed = new URL(rawBaseUrl.trim());
   } catch (err) {
-    throw new Error(`Invalid baseUrl "${rawBaseUrl}": ${err instanceof Error ? err.message : String(err)}`, {
-      cause: err,
-    });
+    throw new Error(
+      `Invalid baseUrl "${rawBaseUrl}": ${err instanceof Error ? err.message : String(err)}`,
+      {
+        cause: err,
+      },
+    );
   }
   if (parsed.protocol === 'http:') {
     if (!allowInsecureHttp) {
-      throw new Error(`baseUrl "${rawBaseUrl}" must use https (pass allowInsecureHttp only for local tests)`);
+      throw new Error(
+        `baseUrl "${rawBaseUrl}" must use https (pass allowInsecureHttp only for local tests)`,
+      );
     }
   } else if (parsed.protocol !== 'https:') {
     throw new Error(`Unsupported baseUrl scheme "${parsed.protocol}"`);
@@ -748,7 +754,9 @@ export function buildProtocolV1Manifest({
     throw new Error(`Invalid gitSha "${String(gitSha)}": expected 40- or 64-char lowercase hex`);
   }
   if (!Number.isSafeInteger(publishSequence) || publishSequence <= 0) {
-    throw new Error(`Invalid publishSequence "${String(publishSequence)}": expected positive integer`);
+    throw new Error(
+      `Invalid publishSequence "${String(publishSequence)}": expected positive integer`,
+    );
   }
   const resolvedUpdateId =
     updateId !== undefined
@@ -798,7 +806,9 @@ export function buildProtocolV1Manifest({
   }
 
   const baseExpoClient = expoClient ? { ...expoClient } : {};
-  const baseExpoClientExtra = isPlainObject(baseExpoClient.extra) ? { ...baseExpoClient.extra } : {};
+  const baseExpoClientExtra = isPlainObject(baseExpoClient.extra)
+    ? { ...baseExpoClient.extra }
+    : {};
   const baseOutpostBuild = isPlainObject(baseExpoClientExtra.outpostBuild)
     ? { ...baseExpoClientExtra.outpostBuild }
     : {};

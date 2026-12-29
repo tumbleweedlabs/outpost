@@ -1,8 +1,4 @@
-import {
-  ImageManipulator,
-  SaveFormat,
-  type ImageResult,
-} from 'expo-image-manipulator';
+import { ImageManipulator, SaveFormat, type ImageResult } from 'expo-image-manipulator';
 import {
   resolveDefaultInlineImageWidth,
   type InlineImageSizePreset,
@@ -40,10 +36,7 @@ function toSaveFormat(format: 'jpeg' | 'png' | 'webp'): SaveFormat {
 
 export const defaultImageManipulatorAdapter: ImageManipulatorAdapter = {
   async renderAndSave({ uri, maxWidth, format, compress, base64 }) {
-    const context = ImageManipulator.manipulate(
-      uri,
-      maxWidth ? { maxWidth } : undefined,
-    );
+    const context = ImageManipulator.manipulate(uri, maxWidth ? { maxWidth } : undefined);
     try {
       const imageRef = await context.renderAsync();
       try {
@@ -64,7 +57,9 @@ export const defaultImageManipulatorAdapter: ImageManipulatorAdapter = {
 const HEIC_MIME_RE = /^image\/hei[cf](?:-sequence)?$/iu;
 const HEIC_EXT_RE = /\.hei[cf](?:[?#].*)?$/iu;
 
-export function isHeicImage(input: Pick<PickedImageInput, 'uri' | 'mimeType' | 'fileName'>): boolean {
+export function isHeicImage(
+  input: Pick<PickedImageInput, 'uri' | 'mimeType' | 'fileName'>,
+): boolean {
   if (input.mimeType && HEIC_MIME_RE.test(input.mimeType.trim())) {
     return true;
   }

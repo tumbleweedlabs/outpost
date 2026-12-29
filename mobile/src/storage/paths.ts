@@ -166,10 +166,7 @@ function normalizeLocalPosixPath(rawPath: string): string | null {
  * requires a canonical `no_backup` path segment that is not nested inside `files`,
  * `cache`, `Documents`, `Caches`, `Library`, or `outpost-storage`.
  */
-export function isAndroidNoBackupPath(
-  rawPath: string,
-  noBackupBaseDir?: string | null,
-): boolean {
+export function isAndroidNoBackupPath(rawPath: string, noBackupBaseDir?: string | null): boolean {
   const normalized = normalizeLocalPosixPath(rawPath);
   if (!normalized) {
     return false;
@@ -306,10 +303,7 @@ export function resolveStorageNamespaceRoots(roots: StorageRootPaths): StorageNa
 /**
  * Computes the complete per-Instance / per-User backup-excluded path layout.
  */
-export function buildStorageLayout(
-  roots: StorageRootPaths,
-  scope: StorageScope,
-): StorageLayout {
+export function buildStorageLayout(roots: StorageRootPaths, scope: StorageScope): StorageLayout {
   const normalizedScope = normalizeStorageScope(scope);
   const namespaces = resolveStorageNamespaceRoots(roots);
 

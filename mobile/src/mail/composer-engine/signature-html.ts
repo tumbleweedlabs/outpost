@@ -3,7 +3,8 @@ export interface StrippedSignatureResult {
   readonly signatureHtml: string | null;
 }
 
-const SIGNATURE_OPEN_RE = /<div\b[^>]*\bdata-signature(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?[^>]*>/iu;
+const SIGNATURE_OPEN_RE =
+  /<div\b[^>]*\bdata-signature(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?[^>]*>/iu;
 const DIV_TAG_RE = /<\/?div\b[^>]*>/giu;
 
 /**

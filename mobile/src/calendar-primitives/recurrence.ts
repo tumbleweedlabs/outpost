@@ -313,7 +313,10 @@ export function serializeRecurrenceRuleToRRule(
  * RRULE directives (e.g. `BYSETPOS`, `HOURLY`, malformed syntax).
  */
 export function parseRRuleToRecurrenceRule(raw: string): RecurrenceRule | null {
-  const stripped = raw.trim().replace(/^RRULE:/i, '').replace(/;+$/, '');
+  const stripped = raw
+    .trim()
+    .replace(/^RRULE:/i, '')
+    .replace(/;+$/, '');
   if (!stripped) {
     return { frequency: 'none' };
   }
@@ -323,7 +326,10 @@ export function parseRRuleToRecurrenceRule(raw: string): RecurrenceRule | null {
     const eqIndex = segment.indexOf('=');
     if (eqIndex <= 0) return null;
     const key = segment.slice(0, eqIndex).trim().toUpperCase();
-    const val = segment.slice(eqIndex + 1).trim().toUpperCase();
+    const val = segment
+      .slice(eqIndex + 1)
+      .trim()
+      .toUpperCase();
     if (!key || !val || parts.has(key)) {
       return null;
     }
@@ -426,16 +432,11 @@ export function formatRecurrenceSummary(
 
   if (freq === 'monthly') {
     label +=
-      normalized.monthly_by === 'weekday'
-        ? ' on the same ordinal weekday'
-        : ' on the same date';
+      normalized.monthly_by === 'weekday' ? ' on the same ordinal weekday' : ' on the same date';
   }
 
   if (normalized.count && normalized.count > 0) {
-    label +=
-      normalized.count === 1
-        ? ' · 1 occurrence'
-        : ` · ${normalized.count} occurrences`;
+    label += normalized.count === 1 ? ' · 1 occurrence' : ` · ${normalized.count} occurrences`;
   } else if (normalized.until) {
     const untilLabel =
       options?.dateFormat && options.dateFormat !== 'ymd'

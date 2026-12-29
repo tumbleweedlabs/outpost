@@ -17,14 +17,24 @@ export interface DriveJobsBannerProps {
 }
 
 /** Progress and Retry for S3 storage jobs (`202 Accepted`) started from this screen. */
-export function DriveJobsBanner({ jobs, retryingId, retryError, isOffline, onRetry, onDismiss }: DriveJobsBannerProps) {
+export function DriveJobsBanner({
+  jobs,
+  retryingId,
+  retryError,
+  isOffline,
+  onRetry,
+  onDismiss,
+}: DriveJobsBannerProps) {
   const { theme } = useTheme();
   const { colors, radii, spacing, typography } = theme;
   if (jobs.length === 0) {
     return null;
   }
   return (
-    <View testID="drive-jobs-banner" style={{ paddingHorizontal: spacing.md, paddingTop: spacing.sm, gap: spacing.xs }}>
+    <View
+      testID="drive-jobs-banner"
+      style={{ paddingHorizontal: spacing.md, paddingTop: spacing.sm, gap: spacing.xs }}
+    >
       {jobs.map(({ id, job }) => {
         const failed = job?.status === 'failed' || job?.status === 'cancelled';
         // The server only requeues failed jobs; a cancelled one can only be dismissed.
@@ -51,7 +61,11 @@ export function DriveJobsBanner({ jobs, retryingId, retryError, isOffline, onRet
               ) : (
                 <ActivityIndicator size="small" color={colors.accentText} />
               )}
-              <Text testID={`drive-job-${id}-label`} numberOfLines={2} style={[typography.caption, styles.flex, { color: colors.textPrimary }]}>
+              <Text
+                testID={`drive-job-${id}-label`}
+                numberOfLines={2}
+                style={[typography.caption, styles.flex, { color: colors.textPrimary }]}
+              >
                 {label}
               </Text>
               {retryable ? (
@@ -63,11 +77,19 @@ export function DriveJobsBanner({ jobs, retryingId, retryError, isOffline, onRet
                   accessibilityLabel="Retry"
                   style={({ pressed }) => [
                     styles.retry,
-                    { borderRadius: radii.sm, borderColor: colors.selectionBorder, backgroundColor: pressed ? colors.bgHover : colors.selectionBg },
+                    {
+                      borderRadius: radii.sm,
+                      borderColor: colors.selectionBorder,
+                      backgroundColor: pressed ? colors.bgHover : colors.selectionBg,
+                    },
                   ]}
                 >
                   <RotateCcw size={13} color={colors.accentText} />
-                  <Text style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}>Retry</Text>
+                  <Text
+                    style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
+                  >
+                    Retry
+                  </Text>
                 </Pressable>
               ) : null}
               {failed ? (
@@ -102,7 +124,10 @@ export function DriveJobsBanner({ jobs, retryingId, retryError, isOffline, onRet
         );
       })}
       {retryError ? (
-        <Text testID="drive-jobs-retry-error" style={[typography.caption, { color: colors.statusErr }]}>
+        <Text
+          testID="drive-jobs-retry-error"
+          style={[typography.caption, { color: colors.statusErr }]}
+        >
           {retryError}
         </Text>
       ) : null}

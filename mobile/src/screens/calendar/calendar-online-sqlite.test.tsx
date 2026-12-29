@@ -373,34 +373,36 @@ describe('Online SQLite-first Mobile Calendar reads & 370-day batching (#1405)',
       const bdayCalls: Record<string, unknown>[] = [];
 
       const apiClient = {
-        GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-          const query = opts?.params?.query ?? {};
-          if (url === '/api/v1/calendars') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: [makeCalendar('cal_work', 'Work')] },
-            };
-          }
-          if (url === '/api/v1/calendar/occurrences') {
-            occCalls.push(query);
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: [], incomplete: false, next_cursor: null },
-            };
-          }
-          if (url === '/api/v1/calendar/birthdays') {
-            bdayCalls.push(query);
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                items: [{ contact_id: 'cnt_1', summary: 'Maya', date: '2026-06-15' }],
-                has_more: false,
-                next_cursor: null,
-              },
-            };
-          }
-          throw new Error(`Unexpected GET ${url}`);
-        }),
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            const query = opts?.params?.query ?? {};
+            if (url === '/api/v1/calendars') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [makeCalendar('cal_work', 'Work')] },
+              };
+            }
+            if (url === '/api/v1/calendar/occurrences') {
+              occCalls.push(query);
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [], incomplete: false, next_cursor: null },
+              };
+            }
+            if (url === '/api/v1/calendar/birthdays') {
+              bdayCalls.push(query);
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: [{ contact_id: 'cnt_1', summary: 'Maya', date: '2026-06-15' }],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            throw new Error(`Unexpected GET ${url}`);
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       // 1. With calendar_occurrence_batch: 365-day range fits in a single request!

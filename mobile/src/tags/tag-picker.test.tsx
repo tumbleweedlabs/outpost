@@ -18,12 +18,7 @@ import {
   type SurfaceStyle,
 } from '@/theme';
 
-import {
-  computePopoverPosition,
-  TagPicker,
-  TagPillList,
-  type SharedTag,
-} from './index';
+import { computePopoverPosition, TagPicker, TagPillList, type SharedTag } from './index';
 
 function makeResponse(status: number, body: unknown): Response {
   return {
@@ -50,7 +45,12 @@ function makeSharedTag(path: string, count = 1): SharedTag {
 function mockViewport(
   width: number,
   height: number,
-  insets: { readonly top: number; readonly right: number; readonly bottom: number; readonly left: number } = {
+  insets: {
+    readonly top: number;
+    readonly right: number;
+    readonly bottom: number;
+    readonly left: number;
+  } = {
     top: 20,
     right: 0,
     bottom: 20,
@@ -74,19 +74,18 @@ function renderWithTheme(
   options: {
     readonly width?: number;
     readonly height?: number;
-    readonly insets?: { readonly top: number; readonly right: number; readonly bottom: number; readonly left: number };
+    readonly insets?: {
+      readonly top: number;
+      readonly right: number;
+      readonly bottom: number;
+      readonly left: number;
+    };
     readonly mode?: ResolvedColorMode;
     readonly surface?: SurfaceStyle;
     readonly withQueryClient?: boolean;
   } = {},
 ) {
-  const {
-    width = 390,
-    height = 844,
-    insets,
-    mode = 'light',
-    withQueryClient = true,
-  } = options;
+  const { width = 390, height = 844, insets, mode = 'light', withQueryClient = true } = options;
   const initialMetrics = mockViewport(width, height, insets);
   const content = (
     <SafeAreaProvider initialMetrics={initialMetrics}>
@@ -106,9 +105,7 @@ function renderWithTheme(
       },
     },
   });
-  return render(
-    <QueryClientProvider client={queryClient}>{content}</QueryClientProvider>,
-  );
+  return render(<QueryClientProvider client={queryClient}>{content}</QueryClientProvider>);
 }
 
 describe('TagPillList', () => {
@@ -189,29 +186,30 @@ describe('TagPicker — GET /api/v1/tags suggestions & live search', () => {
   });
 
   it('fetches recent tags from GET /api/v1/tags on open and queries by prefix on live search', async () => {
-    const getMock = jest.fn().mockImplementation(async (_path: string, init?: { params?: { query?: { prefix?: string; limit?: number } } }) => {
-      const prefix = init?.params?.query?.prefix ?? '';
-      if (prefix === 'work') {
-        return {
-          data: {
-            items: [
-              makeSharedTag('work', 5),
-              makeSharedTag('work/q2', 3),
-            ],
-          },
-          response: makeResponse(200, {}),
-        };
-      }
-      return {
-        data: {
-          items: [
-            makeSharedTag('urgent', 4),
-            makeSharedTag('home', 2),
-          ],
+    const getMock = jest
+      .fn()
+      .mockImplementation(
+        async (
+          _path: string,
+          init?: { params?: { query?: { prefix?: string; limit?: number } } },
+        ) => {
+          const prefix = init?.params?.query?.prefix ?? '';
+          if (prefix === 'work') {
+            return {
+              data: {
+                items: [makeSharedTag('work', 5), makeSharedTag('work/q2', 3)],
+              },
+              response: makeResponse(200, {}),
+            };
+          }
+          return {
+            data: {
+              items: [makeSharedTag('urgent', 4), makeSharedTag('home', 2)],
+            },
+            response: makeResponse(200, {}),
+          };
         },
-        response: makeResponse(200, {}),
-      };
-    });
+      );
     const apiClient = { GET: getMock } as unknown as OutpostApiClient;
 
     await renderWithTheme(
@@ -334,8 +332,9 @@ describe('TagPicker — GET /api/v1/tags suggestions & live search', () => {
 
   it('keeps previous suggestions visible while next prefix query is in flight (no blank-list flash)', async () => {
     let resolveWorkQuery: ((value: unknown) => void) | null = null;
-    const getMock = jest.fn().mockImplementation(
-      (_path: string, init?: { params?: { query?: { prefix?: string } } }) => {
+    const getMock = jest
+      .fn()
+      .mockImplementation((_path: string, init?: { params?: { query?: { prefix?: string } } }) => {
         const prefix = init?.params?.query?.prefix ?? '';
         if (prefix === 'work') {
           return new Promise((resolve) => {
@@ -348,8 +347,7 @@ describe('TagPicker — GET /api/v1/tags suggestions & live search', () => {
           },
           response: makeResponse(200, {}),
         });
-      },
-    );
+      });
     const apiClient = { GET: getMock } as unknown as OutpostApiClient;
 
     await renderWithTheme(
@@ -405,10 +403,7 @@ describe('TagPicker — toggling ticked tags, canonical normalization & Create #
           selectedTags={selected}
           onChange={setSelected}
           onClose={jest.fn()}
-          suggestions={[
-            makeSharedTag('work', 5),
-            makeSharedTag('urgent', 3),
-          ]}
+          suggestions={[makeSharedTag('work', 5), makeSharedTag('urgent', 3)]}
         />
       );
     }
@@ -548,14 +543,19 @@ describe('TagPicker — toggling ticked tags, canonical normalization & Create #
     // A deliberate swipe down on the sheet dismisses it.
     const pan = (
       GestureHandler as unknown as {
-        readonly __getMockGestureByTestId: (id: string) =>
-          | { readonly handlers: Record<string, (...args: unknown[]) => void> }
-          | undefined;
+        readonly __getMockGestureByTestId: (
+          id: string,
+        ) => { readonly handlers: Record<string, (...args: unknown[]) => void> } | undefined;
       }
     ).__getMockGestureByTestId('tag-picker-pan');
     expect(pan).toBeDefined();
     await act(async () => {
-      const move = (translationY: number) => ({ translationX: 0, translationY, velocityX: 0, velocityY: 0 });
+      const move = (translationY: number) => ({
+        translationX: 0,
+        translationY,
+        velocityX: 0,
+        velocityY: 0,
+      });
       pan?.handlers.onBegin?.(move(0));
       pan?.handlers.onStart?.(move(0));
       pan?.handlers.onUpdate?.(move(220));
@@ -612,12 +612,29 @@ describe('TagPicker & TagPillList — responsive framing and 3 Surface styles in
     readonly label: string;
     readonly width: number;
     readonly height: number;
-    readonly insets?: { readonly top: number; readonly right: number; readonly bottom: number; readonly left: number };
+    readonly insets?: {
+      readonly top: number;
+      readonly right: number;
+      readonly bottom: number;
+      readonly left: number;
+    };
     readonly surface: SurfaceStyle;
     readonly mode: ResolvedColorMode;
   }>([
-    { label: 'upright phone inset light', width: 390, height: 844, surface: 'inset', mode: 'light' },
-    { label: 'upright phone hybrid dark', width: 390, height: 844, surface: 'hybrid', mode: 'dark' },
+    {
+      label: 'upright phone inset light',
+      width: 390,
+      height: 844,
+      surface: 'inset',
+      mode: 'light',
+    },
+    {
+      label: 'upright phone hybrid dark',
+      width: 390,
+      height: 844,
+      surface: 'hybrid',
+      mode: 'dark',
+    },
     { label: 'upright phone flat light', width: 390, height: 844, surface: 'flat', mode: 'light' },
     {
       label: 'sideways phone inset dark',
@@ -671,9 +688,7 @@ describe('TagPicker & TagPillList — responsive framing and 3 Surface styles in
       expect(sheetStyle.paddingRight).toBe(insets?.right ?? 0);
 
       // Single Phone look: flat hairline rows with tight 12pt horizontal padding (never cards)
-      const rowStyle = StyleSheet.flatten(
-        screen.getByTestId('tag-picker-option-home').props.style,
-      );
+      const rowStyle = StyleSheet.flatten(screen.getByTestId('tag-picker-option-home').props.style);
       expect(rowStyle.borderRadius).toBe(0);
       expect(rowStyle.marginHorizontal).toBe(0);
       expect(rowStyle.paddingHorizontal).toBe(12);
@@ -686,10 +701,7 @@ describe('TagPicker & TagPillList — responsive framing and 3 Surface styles in
     },
   );
 
-  it.each<{ readonly mode: ResolvedColorMode }>([
-    { mode: 'light' },
-    { mode: 'dark' },
-  ])(
+  it.each<{ readonly mode: ResolvedColorMode }>([{ mode: 'light' }, { mode: 'dark' }])(
     'renders tablet anchored popover and TagPillList in Flat Architectural in $mode mode',
     async ({ mode }) => {
       const expectedColors = getPaletteTokens('graphite', mode).colors;
@@ -721,9 +733,7 @@ describe('TagPicker & TagPillList — responsive framing and 3 Surface styles in
       expect(popoverStyle.left).toBe(640);
       expect(popoverStyle.borderWidth).toBe(1);
 
-      const rowStyle = StyleSheet.flatten(
-        screen.getByTestId('tag-picker-option-home').props.style,
-      );
+      const rowStyle = StyleSheet.flatten(screen.getByTestId('tag-picker-option-home').props.style);
       const pillWrap = screen.getByTestId('tablet-pills-pill-urgent').parent;
       const pillStyle = StyleSheet.flatten(pillWrap?.props.style);
 
@@ -763,7 +773,10 @@ describe('TagPicker & TagPillList — responsive framing and 3 Surface styles in
 
     // Live Keyboard event flips a rendered tablet popover above the anchor cleanly
     const listeners = new Map<string, (event?: { endCoordinates?: { height: number } }) => void>();
-    jest.spyOn(Keyboard, 'addListener').mockImplementation(((eventName: string, cb: (event?: { endCoordinates?: { height: number } }) => void) => {
+    jest.spyOn(Keyboard, 'addListener').mockImplementation(((
+      eventName: string,
+      cb: (event?: { endCoordinates?: { height: number } }) => void,
+    ) => {
       listeners.set(eventName, cb);
       return { remove: jest.fn() };
     }) as typeof Keyboard.addListener);

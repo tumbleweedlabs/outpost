@@ -53,7 +53,11 @@ export interface ScratchpadViewProps {
   readonly testID?: string;
 }
 
-const WIDTHS: Record<NotesEditorWidth, number | undefined> = { standard: 760, wide: 1040, full: undefined };
+const WIDTHS: Record<NotesEditorWidth, number | undefined> = {
+  standard: 760,
+  wide: 1040,
+  full: undefined,
+};
 
 function statusLabel(snapshot: ScratchpadSnapshot, isOffline: boolean): string {
   switch (snapshot.status) {
@@ -171,8 +175,12 @@ export function ScratchpadView({
         notePath: null,
         automaticFileCache: mobileRuntime?.automaticFileCache ?? null,
         instanceUrl:
-          coreRuntime?.authSession.state.status === 'signed_in' ? coreRuntime.authSession.state.instanceUrl : null,
-        getAccessToken: coreRuntime ? async () => (await coreRuntime.authSession.getAccessToken()) ?? null : null,
+          coreRuntime?.authSession.state.status === 'signed_in'
+            ? coreRuntime.authSession.state.instanceUrl
+            : null,
+        getAccessToken: coreRuntime
+          ? async () => (await coreRuntime.authSession.getAccessToken()) ?? null
+          : null,
       }),
     [apiClient, coreRuntime, isOffline, mobileRuntime],
   );
@@ -230,21 +238,24 @@ export function ScratchpadView({
   const radius = effectiveSurface === 'flat' ? radii.xs : radii.sm;
   const ready = snapshot.loadState === 'ready' || snapshot.content.length > 0;
 
-  const evaluateScratchpadDirtyStatus = useCallback((snap: ScratchpadSnapshot): DirtyDraftStatus => {
-    if (snap.conflict !== null || snap.status === 'conflict') {
-      return { label: 'Scratchpad', dirty: true, reason: 'Changed on another device' };
-    }
-    if (snap.status === 'failed') {
-      return { label: 'Scratchpad', dirty: true, reason: snap.error || 'Not saved' };
-    }
-    if (snap.status === 'dirty') {
-      return { label: 'Scratchpad', dirty: true, reason: 'Unsaved changes' };
-    }
-    if (snap.promoting) {
-      return { label: 'Scratchpad', dirty: true, reason: 'Saving as Note' };
-    }
-    return { label: 'Scratchpad', dirty: false };
-  }, []);
+  const evaluateScratchpadDirtyStatus = useCallback(
+    (snap: ScratchpadSnapshot): DirtyDraftStatus => {
+      if (snap.conflict !== null || snap.status === 'conflict') {
+        return { label: 'Scratchpad', dirty: true, reason: 'Changed on another device' };
+      }
+      if (snap.status === 'failed') {
+        return { label: 'Scratchpad', dirty: true, reason: snap.error || 'Not saved' };
+      }
+      if (snap.status === 'dirty') {
+        return { label: 'Scratchpad', dirty: true, reason: 'Unsaved changes' };
+      }
+      if (snap.promoting) {
+        return { label: 'Scratchpad', dirty: true, reason: 'Saving as Note' };
+      }
+      return { label: 'Scratchpad', dirty: false };
+    },
+    [],
+  );
 
   useDirtyDraftGuard({
     host: 'scratchpad',
@@ -293,15 +304,23 @@ export function ScratchpadView({
     editorRef.current.focus('end');
   }, [focusRequest, ready]);
 
-  const centeredContentStyle = maxWidth ? { maxWidth, alignSelf: 'center' as const, width: '100%' as const } : null;
+  const centeredContentStyle = maxWidth
+    ? { maxWidth, alignSelf: 'center' as const, width: '100%' as const }
+    : null;
 
   return (
     <View testID={testID} style={styles.container}>
       <View style={styles.column}>
-        <View style={[styles.toolbar, { paddingHorizontal: horizontalPadding, paddingTop: spacing.xs }]}>
+        <View
+          style={[styles.toolbar, { paddingHorizontal: horizontalPadding, paddingTop: spacing.xs }]}
+        >
           <View style={styles.statusRow}>
             {isOffline ? <CloudOff size={13} color={colors.textMuted} strokeWidth={2} /> : null}
-            <Text testID={`${idPrefix}-status`} numberOfLines={1} style={[typography.micro, { color: colors.textMuted }]}>
+            <Text
+              testID={`${idPrefix}-status`}
+              numberOfLines={1}
+              style={[typography.micro, { color: colors.textMuted }]}
+            >
               {statusLabel(snapshot, isOffline)}
             </Text>
           </View>
@@ -316,7 +335,8 @@ export function ScratchpadView({
               styles.iconButton,
               {
                 borderRadius: radius,
-                backgroundColor: mode === 'raw' ? colors.selectionBg : pressed ? colors.bgHover : 'transparent',
+                backgroundColor:
+                  mode === 'raw' ? colors.selectionBg : pressed ? colors.bgHover : 'transparent',
               },
             ]}
           >
@@ -353,7 +373,12 @@ export function ScratchpadView({
               <Text
                 style={[
                   typography.title,
-                  { color: colors.textPrimary, paddingHorizontal: horizontalPadding, paddingTop: spacing.sm, paddingBottom: spacing.xs },
+                  {
+                    color: colors.textPrimary,
+                    paddingHorizontal: horizontalPadding,
+                    paddingTop: spacing.sm,
+                    paddingBottom: spacing.xs,
+                  },
                 ]}
               >
                 Scratchpad
@@ -363,7 +388,10 @@ export function ScratchpadView({
               <Text
                 testID={`${idPrefix}-error`}
                 accessibilityRole="alert"
-                style={[typography.secondary, { color: colors.statusErr, paddingHorizontal: horizontalPadding }]}
+                style={[
+                  typography.secondary,
+                  { color: colors.statusErr, paddingHorizontal: horizontalPadding },
+                ]}
               >
                 {snapshot.error}
               </Text>
@@ -371,7 +399,9 @@ export function ScratchpadView({
           </View>
         ) : null}
         {!session ? (
-          <Text style={[typography.secondary, { color: colors.textSecondary, padding: spacing.lg }]}>
+          <Text
+            style={[typography.secondary, { color: colors.textSecondary, padding: spacing.lg }]}
+          >
             Sign in to use the Scratchpad.
           </Text>
         ) : !ready && loadFailed ? (
@@ -397,7 +427,11 @@ export function ScratchpadView({
             </Pressable>
           </View>
         ) : !ready ? (
-          <ActivityIndicator testID={`${idPrefix}-loading`} style={{ padding: spacing.lg }} color={colors.textMuted} />
+          <ActivityIndicator
+            testID={`${idPrefix}-loading`}
+            style={{ padding: spacing.lg }}
+            color={colors.textMuted}
+          />
         ) : (
           <MarkdownEditorSheet
             ref={editorRef}
@@ -439,7 +473,10 @@ export function ScratchpadView({
           void run(async () => {
             const saved = await session!.saveLocalCopyAsNote();
             if (saved) {
-              notify('Saved', false, { label: 'Open', onPress: () => onOpenNote(saved.localNoteId) });
+              notify('Saved', false, {
+                label: 'Open',
+                onPress: () => onOpenNote(saved.localNoteId),
+              });
             }
           }, 'Could not save a copy.')
         }

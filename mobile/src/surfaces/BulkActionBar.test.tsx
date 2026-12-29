@@ -4,10 +4,7 @@ import React, { useState } from 'react';
 import { Dimensions, StyleSheet, Text } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import {
-  BottomChromeInsetProvider,
-  useRegisteredBottomChromeInset,
-} from '../layout';
+import { BottomChromeInsetProvider, useRegisteredBottomChromeInset } from '../layout';
 import { AppShell } from '../navigation/AppShell';
 import { computePhoneBottomBarHeight } from '../navigation/bottom-bar-metrics';
 import { ThemeProvider } from '../theme';
@@ -45,10 +42,7 @@ function mockWindow(width: number, height: number) {
   });
 }
 
-function renderWithProviders(
-  ui: React.ReactElement,
-  metrics = PHONE_METRICS,
-) {
+function renderWithProviders(ui: React.ReactElement, metrics = PHONE_METRICS) {
   return render(
     <SafeAreaProvider initialMetrics={metrics}>
       <ThemeProvider initialPaletteId="graphite" initialMode="light">
@@ -110,12 +104,7 @@ describe('resolveBulkActions (declarative single-vs-batch action model)', () => 
     // Default cap is 3 primary slots; 4th primary (`delete`) spills to the front of overflow.
     expect(DEFAULT_MAX_PRIMARY_BULK_ACTIONS).toBe(3);
     expect(resolved.primary.map((a) => a.id)).toEqual(['pin', 'move', 'reply']);
-    expect(resolved.overflow.map((a) => a.id)).toEqual([
-      'delete',
-      'rename',
-      'duplicate',
-      'tag',
-    ]);
+    expect(resolved.overflow.map((a) => a.id)).toEqual(['delete', 'rename', 'duplicate', 'tag']);
   });
 
   it('resolves batch selection (count >= 2) to batch + both actions, omitting single-only actions', () => {
@@ -155,17 +144,8 @@ describe('resolveBulkActions (declarative single-vs-batch action model)', () => 
     const fourPrimary = resolveBulkActions(sampleActions, 1, {
       maxPrimaryActions: 4,
     });
-    expect(fourPrimary.primary.map((a) => a.id)).toEqual([
-      'pin',
-      'move',
-      'reply',
-      'delete',
-    ]);
-    expect(fourPrimary.overflow.map((a) => a.id)).toEqual([
-      'rename',
-      'duplicate',
-      'tag',
-    ]);
+    expect(fourPrimary.primary.map((a) => a.id)).toEqual(['pin', 'move', 'reply', 'delete']);
+    expect(fourPrimary.overflow.map((a) => a.id)).toEqual(['rename', 'duplicate', 'tag']);
   });
 });
 
@@ -181,14 +161,16 @@ describe('BulkActionBar', () => {
     jest.restoreAllMocks();
   });
 
-  function buildSampleBarActions(handlers: {
-    onPin?: jest.Mock;
-    onMove?: jest.Mock;
-    onDelete?: jest.Mock;
-    onReply?: jest.Mock;
-    onDuplicate?: jest.Mock;
-    onEmailSelected?: jest.Mock;
-  } = {}): readonly BulkActionItem[] {
+  function buildSampleBarActions(
+    handlers: {
+      onPin?: jest.Mock;
+      onMove?: jest.Mock;
+      onDelete?: jest.Mock;
+      onReply?: jest.Mock;
+      onDuplicate?: jest.Mock;
+      onEmailSelected?: jest.Mock;
+    } = {},
+  ): readonly BulkActionItem[] {
     return [
       {
         id: 'pin',
@@ -245,11 +227,7 @@ describe('BulkActionBar', () => {
   it('renders nothing when selectedCount is 0', async () => {
     mockWindow(390, 844);
     await renderWithProviders(
-      <BulkActionBar
-        selectedCount={0}
-        actions={buildSampleBarActions()}
-        onClear={jest.fn()}
-      />,
+      <BulkActionBar selectedCount={0} actions={buildSampleBarActions()} onClear={jest.fn()} />,
     );
 
     expect(screen.queryByTestId('bulk-action-bar')).toBeNull();
@@ -336,11 +314,7 @@ describe('BulkActionBar', () => {
     ];
 
     const view = await renderWithProviders(
-      <BulkActionBar
-        selectedCount={1}
-        actions={actions}
-        onClear={jest.fn()}
-      />,
+      <BulkActionBar selectedCount={1} actions={actions} onClear={jest.fn()} />,
     );
 
     // Single selection exposes single + both primary actions, not batch-only.
@@ -357,11 +331,7 @@ describe('BulkActionBar', () => {
     await view.rerender(
       <SafeAreaProvider initialMetrics={PHONE_METRICS}>
         <ThemeProvider initialPaletteId="graphite" initialMode="light">
-          <BulkActionBar
-            selectedCount={2}
-            actions={actions}
-            onClear={jest.fn()}
-          />
+          <BulkActionBar selectedCount={2} actions={actions} onClear={jest.fn()} />
         </ThemeProvider>
       </SafeAreaProvider>,
     );
@@ -377,12 +347,7 @@ describe('BulkActionBar', () => {
     await view.rerender(
       <SafeAreaProvider initialMetrics={PHONE_METRICS}>
         <ThemeProvider initialPaletteId="graphite" initialMode="light">
-          <BulkActionBar
-            selectedCount={2}
-            busy
-            actions={actions}
-            onClear={jest.fn()}
-          />
+          <BulkActionBar selectedCount={2} busy actions={actions} onClear={jest.fn()} />
         </ThemeProvider>
       </SafeAreaProvider>,
     );
@@ -573,11 +538,7 @@ describe('BulkActionBar', () => {
 
     await renderWithProviders(
       <BottomChromeInsetProvider>
-        <BulkActionBar
-          selectedCount={1}
-          actions={buildSampleBarActions()}
-          onClear={jest.fn()}
-        />
+        <BulkActionBar selectedCount={1} actions={buildSampleBarActions()} onClear={jest.fn()} />
         <ToastHost />
       </BottomChromeInsetProvider>,
       PHONE_METRICS,
@@ -668,4 +629,3 @@ describe('BulkActionBar', () => {
     ).toBe(8);
   });
 });
-

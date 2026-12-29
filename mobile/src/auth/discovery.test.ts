@@ -14,12 +14,7 @@ function makeMetaJson(overrides: Record<string, unknown> = {}) {
     mobile_protocol_revision: 1,
     min_mobile_protocol_revision: 1,
     warn_mobile_protocol_revision: 1,
-    capabilities: [
-      'mobile_oauth',
-      'mobile_pairing',
-      'mobile_refresh_retry_72h',
-      'unified_devices',
-    ],
+    capabilities: ['mobile_oauth', 'mobile_pairing', 'mobile_refresh_retry_72h', 'unified_devices'],
     initialized: true,
     login_modes: ['built_in'],
     forgot_password_enabled: false,
@@ -178,7 +173,9 @@ describe('discoverInstance', () => {
       new Error(
         'javax.net.ssl.SSLHandshakeException: java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.',
       ),
-      new Error('The certificate for this server is invalid. (NSURLErrorServerCertificateUntrusted)'),
+      new Error(
+        'The certificate for this server is invalid. (NSURLErrorServerCertificateUntrusted)',
+      ),
       new Error('Request failed', {
         cause: Object.assign(new Error('unable to verify the first certificate'), {
           code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',

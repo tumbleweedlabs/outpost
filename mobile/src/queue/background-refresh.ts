@@ -51,11 +51,7 @@ export type BackgroundRefreshTrigger =
   | 'unknown';
 export type BackgroundRefreshBudget = 'short' | 'full';
 
-export type PushWakeEventType =
-  | 'mail'
-  | 'mail_followup'
-  | 'calendar_reminder'
-  | 'task_reminder';
+export type PushWakeEventType = 'mail' | 'mail_followup' | 'calendar_reminder' | 'task_reminder';
 
 export const VISIBLE_PUSH_WAKE_EVENT_TYPES: ReadonlySet<PushWakeEventType> = new Set([
   'mail',
@@ -103,9 +99,8 @@ export function parsePushNewMailWakePayload(data: unknown): PushNewMailWakePaylo
       : typeof record.event_type === 'string'
         ? record.event_type.trim().toLowerCase()
         : '';
-  const eventType: PushWakeEventType = rawEventType === ''
-    ? 'mail'
-    : (rawEventType as PushWakeEventType);
+  const eventType: PushWakeEventType =
+    rawEventType === '' ? 'mail' : (rawEventType as PushWakeEventType);
   if (!VISIBLE_PUSH_WAKE_EVENT_TYPES.has(eventType)) {
     return null;
   }
@@ -125,9 +120,7 @@ export function parsePushNewMailWakePayload(data: unknown): PushNewMailWakePaylo
 export function resolveBackgroundRefreshBudget(
   trigger: BackgroundRefreshTrigger,
 ): BackgroundRefreshBudget {
-  return trigger === 'app_refresh' ||
-    trigger === 'periodic' ||
-    trigger === 'push_new_mail'
+  return trigger === 'app_refresh' || trigger === 'periodic' || trigger === 'push_new_mail'
     ? 'short'
     : 'full';
 }
@@ -413,7 +406,9 @@ const SENDING_MAIL_ACTIONS: ReadonlySet<string> = new Set([
  * go through the 24-hour send pass instead; invitation replies, Calendar changes
  * with attendees or recurrence, and anything unknown wait for the foreground.
  */
-export function isSafeBackgroundReplay(record: Pick<PendingChangeRecord, 'action' | 'payload'>): boolean {
+export function isSafeBackgroundReplay(
+  record: Pick<PendingChangeRecord, 'action' | 'payload'>,
+): boolean {
   const { action } = record;
   if (
     SAFE_NOTE_ACTIONS.has(action) ||
@@ -430,7 +425,10 @@ export function isSafeBackgroundReplay(record: Pick<PendingChangeRecord, 'action
 }
 
 interface ExpoNetworkLike {
-  getNetworkStateAsync(): Promise<{ isConnected?: boolean | null; isInternetReachable?: boolean | null }>;
+  getNetworkStateAsync(): Promise<{
+    isConnected?: boolean | null;
+    isInternetReachable?: boolean | null;
+  }>;
 }
 
 /**
@@ -521,4 +519,3 @@ export function createBackgroundReplayGate(options: {
     onForeground: maybeResume,
   };
 }
-

@@ -31,10 +31,7 @@ import { shadowTokenToStyle, TaskCheckMotion, WorkSurface } from '@/surfaces';
 import { TagPillList } from '@/tags';
 import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
-import {
-  TASK_DRAG_ACTIVATION_DISTANCE,
-  TASK_LONG_PRESS_LIFT_MS,
-} from './TaskListRow';
+import { TASK_DRAG_ACTIVATION_DISTANCE, TASK_LONG_PRESS_LIFT_MS } from './TaskListRow';
 import {
   canNestTaskAsSubtask,
   formatTaskDueLabel,
@@ -343,9 +340,7 @@ const BoardCardItem = memo(function BoardCardItem({
               ]}
             >
               <CornerDownRight size={12} color={colors.accentText} strokeWidth={2.2} />
-              <Text style={[typography.micro, { color: colors.accentText }]}>
-                Make subtask
-              </Text>
+              <Text style={[typography.micro, { color: colors.accentText }]}>Make subtask</Text>
             </View>
           ) : null}
 
@@ -365,9 +360,9 @@ const BoardCardItem = memo(function BoardCardItem({
                 if (isDone) {
                   void Haptics.selectionAsync().catch(() => undefined);
                 } else {
-                  void Haptics.notificationAsync(
-                    Haptics.NotificationFeedbackType.Success,
-                  ).catch(() => undefined);
+                  void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+                    () => undefined,
+                  );
                 }
                 onToggleComplete(task);
               }}
@@ -418,10 +413,7 @@ const BoardCardItem = memo(function BoardCardItem({
           </Pressable>
 
           {waitingLabel ? (
-            <View
-              testID={`tasks-board-card-waiting-${task.id}`}
-              style={styles.waitingInline}
-            >
+            <View testID={`tasks-board-card-waiting-${task.id}`} style={styles.waitingInline}>
               <Clock size={11} color={colors.statusWarn} strokeWidth={2} />
               <Text
                 numberOfLines={1}
@@ -455,11 +447,7 @@ const BoardCardItem = memo(function BoardCardItem({
                 <Calendar
                   size={11}
                   color={
-                    isOverdue
-                      ? colors.statusErr
-                      : isDueToday
-                        ? colors.accentText
-                        : colors.textMuted
+                    isOverdue ? colors.statusErr : isDueToday ? colors.accentText : colors.textMuted
                   }
                   strokeWidth={2}
                 />
@@ -495,13 +483,7 @@ const BoardCardItem = memo(function BoardCardItem({
             {subtaskProgress ? (
               <View style={styles.inlineMeta}>
                 <CheckSquare size={11} color={colors.textMuted} strokeWidth={2} />
-                <Text
-                  style={[
-                    typography.monoSmall,
-                    styles.tabular,
-                    { color: colors.textMuted },
-                  ]}
-                >
+                <Text style={[typography.monoSmall, styles.tabular, { color: colors.textMuted }]}>
                   {subtaskProgress.label}
                 </Text>
               </View>
@@ -640,15 +622,11 @@ const BoardStageColumn = memo(function BoardStageColumn({
   const cardRadius = isFlat ? radii.xs : radii.md;
   const multiSelectActive = selectedTaskIds.size > 0;
   const isDropTargetStage = Boolean(
-    cardDrag?.moved &&
-      cardDrag.targetStageId === stage.id &&
-      !cardDrag.armedSubtaskTargetId,
+    cardDrag?.moved && cardDrag.targetStageId === stage.id && !cardDrag.armedSubtaskTargetId,
   );
   const isStageBeingDragged = stageDrag?.sourceStageId === stage.id;
-  const isStageDropLeft =
-    stageDrag?.targetStageId === stage.id && stageDrag.edge === 'left';
-  const isStageDropRight =
-    stageDrag?.targetStageId === stage.id && stageDrag.edge === 'right';
+  const isStageDropLeft = stageDrag?.targetStageId === stage.id && stageDrag.edge === 'left';
+  const isStageDropRight = stageDrag?.targetStageId === stage.id && stageDrag.edge === 'right';
 
   const stageDotColor =
     stage.role === 'inbox'
@@ -711,27 +689,21 @@ const BoardStageColumn = memo(function BoardStageColumn({
         multiSelectActive={multiSelectActive}
         isLifted={cardDrag?.task.id === item.id}
         dragOffset={
-          cardDrag?.task.id === item.id
-            ? { x: cardDrag.offsetX, y: cardDrag.offsetY }
-            : null
+          cardDrag?.task.id === item.id ? { x: cardDrag.offsetX, y: cardDrag.offsetY } : null
         }
-        isDropBefore={
-          Boolean(
-            cardDrag?.moved &&
-              cardDrag.targetStageId === stage.id &&
-              !cardDrag.armedSubtaskTargetId &&
-              cardDrag.dropBeforeTaskId === item.id,
-          )
-        }
-        isDropAfter={
-          Boolean(
-            cardDrag?.moved &&
-              cardDrag.targetStageId === stage.id &&
-              !cardDrag.armedSubtaskTargetId &&
-              cardDrag.dropBeforeTaskId === null &&
-              cardDrag.dropAfterTaskId === item.id,
-          )
-        }
+        isDropBefore={Boolean(
+          cardDrag?.moved &&
+          cardDrag.targetStageId === stage.id &&
+          !cardDrag.armedSubtaskTargetId &&
+          cardDrag.dropBeforeTaskId === item.id,
+        )}
+        isDropAfter={Boolean(
+          cardDrag?.moved &&
+          cardDrag.targetStageId === stage.id &&
+          !cardDrag.armedSubtaskTargetId &&
+          cardDrag.dropBeforeTaskId === null &&
+          cardDrag.dropAfterTaskId === item.id,
+        )}
         isArmedSubtaskTarget={cardDrag?.armedSubtaskTargetId === item.id}
         disabled={pendingTaskIds.has(item.id)}
         effectiveSurface={effectiveSurface}
@@ -793,14 +765,22 @@ const BoardStageColumn = memo(function BoardStageColumn({
         <View
           testID={`tasks-board-stage-drop-left-${stage.id}`}
           pointerEvents="none"
-          style={[styles.stageDropEdge, styles.stageDropEdgeLeft, { backgroundColor: colors.accent }]}
+          style={[
+            styles.stageDropEdge,
+            styles.stageDropEdgeLeft,
+            { backgroundColor: colors.accent },
+          ]}
         />
       ) : null}
       {isStageDropRight ? (
         <View
           testID={`tasks-board-stage-drop-right-${stage.id}`}
           pointerEvents="none"
-          style={[styles.stageDropEdge, styles.stageDropEdgeRight, { backgroundColor: colors.accent }]}
+          style={[
+            styles.stageDropEdge,
+            styles.stageDropEdgeRight,
+            { backgroundColor: colors.accent },
+          ]}
         />
       ) : null}
 
@@ -820,11 +800,7 @@ const BoardStageColumn = memo(function BoardStageColumn({
           <Text
             accessibilityRole="header"
             numberOfLines={1}
-            style={[
-              typography.bodySemibold,
-              styles.columnTitle,
-              { color: colors.textPrimary },
-            ]}
+            style={[typography.bodySemibold, styles.columnTitle, { color: colors.textPrimary }]}
           >
             {stage.name}
           </Text>
@@ -987,13 +963,9 @@ export const TasksBoardView = memo(function TasksBoardView({
   // match exact Stage columns, cards, and edge auto-scroll zones regardless of
   // NavigationRail, ShellHeader, or TasksToolbar offsets.
   const refreshBoardViewportFromWindow = useCallback(() => {
-    const node = boardHostRef.current as
-      | {
-          measureInWindow?: (
-            cb: (x: number, y: number, width: number, height: number) => void,
-          ) => void;
-        }
-      | null;
+    const node = boardHostRef.current as {
+      measureInWindow?: (cb: (x: number, y: number, width: number, height: number) => void) => void;
+    } | null;
     if (!node || typeof node.measureInWindow !== 'function') {
       return;
     }
@@ -1346,9 +1318,8 @@ export const TasksBoardView = memo(function TasksBoardView({
 
       const stageIdx = resolveStageIndexAtX(point.absoluteX);
       const targetStage =
-        (current.targetStageId
-          ? stages.find((s) => s.id === current.targetStageId)
-          : undefined) ?? (stageIdx >= 0 ? stages[stageIdx] : undefined);
+        (current.targetStageId ? stages.find((s) => s.id === current.targetStageId) : undefined) ??
+        (stageIdx >= 0 ? stages[stageIdx] : undefined);
       if (!targetStage) {
         return;
       }
@@ -1356,8 +1327,7 @@ export const TasksBoardView = memo(function TasksBoardView({
       const stageTasks = tasksByStage.get(targetStage.id) ?? [];
       const others = stageTasks.filter((t) => t.id !== task.id);
       const beforeId = current.dropBeforeTaskId ?? undefined;
-      const afterId =
-        !beforeId && others.length > 0 ? others[others.length - 1]!.id : undefined;
+      const afterId = !beforeId && others.length > 0 ? others[others.length - 1]!.id : undefined;
 
       // Avoid no-op drop in the exact same slot of the same stage.
       if (targetStage.id === task.column_id) {
@@ -1369,10 +1339,8 @@ export const TasksBoardView = memo(function TasksBoardView({
       }
 
       const sourceStage = stages.find((s) => s.id === task.column_id);
-      const movesIntoDone =
-        targetStage.role === 'done' && sourceStage?.role !== 'done';
-      const movesOutOfDone =
-        sourceStage?.role === 'done' && targetStage.role !== 'done';
+      const movesIntoDone = targetStage.role === 'done' && sourceStage?.role !== 'done';
+      const movesOutOfDone = sourceStage?.role === 'done' && targetStage.role !== 'done';
 
       onMoveTask({
         task,
@@ -1603,9 +1571,7 @@ export const TasksBoardView = memo(function TasksBoardView({
           ) : (
             <View style={styles.addStageInner}>
               <Plus size={15} color={colors.accentText} strokeWidth={2.2} />
-              <Text style={[typography.bodyMedium, { color: colors.accentText }]}>
-                Add Stage
-              </Text>
+              <Text style={[typography.bodyMedium, { color: colors.accentText }]}>Add Stage</Text>
             </View>
           )}
         </Pressable>

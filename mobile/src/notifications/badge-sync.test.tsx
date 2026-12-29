@@ -5,11 +5,7 @@ import { AppState } from 'react-native';
 
 import { createMemoryOutpostPushBridge } from '../../modules/outpost-push/src';
 import { SHELL_BADGE_QUERY_KEYS, type ShellBadgeMode } from '../navigation/badge-counts';
-import {
-  computeOsBadgeCount,
-  createBadgeSyncController,
-  OsBadgeSyncBridge,
-} from './badge-sync';
+import { computeOsBadgeCount, createBadgeSyncController, OsBadgeSyncBridge } from './badge-sync';
 
 function createFakeBadgeApiClient(options: {
   readonly badgeMode: ShellBadgeMode;

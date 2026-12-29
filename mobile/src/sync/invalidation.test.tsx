@@ -117,7 +117,10 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
         if (!mayaUpdated) {
           return new Response('', { status: 404 });
         }
-        return new Response(updatedJpeg, { status: 200, headers: { 'Content-Type': 'image/jpeg' } });
+        return new Response(updatedJpeg, {
+          status: 200,
+          headers: { 'Content-Type': 'image/jpeg' },
+        });
       }
       return new Response(firstPng, { status: 200, headers: { 'Content-Type': 'image/png' } });
     }) as unknown as typeof fetch;
@@ -202,7 +205,9 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
       });
 
       // Unrelated contact stayed cached without redundant network requests.
-      expect(callsByUrl['https://outpost.example.test/api/v1/contacts/cnt_other/photo?v=1']).toBe(1);
+      expect(callsByUrl['https://outpost.example.test/api/v1/contacts/cnt_other/photo?v=1']).toBe(
+        1,
+      );
     } finally {
       await view.unmount();
       queryClient.clear();
@@ -215,8 +220,18 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
     });
     const mailPhotoKey = MAIL_QUERY_KEYS.senderPhotos('bob@example.com|msg_2');
     const searchPhotoKey = SEARCH_QUERY_KEYS.senderPhotos('bob@example.com|msg_2');
-    queryClient.setQueryData(mailPhotoKey, { 'email:bob@example.com': { source: 'contact', photo_url: '/api/v1/contacts/cnt_bob/photo?v=1' } });
-    queryClient.setQueryData(searchPhotoKey, { 'email:bob@example.com': { source: 'contact', photo_url: '/api/v1/contacts/cnt_bob/photo?v=1' } });
+    queryClient.setQueryData(mailPhotoKey, {
+      'email:bob@example.com': {
+        source: 'contact',
+        photo_url: '/api/v1/contacts/cnt_bob/photo?v=1',
+      },
+    });
+    queryClient.setQueryData(searchPhotoKey, {
+      'email:bob@example.com': {
+        source: 'contact',
+        photo_url: '/api/v1/contacts/cnt_bob/photo?v=1',
+      },
+    });
 
     try {
       invalidateQueriesForOperationalEvent(queryClient, 'sync.status', { pillar: 'contacts' });
@@ -224,8 +239,18 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
       expect(queryClient.getQueryState(searchPhotoKey)?.isInvalidated).toBe(true);
 
       // Re-seed fresh queries and verify custom-registry helper path (`invalidateDefaultQueriesForChange`) invalidates both.
-      queryClient.setQueryData(mailPhotoKey, { 'email:bob@example.com': { source: 'contact', photo_url: '/api/v1/contacts/cnt_bob/photo?v=2' } });
-      queryClient.setQueryData(searchPhotoKey, { 'email:bob@example.com': { source: 'contact', photo_url: '/api/v1/contacts/cnt_bob/photo?v=2' } });
+      queryClient.setQueryData(mailPhotoKey, {
+        'email:bob@example.com': {
+          source: 'contact',
+          photo_url: '/api/v1/contacts/cnt_bob/photo?v=2',
+        },
+      });
+      queryClient.setQueryData(searchPhotoKey, {
+        'email:bob@example.com': {
+          source: 'contact',
+          photo_url: '/api/v1/contacts/cnt_bob/photo?v=2',
+        },
+      });
 
       invalidateDefaultQueriesForChange(queryClient, {
         seq: 45,
@@ -371,10 +396,34 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
       await invalidateQueriesForChanges(
         queryClient,
         [
-          { seq: 1, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_single_del', op: 'delete' },
-          { seq: 2, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_drop', op: 'delete' },
-          { seq: 3, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_new_1', op: 'upsert' },
-          { seq: 4, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_new_1', op: 'upsert' },
+          {
+            seq: 1,
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_single_del',
+            op: 'delete',
+          },
+          {
+            seq: 2,
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_drop',
+            op: 'delete',
+          },
+          {
+            seq: 3,
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_new_1',
+            op: 'upsert',
+          },
+          {
+            seq: 4,
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_new_1',
+            op: 'upsert',
+          },
         ],
         mailCache.registry,
       );
@@ -392,16 +441,20 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
       expect(keptConv?.detail?.messages.map((m) => m.id)).toEqual(['msg_keep']);
 
       // Coalesced to one quiet inactive refresh with deduplicated IDs.
-      expect(refreshes).toEqual([
-        { threadIds: ['thr_multi_del'], messageIds: ['msg_new_1'] },
-      ]);
+      expect(refreshes).toEqual([{ threadIds: ['thr_multi_del'], messageIds: ['msg_new_1'] }]);
 
       // 2. When Mail tab IS active, quiet inactive refresher does NOT run (active queries handle it).
       mailTabActive = true;
       await invalidateQueriesForChanges(
         queryClient,
         [
-          { seq: 6, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_active_1', op: 'upsert' },
+          {
+            seq: 6,
+            pillar: 'mail',
+            resource_type: 'mail_message',
+            resource_id: 'msg_active_1',
+            op: 'upsert',
+          },
         ],
         mailCache.registry,
       );
@@ -473,9 +526,27 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
       await invalidateQueriesForChanges(
         queryClient,
         [
-          { seq: 1, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_1', op: 'upsert' },
-          { seq: 2, pillar: 'drive', resource_type: 'drive_item', resource_id: 'fil_1', op: 'upsert' },
-          { seq: 3, pillar: 'drive', resource_type: 'drive_item', resource_id: 'fil_2', op: 'upsert' },
+          {
+            seq: 1,
+            pillar: 'calendar',
+            resource_type: 'event',
+            resource_id: 'evt_1',
+            op: 'upsert',
+          },
+          {
+            seq: 2,
+            pillar: 'drive',
+            resource_type: 'drive_item',
+            resource_id: 'fil_1',
+            op: 'upsert',
+          },
+          {
+            seq: 3,
+            pillar: 'drive',
+            resource_type: 'drive_item',
+            resource_id: 'fil_2',
+            op: 'upsert',
+          },
           { seq: 4, pillar: 'notes', resource_type: 'note', resource_id: 'not_1', op: 'upsert' },
         ],
         composed,
@@ -494,8 +565,20 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
       await invalidateQueriesForChanges(
         queryClient,
         [
-          { seq: 5, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_2', op: 'upsert' },
-          { seq: 6, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_3', op: 'delete' },
+          {
+            seq: 5,
+            pillar: 'calendar',
+            resource_type: 'event',
+            resource_id: 'evt_2',
+            op: 'upsert',
+          },
+          {
+            seq: 6,
+            pillar: 'calendar',
+            resource_type: 'event',
+            resource_id: 'evt_3',
+            op: 'delete',
+          },
         ],
         composed,
       );
@@ -535,7 +618,15 @@ describe('Contacts SSE invalidation & AuthorizedImage cache busting (#1205)', ()
 
       const pendingInvalidation = invalidateQueriesForChanges(
         queryClient,
-        [{ seq: 8, pillar: 'drive', resource_type: 'drive_item', resource_id: 'fil_late', op: 'upsert' }],
+        [
+          {
+            seq: 8,
+            pillar: 'drive',
+            resource_type: 'drive_item',
+            resource_id: 'fil_late',
+            op: 'upsert',
+          },
+        ],
         composed,
       );
       let idleDone = false;
@@ -755,13 +846,37 @@ describe('Split active vs. inactive tab invalidation (#1406)', () => {
         await invalidateQueriesForChanges(
           queryClient,
           [
-            { seq: 1, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_1', op: 'upsert' },
-            { seq: 2, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_1', op: 'upsert' },
-            { seq: 3, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_2', op: 'upsert' },
+            {
+              seq: 1,
+              pillar: 'mail',
+              resource_type: 'mail_message',
+              resource_id: 'msg_1',
+              op: 'upsert',
+            },
+            {
+              seq: 2,
+              pillar: 'calendar',
+              resource_type: 'event',
+              resource_id: 'evt_1',
+              op: 'upsert',
+            },
+            {
+              seq: 3,
+              pillar: 'calendar',
+              resource_type: 'event',
+              resource_id: 'evt_2',
+              op: 'upsert',
+            },
             { seq: 4, pillar: 'drive', resource_type: 'item', resource_id: 'fil_1', op: 'upsert' },
             { seq: 5, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_1', op: 'upsert' },
             { seq: 6, pillar: 'notes', resource_type: 'note', resource_id: 'nte_1', op: 'upsert' },
-            { seq: 7, pillar: 'contacts', resource_type: 'contact', resource_id: 'cnt_1', op: 'upsert' },
+            {
+              seq: 7,
+              pillar: 'contacts',
+              resource_type: 'contact',
+              resource_id: 'cnt_1',
+              op: 'upsert',
+            },
           ],
           inactiveRegistry.registry,
         );
@@ -1014,7 +1129,15 @@ describe('Split active vs. inactive tab invalidation (#1406)', () => {
       setTabFocused('mail', true);
       await invalidateQueriesForChanges(
         queryClient,
-        [{ seq: 1, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_del', op: 'delete' }],
+        [
+          {
+            seq: 1,
+            pillar: 'calendar',
+            resource_type: 'event',
+            resource_id: 'evt_del',
+            op: 'delete',
+          },
+        ],
         registry.registry,
       );
       await registry.waitForIdle();
@@ -1025,7 +1148,15 @@ describe('Split active vs. inactive tab invalidation (#1406)', () => {
       allowQuietRefresh = true;
       await invalidateQueriesForChanges(
         queryClient,
-        [{ seq: 2, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_up', op: 'upsert' }],
+        [
+          {
+            seq: 2,
+            pillar: 'calendar',
+            resource_type: 'event',
+            resource_id: 'evt_up',
+            op: 'upsert',
+          },
+        ],
         registry.registry,
       );
       await registry.waitForIdle();

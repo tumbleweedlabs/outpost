@@ -13,10 +13,7 @@ import type { CacheStore, DurableWave2StagingStore } from '@/storage';
 import { SwipeDismissSheet, confirmDiscardChanges } from '@/surfaces';
 import { useTheme } from '@/theme';
 
-import {
-  CalendarEventEditorSheet,
-  type CalendarEditorFormState,
-} from './CalendarEventEditorSheet';
+import { CalendarEventEditorSheet, type CalendarEditorFormState } from './CalendarEventEditorSheet';
 import {
   CalendarQuickCreateSheet,
   buildInitialQuickDraft,
@@ -219,9 +216,7 @@ function CalendarCreateEventSheetHost({
   const handleMoreOptions = useCallback((draft: CalendarEventEditorDraft) => {
     setState((prev) => {
       const mergedDismissed = draft.dismissedLocationTitles?.length
-        ? Array.from(
-            new Set([...prev.dismissedLocationTitles, ...draft.dismissedLocationTitles]),
-          )
+        ? Array.from(new Set([...prev.dismissedLocationTitles, ...draft.dismissedLocationTitles]))
         : prev.dismissedLocationTitles;
       return {
         ...prev,
@@ -233,16 +228,13 @@ function CalendarCreateEventSheetHost({
     });
   }, []);
 
-  const handleQuickDraftChange = useCallback(
-    (draft: CalendarEventEditorDraft, dirty: boolean) => {
-      setState((prev) => ({
-        ...prev,
-        draft,
-        quickDirty: dirty,
-      }));
-    },
-    [],
-  );
+  const handleQuickDraftChange = useCallback((draft: CalendarEventEditorDraft, dirty: boolean) => {
+    setState((prev) => ({
+      ...prev,
+      draft,
+      quickDirty: dirty,
+    }));
+  }, []);
 
   const handleFullFormChange = useCallback(
     (form: CalendarEditorFormState, dirty: boolean) => {
@@ -261,9 +253,7 @@ function CalendarCreateEventSheetHost({
           ...(form.url ? { url: form.url } : {}),
           ...(form.description ? { description: form.description } : {}),
           ...(form.attendees.length > 0 ? { attendees: [...form.attendees] } : {}),
-          ...(activeLinkedEmail && !form.unlinkEmail
-            ? { linkedEmail: activeLinkedEmail }
-            : {}),
+          ...(activeLinkedEmail && !form.unlinkEmail ? { linkedEmail: activeLinkedEmail } : {}),
         };
         const extras: CalendarQuickCreateExtras = {
           recurrence: form.recurrence,
@@ -294,9 +284,7 @@ function CalendarCreateEventSheetHost({
       return {
         ...prev,
         stage: nextStage,
-        ...(nextStage === 'full'
-          ? { fullSeedDraft: prev.draft }
-          : { quickSeedDraft: prev.draft }),
+        ...(nextStage === 'full' ? { fullSeedDraft: prev.draft } : { quickSeedDraft: prev.draft }),
       };
     });
   }, []);
@@ -348,9 +336,7 @@ function CalendarCreateEventSheetHost({
       backdropAccessibilityLabel="Close new event"
       testID={testID}
       sheetTestID={
-        state.stage === 'full'
-          ? 'calendar-event-editor-sheet'
-          : 'calendar-quick-create-sheet'
+        state.stage === 'full' ? 'calendar-event-editor-sheet' : 'calendar-quick-create-sheet'
       }
       sheetStyle={
         !layout.isPhone

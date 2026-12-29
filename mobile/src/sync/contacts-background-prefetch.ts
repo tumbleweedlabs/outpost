@@ -395,11 +395,7 @@ export async function runContactsBackgroundPrefetch(
 
   // Refresh specific changed contacts from foreground delta catch-up.
   const uniqueTargetContactIds = Array.from(
-    new Set(
-      (options.targetContactIds ?? [])
-        .map((id) => id.trim())
-        .filter((id) => id.length > 0),
-    ),
+    new Set((options.targetContactIds ?? []).map((id) => id.trim()).filter((id) => id.length > 0)),
   ).slice(0, MAX_DELTA_CONTACT_DETAIL_FETCHES);
 
   for (const contactId of uniqueTargetContactIds) {
@@ -468,14 +464,14 @@ export async function reconcileContactsBulkCacheForSyncChanges(
   }
 
   if (contactIdsToDelete.length > 0) {
-    await runWithDiskFullGuard(() =>
-      deleteCachedContacts(cacheStore, contactIdsToDelete),
-    ).catch(() => undefined);
+    await runWithDiskFullGuard(() => deleteCachedContacts(cacheStore, contactIdsToDelete)).catch(
+      () => undefined,
+    );
   }
   for (const bookId of deletedBookIds) {
-    await runWithDiskFullGuard(() =>
-      deleteCachedContactsByAddressBook(cacheStore, bookId),
-    ).catch(() => undefined);
+    await runWithDiskFullGuard(() => deleteCachedContactsByAddressBook(cacheStore, bookId)).catch(
+      () => undefined,
+    );
   }
   if (deletedBookIds.size > 0) {
     const cachedBooks = await readCachedAddressBooksFromDb(cacheStore).catch(() => []);
@@ -499,9 +495,9 @@ export async function reconcileContactsBulkCacheForSyncChanges(
   }
   if (deletedGroupIds.size > 0) {
     for (const groupId of deletedGroupIds) {
-      await runWithDiskFullGuard(() =>
-        removeGroupFromCachedContacts(cacheStore, groupId),
-      ).catch(() => undefined);
+      await runWithDiskFullGuard(() => removeGroupFromCachedContacts(cacheStore, groupId)).catch(
+        () => undefined,
+      );
     }
     const cachedGroups: Record<string, GroupSummary[]> = await readCachedContactGroupsFromDb(
       cacheStore,

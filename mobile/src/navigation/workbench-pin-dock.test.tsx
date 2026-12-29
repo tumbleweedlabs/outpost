@@ -90,7 +90,9 @@ describe('Workbench Pin-to-Dock (tablets >= 1024pt)', () => {
 
     // Floating: the App keeps the whole window.
     await fireEvent.press(screen.getByTestId('shell-workbench-toggle'));
-    expect(StyleSheet.flatten(screen.getByTestId('workbench-drawer').props.style).position).toBe('absolute');
+    expect(StyleSheet.flatten(screen.getByTestId('workbench-drawer').props.style).position).toBe(
+      'absolute',
+    );
     expect(probe()).toBe('1024|2|1024');
 
     await fireEvent.press(screen.getByTestId('workbench-pin-button'));
@@ -110,16 +112,22 @@ describe('Workbench Pin-to-Dock (tablets >= 1024pt)', () => {
     await setViewport(900, 1180);
     expect(screen.queryByTestId('workbench-drawer')).toBeNull();
     expect(probe()).toBe('900|2|900');
-    expect(screen.getByTestId('shell-workbench-toggle').props.accessibilityState).toEqual({ expanded: false });
+    expect(screen.getByTestId('shell-workbench-toggle').props.accessibilityState).toEqual({
+      expanded: false,
+    });
 
     // Widening again docks it back without a tap.
     await setViewport(1024, 768);
-    expect(StyleSheet.flatten(screen.getByTestId('workbench-drawer').props.style).position).toBe('relative');
+    expect(StyleSheet.flatten(screen.getByTestId('workbench-drawer').props.style).position).toBe(
+      'relative',
+    );
     expect(probe()).toBe('704|1|1024');
 
     // Unpin: it floats over the App again and the App gets its full width back.
     await fireEvent.press(screen.getByTestId('workbench-pin-button'));
-    expect(StyleSheet.flatten(screen.getByTestId('workbench-drawer').props.style).position).toBe('absolute');
+    expect(StyleSheet.flatten(screen.getByTestId('workbench-drawer').props.style).position).toBe(
+      'absolute',
+    );
     expect(probe()).toBe('1024|2|1024');
     await waitFor(() => expect(dockStore.read()).toEqual({ pinned: false, dockOpen: false }));
   });
@@ -133,7 +141,9 @@ describe('Workbench Pin-to-Dock (tablets >= 1024pt)', () => {
 
     await view.rerender(shellTree(dockStore, queryClient));
     await waitFor(() =>
-      expect(StyleSheet.flatten(screen.getByTestId('workbench-drawer').props.style).position).toBe('relative'),
+      expect(StyleSheet.flatten(screen.getByTestId('workbench-drawer').props.style).position).toBe(
+        'relative',
+      ),
     );
     expect(dockStore.setValue).not.toHaveBeenCalledWith(WORKBENCH_DOCK_PREFS_KEY, {
       pinned: false,
@@ -196,14 +206,17 @@ describe('Workbench Pin-to-Dock (tablets >= 1024pt)', () => {
 
   it('supports right-edge interactive open swipe, animated scrim on 768-1023pt, header/left-bezel pan-to-close, and docked width spring on >=1024pt', async () => {
     const gh = GestureHandler as unknown as {
-      __getMockGestureByTestId: (id: string) =>
-        | { readonly config: Record<string, unknown> }
-        | undefined;
+      __getMockGestureByTestId: (
+        id: string,
+      ) => { readonly config: Record<string, unknown> } | undefined;
       __fireMockPanGesture: (
         id: string,
         steps: {
           readonly beginX?: number;
-          readonly updates?: readonly { readonly translationX: number; readonly velocityX?: number }[];
+          readonly updates?: readonly {
+            readonly translationX: number;
+            readonly velocityX?: number;
+          }[];
           readonly end: { readonly translationX: number; readonly velocityX?: number };
           readonly success?: boolean;
         },

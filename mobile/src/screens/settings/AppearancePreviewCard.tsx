@@ -23,9 +23,7 @@ export function AppearancePreviewCard() {
       <View style={[styles.content, { gap: spacing.md }]}>
         <View style={styles.summaryRow}>
           <View style={styles.summaryCol}>
-            <Text style={[typography.micro, { color: colors.textMuted }]}>
-              PALETTE
-            </Text>
+            <Text style={[typography.micro, { color: colors.textMuted }]}>PALETTE</Text>
             <Text
               testID="appearance-summary-palette"
               style={[typography.bodySemibold, { color: colors.textPrimary }]}
@@ -35,9 +33,7 @@ export function AppearancePreviewCard() {
           </View>
 
           <View style={styles.summaryCol}>
-            <Text style={[typography.micro, { color: colors.textMuted }]}>
-              MODE
-            </Text>
+            <Text style={[typography.micro, { color: colors.textMuted }]}>MODE</Text>
             <Text
               testID="appearance-summary-mode"
               style={[typography.bodySemibold, { color: colors.textPrimary }]}
@@ -78,10 +74,7 @@ export function AppearancePreviewCard() {
               },
             ]}
           >
-            <Text
-              numberOfLines={1}
-              style={[typography.caption, { color: colors.accentText }]}
-            >
+            <Text numberOfLines={1} style={[typography.caption, { color: colors.accentText }]}>
               Active theme applies live across all six Apps, the Navigation Rail, and Workbench.
             </Text>
           </View>
@@ -111,9 +104,7 @@ function TokenChip({ label, color }: TokenChipProps) {
           },
         ]}
       />
-      <Text style={[typography.micro, { color: colors.textSecondary }]}>
-        {label}
-      </Text>
+      <Text style={[typography.micro, { color: colors.textSecondary }]}>{label}</Text>
     </View>
   );
 }

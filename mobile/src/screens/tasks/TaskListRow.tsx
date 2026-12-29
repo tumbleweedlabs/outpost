@@ -22,9 +22,7 @@ import {
   type SwipeSide,
 } from '@/surfaces';
 import { TagPillList } from '@/tags';
-import {
-  useTheme,
-} from '@/theme';
+import { useTheme } from '@/theme';
 
 import {
   formatTaskDueLabel,
@@ -80,9 +78,7 @@ export interface TaskListRowExtensionProps {
     | SwipeableExternalGesture
     | readonly SwipeableExternalGesture[];
   /** External RNGH gesture(s) blocked while row swipe is active (#1123). */
-  readonly blocksExternalGesture?:
-    | SwipeableExternalGesture
-    | readonly SwipeableExternalGesture[];
+  readonly blocksExternalGesture?: SwipeableExternalGesture | readonly SwipeableExternalGesture[];
 }
 
 export interface TaskListRowProps extends TaskListRowExtensionProps {
@@ -163,8 +159,8 @@ export const TaskListRow = memo(function TaskListRow({
 
   const hasUnifiedLongPressDrag = Boolean(
     dragEnabled &&
-      !disabled &&
-      (onLongPressLift || onLongPressReleaseWithoutDrag || onDragUpdate || onDragEnd),
+    !disabled &&
+    (onLongPressLift || onLongPressReleaseWithoutDrag || onDragUpdate || onDragEnd),
   );
   const liftedRef = useRef(false);
   const movedRef = useRef(false);
@@ -234,9 +230,7 @@ export const TaskListRow = memo(function TaskListRow({
         setDragOffset(null);
         if (!wasMoved) {
           if (dragCallbacksRef.current.onLongPressReleaseWithoutDrag) {
-            dragCallbacksRef.current.onLongPressReleaseWithoutDrag(
-              dragCallbacksRef.current.task,
-            );
+            dragCallbacksRef.current.onLongPressReleaseWithoutDrag(dragCallbacksRef.current.task);
           } else {
             dragCallbacksRef.current.onLongPress?.(dragCallbacksRef.current.task);
           }
@@ -277,12 +271,7 @@ export const TaskListRow = memo(function TaskListRow({
   const priorityMeta = getTaskPriorityMeta(task.priority);
   const priorityColor = resolvePriorityToneColor(priorityMeta?.tone, colors);
   const subtaskProgress = getSubtaskProgress(task, today);
-  const dueLabel = formatTaskDueLabel(
-    task.due_date,
-    task.due_time,
-    today,
-    dateTimePrefs,
-  );
+  const dueLabel = formatTaskDueLabel(task.due_date, task.due_time, today, dateTimePrefs);
   const isOverdue = Boolean(!isDone && task.due_date && today && task.due_date < today);
   const isDueToday = Boolean(!isDone && task.due_date && task.due_date === today);
 
@@ -300,9 +289,7 @@ export const TaskListRow = memo(function TaskListRow({
         disabled,
         testID: `task-swipe-complete-${task.id}`,
         commitTestID: `task-swipe-complete-commit-${task.id}`,
-        accessibilityLabel: isDone
-          ? `Mark ${task.title} incomplete`
-          : `Complete ${task.title}`,
+        accessibilityLabel: isDone ? `Mark ${task.title} incomplete` : `Complete ${task.title}`,
         icon: (fg) =>
           isDone ? (
             <RotateCcw size={18} color={fg} strokeWidth={2.2} />
@@ -367,9 +354,7 @@ export const TaskListRow = memo(function TaskListRow({
     : undefined;
 
   const isVisuallyLifted = lifted || dragOffset !== null;
-  const liftedShadow = isVisuallyLifted
-    ? shadowTokenToStyle(shadows.shadowOverlay)
-    : undefined;
+  const liftedShadow = isVisuallyLifted ? shadowTokenToStyle(shadows.shadowOverlay) : undefined;
   const liftedTransformStyle = isVisuallyLifted
     ? {
         transform: [
@@ -398,9 +383,7 @@ export const TaskListRow = memo(function TaskListRow({
         testID={`task-list-row-${task.id}`}
         disabled={disabled}
         onPress={onSelect ? () => onSelect(task) : undefined}
-        onLongPress={
-          !hasUnifiedLongPressDrag && onLongPress ? () => onLongPress(task) : undefined
-        }
+        onLongPress={!hasUnifiedLongPressDrag && onLongPress ? () => onLongPress(task) : undefined}
         accessibilityRole="button"
         accessibilityLabel={`${task.title}, ${isDone ? 'Completed' : 'Open'}`}
         accessibilityState={{ selected: isHighlighted, disabled }}
@@ -431,215 +414,191 @@ export const TaskListRow = memo(function TaskListRow({
           liftedShadow,
         ]}
       >
-      {isHighlighted && !isCardSurface ? (
-        <View
-          pointerEvents="none"
-          style={[styles.activeEdge, { backgroundColor: colors.accentText }]}
-        />
-      ) : null}
+        {isHighlighted && !isCardSurface ? (
+          <View
+            pointerEvents="none"
+            style={[styles.activeEdge, { backgroundColor: colors.accentText }]}
+          />
+        ) : null}
 
-      <View style={styles.rowLayout}>
-        <Pressable
-          testID={`task-checkbox-${task.id}`}
-          disabled={disabled}
-          onPress={(event) => {
-            event.stopPropagation();
-            if (isDone) {
-              void Haptics.selectionAsync().catch(() => undefined);
-            } else {
-              void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
-                () => undefined,
-              );
-            }
-            Promise.resolve(onToggleComplete(task)).catch(() => undefined);
-          }}
-          hitSlop={12}
-          accessibilityRole="checkbox"
-          accessibilityLabel={
-            isDone ? `Mark ${task.title} incomplete` : `Complete ${task.title}`
-          }
-          accessibilityState={{ checked: isDone, disabled }}
-          style={styles.checkboxHitTarget}
-        >
-          <TaskCheckMotion
-            testID={`task-check-motion-${task.id}`}
-            checked={isDone}
-            ringColor={colors.accent}
-            ringSize={26}
-            haptics={false}
-            enabled={!multiSelectActive}
+        <View style={styles.rowLayout}>
+          <Pressable
+            testID={`task-checkbox-${task.id}`}
+            disabled={disabled}
+            onPress={(event) => {
+              event.stopPropagation();
+              if (isDone) {
+                void Haptics.selectionAsync().catch(() => undefined);
+              } else {
+                void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+                  () => undefined,
+                );
+              }
+              Promise.resolve(onToggleComplete(task)).catch(() => undefined);
+            }}
+            hitSlop={12}
+            accessibilityRole="checkbox"
+            accessibilityLabel={isDone ? `Mark ${task.title} incomplete` : `Complete ${task.title}`}
+            accessibilityState={{ checked: isDone, disabled }}
+            style={styles.checkboxHitTarget}
           >
-            <View
-              style={[
-                styles.checkbox,
-                {
-                  borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.pill,
-                  borderColor: isDone ? colors.accent : colors.borderStrong,
-                  backgroundColor: isDone ? colors.accent : 'transparent',
-                },
-              ]}
+            <TaskCheckMotion
+              testID={`task-check-motion-${task.id}`}
+              checked={isDone}
+              ringColor={colors.accent}
+              ringSize={26}
+              haptics={false}
+              enabled={!multiSelectActive}
             >
-              {isDone ? <Check size={12} color={colors.accentFg} strokeWidth={2.6} /> : null}
-            </View>
-          </TaskCheckMotion>
-        </Pressable>
-
-        <View style={styles.content}>
-          <View style={styles.titleRow}>
-            <Text
-              numberOfLines={2}
-              style={[
-                typography.bodyMedium,
-                styles.titleText,
-                {
-                  color: isDone ? colors.textMuted : colors.textPrimary,
-                  textDecorationLine: isDone ? 'line-through' : 'none',
-                },
-              ]}
-            >
-              {task.title}
-              {task.parent_title ? (
-                <Text style={{ color: colors.textMuted }}>
-                  {` · ${task.parent_title}`}
-                </Text>
-              ) : null}
-            </Text>
-            <Text
-              style={[
-                typography.monoSmall,
-                styles.tabular,
-                { color: colors.textMuted },
-              ]}
-            >
-              {task.ref}
-            </Text>
-          </View>
-
-          {waitingLabel ? (
-            <View testID={`task-waiting-${task.id}`} style={styles.waitingRow}>
-              <Clock size={12} color={colors.statusWarn} strokeWidth={2} />
-              <Text
-                numberOfLines={1}
-                style={[typography.caption, { color: colors.statusWarn }]}
-              >
-                {waitingLabel}
-              </Text>
-            </View>
-          ) : null}
-
-          <View style={styles.metaRow}>
-            {priorityMeta ? (
               <View
-                testID={`task-priority-${task.id}`}
                 style={[
-                  styles.pill,
+                  styles.checkbox,
                   {
-                    borderRadius: pillRadius,
-                    borderColor: colors.borderHairline,
-                    backgroundColor: colors.bgSubtle,
+                    borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.pill,
+                    borderColor: isDone ? colors.accent : colors.borderStrong,
+                    backgroundColor: isDone ? colors.accent : 'transparent',
                   },
                 ]}
               >
-                <Text style={[typography.micro, { color: priorityColor }]}>
-                  {priorityMeta.shortLabel}
+                {isDone ? <Check size={12} color={colors.accentFg} strokeWidth={2.6} /> : null}
+              </View>
+            </TaskCheckMotion>
+          </Pressable>
+
+          <View style={styles.content}>
+            <View style={styles.titleRow}>
+              <Text
+                numberOfLines={2}
+                style={[
+                  typography.bodyMedium,
+                  styles.titleText,
+                  {
+                    color: isDone ? colors.textMuted : colors.textPrimary,
+                    textDecorationLine: isDone ? 'line-through' : 'none',
+                  },
+                ]}
+              >
+                {task.title}
+                {task.parent_title ? (
+                  <Text style={{ color: colors.textMuted }}>{` · ${task.parent_title}`}</Text>
+                ) : null}
+              </Text>
+              <Text style={[typography.monoSmall, styles.tabular, { color: colors.textMuted }]}>
+                {task.ref}
+              </Text>
+            </View>
+
+            {waitingLabel ? (
+              <View testID={`task-waiting-${task.id}`} style={styles.waitingRow}>
+                <Clock size={12} color={colors.statusWarn} strokeWidth={2} />
+                <Text numberOfLines={1} style={[typography.caption, { color: colors.statusWarn }]}>
+                  {waitingLabel}
                 </Text>
               </View>
             ) : null}
 
-            {dueLabel ? (
-              <View testID={`task-due-${task.id}`} style={styles.inlineMeta}>
-                <Calendar
-                  size={11}
-                  color={
-                    isOverdue
-                      ? colors.statusErr
-                      : isDueToday
-                        ? colors.accentText
-                        : colors.textMuted
-                  }
-                  strokeWidth={2}
-                />
-                <Text
+            <View style={styles.metaRow}>
+              {priorityMeta ? (
+                <View
+                  testID={`task-priority-${task.id}`}
                   style={[
-                    typography.micro,
-                    styles.tabular,
+                    styles.pill,
                     {
-                      color: isOverdue
-                        ? colors.statusErr
-                        : isDueToday
-                          ? colors.accentText
-                          : colors.textMuted,
+                      borderRadius: pillRadius,
+                      borderColor: colors.borderHairline,
+                      backgroundColor: colors.bgSubtle,
                     },
                   ]}
                 >
-                  {dueLabel}
-                </Text>
-              </View>
-            ) : null}
-
-            {task.has_recurrence ? (
-              <View testID={`task-repeat-${task.id}`} style={styles.inlineMeta}>
-                <Repeat size={11} color={colors.textMuted} strokeWidth={2} />
-                {isDone && task.return_date ? (
-                  <Text style={[typography.micro, { color: colors.textMuted }]}>
-                    {`Back ${formatTaskShortDate(task.return_date, today, dateTimePrefs)}`}
+                  <Text style={[typography.micro, { color: priorityColor }]}>
+                    {priorityMeta.shortLabel}
                   </Text>
-                ) : null}
-              </View>
-            ) : null}
+                </View>
+              ) : null}
 
-            {stageName ? (
-              <View
-                style={[
-                  styles.pill,
-                  {
-                    borderRadius: pillRadius,
-                    borderColor: colors.borderHairline,
-                    backgroundColor: colors.badgeBg,
-                  },
-                ]}
-              >
-                <Text style={[typography.micro, { color: colors.badgeText }]}>
-                  {stageName}
-                </Text>
-              </View>
-            ) : null}
+              {dueLabel ? (
+                <View testID={`task-due-${task.id}`} style={styles.inlineMeta}>
+                  <Calendar
+                    size={11}
+                    color={
+                      isOverdue
+                        ? colors.statusErr
+                        : isDueToday
+                          ? colors.accentText
+                          : colors.textMuted
+                    }
+                    strokeWidth={2}
+                  />
+                  <Text
+                    style={[
+                      typography.micro,
+                      styles.tabular,
+                      {
+                        color: isOverdue
+                          ? colors.statusErr
+                          : isDueToday
+                            ? colors.accentText
+                            : colors.textMuted,
+                      },
+                    ]}
+                  >
+                    {dueLabel}
+                  </Text>
+                </View>
+              ) : null}
 
-            {subtaskProgress ? (
-              <View
-                testID={`task-subtask-progress-${task.id}`}
-                style={styles.inlineMeta}
-              >
-                <CheckSquare size={11} color={colors.textMuted} strokeWidth={2} />
-                <Text
+              {task.has_recurrence ? (
+                <View testID={`task-repeat-${task.id}`} style={styles.inlineMeta}>
+                  <Repeat size={11} color={colors.textMuted} strokeWidth={2} />
+                  {isDone && task.return_date ? (
+                    <Text style={[typography.micro, { color: colors.textMuted }]}>
+                      {`Back ${formatTaskShortDate(task.return_date, today, dateTimePrefs)}`}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
+
+              {stageName ? (
+                <View
                   style={[
-                    typography.monoSmall,
-                    styles.tabular,
-                    { color: colors.textMuted },
+                    styles.pill,
+                    {
+                      borderRadius: pillRadius,
+                      borderColor: colors.borderHairline,
+                      backgroundColor: colors.badgeBg,
+                    },
                   ]}
                 >
-                  {subtaskProgress.label}
-                </Text>
-              </View>
+                  <Text style={[typography.micro, { color: colors.badgeText }]}>{stageName}</Text>
+                </View>
+              ) : null}
+
+              {subtaskProgress ? (
+                <View testID={`task-subtask-progress-${task.id}`} style={styles.inlineMeta}>
+                  <CheckSquare size={11} color={colors.textMuted} strokeWidth={2} />
+                  <Text style={[typography.monoSmall, styles.tabular, { color: colors.textMuted }]}>
+                    {subtaskProgress.label}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            {task.tags && task.tags.length > 0 ? (
+              <TagPillList
+                testID={`task-tags-${task.id}`}
+                tags={task.tags}
+                maxVisible={4}
+                size="compact"
+                onTagPress={onTagPress}
+              />
             ) : null}
           </View>
 
-          {task.tags && task.tags.length > 0 ? (
-            <TagPillList
-              testID={`task-tags-${task.id}`}
-              tags={task.tags}
-              maxVisible={4}
-              size="compact"
-              onTagPress={onTagPress}
-            />
+          {trailingAccessory ? (
+            <View style={styles.trailingAccessory}>{trailingAccessory}</View>
           ) : null}
         </View>
-
-        {trailingAccessory ? (
-          <View style={styles.trailingAccessory}>{trailingAccessory}</View>
-        ) : null}
-      </View>
-    </Pressable>
+      </Pressable>
 
       {dropIndicator === 'after' ? (
         <View
@@ -677,9 +636,7 @@ export const TaskListRow = memo(function TaskListRow({
   );
 
   if (longPressDragGesture) {
-    return (
-      <GestureDetector gesture={longPressDragGesture}>{swipeRow}</GestureDetector>
-    );
+    return <GestureDetector gesture={longPressDragGesture}>{swipeRow}</GestureDetector>;
   }
   return swipeRow;
 });

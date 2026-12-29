@@ -86,7 +86,9 @@ export function collectOwnCalendarEmails(
 export function eventHasExternalGuests(event: EventGuestSummary): boolean {
   if (typeof event.has_guests === 'boolean') return event.has_guests;
   if (event.attendee_statuses && event.attendee_statuses.length > 0) {
-    const hasSelfFlags = event.attendee_statuses.some((entry) => typeof entry.is_self === 'boolean');
+    const hasSelfFlags = event.attendee_statuses.some(
+      (entry) => typeof entry.is_self === 'boolean',
+    );
     if (hasSelfFlags) {
       return event.attendee_statuses.some((entry) => !entry.is_self);
     }

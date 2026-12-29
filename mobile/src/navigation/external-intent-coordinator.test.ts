@@ -313,7 +313,9 @@ describe('unified external-intent coordinator (#1238)', () => {
     expect(isExternalIntentPath('mailto:alice@example.com')).toBe(true);
     expect(isExternalIntentPath('webcal://example.com/cal.ics')).toBe(true);
     expect(isExternalIntentPath('file:///tmp/invite.ics')).toBe(true);
-    expect(isExternalIntentPath('content://com.android.providers.downloads/document/42')).toBe(true);
+    expect(isExternalIntentPath('content://com.android.providers.downloads/document/42')).toBe(
+      true,
+    );
     expect(isExternalIntentPath('/(tabs)/email')).toBe(false);
     expect(isExternalIntentPath('/')).toBe(false);
   });
@@ -331,7 +333,9 @@ describe('unified external-intent coordinator (#1238)', () => {
       sizeBytes: async (p: string) => files.get(p)?.length ?? 0,
       listFiles: async (dir: string) => {
         const prefix = `${dir.replace(/\/+$/, '')}/`;
-        return [...files.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length));
+        return [...files.keys()]
+          .filter((k) => k.startsWith(prefix))
+          .map((k) => k.slice(prefix.length));
       },
     };
     const textFiles = {

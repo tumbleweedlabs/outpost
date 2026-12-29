@@ -159,7 +159,8 @@ export function PreviewFrame({
   // as a card on the chrome, flat runs it edge to edge under a hairline. Phones get margin 0.
   const framed = !media && frameBody && !embedded;
   const floating = framed && surfaceMetrics.workSurfaceMargin > 0;
-  const chromeOnCanvas = !media && !floating && (frameBody || surfaceMetrics.workSurfaceMargin === 0);
+  const chromeOnCanvas =
+    !media && !floating && (frameBody || surfaceMetrics.workSurfaceMargin === 0);
   const insets = useSafeAreaInsets();
   const rootBg = media ? MEDIA_BG : chromeOnCanvas ? colors.bgCanvas : colors.bgChrome;
   const fg = media ? MEDIA_FG : colors.textPrimary;
@@ -339,10 +340,15 @@ export function PreviewFrame({
             chromeAnimatedStyle,
           ]}
         >
-          {embedded ? null : iconButton('close', 'Close preview', <X size={22} color={fg} />, onClose)}
+          {embedded
+            ? null
+            : iconButton('close', 'Close preview', <X size={22} color={fg} />, onClose)}
           <View style={embedded ? styles.embeddedTitleBlock : styles.titleBlock}>
             {embedded ? null : (
-              <Text numberOfLines={1} style={[typography.bodySemibold, styles.center, { color: fg }]}>
+              <Text
+                numberOfLines={1}
+                style={[typography.bodySemibold, styles.center, { color: fg }]}
+              >
                 {item.name}
               </Text>
             )}
@@ -357,7 +363,9 @@ export function PreviewFrame({
             ) : null}
           </View>
           {toolbarActions}
-          {iconButton('share', 'Share file…', <Share2 size={20} color={fg} />, onShare, { busy: shareBusy })}
+          {iconButton('share', 'Share file…', <Share2 size={20} color={fg} />, onShare, {
+            busy: shareBusy,
+          })}
           {showShareLinkToolbar
             ? iconButton(
                 'share-link',
@@ -367,9 +375,13 @@ export function PreviewFrame({
                 { disabled: isOffline },
               )
             : null}
-          {iconButton('details', 'Details', <Info size={20} color={fg} />, () => onOpenDetails(item))}
+          {iconButton('details', 'Details', <Info size={20} color={fg} />, () =>
+            onOpenDetails(item),
+          )}
           {moreActions.length > 0
-            ? iconButton('more', 'More actions', <Ellipsis size={20} color={fg} />, () => setMoreOpen(true))
+            ? iconButton('more', 'More actions', <Ellipsis size={20} color={fg} />, () =>
+                setMoreOpen(true),
+              )
             : null}
         </Animated.View>
       )}
@@ -389,7 +401,11 @@ export function PreviewFrame({
             style={[
               typography.caption,
               styles.notice,
-              { color: media ? MEDIA_FG : colors.textSecondary, paddingHorizontal: spacing.lg, paddingVertical: spacing.xs },
+              {
+                color: media ? MEDIA_FG : colors.textSecondary,
+                paddingHorizontal: spacing.lg,
+                paddingVertical: spacing.xs,
+              },
             ]}
           >
             {notice}
@@ -409,10 +425,17 @@ export function PreviewFrame({
               borderWidth: floating ? surfaceMetrics.workSurfaceBorderWidth : 0,
               borderColor: colors.borderHairline,
             },
-            floating && surfaceMetrics.workSurfaceUsesShadow ? shadowTokenToStyle(shadows.shadowSheet) : null,
+            floating && surfaceMetrics.workSurfaceUsesShadow
+              ? shadowTokenToStyle(shadows.shadowSheet)
+              : null,
           ]}
         >
-          <View style={[styles.body, floating && { borderRadius: surfaceMetrics.workSurfaceRadius, overflow: 'hidden' }]}>
+          <View
+            style={[
+              styles.body,
+              floating && { borderRadius: surfaceMetrics.workSurfaceRadius, overflow: 'hidden' },
+            ]}
+          >
             {children}
           </View>
         </View>
@@ -435,10 +458,7 @@ export function PreviewFrame({
           testID={`${testID}-more-sheet`}
         />
       ) : null}
-      <DriveShareProgressSheet
-        state={shareProgress}
-        onCancel={onCancelShare ?? NOOP}
-      />
+      <DriveShareProgressSheet state={shareProgress} onCancel={onCancelShare ?? NOOP} />
       {itemActions?.confirmOverlay ?? null}
     </>
   );
@@ -532,9 +552,23 @@ export function PreviewMessage({
   return (
     <View testID={testID} style={[styles.message, { padding: spacing.xl, gap: spacing.md }]}>
       {busy ? <ActivityIndicator color={media ? MEDIA_FG : colors.textMuted} /> : icon}
-      <Text style={[typography.heading, styles.center, { color: media ? MEDIA_FG : colors.textPrimary }]}>{title}</Text>
+      <Text
+        style={[
+          typography.heading,
+          styles.center,
+          { color: media ? MEDIA_FG : colors.textPrimary },
+        ]}
+      >
+        {title}
+      </Text>
       {detail ? (
-        <Text style={[typography.secondary, styles.center, { color: media ? 'rgba(255,255,255,0.72)' : colors.textSecondary }]}>
+        <Text
+          style={[
+            typography.secondary,
+            styles.center,
+            { color: media ? 'rgba(255,255,255,0.72)' : colors.textSecondary },
+          ]}
+        >
           {detail}
         </Text>
       ) : null}
@@ -572,7 +606,13 @@ export function PreviewButton({
         {
           borderRadius: radii.md,
           paddingHorizontal: spacing.lg,
-          backgroundColor: primary ? (pressed ? colors.accentHover : colors.accent) : pressed ? colors.bgHover : colors.bgSubtle,
+          backgroundColor: primary
+            ? pressed
+              ? colors.accentHover
+              : colors.accent
+            : pressed
+              ? colors.bgHover
+              : colors.bgSubtle,
           borderColor: primary ? 'transparent' : colors.borderHairline,
         },
       ]}
@@ -580,7 +620,11 @@ export function PreviewButton({
       {busy ? (
         <ActivityIndicator size="small" color={primary ? colors.accentFg : colors.textPrimary} />
       ) : (
-        <Text style={[typography.bodyMedium, { color: primary ? colors.accentFg : colors.textPrimary }]}>{label}</Text>
+        <Text
+          style={[typography.bodyMedium, { color: primary ? colors.accentFg : colors.textPrimary }]}
+        >
+          {label}
+        </Text>
       )}
     </Pressable>
   );

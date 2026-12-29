@@ -27,22 +27,11 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-  type ViewStyle,
-} from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 
 import { formatCapabilityGateMessage } from '../auth/capabilities';
 import { getDefaultDeviceMetadata } from '../auth/oauth';
-import {
-  useOptionalCoreRuntime,
-  useOptionalMobileRuntime,
-  type ForegroundAppState,
-} from '../core';
+import { useOptionalCoreRuntime, useOptionalMobileRuntime, type ForegroundAppState } from '../core';
 import type { CacheStore } from '../storage/cache-db';
 import type { DurableStore, PendingChangeRecord } from '../storage/durable-db';
 import type {
@@ -67,11 +56,7 @@ import {
   useSwipeDismissSheet,
   type ConflictCompareExtraAction,
 } from '../surfaces';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-  type PaletteColors,
-} from '../theme';
+import { chromeMetrics as designChromeMetrics, useTheme, type PaletteColors } from '../theme';
 import {
   CALENDAR_PENDING_ACTIONS,
   confirmForegroundAttendeeNotification,
@@ -195,15 +180,11 @@ function isNotFoundErrorCode(code: string | null | undefined): boolean {
  */
 export function isSyncIssueRecord(record: PendingChangeRecord): boolean {
   return (
-    record.status === 'conflict' ||
-    record.status === 'failed' ||
-    record.status === 'waiting_user'
+    record.status === 'conflict' || record.status === 'failed' || record.status === 'waiting_user'
   );
 }
 
-export function listSyncIssueRecords(
-  snapshot: PendingChangesSnapshot,
-): PendingChangeRecord[] {
+export function listSyncIssueRecords(snapshot: PendingChangesSnapshot): PendingChangeRecord[] {
   return snapshot.items.filter(isSyncIssueRecord);
 }
 
@@ -622,30 +603,23 @@ export function buildDefaultSaveAsNewCalendarEventInput(
     asNonEmptyString(patch?.summary) ??
     asNonEmptyString(cached?.summary) ??
     cleanDisplayLabelTitle(record.displayLabel, 'Recovered event');
-  const end =
-    patch?.end !== undefined ? patch.end : (asNonEmptyString(cached?.end) ?? undefined);
+  const end = patch?.end !== undefined ? patch.end : (asNonEmptyString(cached?.end) ?? undefined);
   const timezone =
     patch?.timezone !== undefined
       ? patch.timezone
       : (asNonEmptyString(cached?.timezone) ?? undefined);
   const description =
-    patch?.description !== undefined
-      ? patch.description
-      : (cached?.description ?? undefined);
-  const location =
-    patch?.location !== undefined ? patch.location : (cached?.location ?? undefined);
+    patch?.description !== undefined ? patch.description : (cached?.description ?? undefined);
+  const location = patch?.location !== undefined ? patch.location : (cached?.location ?? undefined);
   const availability =
-    patch?.availability !== undefined
-      ? patch.availability
-      : (cached?.availability ?? undefined);
+    patch?.availability !== undefined ? patch.availability : (cached?.availability ?? undefined);
   const attendees =
     patch?.attendees !== undefined ? patch.attendees : (cached?.attendees ?? undefined);
   const conferenceUrl =
     patch?.conference_url !== undefined
       ? patch.conference_url
       : (asNonEmptyString(cached?.conference_url) ?? undefined);
-  const url =
-    patch?.url !== undefined ? patch.url : (asNonEmptyString(cached?.url) ?? undefined);
+  const url = patch?.url !== undefined ? patch.url : (asNonEmptyString(cached?.url) ?? undefined);
   const linkedEmailId =
     patch?.linked_email_id !== undefined
       ? typeof patch.linked_email_id === 'string'
@@ -672,9 +646,7 @@ export function buildDefaultSaveAsNewCalendarEventInput(
   return {
     event: eventFields,
     isRecurring: false,
-    ...(payload?.notifyAttendees !== undefined
-      ? { notifyAttendees: payload.notifyAttendees }
-      : {}),
+    ...(payload?.notifyAttendees !== undefined ? { notifyAttendees: payload.notifyAttendees } : {}),
     ...(payload?.hasExternalAttendees !== undefined
       ? { hasExternalAttendees: payload.hasExternalAttendees }
       : {}),
@@ -695,15 +667,8 @@ function isSnoozeTimePassedRecord(record: PendingChangeRecord): boolean {
   return record.lastErrorCode?.trim() === MAIL_QUEUE_ERROR_CODES.SNOOZE_TIME_PASSED;
 }
 
-function requiresDiscardConfirmation(
-  record: PendingChangeRecord,
-  kind: SyncIssueKind,
-): boolean {
-  if (
-    kind === 'generic_failed' ||
-    kind === 'generic_waiting_user' ||
-    kind === 'generic_conflict'
-  ) {
+function requiresDiscardConfirmation(record: PendingChangeRecord, kind: SyncIssueKind): boolean {
+  if (kind === 'generic_failed' || kind === 'generic_waiting_user' || kind === 'generic_conflict') {
     return true;
   }
   return record.entityType.startsWith('mail') || record.entityType === 'email';
@@ -993,10 +958,7 @@ export function SyncIssuesSheet({
     (listener: () => void) => (engine ? engine.subscribe(listener) : () => undefined),
     [engine],
   );
-  const getSnapshot = useCallback(
-    () => (engine ? engine.getSnapshot() : EMPTY_SNAPSHOT),
-    [engine],
-  );
+  const getSnapshot = useCallback(() => (engine ? engine.getSnapshot() : EMPTY_SNAPSHOT), [engine]);
   const subscribedSnapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const snapshot = explicitSnapshot ?? subscribedSnapshot;
 
@@ -1278,8 +1240,7 @@ export function SyncIssuesSheet({
       } catch (error) {
         setItemErrors((prev) => ({
           ...prev,
-          [recordId]:
-            error instanceof Error ? error.message : 'Unable to complete this action.',
+          [recordId]: error instanceof Error ? error.message : 'Unable to complete this action.',
         }));
       } finally {
         busyIdsRef.current.delete(recordId);
@@ -1483,7 +1444,8 @@ export function SyncIssuesSheet({
         } else {
           const fallbackText =
             conflictsByPendingId[record.id]?.localDescription ??
-            ((record.payload as TaskDescriptionUpdatePayload | null)?.description ?? '');
+            (record.payload as TaskDescriptionUpdatePayload | null)?.description ??
+            '';
           await writeClipboard(fallbackText);
         }
         setCopiedIds((prev) => ({ ...prev, [record.id]: true }));
@@ -1565,7 +1527,8 @@ export function SyncIssuesSheet({
         } else {
           const fallbackText =
             noteConflictsByPendingId[record.id]?.localContent ??
-            ((record.payload as NoteSavePayload | null)?.content ?? '');
+            (record.payload as NoteSavePayload | null)?.content ??
+            '';
           await writeClipboard(fallbackText);
         }
         setCopiedIds((prev) => ({ ...prev, [record.id]: true }));
@@ -1801,8 +1764,8 @@ export function SyncIssuesSheet({
         : null;
     const canSaveCalendarAsNew = Boolean(
       calendarSaveAsNewCandidate &&
-        calendarSaveAsNewCandidate.event.calendar_id?.trim() &&
-        calendarSaveAsNewCandidate.event.start?.trim(),
+      calendarSaveAsNewCandidate.event.calendar_id?.trim() &&
+      calendarSaveAsNewCandidate.event.start?.trim(),
     );
     const isSnoozeExpired = isSnoozeTimePassedRecord(record);
     const driveDependents =
@@ -1846,8 +1809,7 @@ export function SyncIssuesSheet({
       : null;
     const driveServerTime = formatConflictTimestamp(driveConflict?.serverModifiedAt);
     const driveLocalTime = formatConflictTimestamp(driveConflict?.localModifiedAt);
-    const driveLocalDevice =
-      driveConflict?.localDeviceName?.trim() || resolvedLocalDeviceName;
+    const driveLocalDevice = driveConflict?.localDeviceName?.trim() || resolvedLocalDeviceName;
 
     return (
       <View
@@ -1897,7 +1859,8 @@ export function SyncIssuesSheet({
 
         {kind === 'task_404_not_found' ? (
           <Text style={[typography.caption, { color: colors.textSecondary }]}>
-            This task was deleted on the server while you were offline. Save your offline edits as a new task, or discard them.
+            This task was deleted on the server while you were offline. Save your offline edits as a
+            new task, or discard them.
           </Text>
         ) : kind === 'calendar_404_not_found' ? (
           <Text style={[typography.caption, { color: colors.textSecondary }]}>
@@ -1909,7 +1872,8 @@ export function SyncIssuesSheet({
         ) : kind === 'task_description_conflict' ? (
           <View style={[styles.conflictCompareWrap, { gap: spacing.sm }]}>
             <Text style={[typography.caption, { color: colors.textSecondary }]}>
-              This task’s description was edited on another device while you were offline. Choose which version to keep, or copy your unsaved text first.
+              This task’s description was edited on another device while you were offline. Choose
+              which version to keep, or copy your unsaved text first.
             </Text>
             <View
               style={[
@@ -1943,7 +1907,9 @@ export function SyncIssuesSheet({
                 },
               ]}
             >
-              <Text style={[typography.micro, styles.versionLabel, { color: colors.textSecondary }]}>
+              <Text
+                style={[typography.micro, styles.versionLabel, { color: colors.textSecondary }]}
+              >
                 Latest on server
               </Text>
               <Text
@@ -1958,7 +1924,9 @@ export function SyncIssuesSheet({
           </View>
         ) : kind === 'task_recurring_completion_ambiguous' ? (
           <Text style={[typography.caption, { color: colors.textSecondary }]}>
-            This repeating task changed while you were offline past the 24-hour safety window. Confirm to complete the current occurrence anyway, or discard so it isn’t advanced twice.
+            This repeating task changed while you were offline past the 24-hour safety window.
+            Confirm to complete the current occurrence anyway, or discard so it isn’t advanced
+            twice.
           </Text>
         ) : kind === 'calendar_attendee_notify_hold' ? (
           <View style={{ gap: spacing.xs }}>
@@ -1968,7 +1936,13 @@ export function SyncIssuesSheet({
             {isSyncedCalendar ? (
               <View style={styles.syncedInlineNotice}>
                 <ShieldAlert size={13} color={colors.statusWarn} strokeWidth={2} />
-                <Text style={[typography.caption, styles.syncedInlineText, { color: colors.textSecondary }]}>
+                <Text
+                  style={[
+                    typography.caption,
+                    styles.syncedInlineText,
+                    { color: colors.textSecondary },
+                  ]}
+                >
                   Synced calendars notify guests automatically on save. Send updates or discard.
                 </Text>
               </View>
@@ -1992,7 +1966,8 @@ export function SyncIssuesSheet({
               label: 'Your draft',
               text:
                 noteConflict?.localContent ??
-                ((record.payload as NoteSavePayload | null)?.content ?? ''),
+                (record.payload as NoteSavePayload | null)?.content ??
+                '',
               emphasized: true,
             })}
           </View>
@@ -2058,7 +2033,8 @@ export function SyncIssuesSheet({
           </View>
         ) : kind === 'scratchpad_append_24h_hold' ? (
           <Text style={[typography.caption, { color: colors.textSecondary }]}>
-            This Scratchpad append has been waiting for over 24 hours. Confirm to append it now, or discard it so duplicate text is not added.
+            This Scratchpad append has been waiting for over 24 hours. Confirm to append it now, or
+            discard it so duplicate text is not added.
           </Text>
         ) : kind === 'capability_required' ? (
           <Text style={[typography.caption, { color: colors.textSecondary }]}>
@@ -2115,7 +2091,9 @@ export function SyncIssuesSheet({
                 ) : (
                   <PlusCircle size={15} color={colors.accentFg} strokeWidth={2} />
                 )}
-                <Text style={[typography.caption, styles.btnTextStrong, { color: colors.accentFg }]}>
+                <Text
+                  style={[typography.caption, styles.btnTextStrong, { color: colors.accentFg }]}
+                >
                   Save as new
                 </Text>
               </Pressable>
@@ -2138,7 +2116,9 @@ export function SyncIssuesSheet({
                 ]}
               >
                 <Trash2 size={14} color={colors.statusErr} strokeWidth={2} />
-                <Text style={[typography.caption, styles.btnTextStrong, { color: colors.statusErr }]}>
+                <Text
+                  style={[typography.caption, styles.btnTextStrong, { color: colors.statusErr }]}
+                >
                   Discard
                 </Text>
               </Pressable>
@@ -2162,7 +2142,9 @@ export function SyncIssuesSheet({
                   ]}
                 >
                   <PlusCircle size={15} color={colors.accentFg} strokeWidth={2} />
-                  <Text style={[typography.caption, styles.btnTextStrong, { color: colors.accentFg }]}>
+                  <Text
+                    style={[typography.caption, styles.btnTextStrong, { color: colors.accentFg }]}
+                  >
                     Save as new
                   </Text>
                 </Pressable>
@@ -2186,7 +2168,9 @@ export function SyncIssuesSheet({
                 ]}
               >
                 <Trash2 size={14} color={colors.statusErr} strokeWidth={2} />
-                <Text style={[typography.caption, styles.btnTextStrong, { color: colors.statusErr }]}>
+                <Text
+                  style={[typography.caption, styles.btnTextStrong, { color: colors.statusErr }]}
+                >
                   Discard
                 </Text>
               </Pressable>
@@ -2209,7 +2193,9 @@ export function SyncIssuesSheet({
                 ]}
               >
                 <RotateCcw size={14} color={colors.accentFg} strokeWidth={2} />
-                <Text style={[typography.caption, styles.btnTextStrong, { color: colors.accentFg }]}>
+                <Text
+                  style={[typography.caption, styles.btnTextStrong, { color: colors.accentFg }]}
+                >
                   Reload latest
                 </Text>
               </Pressable>
@@ -2231,7 +2217,9 @@ export function SyncIssuesSheet({
                   },
                 ]}
               >
-                <Text style={[typography.caption, styles.btnTextStrong, { color: colors.textPrimary }]}>
+                <Text
+                  style={[typography.caption, styles.btnTextStrong, { color: colors.textPrimary }]}
+                >
                   Overwrite
                 </Text>
               </Pressable>
@@ -2258,7 +2246,9 @@ export function SyncIssuesSheet({
                 ) : (
                   <Copy size={14} color={colors.accentText} strokeWidth={2} />
                 )}
-                <Text style={[typography.caption, styles.btnTextStrong, { color: colors.accentText }]}>
+                <Text
+                  style={[typography.caption, styles.btnTextStrong, { color: colors.accentText }]}
+                >
                   {isCopied ? 'Copied' : 'Copy unsaved text'}
                 </Text>
               </Pressable>
@@ -2280,7 +2270,13 @@ export function SyncIssuesSheet({
                     },
                   ]}
                 >
-                  <Text style={[typography.caption, styles.btnTextStrong, { color: colors.textSecondary }]}>
+                  <Text
+                    style={[
+                      typography.caption,
+                      styles.btnTextStrong,
+                      { color: colors.textSecondary },
+                    ]}
+                  >
                     Open compare
                   </Text>
                 </Pressable>
@@ -2304,7 +2300,9 @@ export function SyncIssuesSheet({
                 ]}
               >
                 <CheckCircle2 size={14} color={colors.accentFg} strokeWidth={2} />
-                <Text style={[typography.caption, styles.btnTextStrong, { color: colors.accentFg }]}>
+                <Text
+                  style={[typography.caption, styles.btnTextStrong, { color: colors.accentFg }]}
+                >
                   Complete anyway
                 </Text>
               </Pressable>
@@ -2327,7 +2325,9 @@ export function SyncIssuesSheet({
                 ]}
               >
                 <Trash2 size={14} color={colors.statusErr} strokeWidth={2} />
-                <Text style={[typography.caption, styles.btnTextStrong, { color: colors.statusErr }]}>
+                <Text
+                  style={[typography.caption, styles.btnTextStrong, { color: colors.statusErr }]}
+                >
                   Discard
                 </Text>
               </Pressable>
@@ -2350,7 +2350,9 @@ export function SyncIssuesSheet({
                 ]}
               >
                 <Mail size={14} color={colors.accentFg} strokeWidth={2} />
-                <Text style={[typography.caption, styles.btnTextStrong, { color: colors.accentFg }]}>
+                <Text
+                  style={[typography.caption, styles.btnTextStrong, { color: colors.accentFg }]}
+                >
                   Send updates
                 </Text>
               </Pressable>
@@ -2373,7 +2375,13 @@ export function SyncIssuesSheet({
                     },
                   ]}
                 >
-                  <Text style={[typography.caption, styles.btnTextStrong, { color: colors.textPrimary }]}>
+                  <Text
+                    style={[
+                      typography.caption,
+                      styles.btnTextStrong,
+                      { color: colors.textPrimary },
+                    ]}
+                  >
                     Save without emailing
                   </Text>
                 </Pressable>
@@ -2397,7 +2405,9 @@ export function SyncIssuesSheet({
                 ]}
               >
                 <Trash2 size={14} color={colors.statusErr} strokeWidth={2} />
-                <Text style={[typography.caption, styles.btnTextStrong, { color: colors.statusErr }]}>
+                <Text
+                  style={[typography.caption, styles.btnTextStrong, { color: colors.statusErr }]}
+                >
                   Discard
                 </Text>
               </Pressable>
@@ -2423,7 +2433,9 @@ export function SyncIssuesSheet({
                     ? `sync-issue-save-as-note-${record.id}`
                     : `sync-issue-save-conflict-copy-${record.id}`,
                 label:
-                  kind === 'scratchpad_content_conflict' ? 'Save local copy as Note' : 'Save as Conflict Copy',
+                  kind === 'scratchpad_content_conflict'
+                    ? 'Save local copy as Note'
+                    : 'Save as Conflict Copy',
                 accessibilityLabel:
                   kind === 'scratchpad_content_conflict'
                     ? `Save local copy of ${title} as a Note`
@@ -2466,19 +2478,20 @@ export function SyncIssuesSheet({
             </>
           ) : kind === 'note_404_not_found' ? (
             <>
-              {record.action === NOTE_PENDING_ACTIONS.NOTE_SAVE && renderActionButton({
-                testID: `sync-issue-save-as-new-${record.id}`,
-                label: 'Save as new',
-                accessibilityLabel: `Save as new for ${title}`,
-                variant: 'primary',
-                disabled: noteActionsDisabled,
-                busy: busyKey === 'save_as_new',
-                icon: <PlusCircle size={15} color={colors.accentFg} strokeWidth={2} />,
-                onPress: () =>
-                  runNoteAction(record, 'save_as_new', (eng, store) =>
-                    resolveNoteSyncIssueSaveAsNew(eng, store, record.id),
-                  ),
-              })}
+              {record.action === NOTE_PENDING_ACTIONS.NOTE_SAVE &&
+                renderActionButton({
+                  testID: `sync-issue-save-as-new-${record.id}`,
+                  label: 'Save as new',
+                  accessibilityLabel: `Save as new for ${title}`,
+                  variant: 'primary',
+                  disabled: noteActionsDisabled,
+                  busy: busyKey === 'save_as_new',
+                  icon: <PlusCircle size={15} color={colors.accentFg} strokeWidth={2} />,
+                  onPress: () =>
+                    runNoteAction(record, 'save_as_new', (eng, store) =>
+                      resolveNoteSyncIssueSaveAsNew(eng, store, record.id),
+                    ),
+                })}
               {renderActionButton({
                 testID: `sync-issue-discard-${record.id}`,
                 label: 'Discard',
@@ -2678,7 +2691,9 @@ export function SyncIssuesSheet({
                   ]}
                 >
                   <RefreshCw size={14} color={colors.accentText} strokeWidth={2} />
-                  <Text style={[typography.caption, styles.btnTextStrong, { color: colors.accentText }]}>
+                  <Text
+                    style={[typography.caption, styles.btnTextStrong, { color: colors.accentText }]}
+                  >
                     Retry
                   </Text>
                 </Pressable>
@@ -2702,7 +2717,9 @@ export function SyncIssuesSheet({
                     ]}
                   >
                     <Trash2 size={14} color={colors.accentFg} strokeWidth={2} />
-                    <Text style={[typography.caption, styles.btnTextStrong, { color: colors.accentFg }]}>
+                    <Text
+                      style={[typography.caption, styles.btnTextStrong, { color: colors.accentFg }]}
+                    >
                       {driveDependents.length > 0
                         ? `Confirm discard (+${driveDependents.length} dependent)`
                         : 'Confirm discard'}
@@ -2730,7 +2747,13 @@ export function SyncIssuesSheet({
                       },
                     ]}
                   >
-                    <Text style={[typography.caption, styles.btnTextStrong, { color: colors.textSecondary }]}>
+                    <Text
+                      style={[
+                        typography.caption,
+                        styles.btnTextStrong,
+                        { color: colors.textSecondary },
+                      ]}
+                    >
                       Cancel
                     </Text>
                   </Pressable>
@@ -2760,7 +2783,9 @@ export function SyncIssuesSheet({
                   ]}
                 >
                   <Trash2 size={14} color={colors.statusErr} strokeWidth={2} />
-                  <Text style={[typography.caption, styles.btnTextStrong, { color: colors.statusErr }]}>
+                  <Text
+                    style={[typography.caption, styles.btnTextStrong, { color: colors.statusErr }]}
+                  >
                     Discard
                   </Text>
                 </Pressable>
@@ -2898,16 +2923,16 @@ export function SyncIssuesSheet({
     : false;
   const comparingDriveSupportsKeepBoth = Boolean(
     comparingDriveRecord &&
-      durableStore &&
-      (comparingDriveRecord.action === DRIVE_PENDING_ACTIONS.FILE_EDIT ||
-        comparingDriveRecord.action === DRIVE_PENDING_ACTIONS.FILE_CREATE ||
-        comparingDriveRecord.action === DRIVE_PENDING_ACTIONS.FOLDER_CREATE ||
-        comparingDriveRecord.action === DRIVE_PENDING_ACTIONS.ITEM_RENAME),
+    durableStore &&
+    (comparingDriveRecord.action === DRIVE_PENDING_ACTIONS.FILE_EDIT ||
+      comparingDriveRecord.action === DRIVE_PENDING_ACTIONS.FILE_CREATE ||
+      comparingDriveRecord.action === DRIVE_PENDING_ACTIONS.FOLDER_CREATE ||
+      comparingDriveRecord.action === DRIVE_PENDING_ACTIONS.ITEM_RENAME),
   );
 
   const comparingDriveSupportsKeepMine = Boolean(
     comparingDriveRecord &&
-      driveConflictSupportsKeepMine(comparingDriveRecord, comparingDriveConflict),
+    driveConflictSupportsKeepMine(comparingDriveRecord, comparingDriveConflict),
   );
   const comparingDriveBinaryOpenActions: ConflictCompareExtraAction[] = [];
   if (comparingDriveConflict) {
@@ -2928,10 +2953,7 @@ export function SyncIssuesSheet({
         testID: 'sync-issues-drive-open-server-file',
         label: 'Open server version',
         onPress: () =>
-          openStagedDriveVersion(
-            serverRel,
-            `Server version · ${comparingDriveConflict.itemName}`,
-          ),
+          openStagedDriveVersion(serverRel, `Server version · ${comparingDriveConflict.itemName}`),
       });
     }
   }
@@ -3002,8 +3024,7 @@ export function SyncIssuesSheet({
           localText={buildDriveVersionCompareText({
             contentText: comparingDriveConflict?.localContentText ?? null,
             modifiedAt: comparingDriveConflict?.localModifiedAt ?? null,
-            deviceLabel:
-              comparingDriveConflict?.localDeviceName?.trim() || resolvedLocalDeviceName,
+            deviceLabel: comparingDriveConflict?.localDeviceName?.trim() || resolvedLocalDeviceName,
             byteSize: comparingDriveConflict?.localByteSize ?? null,
             sha256: comparingDriveConflict?.localContentSha256 ?? null,
           })}
@@ -3024,9 +3045,7 @@ export function SyncIssuesSheet({
           }
           saveCopyLabel="Keep both"
           extraActions={
-            comparingDriveBinaryOpenActions.length > 0
-              ? comparingDriveBinaryOpenActions
-              : undefined
+            comparingDriveBinaryOpenActions.length > 0 ? comparingDriveBinaryOpenActions : undefined
           }
           onDismiss={() => setComparingDriveRecordId(null)}
           testID="sync-issues-drive-compare-sheet"

@@ -124,12 +124,9 @@ export async function runUpstreamSyncAndWaitForJobs(
         if (ev.event !== 'job.updated') {
           return;
         }
-        const jobId =
-          typeof ev.payload?.job_id === 'string' ? ev.payload.job_id.trim() : '';
+        const jobId = typeof ev.payload?.job_id === 'string' ? ev.payload.job_id.trim() : '';
         const status =
-          typeof ev.payload?.status === 'string'
-            ? ev.payload.status.trim().toLowerCase()
-            : '';
+          typeof ev.payload?.status === 'string' ? ev.payload.status.trim().toLowerCase() : '';
         if (!jobId || !TERMINAL_SYNC_JOB_STATUSES.has(status)) {
           return;
         }
@@ -168,10 +165,7 @@ export async function runUpstreamSyncAndWaitForJobs(
       localController.signal.addEventListener('abort', finishReady, { once: true });
       readyTimer = setTimeout(finishReady, readyWaitCapMs);
       try {
-        if (
-          localController.signal.aborted ||
-          !isSseStarting(syncEngine.getSnapshot().sseState)
-        ) {
+        if (localController.signal.aborted || !isSseStarting(syncEngine.getSnapshot().sseState)) {
           finishReady();
         }
         await readyPromise;

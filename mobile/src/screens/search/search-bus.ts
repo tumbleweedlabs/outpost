@@ -21,9 +21,7 @@ export function openUnifiedSearch(request: UnifiedSearchLaunchRequest = {}): boo
   return true;
 }
 
-export function subscribeUnifiedSearchRequests(
-  listener: UnifiedSearchListener,
-): () => void {
+export function subscribeUnifiedSearchRequests(listener: UnifiedSearchListener): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);

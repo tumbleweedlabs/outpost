@@ -1,9 +1,5 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import {
-  QueryClient,
-  QueryClientContext,
-  QueryClientProvider,
-} from '@tanstack/react-query';
+import { QueryClient, QueryClientContext, QueryClientProvider } from '@tanstack/react-query';
 import * as Sharing from 'expo-sharing';
 import {
   AlertCircle,
@@ -25,14 +21,7 @@ import {
   User,
   X,
 } from 'lucide-react-native';
-import React, {
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppState,
   BackHandler,
@@ -97,10 +86,7 @@ import {
 import { LinkedTasksSection } from '@/screens/tasks';
 import type { CacheStore, DurableWave2StagingStore } from '@/storage';
 import { setTabFocused } from '@/sync';
-import {
-  removeScopedCacheFile,
-  writeScopedCacheFile,
-} from '@/storage/scoped-cache-file';
+import { removeScopedCacheFile, writeScopedCacheFile } from '@/storage/scoped-cache-file';
 import {
   ActionSheet,
   SwipeDismissSheet,
@@ -111,15 +97,9 @@ import {
   showTrashToast,
   type ActionSheetAction,
 } from '@/surfaces';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-} from '@/theme';
+import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
-import {
-  CalendarAgendaView,
-  type AgendaScrollRequest,
-} from './CalendarAgendaView';
+import { CalendarAgendaView, type AgendaScrollRequest } from './CalendarAgendaView';
 import { CalendarCreateEventSheet } from './CalendarCreateEventSheet';
 import { CalendarDrawerContent } from './CalendarDrawerContent';
 import { CalendarEventDetailPane } from './CalendarEventDetailPane';
@@ -144,10 +124,7 @@ import {
   formatWallClockAtMinutes,
   type MonthCreateDateRange,
 } from './CalendarTouchGestures';
-import {
-  CalendarSyncConflictBanner,
-  CalendarTrashView,
-} from './CalendarTrashView';
+import { CalendarSyncConflictBanner, CalendarTrashView } from './CalendarTrashView';
 import { CalendarWeekStackedView } from './CalendarWeekStackedView';
 import {
   canDeleteEventImmediately,
@@ -162,10 +139,7 @@ import {
   dismissCalendarRestoreRsvpToast,
   handleCalendarTrashRestoreResult,
 } from './calendar-rsvp';
-import {
-  useCalendarNavigationListener,
-  type CalendarNavigationRequest,
-} from './calendar-nav-bus';
+import { useCalendarNavigationListener, type CalendarNavigationRequest } from './calendar-nav-bus';
 import {
   CALENDAR_VIEW_LABELS,
   PHONE_CALENDAR_VIEWS,
@@ -443,7 +417,10 @@ export interface CalendarScreenProps {
   /** Optional initial view override (primarily for tests). */
   readonly initialView?: CalendarViewMode;
   /** Invoked when tapping the shared `+ New` accent pill in the Workspace Header. */
-  readonly onPressNewEvent?: (context: { readonly date: string; readonly view: CalendarViewMode }) => void;
+  readonly onPressNewEvent?: (context: {
+    readonly date: string;
+    readonly view: CalendarViewMode;
+  }) => void;
   readonly onSelectEvent?: (item: ProjectedEventItem) => void;
   readonly onSelectTask?: (item: ProjectedTaskItem) => void;
   readonly onSelectBirthday?: (item: ProjectedBirthdayItem) => void;
@@ -493,8 +470,7 @@ const CalendarDetailPanelFrame = React.memo(function CalendarDetailPanelFrame({
   const { colors, radii, spacing, typography } = theme;
   const timeLabel = formatDualEventTime(item, dualTimeZone, dateTimePrefs);
   const dateLabel = formatWallDate(item.firstDay, dateTimePrefs, 'full');
-  const accentColor =
-    item.kind === 'task' && item.isOverdue ? colors.statusErr : item.color;
+  const accentColor = item.kind === 'task' && item.isOverdue ? colors.statusErr : item.color;
 
   return (
     <View style={styles.detailPanelInner}>
@@ -532,17 +508,12 @@ const CalendarDetailPanelFrame = React.memo(function CalendarDetailPanelFrame({
       </View>
 
       <ScrollView
-        contentContainerStyle={[
-          styles.detailBody,
-          { padding: spacing.lg, gap: spacing.md },
-        ]}
+        contentContainerStyle={[styles.detailBody, { padding: spacing.lg, gap: spacing.md }]}
       >
         <View style={styles.detailMetaRow}>
           <Clock size={15} color={colors.textSecondary} strokeWidth={1.9} />
           <View style={styles.detailMetaContent}>
-            <Text style={[typography.secondary, { color: colors.textPrimary }]}>
-              {dateLabel}
-            </Text>
+            <Text style={[typography.secondary, { color: colors.textPrimary }]}>{dateLabel}</Text>
             <Text style={[typography.caption, { color: colors.textSecondary }]}>
               {timeLabel.primary}
             </Text>
@@ -642,7 +613,11 @@ const CalendarDetailPanelFrame = React.memo(function CalendarDetailPanelFrame({
                   },
                 ]}
               >
-                {item.isCompletedToday ? 'Completed today' : item.isOverdue ? 'Overdue task' : 'Mark complete'}
+                {item.isCompletedToday
+                  ? 'Completed today'
+                  : item.isOverdue
+                    ? 'Overdue task'
+                    : 'Mark complete'}
               </Text>
             </Pressable>
             <Text style={[typography.caption, { color: colors.textSecondary }]}>
@@ -708,13 +683,9 @@ function CalendarScreenInner({
       : null;
   const instanceUrl = explicitInstanceUrl !== undefined ? explicitInstanceUrl : sessionInstanceUrl;
   const cacheStore =
-    explicitCacheStore !== undefined
-      ? explicitCacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined
-      ? explicitQueueEngine
-      : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
   const wave2StagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
@@ -740,7 +711,9 @@ function CalendarScreenInner({
   const [phoneDetailBirthday, setPhoneDetailBirthday] = useState<ProjectedBirthdayItem | null>(
     null,
   );
-  const showPhoneDetailView = Boolean((phoneDetailEvent || phoneDetailBirthday) && !isTabletCalendar);
+  const showPhoneDetailView = Boolean(
+    (phoneDetailEvent || phoneDetailBirthday) && !isTabletCalendar,
+  );
 
   useEffect(() => {
     if (!showPhoneDetailView) {
@@ -771,9 +744,9 @@ function CalendarScreenInner({
   const [recurringPrompt, setRecurringPrompt] = useState<PendingRecurringScopePrompt | null>(null);
   const [guestConfirmPlan, setGuestConfirmPlan] = useState<GestureEventEditPlan | null>(null);
   const [selectedGestureSenderId, setSelectedGestureSenderId] = useState<string | null>(null);
-  const [optimisticEventHides, setOptimisticEventHides] = useState<
-    readonly OptimisticEventHide[]
-  >([]);
+  const [optimisticEventHides, setOptimisticEventHides] = useState<readonly OptimisticEventHide[]>(
+    [],
+  );
   const [pendingDetailAutoDeleteKey, setPendingDetailAutoDeleteKey] = useState<string | null>(null);
   const [agendaLongPressItem, setAgendaLongPressItem] = useState<ProjectedScheduleItem | null>(
     null,
@@ -906,9 +879,12 @@ function CalendarScreenInner({
     [dualTimeZone.deviceZone, referenceInstant],
   );
 
-  const { view: rememberedView, setView: persistView } = useCalendarViewPreference(isTabletCalendar, {
-    store: viewPrefsStore,
-  });
+  const { view: rememberedView, setView: persistView } = useCalendarViewPreference(
+    isTabletCalendar,
+    {
+      store: viewPrefsStore,
+    },
+  );
 
   const [explicitViewOverride, setExplicitViewOverride] = useState<CalendarViewMode | null>(
     initialView ?? null,
@@ -928,8 +904,7 @@ function CalendarScreenInner({
     [isTabletCalendar, persistView],
   );
 
-  const resolvedInitialDate =
-    initialDate && isValidCivilDate(initialDate) ? initialDate : today;
+  const resolvedInitialDate = initialDate && isValidCivilDate(initialDate) ? initialDate : today;
   const [anchorDate, setAnchorDate] = useState<string>(resolvedInitialDate);
   const [visibleAgendaDate, setVisibleAgendaDate] = useState<string | null>(null);
   const [scrollRequest, setScrollRequest] = useState<AgendaScrollRequest>(() => ({
@@ -1188,10 +1163,7 @@ function CalendarScreenInner({
 
   const calendars = calendarsQuery.data ?? EMPTY_CALENDARS;
   const syncConnections = syncConnectionsQuery.data ?? EMPTY_SYNC_CONNECTIONS;
-  const syncBanner = useMemo(
-    () => deriveCalendarSyncBanner(syncConnections),
-    [syncConnections],
-  );
+  const syncBanner = useMemo(() => deriveCalendarSyncBanner(syncConnections), [syncConnections]);
 
   const calendarNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -1224,10 +1196,10 @@ function CalendarScreenInner({
   const birthdaysEnabled = serverPrefs?.calendar_birthdays_enabled ?? true;
   const showBirthdays =
     birthdaysEnabled &&
-    (birthdaysVisibleOverride ?? (serverPrefs?.calendar_birthdays_visible ?? true));
+    (birthdaysVisibleOverride ?? serverPrefs?.calendar_birthdays_visible ?? true);
   const tasksEnabled = serverPrefs?.calendar_tasks_enabled ?? true;
   const showTasks =
-    tasksEnabled && (tasksVisibleOverride ?? (serverPrefs?.calendar_tasks_visible ?? true));
+    tasksEnabled && (tasksVisibleOverride ?? serverPrefs?.calendar_tasks_visible ?? true);
 
   const occurrencesQuery = useCalendarOccurrencesQuery(apiClient, {
     start: queryRange.from,
@@ -1319,7 +1291,8 @@ function CalendarScreenInner({
       activeOptimisticEventHides.length === 0
         ? rawOccurrenceItems
         : rawOccurrenceItems.filter(
-            (item) => !activeOptimisticEventHides.some((hide) => matchesOptimisticEventHide(item, hide)),
+            (item) =>
+              !activeOptimisticEventHides.some((hide) => matchesOptimisticEventHide(item, hide)),
           ),
     [activeOptimisticEventHides, rawOccurrenceItems],
   );
@@ -1357,7 +1330,10 @@ function CalendarScreenInner({
   );
 
   const selectedItem = useMemo(
-    () => (selectedItemKey ? (projectedItems.find((item) => item.key === selectedItemKey) ?? null) : null),
+    () =>
+      selectedItemKey
+        ? (projectedItems.find((item) => item.key === selectedItemKey) ?? null)
+        : null,
     [projectedItems, selectedItemKey],
   );
 
@@ -1614,14 +1590,7 @@ function CalendarScreenInner({
     if (occurrencesQuery.isError) void occurrencesQuery.refetch();
     if (showBirthdays && birthdaysQuery.isError) void birthdaysQuery.refetch();
     if (showTasks && tasksQuery.isError) void tasksQuery.refetch();
-  }, [
-    birthdaysQuery,
-    calendarsQuery,
-    occurrencesQuery,
-    showBirthdays,
-    showTasks,
-    tasksQuery,
-  ]);
+  }, [birthdaysQuery, calendarsQuery, occurrencesQuery, showBirthdays, showTasks, tasksQuery]);
 
   const headerDisplayDate =
     activeView === 'agenda' && visibleAgendaDate ? visibleAgendaDate : anchorDate;
@@ -1750,7 +1719,9 @@ function CalendarScreenInner({
                   notifyAttendees: options.notifyAttendees,
                   sendInvitationsFrom: options.notifyAttendees ? options.sendFrom : undefined,
                   sendInvitationsTo:
-                    options.notifyAttendees && plan.attendees.length > 0 ? plan.attendees : undefined,
+                    options.notifyAttendees && plan.attendees.length > 0
+                      ? plan.attendees
+                      : undefined,
                   displayLabel: `Undo ${plan.summaryLabel}`,
                 });
               },
@@ -1770,7 +1741,9 @@ function CalendarScreenInner({
         }
         const effectiveScope = plan.item.recurring ? plan.scope : undefined;
         const effectiveRecurrenceId =
-          effectiveScope === 'occurrence' ? (plan.recurrenceId ?? plan.item.event.recurrence_id) : undefined;
+          effectiveScope === 'occurrence'
+            ? (plan.recurrenceId ?? plan.item.event.recurrence_id)
+            : undefined;
         const sendFrom =
           options.notifyAttendees && !plan.isSyncedCalendar ? options.sendFrom : undefined;
         const sendTo =
@@ -1839,10 +1812,7 @@ function CalendarScreenInner({
   );
 
   const prepareAndApplyEventGesture = useCallback(
-    async (
-      req: PendingRecurringScopePrompt,
-      chosenScope?: CalendarEventEditScope,
-    ) => {
+    async (req: PendingRecurringScopePrompt, chosenScope?: CalendarEventEditScope) => {
       if (gestureBusyRef.current) {
         return;
       }
@@ -2285,9 +2255,7 @@ function CalendarScreenInner({
       return selectedGestureSenderId;
     }
     return (
-      gestureMatchingSenders.find((s) => s.isPrimary)?.id ??
-      gestureMatchingSenders[0]?.id ??
-      null
+      gestureMatchingSenders.find((s) => s.isPrimary)?.id ?? gestureMatchingSenders[0]?.id ?? null
     );
   }, [gestureMatchingSenders, selectedGestureSenderId]);
 
@@ -2862,25 +2830,17 @@ function CalendarScreenInner({
         label: cal.name,
         detail: cal.sync_connection_id ? 'Synced calendar' : undefined,
         renderIcon: () => (
-          <View
-            style={[
-              styles.detailColorDot,
-              { backgroundColor: safeSwatchColor(cal.color) },
-            ]}
-          />
+          <View style={[styles.detailColorDot, { backgroundColor: safeSwatchColor(cal.color) }]} />
         ),
         onPress: () => void handleAgendaMoveEvent(agendaMoveEvent, cal),
       }));
   }, [agendaMoveEvent, handleAgendaMoveEvent, writableCalendars]);
 
-  const handleEditorOrQuickSaved = useCallback(
-    (info: { readonly queuedOffline: boolean }) => {
-      if (info.queuedOffline) {
-        showToast({ message: 'Event saved to Pending Changes.' });
-      }
-    },
-    [],
-  );
+  const handleEditorOrQuickSaved = useCallback((info: { readonly queuedOffline: boolean }) => {
+    if (info.queuedOffline) {
+      showToast({ message: 'Event saved to Pending Changes.' });
+    }
+  }, []);
 
   const headerTitleNode = useMemo(
     () => (
@@ -2950,12 +2910,16 @@ function CalendarScreenInner({
 
   // Sideways swipe gesture tracking (coexists cleanly with vertical scroll and AppDrawer edge swipe)
   const containerLeftRef = useRef(0);
-  const swipeStartRef = useRef<{ readonly x: number; readonly y: number; readonly time: number } | null>(
-    null,
-  );
-  const swipeLastRef = useRef<{ readonly x: number; readonly y: number; readonly time: number } | null>(
-    null,
-  );
+  const swipeStartRef = useRef<{
+    readonly x: number;
+    readonly y: number;
+    readonly time: number;
+  } | null>(null);
+  const swipeLastRef = useRef<{
+    readonly x: number;
+    readonly y: number;
+    readonly time: number;
+  } | null>(null);
 
   const handleViewportLayout = useCallback((event: LayoutChangeEvent) => {
     containerLeftRef.current = event.nativeEvent.layout.x;
@@ -2988,7 +2952,10 @@ function CalendarScreenInner({
     }
     const dx = pageX - swipeStartRef.current.x;
     const dy = pageY - swipeStartRef.current.y;
-    if (dx > 0 && swipeStartRef.current.x <= containerLeftRef.current + APP_DRAWER_EDGE_SWIPE_WIDTH) {
+    if (
+      dx > 0 &&
+      swipeStartRef.current.x <= containerLeftRef.current + APP_DRAWER_EDGE_SWIPE_WIDTH
+    ) {
       return false;
     }
     return Math.abs(dx) >= 14 && Math.abs(dx) > Math.abs(dy) * SWIPE_HORIZONTAL_RATIO;
@@ -3436,7 +3403,9 @@ function CalendarScreenInner({
         onToggleBirthdays={handleToggleBirthdays}
         onToggleTasks={handleToggleTasks}
         onCreateCalendar={apiClient ? handleCreateCalendar : undefined}
-        onUpdateCalendar={apiClient && typeof apiClient.PATCH === 'function' ? handleUpdateCalendar : undefined}
+        onUpdateCalendar={
+          apiClient && typeof apiClient.PATCH === 'function' ? handleUpdateCalendar : undefined
+        }
         onDeleteCalendar={
           onDeleteCalendar ??
           (apiClient && canUseCalendarTrash && typeof apiClient.DELETE === 'function'
@@ -3726,61 +3695,57 @@ function CalendarScreenInner({
       }
     : null;
 
-  const detailPanelBody = detailPanelContext
-    ? renderDetailPanel
-      ? renderDetailPanel(detailPanelContext)
-      : detailPanelContext.item.kind === 'event'
-        ? (
-            <CalendarEventDetailPane
-              item={detailPanelContext.item}
-              calendars={effectiveCalendars}
-              syncConnections={syncConnections}
-              dualTimeZone={dualTimeZone}
-              dateTimePrefs={dateTimePrefs}
-              apiClient={apiClient}
-              queueEngine={explicitQueueEngine}
-              wave2StagingStore={explicitStagingStore}
-              capabilities={explicitCapabilities}
-              isOffline={isOffline}
-              instanceUrl={instanceUrl}
-              ownEmails={ownCalendarEmails}
-              initialAction={
-                pendingDetailAutoDeleteKey === detailPanelContext.item.key ? 'delete' : null
-              }
-              suppressDeleteToast
-              openWebBrowser={openWebBrowser}
-              linkedTasksSlot={renderEventLinkedTasks?.(detailPanelContext.item)}
-              presentation="panel"
-              onEdit={handleOpenEditEvent}
-              onDeleted={handleEventDeleted}
-              onClose={() => {
-                setPendingDetailAutoDeleteKey(null);
-                detailPanelContext.onClose();
-              }}
-              closeButtonTestID="calendar-detail-panel-close"
-            />
-          )
-        : detailPanelContext.item.kind === 'birthday'
-          ? (
-              <CalendarEventDetailPane
-                birthday={detailPanelContext.item}
-                calendars={effectiveCalendars}
-                dualTimeZone={dualTimeZone}
-                dateTimePrefs={dateTimePrefs}
-                apiClient={apiClient}
-                queueEngine={explicitQueueEngine}
-                wave2StagingStore={explicitStagingStore}
-                capabilities={explicitCapabilities}
-                isOffline={isOffline}
-                instanceUrl={instanceUrl}
-                openWebBrowser={openWebBrowser}
-                presentation="panel"
-                onClose={detailPanelContext.onClose}
-                closeButtonTestID="calendar-detail-panel-close"
-              />
-            )
-          : <CalendarDetailPanelFrame {...detailPanelContext} />
-    : null;
+  const detailPanelBody = detailPanelContext ? (
+    renderDetailPanel ? (
+      renderDetailPanel(detailPanelContext)
+    ) : detailPanelContext.item.kind === 'event' ? (
+      <CalendarEventDetailPane
+        item={detailPanelContext.item}
+        calendars={effectiveCalendars}
+        syncConnections={syncConnections}
+        dualTimeZone={dualTimeZone}
+        dateTimePrefs={dateTimePrefs}
+        apiClient={apiClient}
+        queueEngine={explicitQueueEngine}
+        wave2StagingStore={explicitStagingStore}
+        capabilities={explicitCapabilities}
+        isOffline={isOffline}
+        instanceUrl={instanceUrl}
+        ownEmails={ownCalendarEmails}
+        initialAction={pendingDetailAutoDeleteKey === detailPanelContext.item.key ? 'delete' : null}
+        suppressDeleteToast
+        openWebBrowser={openWebBrowser}
+        linkedTasksSlot={renderEventLinkedTasks?.(detailPanelContext.item)}
+        presentation="panel"
+        onEdit={handleOpenEditEvent}
+        onDeleted={handleEventDeleted}
+        onClose={() => {
+          setPendingDetailAutoDeleteKey(null);
+          detailPanelContext.onClose();
+        }}
+        closeButtonTestID="calendar-detail-panel-close"
+      />
+    ) : detailPanelContext.item.kind === 'birthday' ? (
+      <CalendarEventDetailPane
+        birthday={detailPanelContext.item}
+        calendars={effectiveCalendars}
+        dualTimeZone={dualTimeZone}
+        dateTimePrefs={dateTimePrefs}
+        apiClient={apiClient}
+        queueEngine={explicitQueueEngine}
+        wave2StagingStore={explicitStagingStore}
+        capabilities={explicitCapabilities}
+        isOffline={isOffline}
+        instanceUrl={instanceUrl}
+        openWebBrowser={openWebBrowser}
+        presentation="panel"
+        onClose={detailPanelContext.onClose}
+        closeButtonTestID="calendar-detail-panel-close"
+      />
+    ) : (
+      <CalendarDetailPanelFrame {...detailPanelContext} />
+    )
+  ) : null;
 
   const swipeViewport = (
     <View
@@ -4000,7 +3965,9 @@ function CalendarScreenInner({
                   },
                 ]}
               >
-                <Text style={[typography.caption, styles.retryLabel, { color: colors.textPrimary }]}>
+                <Text
+                  style={[typography.caption, styles.retryLabel, { color: colors.textPrimary }]}
+                >
                   Try again
                 </Text>
               </Pressable>
@@ -4034,10 +4001,7 @@ function CalendarScreenInner({
                 <>
                   <View
                     testID="calendar-detail-divider"
-                    style={[
-                      styles.detailDivider,
-                      { backgroundColor: colors.borderHairline },
-                    ]}
+                    style={[styles.detailDivider, { backgroundColor: colors.borderHairline }]}
                   />
                   <View
                     testID="calendar-detail-panel"
@@ -4072,7 +4036,9 @@ function CalendarScreenInner({
         }}
         backdropAccessibilityLabel="Close details"
         testID={phoneDetailEvent ? 'calendar-event-detail-sheet' : 'calendar-birthday-detail-sheet'}
-        sheetTestID={phoneDetailEvent ? 'calendar-event-detail-modal' : 'calendar-birthday-detail-modal'}
+        sheetTestID={
+          phoneDetailEvent ? 'calendar-event-detail-modal' : 'calendar-birthday-detail-modal'
+        }
       >
         {phoneDetailEvent ? (
           <CalendarEventDetailPane
@@ -4088,9 +4054,7 @@ function CalendarScreenInner({
             isOffline={isOffline}
             instanceUrl={instanceUrl}
             ownEmails={ownCalendarEmails}
-            initialAction={
-              pendingDetailAutoDeleteKey === phoneDetailEvent.key ? 'delete' : null
-            }
+            initialAction={pendingDetailAutoDeleteKey === phoneDetailEvent.key ? 'delete' : null}
             suppressDeleteToast
             openWebBrowser={openWebBrowser}
             linkedTasksSlot={renderEventLinkedTasks?.(phoneDetailEvent)}
@@ -4152,9 +4116,7 @@ function CalendarScreenInner({
       <ActionSheet
         visible={recurringPrompt !== null}
         title={
-          recurringPrompt?.kind === 'resize'
-            ? 'Resize repeating event'
-            : 'Move repeating event'
+          recurringPrompt?.kind === 'resize' ? 'Resize repeating event' : 'Move repeating event'
         }
         subtitle={
           recurringPrompt?.canApplyToSeries !== false
@@ -4219,9 +4181,7 @@ function CalendarScreenInner({
             ]}
           >
             <Text style={[typography.heading, { color: colors.textPrimary }]}>
-              {isOffline
-                ? 'Confirm offline guest notification'
-                : 'Email guests about this change?'}
+              {isOffline ? 'Confirm offline guest notification' : 'Email guests about this change?'}
             </Text>
             <Text style={[typography.secondary, { color: colors.textSecondary }]}>
               {isOffline
@@ -4239,9 +4199,7 @@ function CalendarScreenInner({
 
             {!guestConfirmPlan.isSyncedCalendar && gestureMatchingSenders.length > 1 ? (
               <View style={styles.senderGroup}>
-                <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                  Send from
-                </Text>
+                <Text style={[typography.caption, { color: colors.textSecondary }]}>Send from</Text>
                 {gestureMatchingSenders.map((sender) => {
                   const active = sender.id === effectiveGestureSenderId;
                   return (
@@ -4259,7 +4217,9 @@ function CalendarScreenInner({
                       ]}
                     >
                       <Text style={[typography.caption, { color: colors.textPrimary }]}>
-                        {sender.displayName ? `${sender.displayName} <${sender.email}>` : sender.email}
+                        {sender.displayName
+                          ? `${sender.displayName} <${sender.email}>`
+                          : sender.email}
                       </Text>
                     </Pressable>
                   );
@@ -4274,7 +4234,8 @@ function CalendarScreenInner({
                 testID="calendar-gesture-guest-offline-no-sender"
                 style={[typography.caption, { color: colors.textMuted }]}
               >
-                No sending address is cached offline. Queue to hold in Pending Changes and choose a sender when back online, or queue without emailing.
+                No sending address is cached offline. Queue to hold in Pending Changes and choose a
+                sender when back online, or queue without emailing.
               </Text>
             ) : !isOffline &&
               !guestConfirmPlan.isSyncedCalendar &&
@@ -4286,7 +4247,8 @@ function CalendarScreenInner({
               !guestConfirmPlan.isSyncedCalendar &&
               gestureMatchingSenders.length === 0 ? (
               <Text style={[typography.caption, { color: colors.textMuted }]}>
-                No Mail Account can send mail, so save without emailing guests or add a Mail Account in Settings.
+                No Mail Account can send mail, so save without emailing guests or add a Mail Account
+                in Settings.
               </Text>
             ) : null}
 
@@ -4354,9 +4316,7 @@ function CalendarScreenInner({
                   },
                 ]}
               >
-                <Text style={[typography.bodyMedium, { color: colors.textSecondary }]}>
-                  Cancel
-                </Text>
+                <Text style={[typography.bodyMedium, { color: colors.textSecondary }]}>Cancel</Text>
               </Pressable>
             </View>
           </View>
@@ -4452,11 +4412,7 @@ export function CalendarScreen(props: CalendarScreenProps = {}) {
   const content = <CalendarScreenInner {...props} queryClient={resolvedQueryClient} />;
 
   if (props.queryClient || !existingQueryClient) {
-    return (
-      <QueryClientProvider client={resolvedQueryClient}>
-        {content}
-      </QueryClientProvider>
-    );
+    return <QueryClientProvider client={resolvedQueryClient}>{content}</QueryClientProvider>;
   }
   return content;
 }

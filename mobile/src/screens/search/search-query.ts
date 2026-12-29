@@ -1,8 +1,4 @@
-import {
-  requireData,
-  type components,
-  type OutpostApiClient,
-} from '@outpost/api-client';
+import { requireData, type components, type OutpostApiClient } from '@outpost/api-client';
 
 import type { ShellRouteId, WorkspaceLinkTarget } from '@/navigation';
 import type {
@@ -613,7 +609,11 @@ export function buildOnlineTasksQuery(rawQuery: string, filters: TasksFilterStat
 }
 
 function normalizeTagToken(raw: string): string | null {
-  const cleaned = raw.trim().replace(/^#+/, '').replace(/^\/+|\/+$/g, '').toLowerCase();
+  const cleaned = raw
+    .trim()
+    .replace(/^#+/, '')
+    .replace(/^\/+|\/+$/g, '')
+    .toLowerCase();
   if (!cleaned) {
     return null;
   }
@@ -705,7 +705,10 @@ export function parseOfflineTasksQuery(
       continue;
     }
     if (lower.startsWith('tag:')) {
-      const val = token.slice(4).replace(/^"+|"+$/g, '').trim();
+      const val = token
+        .slice(4)
+        .replace(/^"+|"+$/g, '')
+        .trim();
       if (val) {
         pushTag(val);
         continue;
@@ -747,10 +750,7 @@ export function buildOnlineMailQuery(rawQuery: string, filters: MailFilterState)
   if (filters.starred && !hasOperatorToken(tokens, ['is:flagged'])) {
     additions.push('is:flagged');
   }
-  if (
-    filters.hasAttachment &&
-    !hasOperatorToken(tokens, ['has:attachment', 'has:attachments'])
-  ) {
+  if (filters.hasAttachment && !hasOperatorToken(tokens, ['has:attachment', 'has:attachments'])) {
     additions.push('has:attachments');
   }
 
@@ -793,7 +793,10 @@ export function parseOfflineMailQuery(
       continue;
     }
     if (lower.startsWith('from:')) {
-      const value = token.slice(5).replace(/^"+|"+$/g, '').trim();
+      const value = token
+        .slice(5)
+        .replace(/^"+|"+$/g, '')
+        .trim();
       if (value) {
         fromFilter = value;
         textParts.push(value);
@@ -853,9 +856,7 @@ export function hasEffectiveSearchQuery(
  * Splits a server `HighlightedText` into plain & highlighted segments using
  * Unicode code point offsets (matching Go's `HighlightSpan` contract).
  */
-export function splitHighlightedText(
-  highlighted?: HighlightedText | null,
-): HighlightSegment[] {
+export function splitHighlightedText(highlighted?: HighlightedText | null): HighlightSegment[] {
   if (!highlighted || !highlighted.text) {
     return [];
   }
@@ -931,8 +932,7 @@ export function formatRemoteSearchSummary(
       text: formatRemoteAccountProblem(account),
     }))
     .filter(
-      (entry): entry is { readonly id: string; readonly text: string } =>
-        entry.text !== null,
+      (entry): entry is { readonly id: string; readonly text: string } => entry.text !== null,
     );
 
   const showSummary =
@@ -1019,9 +1019,7 @@ export function normalizeOfflineMailHit(hit: OfflineMailSearchHit): UnifiedMailR
   };
 }
 
-export function normalizeOnlineContactHit(
-  hit: OnlineContactSearchHit,
-): UnifiedContactResultItem {
+export function normalizeOnlineContactHit(hit: OnlineContactSearchHit): UnifiedContactResultItem {
   return {
     contactId: hit.id,
     addressBookId: hit.address_book_id,
@@ -1187,7 +1185,10 @@ function encodeQueryPairs(entries: readonly (readonly [string, string | undefine
   return parts.length > 0 ? `?${parts.join('&')}` : '';
 }
 
-export function extractCivilDateFromStart(start: string | undefined, timezone?: string): string | undefined {
+export function extractCivilDateFromStart(
+  start: string | undefined,
+  timezone?: string,
+): string | undefined {
   const trimmed = (start ?? '').trim();
   if (!trimmed) {
     return undefined;
@@ -1307,9 +1308,7 @@ export function buildFallbackOfflineCalendarDocument(
  * Synthesizes an offline fallback `TaskResource` from a cached
  * `UnifiedTaskResultItem` so tablet 2-pane previews render even offline.
  */
-export function buildFallbackOfflineTaskResource(
-  item: UnifiedTaskResultItem,
-): SearchTaskResource {
+export function buildFallbackOfflineTaskResource(item: UnifiedTaskResultItem): SearchTaskResource {
   return {
     id: item.taskId,
     task_number: item.taskNumber ?? parseTaskNumberFromRef(item.ref) ?? 0,
@@ -1684,8 +1683,7 @@ export async function searchOnlineUnified(
   const trimmed = rawQuery.trim();
   const limit = scope === 'all' ? ALL_SCOPE_PREVIEW_LIMIT : FULL_SCOPE_PAGE_LIMIT;
 
-  const mailQ =
-    scope === 'email' ? buildOnlineMailQuery(rawQuery, params.mailFilters) : trimmed;
+  const mailQ = scope === 'email' ? buildOnlineMailQuery(rawQuery, params.mailFilters) : trimmed;
   const runMail = (scope === 'all' || scope === 'email') && mailQ.length > 0;
 
   const runContacts = (scope === 'all' || scope === 'contacts') && trimmed.length > 0;
@@ -1700,8 +1698,7 @@ export async function searchOnlineUnified(
     !calRange.error &&
     (trimmed.length > 0 || Boolean(calId) || Boolean(calRange.range));
 
-  const tasksQ =
-    scope === 'tasks' ? buildOnlineTasksQuery(rawQuery, params.tasksFilters) : trimmed;
+  const tasksQ = scope === 'tasks' ? buildOnlineTasksQuery(rawQuery, params.tasksFilters) : trimmed;
   const runTasks = (scope === 'all' || scope === 'tasks') && tasksQ.length > 0;
   const tasksImpliesBlocked = hasBlockedTaskOperator(tasksQ);
 
@@ -1896,9 +1893,7 @@ export async function hydrateOnlineSearchHitsIntoCache(
   const calendarCandidates = (input.calendarHits ?? []).filter(
     (hit) => !hit.trashed && hit.eventId.trim().length > 0,
   );
-  const taskCandidates = (input.taskHits ?? []).filter(
-    (hit) => hit.taskId.trim().length > 0,
-  );
+  const taskCandidates = (input.taskHits ?? []).filter((hit) => hit.taskId.trim().length > 0);
 
   if (calendarCandidates.length === 0 && taskCandidates.length === 0) {
     return;

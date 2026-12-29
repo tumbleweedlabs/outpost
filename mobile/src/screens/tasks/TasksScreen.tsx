@@ -1,5 +1,10 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import { QueryClient, QueryClientContext, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import {
+  QueryClient,
+  QueryClientContext,
+  QueryClientProvider,
+  useQueryClient,
+} from '@tanstack/react-query';
 import {
   CalendarClock,
   CheckSquare,
@@ -33,11 +38,7 @@ import {
   resolveTimeZone,
   type CalendarDateTimePreferences,
 } from '@/calendar-primitives';
-import {
-  useOptionalCoreRuntime,
-  useOptionalMobileRuntime,
-  usePullToRefresh,
-} from '@/core';
+import { useOptionalCoreRuntime, useOptionalMobileRuntime, usePullToRefresh } from '@/core';
 import { useBottomChromeInset, useResponsiveLayout } from '@/layout';
 import {
   AppDrawer,
@@ -67,10 +68,7 @@ import {
   type SwipeSide,
 } from '@/surfaces';
 import { normalizeTag } from '@/tags';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-} from '@/theme';
+import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
 import { TaskDetailPane, type TaskDeletedEventInfo } from './TaskDetailPane';
 import {
@@ -243,17 +241,11 @@ function TasksScreenInner({
   const mobileRuntime = useOptionalMobileRuntime();
 
   const apiClient =
-    explicitApiClient !== undefined
-      ? explicitApiClient
-      : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
   const cacheStore =
-    explicitCacheStore !== undefined
-      ? explicitCacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined
-      ? explicitQueueEngine
-      : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
   const stagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
@@ -277,9 +269,7 @@ function TasksScreenInner({
   const timezone = useMemo(
     () =>
       resolveTimeZone(
-        explicitTimezone ??
-          preferencesQuery.data?.calendar_timezone ??
-          getDeviceTimeZone(),
+        explicitTimezone ?? preferencesQuery.data?.calendar_timezone ?? getDeviceTimeZone(),
       ),
     [explicitTimezone, preferencesQuery.data?.calendar_timezone],
   );
@@ -291,9 +281,7 @@ function TasksScreenInner({
 
   const [activeView, setActiveView] = useState<TasksNavView>(initialView);
   const [activeTags, setActiveTags] = useState<readonly string[]>([]);
-  const [drawerOpen, setDrawerOpen] = useState<boolean>(
-    () => drawerMode === 'persistent',
-  );
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(() => drawerMode === 'persistent');
   const [requestedDisplayMode, setRequestedDisplayMode] =
     useState<TasksViewMode>(initialDisplayMode);
   const [doneExpanded, setDoneExpanded] = useState<boolean>(false);
@@ -303,9 +291,7 @@ function TasksScreenInner({
   } | null>(null);
   const [snoozeTarget, setSnoozeTarget] = useState<TaskResource | null>(null);
   const [customSnoozePickerOpen, setCustomSnoozePickerOpen] = useState(false);
-  const [pendingTaskIds, setPendingTaskIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+  const [pendingTaskIds, setPendingTaskIds] = useState<ReadonlySet<string>>(() => new Set());
   const [rowResetVersions, setRowResetVersions] = useState<Readonly<Record<string, number>>>(
     () => ({}),
   );
@@ -348,9 +334,7 @@ function TasksScreenInner({
   }, []);
 
   // #1123 Part 2 state: multi-select, bulk ops, Stage management, Quick-Add, List drag
-  const [selectedTaskIds, setSelectedTaskIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+  const [selectedTaskIds, setSelectedTaskIds] = useState<ReadonlySet<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   const [stageDialogMode, setStageDialogMode] = useState<StageDialogMode | null>(null);
   const [quickAddState, setQuickAddState] = useState<{
@@ -467,9 +451,7 @@ function TasksScreenInner({
 
   // ADR-0035: Board is strictly a tablet >= 768pt view in All Tasks.
   const canShowBoard = layout.canShowTasksBoard && activeView === 'all';
-  const activeDisplayMode: TasksViewMode = canShowBoard
-    ? requestedDisplayMode
-    : 'list';
+  const activeDisplayMode: TasksViewMode = canShowBoard ? requestedDisplayMode : 'list';
 
   // Live TanStack queries rooted under ['tasks', ...]
   const stagesQuery = useTaskStagesQuery(apiClient, timezone, {
@@ -600,9 +582,7 @@ function TasksScreenInner({
   const displayedSections = useMemo<readonly TaskListSection[]>(
     () =>
       sections.map((section) =>
-        section.collapsible && !doneExpanded
-          ? { ...section, data: [] }
-          : section,
+        section.collapsible && !doneExpanded ? { ...section, data: [] } : section,
       ),
     [doneExpanded, sections],
   );
@@ -636,9 +616,7 @@ function TasksScreenInner({
       const { task, restoreSubtaskIds, expectedCompletionCount, queued } = input;
       showToast({
         id: `task-complete-${task.id}`,
-        message: queued
-          ? `Completed "${task.title}" · Offline`
-          : `Completed "${task.title}"`,
+        message: queued ? `Completed "${task.title}" · Offline` : `Completed "${task.title}"`,
         action: {
           label: 'Undo',
           undo: true,
@@ -704,10 +682,7 @@ function TasksScreenInner({
             },
             onNeedsServerRestore: restoreOnServer,
             onUndoError: (err) => {
-              emitNotice(
-                err instanceof Error ? err.message : 'Could not undo delete.',
-                true,
-              );
+              emitNotice(err instanceof Error ? err.message : 'Could not undo delete.', true);
             },
           });
           return;
@@ -725,10 +700,7 @@ function TasksScreenInner({
         singularLabel: 'task',
         onUndo: restoreOnServer,
         onUndoError: (err) => {
-          emitNotice(
-            err instanceof Error ? err.message : 'Could not restore task.',
-            true,
-          );
+          emitNotice(err instanceof Error ? err.message : 'Could not restore task.', true);
         },
       });
     },
@@ -908,7 +880,16 @@ function TasksScreenInner({
         }
       });
     },
-    [apiClient, emitNotice, isOffline, queryClient, queueEngine, runWithTaskPending, stagingStore, timezone],
+    [
+      apiClient,
+      emitNotice,
+      isOffline,
+      queryClient,
+      queueEngine,
+      runWithTaskPending,
+      stagingStore,
+      timezone,
+    ],
   );
 
   const handleUnarchive = useCallback(
@@ -1402,7 +1383,17 @@ function TasksScreenInner({
         setBulkBusy(false);
       }
     },
-    [apiClient, bulkBusy, emitNotice, isOffline, queryClient, queueEngine, selectedTasks, stagingStore, timezone],
+    [
+      apiClient,
+      bulkBusy,
+      emitNotice,
+      isOffline,
+      queryClient,
+      queueEngine,
+      selectedTasks,
+      stagingStore,
+      timezone,
+    ],
   );
 
   const handleBulkTag = useCallback(
@@ -1431,7 +1422,16 @@ function TasksScreenInner({
         setBulkBusy(false);
       }
     },
-    [apiClient, emitNotice, isOffline, queryClient, queueEngine, selectedTasks, stagingStore, timezone],
+    [
+      apiClient,
+      emitNotice,
+      isOffline,
+      queryClient,
+      queueEngine,
+      selectedTasks,
+      stagingStore,
+      timezone,
+    ],
   );
 
   const handleBulkPriority = useCallback(
@@ -1462,7 +1462,17 @@ function TasksScreenInner({
         setBulkBusy(false);
       }
     },
-    [apiClient, bulkBusy, emitNotice, isOffline, queryClient, queueEngine, selectedTasks, stagingStore, timezone],
+    [
+      apiClient,
+      bulkBusy,
+      emitNotice,
+      isOffline,
+      queryClient,
+      queueEngine,
+      selectedTasks,
+      stagingStore,
+      timezone,
+    ],
   );
 
   const handleBulkDueDate = useCallback(
@@ -1493,7 +1503,17 @@ function TasksScreenInner({
         setBulkBusy(false);
       }
     },
-    [apiClient, bulkBusy, emitNotice, isOffline, queryClient, queueEngine, selectedTasks, stagingStore, timezone],
+    [
+      apiClient,
+      bulkBusy,
+      emitNotice,
+      isOffline,
+      queryClient,
+      queueEngine,
+      selectedTasks,
+      stagingStore,
+      timezone,
+    ],
   );
 
   const handleBulkArchive = useCallback(async () => {
@@ -1523,7 +1543,17 @@ function TasksScreenInner({
     } finally {
       setBulkBusy(false);
     }
-  }, [apiClient, bulkBusy, emitNotice, isOffline, queryClient, queueEngine, selectedTasks, stagingStore, timezone]);
+  }, [
+    apiClient,
+    bulkBusy,
+    emitNotice,
+    isOffline,
+    queryClient,
+    queueEngine,
+    selectedTasks,
+    stagingStore,
+    timezone,
+  ]);
 
   const handleBulkDelete = useCallback(async () => {
     if (selectedTasks.length === 0 || bulkBusy) {
@@ -1565,9 +1595,7 @@ function TasksScreenInner({
 
         if (mutationIds.length > 0 && activeQueue) {
           const trashSingleTitle =
-            mutationIds.length === 1
-              ? taskByMutationId.get(mutationIds[0]!)?.title
-              : undefined;
+            mutationIds.length === 1 ? taskByMutationId.get(mutationIds[0]!)?.title : undefined;
           showOfflineDeleteToast({
             count: mutationIds.length,
             singularLabel: 'task',
@@ -1611,10 +1639,7 @@ function TasksScreenInner({
               }
             },
             onUndoError: (err) => {
-              emitNotice(
-                err instanceof Error ? err.message : 'Could not undo delete.',
-                true,
-              );
+              emitNotice(err instanceof Error ? err.message : 'Could not undo delete.', true);
             },
           });
         } else {
@@ -1656,10 +1681,7 @@ function TasksScreenInner({
           }
         },
         onUndoError: (err) => {
-          emitNotice(
-            err instanceof Error ? err.message : 'Could not restore tasks.',
-            true,
-          );
+          emitNotice(err instanceof Error ? err.message : 'Could not restore tasks.', true);
         },
       });
     } finally {
@@ -1761,7 +1783,16 @@ function TasksScreenInner({
         }
       });
     },
-    [apiClient, emitNotice, isOffline, queryClient, queueEngine, runWithTaskPending, stagingStore, timezone],
+    [
+      apiClient,
+      emitNotice,
+      isOffline,
+      queryClient,
+      queueEngine,
+      runWithTaskPending,
+      stagingStore,
+      timezone,
+    ],
   );
 
   const handleBoardMoveTask = useCallback(
@@ -1788,7 +1819,7 @@ function TasksScreenInner({
           emitCompleteUndoToast({
             task: res.status === 'sent' && res.data ? res.data : event.task,
             restoreSubtaskIds:
-              res.status === 'sent' ? res.data?.cascaded_subtask_ids ?? undefined : undefined,
+              res.status === 'sent' ? (res.data?.cascaded_subtask_ids ?? undefined) : undefined,
             expectedCompletionCount:
               res.status === 'queued' ? (event.task.completion_count ?? 0) + 1 : undefined,
             queued: res.status === 'queued',
@@ -1830,7 +1861,16 @@ function TasksScreenInner({
         }
       });
     },
-    [apiClient, emitNotice, isOffline, queryClient, queueEngine, runWithTaskPending, stagingStore, timezone],
+    [
+      apiClient,
+      emitNotice,
+      isOffline,
+      queryClient,
+      queueEngine,
+      runWithTaskPending,
+      stagingStore,
+      timezone,
+    ],
   );
 
   const handleBulkConvertToSubtask = useCallback(
@@ -1896,8 +1936,7 @@ function TasksScreenInner({
           continue;
         }
         const headerH =
-          listSectionHeaderHeightsRef.current.get(sec.key) ??
-          LIST_DRAG_DEFAULT_HEADER_HEIGHT;
+          listSectionHeaderHeightsRef.current.get(sec.key) ?? LIST_DRAG_DEFAULT_HEADER_HEIGHT;
         entries.push({
           kind: 'header',
           stage: sec.stage,
@@ -1909,8 +1948,7 @@ function TasksScreenInner({
 
         for (let rowIdx = 0; rowIdx < sec.data.length; rowIdx += 1) {
           const task = sec.data[rowIdx]!;
-          const rowH =
-            listRowHeightsRef.current.get(task.id) ?? LIST_DRAG_DEFAULT_ROW_HEIGHT;
+          const rowH = listRowHeightsRef.current.get(task.id) ?? LIST_DRAG_DEFAULT_ROW_HEIGHT;
           const rowGap =
             surfaceMetrics.itemUsesCard && rowIdx < sec.data.length - 1
               ? surfaceMetrics.itemGap
@@ -2016,10 +2054,8 @@ function TasksScreenInner({
         emitNotice('Switched sort to Manual to save order');
       }
       const sourceStage = stages.find((s) => s.id === task.column_id);
-      const movesIntoDone =
-        resolved.targetStage.role === 'done' && sourceStage?.role !== 'done';
-      const movesOutOfDone =
-        sourceStage?.role === 'done' && resolved.targetStage.role !== 'done';
+      const movesIntoDone = resolved.targetStage.role === 'done' && sourceStage?.role !== 'done';
+      const movesOutOfDone = sourceStage?.role === 'done' && resolved.targetStage.role !== 'done';
 
       // Include neighbor IDs for manual sorts and intra-Stage manual reorders;
       // on cross-Stage drops under non-manual sorts send only column_id.
@@ -2029,18 +2065,21 @@ function TasksScreenInner({
         task,
         targetStage: resolved.targetStage,
         beforeId:
-          includeNeighbors && resolved.edge === 'before'
-            ? resolved.targetTask?.id
-            : undefined,
+          includeNeighbors && resolved.edge === 'before' ? resolved.targetTask?.id : undefined,
         afterId:
-          includeNeighbors && resolved.edge === 'after'
-            ? resolved.targetTask?.id
-            : undefined,
+          includeNeighbors && resolved.edge === 'after' ? resolved.targetTask?.id : undefined,
         movesIntoDone,
         movesOutOfDone,
       });
     },
-    [emitNotice, handleBoardMoveTask, listPrefs.sortBy, resolveListDragTarget, setListPrefs, stages],
+    [
+      emitNotice,
+      handleBoardMoveTask,
+      listPrefs.sortBy,
+      resolveListDragTarget,
+      setListPrefs,
+      stages,
+    ],
   );
 
   const stageTaskCounts = useMemo<Readonly<Record<string, number>>>(() => {
@@ -2097,11 +2136,7 @@ function TasksScreenInner({
               >
                 <List
                   size={14}
-                  color={
-                    activeDisplayMode === 'list'
-                      ? colors.accentText
-                      : colors.textSecondary
-                  }
+                  color={activeDisplayMode === 'list' ? colors.accentText : colors.textSecondary}
                   strokeWidth={2}
                 />
                 <Text
@@ -2109,9 +2144,7 @@ function TasksScreenInner({
                     typography.caption,
                     {
                       color:
-                        activeDisplayMode === 'list'
-                          ? colors.accentText
-                          : colors.textSecondary,
+                        activeDisplayMode === 'list' ? colors.accentText : colors.textSecondary,
                     },
                   ]}
                 >
@@ -2136,11 +2169,7 @@ function TasksScreenInner({
               >
                 <Columns3
                   size={14}
-                  color={
-                    activeDisplayMode === 'board'
-                      ? colors.accentText
-                      : colors.textSecondary
-                  }
+                  color={activeDisplayMode === 'board' ? colors.accentText : colors.textSecondary}
                   strokeWidth={2}
                 />
                 <Text
@@ -2148,9 +2177,7 @@ function TasksScreenInner({
                     typography.caption,
                     {
                       color:
-                        activeDisplayMode === 'board'
-                          ? colors.accentText
-                          : colors.textSecondary,
+                        activeDisplayMode === 'board' ? colors.accentText : colors.textSecondary,
                     },
                   ]}
                 >
@@ -2238,17 +2265,11 @@ function TasksScreenInner({
                 <ChevronRight size={14} color={colors.textMuted} strokeWidth={2} />
               )}
               <Text
-                style={[
-                  typography.caption,
-                  styles.sectionTitle,
-                  { color: colors.textSecondary },
-                ]}
+                style={[typography.caption, styles.sectionTitle, { color: colors.textSecondary }]}
               >
                 {section.title}
               </Text>
-              <Text
-                style={[typography.monoSmall, styles.tabular, { color: colors.textMuted }]}
-              >
+              <Text style={[typography.monoSmall, styles.tabular, { color: colors.textMuted }]}>
                 {totalCount}
               </Text>
             </Pressable>
@@ -2367,14 +2388,13 @@ function TasksScreenInner({
         activeView === 'all' && listPrefs.groupBy !== 'stage'
           ? stageMetaById.get(item.column_id)?.name
           : undefined;
-      const rowOpenSide =
-        openSwipeRow?.taskId === item.id ? openSwipeRow.side : null;
+      const rowOpenSide = openSwipeRow?.taskId === item.id ? openSwipeRow.side : null;
       const isRowPending = pendingTaskIds.has(item.id);
       const isMultiSelected = selectedTaskIds.has(item.id);
       const multiSelectActive = selectedTaskIds.size > 0;
-      const listDragEnabled = activeView === 'all' || activeView === 'today' || activeView === 'upcoming';
-      const rowDropIndicator =
-        listDropTarget?.taskId === item.id ? listDropTarget.edge : null;
+      const listDragEnabled =
+        activeView === 'all' || activeView === 'today' || activeView === 'upcoming';
+      const rowDropIndicator = listDropTarget?.taskId === item.id ? listDropTarget.edge : null;
       const isItemDone = isTaskEffectivelyDone(item, today);
       const hasDoneStage = stages.some((stage) => stage.role === 'done');
       const completeHidesInCurrentView =
@@ -2383,10 +2403,7 @@ function TasksScreenInner({
         listPrefs.groupBy !== 'none' &&
         (listPrefs.groupBy !== 'stage' || hasDoneStage);
       const completeRemovesRow =
-        completeHidesInCurrentView &&
-        !isItemDone &&
-        !item.has_recurrence &&
-        !item.follow;
+        completeHidesInCurrentView && !isItemDone && !item.has_recurrence && !item.follow;
       const rowResetKey = `${item.id}:${rowResetVersions[item.id] ?? 0}:${isItemDone ? 1 : 0}`;
 
       return (
@@ -2464,9 +2481,7 @@ function TasksScreenInner({
                   },
                 ]}
               >
-                <Text style={[typography.caption, { color: colors.accentText }]}>
-                  Show now
-                </Text>
+                <Text style={[typography.caption, { color: colors.accentText }]}>Show now</Text>
               </Pressable>
             ) : undefined
           }
@@ -2641,33 +2656,27 @@ function TasksScreenInner({
     [layout.isPhone, onExpandQuickAdd],
   );
 
-  const handleQuickCreateDraftChange = useCallback(
-    (draft: TasksQuickAddExpandDraft) => {
-      setCreateSheetState((prev) =>
-        prev
-          ? {
-              ...prev,
-              draft,
-            }
-          : prev,
-      );
-    },
-    [],
-  );
+  const handleQuickCreateDraftChange = useCallback((draft: TasksQuickAddExpandDraft) => {
+    setCreateSheetState((prev) =>
+      prev
+        ? {
+            ...prev,
+            draft,
+          }
+        : prev,
+    );
+  }, []);
 
-  const handleFullCreateDraftChange = useCallback(
-    (draft: TasksQuickAddExpandDraft) => {
-      setCreateSheetState((prev) =>
-        prev
-          ? {
-              ...prev,
-              draft,
-            }
-          : prev,
-      );
-    },
-    [],
-  );
+  const handleFullCreateDraftChange = useCallback((draft: TasksQuickAddExpandDraft) => {
+    setCreateSheetState((prev) =>
+      prev
+        ? {
+            ...prev,
+            draft,
+          }
+        : prev,
+    );
+  }, []);
 
   const defaultCreateStageId = useMemo(
     () => stages.find((s) => s.role === 'inbox')?.id ?? stages[0]?.id,
@@ -2722,14 +2731,8 @@ function TasksScreenInner({
   const handleQuickAddCreated = useCallback(
     (outcome: TaskMutationOutcome<TaskResource>) => {
       const createdTask =
-        outcome.status === 'sent' || outcome.status === 'queued'
-          ? outcome.data
-          : undefined;
-      const upcomingMsg = formatTaskCreatedUpcomingToast(
-        createdTask,
-        today,
-        dateTimePrefs,
-      );
+        outcome.status === 'sent' || outcome.status === 'queued' ? outcome.data : undefined;
+      const upcomingMsg = formatTaskCreatedUpcomingToast(createdTask, today, dateTimePrefs);
       if (upcomingMsg) {
         emitNotice(upcomingMsg);
       } else if (outcome.status === 'queued') {
@@ -2755,8 +2758,7 @@ function TasksScreenInner({
         emitNotice('This linked item was deleted.');
         return;
       }
-      const id =
-        link.kind === 'task' ? link.task_ref || link.target_id : link.target_id;
+      const id = link.kind === 'task' ? link.task_ref || link.target_id : link.target_id;
       if (!id.trim()) {
         return;
       }
@@ -2790,13 +2792,11 @@ function TasksScreenInner({
   const reminderDefaults = useMemo<TaskReminderDefaults>(
     () => ({
       timed:
-        (preferencesQuery.data?.tasks_default_timed_reminder as
-          | TimedReminderPreset
-          | undefined) ?? 'at_time',
+        (preferencesQuery.data?.tasks_default_timed_reminder as TimedReminderPreset | undefined) ??
+        'at_time',
       date:
-        (preferencesQuery.data?.tasks_default_date_reminder as
-          | DateReminderPreset
-          | undefined) ?? 'none',
+        (preferencesQuery.data?.tasks_default_date_reminder as DateReminderPreset | undefined) ??
+        'none',
       dateTime: preferencesQuery.data?.tasks_date_reminder_time || '09:00',
     }),
     [preferencesQuery.data],
@@ -2892,222 +2892,219 @@ function TasksScreenInner({
                 borderRadius: surfaceMetrics.workSurfaceRadius,
                 borderWidth: surfaceMetrics.workSurfaceBorderWidth,
                 borderColor:
-                  surfaceMetrics.workSurfaceBorderWidth > 0
-                    ? colors.borderHairline
-                    : 'transparent',
+                  surfaceMetrics.workSurfaceBorderWidth > 0 ? colors.borderHairline : 'transparent',
               },
               sheetShadow,
             ]}
           >
-          <View
-            style={[
-              styles.workSurfaceInner,
-              surfaceMetrics.workSurfaceRadius > 0
-                ? {
-                    borderRadius: surfaceMetrics.workSurfaceRadius,
-                    overflow: 'hidden',
-                  }
-                : undefined,
-            ]}
-          >
-            {activeView === 'all' && activeDisplayMode === 'list' ? (
-              <TasksToolbar
-                groupBy={listPrefs.groupBy}
-                sortBy={listPrefs.sortBy}
-                activeTags={activeTags}
-                showListControls={true}
-                viewMode={activeDisplayMode}
-                canShowBoard={!inShellHeader && canShowBoard}
-                onChangeGroupBy={(next) => setListPrefs({ groupBy: next })}
-                onChangeSortBy={(next) => setListPrefs({ sortBy: next })}
-                onRemoveTag={handleToggleTag}
-                onClearTags={handleClearTags}
-                onSelectViewMode={setRequestedDisplayMode}
-              />
-            ) : activeTags.length > 0 && !isPagedView ? (
-              <TasksToolbar
-                groupBy={listPrefs.groupBy}
-                sortBy={listPrefs.sortBy}
-                activeTags={activeTags}
-                showListControls={false}
-                onChangeGroupBy={(next) => setListPrefs({ groupBy: next })}
-                onChangeSortBy={(next) => setListPrefs({ sortBy: next })}
-                onRemoveTag={handleToggleTag}
-                onClearTags={handleClearTags}
-              />
-            ) : null}
-
-            {activeView === 'archive' ? (
-              <TasksArchiveView
-                tasks={archiveTasks}
-                today={today}
-                timezone={timezone}
-                dateTimePrefs={dateTimePrefs}
-                isLoading={archiveQuery.isLoading}
-                hasMore={Boolean(archiveQuery.hasNextPage)}
-                isLoadingMore={archiveQuery.isFetchingNextPage}
-                pendingTaskIds={pendingTaskIds}
-                errorMessage={archiveQuery.error?.message ?? null}
-                refreshControl={refreshControl}
-                onRetry={() => void archiveQuery.refetch()}
-                onLoadMore={() => void archiveQuery.fetchNextPage()}
-                onSelectTask={handleSelectTaskInternal}
-                onUnarchive={handleUnarchive}
-              />
-            ) : activeView === 'trash' ? (
-              <TasksTrashView
-                tasks={trashTasks}
-                retentionDays={trashRetentionDays}
-                today={today}
-                timezone={timezone}
-                dateTimePrefs={dateTimePrefs}
-                isLoading={trashQuery.isLoading}
-                hasMore={Boolean(trashQuery.hasNextPage)}
-                isLoadingMore={trashQuery.isFetchingNextPage}
-                isOffline={isOffline}
-                busy={emptyTrashBusy}
-                pendingTaskIds={pendingTaskIds}
-                errorMessage={trashQuery.error?.message ?? null}
-                refreshControl={refreshControl}
-                onRetry={() => void trashQuery.refetch()}
-                onLoadMore={() => void trashQuery.fetchNextPage()}
-                onRestore={handleRestore}
-                onPermanentDelete={handlePermanentDelete}
-                onEmptyTrash={handleEmptyTrash}
-              />
-            ) : activeDisplayMode === 'board' ? (
-              renderBoardView ? (
-                <BoardViewExtensionSlot
-                  renderBoardView={renderBoardView}
-                  context={boardContext}
+            <View
+              style={[
+                styles.workSurfaceInner,
+                surfaceMetrics.workSurfaceRadius > 0
+                  ? {
+                      borderRadius: surfaceMetrics.workSurfaceRadius,
+                      overflow: 'hidden',
+                    }
+                  : undefined,
+              ]}
+            >
+              {activeView === 'all' && activeDisplayMode === 'list' ? (
+                <TasksToolbar
+                  groupBy={listPrefs.groupBy}
+                  sortBy={listPrefs.sortBy}
+                  activeTags={activeTags}
+                  showListControls={true}
+                  viewMode={activeDisplayMode}
+                  canShowBoard={!inShellHeader && canShowBoard}
+                  onChangeGroupBy={(next) => setListPrefs({ groupBy: next })}
+                  onChangeSortBy={(next) => setListPrefs({ sortBy: next })}
+                  onRemoveTag={handleToggleTag}
+                  onClearTags={handleClearTags}
+                  onSelectViewMode={setRequestedDisplayMode}
                 />
-              ) : (
-                <TasksBoardView
-                  stages={stages}
-                  tasks={filteredTasks}
+              ) : activeTags.length > 0 && !isPagedView ? (
+                <TasksToolbar
+                  groupBy={listPrefs.groupBy}
+                  sortBy={listPrefs.sortBy}
+                  activeTags={activeTags}
+                  showListControls={false}
+                  onChangeGroupBy={(next) => setListPrefs({ groupBy: next })}
+                  onChangeSortBy={(next) => setListPrefs({ sortBy: next })}
+                  onRemoveTag={handleToggleTag}
+                  onClearTags={handleClearTags}
+                />
+              ) : null}
+
+              {activeView === 'archive' ? (
+                <TasksArchiveView
+                  tasks={archiveTasks}
                   today={today}
+                  timezone={timezone}
                   dateTimePrefs={dateTimePrefs}
-                  selectedTaskIds={selectedTaskIds}
-                  isOffline={isOffline}
-                  refreshing={refreshing}
+                  isLoading={archiveQuery.isLoading}
+                  hasMore={Boolean(archiveQuery.hasNextPage)}
+                  isLoadingMore={archiveQuery.isFetchingNextPage}
                   pendingTaskIds={pendingTaskIds}
-                  onRefresh={onRefresh}
+                  errorMessage={archiveQuery.error?.message ?? null}
+                  refreshControl={refreshControl}
+                  onRetry={() => void archiveQuery.refetch()}
+                  onLoadMore={() => void archiveQuery.fetchNextPage()}
                   onSelectTask={handleSelectTaskInternal}
-                  onToggleComplete={(t) => void handleToggleComplete(t)}
-                  onMoveTask={(ev) => void handleBoardMoveTask(ev)}
-                  onMakeSubtask={(src, target) => void handleBoardMakeSubtask(src, target)}
-                  onEnterMultiSelect={handleEnterMultiSelect}
-                  onToggleMultiSelect={handleToggleMultiSelect}
-                  onPressAddInStage={(stageId) => handleOpenQuickAdd(stageId)}
-                  onPressStageMenu={(stage) => setStageDialogMode({ kind: 'menu', stage })}
-                  onPressAddStage={() => setStageDialogMode({ kind: 'add' })}
-                  onReorderStage={(stage, neighbor) =>
-                    void handleBoardReorderStage(stage, neighbor)
-                  }
+                  onUnarchive={handleUnarchive}
                 />
-              )
-            ) : isListLoading ? (
-              <View testID="tasks-list-loading" style={styles.emptyState}>
-                <ActivityIndicator color={colors.accent} />
-                <Text style={[typography.secondary, { color: colors.textSecondary }]}>
-                  Loading tasks…
-                </Text>
-              </View>
-            ) : totalSectionTasks === 0 ? (
-              <View testID="tasks-empty-state" style={styles.emptyState}>
-                {emptyIcon}
-                <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-                  {emptyHeadline}
-                </Text>
-                {activeTags.length > 0 ? (
-                  <Pressable
-                    testID="tasks-empty-reset-button"
-                    onPress={handleClearTags}
-                    accessibilityRole="button"
-                    accessibilityLabel="Clear tag filters"
-                    style={[
-                      styles.resetButton,
-                      {
-                        borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
-                        borderColor: colors.borderHairline,
-                        backgroundColor: colors.bgElevated,
-                      },
-                    ]}
-                  >
-                    <Text style={[typography.caption, { color: colors.accentText }]}>
-                      Clear tag filters
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
-            ) : (
-              <SectionList<TaskResource, TaskListSection>
-                testID="tasks-list-view"
-                sections={displayedSections}
-                extraData={listExtraData}
-                keyExtractor={(item) => item.id}
-                renderSectionHeader={renderSectionHeader}
-                renderItem={renderTaskItem}
-                scrollEnabled={liftedListTaskId === null}
-                stickySectionHeadersEnabled={false}
-                refreshControl={refreshControl}
-                removeClippedSubviews={false}
-                onScrollBeginDrag={() => {
-                  if (openSwipeRow) {
-                    setOpenSwipeRow(null);
+              ) : activeView === 'trash' ? (
+                <TasksTrashView
+                  tasks={trashTasks}
+                  retentionDays={trashRetentionDays}
+                  today={today}
+                  timezone={timezone}
+                  dateTimePrefs={dateTimePrefs}
+                  isLoading={trashQuery.isLoading}
+                  hasMore={Boolean(trashQuery.hasNextPage)}
+                  isLoadingMore={trashQuery.isFetchingNextPage}
+                  isOffline={isOffline}
+                  busy={emptyTrashBusy}
+                  pendingTaskIds={pendingTaskIds}
+                  errorMessage={trashQuery.error?.message ?? null}
+                  refreshControl={refreshControl}
+                  onRetry={() => void trashQuery.refetch()}
+                  onLoadMore={() => void trashQuery.fetchNextPage()}
+                  onRestore={handleRestore}
+                  onPermanentDelete={handlePermanentDelete}
+                  onEmptyTrash={handleEmptyTrash}
+                />
+              ) : activeDisplayMode === 'board' ? (
+                renderBoardView ? (
+                  <BoardViewExtensionSlot
+                    renderBoardView={renderBoardView}
+                    context={boardContext}
+                  />
+                ) : (
+                  <TasksBoardView
+                    stages={stages}
+                    tasks={filteredTasks}
+                    today={today}
+                    dateTimePrefs={dateTimePrefs}
+                    selectedTaskIds={selectedTaskIds}
+                    isOffline={isOffline}
+                    refreshing={refreshing}
+                    pendingTaskIds={pendingTaskIds}
+                    onRefresh={onRefresh}
+                    onSelectTask={handleSelectTaskInternal}
+                    onToggleComplete={(t) => void handleToggleComplete(t)}
+                    onMoveTask={(ev) => void handleBoardMoveTask(ev)}
+                    onMakeSubtask={(src, target) => void handleBoardMakeSubtask(src, target)}
+                    onEnterMultiSelect={handleEnterMultiSelect}
+                    onToggleMultiSelect={handleToggleMultiSelect}
+                    onPressAddInStage={(stageId) => handleOpenQuickAdd(stageId)}
+                    onPressStageMenu={(stage) => setStageDialogMode({ kind: 'menu', stage })}
+                    onPressAddStage={() => setStageDialogMode({ kind: 'add' })}
+                    onReorderStage={(stage, neighbor) =>
+                      void handleBoardReorderStage(stage, neighbor)
+                    }
+                  />
+                )
+              ) : isListLoading ? (
+                <View testID="tasks-list-loading" style={styles.emptyState}>
+                  <ActivityIndicator color={colors.accent} />
+                  <Text style={[typography.secondary, { color: colors.textSecondary }]}>
+                    Loading tasks…
+                  </Text>
+                </View>
+              ) : totalSectionTasks === 0 ? (
+                <View testID="tasks-empty-state" style={styles.emptyState}>
+                  {emptyIcon}
+                  <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
+                    {emptyHeadline}
+                  </Text>
+                  {activeTags.length > 0 ? (
+                    <Pressable
+                      testID="tasks-empty-reset-button"
+                      onPress={handleClearTags}
+                      accessibilityRole="button"
+                      accessibilityLabel="Clear tag filters"
+                      style={[
+                        styles.resetButton,
+                        {
+                          borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
+                          borderColor: colors.borderHairline,
+                          backgroundColor: colors.bgElevated,
+                        },
+                      ]}
+                    >
+                      <Text style={[typography.caption, { color: colors.accentText }]}>
+                        Clear tag filters
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : (
+                <SectionList<TaskResource, TaskListSection>
+                  testID="tasks-list-view"
+                  sections={displayedSections}
+                  extraData={listExtraData}
+                  keyExtractor={(item) => item.id}
+                  renderSectionHeader={renderSectionHeader}
+                  renderItem={renderTaskItem}
+                  scrollEnabled={liftedListTaskId === null}
+                  stickySectionHeadersEnabled={false}
+                  refreshControl={refreshControl}
+                  removeClippedSubviews={false}
+                  onScrollBeginDrag={() => {
+                    if (openSwipeRow) {
+                      setOpenSwipeRow(null);
+                    }
+                  }}
+                  contentContainerStyle={{
+                    paddingTop: 0,
+                    paddingBottom:
+                      spacing.xxxl + (bottomChromeInset.consumesBottomSafeArea ? 0 : insets.bottom),
+                  }}
+                />
+              )}
+
+              {selectedTasks.length > 0 ? (
+                <TasksBulkBar
+                  selectedTasks={selectedTasks}
+                  totalCount={Math.min(selectableTasks.length, 100)}
+                  allTasks={rawListTasks}
+                  knownContacts={quickAddContacts}
+                  stages={stages}
+                  today={today}
+                  timezone={timezone}
+                  now={explicitNow}
+                  dateTimePrefs={dateTimePrefs}
+                  apiClient={apiClient}
+                  isOffline={isOffline}
+                  busy={bulkBusy}
+                  onSelectAll={handleSelectAllTasks}
+                  onComplete={handleBulkComplete}
+                  onReopen={handleBulkReopen}
+                  onSnooze={handleBulkSnooze}
+                  onMove={handleBulkMove}
+                  onTag={handleBulkTag}
+                  onPriority={handleBulkPriority}
+                  onDueDate={handleBulkDueDate}
+                  onArchive={handleBulkArchive}
+                  onDelete={handleBulkDelete}
+                  onAddWaitingOn={handleBulkAddWaitingOn}
+                  onRemoveWaitingOn={handleBulkRemoveWaitingOn}
+                  onConvertToSubtask={handleBulkConvertToSubtask}
+                  onPromoteToTask={handleBulkPromoteToTask}
+                  onShowNow={
+                    activeView === 'upcoming'
+                      ? (task) => {
+                          setSelectedTaskIds(new Set());
+                          return handleShowNow(task);
+                        }
+                      : undefined
                   }
-                }}
-                contentContainerStyle={{
-                  paddingTop: 0,
-                  paddingBottom:
-                    spacing.xxxl +
-                    (bottomChromeInset.consumesBottomSafeArea ? 0 : insets.bottom),
-                }}
-              />
-            )}
+                  onClear={handleClearMultiSelect}
+                />
+              ) : null}
 
-            {selectedTasks.length > 0 ? (
-              <TasksBulkBar
-                selectedTasks={selectedTasks}
-                totalCount={Math.min(selectableTasks.length, 100)}
-                allTasks={rawListTasks}
-                knownContacts={quickAddContacts}
-                stages={stages}
-                today={today}
-                timezone={timezone}
-                now={explicitNow}
-                dateTimePrefs={dateTimePrefs}
-                apiClient={apiClient}
-                isOffline={isOffline}
-                busy={bulkBusy}
-                onSelectAll={handleSelectAllTasks}
-                onComplete={handleBulkComplete}
-                onReopen={handleBulkReopen}
-                onSnooze={handleBulkSnooze}
-                onMove={handleBulkMove}
-                onTag={handleBulkTag}
-                onPriority={handleBulkPriority}
-                onDueDate={handleBulkDueDate}
-                onArchive={handleBulkArchive}
-                onDelete={handleBulkDelete}
-                onAddWaitingOn={handleBulkAddWaitingOn}
-                onRemoveWaitingOn={handleBulkRemoveWaitingOn}
-                onConvertToSubtask={handleBulkConvertToSubtask}
-                onPromoteToTask={handleBulkPromoteToTask}
-                onShowNow={
-                  activeView === 'upcoming'
-                    ? (task) => {
-                        setSelectedTaskIds(new Set());
-                        return handleShowNow(task);
-                      }
-                    : undefined
-                }
-                onClear={handleClearMultiSelect}
-              />
-            ) : null}
-
-            {renderBottomOverlay?.()}
-          </View>
+              {renderBottomOverlay?.()}
+            </View>
           </View>
 
           {/* Tablet right-hand Task Detail panel (#1124) */}
@@ -3237,12 +3234,7 @@ function TasksScreenInner({
         testID="tasks-snooze"
         sheetTestID="tasks-snooze-sheet"
       >
-        <View
-          style={[
-            styles.snoozeHeader,
-            { borderBottomColor: colors.borderHairline },
-          ]}
-        >
+        <View style={[styles.snoozeHeader, { borderBottomColor: colors.borderHairline }]}>
           <Clock size={16} color={colors.statusWarn} strokeWidth={2} />
           <Text
             numberOfLines={1}
@@ -3290,9 +3282,7 @@ function TasksScreenInner({
             <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
               {preset.label}
             </Text>
-            <Text style={[typography.caption, { color: colors.textMuted }]}>
-              {preset.hint}
-            </Text>
+            <Text style={[typography.caption, { color: colors.textMuted }]}>{preset.hint}</Text>
           </Pressable>
         ))}
 
@@ -3310,12 +3300,8 @@ function TasksScreenInner({
             },
           ]}
         >
-          <Text style={[typography.bodyMedium, { color: colors.accentText }]}>
-            Custom…
-          </Text>
-          <Text style={[typography.caption, { color: colors.textMuted }]}>
-            Pick a date
-          </Text>
+          <Text style={[typography.bodyMedium, { color: colors.accentText }]}>Custom…</Text>
+          <Text style={[typography.caption, { color: colors.textMuted }]}>Pick a date</Text>
         </Pressable>
       </SwipeDismissSheet>
 
@@ -3408,11 +3394,7 @@ function TasksScreenInner({
             onDraftCreated={(created) => {
               setCreateMarkdownEditorOpen(false);
               setCreateSheetState(null);
-              const upcomingMsg = formatTaskCreatedUpcomingToast(
-                created,
-                today,
-                dateTimePrefs,
-              );
+              const upcomingMsg = formatTaskCreatedUpcomingToast(created, today, dateTimePrefs);
               emitNotice(upcomingMsg ?? `Added · ${created.title}`);
             }}
             onCollapseToQuickAdd={handleCollapseCreateToQuickAdd}
@@ -3527,19 +3509,19 @@ function isCreateTaskDraftDirty(
   const baselineStageId = initialStageId ?? defaultStageId;
   return Boolean(
     draft.rawInput.trim() ||
-      draft.title.trim() ||
-      draft.description?.trim() ||
-      (draft.priority && draft.priority !== 'none') ||
-      draft.dueDate ||
-      draft.dueTime ||
-      draft.startDate ||
-      (draft.recurrence && draft.recurrence.frequency !== 'none') ||
-      (draft.reminder && draft.reminder.kind !== 'none') ||
-      draft.tags.length > 0 ||
-      draft.resolvedLinks.length > 0 ||
-      (draft.waitingOn && draft.waitingOn.length > 0) ||
-      draft.follow ||
-      (draft.stageId && baselineStageId && draft.stageId !== baselineStageId),
+    draft.title.trim() ||
+    draft.description?.trim() ||
+    (draft.priority && draft.priority !== 'none') ||
+    draft.dueDate ||
+    draft.dueTime ||
+    draft.startDate ||
+    (draft.recurrence && draft.recurrence.frequency !== 'none') ||
+    (draft.reminder && draft.reminder.kind !== 'none') ||
+    draft.tags.length > 0 ||
+    draft.resolvedLinks.length > 0 ||
+    (draft.waitingOn && draft.waitingOn.length > 0) ||
+    draft.follow ||
+    (draft.stageId && baselineStageId && draft.stageId !== baselineStageId),
   );
 }
 

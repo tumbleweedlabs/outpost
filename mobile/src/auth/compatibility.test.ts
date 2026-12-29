@@ -421,18 +421,16 @@ describe('named capability gating (ADR-0037)', () => {
   });
 
   it('registers Wave 2 calendar_response_idempotency mapped to Outpost 1.0.4', () => {
-    expect(MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY).toBe(
-      'calendar_response_idempotency',
+    expect(MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY).toBe('calendar_response_idempotency');
+    expect(CAPABILITY_MIN_SERVER_VERSION[MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY]).toBe(
+      '1.0.4',
     );
-    expect(
-      CAPABILITY_MIN_SERVER_VERSION[MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY],
-    ).toBe('1.0.4');
-    expect(
-      getCapabilityMinServerVersion(MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY),
-    ).toBe('1.0.4');
-    expect(
-      formatCapabilityGateMessage(MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY),
-    ).toBe('Needs Outpost server 1.0.4 or later');
+    expect(getCapabilityMinServerVersion(MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY)).toBe(
+      '1.0.4',
+    );
+    expect(formatCapabilityGateMessage(MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY)).toBe(
+      'Needs Outpost server 1.0.4 or later',
+    );
 
     const withCap = createCapabilityGate([MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY]);
     expect(withCap.has(MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY)).toBe(true);
@@ -443,9 +441,7 @@ describe('named capability gating (ADR-0037)', () => {
 
   it('registers calendar_guest_status mapped to Outpost 1.0.4', () => {
     expect(MOBILE_CAPABILITIES.CALENDAR_GUEST_STATUS).toBe('calendar_guest_status');
-    expect(CAPABILITY_MIN_SERVER_VERSION[MOBILE_CAPABILITIES.CALENDAR_GUEST_STATUS]).toBe(
-      '1.0.4',
-    );
+    expect(CAPABILITY_MIN_SERVER_VERSION[MOBILE_CAPABILITIES.CALENDAR_GUEST_STATUS]).toBe('1.0.4');
     expect(formatCapabilityGateMessage(MOBILE_CAPABILITIES.CALENDAR_GUEST_STATUS)).toBe(
       'Needs Outpost server 1.0.4 or later',
     );
@@ -682,10 +678,7 @@ describe('named capability gating (ADR-0037)', () => {
       MOBILE_CAPABILITIES.CALENDAR_RSVP_V2,
       MOBILE_CAPABILITIES.CALENDAR_LOCATION_SUGGESTIONS,
     ] as const;
-    expect(spec1426Capabilities).toEqual([
-      'calendar_rsvp_v2',
-      'calendar_location_suggestions',
-    ]);
+    expect(spec1426Capabilities).toEqual(['calendar_rsvp_v2', 'calendar_location_suggestions']);
 
     for (const cap of spec1426Capabilities) {
       expect(CAPABILITY_MIN_SERVER_VERSION[cap]).toBe('1.1.0');

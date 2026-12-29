@@ -37,9 +37,7 @@ function resolveVariantName(rawVariant) {
   if (normalized === 'production' || normalized === 'development') {
     return normalized;
   }
-  throw new Error(
-    `Invalid APP_VARIANT "${normalized}". Expected "development" or "production".`,
-  );
+  throw new Error(`Invalid APP_VARIANT "${normalized}". Expected "development" or "production".`);
 }
 
 function validateAppleTeamId(teamId, source) {
@@ -62,7 +60,9 @@ function loadIdentityManifest(manifestPath = defaultManifestPath()) {
     );
   }
   if (!parsed.publisher || parsed.publisher.accountType !== 'individual') {
-    throw new Error('identity.manifest.json publisher.accountType must be "individual" (ADR-0035).');
+    throw new Error(
+      'identity.manifest.json publisher.accountType must be "individual" (ADR-0035).',
+    );
   }
   if (!parsed.oauth || !parsed.oauth.clientId || !Array.isArray(parsed.oauth.scopes)) {
     throw new Error('identity.manifest.json is missing required oauth configuration.');

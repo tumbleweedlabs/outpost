@@ -86,40 +86,52 @@ describe('Unvisited Drive folders offline instant-open & quiet refresh (#1327)',
       ];
 
       const bgApiClient = {
-        GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-          const q = opts?.params?.query ?? {};
-          if (url === '/api/v1/drive/items' && q.recursive === true) {
-            return {
-              response: new Response(null, {
-                status: 200,
-                headers: { 'X-Outpost-Latest-Seq': '10' },
-              }),
-              data: { items: treeItems, breadcrumbs: [], has_more: false, next_cursor: null },
-            };
-          }
-          if (url === '/api/v1/sync/changes') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: [], latest_seq: 10, has_more: false },
-            };
-          }
-          if (url === '/api/v1/drive/items' && q.view === 'recent') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: [treeItems[2]!], breadcrumbs: [], has_more: false, next_cursor: null },
-            };
-          }
-          if (url === '/api/v1/drive/items' && q.view === 'starred') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: [treeItems[2]!], breadcrumbs: [], has_more: false, next_cursor: null },
-            };
-          }
-          if (url === '/api/v1/drive/tags') {
-            return { response: new Response(null, { status: 200 }), data: { items: [] } };
-          }
-          throw new Error(`Unexpected background GET ${url}`);
-        }),
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            const q = opts?.params?.query ?? {};
+            if (url === '/api/v1/drive/items' && q.recursive === true) {
+              return {
+                response: new Response(null, {
+                  status: 200,
+                  headers: { 'X-Outpost-Latest-Seq': '10' },
+                }),
+                data: { items: treeItems, breadcrumbs: [], has_more: false, next_cursor: null },
+              };
+            }
+            if (url === '/api/v1/sync/changes') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [], latest_seq: 10, has_more: false },
+              };
+            }
+            if (url === '/api/v1/drive/items' && q.view === 'recent') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: [treeItems[2]!],
+                  breadcrumbs: [],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            if (url === '/api/v1/drive/items' && q.view === 'starred') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: [treeItems[2]!],
+                  breadcrumbs: [],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            if (url === '/api/v1/drive/tags') {
+              return { response: new Response(null, { status: 200 }), data: { items: [] } };
+            }
+            throw new Error(`Unexpected background GET ${url}`);
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       // 1. Background refresh warms cache.db headlessly (DriveScreen never mounted).
@@ -146,11 +158,7 @@ describe('Unvisited Drive folders offline instant-open & quiet refresh (#1327)',
         <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
           <ThemeProvider initialMode="light">
             <QueryClientProvider client={rootQC}>
-              <DriveScreen
-                apiClient={offlineApiClient}
-                cacheStore={cacheStore}
-                isOffline
-              />
+              <DriveScreen apiClient={offlineApiClient} cacheStore={cacheStore} isOffline />
             </QueryClientProvider>
           </ThemeProvider>
         </SafeAreaProvider>,
@@ -256,19 +264,35 @@ describe('Unvisited Drive folders offline instant-open & quiet refresh (#1327)',
         size_bytes: 0,
       };
       const bgApi = {
-        GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-          const q = opts?.params?.query ?? {};
-          if (url === '/api/v1/drive/items' && q.recursive === true) {
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            const q = opts?.params?.query ?? {};
+            if (url === '/api/v1/drive/items' && q.recursive === true) {
+              return {
+                response: new Response(null, {
+                  status: 200,
+                  headers: { 'X-Outpost-Latest-Seq': '5' },
+                }),
+                data: {
+                  items: [docsFolder, cachedItem],
+                  breadcrumbs: [],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            if (url === '/api/v1/sync/changes') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [], latest_seq: 5, has_more: false },
+              };
+            }
             return {
-              response: new Response(null, { status: 200, headers: { 'X-Outpost-Latest-Seq': '5' } }),
-              data: { items: [docsFolder, cachedItem], breadcrumbs: [], has_more: false, next_cursor: null },
+              response: new Response(null, { status: 200 }),
+              data: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
             };
-          }
-          if (url === '/api/v1/sync/changes') {
-            return { response: new Response(null, { status: 200 }), data: { items: [], latest_seq: 5, has_more: false } };
-          }
-          return { response: new Response(null, { status: 200 }), data: { items: [], breadcrumbs: [], has_more: false, next_cursor: null } };
-        }),
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       await runDriveBackgroundPrefetch({
@@ -295,38 +319,48 @@ describe('Unvisited Drive folders offline instant-open & quiet refresh (#1327)',
       };
 
       const onlineApi = {
-        GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-          const q = opts?.params?.query ?? {};
-          if (url === '/api/v1/drive/items' && q.parent_id === 'fld_docs') {
-            await liveGate;
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            const q = opts?.params?.query ?? {};
+            if (url === '/api/v1/drive/items' && q.parent_id === 'fld_docs') {
+              await liveGate;
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: [cachedItem, freshItem],
+                  breadcrumbs: [{ id: 'fld_docs', name: 'Docs', path: 'Docs' }],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            if (url === '/api/v1/me/preferences') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  etag: '"p1"',
+                  drive_layout: 'list',
+                  drive_root_layout: 'default',
+                  show_hidden_files: false,
+                },
+              };
+            }
+            if (url === '/api/v1/me/capabilities') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  capabilities: [MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST],
+                  features: { share_links: true },
+                  limits: { share_max_lifetime_hours: 720 },
+                },
+              };
+            }
             return {
               response: new Response(null, { status: 200 }),
-              data: {
-                items: [cachedItem, freshItem],
-                breadcrumbs: [{ id: 'fld_docs', name: 'Docs', path: 'Docs' }],
-                has_more: false,
-                next_cursor: null,
-              },
+              data: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
             };
-          }
-          if (url === '/api/v1/me/preferences') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { etag: '"p1"', drive_layout: 'list', drive_root_layout: 'default', show_hidden_files: false },
-            };
-          }
-          if (url === '/api/v1/me/capabilities') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                capabilities: [MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST],
-                features: { share_links: true },
-                limits: { share_max_lifetime_hours: 720 },
-              },
-            };
-          }
-          return { response: new Response(null, { status: 200 }), data: { items: [], breadcrumbs: [], has_more: false, next_cursor: null } };
-        }),
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       const onlineQC = new QueryClient({
@@ -368,41 +402,46 @@ describe('Unvisited Drive folders offline instant-open & quiet refresh (#1327)',
       // 2. Network error falls back cleanly to cache.db and auto-refreshes when reconnected.
       let networkOnline = false;
       const flakyApi = {
-        GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-          if (!networkOnline) {
-            throw new TypeError('Network request failed');
-          }
-          const q = opts?.params?.query ?? {};
-          if (url === '/api/v1/drive/items' && q.parent_id === 'fld_docs') {
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            if (!networkOnline) {
+              throw new TypeError('Network request failed');
+            }
+            const q = opts?.params?.query ?? {};
+            if (url === '/api/v1/drive/items' && q.parent_id === 'fld_docs') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: [
+                    {
+                      ...freshItem,
+                      id: 'fil_reconnected',
+                      name: 'ReconnectedFile.md',
+                      path: 'Docs/ReconnectedFile.md',
+                    },
+                  ],
+                  breadcrumbs: [{ id: 'fld_docs', name: 'Docs', path: 'Docs' }],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            if (url === '/api/v1/me/capabilities') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  capabilities: [MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST],
+                  features: { share_links: true },
+                  limits: { share_max_lifetime_hours: 720 },
+                },
+              };
+            }
             return {
               response: new Response(null, { status: 200 }),
-              data: {
-                items: [
-                  {
-                    ...freshItem,
-                    id: 'fil_reconnected',
-                    name: 'ReconnectedFile.md',
-                    path: 'Docs/ReconnectedFile.md',
-                  },
-                ],
-                breadcrumbs: [{ id: 'fld_docs', name: 'Docs', path: 'Docs' }],
-                has_more: false,
-                next_cursor: null,
-              },
+              data: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
             };
-          }
-          if (url === '/api/v1/me/capabilities') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                capabilities: [MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST],
-                features: { share_links: true },
-                limits: { share_max_lifetime_hours: 720 },
-              },
-            };
-          }
-          return { response: new Response(null, { status: 200 }), data: { items: [], breadcrumbs: [], has_more: false, next_cursor: null } };
-        }),
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       const reconnectQC = new QueryClient({

@@ -76,7 +76,9 @@ export function shownNoteTitle(title: string | null | undefined): string {
 }
 
 /** Index of a `/Template` command line in `content`, or -1. */
-export function findTemplateCommand(content: string): { readonly from: number; readonly to: number } | null {
+export function findTemplateCommand(
+  content: string,
+): { readonly from: number; readonly to: number } | null {
   const match = TEMPLATE_COMMAND_RE.exec(content);
   if (!match) return null;
   return { from: match.index, to: match.index + match[0].length };
@@ -106,8 +108,14 @@ export class NoteHttpError extends Error {
   }
 }
 
-function problemOf(error: unknown): { readonly code?: string; readonly detail?: string; readonly title?: string } {
-  return error && typeof error === 'object' ? (error as { code?: string; detail?: string; title?: string }) : {};
+function problemOf(error: unknown): {
+  readonly code?: string;
+  readonly detail?: string;
+  readonly title?: string;
+} {
+  return error && typeof error === 'object'
+    ? (error as { code?: string; detail?: string; title?: string })
+    : {};
 }
 
 function httpError(status: number, error: unknown, fallback: string): NoteHttpError {
@@ -130,7 +138,10 @@ function timeZone(): string | undefined {
 export function createApiNoteSessionTransport(apiClient: OutpostApiClient): NoteSessionTransport {
   return {
     async getNote(itemID, signal) {
-      const result = await apiClient.GET('/api/v1/notes/{id}', { signal, params: { path: { id: itemID } } });
+      const result = await apiClient.GET('/api/v1/notes/{id}', {
+        signal,
+        params: { path: { id: itemID } },
+      });
       if (!result.response.ok || !result.data) {
         throw httpError(result.response.status, result.error, 'Could not open this note.');
       }
@@ -182,14 +193,19 @@ export async function createNoteFromTemplate(
   });
 }
 
-export async function createNoteRequest(apiClient: OutpostApiClient, params: CreateNoteParams): Promise<NoteDocument> {
+export async function createNoteRequest(
+  apiClient: OutpostApiClient,
+  params: CreateNoteParams,
+): Promise<NoteDocument> {
   const result = await apiClient.POST('/api/v1/notes', {
     params: { header: { 'Idempotency-Key': params.idempotencyKey ?? newIdempotencyKey() } },
     body: {
       ...(params.parentID ? { parent_id: params.parentID } : {}),
       ...(params.name ? { name: params.name } : {}),
       ...(params.content !== undefined ? { content: params.content } : {}),
-      ...(params.driveDestination !== undefined ? { drive_destination: params.driveDestination } : {}),
+      ...(params.driveDestination !== undefined
+        ? { drive_destination: params.driveDestination }
+        : {}),
       ...(params.autoNumber !== undefined ? { auto_number: params.autoNumber } : {}),
       ...(params.templateID ? { template_id: params.templateID, time_zone: timeZone() } : {}),
     },
@@ -418,7 +434,14 @@ export type NoteEditorTarget =
     }
   | { readonly kind: 'new'; readonly parentId: string | null };
 
-export type NoteEditorPhase = 'blank' | 'creating' | 'loading' | 'ready' | 'missing' | 'unavailable' | 'error';
+export type NoteEditorPhase =
+  | 'blank'
+  | 'creating'
+  | 'loading'
+  | 'ready'
+  | 'missing'
+  | 'unavailable'
+  | 'error';
 export type NoteEditorMode = 'none' | 'live' | 'queued';
 export type NoteEditorStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'queued' | 'failed';
 
@@ -526,8 +549,14 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
   let snapshot: NoteEditorSnapshot = {
     phase: deps.target.kind === 'new' ? 'blank' : 'loading',
     mode: 'none',
-    serverNoteId: deps.target.kind === 'note' && !deps.target.noteId.startsWith('local_note_') ? deps.target.noteId : null,
-    localNoteId: deps.target.kind === 'note' && deps.target.noteId.startsWith('local_note_') ? deps.target.noteId : null,
+    serverNoteId:
+      deps.target.kind === 'note' && !deps.target.noteId.startsWith('local_note_')
+        ? deps.target.noteId
+        : null,
+    localNoteId:
+      deps.target.kind === 'note' && deps.target.noteId.startsWith('local_note_')
+        ? deps.target.noteId
+        : null,
     doc: null,
     title: deps.target.kind === 'note' ? shownNoteTitle(deps.target.title) : '',
     source: { content: '', revision: 0 },
@@ -589,7 +618,8 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
 
   function applyHeldLiveDraft(): boolean {
     const live = session?.getSnapshot();
-    if (!session || !live || live.loading !== 'ready' || !live.doc || heldLiveDraft === null) return false;
+    if (!session || !live || live.loading !== 'ready' || !live.doc || heldLiveDraft === null)
+      return false;
     const draft = heldLiveDraft;
     const baseText = heldLiveBase;
     heldLiveDraft = null;
@@ -604,7 +634,9 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
         sourceToSessionRevision.set(nextRev, session.getSnapshot().source.revision);
         emit({
           draft: merged.content,
-          ...(merged.content !== draft ? { source: { content: merged.content, revision: nextRev } } : {}),
+          ...(merged.content !== draft
+            ? { source: { content: merged.content, revision: nextRev } }
+            : {}),
         });
         return true;
       }
@@ -648,8 +680,11 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
     const sourceChanged = next.source.revision !== lastSessionRevision;
     lastSessionRevision = next.source.revision;
     const doc = next.doc ?? snapshot.doc;
-    const shouldPushSource = sourceChanged && heldLiveDraft === null && next.source.content !== snapshot.draft;
-    const nextSnapshotSourceRev = shouldPushSource ? snapshot.source.revision + 1 : snapshot.source.revision;
+    const shouldPushSource =
+      sourceChanged && heldLiveDraft === null && next.source.content !== snapshot.draft;
+    const nextSnapshotSourceRev = shouldPushSource
+      ? snapshot.source.revision + 1
+      : snapshot.source.revision;
     if (sourceChanged) {
       sourceToSessionRevision.set(nextSnapshotSourceRev, next.source.revision);
     }
@@ -673,7 +708,8 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
       status: next.error && !next.problem ? 'failed' : LIVE_STATUS[next.status],
       conflict,
       notice: next.notice,
-      error: next.loading === 'error' && !snapshot.doc ? next.error : next.problem ? '' : next.error,
+      error:
+        next.loading === 'error' && !snapshot.doc ? next.error : next.problem ? '' : next.error,
       working: next.working,
     });
   }
@@ -756,14 +792,19 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
     });
   }
 
-  function stopLive(): { readonly base: NoteDocument | null; readonly draft: string; readonly dirty: boolean } {
+  function stopLive(): {
+    readonly base: NoteDocument | null;
+    readonly draft: string;
+    readonly dirty: boolean;
+  } {
     const current = session;
     const held = heldLiveDraft;
     heldLiveDraft = null;
     heldLiveBase = null;
     heldLiveUnsubscribe?.();
     heldLiveUnsubscribe = null;
-    if (!current) return { base: snapshot.doc, draft: held ?? snapshot.draft, dirty: held !== null };
+    if (!current)
+      return { base: snapshot.doc, draft: held ?? snapshot.draft, dirty: held !== null };
     const live = current.getSnapshot();
     const base = live.doc ?? snapshot.doc;
     const result =
@@ -793,9 +834,11 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
     let title: string | undefined;
     for (const item of [...queueItems()].sort((a, b) => a.seq - b.seq)) {
       const payload = (item.payload ?? {}) as { content?: unknown; title?: unknown };
-      if (isNoteContentAction(item.action) && typeof payload.content === 'string') content = payload.content;
+      if (isNoteContentAction(item.action) && typeof payload.content === 'string')
+        content = payload.content;
       if (
-        (item.action === NOTE_PENDING_ACTIONS.NOTE_RETITLE || item.action === NOTE_PENDING_ACTIONS.NOTE_CREATE) &&
+        (item.action === NOTE_PENDING_ACTIONS.NOTE_RETITLE ||
+          item.action === NOTE_PENDING_ACTIONS.NOTE_CREATE) &&
         typeof payload.title === 'string'
       ) {
         title = payload.title;
@@ -837,7 +880,10 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
       const { engine, stagingStore } = deps;
       if (!engine || !stagingStore || snapshot.mode !== 'queued') return;
       const content = snapshot.draft;
-      if (lastQueued?.content === content || (lastQueued === null && content === queuedBaseContent)) {
+      if (
+        lastQueued?.content === content ||
+        (lastQueued === null && content === queuedBaseContent)
+      ) {
         emit({ status: lastQueued ? 'queued' : 'idle' });
         return;
       }
@@ -872,7 +918,10 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
       deps.onListsChanged?.();
     });
     queueing = run.catch((error: unknown) => {
-      emit({ status: 'failed', error: error instanceof Error ? error.message : 'Could not save on this device.' });
+      emit({
+        status: 'failed',
+        error: error instanceof Error ? error.message : 'Could not save on this device.',
+      });
     });
     return queueing;
   }
@@ -897,7 +946,9 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
     checkingQueue = true;
     try {
       const items = queueItems();
-      const conflict = items.find((item) => item.status === 'conflict' && isNoteContentAction(item.action));
+      const conflict = items.find(
+        (item) => item.status === 'conflict' && isNoteContentAction(item.action),
+      );
       if (conflict && deps.stagingStore) {
         const saved = await deps.stagingStore.getConflictByPendingChangeId(conflict.id);
         if (saved && snapshot.conflict?.pendingChangeId !== conflict.id) {
@@ -917,7 +968,9 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
       }
       if (offline || !deps.apiClient) return;
       if (queueTimer !== undefined || snapshot.status === 'dirty') return;
-      const stuck = items.find((item) => item.status === 'failed' || item.status === 'waiting_user');
+      const stuck = items.find(
+        (item) => item.status === 'failed' || item.status === 'waiting_user',
+      );
       if (stuck) {
         emit({ error: stuck.lastError ?? 'A change to this note needs attention in Sync issues.' });
         return;
@@ -971,10 +1024,14 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
 
   async function openOffline(noteId: string) {
     const readRecord = (id: string) =>
-      deps.cacheStore ? getOfflineNoteText(deps.cacheStore, id).catch(() => null) : Promise.resolve(null);
+      deps.cacheStore
+        ? getOfflineNoteText(deps.cacheStore, id).catch(() => null)
+        : Promise.resolve(null);
     const record =
       (await readRecord(noteId)) ??
-      (snapshot.localNoteId && snapshot.localNoteId !== noteId ? await readRecord(snapshot.localNoteId) : null);
+      (snapshot.localNoteId && snapshot.localNoteId !== noteId
+        ? await readRecord(snapshot.localNoteId)
+        : null);
     if (disposed) return;
     if (record && deps.cacheStore) {
       void touchOfflineNoteOpened(deps.cacheStore, record.noteId, openedAtMs).catch(() => false);
@@ -1018,7 +1075,8 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
     let noteId = targetId;
     // A Note created on this device (`local_note_…`) may already exist on the server.
     if (snapshot.localNoteId && deps.stagingStore) {
-      const serverId = (await deps.stagingStore.getLink(snapshot.localNoteId).catch(() => null))?.serverId ?? null;
+      const serverId =
+        (await deps.stagingStore.getLink(snapshot.localNoteId).catch(() => null))?.serverId ?? null;
       if (disposed) return;
       if (serverId) {
         emit({ serverNoteId: serverId });
@@ -1072,7 +1130,9 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
           });
           if (disposed) return;
           if (deps.cacheStore) {
-            await writeNoteDocumentToCache(deps.cacheStore, created, openedAtMs).catch(() => undefined);
+            await writeNoteDocumentToCache(deps.cacheStore, created, openedAtMs).catch(
+              () => undefined,
+            );
             if (disposed) return;
           }
           emit({ serverNoteId: created.id, doc: created, working: false });
@@ -1139,9 +1199,8 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
     if (snapshot.mode === 'live' && session) {
       const live = session.getSnapshot();
       if (heldLiveDraft === null && live.loading === 'ready' && live.doc) {
-        const mappedRevision = sourceRevision !== undefined
-          ? sourceToSessionRevision.get(sourceRevision)
-          : undefined;
+        const mappedRevision =
+          sourceRevision !== undefined ? sourceToSessionRevision.get(sourceRevision) : undefined;
         session.onChange(content, null, mappedRevision);
       } else {
         holdLiveDraft(content);
@@ -1229,7 +1288,9 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
           const live = session?.getSnapshot();
           emit({
             title: shownNoteTitle(live?.doc?.title ?? current),
-            error: live?.error || (live?.offline ? 'Could not rename while offline.' : 'Could not rename this note.'),
+            error:
+              live?.error ||
+              (live?.offline ? 'Could not rename while offline.' : 'Could not rename this note.'),
           });
           return false;
         }
@@ -1459,7 +1520,12 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
         await queueDraft();
       }
       const live = session?.getSnapshot();
-      if (heldLiveDraft !== null && !(live?.loading === 'ready' && live.doc) && deps.engine && deps.stagingStore) {
+      if (
+        heldLiveDraft !== null &&
+        !(live?.loading === 'ready' && live.doc) &&
+        deps.engine &&
+        deps.stagingStore
+      ) {
         // Closed before the new Note finished loading: queue the typed text durably
         // instead of waiting on the load.
         await goQueued();

@@ -85,11 +85,11 @@ export function DogfoodOtaUpdateBanner({
 
   const shouldRenderBanner = Boolean(
     snapshot &&
-      snapshot.enabled &&
-      snapshot.status === 'ready' &&
-      !snapshot.isDismissed &&
-      guardedReload.isAuthenticated &&
-      !guardedReload.appLockOverlayActive,
+    snapshot.enabled &&
+    snapshot.status === 'ready' &&
+    !snapshot.isDismissed &&
+    guardedReload.isAuthenticated &&
+    !guardedReload.appLockOverlayActive,
   );
 
   if (!shouldRenderBanner || !controller) {

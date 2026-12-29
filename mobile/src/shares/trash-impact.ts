@@ -47,7 +47,8 @@ export async function fetchTrashImpact(
   });
   if (!result.response.ok || !result.data) {
     const problem = result.error as { detail?: unknown } | undefined;
-    const detail = typeof problem?.detail === 'string' && problem.detail.trim() ? problem.detail.trim() : null;
+    const detail =
+      typeof problem?.detail === 'string' && problem.detail.trim() ? problem.detail.trim() : null;
     throw new TrashImpactRequestError(
       result.response.status,
       detail ?? 'Could not check Share Links for these items.',
@@ -83,7 +84,9 @@ function fromCache(cached: number | null | undefined): TrashImpactCheck {
  * - No connection (request threw) or no client: use the cached count.
  * - Any other server error: warn without a count (like web), since a live link may exist.
  */
-export async function checkTrashImpact(options: CheckTrashImpactOptions): Promise<TrashImpactCheck> {
+export async function checkTrashImpact(
+  options: CheckTrashImpactOptions,
+): Promise<TrashImpactCheck> {
   if (options.itemIds.length === 0) {
     return { kind: 'clear' };
   }
@@ -102,7 +105,12 @@ export async function checkTrashImpact(options: CheckTrashImpactOptions): Promis
       if (error.status === 404 || error.status === 422) {
         return { kind: 'gone', message: error.message };
       }
-      return { kind: 'warn', source: 'unverified', activeShareCount: null, affectedItemCount: null };
+      return {
+        kind: 'warn',
+        source: 'unverified',
+        activeShareCount: null,
+        affectedItemCount: null,
+      };
     }
     // Network failure: the device is offline right now.
     return fromCache(options.cachedActiveShareCount);

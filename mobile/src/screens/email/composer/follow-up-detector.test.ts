@@ -10,10 +10,10 @@ describe('composer local follow-up suggestion detector', () => {
   const zone = 'America/New_York';
 
   it('suggests 9:00 AM on a referenced future meeting date', () => {
-    const res = detectSuggestedFollowUp(
-      'Can you review the deck before Thursday’s meeting?',
-      { now: mondayMorning, zone },
-    );
+    const res = detectSuggestedFollowUp('Can you review the deck before Thursday’s meeting?', {
+      now: mondayMorning,
+      zone,
+    });
     expect(res).not.toBeNull();
     expect(res?.kind).toBe('meeting');
     // Thursday May 14, 2026 09:00 EDT = 13:00Z
@@ -21,18 +21,18 @@ describe('composer local follow-up suggestion detector', () => {
   });
 
   it('ignores past meeting recaps', () => {
-    const res = detectSuggestedFollowUp(
-      'Thanks for the meeting on Thursday, here are the notes.',
-      { now: mondayMorning, zone },
-    );
+    const res = detectSuggestedFollowUp('Thanks for the meeting on Thursday, here are the notes.', {
+      now: mondayMorning,
+      zone,
+    });
     expect(res).toBeNull();
   });
 
   it('suggests next business day 9:00 AM after a concrete future deadline', () => {
-    const res = detectSuggestedFollowUp(
-      'Please send the signed contract by Friday.',
-      { now: mondayMorning, zone },
-    );
+    const res = detectSuggestedFollowUp('Please send the signed contract by Friday.', {
+      now: mondayMorning,
+      zone,
+    });
     expect(res).not.toBeNull();
     expect(res?.kind).toBe('deadline');
     // Friday May 15 -> next business day Monday May 18 09:00 EDT = 13:00Z

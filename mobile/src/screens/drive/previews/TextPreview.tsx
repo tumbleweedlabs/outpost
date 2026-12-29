@@ -7,7 +7,12 @@ import { useTheme } from '@/theme';
 import { formatDriveSize } from '../drive-logic';
 import type { DrivePreviewRenderProps } from '../preview-host';
 import { DrivePreviewNeedsConnectionError, parseDelimitedRows } from './drive-file-source';
-import { describePreviewError, useDriveShare, useDriveText, useMetadataGate } from './preview-hooks';
+import {
+  describePreviewError,
+  useDriveShare,
+  useDriveText,
+  useMetadataGate,
+} from './preview-hooks';
 import { useDrivePreviewEnv } from './preview-env';
 import { PreviewButton, PreviewFrame, PreviewMessage } from './PreviewFrame';
 
@@ -15,8 +20,12 @@ import { PreviewButton, PreviewFrame, PreviewMessage } from './PreviewFrame';
 export const DEFAULT_TABLE_ROWS = 1000;
 const CELL_WIDTH = 160;
 
-export function truncationNotice(shownBytes: number, totalBytes: number | null | undefined): string {
-  const total = typeof totalBytes === 'number' && totalBytes > 0 ? ` of ${formatDriveSize(totalBytes)}` : '';
+export function truncationNotice(
+  shownBytes: number,
+  totalBytes: number | null | undefined,
+): string {
+  const total =
+    typeof totalBytes === 'number' && totalBytes > 0 ? ` of ${formatDriveSize(totalBytes)}` : '';
   return `Showing the first ${formatDriveSize(shownBytes)}${total}. Share it to another app to see the whole file.`;
 }
 
@@ -52,12 +61,21 @@ export function TextPreview({
   });
   const share = useDriveShare(env, item, { etag: gate.etag, isOffline });
 
-  const rowsCap = meta?.max_preview_rows && meta.max_preview_rows > 0 ? meta.max_preview_rows : DEFAULT_TABLE_ROWS;
+  const rowsCap =
+    meta?.max_preview_rows && meta.max_preview_rows > 0
+      ? meta.max_preview_rows
+      : DEFAULT_TABLE_ROWS;
   const rows = useMemo(
-    () => (kind === 'table' && text.data ? parseDelimitedRows(text.data.text, delimiterFor(item.name, meta?.delimiter), rowsCap + 1) : null),
+    () =>
+      kind === 'table' && text.data
+        ? parseDelimitedRows(text.data.text, delimiterFor(item.name, meta?.delimiter), rowsCap + 1)
+        : null,
     [item.name, kind, meta?.delimiter, rowsCap, text.data],
   );
-  const lines = useMemo(() => (kind === 'text' && text.data ? text.data.text.split(/\r?\n/u) : null), [kind, text.data]);
+  const lines = useMemo(
+    () => (kind === 'text' && text.data ? text.data.text.split(/\r?\n/u) : null),
+    [kind, text.data],
+  );
   const rowsCut = rows !== null && rows.length > rowsCap;
   const visibleRows = rows && rowsCut ? rows.slice(0, rowsCap) : rows;
   const columnCount = visibleRows ? Math.max(1, ...visibleRows.map((row) => row.length)) : 0;
@@ -75,17 +93,35 @@ export function TextPreview({
     body = (
       <PreviewMessage
         testID="drive-text-error"
-        icon={offline ? <WifiOff size={44} color={colors.textMuted} strokeWidth={1.4} /> : <FileText size={44} color={colors.textMuted} strokeWidth={1.4} />}
+        icon={
+          offline ? (
+            <WifiOff size={44} color={colors.textMuted} strokeWidth={1.4} />
+          ) : (
+            <FileText size={44} color={colors.textMuted} strokeWidth={1.4} />
+          )
+        }
         title={offline ? 'Not saved on this device' : 'Couldn’t open this file'}
         detail={describePreviewError(text.error)}
-        actions={offline ? null : <PreviewButton label="Try again" onPress={() => void text.refetch()} testID="drive-text-retry" />}
+        actions={
+          offline ? null : (
+            <PreviewButton
+              label="Try again"
+              onPress={() => void text.refetch()}
+              testID="drive-text-retry"
+            />
+          )
+        }
       />
     );
   } else if (!text.data) {
     body = <PreviewMessage testID="drive-text-loading" busy title="Loading…" />;
   } else if (visibleRows) {
     body = (
-      <ScrollView horizontal testID="drive-table-scroll" contentContainerStyle={{ minWidth: '100%' }}>
+      <ScrollView
+        horizontal
+        testID="drive-table-scroll"
+        contentContainerStyle={{ minWidth: '100%' }}
+      >
         <FlatList
           removeClippedSubviews={false}
           testID="drive-table"
@@ -97,7 +133,10 @@ export function TextPreview({
               testID={`drive-table-row-${index}`}
               style={[
                 styles.row,
-                { borderBottomColor: colors.borderHairline, backgroundColor: index === 0 ? colors.bgSubtle : undefined },
+                {
+                  borderBottomColor: colors.borderHairline,
+                  backgroundColor: index === 0 ? colors.bgSubtle : undefined,
+                },
               ]}
             >
               {Array.from({ length: columnCount }, (_, column) => (
@@ -108,7 +147,11 @@ export function TextPreview({
                   style={[
                     index === 0 ? typography.bodySemibold : typography.body,
                     styles.cell,
-                    { color: colors.textPrimary, borderRightColor: colors.borderHairline, padding: spacing.sm },
+                    {
+                      color: colors.textPrimary,
+                      borderRightColor: colors.borderHairline,
+                      padding: spacing.sm,
+                    },
                   ]}
                 >
                   {row[column] ?? ''}
@@ -131,8 +174,19 @@ export function TextPreview({
         contentContainerStyle={{ paddingVertical: spacing.md }}
         renderItem={({ item: line, index }) => (
           <View style={[styles.line, { paddingHorizontal: spacing.md }]}>
-            <Text style={[typography.monoSmall, styles.gutter, { color: colors.textMuted, width: gutter * 9 + 8 }]}>{index + 1}</Text>
-            <Text selectable style={[typography.monoSmall, styles.code, { color: colors.textPrimary }]}>
+            <Text
+              style={[
+                typography.monoSmall,
+                styles.gutter,
+                { color: colors.textMuted, width: gutter * 9 + 8 },
+              ]}
+            >
+              {index + 1}
+            </Text>
+            <Text
+              selectable
+              style={[typography.monoSmall, styles.code, { color: colors.textPrimary }]}
+            >
               {line.length > 0 ? line : ' '}
             </Text>
           </View>

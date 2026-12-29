@@ -71,10 +71,7 @@ function createManualClock(initialMs = Date.now()) {
   };
 }
 
-function createSignedInAuthSession(
-  baseUrl: string,
-  session: TestMobileSession,
-): SyncAuthSession {
+function createSignedInAuthSession(baseUrl: string, session: TestMobileSession): SyncAuthSession {
   const bridge = createMemoryAuthStoreBridge({
     initialInstallMarker: true,
     initialRecord: {
@@ -426,11 +423,7 @@ describe('Wave 2 Tasks Pending Changes integration against live outpost (#1117)'
     ]);
     assert.deepEqual(
       (parentAfterLists.links ?? []).map((l) => `${l.kind}:${l.target_id}`).sort(),
-      [
-        `event:${eventMobile.id}`,
-        `event:${eventWeb.id}`,
-        `event:${eventWebExtra.id}`,
-      ].sort(),
+      [`event:${eventMobile.id}`, `event:${eventWeb.id}`, `event:${eventWebExtra.id}`].sort(),
     );
     assert.deepEqual(
       (parentAfterLists.waiting_on ?? []).map((w) => `${w.kind}:${w.target_id}`).sort(),

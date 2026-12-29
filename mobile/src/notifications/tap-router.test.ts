@@ -17,11 +17,7 @@ import {
   type WorkspaceLinkTarget,
 } from '../navigation/link-router';
 import { MAIL_QUERY_KEYS } from '../screens/email/mail-queries';
-import {
-  getCachedMailConversation,
-  getCachedMailMessage,
-  openCacheDatabase,
-} from '../storage';
+import { getCachedMailConversation, getCachedMailMessage, openCacheDatabase } from '../storage';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
 import {
   createNotificationTapRouter,
@@ -1035,14 +1031,18 @@ describe('notification tap-router', () => {
   });
 
   it('buffers listener events arriving while getInitialNotificationTap is pending so cold-launch taps never route twice, and catches listener errors cleanly', async () => {
-    let resolveInitialTap: ((tap: {
-      readonly notificationId: string;
-      readonly reference?: string;
-      readonly launchMode: 'cold_launch';
-      readonly tappedAt: string;
-      readonly eventType: 'mail';
-      readonly isFallback: true;
-    } | null) => void) | null = null;
+    let resolveInitialTap:
+      | ((
+          tap: {
+            readonly notificationId: string;
+            readonly reference?: string;
+            readonly launchMode: 'cold_launch';
+            readonly tappedAt: string;
+            readonly eventType: 'mail';
+            readonly isFallback: true;
+          } | null,
+        ) => void)
+      | null = null;
 
     const listeners = new Set<
       (event: {
@@ -1149,12 +1149,18 @@ describe('notification tap-router', () => {
     let resolveFirstFetch: ((value: unknown) => void) | null = null;
     const apiClient = createFakeApiClient(async (routePath, init) => {
       const id = (init as { params?: { path?: { id?: string } } })?.params?.path?.id;
-      if (routePath === '/api/v1/push/notifications/{id}' && id === 'prf_slow_123456789012345678901234') {
+      if (
+        routePath === '/api/v1/push/notifications/{id}' &&
+        id === 'prf_slow_123456789012345678901234'
+      ) {
         return new Promise((resolve) => {
           resolveFirstFetch = resolve;
         });
       }
-      if (routePath === '/api/v1/push/notifications/{id}' && id === 'prf_426_1234567890123456789012345') {
+      if (
+        routePath === '/api/v1/push/notifications/{id}' &&
+        id === 'prf_426_1234567890123456789012345'
+      ) {
         return {
           response: { ok: false, status: 426 },
           error: { status: 426, code: 'app_too_old' },
@@ -1400,7 +1406,10 @@ describe('notification tap-router', () => {
         targetId: 'thr_seed_1',
         url: '/mail?message=thr_seed_1',
       });
-      expect(threadRes).toMatchObject({ status: 'opened_item', target: { kind: 'email-thread', id: 'thr_seed_1' } });
+      expect(threadRes).toMatchObject({
+        status: 'opened_item',
+        target: { kind: 'email-thread', id: 'thr_seed_1' },
+      });
       expect(cachedConvAtOpen).toEqual(conversationPayload);
 
       // Reader query with 20s staleTime hits the seeded QueryClient entry without a second GET!
@@ -1421,7 +1430,10 @@ describe('notification tap-router', () => {
         targetId: 'msg_seed_2',
         url: '/mail?message=msg_seed_2',
       });
-      expect(msgRes).toMatchObject({ status: 'opened_item', target: { kind: 'email-message', id: 'msg_seed_2' } });
+      expect(msgRes).toMatchObject({
+        status: 'opened_item',
+        target: { kind: 'email-message', id: 'msg_seed_2' },
+      });
       expect(cachedMsgAtOpen).toEqual(messagePayload);
 
       const readerMsgFetch = jest.fn(async () => ({ id: 'should_not_fetch' }));

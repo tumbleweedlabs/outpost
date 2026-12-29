@@ -25,8 +25,10 @@ const LazyCalendarCreateEventSheet = React.lazy(async () => {
     const mod = await import('@/screens/calendar/CalendarCreateEventSheet');
     return { default: mod.CalendarCreateEventSheet };
   } catch {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const mod = require('@/screens/calendar/CalendarCreateEventSheet') as typeof import('@/screens/calendar/CalendarCreateEventSheet');
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const mod =
+      require('@/screens/calendar/CalendarCreateEventSheet') as typeof import('@/screens/calendar/CalendarCreateEventSheet');
+    /* eslint-enable @typescript-eslint/no-require-imports */
     return { default: mod.CalendarCreateEventSheet };
   }
 });
@@ -75,9 +77,7 @@ function ContactCalendarHandoffSheetHost({
   const queryClient = useQueryClient();
 
   const isOffline =
-    isOfflineProp !== undefined
-      ? isOfflineProp
-      : coreRuntime?.reachability.status === 'offline';
+    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
 
   const instanceUrl =
     instanceUrlProp !== undefined
@@ -108,10 +108,7 @@ function ContactCalendarHandoffSheetHost({
 
   const ownEmails = useMemo(
     () =>
-      collectOwnCalendarEmails(
-        sendingIdentitiesQuery.data ?? [],
-        syncConnectionsQuery.data ?? [],
-      ),
+      collectOwnCalendarEmails(sendingIdentitiesQuery.data ?? [], syncConnectionsQuery.data ?? []),
     [sendingIdentitiesQuery.data, syncConnectionsQuery.data],
   );
 

@@ -245,9 +245,7 @@ export function useCalendarTitleLocation({
   }, [dismissedTitleKeys, localDismissedKeys, titleKey]);
 
   const canShowChip = Boolean(enabled && !hasLocation && trimmedTitle.length > 0 && !isDismissed);
-  const canQuery = Boolean(
-    canShowChip && apiClient && !hasSeededPlace && !isSeededSuppressed,
-  );
+  const canQuery = Boolean(canShowChip && apiClient && !hasSeededPlace && !isSeededSuppressed);
 
   useEffect(() => {
     abortRef.current?.abort();

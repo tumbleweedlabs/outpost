@@ -1,8 +1,4 @@
-import {
-  requireData,
-  type components,
-  type OutpostApiClient,
-} from '@outpost/api-client';
+import { requireData, type components, type OutpostApiClient } from '@outpost/api-client';
 
 import type {
   DriveSearchHit as OfflineDriveSearchHit,
@@ -21,7 +17,10 @@ export type OnlineDriveSearchResults = components['schemas']['SearchResults'];
 
 export type NotesSearchSort = 'relevance' | 'newest' | 'oldest' | 'name';
 
-export const NOTES_SORT_OPTIONS: readonly { readonly id: NotesSearchSort; readonly label: string }[] = [
+export const NOTES_SORT_OPTIONS: readonly {
+  readonly id: NotesSearchSort;
+  readonly label: string;
+}[] = [
   { id: 'relevance', label: 'Best match' },
   { id: 'newest', label: 'Newest' },
   { id: 'oldest', label: 'Oldest' },
@@ -234,7 +233,9 @@ export function classifyDriveMediaCategory(
   if (byExt) {
     return byExt;
   }
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif', 'svg', 'bmp', 'tif', 'tiff'].includes(ext)) {
+  if (
+    ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif', 'svg', 'bmp', 'tif', 'tiff'].includes(ext)
+  ) {
     return 'image';
   }
   if (['mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi'].includes(ext)) {
@@ -324,18 +325,26 @@ function collapseSpaces(text: string): string {
  * Offline Notes search reads a typed `#tag` the way the server does: the tag
  * filters, the rest is the text to match. Only the first tag is used.
  */
-export function parseOfflineNotesQuery(rawQuery: string): { readonly text: string; readonly tag: string | null } {
+export function parseOfflineNotesQuery(rawQuery: string): {
+  readonly text: string;
+  readonly tag: string | null;
+} {
   const match = TYPED_TAG.exec(rawQuery);
   if (!match) {
     return { text: collapseSpaces(rawQuery), tag: null };
   }
   const tag = match[2]!.toLowerCase();
-  const text = collapseSpaces(rawQuery.slice(0, match.index) + ' ' + rawQuery.slice(match.index + match[0].length));
+  const text = collapseSpaces(
+    rawQuery.slice(0, match.index) + ' ' + rawQuery.slice(match.index + match[0].length),
+  );
   return { text, tag };
 }
 
 /** Offline Drive search reads a typed `is:starred` like the Starred chip. */
-export function parseOfflineDriveQuery(rawQuery: string): { readonly text: string; readonly starred: boolean } {
+export function parseOfflineDriveQuery(rawQuery: string): {
+  readonly text: string;
+  readonly starred: boolean;
+} {
   const starred = new RegExp(TYPED_STARRED.source, 'iu').test(rawQuery);
   return { text: collapseSpaces(rawQuery.replace(TYPED_STARRED, ' ')), starred };
 }

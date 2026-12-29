@@ -372,8 +372,9 @@ function parseIcalContentLine(line: string): ParsedContentLine | null {
 
 function parseIcalDuration(raw: string): ParsedIcalDuration | null {
   const trimmed = raw.trim().toUpperCase();
-  const match =
-    /^([+-]?)P(?:(\d+)W|(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)$/.exec(trimmed);
+  const match = /^([+-]?)P(?:(\d+)W|(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)$/.exec(
+    trimmed,
+  );
   if (!match) {
     return null;
   }
@@ -545,7 +546,10 @@ function parseIcalDateTimeValue(
 }
 
 function parseRRuleValue(raw: string): RRuleParseResult {
-  const stripped = raw.trim().replace(/^RRULE:/i, '').replace(/;+$/, '');
+  const stripped = raw
+    .trim()
+    .replace(/^RRULE:/i, '')
+    .replace(/;+$/, '');
   if (!stripped) {
     return { kind: 'unsupported' };
   }
@@ -554,7 +558,10 @@ function parseRRuleValue(raw: string): RRuleParseResult {
     const eq = part.indexOf('=');
     if (eq <= 0) return { kind: 'unsupported' };
     const key = part.slice(0, eq).trim().toUpperCase();
-    const val = part.slice(eq + 1).trim().toUpperCase();
+    const val = part
+      .slice(eq + 1)
+      .trim()
+      .toUpperCase();
     if (!key || !val || kv.has(key)) {
       return { kind: 'unsupported' };
     }
@@ -653,9 +660,7 @@ function parseRRuleValue(raw: string): RRuleParseResult {
 
   const rawWkst = kv.get('WKST');
   const wkst =
-    rawWkst && WEEKDAY_INDEX_BY_CODE[rawWkst] !== undefined
-      ? WEEKDAY_INDEX_BY_CODE[rawWkst]!
-      : 1; // RFC 5545 default WKST=MO
+    rawWkst && WEEKDAY_INDEX_BY_CODE[rawWkst] !== undefined ? WEEKDAY_INDEX_BY_CODE[rawWkst]! : 1; // RFC 5545 default WKST=MO
 
   return {
     kind: 'ok',
@@ -1230,8 +1235,7 @@ function expandRRuleDates(
   };
 
   if (rrule.freq === 'DAILY') {
-    const allowedDays =
-      rrule.byDay.length > 0 ? new Set(rrule.byDay.map((d) => d.weekday)) : null;
+    const allowedDays = rrule.byDay.length > 0 ? new Set(rrule.byDay.map((d) => d.weekday)) : null;
     let cursor = startDate;
     if (rrule.count === null && cursor < searchStartDate) {
       const gap = diffCivilDays(cursor, searchStartDate);
@@ -1393,9 +1397,7 @@ function expandDocumentToOccurrences(
       relatedEnd: false,
     }));
 
-  const allAlarms = hasIcalAlarms
-    ? parsedVEvents.flatMap((ev) => ev.alarms)
-    : fallbackAlarms;
+  const allAlarms = hasIcalAlarms ? parsedVEvents.flatMap((ev) => ev.alarms) : fallbackAlarms;
   if (allAlarms.length === 0) {
     return [];
   }
@@ -1433,7 +1435,8 @@ function expandDocumentToOccurrences(
 
     if (master && master.start && master.status !== 'CANCELLED') {
       const masterAlarms = hasIcalAlarms ? master.alarms : fallbackAlarms;
-      const masterSummary = master.summary || optionalTrimmedString(doc.summary) || 'Untitled event';
+      const masterSummary =
+        master.summary || optionalTrimmedString(doc.summary) || 'Untitled event';
       const exdateKeys = new Set(master.exdates.map(formatRecurrenceKey));
 
       const isSeries = Boolean(master.rrule || master.rdates.length > 0 || exceptions.length > 0);
@@ -1475,11 +1478,7 @@ function expandDocumentToOccurrences(
             continue;
           }
           const excAlarms =
-            exception.alarms.length > 0
-              ? exception.alarms
-              : hasIcalAlarms
-                ? []
-                : fallbackAlarms;
+            exception.alarms.length > 0 ? exception.alarms : hasIcalAlarms ? [] : fallbackAlarms;
           if (excAlarms.length === 0) continue;
           const excEnd =
             exception.end ??
@@ -1530,12 +1529,7 @@ function expandDocumentToOccurrences(
       if (emittedKeys.has(key)) {
         continue;
       }
-      const excAlarms =
-        exc.alarms.length > 0
-          ? exc.alarms
-          : hasIcalAlarms
-            ? []
-            : fallbackAlarms;
+      const excAlarms = exc.alarms.length > 0 ? exc.alarms : hasIcalAlarms ? [] : fallbackAlarms;
       if (excAlarms.length === 0) {
         continue;
       }
@@ -1610,10 +1604,7 @@ function isRelevantCachedQueryKey(queryKey: QueryKey): boolean {
   if (root === 'me' && scope === 'preferences') return true;
   if (root === 'calendar') {
     return (
-      scope === 'event' ||
-      scope === 'calendars' ||
-      scope === 'trash' ||
-      scope === 'occurrences'
+      scope === 'event' || scope === 'calendars' || scope === 'trash' || scope === 'occurrences'
     );
   }
   if (root === 'tasks') {
@@ -1858,7 +1849,11 @@ function isFollowUpDismissed(
   if (dismissals.byTag.get(tag)?.some(matchesUpdated)) {
     return true;
   }
-  for (const id of [`mail-followup:${followUpId}`, `mail_followup:${followUpId}`, `followup:${followUpId}`]) {
+  for (const id of [
+    `mail-followup:${followUpId}`,
+    `mail_followup:${followUpId}`,
+    `followup:${followUpId}`,
+  ]) {
     if (dismissals.byItemId.get(id)?.some(matchesUpdated)) {
       return true;
     }
@@ -1887,7 +1882,11 @@ function collectCalendarCandidates(
   const declinedOccurrenceKeys = new Set<string>();
   const eventDocsById = new Map<
     string,
-    { readonly doc: CalendarEventDocument; readonly updatedAt: number; readonly isMasterKey: boolean }
+    {
+      readonly doc: CalendarEventDocument;
+      readonly updatedAt: number;
+      readonly isMasterKey: boolean;
+    }
   >();
 
   for (const entry of entries) {
@@ -1956,7 +1955,12 @@ function collectCalendarCandidates(
     if (doc.calendar_id && syncedCalendarIds.has(doc.calendar_id)) continue;
     if (doc.participation === 'declined' && !doc.recurrence_id) continue;
 
-    const occurrences = expandDocumentToOccurrences(doc, nowMs, windowEndMs, prefs.calendarTimezone);
+    const occurrences = expandDocumentToOccurrences(
+      doc,
+      nowMs,
+      windowEndMs,
+      prefs.calendarTimezone,
+    );
     for (const occ of occurrences) {
       if (
         declinedOccurrenceKeys.has(`${doc.id}::${occ.recurrenceId}`) ||
@@ -2376,7 +2380,10 @@ function collectMailFollowUpCandidates(
 
     const subject = optionalTrimmedString(item.subject);
     const title = subject ? `Follow up: ${subject}` : 'Follow-up reminder';
-    const snippet = truncatePreview(optionalTrimmedString(item.snippet), MAX_FOLLOWUP_SNIPPET_CHARS);
+    const snippet = truncatePreview(
+      optionalTrimmedString(item.snippet),
+      MAX_FOLLOWUP_SNIPPET_CHARS,
+    );
     const recipients = formatFollowUpRecipients(item.to);
     const body = snippet || (recipients ? `No reply from ${recipients}` : 'No reply yet');
 
@@ -2722,7 +2729,12 @@ export function createLocalRemindersController(
     // 1. Preferences: fetch if missing, dirty, or on foreground/background refresh.
     let entries = readCombinedEntriesFromMemory();
     let prefState = extractPreferences(entries, getDeviceTimeZone);
-    if (!prefState.found || dirtyPreferences || reason === 'foreground' || reason === 'background_refresh') {
+    if (
+      !prefState.found ||
+      dirtyPreferences ||
+      reason === 'foreground' ||
+      reason === 'background_refresh'
+    ) {
       try {
         const res = await apiClient.GET('/api/v1/me/preferences', { signal });
         if (disposed || signal?.aborted || startEpoch !== cancelEpoch) return;
@@ -2905,7 +2917,9 @@ export function createLocalRemindersController(
     }
   }
 
-  async function listScheduledNotificationsSafe(): Promise<readonly ScheduledWaitingNotification[]> {
+  async function listScheduledNotificationsSafe(): Promise<
+    readonly ScheduledWaitingNotification[]
+  > {
     if (typeof notificationsAdapter.getAllScheduledNotificationsAsync !== 'function') {
       return [...trackedFingerprints.entries()].map(([identifier, localFingerprint]) => ({
         identifier,
@@ -3011,7 +3025,7 @@ export function createLocalRemindersController(
         const fp =
           item.data && typeof item.data.localFingerprint === 'string'
             ? item.data.localFingerprint
-            : trackedFingerprints.get(item.identifier) ?? null;
+            : (trackedFingerprints.get(item.identifier) ?? null);
         existingLocalById.set(item.identifier, fp);
       } else {
         nonLocalScheduledCount += 1;
@@ -3211,10 +3225,7 @@ export function createLocalRemindersController(
       } else if (pillar === 'mail' && resourceType === 'mail_follow_up') {
         relevant = true;
         dirtyFollowUps = true;
-      } else if (
-        pillar === 'notifications' ||
-        resourceType === 'notification_dismissal'
-      ) {
+      } else if (pillar === 'notifications' || resourceType === 'notification_dismissal') {
         relevant = true;
         dirtyDismissals = true;
       } else if (
@@ -3244,7 +3255,12 @@ export function createLocalRemindersController(
       diskFallbackByHash.delete(queryHash);
       if (isReactiveQueryCacheKey(queryKey)) {
         // Also clear authoritative filter if user directly edited/removed a query locally.
-        if (Array.isArray(queryKey) && queryKey[0] === 'calendar' && queryKey[1] === 'event' && typeof queryKey[2] === 'string') {
+        if (
+          Array.isArray(queryKey) &&
+          queryKey[0] === 'calendar' &&
+          queryKey[1] === 'event' &&
+          typeof queryKey[2] === 'string'
+        ) {
           deletedCalendarEventIds.add(queryKey[2]);
         }
         scheduleCoalescedRefresh('sync');
@@ -3267,7 +3283,12 @@ export function createLocalRemindersController(
       return;
     }
     // If a local edit added/updated an event or task directly in QueryClient, allow it through.
-    if (Array.isArray(queryKey) && queryKey[0] === 'calendar' && queryKey[1] === 'event' && typeof queryKey[2] === 'string') {
+    if (
+      Array.isArray(queryKey) &&
+      queryKey[0] === 'calendar' &&
+      queryKey[1] === 'event' &&
+      typeof queryKey[2] === 'string'
+    ) {
       deletedCalendarEventIds.delete(queryKey[2]);
       if (activeCalendarEventIds !== null) {
         const next = new Set(activeCalendarEventIds);

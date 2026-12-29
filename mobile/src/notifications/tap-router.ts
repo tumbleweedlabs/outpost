@@ -244,10 +244,7 @@ export interface CreateNotificationTapRouterOptions {
   readonly authSignOutController?: Pick<AuthSignOutController, 'handleApiAuthFailure'> | null;
   readonly onAuthRevoked?: () => void | Promise<void>;
   readonly onReturnToSignIn?: () => void | Promise<void>;
-  readonly navigateToApp: (
-    appId: AppId,
-    options?: NavigateToAppOptions,
-  ) => void | Promise<void>;
+  readonly navigateToApp: (appId: AppId, options?: NavigateToAppOptions) => void | Promise<void>;
   readonly openTarget?: (target: WorkspaceLinkTarget) => void | Promise<void>;
   readonly showToast?: (toast: NotificationTapToast) => void;
   readonly verifyTargetBeforeOpen?: boolean;
@@ -337,10 +334,7 @@ function normalizeEventType(raw: string | null | undefined): PushEventType | und
   return undefined;
 }
 
-function inferParentApp(
-  event: NotificationTapEvent,
-  target?: WorkspaceLinkTarget | null,
-): AppId {
+function inferParentApp(event: NotificationTapEvent, target?: WorkspaceLinkTarget | null): AppId {
   if (target) {
     return target.appId;
   }
@@ -530,8 +524,7 @@ async function verifyTargetAvailability(
         });
         const doc = requireData(res);
         const date = target.date ?? extractCivilDate(doc.wall_start ?? doc.start);
-        const enriched: WorkspaceLinkTarget =
-          date && !target.date ? { ...target, date } : target;
+        const enriched: WorkspaceLinkTarget = date && !target.date ? { ...target, date } : target;
         return { kind: 'live', target: enriched };
       }
       case 'task': {
@@ -971,7 +964,8 @@ export function createNotificationTapRouter(
 
     // Un-hydrated fallback tap carrying a reference: hydrate in foreground first when online,
     // falling back to the parent App root only when offline or on transient failure.
-    const needsForegroundHydration = Boolean(reference) && (event.isFallback === true || !directTarget);
+    const needsForegroundHydration =
+      Boolean(reference) && (event.isFallback === true || !directTarget);
 
     if (needsForegroundHydration && reference) {
       if (offline || !apiClient) {
@@ -1203,8 +1197,8 @@ export function createNotificationTapRouter(
       const activeCacheStore = getCacheStore?.() ?? cacheStore;
       const canWriteBulkCache = Boolean(
         activeCacheStore &&
-          typeof activeCacheStore.withDatabase === 'function' &&
-          typeof activeCacheStore.withTransaction === 'function',
+        typeof activeCacheStore.withDatabase === 'function' &&
+        typeof activeCacheStore.withTransaction === 'function',
       );
 
       if (verified.kind === 'live') {

@@ -46,10 +46,7 @@ import {
 import type { CapabilitySource } from '@/auth/capabilities';
 import { useTheme } from '@/theme';
 
-import {
-  buildWebMailSettingsUrl,
-  type MailSwipeAction,
-} from '../settings/mail-settings-service';
+import { buildWebMailSettingsUrl, type MailSwipeAction } from '../settings/mail-settings-service';
 import { EmailBulkBar } from './EmailBulkBar';
 import { EmailRow } from './EmailRow';
 import type { MailRowDensity } from './mail-preferences';
@@ -148,11 +145,14 @@ export interface EmailListPaneProps {
     item: EmailListItem,
     action: ResolvedSwipeAction,
   ) => void | boolean | Promise<void | boolean>;
-  readonly onBulkAction: (actionKind: MailTriageActionKind, extra?: {
-    readonly destinationFolderId?: string;
-    readonly wakeAt?: string;
-    readonly targetItem?: EmailListItem;
-  }) => void;
+  readonly onBulkAction: (
+    actionKind: MailTriageActionKind,
+    extra?: {
+      readonly destinationFolderId?: string;
+      readonly wakeAt?: string;
+      readonly targetItem?: EmailListItem;
+    },
+  ) => void;
   readonly onSingleReply?: (item: EmailListItem) => void;
   readonly onSingleReplyAll?: (item: EmailListItem) => void;
   readonly onSingleForward?: (item: EmailListItem) => void;
@@ -212,12 +212,7 @@ const FabricSafeCellRenderer = memo(function FabricSafeCellRenderer<T>({
   onFocusCapture,
 }: FabricSafeCellRendererProps<T>) {
   return (
-    <View
-      collapsable={false}
-      style={style}
-      onLayout={onLayout}
-      onFocusCapture={onFocusCapture}
-    >
+    <View collapsable={false} style={style} onLayout={onLayout} onFocusCapture={onFocusCapture}>
       {children}
     </View>
   );
@@ -279,10 +274,7 @@ const SwipeableDraftRow = memo(function SwipeableDraftRow({
     ];
   }, [isOffline, item.id, onDiscard]);
 
-  const foregroundStyle = useMemo(
-    () => ({ backgroundColor: colors.bgCanvas }),
-    [colors.bgCanvas],
-  );
+  const foregroundStyle = useMemo(() => ({ backgroundColor: colors.bgCanvas }), [colors.bgCanvas]);
 
   return (
     <SwipeableRow
@@ -436,14 +428,10 @@ export function EmailListPane({
     readonly side: 'left' | 'right';
   } | null>(null);
   const [snoozeModalTarget, setSnoozeModalTarget] = useState<
-    | { readonly kind: 'single'; readonly item: EmailListItem }
-    | { readonly kind: 'bulk' }
-    | null
+    { readonly kind: 'single'; readonly item: EmailListItem } | { readonly kind: 'bulk' } | null
   >(null);
   const [moveModalTarget, setMoveModalTarget] = useState<
-    | { readonly kind: 'single'; readonly item: EmailListItem }
-    | { readonly kind: 'bulk' }
-    | null
+    { readonly kind: 'single'; readonly item: EmailListItem } | { readonly kind: 'bulk' } | null
   >(null);
   const [viewsModalOpen, setViewsModalOpen] = useState(false);
   const [emptyConfirmFolder, setEmptyConfirmFolder] = useState<MailFolderResource | null>(null);
@@ -465,14 +453,8 @@ export function EmailListPane({
     [scopedCollapsedSections, selectionKey],
   );
 
-  const folderRole = useMemo(
-    () => resolveFolderRole(selection, folders),
-    [selection, folders],
-  );
-  const showAccountColorBar = useMemo(
-    () => isMultiAccountSelection(selection),
-    [selection],
-  );
+  const folderRole = useMemo(() => resolveFolderRole(selection, folders), [selection, folders]);
+  const showAccountColorBar = useMemo(() => isMultiAccountSelection(selection), [selection]);
   const accountColorMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const acc of accounts) {
@@ -495,15 +477,10 @@ export function EmailListPane({
           (a.state === 'error' || a.state === 'reauthorization_required'),
       );
     }
-    return accounts.filter(
-      (a) => a.state === 'error' || a.state === 'reauthorization_required',
-    );
+    return accounts.filter((a) => a.state === 'error' || a.state === 'reauthorization_required');
   }, [accounts, folders, selection]);
 
-  const reconnectUrl = useMemo(
-    () => buildWebMailSettingsUrl(instanceUrl),
-    [instanceUrl],
-  );
+  const reconnectUrl = useMemo(() => buildWebMailSettingsUrl(instanceUrl), [instanceUrl]);
 
   const pinnedFirst = useMemo(
     () => isPinnedFirstSelection(selection, folderRole, sort),
@@ -578,10 +555,7 @@ export function EmailListPane({
     () => items.filter((item) => selectedIds.has(item.id)),
     [items, selectedIds],
   );
-  const anyUnread = useMemo(
-    () => selectedItems.some((item) => !item.isRead),
-    [selectedItems],
-  );
+  const anyUnread = useMemo(() => selectedItems.some((item) => !item.isRead), [selectedItems]);
   const allPinned = useMemo(
     () => selectedItems.length > 0 && selectedItems.every((item) => item.isPinned),
     [selectedItems],
@@ -591,24 +565,17 @@ export function EmailListPane({
     [selectedItems],
   );
   const currentMailView = useMemo(
-    () =>
-      selection.kind === 'mail_view'
-        ? views.find((v) => v.id === selection.id)
-        : undefined,
+    () => (selection.kind === 'mail_view' ? views.find((v) => v.id === selection.id) : undefined),
     [selection, views],
   );
-  const overrideableViews = useMemo(
-    () => views.filter((v) => canOverrideMailView(v)),
-    [views],
-  );
+  const overrideableViews = useMemo(() => views.filter((v) => canOverrideMailView(v)), [views]);
   const snoozePresets = useMemo(() => buildSnoozePresets(now), [now]);
 
   const toggleSection = useCallback(
     (sectionKey: string) => {
       setScopedOpenSwipe((prev) => (prev === null ? prev : null));
       setScopedCollapsedSections((prev) => {
-        const base =
-          prev.scopeKey === selectionKey ? prev.keys : EMPTY_COLLAPSED_SECTIONS;
+        const base = prev.scopeKey === selectionKey ? prev.keys : EMPTY_COLLAPSED_SECTIONS;
         const next = new Set(base);
         if (next.has(sectionKey)) {
           next.delete(sectionKey);
@@ -627,11 +594,7 @@ export function EmailListPane({
         if (side === null) {
           return prev?.scopeKey === selectionKey && prev.rowId === rowId ? null : prev;
         }
-        if (
-          prev?.scopeKey === selectionKey &&
-          prev.rowId === rowId &&
-          prev.side === side
-        ) {
+        if (prev?.scopeKey === selectionKey && prev.rowId === rowId && prev.side === side) {
           return prev;
         }
         return { scopeKey: selectionKey, rowId, side };
@@ -813,8 +776,7 @@ export function EmailListPane({
               typography.caption,
               styles.sectionHeaderTitle,
               {
-                color:
-                  section.kind === 'pinned' ? colors.accentText : colors.textSecondary,
+                color: section.kind === 'pinned' ? colors.accentText : colors.textSecondary,
               },
             ]}
           >
@@ -849,10 +811,7 @@ export function EmailListPane({
   );
 
   const selectedFolder = useMemo(
-    () =>
-      selection.kind === 'folder'
-        ? folders.find((f) => f.id === selection.id)
-        : undefined,
+    () => (selection.kind === 'folder' ? folders.find((f) => f.id === selection.id) : undefined),
     [folders, selection],
   );
 
@@ -869,43 +828,32 @@ export function EmailListPane({
   );
 
   const selectedFolderPop3Usage = useMemo(() => {
-    if (
-      !selectedFolder ||
-      (selectedFolder.role !== 'trash' && selectedFolder.role !== 'spam')
-    ) {
+    if (!selectedFolder || (selectedFolder.role !== 'trash' && selectedFolder.role !== 'spam')) {
       return null;
     }
     const account = accounts.find((a) => a.id === selectedFolder.account_id);
-    const accountFolders = folders.filter(
-      (f) => f.account_id === selectedFolder.account_id,
-    );
-    return resolveAccountPop3TrashUsage(
-      account,
-      accountFolders,
-      capabilities,
-      selectedFolder,
-    );
+    const accountFolders = folders.filter((f) => f.account_id === selectedFolder.account_id);
+    return resolveAccountPop3TrashUsage(account, accountFolders, capabilities, selectedFolder);
   }, [accounts, capabilities, folders, selectedFolder]);
 
   const canEmptySelectedFolder = Boolean(
     selectedFolder &&
-      selectedFolder.selectable &&
-      (selectedFolder.role === 'trash' || selectedFolder.role === 'spam') &&
-      selectedFolder.total_count > 0,
+    selectedFolder.selectable &&
+    (selectedFolder.role === 'trash' || selectedFolder.role === 'spam') &&
+    selectedFolder.total_count > 0,
   );
 
   const selectedFolderCoveredByPop3Banner = Boolean(
     selectedFolder &&
-      pop3TrashBanners.some(
-        (banner) =>
-          banner.account.id === selectedFolder.account_id &&
-          ((selectedFolder.role === 'trash' && banner.canEmptyTrash) ||
-            (selectedFolder.role === 'spam' && banner.canEmptySpam)),
-      ),
+    pop3TrashBanners.some(
+      (banner) =>
+        banner.account.id === selectedFolder.account_id &&
+        ((selectedFolder.role === 'trash' && banner.canEmptyTrash) ||
+          (selectedFolder.role === 'spam' && banner.canEmptySpam)),
+    ),
   );
 
-  const showInlineEmptyFolderBar =
-    canEmptySelectedFolder && !selectedFolderCoveredByPop3Banner;
+  const showInlineEmptyFolderBar = canEmptySelectedFolder && !selectedFolderCoveredByPop3Banner;
 
   const requestEmptyFolder = useCallback(
     (folder: MailFolderResource) => {
@@ -929,27 +877,19 @@ export function EmailListPane({
       setEmptyConfirmFolder(null);
     } catch (err) {
       setEmptyError(
-        err instanceof Error
-          ? err.message
-          : 'Could not empty folder. Try again when online.',
+        err instanceof Error ? err.message : 'Could not empty folder. Try again when online.',
       );
     } finally {
       setEmptyBusy(false);
     }
   }, [emptyConfirmFolder, onEmptyFolder]);
 
-  const hasWaitingBanner =
-    waitingToSendItems.length > 0 && selection.kind !== 'waiting_to_send';
+  const hasWaitingBanner = waitingToSendItems.length > 0 && selection.kind !== 'waiting_to_send';
   const hasErrorBanner = errorAccounts.length > 0;
   const hasPop3Banners = pop3TrashBanners.length > 0;
 
   const listHeaderBanners = useMemo(() => {
-    if (
-      !hasWaitingBanner &&
-      !hasErrorBanner &&
-      !hasPop3Banners &&
-      !showInlineEmptyFolderBar
-    ) {
+    if (!hasWaitingBanner && !hasErrorBanner && !hasPop3Banners && !showInlineEmptyFolderBar) {
       return undefined;
     }
     const showAccountPrefix = selection.kind !== 'folder' && accounts.length > 1;
@@ -982,10 +922,7 @@ export function EmailListPane({
               >
                 {`Waiting to send · ${waitingToSendItems.length}`}
               </Text>
-              <Text
-                numberOfLines={1}
-                style={[typography.micro, { color: colors.textSecondary }]}
-              >
+              <Text numberOfLines={1} style={[typography.micro, { color: colors.textSecondary }]}>
                 {expiredWaitingCount > 0
                   ? `${expiredWaitingCount} waiting >24h — tap to confirm or cancel`
                   : 'Queued locally on this device · Tap to Cancel or Edit'}
@@ -1036,10 +973,7 @@ export function EmailListPane({
         {pop3TrashBanners.map((banner) => {
           const isExceeded = banner.level === 'exceeded';
           const isStrictlyOver = banner.usage.used_bytes > banner.usage.cap_bytes;
-          const usedLabel = formatPop3StorageBytes(
-            banner.usage.used_bytes,
-            banner.usage.cap_bytes,
-          );
+          const usedLabel = formatPop3StorageBytes(banner.usage.used_bytes, banner.usage.cap_bytes);
           const capLabel = formatPop3StorageBytes(banner.usage.cap_bytes);
           const prefix = showAccountPrefix ? `${banner.account.name}: ` : '';
           const title = isExceeded
@@ -1084,11 +1018,7 @@ export function EmailListPane({
               ]}
             >
               <View style={styles.pop3UsageHeader}>
-                <AlertTriangle
-                  size={isExceeded ? 16 : 15}
-                  color={accentColor}
-                  strokeWidth={2}
-                />
+                <AlertTriangle size={isExceeded ? 16 : 15} color={accentColor} strokeWidth={2} />
                 <View style={styles.bannerCopy}>
                   <Text
                     style={[
@@ -1102,9 +1032,7 @@ export function EmailListPane({
                   >
                     {title}
                   </Text>
-                  <Text style={[typography.micro, { color: colors.textSecondary }]}>
-                    {detail}
-                  </Text>
+                  <Text style={[typography.micro, { color: colors.textSecondary }]}>{detail}</Text>
                 </View>
               </View>
               {banner.canEmptyTrash || banner.canEmptySpam ? (
@@ -1130,9 +1058,7 @@ export function EmailListPane({
                             : pressed
                               ? colors.bgHover
                               : colors.bgCanvas,
-                          borderColor: isExceeded
-                            ? colors.statusErr
-                            : colors.borderStrong,
+                          borderColor: isExceeded ? colors.statusErr : colors.borderStrong,
                           borderWidth: 1,
                           opacity: emptyDisabled ? 0.55 : pressed ? 0.85 : 1,
                         },
@@ -1172,9 +1098,7 @@ export function EmailListPane({
                             : pressed
                               ? colors.bgHover
                               : colors.bgCanvas,
-                          borderColor: isExceeded
-                            ? colors.statusErr
-                            : colors.borderStrong,
+                          borderColor: isExceeded ? colors.statusErr : colors.borderStrong,
                           borderWidth: 1,
                           opacity: emptyDisabled ? 0.55 : pressed ? 0.85 : 1,
                         },
@@ -1213,11 +1137,7 @@ export function EmailListPane({
           >
             <Text
               numberOfLines={2}
-              style={[
-                typography.caption,
-                styles.tabular,
-                { color: colors.textSecondary, flex: 1 },
-              ]}
+              style={[typography.caption, styles.tabular, { color: colors.textSecondary, flex: 1 }]}
             >
               {selectedFolder.total_count === 1
                 ? `1 message in ${selectedFolder.role === 'spam' ? 'Spam' : 'Trash'}`
@@ -1252,12 +1172,7 @@ export function EmailListPane({
                 },
               ]}
             >
-              <Text
-                style={[
-                  typography.caption,
-                  { color: colors.statusErr, fontWeight: '600' },
-                ]}
-              >
+              <Text style={[typography.caption, { color: colors.statusErr, fontWeight: '600' }]}>
                 {selectedFolder.role === 'spam'
                   ? isOffline
                     ? 'Empty Spam (online only)'
@@ -1329,18 +1244,19 @@ export function EmailListPane({
       >
         <Inbox size={26} color={colors.textMuted} strokeWidth={1.6} />
         <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>{title}</Text>
-        <Text
-          style={[
-            typography.secondary,
-            styles.emptySubtitle,
-            { color: colors.textSecondary },
-          ]}
-        >
+        <Text style={[typography.secondary, styles.emptySubtitle, { color: colors.textSecondary }]}>
           {subtitle}
         </Text>
       </View>
     ),
-    [colors.textMuted, colors.textPrimary, colors.textSecondary, spacing.xxl, typography.bodyMedium, typography.secondary],
+    [
+      colors.textMuted,
+      colors.textPrimary,
+      colors.textSecondary,
+      spacing.xxl,
+      typography.bodyMedium,
+      typography.secondary,
+    ],
   );
 
   // Move destination folders scoped to the target account(s).
@@ -1396,9 +1312,7 @@ export function EmailListPane({
 
   // Instantiate a distinct keyed `<RefreshControl>` for every remounted list container
   // branch so Android Fabric never reparents a memoized `AndroidSwipeRefreshLayout`.
-  const typedRefreshControl = useMemo<
-    React.ReactElement<RefreshControlProps> | undefined
-  >(() => {
+  const typedRefreshControl = useMemo<React.ReactElement<RefreshControlProps> | undefined>(() => {
     if (onRefresh) {
       return (
         <RefreshControl
@@ -1415,10 +1329,9 @@ export function EmailListPane({
       );
     }
     if (refreshControl) {
-      return React.cloneElement(
-        refreshControl as React.ReactElement<RefreshControlProps>,
-        { key: `refresh:${listContainerKey}` },
-      );
+      return React.cloneElement(refreshControl as React.ReactElement<RefreshControlProps>, {
+        key: `refresh:${listContainerKey}`,
+      });
     }
     return undefined;
   }, [
@@ -1486,15 +1399,9 @@ export function EmailListPane({
   const chronologicalEmptyComponent = useMemo(
     () =>
       isLoading ? (
-        <View
-          testID="email-loading-state"
-          collapsable={false}
-          style={styles.loadingState}
-        >
+        <View testID="email-loading-state" collapsable={false} style={styles.loadingState}>
           <ActivityIndicator size="small" color={colors.accent} />
-          <Text style={[typography.secondary, { color: colors.textSecondary }]}>
-            Loading mail…
-          </Text>
+          <Text style={[typography.secondary, { color: colors.textSecondary }]}>Loading mail…</Text>
         </View>
       ) : (
         renderEmptyState('No messages here', 'Everything in this mailbox is clear.')
@@ -1564,10 +1471,7 @@ export function EmailListPane({
                   {formatEmailTimestamp(item.createdAt, now)}
                 </Text>
               </View>
-              <Text
-                numberOfLines={1}
-                style={[typography.caption, { color: colors.textSecondary }]}
-              >
+              <Text numberOfLines={1} style={[typography.caption, { color: colors.textSecondary }]}>
                 {`To: ${item.recipientsLabel}`}
               </Text>
               {item.isExpired24h ? (
@@ -1601,7 +1505,9 @@ export function EmailListPane({
                       { backgroundColor: colors.accent, borderRadius: radii.xs },
                     ]}
                   >
-                    <Text style={[typography.caption, { color: colors.accentFg, fontWeight: '600' }]}>
+                    <Text
+                      style={[typography.caption, { color: colors.accentFg, fontWeight: '600' }]}
+                    >
                       Send now
                     </Text>
                   </Pressable>
@@ -1617,7 +1523,9 @@ export function EmailListPane({
                       { backgroundColor: colors.accent, borderRadius: radii.xs },
                     ]}
                   >
-                    <Text style={[typography.caption, { color: colors.accentFg, fontWeight: '600' }]}>
+                    <Text
+                      style={[typography.caption, { color: colors.accentFg, fontWeight: '600' }]}
+                    >
                       Confirm & Send
                     </Text>
                   </Pressable>
@@ -1694,15 +1602,12 @@ export function EmailListPane({
                 >
                   {item.subject || '(No subject)'}
                 </Text>
-                <Text style={[typography.micro, { color: colors.statusWarn }]}>
-                  {item.status}
-                </Text>
+                <Text style={[typography.micro, { color: colors.statusWarn }]}>{item.status}</Text>
               </View>
-              <Text
-                numberOfLines={1}
-                style={[typography.caption, { color: colors.textSecondary }]}
-              >
-                {item.last_error || item.snippet || `Deliver at ${formatEmailTimestamp(item.deliver_at, now)}`}
+              <Text numberOfLines={1} style={[typography.caption, { color: colors.textSecondary }]}>
+                {item.last_error ||
+                  item.snippet ||
+                  `Deliver at ${formatEmailTimestamp(item.deliver_at, now)}`}
               </Text>
             </Pressable>
           )}
@@ -1883,9 +1788,7 @@ export function EmailListPane({
     // 5. Drafts view (non-chronological FlatList; scoped to account when viewing a single-account Drafts folder)
     if (isDraftsView) {
       const targetDraftFolder =
-        selection.kind === 'folder'
-          ? folders.find((f) => f.id === selection.id) ?? null
-          : null;
+        selection.kind === 'folder' ? (folders.find((f) => f.id === selection.id) ?? null) : null;
       const scopedDrafts = targetDraftFolder
         ? draftsViewItems.filter((item) => item.account_id === targetDraftFolder.account_id)
         : draftsViewItems;
@@ -1985,15 +1888,13 @@ export function EmailListPane({
   const singleCorrespondent = useMemo(
     () =>
       singleSelectedItem
-        ? resolveEmailRowCorrespondent(singleSelectedItem, resolvedOwnAddresses) ??
-          singleSelectedItem.from
+        ? (resolveEmailRowCorrespondent(singleSelectedItem, resolvedOwnAddresses) ??
+          singleSelectedItem.from)
         : null,
     [resolvedOwnAddresses, singleSelectedItem],
   );
   const singleSenderEmail = normalizeSenderEmail(singleCorrespondent?.address);
-  const singleSenderIsVip = Boolean(
-    singleSenderEmail && vipEmails?.has(singleSenderEmail),
-  );
+  const singleSenderIsVip = Boolean(singleSenderEmail && vipEmails?.has(singleSenderEmail));
 
   const snoozeSheetActions = useMemo<readonly ActionSheetAction[]>(
     () =>

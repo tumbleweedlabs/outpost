@@ -110,7 +110,11 @@ function createFakeApiClient() {
       calls.push({ url, query: opts?.params?.query ?? {} });
       const body =
         url === '/api/v1/tasks'
-          ? { items: [{ id: 'tsk_1', title: 'Check the ferry timetable' }], has_more: false, next_cursor: null }
+          ? {
+              items: [{ id: 'tsk_1', title: 'Check the ferry timetable' }],
+              has_more: false,
+              next_cursor: null,
+            }
           : url === '/api/v1/calendar/occurrences'
             ? { items: [], has_more: false, next_cursor: null }
             : { items: [], has_more: false, next_cursor: null };
@@ -136,8 +140,14 @@ describe('createBackgroundPrefetchFetchers', () => {
     });
     await flat!(undefined);
     expect(calls).toEqual([
-      { url: '/api/v1/mail/conversations', query: expect.objectContaining({ view: 'all_inboxes' }) },
-      { url: '/api/v1/mail/messages', query: expect.objectContaining({ view: 'all_inboxes', sort: 'newest' }) },
+      {
+        url: '/api/v1/mail/conversations',
+        query: expect.objectContaining({ view: 'all_inboxes' }),
+      },
+      {
+        url: '/api/v1/mail/messages',
+        query: expect.objectContaining({ view: 'all_inboxes', sort: 'newest' }),
+      },
     ]);
     expect(calls[0]?.query).not.toHaveProperty('cursor');
   });
@@ -146,7 +156,9 @@ describe('createBackgroundPrefetchFetchers', () => {
     const { apiClient, calls } = createFakeApiClient();
     const fetcherFor = createBackgroundPrefetchFetchers({ apiClient });
 
-    await fetcherFor(['calendar', 'occurrences', '2026-12-14', '2026-12-21', 'Asia/Tokyo'])!(undefined);
+    await fetcherFor(['calendar', 'occurrences', '2026-12-14', '2026-12-21', 'Asia/Tokyo'])!(
+      undefined,
+    );
     const tasks = await fetcherFor(['tasks', 'list', 'all', 'Europe/Oslo', 'travel'])!(undefined);
 
     expect(calls[0]).toEqual({
@@ -164,7 +176,9 @@ describe('createBackgroundPrefetchFetchers', () => {
     const { apiClient } = createFakeApiClient();
     const fetcherFor = createBackgroundPrefetchFetchers({ apiClient });
     expect(fetcherFor(['mail', 'list', 'folder:mfl_archive', 'grouped', 'default'])).toBeNull();
-    expect(fetcherFor(['mail', 'list', DEFAULT_INBOX_SELECTION_KEY, 'grouped', 'oldest'])).toBeNull();
+    expect(
+      fetcherFor(['mail', 'list', DEFAULT_INBOX_SELECTION_KEY, 'grouped', 'oldest']),
+    ).toBeNull();
     expect(fetcherFor(['tasks', 'paged', 'archive', 'UTC', 50])).toBeNull();
     expect(fetcherFor(['calendar', 'occurrences', 20261214])).toBeNull();
     expect(fetcherFor(['drive', 'list', 'root'])).toBeNull();
@@ -208,156 +222,195 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
 
     const requestedUrls: string[] = [];
     const apiClient = {
-      GET: jest.fn(async (url: string, opts?: { params?: { path?: Record<string, string>; query?: Record<string, unknown> } }) => {
-        const folderId = opts?.params?.query?.folder_id;
-        const id = opts?.params?.path?.id;
-        requestedUrls.push(`${url}${id ? `:${id}` : ''}${folderId ? `?folder=${String(folderId)}` : ''}`);
+      GET: jest.fn(
+        async (
+          url: string,
+          opts?: { params?: { path?: Record<string, string>; query?: Record<string, unknown> } },
+        ) => {
+          const folderId = opts?.params?.query?.folder_id;
+          const id = opts?.params?.path?.id;
+          requestedUrls.push(
+            `${url}${id ? `:${id}` : ''}${folderId ? `?folder=${String(folderId)}` : ''}`,
+          );
 
-        if (url === '/api/v1/mail/accounts') {
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              items: [
-                {
-                  id: 'acc_1',
-                  email: 'alex@example.com',
-                  include_in_all_inboxes: true,
-                  local_copy_window: '90d',
-                  state: 'connected',
-                },
-              ],
-            },
-          };
-        }
-        if (url === '/api/v1/mail/folders') {
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              items: [
-                { id: 'fld_inbox', account_id: 'acc_1', role: 'inbox', display_name: 'Inbox', selectable: true, unread_count: 2, total_count: 10 },
-                { id: 'fld_archive', account_id: 'acc_1', role: 'archive', display_name: 'Archive', selectable: true, unread_count: 0, total_count: 200 },
-              ],
-            },
-          };
-        }
-        if (url === '/api/v1/mail/views') {
-          return { response: new Response(null, { status: 200 }), data: { items: [] } };
-        }
-        if (url === '/api/v1/mail/follow-ups/counts') {
-          return { response: new Response(null, { status: 200 }), data: { due_count: 1, waiting_count: 2 } };
-        }
-        if (url === '/api/v1/mail/snoozes/counts') {
-          return { response: new Response(null, { status: 200 }), data: { conversation_count: 0, message_count: 0 } };
-        }
-        if (url === '/api/v1/mail/vips') {
-          return { response: new Response(null, { status: 200 }), data: { items: [], resolved_emails: [] } };
-        }
-        if (url === '/api/v1/mail/conversations') {
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              items: [
-                {
-                  id: 'thr_new',
-                  account_id: 'acc_1',
-                  latest_message_id: 'msg_new',
-                  subject: 'Fresh daytime message',
-                  snippet: 'Hello',
-                  latest_at: '2026-12-20T11:30:00.000Z',
-                  sort_at: '2026-12-20T11:30:00.000Z',
-                  is_read: false,
-                  is_flagged: false,
-                  is_pinned: false,
-                  has_attachments: true,
-                  message_count: 1,
-                  unread_count: 1,
-                },
-              ],
-              has_more: true,
-              next_cursor: 'cur_page_2',
-            },
-          };
-        }
-        if (url === '/api/v1/mail/conversations/{id}') {
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              id: 'thr_new',
-              account_id: 'acc_1',
-              subject: 'Fresh daytime message',
-              drafts: [],
-              messages: [
-                {
-                  id: 'msg_new',
-                  thread_id: 'thr_new',
-                  account_id: 'acc_1',
-                  folder_id: 'fld_inbox',
-                  etag: 'etag_new',
-                  subject: 'Fresh daytime message',
-                  snippet: 'Hello',
-                  received_at: '2026-12-20T11:30:00.000Z',
-                  sort_at: '2026-12-20T11:30:00.000Z',
-                  is_read: false,
-                  is_flagged: false,
-                  is_pinned: false,
-                  is_answered: false,
-                  is_draft: false,
-                  is_sent: false,
-                  has_attachments: true,
-                  has_html: true,
-                  size_bytes: 1024,
-                  uid: 1,
-                  copy_ids: ['msg_new'],
-                },
-              ],
-            },
-          };
-        }
-        if (url === '/api/v1/mail/messages/{id}') {
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              id: 'msg_new',
-              thread_id: 'thr_new',
-              account_id: 'acc_1',
-              folder_id: 'fld_inbox',
-              etag: 'etag_new',
-              subject: 'Fresh daytime message',
-              snippet: 'Hello',
-              body_text: 'Plain body',
-              body_fetched: true,
-              received_at: '2026-12-20T11:30:00.000Z',
-              is_read: false,
-              is_flagged: false,
-              is_pinned: false,
-              is_answered: false,
-              is_draft: false,
-              has_attachments: true,
-              has_html: true,
-              attachments: [{ id: 'att_1', filename: 'report.pdf', size_bytes: 50000, content_type: 'application/pdf' }],
-            },
-          };
-        }
-        if (url === '/api/v1/mail/messages/{id}/html') {
-          expect(opts?.params?.query?.load_remote).not.toBe(true);
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              id: 'msg_new',
-              html: '<!DOCTYPE html><html><head></head><body><p>Safe daytime HTML</p></body></html>',
-              content_security_policy: "default-src 'none'; img-src data:; script-src 'none'",
-              remote_content_blocked: true,
-              blocked_remote_count: 1,
-              inline_images: [],
-              remote_images_loaded: false,
-              remote_image_count: 1,
-              sender_address: 'sender@example.com',
-              sender_always_loads: false,
-            },
-          };
-        }
-        return { response: new Response(null, { status: 404 }) };
-      }),
+          if (url === '/api/v1/mail/accounts') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    id: 'acc_1',
+                    email: 'alex@example.com',
+                    include_in_all_inboxes: true,
+                    local_copy_window: '90d',
+                    state: 'connected',
+                  },
+                ],
+              },
+            };
+          }
+          if (url === '/api/v1/mail/folders') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    id: 'fld_inbox',
+                    account_id: 'acc_1',
+                    role: 'inbox',
+                    display_name: 'Inbox',
+                    selectable: true,
+                    unread_count: 2,
+                    total_count: 10,
+                  },
+                  {
+                    id: 'fld_archive',
+                    account_id: 'acc_1',
+                    role: 'archive',
+                    display_name: 'Archive',
+                    selectable: true,
+                    unread_count: 0,
+                    total_count: 200,
+                  },
+                ],
+              },
+            };
+          }
+          if (url === '/api/v1/mail/views') {
+            return { response: new Response(null, { status: 200 }), data: { items: [] } };
+          }
+          if (url === '/api/v1/mail/follow-ups/counts') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { due_count: 1, waiting_count: 2 },
+            };
+          }
+          if (url === '/api/v1/mail/snoozes/counts') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { conversation_count: 0, message_count: 0 },
+            };
+          }
+          if (url === '/api/v1/mail/vips') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { items: [], resolved_emails: [] },
+            };
+          }
+          if (url === '/api/v1/mail/conversations') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    id: 'thr_new',
+                    account_id: 'acc_1',
+                    latest_message_id: 'msg_new',
+                    subject: 'Fresh daytime message',
+                    snippet: 'Hello',
+                    latest_at: '2026-12-20T11:30:00.000Z',
+                    sort_at: '2026-12-20T11:30:00.000Z',
+                    is_read: false,
+                    is_flagged: false,
+                    is_pinned: false,
+                    has_attachments: true,
+                    message_count: 1,
+                    unread_count: 1,
+                  },
+                ],
+                has_more: true,
+                next_cursor: 'cur_page_2',
+              },
+            };
+          }
+          if (url === '/api/v1/mail/conversations/{id}') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                id: 'thr_new',
+                account_id: 'acc_1',
+                subject: 'Fresh daytime message',
+                drafts: [],
+                messages: [
+                  {
+                    id: 'msg_new',
+                    thread_id: 'thr_new',
+                    account_id: 'acc_1',
+                    folder_id: 'fld_inbox',
+                    etag: 'etag_new',
+                    subject: 'Fresh daytime message',
+                    snippet: 'Hello',
+                    received_at: '2026-12-20T11:30:00.000Z',
+                    sort_at: '2026-12-20T11:30:00.000Z',
+                    is_read: false,
+                    is_flagged: false,
+                    is_pinned: false,
+                    is_answered: false,
+                    is_draft: false,
+                    is_sent: false,
+                    has_attachments: true,
+                    has_html: true,
+                    size_bytes: 1024,
+                    uid: 1,
+                    copy_ids: ['msg_new'],
+                  },
+                ],
+              },
+            };
+          }
+          if (url === '/api/v1/mail/messages/{id}') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                id: 'msg_new',
+                thread_id: 'thr_new',
+                account_id: 'acc_1',
+                folder_id: 'fld_inbox',
+                etag: 'etag_new',
+                subject: 'Fresh daytime message',
+                snippet: 'Hello',
+                body_text: 'Plain body',
+                body_fetched: true,
+                received_at: '2026-12-20T11:30:00.000Z',
+                is_read: false,
+                is_flagged: false,
+                is_pinned: false,
+                is_answered: false,
+                is_draft: false,
+                has_attachments: true,
+                has_html: true,
+                attachments: [
+                  {
+                    id: 'att_1',
+                    filename: 'report.pdf',
+                    size_bytes: 50000,
+                    content_type: 'application/pdf',
+                  },
+                ],
+              },
+            };
+          }
+          if (url === '/api/v1/mail/messages/{id}/html') {
+            expect(opts?.params?.query?.load_remote).not.toBe(true);
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                id: 'msg_new',
+                html: '<!DOCTYPE html><html><head></head><body><p>Safe daytime HTML</p></body></html>',
+                content_security_policy: "default-src 'none'; img-src data:; script-src 'none'",
+                remote_content_blocked: true,
+                blocked_remote_count: 1,
+                inline_images: [],
+                remote_images_loaded: false,
+                remote_image_count: 1,
+                sender_address: 'sender@example.com',
+                sender_always_loads: false,
+              },
+            };
+          }
+          return { response: new Response(null, { status: 404 }) };
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     try {
@@ -386,7 +439,9 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
         waiting_count: 2,
       });
       expect(
-        queryClient.getQueryData(MAIL_QUERY_KEYS.list(DEFAULT_INBOX_SELECTION_KEY, true, 'default')),
+        queryClient.getQueryData(
+          MAIL_QUERY_KEYS.list(DEFAULT_INBOX_SELECTION_KEY, true, 'default'),
+        ),
       ).toBeDefined();
       expect(persistedKeys.length).toBeGreaterThanOrEqual(3);
 
@@ -441,7 +496,13 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
     const overYearIso = new Date(NOW - 400 * DAY_MS).toISOString();
     const over30dIso = new Date(NOW - 45 * DAY_MS).toISOString();
 
-    const makeConvSummary = (id: string, accountId: string, msgId: string, latestAt: string, isPinned = false) => ({
+    const makeConvSummary = (
+      id: string,
+      accountId: string,
+      msgId: string,
+      latestAt: string,
+      isPinned = false,
+    ) => ({
       id,
       account_id: accountId,
       latest_message_id: msgId,
@@ -457,219 +518,297 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
       unread_count: 1,
     });
 
-    const convDetails: Record<string, { accountId: string; folderId: string; msgId: string; dateIso: string; unsafeHtml?: boolean }> = {
-      thr_all_1: { accountId: 'acc_all', folderId: 'fld_all_inbox', msgId: 'msg_all_1', dateIso: recentIso },
-      thr_all_2: { accountId: 'acc_all', folderId: 'fld_all_archive', msgId: 'msg_all_2', dateIso: withinYearIso, unsafeHtml: true },
-      thr_30d_1: { accountId: 'acc_30d', folderId: 'fld_30d_inbox', msgId: 'msg_30d_1', dateIso: recentIso },
+    const convDetails: Record<
+      string,
+      { accountId: string; folderId: string; msgId: string; dateIso: string; unsafeHtml?: boolean }
+    > = {
+      thr_all_1: {
+        accountId: 'acc_all',
+        folderId: 'fld_all_inbox',
+        msgId: 'msg_all_1',
+        dateIso: recentIso,
+      },
+      thr_all_2: {
+        accountId: 'acc_all',
+        folderId: 'fld_all_archive',
+        msgId: 'msg_all_2',
+        dateIso: withinYearIso,
+        unsafeHtml: true,
+      },
+      thr_30d_1: {
+        accountId: 'acc_30d',
+        folderId: 'fld_30d_inbox',
+        msgId: 'msg_30d_1',
+        dateIso: recentIso,
+      },
     };
 
     const apiClient = {
-      GET: jest.fn(async (url: string, opts?: { params?: { path?: Record<string, string>; query?: Record<string, unknown> } }) => {
-        if (url === '/api/v1/mail/accounts') {
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              items: [
-                { id: 'acc_all', email: 'all@example.com', include_in_all_inboxes: true, local_copy_window: 'all', state: 'connected' },
-                { id: 'acc_30d', email: 'short@example.com', include_in_all_inboxes: true, local_copy_window: '30d', state: 'connected' },
-              ],
-            },
-          };
-        }
-        if (url === '/api/v1/mail/folders') {
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              items: [
-                { id: 'fld_all_inbox', account_id: 'acc_all', role: 'inbox', display_name: 'Inbox', selectable: true, unread_count: 1, total_count: 1 },
-                { id: 'fld_all_archive', account_id: 'acc_all', role: 'archive', display_name: 'Archive', selectable: true, unread_count: 0, total_count: 2 },
-                { id: 'fld_30d_inbox', account_id: 'acc_30d', role: 'inbox', display_name: 'Inbox', selectable: true, unread_count: 1, total_count: 2 },
-              ],
-            },
-          };
-        }
-        if (url === '/api/v1/mail/views') {
-          return { response: new Response(null, { status: 200 }), data: { items: [] } };
-        }
-        if (url === '/api/v1/mail/follow-ups/counts') {
-          return { response: new Response(null, { status: 200 }), data: { due_count: 0, waiting_count: 0 } };
-        }
-        if (url === '/api/v1/mail/snoozes/counts') {
-          return { response: new Response(null, { status: 200 }), data: { conversation_count: 0, message_count: 0 } };
-        }
-        if (url === '/api/v1/mail/vips') {
-          return { response: new Response(null, { status: 200 }), data: { items: [], resolved_emails: [] } };
-        }
-        if (url === '/api/v1/mail/conversations') {
-          const folderId = opts?.params?.query?.folder_id;
-          const cursor = opts?.params?.query?.cursor;
-          if (!folderId) {
+      GET: jest.fn(
+        async (
+          url: string,
+          opts?: { params?: { path?: Record<string, string>; query?: Record<string, unknown> } },
+        ) => {
+          if (url === '/api/v1/mail/accounts') {
             return {
               response: new Response(null, { status: 200 }),
               data: {
                 items: [
-                  makeConvSummary('thr_all_1', 'acc_all', 'msg_all_1', recentIso),
-                  makeConvSummary('thr_30d_1', 'acc_30d', 'msg_30d_1', recentIso),
+                  {
+                    id: 'acc_all',
+                    email: 'all@example.com',
+                    include_in_all_inboxes: true,
+                    local_copy_window: 'all',
+                    state: 'connected',
+                  },
+                  {
+                    id: 'acc_30d',
+                    email: 'short@example.com',
+                    include_in_all_inboxes: true,
+                    local_copy_window: '30d',
+                    state: 'connected',
+                  },
                 ],
-                has_more: false,
-                next_cursor: null,
               },
             };
           }
-          if (folderId === 'fld_all_inbox') {
+          if (url === '/api/v1/mail/folders') {
             return {
               response: new Response(null, { status: 200 }),
               data: {
                 items: [
-                  // Old pinned item at top must NOT prematurely halt pagination!
-                  makeConvSummary('thr_pinned_old', 'acc_all', 'msg_pinned_old', overYearIso, true),
-                  makeConvSummary('thr_all_1', 'acc_all', 'msg_all_1', recentIso),
+                  {
+                    id: 'fld_all_inbox',
+                    account_id: 'acc_all',
+                    role: 'inbox',
+                    display_name: 'Inbox',
+                    selectable: true,
+                    unread_count: 1,
+                    total_count: 1,
+                  },
+                  {
+                    id: 'fld_all_archive',
+                    account_id: 'acc_all',
+                    role: 'archive',
+                    display_name: 'Archive',
+                    selectable: true,
+                    unread_count: 0,
+                    total_count: 2,
+                  },
+                  {
+                    id: 'fld_30d_inbox',
+                    account_id: 'acc_30d',
+                    role: 'inbox',
+                    display_name: 'Inbox',
+                    selectable: true,
+                    unread_count: 1,
+                    total_count: 2,
+                  },
                 ],
-                has_more: false,
-                next_cursor: null,
               },
             };
           }
-          if (folderId === 'fld_all_archive') {
-            if (!cursor) {
+          if (url === '/api/v1/mail/views') {
+            return { response: new Response(null, { status: 200 }), data: { items: [] } };
+          }
+          if (url === '/api/v1/mail/follow-ups/counts') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { due_count: 0, waiting_count: 0 },
+            };
+          }
+          if (url === '/api/v1/mail/snoozes/counts') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { conversation_count: 0, message_count: 0 },
+            };
+          }
+          if (url === '/api/v1/mail/vips') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { items: [], resolved_emails: [] },
+            };
+          }
+          if (url === '/api/v1/mail/conversations') {
+            const folderId = opts?.params?.query?.folder_id;
+            const cursor = opts?.params?.query?.cursor;
+            if (!folderId) {
               return {
                 response: new Response(null, { status: 200 }),
                 data: {
-                  items: [makeConvSummary('thr_all_2', 'acc_all', 'msg_all_2', withinYearIso)],
+                  items: [
+                    makeConvSummary('thr_all_1', 'acc_all', 'msg_all_1', recentIso),
+                    makeConvSummary('thr_30d_1', 'acc_30d', 'msg_30d_1', recentIso),
+                  ],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            if (folderId === 'fld_all_inbox') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: [
+                    // Old pinned item at top must NOT prematurely halt pagination!
+                    makeConvSummary(
+                      'thr_pinned_old',
+                      'acc_all',
+                      'msg_pinned_old',
+                      overYearIso,
+                      true,
+                    ),
+                    makeConvSummary('thr_all_1', 'acc_all', 'msg_all_1', recentIso),
+                  ],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            if (folderId === 'fld_all_archive') {
+              if (!cursor) {
+                return {
+                  response: new Response(null, { status: 200 }),
+                  data: {
+                    items: [makeConvSummary('thr_all_2', 'acc_all', 'msg_all_2', withinYearIso)],
+                    has_more: true,
+                    next_cursor: 'cur_archive_p2',
+                  },
+                };
+              }
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: [
+                    makeConvSummary('thr_over_year', 'acc_all', 'msg_over_year', overYearIso),
+                  ],
                   has_more: true,
-                  next_cursor: 'cur_archive_p2',
+                  next_cursor: 'cur_archive_p3_should_not_fetch',
+                },
+              };
+            }
+            if (folderId === 'fld_30d_inbox') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: [
+                    makeConvSummary('thr_30d_1', 'acc_30d', 'msg_30d_1', recentIso),
+                    makeConvSummary('thr_30d_too_old', 'acc_30d', 'msg_30d_too_old', over30dIso),
+                  ],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+          }
+          if (url === '/api/v1/mail/conversations/{id}') {
+            const id = opts?.params?.path?.id ?? '';
+            const meta = convDetails[id];
+            if (!meta) return { response: new Response(null, { status: 404 }) };
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                id,
+                account_id: meta.accountId,
+                subject: `Subject ${id}`,
+                drafts: [],
+                messages: [
+                  {
+                    id: meta.msgId,
+                    thread_id: id,
+                    account_id: meta.accountId,
+                    folder_id: meta.folderId,
+                    etag: `etag_${meta.msgId}`,
+                    subject: `Subject ${id}`,
+                    snippet: `Snippet ${id}`,
+                    received_at: meta.dateIso,
+                    sort_at: meta.dateIso,
+                    is_read: false,
+                    is_flagged: false,
+                    is_pinned: false,
+                    is_answered: false,
+                    is_draft: false,
+                    is_sent: false,
+                    has_attachments: false,
+                    has_html: true,
+                    size_bytes: 512,
+                    uid: 1,
+                    copy_ids: [meta.msgId],
+                  },
+                ],
+              },
+            };
+          }
+          if (url === '/api/v1/mail/messages/{id}') {
+            const id = opts?.params?.path?.id ?? '';
+            const entry = Object.entries(convDetails).find(([, v]) => v.msgId === id);
+            if (!entry) return { response: new Response(null, { status: 404 }) };
+            const [thrId, meta] = entry;
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                id,
+                thread_id: thrId,
+                account_id: meta.accountId,
+                folder_id: meta.folderId,
+                etag: `etag_${id}`,
+                subject: `Subject ${thrId}`,
+                snippet: `Snippet ${thrId}`,
+                body_text: `Body ${id}`,
+                body_fetched: true,
+                received_at: meta.dateIso,
+                is_read: false,
+                is_flagged: false,
+                is_pinned: false,
+                is_answered: false,
+                is_draft: false,
+                has_attachments: false,
+                has_html: true,
+                attachments: [],
+              },
+            };
+          }
+          if (url === '/api/v1/mail/messages/{id}/html') {
+            const id = opts?.params?.path?.id ?? '';
+            const entry = Object.values(convDetails).find((v) => v.msgId === id);
+            if (entry?.unsafeHtml) {
+              // Simulate sender_always_loads=true returning signed proxy URLs: MUST NOT be persisted!
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  id,
+                  html: '<!DOCTYPE html><html><body><img src="/api/v1/mail/remote-image?u=https://x.test/a.png&amp;sig=signed24h"/></body></html>',
+                  content_security_policy:
+                    "default-src 'none'; img-src data: 'self'; script-src 'none'",
+                  remote_content_blocked: false,
+                  blocked_remote_count: 0,
+                  inline_images: [],
+                  remote_images_loaded: true,
+                  remote_image_count: 1,
+                  sender_address: 'trusted@example.com',
+                  sender_always_loads: true,
                 },
               };
             }
             return {
               response: new Response(null, { status: 200 }),
               data: {
-                items: [makeConvSummary('thr_over_year', 'acc_all', 'msg_over_year', overYearIso)],
-                has_more: true,
-                next_cursor: 'cur_archive_p3_should_not_fetch',
-              },
-            };
-          }
-          if (folderId === 'fld_30d_inbox') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                items: [
-                  makeConvSummary('thr_30d_1', 'acc_30d', 'msg_30d_1', recentIso),
-                  makeConvSummary('thr_30d_too_old', 'acc_30d', 'msg_30d_too_old', over30dIso),
-                ],
-                has_more: false,
-                next_cursor: null,
-              },
-            };
-          }
-        }
-        if (url === '/api/v1/mail/conversations/{id}') {
-          const id = opts?.params?.path?.id ?? '';
-          const meta = convDetails[id];
-          if (!meta) return { response: new Response(null, { status: 404 }) };
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              id,
-              account_id: meta.accountId,
-              subject: `Subject ${id}`,
-              drafts: [],
-              messages: [
-                {
-                  id: meta.msgId,
-                  thread_id: id,
-                  account_id: meta.accountId,
-                  folder_id: meta.folderId,
-                  etag: `etag_${meta.msgId}`,
-                  subject: `Subject ${id}`,
-                  snippet: `Snippet ${id}`,
-                  received_at: meta.dateIso,
-                  sort_at: meta.dateIso,
-                  is_read: false,
-                  is_flagged: false,
-                  is_pinned: false,
-                  is_answered: false,
-                  is_draft: false,
-                  is_sent: false,
-                  has_attachments: false,
-                  has_html: true,
-                  size_bytes: 512,
-                  uid: 1,
-                  copy_ids: [meta.msgId],
-                },
-              ],
-            },
-          };
-        }
-        if (url === '/api/v1/mail/messages/{id}') {
-          const id = opts?.params?.path?.id ?? '';
-          const entry = Object.entries(convDetails).find(([, v]) => v.msgId === id);
-          if (!entry) return { response: new Response(null, { status: 404 }) };
-          const [thrId, meta] = entry;
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              id,
-              thread_id: thrId,
-              account_id: meta.accountId,
-              folder_id: meta.folderId,
-              etag: `etag_${id}`,
-              subject: `Subject ${thrId}`,
-              snippet: `Snippet ${thrId}`,
-              body_text: `Body ${id}`,
-              body_fetched: true,
-              received_at: meta.dateIso,
-              is_read: false,
-              is_flagged: false,
-              is_pinned: false,
-              is_answered: false,
-              is_draft: false,
-              has_attachments: false,
-              has_html: true,
-              attachments: [],
-            },
-          };
-        }
-        if (url === '/api/v1/mail/messages/{id}/html') {
-          const id = opts?.params?.path?.id ?? '';
-          const entry = Object.values(convDetails).find((v) => v.msgId === id);
-          if (entry?.unsafeHtml) {
-            // Simulate sender_always_loads=true returning signed proxy URLs: MUST NOT be persisted!
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
                 id,
-                html: '<!DOCTYPE html><html><body><img src="/api/v1/mail/remote-image?u=https://x.test/a.png&amp;sig=signed24h"/></body></html>',
-                content_security_policy: "default-src 'none'; img-src data: 'self'; script-src 'none'",
-                remote_content_blocked: false,
+                html: `<!DOCTYPE html><html><head></head><body><p>Safe ${id}</p></body></html>`,
+                content_security_policy: "default-src 'none'; img-src data:; script-src 'none'",
+                remote_content_blocked: true,
                 blocked_remote_count: 0,
                 inline_images: [],
-                remote_images_loaded: true,
-                remote_image_count: 1,
-                sender_address: 'trusted@example.com',
-                sender_always_loads: true,
+                remote_images_loaded: false,
+                remote_image_count: 0,
+                sender_address: 'sender@example.com',
+                sender_always_loads: false,
               },
             };
           }
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              id,
-              html: `<!DOCTYPE html><html><head></head><body><p>Safe ${id}</p></body></html>`,
-              content_security_policy: "default-src 'none'; img-src data:; script-src 'none'",
-              remote_content_blocked: true,
-              blocked_remote_count: 0,
-              inline_images: [],
-              remote_images_loaded: false,
-              remote_image_count: 0,
-              sender_address: 'sender@example.com',
-              sender_always_loads: false,
-            },
-          };
-        }
-        return { response: new Response(null, { status: 404 }) };
-      }),
+          return { response: new Response(null, { status: 404 }) };
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     try {
@@ -695,7 +834,11 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
       expect((await getCachedMailConversation(store, 'thr_all_1'))?.detail).toBeTruthy();
       expect((await getCachedMailConversation(store, 'thr_all_2'))?.detail).toBeTruthy();
       expect((await getCachedMailConversation(store, 'thr_30d_1'))?.detail).toBeTruthy();
-      expect((await listCachedMailConversations(store, { folderId: 'fld_all_archive' })).map((c) => c.threadId)).toEqual(['thr_all_2']);
+      expect(
+        (await listCachedMailConversations(store, { folderId: 'fld_all_archive' })).map(
+          (c) => c.threadId,
+        ),
+      ).toEqual(['thr_all_2']);
 
       // Strictly stopped at 1y cap for "all" account and 30d window for "30d" account.
       expect(await getCachedMailConversation(store, 'thr_over_year')).toBeNull();
@@ -736,13 +879,35 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
         if (url === '/api/v1/mail/accounts') {
           return {
             response: new Response(null, { status: 200 }),
-            data: { items: [{ id: 'acc_1', email: 'a@example.com', include_in_all_inboxes: true, local_copy_window: '90d', state: 'connected' }] },
+            data: {
+              items: [
+                {
+                  id: 'acc_1',
+                  email: 'a@example.com',
+                  include_in_all_inboxes: true,
+                  local_copy_window: '90d',
+                  state: 'connected',
+                },
+              ],
+            },
           };
         }
         if (url === '/api/v1/mail/folders') {
           return {
             response: new Response(null, { status: 200 }),
-            data: { items: [{ id: 'fld_inbox', account_id: 'acc_1', role: 'inbox', display_name: 'Inbox', selectable: true, unread_count: 1, total_count: 1 }] },
+            data: {
+              items: [
+                {
+                  id: 'fld_inbox',
+                  account_id: 'acc_1',
+                  role: 'inbox',
+                  display_name: 'Inbox',
+                  selectable: true,
+                  unread_count: 1,
+                  total_count: 1,
+                },
+              ],
+            },
           };
         }
         if (url === '/api/v1/mail/conversations') {
@@ -830,7 +995,15 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
           account_id: 'acc_1',
           subject: 'Ongoing thread',
           drafts: [],
-          messages: [{ id: 'msg_r1', thread_id: 'thr_reply', account_id: 'acc_1', folder_id: 'fld_inbox', received_at: midIso }],
+          messages: [
+            {
+              id: 'msg_r1',
+              thread_id: 'thr_reply',
+              account_id: 'acc_1',
+              folder_id: 'fld_inbox',
+              received_at: midIso,
+            },
+          ],
         },
       },
       {
@@ -870,169 +1043,248 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
     });
 
     const apiClient = {
-      GET: jest.fn(async (url: string, opts?: { params?: { path?: Record<string, string>; query?: Record<string, unknown> } }) => {
-        if (url === '/api/v1/mail/accounts') {
-          return {
-            response: new Response(null, { status: 200 }),
-            data: { items: [{ id: 'acc_1', email: 'a@example.com', include_in_all_inboxes: true, local_copy_window: '90d', state: 'connected' }] },
-          };
-        }
-        if (url === '/api/v1/mail/folders') {
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              items: [
-                { id: 'fld_inbox', account_id: 'acc_1', role: 'inbox', display_name: 'Inbox', selectable: true, unread_count: 0, total_count: 1 },
-                { id: 'fld_archive', account_id: 'acc_1', role: 'archive', display_name: 'Archive', selectable: true, unread_count: 0, total_count: 3 },
-              ],
-            },
-          };
-        }
-        if (url === '/api/v1/mail/conversations') {
-          const folderId = opts?.params?.query?.folder_id;
-          const cursor = opts?.params?.query?.cursor as string | undefined;
-          if (!folderId) {
-            return { response: new Response(null, { status: 200 }), data: { items: [], has_more: false, next_cursor: null } };
-          }
-          if (folderId === 'fld_inbox') {
+      GET: jest.fn(
+        async (
+          url: string,
+          opts?: { params?: { path?: Record<string, string>; query?: Record<string, unknown> } },
+        ) => {
+          if (url === '/api/v1/mail/accounts') {
             return {
               response: new Response(null, { status: 200 }),
               data: {
                 items: [
-                  // New reply msg_r2 arrived on cached thread thr_reply!
-                  makeConvSummary('thr_reply', 'msg_r2', recentIso, { messageCount: 2 }),
+                  {
+                    id: 'acc_1',
+                    email: 'a@example.com',
+                    include_in_all_inboxes: true,
+                    local_copy_window: '90d',
+                    state: 'connected',
+                  },
                 ],
-                has_more: false,
-                next_cursor: null,
               },
             };
           }
-          if (folderId === 'fld_archive') {
-            observedArchiveCursors.push(cursor);
-            if (!cursor) {
+          if (url === '/api/v1/mail/folders') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    id: 'fld_inbox',
+                    account_id: 'acc_1',
+                    role: 'inbox',
+                    display_name: 'Inbox',
+                    selectable: true,
+                    unread_count: 0,
+                    total_count: 1,
+                  },
+                  {
+                    id: 'fld_archive',
+                    account_id: 'acc_1',
+                    role: 'archive',
+                    display_name: 'Archive',
+                    selectable: true,
+                    unread_count: 0,
+                    total_count: 3,
+                  },
+                ],
+              },
+            };
+          }
+          if (url === '/api/v1/mail/conversations') {
+            const folderId = opts?.params?.query?.folder_id;
+            const cursor = opts?.params?.query?.cursor as string | undefined;
+            if (!folderId) {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [], has_more: false, next_cursor: null },
+              };
+            }
+            if (folderId === 'fld_inbox') {
               return {
                 response: new Response(null, { status: 200 }),
                 data: {
                   items: [
-                    // Old resurfaced/draft-bumped thread with ancient latest_at but recent sort_at MUST NOT cut off pagination!
-                    makeConvSummary('thr_resurfaced', 'msg_resurfaced', ancientIso, { sortAt: recentIso }),
-                    makeConvSummary('thr_p1', 'msg_p1', recentIso),
+                    // New reply msg_r2 arrived on cached thread thr_reply!
+                    makeConvSummary('thr_reply', 'msg_r2', recentIso, { messageCount: 2 }),
                   ],
-                  has_more: true,
-                  next_cursor: 'cur_page_2',
-                },
-              };
-            }
-            if (cursor === 'cur_page_2') {
-              return {
-                response: new Response(null, { status: 200 }),
-                data: {
-                  items: [makeConvSummary('thr_p2', 'msg_p2', midIso)],
-                  has_more: true,
-                  next_cursor: 'cur_page_3',
-                },
-              };
-            }
-            if (cursor === 'cur_page_3') {
-              return {
-                response: new Response(null, { status: 200 }),
-                data: {
-                  items: [makeConvSummary('thr_p3', 'msg_p3', olderIso)],
                   has_more: false,
                   next_cursor: null,
                 },
               };
             }
+            if (folderId === 'fld_archive') {
+              observedArchiveCursors.push(cursor);
+              if (!cursor) {
+                return {
+                  response: new Response(null, { status: 200 }),
+                  data: {
+                    items: [
+                      // Old resurfaced/draft-bumped thread with ancient latest_at but recent sort_at MUST NOT cut off pagination!
+                      makeConvSummary('thr_resurfaced', 'msg_resurfaced', ancientIso, {
+                        sortAt: recentIso,
+                      }),
+                      makeConvSummary('thr_p1', 'msg_p1', recentIso),
+                    ],
+                    has_more: true,
+                    next_cursor: 'cur_page_2',
+                  },
+                };
+              }
+              if (cursor === 'cur_page_2') {
+                return {
+                  response: new Response(null, { status: 200 }),
+                  data: {
+                    items: [makeConvSummary('thr_p2', 'msg_p2', midIso)],
+                    has_more: true,
+                    next_cursor: 'cur_page_3',
+                  },
+                };
+              }
+              if (cursor === 'cur_page_3') {
+                return {
+                  response: new Response(null, { status: 200 }),
+                  data: {
+                    items: [makeConvSummary('thr_p3', 'msg_p3', olderIso)],
+                    has_more: false,
+                    next_cursor: null,
+                  },
+                };
+              }
+            }
           }
-        }
-        if (url === '/api/v1/mail/conversations/{id}') {
-          const id = opts?.params?.path?.id ?? '';
-          if (id === 'thr_p2' && !abortedOnce) {
-            // Abort AFTER page 1 persisted cur_page_2 and while hydrating page 2!
-            abortedOnce = true;
-            controller1.abort();
-          }
-          if (id === 'thr_reply') {
+          if (url === '/api/v1/mail/conversations/{id}') {
+            const id = opts?.params?.path?.id ?? '';
+            if (id === 'thr_p2' && !abortedOnce) {
+              // Abort AFTER page 1 persisted cur_page_2 and while hydrating page 2!
+              abortedOnce = true;
+              controller1.abort();
+            }
+            if (id === 'thr_reply') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  id: 'thr_reply',
+                  account_id: 'acc_1',
+                  subject: 'Ongoing thread',
+                  drafts: [],
+                  messages: [
+                    {
+                      id: 'msg_r2',
+                      thread_id: 'thr_reply',
+                      account_id: 'acc_1',
+                      folder_id: 'fld_inbox',
+                      etag: 'e_r2',
+                      subject: 'Re: Ongoing thread',
+                      snippet: 'New reply',
+                      received_at: recentIso,
+                      sort_at: recentIso,
+                      is_read: false,
+                      is_flagged: false,
+                      is_pinned: false,
+                      is_answered: false,
+                      is_draft: false,
+                      is_sent: false,
+                      has_attachments: false,
+                      has_html: false,
+                      size_bytes: 100,
+                      uid: 2,
+                      copy_ids: ['msg_r2'],
+                    },
+                    {
+                      id: 'msg_r1',
+                      thread_id: 'thr_reply',
+                      account_id: 'acc_1',
+                      folder_id: 'fld_inbox',
+                      etag: 'e_r1',
+                      subject: 'Ongoing thread',
+                      snippet: 'First',
+                      received_at: midIso,
+                      sort_at: midIso,
+                      is_read: true,
+                      is_flagged: false,
+                      is_pinned: false,
+                      is_answered: false,
+                      is_draft: false,
+                      is_sent: false,
+                      has_attachments: false,
+                      has_html: false,
+                      size_bytes: 100,
+                      uid: 1,
+                      copy_ids: ['msg_r1'],
+                    },
+                  ],
+                },
+              };
+            }
+            const msgId = `msg_${id.replace(/^thr_/, '')}`;
+            const dt = id === 'thr_p3' ? olderIso : id === 'thr_p2' ? midIso : recentIso;
             return {
               response: new Response(null, { status: 200 }),
               data: {
-                id: 'thr_reply',
+                id,
                 account_id: 'acc_1',
-                subject: 'Ongoing thread',
+                subject: id,
                 drafts: [],
                 messages: [
-                  { id: 'msg_r2', thread_id: 'thr_reply', account_id: 'acc_1', folder_id: 'fld_inbox', etag: 'e_r2', subject: 'Re: Ongoing thread', snippet: 'New reply', received_at: recentIso, sort_at: recentIso, is_read: false, is_flagged: false, is_pinned: false, is_answered: false, is_draft: false, is_sent: false, has_attachments: false, has_html: false, size_bytes: 100, uid: 2, copy_ids: ['msg_r2'] },
-                  { id: 'msg_r1', thread_id: 'thr_reply', account_id: 'acc_1', folder_id: 'fld_inbox', etag: 'e_r1', subject: 'Ongoing thread', snippet: 'First', received_at: midIso, sort_at: midIso, is_read: true, is_flagged: false, is_pinned: false, is_answered: false, is_draft: false, is_sent: false, has_attachments: false, has_html: false, size_bytes: 100, uid: 1, copy_ids: ['msg_r1'] },
+                  {
+                    id: msgId,
+                    thread_id: id,
+                    account_id: 'acc_1',
+                    folder_id: 'fld_archive',
+                    etag: `e_${msgId}`,
+                    subject: id,
+                    snippet: id,
+                    received_at: dt,
+                    sort_at: dt,
+                    is_read: true,
+                    is_flagged: false,
+                    is_pinned: false,
+                    is_answered: false,
+                    is_draft: false,
+                    is_sent: false,
+                    has_attachments: false,
+                    has_html: false,
+                    size_bytes: 100,
+                    uid: 1,
+                    copy_ids: [msgId],
+                  },
                 ],
               },
             };
           }
-          const msgId = `msg_${id.replace(/^thr_/, '')}`;
-          const dt = id === 'thr_p3' ? olderIso : id === 'thr_p2' ? midIso : recentIso;
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              id,
-              account_id: 'acc_1',
-              subject: id,
-              drafts: [],
-              messages: [
-                {
-                  id: msgId,
-                  thread_id: id,
-                  account_id: 'acc_1',
-                  folder_id: 'fld_archive',
-                  etag: `e_${msgId}`,
-                  subject: id,
-                  snippet: id,
-                  received_at: dt,
-                  sort_at: dt,
-                  is_read: true,
-                  is_flagged: false,
-                  is_pinned: false,
-                  is_answered: false,
-                  is_draft: false,
-                  is_sent: false,
-                  has_attachments: false,
-                  has_html: false,
-                  size_bytes: 100,
-                  uid: 1,
-                  copy_ids: [msgId],
-                },
-              ],
-            },
-          };
-        }
-        if (url === '/api/v1/mail/messages/{id}') {
-          const id = opts?.params?.path?.id ?? '';
-          const thrId = id === 'msg_r1' || id === 'msg_r2' ? 'thr_reply' : `thr_${id.replace(/^msg_/, '')}`;
-          const folderId = thrId === 'thr_reply' ? 'fld_inbox' : 'fld_archive';
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              id,
-              thread_id: thrId,
-              account_id: 'acc_1',
-              folder_id: folderId,
-              etag: `e_${id}`,
-              subject: thrId,
-              snippet: thrId,
-              body_text: `Body ${id}`,
-              body_fetched: true,
-              received_at: recentIso,
-              is_read: true,
-              is_flagged: false,
-              is_pinned: false,
-              is_answered: false,
-              is_draft: false,
-              has_attachments: false,
-              has_html: false,
-              attachments: [],
-            },
-          };
-        }
-        return { response: new Response(null, { status: 200 }), data: { items: [] } };
-      }),
+          if (url === '/api/v1/mail/messages/{id}') {
+            const id = opts?.params?.path?.id ?? '';
+            const thrId =
+              id === 'msg_r1' || id === 'msg_r2' ? 'thr_reply' : `thr_${id.replace(/^msg_/, '')}`;
+            const folderId = thrId === 'thr_reply' ? 'fld_inbox' : 'fld_archive';
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                id,
+                thread_id: thrId,
+                account_id: 'acc_1',
+                folder_id: folderId,
+                etag: `e_${id}`,
+                subject: thrId,
+                snippet: thrId,
+                body_text: `Body ${id}`,
+                body_fetched: true,
+                received_at: recentIso,
+                is_read: true,
+                is_flagged: false,
+                is_pinned: false,
+                is_answered: false,
+                is_draft: false,
+                has_attachments: false,
+                has_html: false,
+                attachments: [],
+              },
+            };
+          }
+          return { response: new Response(null, { status: 200 }), data: { items: [] } };
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     try {
@@ -1056,17 +1308,24 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
       expect(first.aborted).toBe(true);
 
       // Finding #3: cached thread picked up new reply msg_r2!
-      const updatedReply = await getCachedMailConversation<{ id: string }, { messages: { id: string }[] }>(store, 'thr_reply');
+      const updatedReply = await getCachedMailConversation<
+        { id: string },
+        { messages: { id: string }[] }
+      >(store, 'thr_reply');
       expect(updatedReply?.detail?.messages.map((m) => m.id)).toEqual(['msg_r2', 'msg_r1']);
       expect(await getCachedMailMessage(store, 'msg_r2')).not.toBeNull();
 
       // Finding #6: archived thread was removed from fld_inbox!
       expect(
-        (await listCachedMailConversations(store, { folderId: 'fld_inbox' })).map((c) => c.threadId),
+        (await listCachedMailConversations(store, { folderId: 'fld_inbox' })).map(
+          (c) => c.threadId,
+        ),
       ).toEqual(['thr_reply']);
 
       // Finding #8 & #17: cur_page_2 was saved before abort, and page 3 hasn't been cached yet.
-      const savedState = await store.getValue<{ resumeCursor: string | null }>('mail:prefetch:folder:fld_archive');
+      const savedState = await store.getValue<{ resumeCursor: string | null }>(
+        'mail:prefetch:folder:fld_archive',
+      );
       expect(savedState?.resumeCursor).toBe('cur_page_2');
       expect(await getCachedMailConversation(store, 'thr_p3')).toBeNull();
 
@@ -1083,7 +1342,10 @@ describe('Mail background prefetch (1-year cap, short vs full budget, safe HTML,
       const secondRunCursors = observedArchiveCursors.slice(cursorsBeforeSecond);
       expect(secondRunCursors).toEqual([undefined, 'cur_page_2', 'cur_page_3']);
 
-      const completedState = await store.getValue<{ resumeCursor: string | null; completedWindowDays: number | null }>('mail:prefetch:folder:fld_archive');
+      const completedState = await store.getValue<{
+        resumeCursor: string | null;
+        completedWindowDays: number | null;
+      }>('mail:prefetch:folder:fld_archive');
       expect(completedState?.resumeCursor).toBeNull();
       expect(completedState?.completedWindowDays).toBe(90);
     } finally {
@@ -1144,89 +1406,94 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
 
       const requestedChunks: { start: string; end: string }[] = [];
       const apiClient = {
-        GET: jest.fn(async (url: string, opts?: { params?: { path?: { id?: string }; query?: Record<string, string> } }) => {
-          if (url === '/api/v1/calendars') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                items: [
-                  {
-                    id: 'cal_work',
-                    name: 'Work',
-                    slug: 'work',
-                    color: '#3b82f6',
-                    order: 0,
-                    hidden: false,
-                    read_only: false,
-                    dav_exposed: true,
-                    etag: '"c1"',
-                  },
-                ],
-              },
-            };
-          }
-          if (url === '/api/v1/calendar/occurrences') {
-            const start = opts?.params?.query?.start ?? '';
-            const end = opts?.params?.query?.end ?? '';
-            requestedChunks.push({ start, end });
-            const items = [];
-            if (start <= '2026-01-15' && end > '2026-01-15') {
-              items.push({
-                id: 'evt_past_in_window',
-                calendar_id: 'cal_work',
-                summary: 'Q1 Kickoff',
-                start: '2026-01-15T09:00:00Z',
-                end: '2026-01-15T10:00:00Z',
-                editable_start: true,
-                recurring: false,
-                etag: '"e-q1"',
-              });
+        GET: jest.fn(
+          async (
+            url: string,
+            opts?: { params?: { path?: { id?: string }; query?: Record<string, string> } },
+          ) => {
+            if (url === '/api/v1/calendars') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: [
+                    {
+                      id: 'cal_work',
+                      name: 'Work',
+                      slug: 'work',
+                      color: '#3b82f6',
+                      order: 0,
+                      hidden: false,
+                      read_only: false,
+                      dav_exposed: true,
+                      etag: '"c1"',
+                    },
+                  ],
+                },
+              };
             }
-            if (start <= '2027-11-10' && end > '2027-11-10') {
-              items.push({
-                id: 'evt_future_in_window',
-                calendar_id: 'cal_work',
-                summary: 'Annual Summit 2027',
-                start: '2027-11-10T14:00:00Z',
-                end: '2027-11-10T15:00:00Z',
-                editable_start: true,
-                recurring: false,
-                etag: '"e-2027"',
-              });
+            if (url === '/api/v1/calendar/occurrences') {
+              const start = opts?.params?.query?.start ?? '';
+              const end = opts?.params?.query?.end ?? '';
+              requestedChunks.push({ start, end });
+              const items = [];
+              if (start <= '2026-01-15' && end > '2026-01-15') {
+                items.push({
+                  id: 'evt_past_in_window',
+                  calendar_id: 'cal_work',
+                  summary: 'Q1 Kickoff',
+                  start: '2026-01-15T09:00:00Z',
+                  end: '2026-01-15T10:00:00Z',
+                  editable_start: true,
+                  recurring: false,
+                  etag: '"e-q1"',
+                });
+              }
+              if (start <= '2027-11-10' && end > '2027-11-10') {
+                items.push({
+                  id: 'evt_future_in_window',
+                  calendar_id: 'cal_work',
+                  summary: 'Annual Summit 2027',
+                  start: '2027-11-10T14:00:00Z',
+                  end: '2027-11-10T15:00:00Z',
+                  editable_start: true,
+                  recurring: false,
+                  etag: '"e-2027"',
+                });
+              }
+              if (start <= '2029-03-05' && end > '2029-03-05') {
+                items.push({
+                  id: 'evt_beyond_window',
+                  calendar_id: 'cal_work',
+                  summary: 'Far Future 2029',
+                  start: '2029-03-05T10:00:00Z',
+                  end: '2029-03-05T11:00:00Z',
+                  editable_start: true,
+                  recurring: false,
+                  etag: '"e-2029"',
+                });
+              }
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items, incomplete: false, next_cursor: null },
+              };
             }
-            if (start <= '2029-03-05' && end > '2029-03-05') {
-              items.push({
-                id: 'evt_beyond_window',
-                calendar_id: 'cal_work',
-                summary: 'Far Future 2029',
-                start: '2029-03-05T10:00:00Z',
-                end: '2029-03-05T11:00:00Z',
-                editable_start: true,
-                recurring: false,
-                etag: '"e-2029"',
-              });
+            if (url === '/api/v1/calendar/events/{id}') {
+              const id = opts?.params?.path?.id ?? '';
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  id,
+                  calendar_id: 'cal_work',
+                  summary: 'Updated Summit',
+                  start: '2027-11-10T14:00:00Z',
+                  end: '2027-11-10T15:00:00Z',
+                  etag: '"e-2027-v2"',
+                },
+              };
             }
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items, incomplete: false, next_cursor: null },
-            };
-          }
-          if (url === '/api/v1/calendar/events/{id}') {
-            const id = opts?.params?.path?.id ?? '';
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                id,
-                calendar_id: 'cal_work',
-                summary: 'Updated Summit',
-                start: '2027-11-10T14:00:00Z',
-                end: '2027-11-10T15:00:00Z',
-                etag: '"e-2027-v2"',
-              },
-            };
-          }
-          throw new Error(`Unexpected GET ${url}`);
-        }),
+            throw new Error(`Unexpected GET ${url}`);
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       const runner = createCalendarBackgroundPrefetchRunner({
@@ -1304,7 +1571,13 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
 
       // Delete tombstone reconciler evicts deleted events and calendars immediately.
       await reconcileCalendarBulkCacheForSyncChanges(store, [
-        { seq: 1, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_future_in_window', op: 'delete' },
+        {
+          seq: 1,
+          pillar: 'calendar',
+          resource_type: 'event',
+          resource_id: 'evt_future_in_window',
+          op: 'delete',
+        },
       ]);
       expect(await getCachedCalendarEvent(store, 'evt_future_in_window')).toBeNull();
       const afterDel = await listCachedCalendarOccurrences(store, {
@@ -1329,91 +1602,93 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
 
     try {
       const apiClient = {
-        GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-          if (url === '/api/v1/address-books') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                items: [
-                  {
-                    id: 'ab_personal',
-                    name: 'Personal',
-                    slug: 'personal',
-                    color: '#3b82f6',
-                    contact_count: 2,
-                    dav_exposed: true,
-                    photos_writable: true,
-                    writable: true,
-                  },
-                ],
-                has_more: false,
-                next_cursor: null,
-              },
-            };
-          }
-          if (url === '/api/v1/address-books/{id}/groups') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                items: [
-                  {
-                    id: 'grp_family',
-                    address_book_id: 'ab_personal',
-                    name: 'Family',
-                    member_count: 1,
-                    etag: '"g1"',
-                  },
-                ],
-                has_more: false,
-                next_cursor: null,
-              },
-            };
-          }
-          if (url === '/api/v1/address-books/{id}/contacts/index') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                total_count: 2,
-                sections: [
-                  { letter: 'A', count: 1, offset: 0, start_cursor: 'cur_a' },
-                  { letter: 'G', count: 1, offset: 1, start_cursor: 'cur_g' },
-                ],
-              },
-            };
-          }
-          if (url === '/api/v1/address-books/{id}/contacts') {
-            const groupId = opts?.params?.query?.group_id;
-            const ada = {
-              id: 'cnt_ada',
-              address_book_id: 'ab_personal',
-              display_name: 'Ada Lovelace',
-              first_name: 'Ada',
-              last_name: 'Lovelace',
-              organization: 'Analytical Engine',
-              email: 'ada@example.test',
-              etag: '"c-ada"',
-            };
-            const grace = {
-              id: 'cnt_grace',
-              address_book_id: 'ab_personal',
-              display_name: 'Grace Hopper',
-              first_name: 'Grace',
-              last_name: 'Hopper',
-              organization: 'Navy',
-              email: 'grace@example.test',
-              etag: '"c-grace"',
-            };
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                items: groupId === 'grp_family' ? [ada] : [ada, grace],
-                has_more: false,
-                next_cursor: null,
-              },
-            };
-          }
-          throw new Error(`Unexpected GET ${url}`);
-        }),
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            if (url === '/api/v1/address-books') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: [
+                    {
+                      id: 'ab_personal',
+                      name: 'Personal',
+                      slug: 'personal',
+                      color: '#3b82f6',
+                      contact_count: 2,
+                      dav_exposed: true,
+                      photos_writable: true,
+                      writable: true,
+                    },
+                  ],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            if (url === '/api/v1/address-books/{id}/groups') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: [
+                    {
+                      id: 'grp_family',
+                      address_book_id: 'ab_personal',
+                      name: 'Family',
+                      member_count: 1,
+                      etag: '"g1"',
+                    },
+                  ],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            if (url === '/api/v1/address-books/{id}/contacts/index') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  total_count: 2,
+                  sections: [
+                    { letter: 'A', count: 1, offset: 0, start_cursor: 'cur_a' },
+                    { letter: 'G', count: 1, offset: 1, start_cursor: 'cur_g' },
+                  ],
+                },
+              };
+            }
+            if (url === '/api/v1/address-books/{id}/contacts') {
+              const groupId = opts?.params?.query?.group_id;
+              const ada = {
+                id: 'cnt_ada',
+                address_book_id: 'ab_personal',
+                display_name: 'Ada Lovelace',
+                first_name: 'Ada',
+                last_name: 'Lovelace',
+                organization: 'Analytical Engine',
+                email: 'ada@example.test',
+                etag: '"c-ada"',
+              };
+              const grace = {
+                id: 'cnt_grace',
+                address_book_id: 'ab_personal',
+                display_name: 'Grace Hopper',
+                first_name: 'Grace',
+                last_name: 'Hopper',
+                organization: 'Navy',
+                email: 'grace@example.test',
+                etag: '"c-grace"',
+              };
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: groupId === 'grp_family' ? [ada] : [ada, grace],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            throw new Error(`Unexpected GET ${url}`);
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       const runner = createContactsBackgroundPrefetchRunner({
@@ -1452,7 +1727,13 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
 
       // Reconcile delete tombstone removes contact immediately.
       await reconcileContactsBulkCacheForSyncChanges(store, [
-        { seq: 10, pillar: 'contacts', resource_type: 'contact', resource_id: 'cnt_grace', op: 'delete' },
+        {
+          seq: 10,
+          pillar: 'contacts',
+          resource_type: 'contact',
+          resource_id: 'cnt_grace',
+          op: 'delete',
+        },
       ]);
       expect(await getCachedContact(store, 'cnt_grace')).toBeNull();
       expect(await getCachedContact(store, 'cnt_ada')).not.toBeNull();
@@ -1503,104 +1784,106 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
       });
 
       const apiClient = {
-        GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-          if (url === '/api/v1/tasks/columns') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                items: [
-                  {
-                    id: 'col_inbox',
-                    name: 'Inbox',
-                    position: 'a0',
-                    role: 'inbox',
-                    task_count: 2,
-                    created_at: '2026-12-01T00:00:00Z',
-                    updated_at: '2026-12-01T00:00:00Z',
-                    etag: '"s1"',
-                  },
-                  {
-                    id: 'col_done',
-                    name: 'Done',
-                    position: 'a1',
-                    role: 'done',
-                    task_count: 0,
-                    created_at: '2026-12-01T00:00:00Z',
-                    updated_at: '2026-12-01T00:00:00Z',
-                    etag: '"s2"',
-                  },
-                ],
-              },
-            };
-          }
-          if (url === '/api/v1/tasks/counts') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { today: 1, upcoming: 1, all: 2, archive: 1, trash: 0 },
-            };
-          }
-          if (url === '/api/v1/tasks/tags') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: [{ tag: 'home', count: 1 }] },
-            };
-          }
-          if (url === '/api/v1/tasks') {
-            const view = String(opts?.params?.query?.view ?? '');
-            const after = opts?.params?.query?.after;
-            requestedViews.push(`${view}${after ? ':p2' : ''}`);
-            if (view === 'today') {
-              return {
-                response: new Response(null, { status: 200 }),
-                data: {
-                  items: [makeTask('t_today', 'Buy coffee beans', { due_date: '2026-12-20' })],
-                  has_more: false,
-                  next_cursor: null,
-                },
-              };
-            }
-            if (view === 'upcoming') {
-              return {
-                response: new Response(null, { status: 200 }),
-                data: {
-                  items: [makeTask('t_upcoming', 'Renew passport', { due_date: '2026-12-24' })],
-                  has_more: false,
-                  next_cursor: null,
-                },
-              };
-            }
-            if (view === 'board') {
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            if (url === '/api/v1/tasks/columns') {
               return {
                 response: new Response(null, { status: 200 }),
                 data: {
                   items: [
-                    makeTask('t_today', 'Buy coffee beans', { due_date: '2026-12-20' }),
-                    makeTask('t_upcoming', 'Renew passport', { due_date: '2026-12-24' }),
+                    {
+                      id: 'col_inbox',
+                      name: 'Inbox',
+                      position: 'a0',
+                      role: 'inbox',
+                      task_count: 2,
+                      created_at: '2026-12-01T00:00:00Z',
+                      updated_at: '2026-12-01T00:00:00Z',
+                      etag: '"s1"',
+                    },
+                    {
+                      id: 'col_done',
+                      name: 'Done',
+                      position: 'a1',
+                      role: 'done',
+                      task_count: 0,
+                      created_at: '2026-12-01T00:00:00Z',
+                      updated_at: '2026-12-01T00:00:00Z',
+                      etag: '"s2"',
+                    },
                   ],
-                  has_more: false,
-                  next_cursor: null,
                 },
               };
             }
-            if (view === 'archive') {
+            if (url === '/api/v1/tasks/counts') {
               return {
                 response: new Response(null, { status: 200 }),
-                data: {
-                  items: [
-                    makeTask('t_archived', 'Filed taxes', {
-                      completed_at: '2026-12-18T10:00:00Z',
-                      archived_at: '2026-12-19T10:00:00Z',
-                    }),
-                  ],
-                  // Even when has_more is true, prefetch fetches page 1 ONLY!
-                  has_more: true,
-                  next_cursor: 'cur_archive_p2',
-                },
+                data: { today: 1, upcoming: 1, all: 2, archive: 1, trash: 0 },
               };
             }
-          }
-          throw new Error(`Unexpected GET ${url}`);
-        }),
+            if (url === '/api/v1/tasks/tags') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [{ tag: 'home', count: 1 }] },
+              };
+            }
+            if (url === '/api/v1/tasks') {
+              const view = String(opts?.params?.query?.view ?? '');
+              const after = opts?.params?.query?.after;
+              requestedViews.push(`${view}${after ? ':p2' : ''}`);
+              if (view === 'today') {
+                return {
+                  response: new Response(null, { status: 200 }),
+                  data: {
+                    items: [makeTask('t_today', 'Buy coffee beans', { due_date: '2026-12-20' })],
+                    has_more: false,
+                    next_cursor: null,
+                  },
+                };
+              }
+              if (view === 'upcoming') {
+                return {
+                  response: new Response(null, { status: 200 }),
+                  data: {
+                    items: [makeTask('t_upcoming', 'Renew passport', { due_date: '2026-12-24' })],
+                    has_more: false,
+                    next_cursor: null,
+                  },
+                };
+              }
+              if (view === 'board') {
+                return {
+                  response: new Response(null, { status: 200 }),
+                  data: {
+                    items: [
+                      makeTask('t_today', 'Buy coffee beans', { due_date: '2026-12-20' }),
+                      makeTask('t_upcoming', 'Renew passport', { due_date: '2026-12-24' }),
+                    ],
+                    has_more: false,
+                    next_cursor: null,
+                  },
+                };
+              }
+              if (view === 'archive') {
+                return {
+                  response: new Response(null, { status: 200 }),
+                  data: {
+                    items: [
+                      makeTask('t_archived', 'Filed taxes', {
+                        completed_at: '2026-12-18T10:00:00Z',
+                        archived_at: '2026-12-19T10:00:00Z',
+                      }),
+                    ],
+                    // Even when has_more is true, prefetch fetches page 1 ONLY!
+                    has_more: true,
+                    next_cursor: 'cur_archive_p2',
+                  },
+                };
+              }
+            }
+            throw new Error(`Unexpected GET ${url}`);
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       const runner = createTasksBackgroundPrefetchRunner({
@@ -1721,7 +2004,11 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
               throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
             }
             if (failGroups) {
-              return { response: new Response(null, { status: 500 }), data: undefined, error: { message: 'boom' } };
+              return {
+                response: new Response(null, { status: 500 }),
+                data: undefined,
+                error: { message: 'boom' },
+              };
             }
             return {
               response: new Response(null, { status: 200 }),
@@ -1741,7 +2028,10 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
             };
           }
           if (url === '/api/v1/address-books/{id}/contacts/index') {
-            return { response: new Response(null, { status: 200 }), data: { total_count: 1, sections: [] } };
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { total_count: 1, sections: [] },
+            };
           }
           if (url === '/api/v1/address-books/{id}/contacts') {
             return {
@@ -1778,7 +2068,12 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
             displayName: 'Beyond Cap',
             firstName: 'Beyond',
             lastName: 'Cap',
-            summary: { id: 'cnt_beyond_cap', address_book_id: 'ab_1', display_name: 'Beyond Cap', etag: '"e2"' },
+            summary: {
+              id: 'cnt_beyond_cap',
+              address_book_id: 'ab_1',
+              display_name: 'Beyond Cap',
+              etag: '"e2"',
+            },
             etag: '"e2"',
           },
         ],
@@ -1795,7 +2090,9 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         maxPagesPerScope: 1,
         now: () => NOW,
       });
-      expect((await readCachedContactGroupsFromDb(store)).ab_1?.map((g) => g.name)).toEqual(['VIPs']);
+      expect((await readCachedContactGroupsFromDb(store)).ab_1?.map((g) => g.name)).toEqual([
+        'VIPs',
+      ]);
       expect(await getCachedContact(store, 'cnt_beyond_cap')).not.toBeNull();
       expect(capRes.contactsCached).toBe(1);
 
@@ -1809,7 +2106,9 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         now: () => NOW,
       });
       expect(failGroupRes.failedSteps).toContain('groups');
-      expect((await readCachedContactGroupsFromDb(store)).ab_1?.map((g) => g.name)).toEqual(['VIPs']);
+      expect((await readCachedContactGroupsFromDb(store)).ab_1?.map((g) => g.name)).toEqual([
+        'VIPs',
+      ]);
 
       // Aborted groups fetch also preserves cached 'VIPs' group.
       failGroups = false;
@@ -1822,7 +2121,9 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         signal: groupsController.signal,
         now: () => NOW,
       });
-      expect((await readCachedContactGroupsFromDb(store)).ab_1?.map((g) => g.name)).toEqual(['VIPs']);
+      expect((await readCachedContactGroupsFromDb(store)).ab_1?.map((g) => g.name)).toEqual([
+        'VIPs',
+      ]);
 
       // 2. Calendar: rescheduled event clears old-time occurrence via foreground fetch & delta upsert.
       await upsertCachedCalendarOccurrences(store, [
@@ -2012,7 +2313,13 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         { now: new Date(NOW).toISOString() },
       );
       await reconcileTasksCacheForSyncChanges(store, [
-        { seq: 99, pillar: 'tasks', resource_type: 'task', resource_id: 't_sub_drop', op: 'delete' },
+        {
+          seq: 99,
+          pillar: 'tasks',
+          resource_type: 'task',
+          resource_id: 't_sub_drop',
+          op: 'delete',
+        },
       ]);
       const afterSubPrune = await readCachedTasksForViewFromDb(store, 'all');
       expect(afterSubPrune[0]?.subtasks?.map((s) => s.id)).toEqual(['t_sub_keep']);
@@ -2462,73 +2769,85 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       const pendingResolvers: (() => void)[] = [];
 
       const apiClient = {
-        GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-          const q = opts?.params?.query ?? {};
-          expect(q.recursive).toBeUndefined();
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            const q = opts?.params?.query ?? {};
+            expect(q.recursive).toBeUndefined();
 
-          if (url === '/api/v1/drive/items' && q.view === 'folder') {
-            const parentId = typeof q.parent_id === 'string' ? q.parent_id : '';
-            inFlight += 1;
-            peakInFlight = Math.max(peakInFlight, inFlight);
-            // Hold sibling folders f1 & f2 until both BFS workers overlap deterministically (zero timers).
-            if (parentId === 'f1' || parentId === 'f2') {
-              await new Promise<void>((resolve) => {
-                pendingResolvers.push(resolve);
-                if (pendingResolvers.length >= 2) {
-                  while (pendingResolvers.length > 0) {
-                    pendingResolvers.shift()!();
+            if (url === '/api/v1/drive/items' && q.view === 'folder') {
+              const parentId = typeof q.parent_id === 'string' ? q.parent_id : '';
+              inFlight += 1;
+              peakInFlight = Math.max(peakInFlight, inFlight);
+              // Hold sibling folders f1 & f2 until both BFS workers overlap deterministically (zero timers).
+              if (parentId === 'f1' || parentId === 'f2') {
+                await new Promise<void>((resolve) => {
+                  pendingResolvers.push(resolve);
+                  if (pendingResolvers.length >= 2) {
+                    while (pendingResolvers.length > 0) {
+                      pendingResolvers.shift()!();
+                    }
                   }
-                }
-              });
-            } else {
-              await Promise.resolve();
-            }
-            inFlight -= 1;
+                });
+              } else {
+                await Promise.resolve();
+              }
+              inFlight -= 1;
 
-            if (parentId === 'f5') {
+              if (parentId === 'f5') {
+                return {
+                  response: new Response(null, { status: 404 }),
+                  error: { detail: 'Folder not found' },
+                };
+              }
               return {
-                response: new Response(null, { status: 404 }),
-                error: { detail: 'Folder not found' },
+                response: new Response(null, {
+                  status: 200,
+                  headers: { 'X-Outpost-Latest-Seq': '20' },
+                }),
+                data: {
+                  items: folderContents.get(parentId) ?? [],
+                  breadcrumbs: [],
+                  has_more: false,
+                  next_cursor: null,
+                },
               };
             }
-            return {
-              response: new Response(null, {
-                status: 200,
-                headers: { 'X-Outpost-Latest-Seq': '20' },
-              }),
-              data: {
-                items: folderContents.get(parentId) ?? [],
-                breadcrumbs: [],
-                has_more: false,
-                next_cursor: null,
-              },
-            };
-          }
 
-          if (url === '/api/v1/sync/changes') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: [], latest_seq: 20, has_more: false },
-            };
-          }
+            if (url === '/api/v1/sync/changes') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [], latest_seq: 20, has_more: false },
+              };
+            }
 
-          if (url === '/api/v1/drive/items' && q.view === 'recent') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: folderContents.get('f1a') ?? [], breadcrumbs: [], has_more: false, next_cursor: null },
-            };
-          }
-          if (url === '/api/v1/drive/items' && q.view === 'starred') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: folderContents.get('f1a') ?? [], breadcrumbs: [], has_more: false, next_cursor: null },
-            };
-          }
-          if (url === '/api/v1/drive/tags') {
-            return { response: new Response(null, { status: 200 }), data: { items: [] } };
-          }
-          throw new Error(`Unexpected GET ${url}`);
-        }),
+            if (url === '/api/v1/drive/items' && q.view === 'recent') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: folderContents.get('f1a') ?? [],
+                  breadcrumbs: [],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            if (url === '/api/v1/drive/items' && q.view === 'starred') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: folderContents.get('f1a') ?? [],
+                  breadcrumbs: [],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            if (url === '/api/v1/drive/tags') {
+              return { response: new Response(null, { status: 200 }), data: { items: [] } };
+            }
+            throw new Error(`Unexpected GET ${url}`);
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       const res = await runDriveBackgroundPrefetch({
@@ -2559,35 +2878,37 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       // resumes and completes the remaining folders instead of restarting from root.
       const visitedInResumeTest: string[] = [];
       const resumeApi = {
-        GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-          const q = opts?.params?.query ?? {};
-          if (url === '/api/v1/drive/items' && q.view === 'folder') {
-            const parentId = typeof q.parent_id === 'string' ? q.parent_id : '';
-            visitedInResumeTest.push(parentId || 'root');
-            return {
-              response: new Response(null, {
-                status: 200,
-                headers: { 'X-Outpost-Latest-Seq': '30' },
-              }),
-              data: {
-                items: parentId === 'f5' ? [] : (folderContents.get(parentId) ?? []),
-                breadcrumbs: [],
-                has_more: false,
-                next_cursor: null,
-              },
-            };
-          }
-          if (url === '/api/v1/sync/changes') {
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            const q = opts?.params?.query ?? {};
+            if (url === '/api/v1/drive/items' && q.view === 'folder') {
+              const parentId = typeof q.parent_id === 'string' ? q.parent_id : '';
+              visitedInResumeTest.push(parentId || 'root');
+              return {
+                response: new Response(null, {
+                  status: 200,
+                  headers: { 'X-Outpost-Latest-Seq': '30' },
+                }),
+                data: {
+                  items: parentId === 'f5' ? [] : (folderContents.get(parentId) ?? []),
+                  breadcrumbs: [],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            if (url === '/api/v1/sync/changes') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [], latest_seq: 30, has_more: false },
+              };
+            }
             return {
               response: new Response(null, { status: 200 }),
-              data: { items: [], latest_seq: 30, has_more: false },
+              data: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
             };
-          }
-          return {
-            response: new Response(null, { status: 200 }),
-            data: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
-          };
-        }),
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       const pass1 = await runDriveBackgroundPrefetch({
@@ -2709,62 +3030,67 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       // 2. Aborted run still persists Recent, Starred, and page 1 fetched before abort.
       const abortCtrl = new AbortController();
       const abortApi = {
-        GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-          const q = opts?.params?.query ?? {};
-          if (url === '/api/v1/drive/items' && q.view === 'recent') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                items: [
-                  {
-                    id: 'fil_recent_abort',
-                    kind: 'file',
-                    name: 'RecentBeforeAbort.txt',
-                    path: 'RecentBeforeAbort.txt',
-                    hidden: false,
-                    starred: false,
-                    size_bytes: 20,
-                  },
-                ],
-                breadcrumbs: [],
-                has_more: false,
-                next_cursor: null,
-              },
-            };
-          }
-          if (url === '/api/v1/drive/items' && q.view === 'starred') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
-            };
-          }
-          if (url === '/api/v1/drive/items' && q.recursive === true) {
-            if (!q.cursor) {
-              abortCtrl.abort();
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            const q = opts?.params?.query ?? {};
+            if (url === '/api/v1/drive/items' && q.view === 'recent') {
               return {
-                response: new Response(null, { status: 200, headers: { 'X-Outpost-Latest-Seq': '50' } }),
+                response: new Response(null, { status: 200 }),
                 data: {
                   items: [
                     {
-                      id: 'fil_page1_saved',
+                      id: 'fil_recent_abort',
                       kind: 'file',
-                      name: 'Page1Saved.txt',
-                      path: 'Page1Saved.txt',
+                      name: 'RecentBeforeAbort.txt',
+                      path: 'RecentBeforeAbort.txt',
                       hidden: false,
                       starred: false,
-                      size_bytes: 30,
+                      size_bytes: 20,
                     },
                   ],
                   breadcrumbs: [],
-                  has_more: true,
-                  next_cursor: 'cur_page2',
+                  has_more: false,
+                  next_cursor: null,
                 },
               };
             }
-            throw new Error('Should not fetch page 2 after abort');
-          }
-          return { response: new Response(null, { status: 200 }), data: { items: [] } };
-        }),
+            if (url === '/api/v1/drive/items' && q.view === 'starred') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
+              };
+            }
+            if (url === '/api/v1/drive/items' && q.recursive === true) {
+              if (!q.cursor) {
+                abortCtrl.abort();
+                return {
+                  response: new Response(null, {
+                    status: 200,
+                    headers: { 'X-Outpost-Latest-Seq': '50' },
+                  }),
+                  data: {
+                    items: [
+                      {
+                        id: 'fil_page1_saved',
+                        kind: 'file',
+                        name: 'Page1Saved.txt',
+                        path: 'Page1Saved.txt',
+                        hidden: false,
+                        starred: false,
+                        size_bytes: 30,
+                      },
+                    ],
+                    breadcrumbs: [],
+                    has_more: true,
+                    next_cursor: 'cur_page2',
+                  },
+                };
+              }
+              throw new Error('Should not fetch page 2 after abort');
+            }
+            return { response: new Response(null, { status: 200 }), data: { items: [] } };
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       const abortedRes = await runDriveBackgroundPrefetch({
@@ -2776,9 +3102,9 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       expect(abortedRes.treeComplete).toBe(false);
       expect(abortedRes.recentCount).toBe(1);
       expect(await getCachedDriveItem(store, 'fil_page1_saved')).not.toBeNull();
-      expect((await readCachedDriveViewListingFromDb(store, 'recent', false))?.map((i) => i.id)).toEqual([
-        'fil_recent_abort',
-      ]);
+      expect(
+        (await readCachedDriveViewListingFromDb(store, 'recent', false))?.map((i) => i.id),
+      ).toEqual(['fil_recent_abort']);
 
       // 3. BFS fallback catches a file moved from unvisited folder B into already-visited folder A
       // via X-Outpost-Latest-Seq + /api/v1/sync/changes, preserves concurrent foreground writes
@@ -2816,11 +3142,30 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
               const parentId = typeof q.parent_id === 'string' ? q.parent_id : '';
               if (!parentId) {
                 return {
-                  response: new Response(null, { status: 200, headers: { 'X-Outpost-Latest-Seq': '60' } }),
+                  response: new Response(null, {
+                    status: 200,
+                    headers: { 'X-Outpost-Latest-Seq': '60' },
+                  }),
                   data: {
                     items: [
-                      { id: 'fld_a', kind: 'folder', name: 'A', path: 'A', hidden: false, starred: false, size_bytes: 0 },
-                      { id: 'fld_b', kind: 'folder', name: 'B', path: 'B', hidden: false, starred: false, size_bytes: 0 },
+                      {
+                        id: 'fld_a',
+                        kind: 'folder',
+                        name: 'A',
+                        path: 'A',
+                        hidden: false,
+                        starred: false,
+                        size_bytes: 0,
+                      },
+                      {
+                        id: 'fld_b',
+                        kind: 'folder',
+                        name: 'B',
+                        path: 'B',
+                        hidden: false,
+                        starred: false,
+                        size_bytes: 0,
+                      },
                     ],
                     breadcrumbs: [],
                     has_more: false,
@@ -2853,18 +3198,35 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
                   { now: '2026-12-20T12:00:05.000Z' },
                 );
                 await reconcileDriveBulkCacheForSyncChanges(store, [
-                  { seq: 62, pillar: 'drive', resource_type: 'item', resource_id: 'fil_deleted_midrun', op: 'delete' },
+                  {
+                    seq: 62,
+                    pillar: 'drive',
+                    resource_type: 'item',
+                    resource_id: 'fil_deleted_midrun',
+                    op: 'delete',
+                  },
                 ]);
                 return {
-                  response: new Response(null, { status: 200, headers: { 'X-Outpost-Latest-Seq': '60' } }),
+                  response: new Response(null, {
+                    status: 200,
+                    headers: { 'X-Outpost-Latest-Seq': '60' },
+                  }),
                   data: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
                 };
               }
               if (parentId === 'fld_b') {
                 // `fil_moved_bfs` already moved out of B into A before B was visited!
                 return {
-                  response: new Response(null, { status: 200, headers: { 'X-Outpost-Latest-Seq': '61' } }),
-                  data: { items: [deletedMidRunItem], breadcrumbs: [], has_more: false, next_cursor: null },
+                  response: new Response(null, {
+                    status: 200,
+                    headers: { 'X-Outpost-Latest-Seq': '61' },
+                  }),
+                  data: {
+                    items: [deletedMidRunItem],
+                    breadcrumbs: [],
+                    has_more: false,
+                    next_cursor: null,
+                  },
                 };
               }
             }
@@ -2872,7 +3234,15 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
               return {
                 response: new Response(null, { status: 200 }),
                 data: {
-                  items: [{ seq: 61, pillar: 'drive', resource_type: 'item', resource_id: 'fil_moved_bfs', op: 'upsert' }],
+                  items: [
+                    {
+                      seq: 61,
+                      pillar: 'drive',
+                      resource_type: 'item',
+                      resource_id: 'fil_moved_bfs',
+                      op: 'upsert',
+                    },
+                  ],
                   latest_seq: 61,
                   has_more: false,
                 },
@@ -2926,7 +3296,11 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
             if (url === '/api/v1/drive/items/{id}' && opts?.params?.path?.id === 'fil_moved_bfs') {
               return {
                 response: new Response(null, { status: 200 }),
-                data: { ...movedItem, name: 'RenamedIncrementally.txt', path: 'A/RenamedIncrementally.txt' },
+                data: {
+                  ...movedItem,
+                  name: 'RenamedIncrementally.txt',
+                  path: 'A/RenamedIncrementally.txt',
+                },
               };
             }
             return {
@@ -2973,7 +3347,15 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
           kind: 'folder',
           name: 'Alpha',
           path: 'Alpha',
-          item: { id: 'fld_alpha', kind: 'folder', name: 'Alpha', path: 'Alpha', hidden: false, starred: false, size_bytes: 0 },
+          item: {
+            id: 'fld_alpha',
+            kind: 'folder',
+            name: 'Alpha',
+            path: 'Alpha',
+            hidden: false,
+            starred: false,
+            size_bytes: 0,
+          },
         },
         {
           itemId: 'fld_sub',
@@ -2981,7 +3363,16 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
           kind: 'folder',
           name: 'Sub',
           path: 'Alpha/Sub',
-          item: { id: 'fld_sub', parent_id: 'fld_alpha', kind: 'folder', name: 'Sub', path: 'Alpha/Sub', hidden: false, starred: false, size_bytes: 0 },
+          item: {
+            id: 'fld_sub',
+            parent_id: 'fld_alpha',
+            kind: 'folder',
+            name: 'Sub',
+            path: 'Alpha/Sub',
+            hidden: false,
+            starred: false,
+            size_bytes: 0,
+          },
         },
         {
           itemId: 'fil_grandchild',
@@ -2990,7 +3381,16 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
           name: 'Grandchild.pdf',
           path: 'Alpha/Sub/Grandchild.pdf',
           starred: true,
-          item: { id: 'fil_grandchild', parent_id: 'fld_sub', kind: 'file', name: 'Grandchild.pdf', path: 'Alpha/Sub/Grandchild.pdf', hidden: false, starred: true, size_bytes: 100 },
+          item: {
+            id: 'fil_grandchild',
+            parent_id: 'fld_sub',
+            kind: 'file',
+            name: 'Grandchild.pdf',
+            path: 'Alpha/Sub/Grandchild.pdf',
+            hidden: false,
+            starred: true,
+            size_bytes: 100,
+          },
         },
         {
           itemId: 'fil_keep',
@@ -2999,13 +3399,38 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
           name: 'Keep.txt',
           path: 'Keep.txt',
           starred: true,
-          item: { id: 'fil_keep', kind: 'file', name: 'Keep.txt', path: 'Keep.txt', hidden: false, starred: true, size_bytes: 50 },
+          item: {
+            id: 'fil_keep',
+            kind: 'file',
+            name: 'Keep.txt',
+            path: 'Keep.txt',
+            hidden: false,
+            starred: true,
+            size_bytes: 50,
+          },
         },
       ]);
       await store.setValue('drive:cached:view:starred:visible', {
         items: [
-          { id: 'fil_grandchild', parent_id: 'fld_sub', kind: 'file', name: 'Grandchild.pdf', path: 'Alpha/Sub/Grandchild.pdf', hidden: false, starred: true, size_bytes: 100 },
-          { id: 'fil_keep', kind: 'file', name: 'Keep.txt', path: 'Keep.txt', hidden: false, starred: true, size_bytes: 50 },
+          {
+            id: 'fil_grandchild',
+            parent_id: 'fld_sub',
+            kind: 'file',
+            name: 'Grandchild.pdf',
+            path: 'Alpha/Sub/Grandchild.pdf',
+            hidden: false,
+            starred: true,
+            size_bytes: 100,
+          },
+          {
+            id: 'fil_keep',
+            kind: 'file',
+            name: 'Keep.txt',
+            path: 'Keep.txt',
+            hidden: false,
+            starred: true,
+            size_bytes: 50,
+          },
         ],
         cachedAt: '2026-12-20T00:00:00Z',
       });
@@ -3017,7 +3442,9 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       expect(await getCachedDriveItem(store, 'fld_alpha')).toBeNull();
       expect(await getCachedDriveItem(store, 'fil_grandchild')).toBeNull();
       expect(await getCachedDriveItem(store, 'fil_keep')).not.toBeNull();
-      expect((await readCachedDriveViewListingFromDb(store, 'starred', false))?.map((i) => i.id)).toEqual(['fil_keep']);
+      expect(
+        (await readCachedDriveViewListingFromDb(store, 'starred', false))?.map((i) => i.id),
+      ).toEqual(['fil_keep']);
 
       // Pre-tripped diskFullGuard stops cleanly without modifying or deleting cached rows.
       const trippedGuard = createDiskFullGuard();
@@ -3033,7 +3460,9 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       });
       expect(fullOutcome.stoppedOnDiskFull).toBe(true);
       expect(apiStub.GET).not.toHaveBeenCalled();
-      expect((await listCachedDriveChildren(store, { parentId: null })).map((r) => r.itemId)).toEqual(['fil_keep']);
+      expect(
+        (await listCachedDriveChildren(store, { parentId: null })).map((r) => r.itemId),
+      ).toEqual(['fil_keep']);
 
       // Quiet inactive-tab registry coalesces Drive deltas when Drive is inactive and skips when active.
       const refreshSpy = jest.fn(async () => undefined);
@@ -3058,7 +3487,15 @@ describe('Drive full-tree background prefetch & delta sync (#1327)', () => {
       setTabFocused('drive', true);
       await invalidateQueriesForChanges(
         queryClient,
-        [{ seq: 11, pillar: 'drive', resource_type: 'item', resource_id: 'fil_keep', op: 'upsert' }],
+        [
+          {
+            seq: 11,
+            pillar: 'drive',
+            resource_type: 'item',
+            resource_id: 'fil_keep',
+            op: 'upsert',
+          },
+        ],
         inactiveReg.registry,
       );
       await inactiveReg.waitForIdle('drive');
@@ -3199,7 +3636,8 @@ describe('runPushNewMailPrefetch (#1333)', () => {
           };
         }
         if (route === '/api/v1/mail/messages/{id}/html') {
-          const loadRemote = (opts?.params as { query?: { load_remote?: boolean } })?.query?.load_remote;
+          const loadRemote = (opts?.params as { query?: { load_remote?: boolean } })?.query
+            ?.load_remote;
           expect(loadRemote).toBe(false);
           return {
             response: new Response(null, { status: 200 }),
@@ -3274,7 +3712,10 @@ describe('runPushNewMailPrefetch (#1333)', () => {
 
       // Verify cache.db holds the Inbox list conversation, full message JSON, conversation JSON, and safe HTML.
       const cachedMsg = await getCachedMailMessage(store, 'msg_push_1');
-      expect(cachedMsg?.detail).toMatchObject({ id: 'msg_push_1', text_body: 'Flight leaves at 9am' });
+      expect(cachedMsg?.detail).toMatchObject({
+        id: 'msg_push_1',
+        text_body: 'Flight leaves at 9am',
+      });
       const cachedConv = await getCachedMailConversation(store, 'thr_push_1');
       expect(cachedConv?.detail).toMatchObject({ id: 'thr_push_1', subject: 'Updated itinerary' });
       const cachedHtml = await getCachedMailSafeHtml(store, 'msg_push_1');
@@ -3351,7 +3792,8 @@ describe('runPushNewMailPrefetch (#1333)', () => {
             data: {
               id: 'msg_proxy_1',
               html: '<!DOCTYPE html><html><body><img src="/api/v1/mail/remote-image?sig=signed-url-never-cache"/></body></html>',
-              content_security_policy: "default-src 'none'; img-src data: 'self'; script-src 'none'",
+              content_security_policy:
+                "default-src 'none'; img-src data: 'self'; script-src 'none'",
               remote_content_blocked: false,
               blocked_remote_count: 0,
               inline_images: [],
@@ -3365,7 +3807,12 @@ describe('runPushNewMailPrefetch (#1333)', () => {
         if (route === '/api/v1/mail/conversations/{id}') {
           return {
             response: new Response(null, { status: 200 }),
-            data: { id: 'thr_proxy_1', account_id: 'acc_1', subject: 'Allowed sender newsletter', messages: [] },
+            data: {
+              id: 'thr_proxy_1',
+              account_id: 'acc_1',
+              subject: 'Allowed sender newsletter',
+              messages: [],
+            },
           };
         }
         return { response: new Response(null, { status: 404 }) };
@@ -3595,7 +4042,10 @@ describe('Notes background & quiet inactive-tab prefetch (#1331)', () => {
       // and never shrinks an already-loaded multi-page list in QueryClient (L6).
       const listKey = ['notes', 'list', 'all', 'modified', [], false] as const;
       queryClient.setQueryData(listKey, {
-        pages: [{ items: [], has_more: true, next_cursor: 'c1' }, { items: [], has_more: false }],
+        pages: [
+          { items: [], has_more: true, next_cursor: 'c1' },
+          { items: [], has_more: false },
+        ],
         pageParams: [undefined, 'c1'],
       });
       const shortOutcome = await runner({
@@ -3630,7 +4080,15 @@ describe('Notes background & quiet inactive-tab prefetch (#1331)', () => {
       setTabFocused('notes', true);
       await invalidateQueriesForChanges(
         queryClient,
-        [{ seq: 20, pillar: 'notes', resource_type: 'note_metadata', resource_id: 'nte_bg_1', op: 'upsert' }],
+        [
+          {
+            seq: 20,
+            pillar: 'notes',
+            resource_type: 'note_metadata',
+            resource_id: 'nte_bg_1',
+            op: 'upsert',
+          },
+        ],
         inactiveReg.registry,
       );
       await inactiveReg.waitForIdle('notes');
@@ -3640,8 +4098,20 @@ describe('Notes background & quiet inactive-tab prefetch (#1331)', () => {
       await invalidateQueriesForChanges(
         queryClient,
         [
-          { seq: 21, pillar: 'notes', resource_type: 'note_metadata', resource_id: 'nte_bg_1', op: 'upsert' },
-          { seq: 22, pillar: 'notes', resource_type: 'scratchpad', resource_id: 'scratchpad', op: 'upsert' },
+          {
+            seq: 21,
+            pillar: 'notes',
+            resource_type: 'note_metadata',
+            resource_id: 'nte_bg_1',
+            op: 'upsert',
+          },
+          {
+            seq: 22,
+            pillar: 'notes',
+            resource_type: 'scratchpad',
+            resource_id: 'scratchpad',
+            op: 'upsert',
+          },
         ],
         inactiveReg.registry,
       );
@@ -3715,237 +4185,311 @@ describe('Mail Views join-table population and prefetch (#1402)', () => {
     ];
 
     const apiClient = {
-      GET: jest.fn(async (route: string, opts?: { params?: { path?: { id?: string }; query?: Record<string, unknown> } }) => {
-        if (route === '/api/v1/mail/accounts') {
-          return {
-            response: new Response(null, { status: 200 }),
-            data: { items: [{ id: 'acc_1', email: 'maya@example.test', include_in_all_inboxes: true, local_copy_window: '90d' }] },
-          };
-        }
-        if (route === '/api/v1/mail/folders') {
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              items: [
-                { id: 'fld_inbox', account_id: 'acc_1', role: 'inbox', display_name: 'Inbox', selectable: true, unread_count: 2, total_count: 10 },
-                { id: 'fld_trash', account_id: 'acc_1', role: 'trash', display_name: 'Trash', selectable: true, unread_count: 0, total_count: 0 },
-              ],
-            },
-          };
-        }
-        if (route === '/api/v1/mail/views') {
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              items: [
-                { id: 'vip', kind: 'builtin', name: 'VIP', hidden: false, supports_overrides: false, unread_conversations: 1, unread_messages: 1 },
-                { id: 'newsletters', kind: 'builtin', name: 'Newsletters', hidden: false, supports_overrides: true, unread_conversations: 0, unread_messages: 0 },
-                { id: 'purchases', kind: 'builtin', name: 'Purchases', hidden: true, supports_overrides: true, unread_conversations: 0, unread_messages: 0 },
-                { id: 'mrl_finance', kind: 'rule', name: 'Finance', hidden: false, supports_overrides: true, unread_conversations: 1, unread_messages: 1 },
-              ],
-            },
-          };
-        }
-        if (route === '/api/v1/mail/follow-ups/counts') {
-          return { response: new Response(null, { status: 200 }), data: { due_count: 1, waiting_count: 0 } };
-        }
-        if (route === '/api/v1/mail/snoozes/counts') {
-          return { response: new Response(null, { status: 200 }), data: { conversation_count: 0, message_count: 0 } };
-        }
-        if (route === '/api/v1/mail/vips') {
-          return { response: new Response(null, { status: 200 }), data: { items: [], resolved_emails: ['ceo@example.test'] } };
-        }
-        if (route === '/api/v1/mail/views/{id}/conversations') {
-          const viewId = opts?.params?.path?.id ?? '';
-          requestedViews.push(`grouped:${viewId}`);
-          if (viewId === 'vip') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: vipItems, has_more: false, next_cursor: null },
-            };
-          }
-          if (viewId === 'mrl_finance') {
+      GET: jest.fn(
+        async (
+          route: string,
+          opts?: { params?: { path?: { id?: string }; query?: Record<string, unknown> } },
+        ) => {
+          if (route === '/api/v1/mail/accounts') {
             return {
               response: new Response(null, { status: 200 }),
               data: {
                 items: [
                   {
-                    id: 'thr_rule_1',
+                    id: 'acc_1',
+                    email: 'maya@example.test',
+                    include_in_all_inboxes: true,
+                    local_copy_window: '90d',
+                  },
+                ],
+              },
+            };
+          }
+          if (route === '/api/v1/mail/folders') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    id: 'fld_inbox',
                     account_id: 'acc_1',
-                    latest_message_id: 'msg_rule_1',
-                    subject: 'Q4 Invoice',
-                    snippet: 'Paid in full',
-                    latest_at: '2026-12-23T08:00:00Z',
-                    sort_at: '2026-12-23T08:00:00Z',
-                    is_read: false,
+                    role: 'inbox',
+                    display_name: 'Inbox',
+                    selectable: true,
+                    unread_count: 2,
+                    total_count: 10,
+                  },
+                  {
+                    id: 'fld_trash',
+                    account_id: 'acc_1',
+                    role: 'trash',
+                    display_name: 'Trash',
+                    selectable: true,
+                    unread_count: 0,
+                    total_count: 0,
+                  },
+                ],
+              },
+            };
+          }
+          if (route === '/api/v1/mail/views') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    id: 'vip',
+                    kind: 'builtin',
+                    name: 'VIP',
+                    hidden: false,
+                    supports_overrides: false,
+                    unread_conversations: 1,
+                    unread_messages: 1,
+                  },
+                  {
+                    id: 'newsletters',
+                    kind: 'builtin',
+                    name: 'Newsletters',
+                    hidden: false,
+                    supports_overrides: true,
+                    unread_conversations: 0,
+                    unread_messages: 0,
+                  },
+                  {
+                    id: 'purchases',
+                    kind: 'builtin',
+                    name: 'Purchases',
+                    hidden: true,
+                    supports_overrides: true,
+                    unread_conversations: 0,
+                    unread_messages: 0,
+                  },
+                  {
+                    id: 'mrl_finance',
+                    kind: 'rule',
+                    name: 'Finance',
+                    hidden: false,
+                    supports_overrides: true,
+                    unread_conversations: 1,
+                    unread_messages: 1,
+                  },
+                ],
+              },
+            };
+          }
+          if (route === '/api/v1/mail/follow-ups/counts') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { due_count: 1, waiting_count: 0 },
+            };
+          }
+          if (route === '/api/v1/mail/snoozes/counts') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { conversation_count: 0, message_count: 0 },
+            };
+          }
+          if (route === '/api/v1/mail/vips') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { items: [], resolved_emails: ['ceo@example.test'] },
+            };
+          }
+          if (route === '/api/v1/mail/views/{id}/conversations') {
+            const viewId = opts?.params?.path?.id ?? '';
+            requestedViews.push(`grouped:${viewId}`);
+            if (viewId === 'vip') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: vipItems, has_more: false, next_cursor: null },
+              };
+            }
+            if (viewId === 'mrl_finance') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: [
+                    {
+                      id: 'thr_rule_1',
+                      account_id: 'acc_1',
+                      latest_message_id: 'msg_rule_1',
+                      subject: 'Q4 Invoice',
+                      snippet: 'Paid in full',
+                      latest_at: '2026-12-23T08:00:00Z',
+                      sort_at: '2026-12-23T08:00:00Z',
+                      is_read: false,
+                      is_flagged: false,
+                      is_pinned: false,
+                      has_attachments: false,
+                      message_count: 1,
+                      unread_count: 1,
+                    },
+                  ],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            return { response: new Response(null, { status: 404 }) };
+          }
+          if (route === '/api/v1/mail/views/{id}/messages') {
+            const viewId = opts?.params?.path?.id ?? '';
+            requestedViews.push(`flat:${viewId}`);
+            if (viewId === 'vip') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: [
+                    {
+                      id: 'msg_flat_vip',
+                      thread_id: 'thr_vip_summary',
+                      account_id: 'acc_1',
+                      folder_id: 'fld_inbox',
+                      etag: 'e_flat',
+                      uid: 11,
+                      subject: 'Flat VIP memo',
+                      snippet: 'Flat snippet',
+                      received_at: '2026-12-23T09:00:00Z',
+                      sort_at: '2026-12-23T09:00:00Z',
+                      size_bytes: 512,
+                      is_read: false,
+                      is_flagged: false,
+                      is_pinned: false,
+                      is_answered: false,
+                      is_draft: false,
+                      has_attachments: false,
+                      has_html: false,
+                      views: ['vip'],
+                    },
+                  ],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { items: [], has_more: false, next_cursor: null },
+            };
+          }
+          if (route === '/api/v1/mail/conversations') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    id: 'thr_from_additive_summary',
+                    account_id: 'acc_1',
+                    latest_message_id: 'msg_add_1',
+                    subject: 'Flight confirmation',
+                    snippet: 'Booked',
+                    latest_at: '2026-12-23T07:00:00Z',
+                    sort_at: '2026-12-23T07:00:00Z',
+                    is_read: true,
                     is_flagged: false,
                     is_pinned: false,
                     has_attachments: false,
                     message_count: 1,
-                    unread_count: 1,
+                    unread_count: 0,
+                    views: ['invites'],
                   },
-                ],
-                has_more: false,
-                next_cursor: null,
-              },
-            };
-          }
-          return { response: new Response(null, { status: 404 }) };
-        }
-        if (route === '/api/v1/mail/views/{id}/messages') {
-          const viewId = opts?.params?.path?.id ?? '';
-          requestedViews.push(`flat:${viewId}`);
-          if (viewId === 'vip') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                items: [
                   {
-                    id: 'msg_flat_vip',
-                    thread_id: 'thr_vip_summary',
+                    id: 'thr_from_detail',
                     account_id: 'acc_1',
-                    folder_id: 'fld_inbox',
-                    etag: 'e_flat',
-                    uid: 11,
-                    subject: 'Flat VIP memo',
-                    snippet: 'Flat snippet',
-                    received_at: '2026-12-23T09:00:00Z',
-                    sort_at: '2026-12-23T09:00:00Z',
-                    size_bytes: 512,
-                    is_read: false,
-                    is_flagged: false,
-                    is_pinned: false,
-                    is_answered: false,
-                    is_draft: false,
-                    has_attachments: false,
-                    has_html: false,
-                    views: ['vip'],
-                  },
-                ],
-                has_more: false,
-                next_cursor: null,
-              },
-            };
-          }
-          return { response: new Response(null, { status: 200 }), data: { items: [], has_more: false, next_cursor: null } };
-        }
-        if (route === '/api/v1/mail/conversations') {
-          return {
-            response: new Response(null, { status: 200 }),
-            data: {
-              items: [
-                {
-                  id: 'thr_from_additive_summary',
-                  account_id: 'acc_1',
-                  latest_message_id: 'msg_add_1',
-                  subject: 'Flight confirmation',
-                  snippet: 'Booked',
-                  latest_at: '2026-12-23T07:00:00Z',
-                  sort_at: '2026-12-23T07:00:00Z',
-                  is_read: true,
-                  is_flagged: false,
-                  is_pinned: false,
-                  has_attachments: false,
-                  message_count: 1,
-                  unread_count: 0,
-                  views: ['invites'],
-                },
-                {
-                  id: 'thr_from_detail',
-                  account_id: 'acc_1',
-                  latest_message_id: 'msg_detail_1',
-                  subject: 'Order shipped',
-                  snippet: 'Tracking #123',
-                  latest_at: '2026-12-23T06:00:00Z',
-                  sort_at: '2026-12-23T06:00:00Z',
-                  is_read: true,
-                  is_flagged: false,
-                  is_pinned: false,
-                  has_attachments: false,
-                  message_count: 1,
-                  unread_count: 0,
-                },
-              ],
-              has_more: false,
-              next_cursor: null,
-            },
-          };
-        }
-        if (route === '/api/v1/mail/conversations/{id}') {
-          const id = opts?.params?.path?.id ?? '';
-          if (id === 'thr_from_detail') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                id: 'thr_from_detail',
-                account_id: 'acc_1',
-                subject: 'Order shipped',
-                views: ['purchases'],
-                messages: [
-                  {
-                    id: 'msg_detail_1',
-                    thread_id: 'thr_from_detail',
-                    account_id: 'acc_1',
-                    folder_id: 'fld_inbox',
-                    etag: 'e_det',
-                    uid: 21,
+                    latest_message_id: 'msg_detail_1',
                     subject: 'Order shipped',
                     snippet: 'Tracking #123',
-                    received_at: '2026-12-23T06:00:00Z',
+                    latest_at: '2026-12-23T06:00:00Z',
                     sort_at: '2026-12-23T06:00:00Z',
-                    size_bytes: 512,
                     is_read: true,
                     is_flagged: false,
                     is_pinned: false,
-                    is_answered: false,
-                    is_draft: false,
                     has_attachments: false,
-                    has_html: false,
-                    copy_ids: ['msg_detail_1'],
-                    is_sent: false,
-                    views: ['purchases'],
+                    message_count: 1,
+                    unread_count: 0,
                   },
                 ],
+                has_more: false,
+                next_cursor: null,
               },
             };
           }
-          // Transient 503 on thr_from_additive_summary ensures detail_json stays null,
-          // proving readCachedMailListPage reads mail_cached_conversation_views from
-          // additive summary.views alone without needing detail_json.
-          return { response: new Response(null, { status: 503 }) };
-        }
-        if (route === '/api/v1/mail/messages/{id}') {
-          const id = opts?.params?.path?.id ?? '';
-          if (id === 'msg_detail_1') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                id: 'msg_detail_1',
-                thread_id: 'thr_from_detail',
-                account_id: 'acc_1',
-                folder_id: 'fld_inbox',
-                etag: 'e_det',
-                uid: 21,
-                subject: 'Order shipped',
-                snippet: 'Tracking #123',
-                text_body: 'Tracking #123',
-                received_at: '2026-12-23T06:00:00Z',
-                size_bytes: 512,
-                is_read: true,
-                is_flagged: false,
-                is_pinned: false,
-                is_answered: false,
-                is_draft: false,
-                has_attachments: false,
-                has_html: false,
-                views: ['purchases'],
-              },
-            };
+          if (route === '/api/v1/mail/conversations/{id}') {
+            const id = opts?.params?.path?.id ?? '';
+            if (id === 'thr_from_detail') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  id: 'thr_from_detail',
+                  account_id: 'acc_1',
+                  subject: 'Order shipped',
+                  views: ['purchases'],
+                  messages: [
+                    {
+                      id: 'msg_detail_1',
+                      thread_id: 'thr_from_detail',
+                      account_id: 'acc_1',
+                      folder_id: 'fld_inbox',
+                      etag: 'e_det',
+                      uid: 21,
+                      subject: 'Order shipped',
+                      snippet: 'Tracking #123',
+                      received_at: '2026-12-23T06:00:00Z',
+                      sort_at: '2026-12-23T06:00:00Z',
+                      size_bytes: 512,
+                      is_read: true,
+                      is_flagged: false,
+                      is_pinned: false,
+                      is_answered: false,
+                      is_draft: false,
+                      has_attachments: false,
+                      has_html: false,
+                      copy_ids: ['msg_detail_1'],
+                      is_sent: false,
+                      views: ['purchases'],
+                    },
+                  ],
+                },
+              };
+            }
+            // Transient 503 on thr_from_additive_summary ensures detail_json stays null,
+            // proving readCachedMailListPage reads mail_cached_conversation_views from
+            // additive summary.views alone without needing detail_json.
+            return { response: new Response(null, { status: 503 }) };
           }
-          return { response: new Response(null, { status: 503 }) };
-        }
-        return { response: new Response(null, { status: 404 }) };
-      }),
+          if (route === '/api/v1/mail/messages/{id}') {
+            const id = opts?.params?.path?.id ?? '';
+            if (id === 'msg_detail_1') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  id: 'msg_detail_1',
+                  thread_id: 'thr_from_detail',
+                  account_id: 'acc_1',
+                  folder_id: 'fld_inbox',
+                  etag: 'e_det',
+                  uid: 21,
+                  subject: 'Order shipped',
+                  snippet: 'Tracking #123',
+                  text_body: 'Tracking #123',
+                  received_at: '2026-12-23T06:00:00Z',
+                  size_bytes: 512,
+                  is_read: true,
+                  is_flagged: false,
+                  is_pinned: false,
+                  is_answered: false,
+                  is_draft: false,
+                  has_attachments: false,
+                  has_html: false,
+                  views: ['purchases'],
+                },
+              };
+            }
+            return { response: new Response(null, { status: 503 }) };
+          }
+          return { response: new Response(null, { status: 404 }) };
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     try {
@@ -3983,7 +4527,9 @@ describe('Mail Views join-table population and prefetch (#1402)', () => {
         grouping: true,
       });
       expect(additivePage.items.map((i) => i.id)).toEqual(['thr_from_additive_summary']);
-      expect((await getCachedMailConversation(store, 'thr_from_additive_summary'))?.detail).toBeNull();
+      expect(
+        (await getCachedMailConversation(store, 'thr_from_additive_summary'))?.detail,
+      ).toBeNull();
 
       // Detail hydration also populates both mail_cached_conversation_views and mail_cached_message_views!
       const detailViewPage = await readCachedMailListPage(store, {

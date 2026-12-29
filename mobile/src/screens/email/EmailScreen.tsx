@@ -22,12 +22,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react';
-import {
-  Platform,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 
 import {
   CALENDARS_QUERY_KEY,
@@ -83,11 +78,7 @@ import {
   showToast,
   showTrashToast,
 } from '@/surfaces';
-import {
-  MOBILE_CAPABILITIES,
-  hasCapability,
-  type CapabilitySource,
-} from '@/auth/capabilities';
+import { MOBILE_CAPABILITIES, hasCapability, type CapabilitySource } from '@/auth/capabilities';
 import { useTheme } from '@/theme';
 
 import { APPEARANCE_PREFERENCES_QUERY_KEY } from '../settings/appearance-sync';
@@ -206,8 +197,10 @@ const LazyCalendarCreateEventSheet = React.lazy(async () => {
     const mod = await import('@/screens/calendar/CalendarCreateEventSheet');
     return { default: mod.CalendarCreateEventSheet };
   } catch {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const mod = require('@/screens/calendar/CalendarCreateEventSheet') as typeof import('@/screens/calendar/CalendarCreateEventSheet');
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const mod =
+      require('@/screens/calendar/CalendarCreateEventSheet') as typeof import('@/screens/calendar/CalendarCreateEventSheet');
+    /* eslint-enable @typescript-eslint/no-require-imports */
     return { default: mod.CalendarCreateEventSheet };
   }
 });
@@ -265,13 +258,9 @@ function EmailScreenInner({
   const apiClient =
     explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined
-      ? explicitQueueEngine
-      : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
   const cacheStore =
-    explicitCacheStore !== undefined
-      ? explicitCacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
   const isOffline =
     explicitIsOffline !== undefined
       ? explicitIsOffline
@@ -436,11 +425,7 @@ function EmailScreenInner({
     () => (queueEngine ? queueEngine.getSnapshot() : EMPTY_QUEUE_SNAPSHOT),
     [queueEngine],
   );
-  const queueSnapshot = useSyncExternalStore(
-    subscribeQueue,
-    getQueueSnapshot,
-    getQueueSnapshot,
-  );
+  const queueSnapshot = useSyncExternalStore(subscribeQueue, getQueueSnapshot, getQueueSnapshot);
   const waitingToSendItems = useMemo(
     () => extractWaitingToSendItems(queueSnapshot.items, now?.getTime()),
     [queueSnapshot.items, now],
@@ -919,10 +904,7 @@ function EmailScreenInner({
     return { kind: rawSelectionKind };
   }, [rawSelectionId, rawSelectionKind]);
 
-  const selectionKey = useMemo(
-    () => serializeMailSelection(activeSelection),
-    [activeSelection],
-  );
+  const selectionKey = useMemo(() => serializeMailSelection(activeSelection), [activeSelection]);
 
   const isStandardListSelection =
     activeSelection.kind === 'folder' ||
@@ -1117,11 +1099,7 @@ function EmailScreenInner({
   );
 
   const setSelectedIds = useCallback(
-    (
-      updater:
-        | ReadonlySet<string>
-        | ((prev: ReadonlySet<string>) => ReadonlySet<string>),
-    ) => {
+    (updater: ReadonlySet<string> | ((prev: ReadonlySet<string>) => ReadonlySet<string>)) => {
       setScopedSelectedIds((prev) => {
         const base = prev.scopeKey === scopeKey ? prev.ids : new Set<string>();
         const next = typeof updater === 'function' ? updater(base) : updater;
@@ -1132,11 +1110,7 @@ function EmailScreenInner({
   );
 
   const setOptimisticRemovedIds = useCallback(
-    (
-      updater:
-        | ReadonlySet<string>
-        | ((prev: ReadonlySet<string>) => ReadonlySet<string>),
-    ) => {
+    (updater: ReadonlySet<string> | ((prev: ReadonlySet<string>) => ReadonlySet<string>)) => {
       setScopedOptimisticRemoved((prev) => {
         const base = prev.scopeKey === scopeKey ? prev.ids : new Set<string>();
         const next = typeof updater === 'function' ? updater(base) : updater;
@@ -1212,9 +1186,7 @@ function EmailScreenInner({
 
   const ownMailAddressesKey = useMemo(
     () =>
-      [...buildOwnMailAddressSet(accounts, [mobileRuntime?.userProfile?.email])]
-        .sort()
-        .join('\0'),
+      [...buildOwnMailAddressSet(accounts, [mobileRuntime?.userProfile?.email])].sort().join('\0'),
     [accounts, mobileRuntime?.userProfile?.email],
   );
   const ownMailAddresses = useMemo<ReadonlySet<string>>(
@@ -1224,9 +1196,7 @@ function EmailScreenInner({
 
   const senderPhotoBatchKey = useMemo(
     () =>
-      buildSenderPhotoBatchKey(
-        buildSenderPhotoTargetsForMailItems(visibleItems, ownMailAddresses),
-      ),
+      buildSenderPhotoBatchKey(buildSenderPhotoTargetsForMailItems(visibleItems, ownMailAddresses)),
     [ownMailAddresses, visibleItems],
   );
 
@@ -1353,12 +1323,7 @@ function EmailScreenInner({
       const targetIds = targets.map((t) => t.id);
 
       // Require ConfirmSheet confirmation before executing permanent delete (single or bulk).
-      if (
-        actionKind === 'delete' &&
-        !extra?.skipDeleteConfirm &&
-        !isOffline &&
-        apiClient
-      ) {
+      if (actionKind === 'delete' && !extra?.skipDeleteConfirm && !isOffline && apiClient) {
         setPermanentDeletePrompt({
           targets,
           extra,
@@ -1395,8 +1360,7 @@ function EmailScreenInner({
       // For permanent delete in a grouped Trash/Spam folder, send conversation_ids +
       // folder_id (matching Web) so the server atomically removes every message in
       // that folder without failing when other messages of the thread live elsewhere.
-      const scopeFolderId =
-        activeSelection.kind === 'folder' ? activeSelection.id : undefined;
+      const scopeFolderId = activeSelection.kind === 'folder' ? activeSelection.id : undefined;
       const deleteConversationIdSet = new Set<string>();
       const resolvedMessageIdSet = new Set<string>();
       for (const target of targets) {
@@ -1448,13 +1412,10 @@ function EmailScreenInner({
       const result = await executeMailTriageAction({
         actionKind,
         messageIds,
-        ...(conversationIds.length > 0
-          ? { conversationIds, folderId: scopeFolderId }
-          : {}),
+        ...(conversationIds.length > 0 ? { conversationIds, folderId: scopeFolderId } : {}),
         destinationFolderId: extra?.destinationFolderId,
         wakeAt: extra?.wakeAt,
-        displayLabel:
-          targets.length === 1 ? targets[0]!.subject : `${targets.length} messages`,
+        displayLabel: targets.length === 1 ? targets[0]!.subject : `${targets.length} messages`,
         isOffline,
         queueEngine,
         apiClient,
@@ -1565,8 +1526,7 @@ function EmailScreenInner({
         const undoRes = await executeMailTriageAction({
           actionKind: undoKind,
           messageIds,
-          displayLabel:
-            targets.length === 1 ? targets[0]!.subject : `${targets.length} messages`,
+          displayLabel: targets.length === 1 ? targets[0]!.subject : `${targets.length} messages`,
           isOffline: false,
           queueEngine: null,
           apiClient: liveApiClient,
@@ -1579,8 +1539,7 @@ function EmailScreenInner({
         void queryClient.invalidateQueries({ queryKey: MAIL_QUERY_KEYS.root });
       };
 
-      const singularLabel =
-        targets[0]?.mode === 'grouped' ? 'conversation' : 'message';
+      const singularLabel = targets[0]?.mode === 'grouped' ? 'conversation' : 'message';
       const toastId = `mail-triage-${actionKind}-${targetIds.join(',')}`;
 
       if (!extra?.suppressToast) {
@@ -1998,7 +1957,15 @@ function EmailScreenInner({
         showToast({ message: 'Could not update Mail VIP.', tone: 'error' });
       }
     },
-    [apiClient, findVipIdForEmail, isOffline, ownMailAddresses, queryClient, setSelectedIds, vipEmails],
+    [
+      apiClient,
+      findVipIdForEmail,
+      isOffline,
+      ownMailAddresses,
+      queryClient,
+      setSelectedIds,
+      vipEmails,
+    ],
   );
 
   const handleSinglePrint = useCallback(
@@ -2166,8 +2133,7 @@ function EmailScreenInner({
       const createRecord = item.localDraftId
         ? queueSnapshot.items.find(
             (r) =>
-              r.action === MAIL_PENDING_ACTIONS.DRAFT_CREATE &&
-              r.entityId === item.localDraftId,
+              r.action === MAIL_PENDING_ACTIONS.DRAFT_CREATE && r.entityId === item.localDraftId,
           )
         : undefined;
       const sendPayload =
@@ -2540,9 +2506,7 @@ function EmailScreenInner({
       onRefresh={onRefresh}
       refreshControlTestID="email-refresh-control"
       now={now}
-      weekStart={
-        prefsQuery.data?.calendar_week_start === 'monday' ? 'monday' : 'sunday'
-      }
+      weekStart={prefsQuery.data?.calendar_week_start === 'monday' ? 'monday' : 'sunday'}
       timeZone={prefsQuery.data?.calendar_timezone || undefined}
       onLoadMore={handleLoadMore}
       onSelectItem={handleSelectItem}
@@ -2581,9 +2545,7 @@ function EmailScreenInner({
   const emptyDetail = (
     <View testID="email-empty-detail" style={[styles.emptyDetail, { padding: spacing.xxl }]}>
       <Mail size={26} color={colors.textMuted} strokeWidth={1.6} />
-      <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-        Select a message
-      </Text>
+      <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>Select a message</Text>
       <Text style={[typography.secondary, styles.emptyCopy, { color: colors.textSecondary }]}>
         Choose an item from the list to read it.
       </Text>
@@ -2598,84 +2560,84 @@ function EmailScreenInner({
   const hasActiveDetail = Boolean(selectedItem || explicitDetailTarget);
   const isPhoneLayout = layout.isPhone || layout.windowWidth < 768;
 
-  const detailPane = selectedItem
-    ? renderDetailPane
-      ? renderDetailPane(selectedItem)
-      : (
-          <EmailThreadView
-            mode={selectedItem.mode}
-            threadId={selectedItem.threadId}
-            messageId={selectedItem.latestMessageId}
-            item={selectedItem}
-            senderPhotos={safeSenderPhotos}
-            folderId={activeSelection.kind === 'folder' ? activeSelection.id : undefined}
-            folderRole={activeFolderRole}
-            accounts={accounts}
-            folders={folders}
-            views={views}
-            mailInviteCalendarId={prefsQuery.data?.mail_invite_calendar_id ?? null}
-            calendarDefaultId={prefsQuery.data?.calendar_default_id ?? null}
-            dateTimePrefs={dateTimePrefs}
-            markReadDelay={syncedPrefs.markReadDelay}
-            registerPhoneBottomBar={detailOpen && isPhoneLayout}
-            apiClient={apiClient}
-            queueEngine={queueEngine}
-            cacheStore={cacheStore}
-            instanceUrl={instanceUrl}
-            capabilities={capabilities}
-            isOffline={isOffline}
-            onTriageAction={(actionKind, extra) => {
-              const target =
-                extra?.messageIds && extra.messageIds.length > 0
-                  ? { ...selectedItem, messageIds: extra.messageIds }
-                  : selectedItem;
-              return applyTriageToItems([target], actionKind, extra).then(() => undefined);
-            }}
-            onApplyViewOverride={(viewId, action, msgIds) =>
-              handleApplyViewOverride(viewId, action, msgIds)
-            }
-            onPrint={onPrint}
-            onOpenExternalUrl={openWebBrowser}
-            now={now}
-          />
-        )
-    : explicitDetailTarget
-      ? (
-          <EmailThreadView
-            mode={explicitDetailTarget.mode}
-            threadId={explicitDetailTarget.threadId}
-            messageId={explicitDetailTarget.messageId}
-            senderPhotos={safeSenderPhotos}
-            folderId={activeSelection.kind === 'folder' ? activeSelection.id : undefined}
-            folderRole={activeFolderRole}
-            accounts={accounts}
-            folders={folders}
-            views={views}
-            mailInviteCalendarId={prefsQuery.data?.mail_invite_calendar_id ?? null}
-            calendarDefaultId={prefsQuery.data?.calendar_default_id ?? null}
-            dateTimePrefs={dateTimePrefs}
-            markReadDelay={syncedPrefs.markReadDelay}
-            registerPhoneBottomBar={detailOpen && isPhoneLayout}
-            apiClient={apiClient}
-            queueEngine={queueEngine}
-            cacheStore={cacheStore}
-            instanceUrl={instanceUrl}
-            capabilities={capabilities}
-            isOffline={isOffline}
-            onClose={() => {
-              setExplicitDetailTarget(null);
-              if (isPhoneLayout) {
-                setDetailOpen(false);
-              }
-            }}
-            onApplyViewOverride={(viewId, action, msgIds) =>
-              handleApplyViewOverride(viewId, action, msgIds)
-            }
-            onOpenExternalUrl={openWebBrowser}
-            now={now}
-          />
-        )
-      : emptyDetail;
+  const detailPane = selectedItem ? (
+    renderDetailPane ? (
+      renderDetailPane(selectedItem)
+    ) : (
+      <EmailThreadView
+        mode={selectedItem.mode}
+        threadId={selectedItem.threadId}
+        messageId={selectedItem.latestMessageId}
+        item={selectedItem}
+        senderPhotos={safeSenderPhotos}
+        folderId={activeSelection.kind === 'folder' ? activeSelection.id : undefined}
+        folderRole={activeFolderRole}
+        accounts={accounts}
+        folders={folders}
+        views={views}
+        mailInviteCalendarId={prefsQuery.data?.mail_invite_calendar_id ?? null}
+        calendarDefaultId={prefsQuery.data?.calendar_default_id ?? null}
+        dateTimePrefs={dateTimePrefs}
+        markReadDelay={syncedPrefs.markReadDelay}
+        registerPhoneBottomBar={detailOpen && isPhoneLayout}
+        apiClient={apiClient}
+        queueEngine={queueEngine}
+        cacheStore={cacheStore}
+        instanceUrl={instanceUrl}
+        capabilities={capabilities}
+        isOffline={isOffline}
+        onTriageAction={(actionKind, extra) => {
+          const target =
+            extra?.messageIds && extra.messageIds.length > 0
+              ? { ...selectedItem, messageIds: extra.messageIds }
+              : selectedItem;
+          return applyTriageToItems([target], actionKind, extra).then(() => undefined);
+        }}
+        onApplyViewOverride={(viewId, action, msgIds) =>
+          handleApplyViewOverride(viewId, action, msgIds)
+        }
+        onPrint={onPrint}
+        onOpenExternalUrl={openWebBrowser}
+        now={now}
+      />
+    )
+  ) : explicitDetailTarget ? (
+    <EmailThreadView
+      mode={explicitDetailTarget.mode}
+      threadId={explicitDetailTarget.threadId}
+      messageId={explicitDetailTarget.messageId}
+      senderPhotos={safeSenderPhotos}
+      folderId={activeSelection.kind === 'folder' ? activeSelection.id : undefined}
+      folderRole={activeFolderRole}
+      accounts={accounts}
+      folders={folders}
+      views={views}
+      mailInviteCalendarId={prefsQuery.data?.mail_invite_calendar_id ?? null}
+      calendarDefaultId={prefsQuery.data?.calendar_default_id ?? null}
+      dateTimePrefs={dateTimePrefs}
+      markReadDelay={syncedPrefs.markReadDelay}
+      registerPhoneBottomBar={detailOpen && isPhoneLayout}
+      apiClient={apiClient}
+      queueEngine={queueEngine}
+      cacheStore={cacheStore}
+      instanceUrl={instanceUrl}
+      capabilities={capabilities}
+      isOffline={isOffline}
+      onClose={() => {
+        setExplicitDetailTarget(null);
+        if (isPhoneLayout) {
+          setDetailOpen(false);
+        }
+      }}
+      onApplyViewOverride={(viewId, action, msgIds) =>
+        handleApplyViewOverride(viewId, action, msgIds)
+      }
+      onOpenExternalUrl={openWebBrowser}
+      now={now}
+    />
+  ) : (
+    emptyDetail
+  );
 
   const archiveAccountNames = useMemo(() => {
     if (!createArchivePrompt) {
@@ -2694,10 +2656,7 @@ function EmailScreenInner({
       return { title: 'Delete permanently?', message: '' };
     }
     const count = permanentDeletePrompt.targets.length;
-    const noun =
-      permanentDeletePrompt.targets[0]?.mode === 'grouped'
-        ? 'conversation'
-        : 'message';
+    const noun = permanentDeletePrompt.targets[0]?.mode === 'grouped' ? 'conversation' : 'message';
     if (count === 1) {
       return {
         title: `Delete ${noun} permanently?`,

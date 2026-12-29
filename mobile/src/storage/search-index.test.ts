@@ -59,10 +59,7 @@ import {
   upsertTaskSearchItems,
   upsertTasksFromResources,
 } from './index';
-import {
-  createNodeSqliteDriver,
-  createNodeStorageFilesystem,
-} from './node-sqlite-adapter';
+import { createNodeSqliteDriver, createNodeStorageFilesystem } from './node-sqlite-adapter';
 import type { StorageRootPaths } from './paths';
 
 describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () => {
@@ -317,10 +314,14 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
 
       // Filters narrow results accurately.
       expect(
-        (await searchMailOffline(store, 'studio-nord', { unreadOnly: true })).map((h) => h.messageId),
+        (await searchMailOffline(store, 'studio-nord', { unreadOnly: true })).map(
+          (h) => h.messageId,
+        ),
       ).toEqual(['msg_cafe']);
       expect(
-        (await searchMailOffline(store, 'studio-nord', { starredOnly: true })).map((h) => h.messageId),
+        (await searchMailOffline(store, 'studio-nord', { starredOnly: true })).map(
+          (h) => h.messageId,
+        ),
       ).toEqual(['msg_cafe']);
       expect(
         (await searchMailOffline(store, 'studio-nord', { hasAttachmentsOnly: true })).map(
@@ -1403,7 +1404,8 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
           wall_start: '2024-02-29',
           wall_end: '2024-03-01',
           recurring: true,
-          icalendar: 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nRRULE:FREQ=YEARLY\r\nEND:VEVENT\r\nEND:VCALENDAR',
+          icalendar:
+            'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nRRULE:FREQ=YEARLY\r\nEND:VEVENT\r\nEND:VCALENDAR',
           etag: '"evt_yearly_ical-1"',
         },
       ]);
@@ -1771,21 +1773,21 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
       expect(
         (await searchTasksOffline(store, 'cafe', { today })).map((h) => h.taskId).sort(),
       ).toEqual(['tsk_due_today_high', 'tsk_sub_1']);
-      expect(
-        (await searchTasksOffline(store, 'resume', { today })).map((h) => h.taskId),
-      ).toEqual(['tsk_due_today_high']);
+      expect((await searchTasksOffline(store, 'resume', { today })).map((h) => h.taskId)).toEqual([
+        'tsk_due_today_high',
+      ]);
       expect(
         (await searchTasksOffline(store, 'renee muller', { today })).map((h) => h.taskId),
       ).toEqual(['tsk_due_today_high']);
-      expect(
-        (await searchTasksOffline(store, 'T-7', { today })).map((h) => h.taskId),
-      ).toEqual(['tsk_due_today_high']);
-      expect(
-        (await searchTasksOffline(store, 'T-07', { today })).map((h) => h.taskId),
-      ).toEqual(['tsk_due_today_high']);
-      expect(
-        (await searchTasksOffline(store, 'T-12', { today })).map((h) => h.taskId),
-      ).toEqual(['tsk_done_plain']);
+      expect((await searchTasksOffline(store, 'T-7', { today })).map((h) => h.taskId)).toEqual([
+        'tsk_due_today_high',
+      ]);
+      expect((await searchTasksOffline(store, 'T-07', { today })).map((h) => h.taskId)).toEqual([
+        'tsk_due_today_high',
+      ]);
+      expect((await searchTasksOffline(store, 'T-12', { today })).map((h) => h.taskId)).toEqual([
+        'tsk_done_plain',
+      ]);
 
       // Ordinary bare numbers ("7") or "t" must NOT match `task_ref` unless explicitly queried as `T-7`
       // (or actually present in title/tags/description/waiting_on).
@@ -1801,18 +1803,16 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
           tags: ['home'],
         },
       ]);
-      expect(
-        (await searchTasksOffline(store, '9', { today })).map((h) => h.taskId),
-      ).toEqual([]);
-      expect(
-        (await searchTasksOffline(store, 't', { today })).map((h) => h.taskId),
-      ).not.toContain('tsk_ref_guard');
-      expect(
-        (await searchTasksOffline(store, 'T-9', { today })).map((h) => h.taskId),
-      ).toEqual(['tsk_ref_guard']);
-      expect(
-        (await searchTasksOffline(store, 'T-09', { today })).map((h) => h.taskId),
-      ).toEqual(['tsk_ref_guard']);
+      expect((await searchTasksOffline(store, '9', { today })).map((h) => h.taskId)).toEqual([]);
+      expect((await searchTasksOffline(store, 't', { today })).map((h) => h.taskId)).not.toContain(
+        'tsk_ref_guard',
+      );
+      expect((await searchTasksOffline(store, 'T-9', { today })).map((h) => h.taskId)).toEqual([
+        'tsk_ref_guard',
+      ]);
+      expect((await searchTasksOffline(store, 'T-09', { today })).map((h) => h.taskId)).toEqual([
+        'tsk_ref_guard',
+      ]);
       await evictTaskSearchItems(store, ['tsk_ref_guard']);
 
       // Subtask inherited parentTitle and column metadata.
@@ -1901,10 +1901,10 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
           priority: 'high',
         },
       ]);
-      expect((await searchTasksOffline(store, 'resume', { today }))).toEqual([]);
-      expect((await searchTasksOffline(store, 'checklist', { today })).map((h) => h.taskId)).toEqual([
-        'tsk_due_today_high',
-      ]);
+      expect(await searchTasksOffline(store, 'resume', { today })).toEqual([]);
+      expect(
+        (await searchTasksOffline(store, 'checklist', { today })).map((h) => h.taskId),
+      ).toEqual(['tsk_due_today_high']);
 
       // Explicit eviction by taskId and by columnId.
       expect(await evictTaskSearchItems(store, ['tsk_sub_1'])).toBe(1);
@@ -2250,7 +2250,8 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
           noteFolderId: 'fld_notes',
           pinned: true,
           tags: ['sailing/rigging', 'ops'],
-          content: '# Harbor Maintenance\nInspect the keel bolts and bilge pump before spring launch.',
+          content:
+            '# Harbor Maintenance\nInspect the keel bolts and bilge pump before spring launch.',
           etag: '"nt-1"',
           modifiedAt: '2026-12-20T10:00:00Z',
         },

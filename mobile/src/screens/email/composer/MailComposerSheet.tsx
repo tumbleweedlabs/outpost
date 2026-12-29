@@ -42,11 +42,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 
 import type { CalendarResource, MailDraftCalendarInvite } from '../../../calendar-primitives';
 import { useResponsiveLayout } from '../../../layout';
-import {
-  DEFAULT_BLOCKED_CSP,
-  MailHtmlReader,
-  prepareMailHtmlDocument,
-} from '../../../mail';
+import { DEFAULT_BLOCKED_CSP, MailHtmlReader, prepareMailHtmlDocument } from '../../../mail';
 import {
   ComposerEngineEditor,
   ComposerToolbar,
@@ -65,10 +61,7 @@ import {
 } from '../../../surfaces';
 import { useTheme } from '../../../theme';
 import { formatByteSize } from './attachment-manager';
-import {
-  formatFollowUpSpecLabel,
-  type FollowUpSuggestion,
-} from './follow-up-detector';
+import { formatFollowUpSpecLabel, type FollowUpSuggestion } from './follow-up-detector';
 import { htmlToPlainText } from './html-text';
 import { InviteStrip } from './InviteStrip';
 import { RecipientField } from './RecipientField';
@@ -94,10 +87,7 @@ function writeSV<T>(shared: SharedValue<T>, next: T): void {
   shared.value = next;
 }
 
-function shouldMinimizeComposerOnRelease(
-  translationY: number,
-  velocityY: number,
-): boolean {
+function shouldMinimizeComposerOnRelease(translationY: number, velocityY: number): boolean {
   'worklet';
   if (translationY <= 0) {
     return false;
@@ -229,9 +219,7 @@ export function MailComposerSheet({
   const { theme } = useTheme();
   const { colors, radii, shadows, typography } = theme;
 
-  const [showCcBcc, setShowCcBcc] = useState(
-    draft.cc.length > 0 || draft.bcc.length > 0,
-  );
+  const [showCcBcc, setShowCcBcc] = useState(draft.cc.length > 0 || draft.bcc.length > 0);
   const [quoteExpanded, setQuoteExpanded] = useState(false);
   const [toolbarState, setToolbarState] = useState<ComposerToolbarState>(
     INITIAL_COMPOSER_TOOLBAR_STATE,
@@ -578,102 +566,95 @@ export function MailComposerSheet({
             />
           </View>
           <View style={styles.headerRow}>
-          <Pressable
-            testID="composer-close-button"
-            onPress={onClose}
-            accessibilityRole="button"
-            accessibilityLabel="Close composer"
-            style={styles.headerIconBtn}
-          >
-            <X size={20} color={colors.textPrimary} strokeWidth={2} />
-          </Pressable>
-
-          <View style={styles.headerTitleCluster}>
-            <Text
-              numberOfLines={1}
-              style={[typography.heading, { color: colors.textPrimary }]}
+            <Pressable
+              testID="composer-close-button"
+              onPress={onClose}
+              accessibilityRole="button"
+              accessibilityLabel="Close composer"
+              style={styles.headerIconBtn}
             >
-              {draft.mode === 'reply' || draft.mode === 'reply_all'
-                ? 'Reply'
-                : draft.mode === 'forward'
-                  ? 'Forward'
-                  : 'New message'}
-            </Text>
-            {saveStatusText ? (
-              <Text
-                testID="composer-save-status"
-                style={[typography.caption, { color: colors.textMuted }]}
-              >
-                {saveStatusText}
+              <X size={20} color={colors.textPrimary} strokeWidth={2} />
+            </Pressable>
+
+            <View style={styles.headerTitleCluster}>
+              <Text numberOfLines={1} style={[typography.heading, { color: colors.textPrimary }]}>
+                {draft.mode === 'reply' || draft.mode === 'reply_all'
+                  ? 'Reply'
+                  : draft.mode === 'forward'
+                    ? 'Forward'
+                    : 'New message'}
               </Text>
-            ) : null}
-          </View>
+              {saveStatusText ? (
+                <Text
+                  testID="composer-save-status"
+                  style={[typography.caption, { color: colors.textMuted }]}
+                >
+                  {saveStatusText}
+                </Text>
+              ) : null}
+            </View>
 
-          <View style={styles.headerActions}>
-            <Pressable
-              testID="composer-minimize-button"
-              onPress={onMinimize}
-              accessibilityRole="button"
-              accessibilityLabel="Minimize draft"
-              style={styles.headerIconBtn}
-            >
-              <Minimize2 size={18} color={colors.textSecondary} strokeWidth={2} />
-            </Pressable>
+            <View style={styles.headerActions}>
+              <Pressable
+                testID="composer-minimize-button"
+                onPress={onMinimize}
+                accessibilityRole="button"
+                accessibilityLabel="Minimize draft"
+                style={styles.headerIconBtn}
+              >
+                <Minimize2 size={18} color={colors.textSecondary} strokeWidth={2} />
+              </Pressable>
 
-            <Pressable
-              testID="composer-discard-button"
-              onPress={onDiscard}
-              accessibilityRole="button"
-              accessibilityLabel="Discard draft"
-              style={styles.headerIconBtn}
-            >
-              <Trash2 size={18} color={colors.textSecondary} strokeWidth={2} />
-            </Pressable>
+              <Pressable
+                testID="composer-discard-button"
+                onPress={onDiscard}
+                accessibilityRole="button"
+                accessibilityLabel="Discard draft"
+                style={styles.headerIconBtn}
+              >
+                <Trash2 size={18} color={colors.textSecondary} strokeWidth={2} />
+              </Pressable>
 
-            <Pressable
-              testID="composer-schedule-button"
-              onPress={onOpenSchedulePicker}
-              disabled={!canSend}
-              accessibilityRole="button"
-              accessibilityLabel="Send later"
-              style={[styles.headerIconBtn, !canSend && styles.disabledBtn]}
-            >
-              <Clock size={18} color={colors.textPrimary} strokeWidth={2} />
-            </Pressable>
+              <Pressable
+                testID="composer-schedule-button"
+                onPress={onOpenSchedulePicker}
+                disabled={!canSend}
+                accessibilityRole="button"
+                accessibilityLabel="Send later"
+                style={[styles.headerIconBtn, !canSend && styles.disabledBtn]}
+              >
+                <Clock size={18} color={colors.textPrimary} strokeWidth={2} />
+              </Pressable>
 
-            <Pressable
-              testID="composer-send-button"
-              onPress={onPressSend}
-              disabled={!canSend}
-              accessibilityRole="button"
-              accessibilityLabel={isOffline ? 'Queue send' : 'Send'}
-              style={[
-                styles.sendButton,
-                {
-                  backgroundColor: canSend ? colors.accent : colors.bgSubtle,
-                  borderRadius: radii.pill,
-                },
-              ]}
-            >
-              <Send
-                size={15}
-                color={canSend ? '#FFFFFF' : colors.textMuted}
-                strokeWidth={2.1}
-              />
-              <Text
+              <Pressable
+                testID="composer-send-button"
+                onPress={onPressSend}
+                disabled={!canSend}
+                accessibilityRole="button"
+                accessibilityLabel={isOffline ? 'Queue send' : 'Send'}
                 style={[
-                  typography.caption,
+                  styles.sendButton,
                   {
-                    color: canSend ? '#FFFFFF' : colors.textMuted,
-                    fontWeight: '700',
+                    backgroundColor: canSend ? colors.accent : colors.bgSubtle,
+                    borderRadius: radii.pill,
                   },
                 ]}
               >
-                {sending ? 'Sending…' : isOffline ? 'Queue' : 'Send'}
-              </Text>
-            </Pressable>
+                <Send size={15} color={canSend ? '#FFFFFF' : colors.textMuted} strokeWidth={2.1} />
+                <Text
+                  style={[
+                    typography.caption,
+                    {
+                      color: canSend ? '#FFFFFF' : colors.textMuted,
+                      fontWeight: '700',
+                    },
+                  ]}
+                >
+                  {sending ? 'Sending…' : isOffline ? 'Queue' : 'Send'}
+                </Text>
+              </Pressable>
+            </View>
           </View>
-        </View>
         </View>
       </GestureDetector>
 
@@ -681,10 +662,7 @@ export function MailComposerSheet({
       <ScrollView
         testID="composer-scroll"
         style={styles.scrollArea}
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: 72 + insets.bottom },
-        ]}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: 72 + insets.bottom }]}
         keyboardShouldPersistTaps="handled"
       >
         {/* From (Sending Identity) row */}
@@ -787,10 +765,7 @@ export function MailComposerSheet({
           horizontal
           showsHorizontalScrollIndicator={false}
           style={styles.chipsStripScroll}
-          contentContainerStyle={[
-            styles.chipsStrip,
-            { borderBottomColor: colors.borderHairline },
-          ]}
+          contentContainerStyle={[styles.chipsStrip, { borderBottomColor: colors.borderHairline }]}
         >
           <Pressable
             testID="composer-add-invite-button"
@@ -969,7 +944,9 @@ export function MailComposerSheet({
                 style={styles.checkRow}
               >
                 <View style={styles.checkTextCol}>
-                  <Text style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}>
+                  <Text
+                    style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}
+                  >
                     {check.kind === 'forgotten_attachment'
                       ? 'Did you mean to attach a file?'
                       : check.kind === 'empty_subject'
@@ -1073,7 +1050,10 @@ export function MailComposerSheet({
             >
               <Text style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}>
                 Remind to follow up{' '}
-                {formatFollowUpSpecLabel({ remind_at: followUpSuggestion.remindAt.toISOString() }, zone)}
+                {formatFollowUpSpecLabel(
+                  { remind_at: followUpSuggestion.remindAt.toISOString() },
+                  zone,
+                )}
               </Text>
             </Pressable>
             <Pressable
@@ -1144,13 +1124,7 @@ export function MailComposerSheet({
 
         {/* Editable Body Area: Gate 2 Tiptap DOM editor (always kept mounted!) or Plain Text */}
         <View style={styles.editorSection}>
-          <View
-            style={
-              draft.plainText
-                ? styles.hiddenWarmEditor
-                : styles.richEditorWrap
-            }
-          >
+          <View style={draft.plainText ? styles.hiddenWarmEditor : styles.richEditorWrap}>
             <ComposerEngineEditor
               ref={editorRef}
               testID="composer-rich-editor"
@@ -1176,11 +1150,7 @@ export function MailComposerSheet({
               placeholderTextColor={colors.textMuted}
               multiline
               textAlignVertical="top"
-              style={[
-                typography.body,
-                styles.plainBodyInput,
-                { color: colors.textPrimary },
-              ]}
+              style={[typography.body, styles.plainBodyInput, { color: colors.textPrimary }]}
               accessibilityLabel="Plain text message body"
             />
           ) : null}
@@ -1241,9 +1211,7 @@ export function MailComposerSheet({
               {signaturePreviewText}
             </Text>
           ) : (
-            <Text style={[typography.caption, { color: colors.textMuted }]}>
-              No signature
-            </Text>
+            <Text style={[typography.caption, { color: colors.textMuted }]}>No signature</Text>
           )}
         </View>
 
@@ -1269,7 +1237,9 @@ export function MailComposerSheet({
                 style={styles.quoteToggleBtn}
               >
                 <Quote size={14} color={colors.textSecondary} strokeWidth={2} />
-                <Text style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}>
+                <Text
+                  style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}
+                >
                   {quoteExpanded ? 'Hide quoted message' : 'Show quoted message'}
                 </Text>
                 {quoteExpanded ? (
@@ -1285,7 +1255,9 @@ export function MailComposerSheet({
                   onPress={onQuoteInline}
                   accessibilityRole="button"
                 >
-                  <Text style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}>
+                  <Text
+                    style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
+                  >
                     Quote inline
                   </Text>
                 </Pressable>
@@ -1294,7 +1266,9 @@ export function MailComposerSheet({
                   onPress={onRemoveQuote}
                   accessibilityRole="button"
                 >
-                  <Text style={[typography.caption, { color: colors.statusErr, fontWeight: '600' }]}>
+                  <Text
+                    style={[typography.caption, { color: colors.statusErr, fontWeight: '600' }]}
+                  >
                     Remove quote
                   </Text>
                 </Pressable>
@@ -1360,11 +1334,7 @@ export function MailComposerSheet({
       {isVisuallyMounted && isTabletSheet ? (
         <Animated.View
           pointerEvents={isVisible ? 'auto' : 'none'}
-          style={[
-            styles.backdrop,
-            { backgroundColor: colors.overlayScrim },
-            backdropAnimatedStyle,
-          ]}
+          style={[styles.backdrop, { backgroundColor: colors.overlayScrim }, backdropAnimatedStyle]}
         >
           <Pressable
             testID="composer-tablet-backdrop"
@@ -1381,11 +1351,7 @@ export function MailComposerSheet({
           !isVisuallyMounted
             ? styles.phoneSheet
             : isTabletSheet
-              ? [
-                  styles.tabletSheet,
-                  tabletSurfaceStyle,
-                  shadowTokenToStyle(shadows.shadowOverlay),
-                ]
+              ? [styles.tabletSheet, tabletSurfaceStyle, shadowTokenToStyle(shadows.shadowOverlay)]
               : styles.phoneSheet,
           isVisuallyMounted ? sheetAnimatedStyle : null,
         ]}

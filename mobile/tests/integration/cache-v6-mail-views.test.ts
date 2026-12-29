@@ -15,10 +15,7 @@ import {
   readCachedMailListPage,
   readCachedMailMessageDetail,
 } from '../../src/screens/email/mail-queries';
-import {
-  CACHE_SCHEMA_VERSION,
-  openMobileStorage,
-} from '../../src/storage';
+import { CACHE_SCHEMA_VERSION, openMobileStorage } from '../../src/storage';
 import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
@@ -303,9 +300,7 @@ describe('Mobile cache.db v6 schema rebuild, Mail Views join tables, and live se
       body: {
         name: 'Finance Rule',
         match_mode: 'all',
-        conditions: [
-          { field: 'subject', operator: 'contains', value: 'Quarterly Invoice' },
-        ],
+        conditions: [{ field: 'subject', operator: 'contains', value: 'Quarterly Invoice' }],
         actions: [],
         show_as_view: true,
         view_name: 'Finance',
@@ -480,10 +475,7 @@ describe('Mobile cache.db v6 schema rebuild, Mail Views join tables, and live se
       isOffline: false,
     });
     assert.equal(liveMsg?.id, vipConv.latest_message_id);
-    const cachedMsg = await readCachedMailMessageDetail(
-      storage.cache,
-      vipConv.latest_message_id,
-    );
+    const cachedMsg = await readCachedMailMessageDetail(storage.cache, vipConv.latest_message_id);
     assert.equal(cachedMsg?.id, vipConv.latest_message_id);
     assert.match(cachedMsg?.text_body ?? '', /Key milestone update from the CEO/);
   });

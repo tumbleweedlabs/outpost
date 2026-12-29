@@ -420,12 +420,16 @@ describe('Settings -> SecurityScreen & security-service', () => {
     await fireEvent.press(screen.getByTestId('security-device-revoke-oaf_drive_active'));
     expect(revokedIds).toEqual([]);
     expect(screen.getByTestId('security-device-action-confirm-oaf_drive_active')).toBeTruthy();
-    await fireEvent.press(screen.getByTestId('security-device-action-confirm-cancel-oaf_drive_active'));
+    await fireEvent.press(
+      screen.getByTestId('security-device-action-confirm-cancel-oaf_drive_active'),
+    );
     expect(screen.queryByTestId('security-device-action-confirm-oaf_drive_active')).toBeNull();
     expect(revokedIds).toEqual([]);
 
     await fireEvent.press(screen.getByTestId('security-device-revoke-oaf_drive_active'));
-    await fireEvent.press(screen.getByTestId('security-device-action-confirm-submit-oaf_drive_active'));
+    await fireEvent.press(
+      screen.getByTestId('security-device-action-confirm-submit-oaf_drive_active'),
+    );
     await waitFor(() => {
       expect(revokedIds).toEqual(['oaf_drive_active']);
       expect(screen.queryByTestId('security-device-oaf_drive_active')).toBeNull();
@@ -452,11 +456,15 @@ describe('Settings -> SecurityScreen & security-service', () => {
     await fireEvent.press(screen.getByTestId('security-device-wipe-oaf_drive_keep'));
     expect(wipedIds).toEqual([]);
     expect(screen.getByTestId('security-device-action-confirm-oaf_drive_keep')).toBeTruthy();
-    await fireEvent.press(screen.getByTestId('security-device-action-confirm-cancel-oaf_drive_keep'));
+    await fireEvent.press(
+      screen.getByTestId('security-device-action-confirm-cancel-oaf_drive_keep'),
+    );
     expect(wipedIds).toEqual([]);
 
     await fireEvent.press(screen.getByTestId('security-device-wipe-oaf_drive_keep'));
-    await fireEvent.press(screen.getByTestId('security-device-action-confirm-submit-oaf_drive_keep'));
+    await fireEvent.press(
+      screen.getByTestId('security-device-action-confirm-submit-oaf_drive_keep'),
+    );
     await waitFor(() => {
       expect(wipedIds).toEqual(['oaf_drive_keep']);
       expect(screen.queryByTestId('security-device-oaf_drive_keep')).toBeNull();
@@ -574,7 +582,9 @@ describe('Settings -> SecurityScreen & security-service', () => {
       // Stale 404 on Remote wipe reloads devices and replaces the stale locked row with the active row.
       const callsBeforeWipe = getCount;
       await fireEvent.press(screen.getByTestId('security-device-wipe-oaf_drive_stale'));
-      await fireEvent.press(screen.getByTestId('security-device-action-confirm-submit-oaf_drive_stale'));
+      await fireEvent.press(
+        screen.getByTestId('security-device-action-confirm-submit-oaf_drive_stale'),
+      );
 
       await waitFor(() => {
         expect(getCount).toBeGreaterThan(callsBeforeWipe);
@@ -622,7 +632,10 @@ describe('Settings -> SecurityScreen & security-service', () => {
         PATCH: jest.fn(
           async (
             _path: string,
-            init: { body: { external_lookups_enabled: boolean }; params?: { header?: { 'If-Match'?: string } } },
+            init: {
+              body: { external_lookups_enabled: boolean };
+              params?: { header?: { 'If-Match'?: string } };
+            },
           ) => {
             const ifMatch = init.params?.header?.['If-Match'];
             patches.push({ body: init.body, ifMatch });

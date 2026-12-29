@@ -8,11 +8,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react-nativ
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import type { CoreRuntimeContextValue } from '@/core';
-import {
-  openCacheDatabase,
-  upsertDriveItemsFromListing,
-  type CacheStore,
-} from '@/storage';
+import { openCacheDatabase, upsertDriveItemsFromListing, type CacheStore } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import { ThemeProvider } from '@/theme';
 
@@ -22,7 +18,8 @@ import { clearDrivePickerMemory } from './drive-picker-memory';
 
 let mockCoreRuntimeOverride: CoreRuntimeContextValue | null = null;
 jest.mock('@/core/root-providers', () => {
-  const actual = jest.requireActual<typeof import('@/core/root-providers')>('@/core/root-providers');
+  const actual =
+    jest.requireActual<typeof import('@/core/root-providers')>('@/core/root-providers');
   return new Proxy(actual, {
     get(target, prop, receiver) {
       if (prop === 'useOptionalCoreRuntime') {
@@ -77,9 +74,7 @@ function createFakeDriveClient(options?: {
     makeFolder('fld_invoices', 'Invoices', 'fld_projects'),
     makeFile('itm_q4', 'Q4-Plan.md', 4096, 'fld_projects'),
   ];
-  const invoices: Item[] = [
-    makeFile('itm_inv1', 'Invoice-01.pdf', 32_000, 'fld_invoices'),
-  ];
+  const invoices: Item[] = [makeFile('itm_inv1', 'Invoice-01.pdf', 32_000, 'fld_invoices')];
   const foldersByParent = new Map<string, Item[]>([
     ['root', root],
     ['fld_projects', projects],
@@ -112,10 +107,10 @@ function createFakeDriveClient(options?: {
         await options.holdCreateFolder();
       }
       if (options?.failCreateFolderMessage) {
-        return new Response(
-          JSON.stringify({ detail: options.failCreateFolderMessage }),
-          { status: 409, headers: { 'content-type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ detail: options.failCreateFolderMessage }), {
+          status: 409,
+          headers: { 'content-type': 'application/json' },
+        });
       }
       createdSeq += 1;
       const id = `fld_created_${createdSeq}`;
@@ -260,7 +255,9 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
 
     expect(await screen.findByText('Receipt.pdf')).toBeTruthy();
     // Archive.zip exceeds 25 MiB cap and stays disabled.
-    expect(screen.getByTestId('drive-file-picker-item-itm_huge_zip').props.accessibilityState?.disabled).toBe(true);
+    expect(
+      screen.getByTestId('drive-file-picker-item-itm_huge_zip').props.accessibilityState?.disabled,
+    ).toBe(true);
 
     await fireEvent.press(screen.getByTestId('drive-file-picker-item-itm_root_pdf'));
     await fireEvent.press(screen.getByTestId('drive-file-picker-item-fld_projects'));
@@ -341,31 +338,45 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     );
 
     // Navigate into Projects, then open inline New folder.
-    await fireEvent.press(await screen.findByTestId('mail-save-to-drive-picker-folder-fld_projects'));
+    await fireEvent.press(
+      await screen.findByTestId('mail-save-to-drive-picker-folder-fld_projects'),
+    );
     expect(screen.getByTestId('mail-save-to-drive-picker-current').props.children).toBe('Projects');
 
     await fireEvent.press(screen.getByTestId('mail-save-to-drive-picker-new-folder-button'));
     expect(screen.getByTestId('mail-save-to-drive-picker-new-folder-form')).toBeTruthy();
 
     // Invalid name shows validation error and never posts.
-    await fireEvent.changeText(screen.getByTestId('mail-save-to-drive-picker-new-folder-input'), 'Bad/Name');
+    await fireEvent.changeText(
+      screen.getByTestId('mail-save-to-drive-picker-new-folder-input'),
+      'Bad/Name',
+    );
     await fireEvent.press(screen.getByTestId('mail-save-to-drive-picker-new-folder-submit'));
-    expect(screen.getByTestId('mail-save-to-drive-picker-new-folder-error')).toHaveTextContent('Names can’t contain / or \\.');
+    expect(screen.getByTestId('mail-save-to-drive-picker-new-folder-error')).toHaveTextContent(
+      'Names can’t contain / or \\.',
+    );
     expect(createdRequests).toHaveLength(0);
 
     // Valid name creates the folder under Projects, closes the form, and navigates into it.
-    await fireEvent.changeText(screen.getByTestId('mail-save-to-drive-picker-new-folder-input'), '  Q1 Receipts  ');
+    await fireEvent.changeText(
+      screen.getByTestId('mail-save-to-drive-picker-new-folder-input'),
+      '  Q1 Receipts  ',
+    );
     await fireEvent.press(screen.getByTestId('mail-save-to-drive-picker-new-folder-submit'));
 
     await waitFor(() =>
-      expect(screen.getByTestId('mail-save-to-drive-picker-current').props.children).toBe('Q1 Receipts'),
+      expect(screen.getByTestId('mail-save-to-drive-picker-current').props.children).toBe(
+        'Q1 Receipts',
+      ),
     );
     expect(createdRequests).toEqual([{ name: 'Q1 Receipts', parent_id: 'fld_projects' }]);
     expect(screen.queryByTestId('mail-save-to-drive-picker-new-folder-form')).toBeNull();
 
     // Navigating back up shows the newly created folder in Projects because folder queries were invalidated.
     await fireEvent.press(screen.getByTestId('mail-save-to-drive-picker-up'));
-    expect(await screen.findByTestId('mail-save-to-drive-picker-folder-fld_created_1')).toBeTruthy();
+    expect(
+      await screen.findByTestId('mail-save-to-drive-picker-folder-fld_created_1'),
+    ).toBeTruthy();
 
     // Re-entering and confirming returns the new folder ID.
     await fireEvent.press(screen.getByTestId('mail-save-to-drive-picker-folder-fld_created_1'));
@@ -398,7 +409,10 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
         </ThemeProvider>
       </SafeAreaProvider>,
     );
-    expect(screen.getByTestId('drive-folder-picker-new-folder-button').props.accessibilityState?.disabled).toBe(true);
+    expect(
+      screen.getByTestId('drive-folder-picker-new-folder-button').props.accessibilityState
+        ?.disabled,
+    ).toBe(true);
     await offlineView.unmount();
 
     // Server error surfaces inline and keeps the user in the current folder.
@@ -423,7 +437,10 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     );
 
     await fireEvent.press(screen.getByTestId('drive-folder-picker-new-folder-button'));
-    await fireEvent.changeText(screen.getByTestId('drive-folder-picker-new-folder-input'), 'Projects');
+    await fireEvent.changeText(
+      screen.getByTestId('drive-folder-picker-new-folder-input'),
+      'Projects',
+    );
     await fireEvent.press(screen.getByTestId('drive-folder-picker-new-folder-submit'));
 
     expect(await screen.findByTestId('drive-folder-picker-new-folder-error')).toHaveTextContent(
@@ -463,7 +480,8 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
         </SafeAreaProvider>,
       );
       expect(
-        screen.getByTestId('drive-folder-picker-new-folder-button').props.accessibilityState?.disabled,
+        screen.getByTestId('drive-folder-picker-new-folder-button').props.accessibilityState
+          ?.disabled,
       ).toBe(true);
       await offlineReachView.unmount();
     } finally {
@@ -500,14 +518,20 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     expect(await screen.findByTestId('drive-folder-picker-folder-fld_invoices')).toBeTruthy();
 
     await fireEvent.press(screen.getByTestId('drive-folder-picker-new-folder-button'));
-    await fireEvent.changeText(screen.getByTestId('drive-folder-picker-new-folder-input'), 'Archive');
+    await fireEvent.changeText(
+      screen.getByTestId('drive-folder-picker-new-folder-input'),
+      'Archive',
+    );
     fireEvent.press(screen.getByTestId('drive-folder-picker-new-folder-submit'));
 
     await waitFor(() =>
-      expect(screen.getByTestId('drive-folder-picker-up').props.accessibilityState?.disabled).toBe(true),
+      expect(screen.getByTestId('drive-folder-picker-up').props.accessibilityState?.disabled).toBe(
+        true,
+      ),
     );
     expect(
-      screen.getByTestId('drive-folder-picker-folder-fld_invoices').props.accessibilityState?.disabled,
+      screen.getByTestId('drive-folder-picker-folder-fld_invoices').props.accessibilityState
+        ?.disabled,
     ).toBe(true);
 
     // Tapping Up while creating must not navigate away from Projects.
@@ -551,7 +575,9 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     // SingleLineSearchInput strips lineHeight and vertical padding so placeholder & text stay vertically aligned.
     const flattened = Object.assign(
       {},
-      ...(Array.isArray(searchInput.props.style) ? searchInput.props.style.flat().filter(Boolean) : [searchInput.props.style]),
+      ...(Array.isArray(searchInput.props.style)
+        ? searchInput.props.style.flat().filter(Boolean)
+        : [searchInput.props.style]),
     ) as Record<string, unknown>;
     expect(flattened.lineHeight).toBeUndefined();
     expect(flattened.paddingTop).toBe(0);

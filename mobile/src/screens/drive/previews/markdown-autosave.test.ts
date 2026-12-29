@@ -26,7 +26,12 @@ describe('Drive .md autosave', () => {
       .fn<Promise<MarkdownSaveResult>, [string, string]>()
       .mockResolvedValueOnce({ ok: true, etag: '"v2"' })
       .mockResolvedValueOnce({ ok: true, etag: '"v3"' });
-    const autosave = createMarkdownAutosave({ initialContent: '# Plan', initialEtag: '"v1"', save, schedule: timer.schedule });
+    const autosave = createMarkdownAutosave({
+      initialContent: '# Plan',
+      initialEtag: '"v1"',
+      save,
+      schedule: timer.schedule,
+    });
 
     autosave.edit('# Plan\nA');
     autosave.edit('# Plan\nAB');
@@ -39,7 +44,11 @@ describe('Drive .md autosave', () => {
     autosave.edit('# Plan\nABC');
     await autosave.flush();
     expect(save).toHaveBeenLastCalledWith('# Plan\nABC', '"v2"');
-    expect(autosave.snapshot()).toMatchObject({ status: 'saved', etag: '"v3"', savedContent: '# Plan\nABC' });
+    expect(autosave.snapshot()).toMatchObject({
+      status: 'saved',
+      etag: '"v3"',
+      savedContent: '# Plan\nABC',
+    });
   });
 
   it('sends text typed during a save right after it, never losing a keystroke', async () => {
@@ -48,7 +57,12 @@ describe('Drive .md autosave', () => {
       .fn<Promise<MarkdownSaveResult>, [string, string]>()
       .mockImplementationOnce(() => new Promise((resolve) => (release = resolve)))
       .mockResolvedValueOnce({ ok: true, etag: '"v3"' });
-    const autosave = createMarkdownAutosave({ initialContent: 'a', initialEtag: '"v1"', save, schedule: manualTimer().schedule });
+    const autosave = createMarkdownAutosave({
+      initialContent: 'a',
+      initialEtag: '"v1"',
+      save,
+      schedule: manualTimer().schedule,
+    });
 
     autosave.edit('ab');
     const first = autosave.flush();
@@ -66,8 +80,15 @@ describe('Drive .md autosave', () => {
 
   it('parks a 412 as a conflict and stops autosaving until the User chooses', async () => {
     const timer = manualTimer();
-    const save = jest.fn<Promise<MarkdownSaveResult>, [string, string]>().mockResolvedValue({ ok: false, conflict: true });
-    const autosave = createMarkdownAutosave({ initialContent: 'base', initialEtag: '"v1"', save, schedule: timer.schedule });
+    const save = jest
+      .fn<Promise<MarkdownSaveResult>, [string, string]>()
+      .mockResolvedValue({ ok: false, conflict: true });
+    const autosave = createMarkdownAutosave({
+      initialContent: 'base',
+      initialEtag: '"v1"',
+      save,
+      schedule: timer.schedule,
+    });
 
     autosave.edit('mine');
     await autosave.flush();
@@ -81,8 +102,15 @@ describe('Drive .md autosave', () => {
   });
 
   it('Reload latest drops the draft and adopts the stored version', async () => {
-    const save = jest.fn<Promise<MarkdownSaveResult>, [string, string]>().mockResolvedValue({ ok: false, conflict: true });
-    const autosave = createMarkdownAutosave({ initialContent: 'base', initialEtag: '"v1"', save, schedule: manualTimer().schedule });
+    const save = jest
+      .fn<Promise<MarkdownSaveResult>, [string, string]>()
+      .mockResolvedValue({ ok: false, conflict: true });
+    const autosave = createMarkdownAutosave({
+      initialContent: 'base',
+      initialEtag: '"v1"',
+      save,
+      schedule: manualTimer().schedule,
+    });
     autosave.edit('mine');
     await autosave.flush();
 
@@ -95,13 +123,22 @@ describe('Drive .md autosave', () => {
       .fn<Promise<MarkdownSaveResult>, [string, string]>()
       .mockResolvedValueOnce({ ok: false, conflict: true })
       .mockResolvedValueOnce({ ok: true, etag: '"v10"' });
-    const autosave = createMarkdownAutosave({ initialContent: 'base', initialEtag: '"v1"', save, schedule: manualTimer().schedule });
+    const autosave = createMarkdownAutosave({
+      initialContent: 'base',
+      initialEtag: '"v1"',
+      save,
+      schedule: manualTimer().schedule,
+    });
     autosave.edit('mine');
     await autosave.flush();
 
     await autosave.overwrite('theirs', '"v9"');
     expect(save).toHaveBeenLastCalledWith('mine', '"v9"');
-    expect(autosave.snapshot()).toMatchObject({ status: 'saved', etag: '"v10"', savedContent: 'mine' });
+    expect(autosave.snapshot()).toMatchObject({
+      status: 'saved',
+      etag: '"v10"',
+      savedContent: 'mine',
+    });
   });
 
   it('reports a failed save and retries it on the next flush', async () => {
@@ -109,10 +146,18 @@ describe('Drive .md autosave', () => {
       .fn<Promise<MarkdownSaveResult>, [string, string]>()
       .mockRejectedValueOnce(new Error('Network request failed'))
       .mockResolvedValueOnce({ ok: true, etag: '"v2"' });
-    const autosave = createMarkdownAutosave({ initialContent: '', initialEtag: '"v1"', save, schedule: manualTimer().schedule });
+    const autosave = createMarkdownAutosave({
+      initialContent: '',
+      initialEtag: '"v1"',
+      save,
+      schedule: manualTimer().schedule,
+    });
     autosave.edit('hello');
     await autosave.flush();
-    expect(autosave.snapshot()).toMatchObject({ status: 'failed', error: 'Network request failed' });
+    expect(autosave.snapshot()).toMatchObject({
+      status: 'failed',
+      error: 'Network request failed',
+    });
 
     await autosave.flush();
     expect(autosave.snapshot().status).toBe('saved');

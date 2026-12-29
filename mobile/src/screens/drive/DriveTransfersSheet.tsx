@@ -17,7 +17,12 @@ import {
   type DownloadJob,
   type UploadJob,
 } from '@/storage';
-import { AnimatedProgressBar, ConfirmSheet, SwipeDismissSheet, SwipeDismissSheetFlatList } from '@/surfaces';
+import {
+  AnimatedProgressBar,
+  ConfirmSheet,
+  SwipeDismissSheet,
+  SwipeDismissSheetFlatList,
+} from '@/surfaces';
 import { chromeMetrics, useTheme } from '@/theme';
 
 import {
@@ -162,9 +167,7 @@ function advanceIndicatorBatchState(
     prev.lastSnapshotBatchId !== undefined &&
     snap.batchId !== prev.lastSnapshotBatchId;
   const startingNewBatch =
-    !prev.wasActive ||
-    batchIdChanged ||
-    (prev.jobIds.size > 0 && !overlapsPreviousBatch);
+    !prev.wasActive || batchIdChanged || (prev.jobIds.size > 0 && !overlapsPreviousBatch);
 
   let nextJobIds: ReadonlySet<string>;
   let jobIdsChanged = false;
@@ -303,7 +306,10 @@ export function DriveTransfersIndicator({ manager, onPress }: DriveTransfersIndi
         ) : (
           <ArrowUpFromLine size={15} color={colors.accentText} />
         )}
-        <Text numberOfLines={1} style={[typography.secondary, styles.flex, { color: colors.textPrimary }]}>
+        <Text
+          numberOfLines={1}
+          style={[typography.secondary, styles.flex, { color: colors.textPrimary }]}
+        >
           {headline}
         </Text>
         <Text style={[typography.caption, { color: accent, fontWeight: '600' }]}>View</Text>
@@ -474,9 +480,9 @@ function UploadTransferRow({
           : job.status === 'waiting_wifi'
             ? `Waiting for Wi-Fi · ${formatDriveSize(job.byteSize)}`
             : job.status === 'collision'
-              ? job.lastError ?? 'A file with this name already exists.'
+              ? (job.lastError ?? 'A file with this name already exists.')
               : job.status === 'failed' || job.status === 'needs_retry'
-                ? job.lastError ?? 'Upload failed.'
+                ? (job.lastError ?? 'Upload failed.')
                 : job.status === 'completed'
                   ? `Uploaded · ${formatDriveSize(job.byteSize)}`
                   : 'Cancelled';
@@ -486,7 +492,11 @@ function UploadTransferRow({
       testID={`transfer-upload-${job.id}`}
       style={[
         styles.transferRow,
-        { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderBottomColor: colors.borderHairline },
+        {
+          paddingHorizontal: spacing.lg,
+          paddingVertical: spacing.sm,
+          borderBottomColor: colors.borderHairline,
+        },
       ]}
     >
       <View style={styles.rowHeader}>
@@ -501,7 +511,9 @@ function UploadTransferRow({
               typography.caption,
               {
                 color:
-                  job.status === 'failed' || job.status === 'needs_retry' || job.status === 'collision'
+                  job.status === 'failed' ||
+                  job.status === 'needs_retry' ||
+                  job.status === 'collision'
                     ? colors.statusErr
                     : colors.textMuted,
               },
@@ -611,7 +623,7 @@ function DownloadTransferRow({
           : job.status === 'waiting_wifi'
             ? `Waiting for Wi-Fi · ${formatDriveSize(job.byteSize)}`
             : job.status === 'failed' || job.status === 'needs_retry'
-              ? job.lastError ?? 'Offline download failed.'
+              ? (job.lastError ?? 'Offline download failed.')
               : job.status === 'completed'
                 ? `Available offline · ${formatDriveSize(job.byteSize)}`
                 : 'Cancelled';
@@ -621,7 +633,11 @@ function DownloadTransferRow({
       testID={`transfer-download-${job.id}`}
       style={[
         styles.transferRow,
-        { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderBottomColor: colors.borderHairline },
+        {
+          paddingHorizontal: spacing.lg,
+          paddingVertical: spacing.sm,
+          borderBottomColor: colors.borderHairline,
+        },
       ]}
     >
       <View style={styles.rowHeader}>
@@ -807,7 +823,10 @@ export function DriveCollisionPromptSheet({
             accessibilityLabel="Keep both"
             style={({ pressed }) => [
               styles.primaryButton,
-              { borderRadius: radii.sm, backgroundColor: pressed ? colors.accentHover : colors.accent },
+              {
+                borderRadius: radii.sm,
+                backgroundColor: pressed ? colors.accentHover : colors.accent,
+              },
             ]}
           >
             <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>Keep both</Text>

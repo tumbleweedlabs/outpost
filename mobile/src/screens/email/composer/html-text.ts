@@ -146,9 +146,7 @@ export function plainTextToHtml(text: string): string {
     return '<p></p>';
   }
   const paragraphs = normalized.split(/\n{2,}/u);
-  return paragraphs
-    .map((para) => `<p>${escapeHtml(para).replace(/\n/gu, '<br>')}</p>`)
-    .join('');
+  return paragraphs.map((para) => `<p>${escapeHtml(para).replace(/\n/gu, '<br>')}</p>`).join('');
 }
 
 export function isDriveShareLinkURL(
@@ -232,7 +230,10 @@ function stripPlainTextToNewlyWritten(
     if (inSignature) {
       if (
         isWroteAttributionText(line) &&
-        (nextNonEmptyLine(lines, i + 1)?.trimStart().startsWith('>') ?? false)
+        (nextNonEmptyLine(lines, i + 1)
+          ?.trimStart()
+          .startsWith('>') ??
+          false)
       ) {
         inSignature = false;
       }
@@ -250,7 +251,10 @@ function stripPlainTextToNewlyWritten(
       /^on\s+.+/iu.test(trimmed) &&
       i + 1 < lines.length &&
       /^wrote:\s*$/iu.test(lines[i + 1]!.trim()) &&
-      (nextNonEmptyLine(lines, i + 2)?.trimStart().startsWith('>') ?? false)
+      (nextNonEmptyLine(lines, i + 2)
+        ?.trimStart()
+        .startsWith('>') ??
+        false)
     ) {
       i += 1;
       continue;
@@ -259,11 +263,16 @@ function stripPlainTextToNewlyWritten(
     kept.push(line);
   }
 
-  const text = kept.join('\n').replace(/\n{3,}/gu, '\n\n').trim();
+  const text = kept
+    .join('\n')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim();
   return {
     text,
     hasInlineImage: false,
-    hasDriveShareLink: text ? containsDriveShareLinkText(text, insertedShareURLs, appOrigin) : false,
+    hasDriveShareLink: text
+      ? containsDriveShareLinkText(text, insertedShareURLs, appOrigin)
+      : false,
   };
 }
 
@@ -283,10 +292,7 @@ function stripHtmlToNewlyWritten(
   work = stripBalancedElements(work, 'style');
 
   // 2. Strip reply attribution paragraphs directly preceding a <blockquote>.
-  work = work.replace(
-    /<(?:p|div)\b[^>]*>[^<]*wrote:\s*<\/(?:p|div)>\s*(?=<blockquote\b)/giu,
-    '',
-  );
+  work = work.replace(/<(?:p|div)\b[^>]*>[^<]*wrote:\s*<\/(?:p|div)>\s*(?=<blockquote\b)/giu, '');
 
   // 3. Strip all <blockquote> elements.
   work = stripBalancedElements(work, 'blockquote');

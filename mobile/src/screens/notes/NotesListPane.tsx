@@ -59,9 +59,15 @@ function formatUpdated(iso: string, now: Date = new Date()): string {
   });
 }
 
-function emptyCopy(scopeId: string, activeTags: readonly string[]): { title: string; hint: string } {
+function emptyCopy(
+  scopeId: string,
+  activeTags: readonly string[],
+): { title: string; hint: string } {
   if (activeTags.length > 0) {
-    return { title: 'No notes with these tags', hint: 'Clear tags in the drawer to see more notes.' };
+    return {
+      title: 'No notes with these tags',
+      hint: 'Clear tags in the drawer to see more notes.',
+    };
   }
   if (scopeId === RECENT_NOTES_SCOPE) {
     return { title: 'No recent notes', hint: 'Notes you edit will show up here, newest first.' };
@@ -103,9 +109,10 @@ export function NotesListPane({
   const { theme } = useTheme();
   const { colors, spacing, surfaceMetrics, typography } = theme;
   const { refreshControl } = usePullToRefresh({ testID: 'notes-refresh-control', onRefresh });
-  const [openSwipe, setOpenSwipe] = useState<{ readonly id: string; readonly side: SwipeSide } | null>(
-    null,
-  );
+  const [openSwipe, setOpenSwipe] = useState<{
+    readonly id: string;
+    readonly side: SwipeSide;
+  } | null>(null);
 
   const handleOpenSide = useCallback((id: string, side: SwipeSide | null) => {
     setOpenSwipe((prev) => (side ? { id, side } : prev?.id === id ? null : prev));
@@ -167,7 +174,10 @@ export function NotesListPane({
     source === 'offline' ? (
       <View
         testID="notes-offline-source"
-        style={[styles.offlineBanner, { paddingHorizontal: surfaceMetrics.contentPaddingHorizontal }]}
+        style={[
+          styles.offlineBanner,
+          { paddingHorizontal: surfaceMetrics.contentPaddingHorizontal },
+        ]}
       >
         <CloudOff size={13} color={colors.textMuted} strokeWidth={2} />
         <Text style={[typography.caption, { color: colors.textMuted }]}>
@@ -190,16 +200,24 @@ export function NotesListPane({
           showsVerticalScrollIndicator={false}
         >
           {isLoading ? (
-            <Text testID="notes-list-loading" style={[typography.secondary, { color: colors.textSecondary }]}>
+            <Text
+              testID="notes-list-loading"
+              style={[typography.secondary, { color: colors.textSecondary }]}
+            >
               Loading notes…
             </Text>
           ) : error ? (
-            <Text testID="notes-list-error" style={[typography.secondary, styles.center, { color: colors.statusErr }]}>
+            <Text
+              testID="notes-list-error"
+              style={[typography.secondary, styles.center, { color: colors.statusErr }]}
+            >
               {error}
             </Text>
           ) : (
             <>
-              <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>{empty.title}</Text>
+              <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
+                {empty.title}
+              </Text>
               <Text style={[typography.secondary, styles.center, { color: colors.textSecondary }]}>
                 {empty.hint}
               </Text>
@@ -357,21 +375,32 @@ const NoteListRow = memo(function NoteListRow({
               borderRadius: surfaceMetrics.itemRadius,
               borderWidth: 1,
               borderColor: highlighted ? colors.selectionBorder : colors.borderHairline,
-              backgroundColor: highlighted ? colors.selectionBg : pressed ? colors.bgHover : colors.bgElevated,
+              backgroundColor: highlighted
+                ? colors.selectionBg
+                : pressed
+                  ? colors.bgHover
+                  : colors.bgElevated,
               paddingHorizontal: spacing.lg,
               paddingVertical: compact ? spacing.sm : spacing.md,
             }
           : {
               borderBottomWidth: isLast ? 0 : 1,
               borderBottomColor: colors.borderHairline,
-              backgroundColor: highlighted ? colors.selectionBg : pressed ? colors.bgHover : colors.bgCanvas,
+              backgroundColor: highlighted
+                ? colors.selectionBg
+                : pressed
+                  ? colors.bgHover
+                  : colors.bgCanvas,
               paddingHorizontal: surfaceMetrics.contentPaddingHorizontal,
               paddingVertical: compact ? spacing.sm : spacing.md,
             },
       ]}
     >
       {highlighted && !isCard ? (
-        <View pointerEvents="none" style={[styles.activeEdge, { backgroundColor: colors.accentText }]} />
+        <View
+          pointerEvents="none"
+          style={[styles.activeEdge, { backgroundColor: colors.accentText }]}
+        />
       ) : null}
       <View style={styles.rowLayout}>
         {multiSelectActive ? (
@@ -412,14 +441,23 @@ const NoteListRow = memo(function NoteListRow({
           {!compact ? (
             <View style={styles.metaLine}>
               {folderLabel ? (
-                <View style={[styles.folderBadge, { backgroundColor: colors.badgeBg, borderRadius: radii.xs }]}>
+                <View
+                  style={[
+                    styles.folderBadge,
+                    { backgroundColor: colors.badgeBg, borderRadius: radii.xs },
+                  ]}
+                >
                   <Text numberOfLines={1} style={[typography.micro, { color: colors.badgeText }]}>
                     {folderLabel}
                   </Text>
                 </View>
               ) : null}
               {note.tags.slice(0, 3).map((tag) => (
-                <Text key={tag} numberOfLines={1} style={[typography.monoSmall, { color: colors.textMuted }]}>
+                <Text
+                  key={tag}
+                  numberOfLines={1}
+                  style={[typography.monoSmall, { color: colors.textMuted }]}
+                >
                   {`#${tag}`}
                 </Text>
               ))}

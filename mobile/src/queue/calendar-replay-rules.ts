@@ -58,10 +58,8 @@ export const ONLINE_ONLY_CALENDAR_ACTIONS: readonly string[] = [
 const ONLINE_ONLY_CALENDAR_ACTION_SET: ReadonlySet<string> = new Set(ONLINE_ONLY_CALENDAR_ACTIONS);
 
 export const CALENDAR_QUEUE_ERROR_CODES = {
-  CAPABILITY_REQUIRED_RESPONSE_IDEMPOTENCY:
-    'capability_required:calendar_response_idempotency',
-  CAPABILITY_REQUIRED_RSVP_V2:
-    'capability_required:calendar_rsvp_v2',
+  CAPABILITY_REQUIRED_RESPONSE_IDEMPOTENCY: 'capability_required:calendar_response_idempotency',
+  CAPABILITY_REQUIRED_RSVP_V2: 'capability_required:calendar_rsvp_v2',
   ATTENDEE_NOTIFY_REQUIRES_FOREGROUND_CONFIRMATION:
     'calendar_attendee_notify_requires_foreground_confirmation',
   RECURRING_ONLINE_ONLY: 'calendar_recurring_online_only',
@@ -89,7 +87,9 @@ export class CalendarResponseCapabilityRequiredError extends Error {
   readonly notice: string;
 
   constructor(notice: string) {
-    super(`${notice}. Calendar RSVP remains online-only until the server supports idempotent responses.`);
+    super(
+      `${notice}. Calendar RSVP remains online-only until the server supports idempotent responses.`,
+    );
     this.name = 'CalendarResponseCapabilityRequiredError';
     this.notice = notice;
   }
@@ -143,10 +143,7 @@ export function getCalendarRsvpV2CapabilityNotice(
   if (supportsCalendarRsvpV2(capabilities)) {
     return null;
   }
-  return capabilityNoticeFor(
-    MOBILE_CAPABILITIES.CALENDAR_RSVP_V2,
-    capabilityMinServerVersions,
-  );
+  return capabilityNoticeFor(MOBILE_CAPABILITIES.CALENDAR_RSVP_V2, capabilityMinServerVersions);
 }
 
 export interface CalendarEventAlarmOffsetPayload {
@@ -196,8 +193,7 @@ export interface CalendarAttendeeNotificationEnqueueFields {
   readonly sendInvitationsTo?: readonly string[];
 }
 
-export interface CalendarAttendeeNotificationFields
-  extends CalendarAttendeeNotificationEnqueueFields {
+export interface CalendarAttendeeNotificationFields extends CalendarAttendeeNotificationEnqueueFields {
   /**
    * Explicit user confirmation captured while the app is in the foreground.
    * May ONLY be set by `confirmForegroundAttendeeNotification` (never at offline
@@ -336,7 +332,10 @@ function hasRecurringGuardViolation(payload: unknown, fields?: unknown): boolean
 }
 
 function hasNonEmptyAttendees(attendees: readonly string[] | null | undefined): boolean {
-  return Array.isArray(attendees) && attendees.some((entry) => typeof entry === 'string' && entry.trim().length > 0);
+  return (
+    Array.isArray(attendees) &&
+    attendees.some((entry) => typeof entry === 'string' && entry.trim().length > 0)
+  );
 }
 
 function createHasAttendees(payload: CalendarEventCreatePayload): boolean {
@@ -509,9 +508,7 @@ function extractEventMetadata(
   };
 }
 
-function sanitizeFieldDeltaPatch(
-  patch: unknown,
-): Record<string, unknown> | null {
+function sanitizeFieldDeltaPatch(patch: unknown): Record<string, unknown> | null {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
     return null;
   }
@@ -544,10 +541,7 @@ async function fetchFreshCalendarEvent(
       includeIfMatch: false,
     },
   );
-  if (
-    options.treatNotFoundAsDeleted &&
-    (response.status === 404 || response.status === 410)
-  ) {
+  if (options.treatNotFoundAsDeleted && (response.status === 404 || response.status === 410)) {
     return { kind: 'already_deleted', statusCode: response.status };
   }
   const outcome = await classifyHttpReplayResponse(response, { nowMs: ctx.nowMs() });
@@ -599,7 +593,7 @@ export function registerCalendarReplayRules(
 
   const rules: PendingActionReplayRule<unknown>[] = [
     // 1. Single non-recurring event create (POST /api/v1/calendar/events with Idempotency-Key)
-    ({
+    {
       action: CALENDAR_PENDING_ACTIONS.EVENT_CREATE,
       description:
         'Creates a single non-recurring Calendar event via POST /api/v1/calendar/events with a UUID Idempotency-Key and persists localEventId -> serverEventId in durable.db.',
@@ -688,10 +682,10 @@ export function registerCalendarReplayRules(
 
         return outcome;
       },
-    } satisfies PendingActionReplayRule<CalendarEventCreatePayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<CalendarEventCreatePayload> as PendingActionReplayRule<unknown>,
 
     // 2. Single non-recurring event field-delta PATCH (If-Match, 412 LWW)
-    ({
+    {
       action: CALENDAR_PENDING_ACTIONS.EVENT_PATCH,
       description:
         'Applies a field-delta PATCH to a single non-recurring Calendar event via PATCH /api/v1/calendar/events/{id} with If-Match and last-write-wins 412 replay.',
@@ -728,8 +722,7 @@ export function registerCalendarReplayRules(
         const linkByLocal = localEventId
           ? await stagingStore.getEntityLink('calendar_event', localEventId)
           : null;
-        const resolvedServerId =
-          payload.serverEventId?.trim() || linkByLocal?.serverId || null;
+        const resolvedServerId = payload.serverEventId?.trim() || linkByLocal?.serverId || null;
         if (!resolvedServerId) {
           return {
             kind: 'permanent_failed',
@@ -838,10 +831,10 @@ export function registerCalendarReplayRules(
         }
         return lastOutcome;
       },
-    } satisfies PendingActionReplayRule<CalendarEventPatchPayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<CalendarEventPatchPayload> as PendingActionReplayRule<unknown>,
 
     // 3. Single non-recurring event delete (404/410 treated as clean success)
-    ({
+    {
       action: CALENDAR_PENDING_ACTIONS.EVENT_DELETE,
       description:
         'Deletes a single non-recurring Calendar event via DELETE /api/v1/calendar/events/{id} with If-Match and optional following_tasks_action.',
@@ -869,8 +862,7 @@ export function registerCalendarReplayRules(
         const linkByLocal = localEventId
           ? await stagingStore.getEntityLink('calendar_event', localEventId)
           : null;
-        const resolvedServerId =
-          payload.serverEventId?.trim() || linkByLocal?.serverId || null;
+        const resolvedServerId = payload.serverEventId?.trim() || linkByLocal?.serverId || null;
 
         if (!resolvedServerId) {
           if (localEventId) {
@@ -1006,10 +998,10 @@ export function registerCalendarReplayRules(
 
         return lastOutcome;
       },
-    } satisfies PendingActionReplayRule<CalendarEventDeletePayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<CalendarEventDeletePayload> as PendingActionReplayRule<unknown>,
 
     // 4. Single-event RSVP (POST /api/v1/calendar/events/{id}/response, capability-gated, 412 re-read + same Idempotency-Key)
-    ({
+    {
       action: CALENDAR_PENDING_ACTIONS.EVENT_RESPOND,
       description:
         'Replies to a single non-recurring Calendar invitation via POST /api/v1/calendar/events/{id}/response with a UUID Idempotency-Key and If-Match, gated on calendar_response_idempotency (and calendar_rsvp_v2 for quiet declines or decline notes).',
@@ -1040,8 +1032,7 @@ export function registerCalendarReplayRules(
         const linkByLocal = localEventId
           ? await stagingStore.getEntityLink('calendar_event', localEventId)
           : null;
-        const resolvedServerId =
-          payload.serverEventId?.trim() || linkByLocal?.serverId || null;
+        const resolvedServerId = payload.serverEventId?.trim() || linkByLocal?.serverId || null;
         if (!resolvedServerId) {
           return {
             kind: 'permanent_failed',
@@ -1211,7 +1202,7 @@ export function registerCalendarReplayRules(
 
         return lastOutcome;
       },
-    } satisfies PendingActionReplayRule<CalendarEventRespondPayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<CalendarEventRespondPayload> as PendingActionReplayRule<unknown>,
   ];
 
   const unregisters = rules.map((rule) => registry.register(rule));
@@ -1283,8 +1274,7 @@ function buildAttendeeEnqueueFields(
   };
 }
 
-export interface EnqueueCalendarEventCreateInput
-  extends CalendarAttendeeNotificationEnqueueFields {
+export interface EnqueueCalendarEventCreateInput extends CalendarAttendeeNotificationEnqueueFields {
   readonly localEventId?: string;
   readonly idempotencyKey?: string;
   readonly event: CalendarEventCreateFieldsPayload;
@@ -1352,8 +1342,7 @@ export async function enqueueCalendarEventCreate(
   };
 }
 
-export interface EnqueueCalendarEventPatchInput
-  extends CalendarAttendeeNotificationEnqueueFields {
+export interface EnqueueCalendarEventPatchInput extends CalendarAttendeeNotificationEnqueueFields {
   readonly localEventId?: string;
   readonly serverEventId?: string;
   readonly ifMatch?: string | null;
@@ -1404,8 +1393,7 @@ export async function enqueueCalendarEventPatch(
   });
 }
 
-export interface EnqueueCalendarEventDeleteInput
-  extends CalendarAttendeeNotificationEnqueueFields {
+export interface EnqueueCalendarEventDeleteInput extends CalendarAttendeeNotificationEnqueueFields {
   readonly localEventId?: string;
   readonly serverEventId?: string;
   readonly ifMatch?: string | null;
@@ -1540,9 +1528,7 @@ export async function enqueueCalendarEventResponse(
   const isDecline = input.status === 'declined';
   const isQuietDecline = isDecline && input.notify === false;
   const trimmedComment =
-    isDecline && !isQuietDecline && typeof input.comment === 'string'
-      ? input.comment.trim()
-      : '';
+    isDecline && !isQuietDecline && typeof input.comment === 'string' ? input.comment.trim() : '';
   if ([...trimmedComment].length > MAX_DECLINE_COMMENT_LENGTH) {
     throw new Error('Keep your decline note under 2,000 characters.');
   }
@@ -1672,11 +1658,7 @@ export async function confirmSaveWithoutNotifyingAttendees(
       'Cannot save a synced-calendar event without notifying attendees because the remote provider automatically emails guests. Confirm foreground notification or discard instead.',
     );
   }
-  const {
-    sendInvitationsFrom: _removedFrom,
-    sendInvitationsTo: _removedTo,
-    ...rest
-  } = rawPayload;
+  const { sendInvitationsFrom: _removedFrom, sendInvitationsTo: _removedTo, ...rest } = rawPayload;
   return engine.retryItem(recordId, {
     payload: {
       ...rest,

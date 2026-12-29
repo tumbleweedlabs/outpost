@@ -246,7 +246,9 @@ describe('Tiptap v3 shared composer core round-trip (Gate 2 Checks 2 & 3)', () =
       ]);
 
       // Meanwhile live DOM images render the hydrated data: previews
-      const domImgs = Array.from(element.querySelectorAll<HTMLImageElement>('img.compose-inline-image'));
+      const domImgs = Array.from(
+        element.querySelectorAll<HTMLImageElement>('img.compose-inline-image'),
+      );
       expect(domImgs).toHaveLength(2);
       expect(domImgs[0]?.getAttribute('src')).toBe(GATE2_INSERTED_PNG_DATA_URL);
       expect(domImgs[1]?.getAttribute('src')).toBe(GATE2_SAMPLE_PNG_DATA_URL);

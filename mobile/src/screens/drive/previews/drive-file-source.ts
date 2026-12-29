@@ -35,7 +35,9 @@ export interface DrivePreviewEnv {
   readonly automaticCacheDir: string | null;
   /** `<durableFilesDir>/available-offline`; `localRelPath`s resolve against it. */
   readonly availableOfflineDir: string | null;
-  readonly offlineFiles: { listFilesForItem(itemId: string): Promise<readonly AvailableOfflineFile[]> } | null;
+  readonly offlineFiles: {
+    listFilesForItem(itemId: string): Promise<readonly AvailableOfflineFile[]>;
+  } | null;
   readonly fetchImpl: typeof fetch;
   readonly fileOps: DrivePreviewFileOps;
   /** Streams `/content` to disk (defaults to `downloadScopedCacheFile`). Injectable for tests. */
@@ -43,7 +45,9 @@ export interface DrivePreviewEnv {
 }
 
 export class DrivePreviewNeedsConnectionError extends Error {
-  constructor(message = 'This file isn’t saved on this device. Connect to the internet to open it.') {
+  constructor(
+    message = 'This file isn’t saved on this device. Connect to the internet to open it.',
+  ) {
     super(message);
     this.name = 'DrivePreviewNeedsConnectionError';
   }
@@ -91,7 +95,9 @@ export function driveFileUrl(
   return `${origin}/api/v1/drive/items/${encodeURIComponent(item.id)}/${variant}${query}`;
 }
 
-export async function driveAuthHeaders(env: Pick<DrivePreviewEnv, 'getAccessToken'>): Promise<Record<string, string>> {
+export async function driveAuthHeaders(
+  env: Pick<DrivePreviewEnv, 'getAccessToken'>,
+): Promise<Record<string, string>> {
   const headers: Record<string, string> = { [MOBILE_PROTOCOL_HEADER]: '1' };
   const token = (await env.getAccessToken().catch(() => null))?.trim();
   if (token) {
@@ -166,8 +172,14 @@ function sanitizeSegment(value: string): string {
  * Cache location for an opened file: one folder per item keeps the real file name, so
  * Quick Look, `ACTION_VIEW` and the share sheet all see `Report.docx`, not a hash.
  */
-export function driveFileCacheLocation(item: Pick<DriveItem, 'id' | 'name'>): { subDir: string; filename: string } {
-  return { subDir: `drive-files/${sanitizeSegment(item.id)}`, filename: sanitizeFileName(item.name) };
+export function driveFileCacheLocation(item: Pick<DriveItem, 'id' | 'name'>): {
+  subDir: string;
+  filename: string;
+} {
+  return {
+    subDir: `drive-files/${sanitizeSegment(item.id)}`,
+    filename: sanitizeFileName(item.name),
+  };
 }
 
 export interface LocalDriveFile {
@@ -182,7 +194,10 @@ export interface LocalDriveFile {
 
 /** `true` when the file already has a usable local copy (Available Offline or LRU cache). */
 export async function hasLocalDriveFile(
-  env: Pick<DrivePreviewEnv, 'availableOfflineDir' | 'offlineFiles' | 'fileOps' | 'automaticFileCache'>,
+  env: Pick<
+    DrivePreviewEnv,
+    'availableOfflineDir' | 'offlineFiles' | 'fileOps' | 'automaticFileCache'
+  >,
   item: Pick<DriveItem, 'id' | 'name'>,
   options: { readonly etag?: string | null } = {},
 ): Promise<boolean> {
@@ -280,7 +295,10 @@ const MIN_PREVIEW_RETRY_MS = 1_000;
 const MAX_PREVIEW_RETRY_MS = 30_000;
 
 /** `Retry-After` (seconds or an HTTP date) as a polling delay, clamped to 1–30 s. */
-export function parseRetryAfterMs(header: string | null | undefined, nowMs: number = Date.now()): number {
+export function parseRetryAfterMs(
+  header: string | null | undefined,
+  nowMs: number = Date.now(),
+): number {
   const raw = header?.trim();
   if (!raw) return DEFAULT_PREVIEW_RETRY_MS;
   let ms: number;
@@ -294,7 +312,11 @@ export function parseRetryAfterMs(header: string | null | undefined, nowMs: numb
 }
 
 export type DriveImageResult =
-  | { readonly status: 'ready'; readonly uri: string; readonly source: 'offline' | 'cache' | 'download' }
+  | {
+      readonly status: 'ready';
+      readonly uri: string;
+      readonly source: 'offline' | 'cache' | 'download';
+    }
   /** `202`: the server is still making the image. Poll after `retryAfterMs` or on `preview.ready`. */
   | { readonly status: 'pending'; readonly retryAfterMs: number }
   /** Offline with nothing saved on this device. */
@@ -335,7 +357,11 @@ export function drivePreviewCacheKey(itemId: string, variant: DriveFileVariant):
 export async function loadDriveImage(
   env: DrivePreviewEnv,
   item: Pick<DriveItem, 'id' | 'name' | 'size_bytes' | 'hidden'>,
-  options: { readonly variant: DriveFileVariant; readonly etag?: string | null; readonly isOffline: boolean },
+  options: {
+    readonly variant: DriveFileVariant;
+    readonly etag?: string | null;
+    readonly isOffline: boolean;
+  },
 ): Promise<DriveImageResult> {
   // The local original beats any thumbnail: no network at all for Available Offline files.
   const offlineUri = await resolveAvailableOfflineUri(env, item.id);
@@ -343,7 +369,10 @@ export async function loadDriveImage(
 
   if (options.variant === 'content') {
     try {
-      const local = await ensureLocalDriveFile(env, item, { etag: options.etag, isOffline: options.isOffline });
+      const local = await ensureLocalDriveFile(env, item, {
+        etag: options.etag,
+        isOffline: options.isOffline,
+      });
       return { status: 'ready', uri: local.uri, source: local.source };
     } catch (error) {
       if (error instanceof DrivePreviewNeedsConnectionError) return { status: 'unavailable' };
@@ -356,7 +385,8 @@ export async function loadDriveImage(
   const existing = cache ? await cache.get(cacheKey, { touch: false }).catch(() => null) : null;
 
   if (options.isOffline || !env.instanceUrl) {
-    if (existing) return { status: 'ready', uri: toFileUri(existing.absolutePath), source: 'cache' };
+    if (existing)
+      return { status: 'ready', uri: toFileUri(existing.absolutePath), source: 'cache' };
     // The display preview was never fetched, but the original might be cached.
     if (options.variant === 'preview') {
       return loadDriveImage(env, item, { ...options, variant: 'content' });
@@ -378,13 +408,17 @@ export async function loadDriveImage(
     return { status: 'ready', uri: toFileUri(touched.absolutePath), source: 'cache' };
   }
   if (response.status === 202) {
-    return { status: 'pending', retryAfterMs: parseRetryAfterMs(response.headers.get('retry-after')) };
+    return {
+      status: 'pending',
+      retryAfterMs: parseRetryAfterMs(response.headers.get('retry-after')),
+    };
   }
   if ((response.status === 415 || response.status === 413) && options.variant === 'preview') {
     return loadDriveImage(env, item, { ...options, variant: 'content' });
   }
   if (!response.ok) {
-    if (existing) return { status: 'ready', uri: toFileUri(existing.absolutePath), source: 'cache' };
+    if (existing)
+      return { status: 'ready', uri: toFileUri(existing.absolutePath), source: 'cache' };
     return { status: 'error', httpStatus: response.status };
   }
 
@@ -392,7 +426,8 @@ export async function loadDriveImage(
   if (!cache) {
     return { status: 'error', httpStatus: 0 };
   }
-  const mimeType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() || null;
+  const mimeType =
+    response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() || null;
   const stored = await cache.put({
     cacheKey,
     bytes,
@@ -453,7 +488,9 @@ export async function loadDriveText(
     contentEtag: string | null,
   ): Promise<DriveTextResult> => {
     const onDisk = env.fileOps.size(uri) ?? 0;
-    const size = wholeFile ? onDisk || (item.size_bytes ?? 0) : Math.max(onDisk, item.size_bytes ?? 0);
+    const size = wholeFile
+      ? onDisk || (item.size_bytes ?? 0)
+      : Math.max(onDisk, item.size_bytes ?? 0);
     const bytes = await env.fileOps.readPrefix(uri, cap);
     const cleanEtag = contentEtag?.trim() || null;
     return {
@@ -473,10 +510,13 @@ export async function loadDriveText(
   const cacheKey = truncated ? `drive-text:${item.id}:prefix:${cap}` : `drive-text:${item.id}`;
   if (options.isOffline || !env.instanceUrl) {
     const cached = cache ? await cache.get(cacheKey).catch(() => null) : null;
-    if (cached) return readLocal(toFileUri(cached.absolutePath), !truncated, cached.contentEtag || null);
+    if (cached)
+      return readLocal(toFileUri(cached.absolutePath), !truncated, cached.contentEtag || null);
     // A whole copy kept from an earlier open or Share also works.
     const { subDir, filename } = driveFileCacheLocation(item);
-    const whole = cache ? await cache.get(buildScopedCacheKey(subDir, filename)).catch(() => null) : null;
+    const whole = cache
+      ? await cache.get(buildScopedCacheKey(subDir, filename)).catch(() => null)
+      : null;
     if (whole) return readLocal(toFileUri(whole.absolutePath), true, whole.contentEtag || null);
     throw new DrivePreviewNeedsConnectionError();
   }
@@ -494,7 +534,7 @@ export async function loadDriveText(
       category: 'drive-text',
       extension: '.txt',
       fetchImpl: env.fetchImpl,
-      expectedContentEtag: truncated ? null : options.etag ?? null,
+      expectedContentEtag: truncated ? null : (options.etag ?? null),
     });
     if (!('entry' in result)) {
       throw new Error(`Couldn’t load this file (HTTP ${result.httpStatus}).`);

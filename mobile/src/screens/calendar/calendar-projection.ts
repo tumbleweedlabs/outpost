@@ -153,11 +153,7 @@ export function todayForCalendarView(today: string, view: CalendarViewMode): str
 }
 
 /** Advances or rewinds `date` by one period for the active Calendar view. */
-export function stepCalendarDate(
-  date: string,
-  view: CalendarViewMode,
-  direction: -1 | 1,
-): string {
+export function stepCalendarDate(date: string, view: CalendarViewMode, direction: -1 | 1): string {
   if (!isValidCivilDate(date)) {
     return date;
   }
@@ -304,11 +300,13 @@ function zoneShortAbbreviation(zone: string, at: Date): string {
  * When `settingsTimeZone` (`calendar_timezone`) is set to a valid IANA zone that differs
  * canonically from the device's local zone, dual display activates automatically.
  */
-export function resolveDualTimeZoneContext(options: {
-  readonly settingsTimeZone?: string | null;
-  readonly deviceTimeZone?: string | null;
-  readonly at?: Date;
-} = {}): DualTimeZoneContext {
+export function resolveDualTimeZoneContext(
+  options: {
+    readonly settingsTimeZone?: string | null;
+    readonly deviceTimeZone?: string | null;
+    readonly at?: Date;
+  } = {},
+): DualTimeZoneContext {
   const at = options.at ?? new Date();
   const deviceZone = normalizeTimeZone(options.deviceTimeZone, getDeviceTimeZone());
   const settingsZone = isValidTimeZone(options.settingsTimeZone)
@@ -445,11 +443,7 @@ export function formatDualEventTime(
       ? projectRawTimestampToZone(item.rawEnd, dualTz.deviceZone, dualTz.settingsZone)
       : null;
 
-  const secSpan = formatSingleZoneTimeSpan(
-    secStart.wall,
-    secEnd?.wall ?? secStart.wall,
-    prefs,
-  );
+  const secSpan = formatSingleZoneTimeSpan(secStart.wall, secEnd?.wall ?? secStart.wall, prefs);
   const secDay = secStart.wall.slice(0, 10);
   const abbr = zoneShortAbbreviation(dualTz.settingsZone, secStart.at ?? new Date());
   const secondary =
@@ -590,10 +584,7 @@ export interface ProjectedTaskItem {
   readonly sourceZone: null;
 }
 
-export type ProjectedScheduleItem =
-  | ProjectedEventItem
-  | ProjectedBirthdayItem
-  | ProjectedTaskItem;
+export type ProjectedScheduleItem = ProjectedEventItem | ProjectedBirthdayItem | ProjectedTaskItem;
 
 function isTaskDoneOn(task: CalendarTaskResource, today: string): boolean {
   if (!task.completed_at) {
@@ -616,9 +607,7 @@ function completedDayInZone(completedAt: string | undefined, zone: string): stri
   return instantToWallClock(parsed, zone).slice(0, 10);
 }
 
-function collectTasksWithSubtasks(
-  tasks: readonly CalendarTaskResource[],
-): CalendarTaskResource[] {
+function collectTasksWithSubtasks(tasks: readonly CalendarTaskResource[]): CalendarTaskResource[] {
   const seen = new Set<string>();
   const flat: CalendarTaskResource[] = [];
 
@@ -759,7 +748,12 @@ export function projectScheduleItems({
 
   if (showTasks) {
     for (const task of collectTasksWithSubtasks(tasks)) {
-      if (!task.due_date || !isValidCivilDate(task.due_date) || task.archived_at || task.deleted_at) {
+      if (
+        !task.due_date ||
+        !isValidCivilDate(task.due_date) ||
+        task.archived_at ||
+        task.deleted_at
+      ) {
         continue;
       }
       // Finished repeating task waiting for its next return_date stays hidden until return_date arrives.
@@ -804,7 +798,10 @@ export function projectScheduleItems({
   }
 
   return projected.sort(
-    (a, b) => a.start.localeCompare(b.start) || a.title.localeCompare(b.title) || a.key.localeCompare(b.key),
+    (a, b) =>
+      a.start.localeCompare(b.start) ||
+      a.title.localeCompare(b.title) ||
+      a.key.localeCompare(b.key),
   );
 }
 
@@ -957,12 +954,19 @@ export function sortItemsForDay(
       if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
       if (a.isCompletedToday !== b.isCompletedToday) return a.isCompletedToday ? 1 : -1;
     }
-    return a.start.localeCompare(b.start) || a.title.localeCompare(b.title) || a.key.localeCompare(b.key);
+    return (
+      a.start.localeCompare(b.start) || a.title.localeCompare(b.title) || a.key.localeCompare(b.key)
+    );
   });
 }
 
 export type AgendaSectionRow =
-  | { readonly kind: 'item'; readonly key: string; readonly day: string; readonly item: ProjectedScheduleItem }
+  | {
+      readonly kind: 'item';
+      readonly key: string;
+      readonly day: string;
+      readonly item: ProjectedScheduleItem;
+    }
   | { readonly kind: 'empty-today'; readonly key: string; readonly day: string };
 
 export interface AgendaDaySection {
@@ -1000,7 +1004,7 @@ export function buildAgendaSections({
     }
     const clampedStart = item.firstDay < startDate ? startDate : item.firstDay;
     const clampedEnd = item.lastDay > endDate ? endDate : item.lastDay;
-    for (let cursor = clampedStart; cursor && cursor <= clampedEnd; ) {
+    for (let cursor = clampedStart; cursor && cursor <= clampedEnd;) {
       let bucket = byDay.get(cursor);
       if (!bucket) {
         bucket = [];
@@ -1013,7 +1017,7 @@ export function buildAgendaSections({
   }
 
   const sections: AgendaDaySection[] = [];
-  for (let day = startDate; day && day <= endDate; ) {
+  for (let day = startDate; day && day <= endDate;) {
     const dayItems = byDay.get(day);
     const isToday = day === today;
     if (dayItems && dayItems.length > 0) {
@@ -1212,7 +1216,7 @@ export function buildMonthWeekRows({
     }
     const start = item.firstDay < gridStart ? gridStart : item.firstDay;
     const end = item.lastDay > gridEnd ? gridEnd : item.lastDay;
-    for (let cursor = start; cursor && cursor <= end; ) {
+    for (let cursor = start; cursor && cursor <= end;) {
       let bucket = byDay.get(cursor);
       if (!bucket) {
         bucket = [];
@@ -1302,13 +1306,15 @@ export function buildMonthWeekRows({
       }
 
       const remainingSlots = Math.max(0, slots - reservedLanes);
-      const needsOverflowLine =
-        hiddenSpanningCount > 0 || singleDayItems.length > remainingSlots;
+      const needsOverflowLine = hiddenSpanningCount > 0 || singleDayItems.length > remainingSlots;
       const singleDayBudget = needsOverflowLine
         ? Math.max(0, slots - 1 - reservedLanes)
         : remainingSlots;
       const visibleSingleDayItems = singleDayItems.slice(0, singleDayBudget);
-      const hiddenSingleDayCount = Math.max(0, singleDayItems.length - visibleSingleDayItems.length);
+      const hiddenSingleDayCount = Math.max(
+        0,
+        singleDayItems.length - visibleSingleDayItems.length,
+      );
       const overflowCount = hiddenSpanningCount + hiddenSingleDayCount;
 
       // Also populate bar-fallback `visibleItems` (for accessibility fontScale >= 1.5 mode)
@@ -1368,7 +1374,7 @@ export function buildMonthGridWeeks({
     }
     const start = item.firstDay < gridStart ? gridStart : item.firstDay;
     const end = item.lastDay > gridEnd ? gridEnd : item.lastDay;
-    for (let cursor = start; cursor && cursor <= end; ) {
+    for (let cursor = start; cursor && cursor <= end;) {
       let bucket = byDay.get(cursor);
       if (!bucket) {
         bucket = [];
@@ -1469,8 +1475,7 @@ export function layoutTimedGridItems(
       continue;
     }
     const startMinutes = Math.min(MINUTES_PER_DAY - 1, wallClockMinutes(item.start));
-    const rawEnd =
-      item.end.slice(0, 10) === day ? wallClockMinutes(item.end) : MINUTES_PER_DAY;
+    const rawEnd = item.end.slice(0, 10) === day ? wallClockMinutes(item.end) : MINUTES_PER_DAY;
     const endMinutes = Math.min(
       MINUTES_PER_DAY,
       Math.max(startMinutes + MIN_TIMED_BLOCK_MINUTES, rawEnd),
@@ -1550,8 +1555,7 @@ function hasFailingFollowedCollection(connection: CalendarSyncConnection): boole
   return Boolean(
     connection.collections?.some(
       (collection) =>
-        collection.followed &&
-        (collection.state === 'error' || collection.state === 'empty_guard'),
+        collection.followed && (collection.state === 'error' || collection.state === 'empty_guard'),
     ),
   );
 }

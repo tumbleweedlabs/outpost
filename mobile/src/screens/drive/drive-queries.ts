@@ -72,7 +72,8 @@ export const driveQueryKeys = {
   ) => ['drive', 'listing', view, folderId ?? 'root', sort, order, showHidden] as const,
   folders: (parentId: string | null, showHidden: boolean) =>
     ['drive', 'folders', parentId ?? 'root', showHidden] as const,
-  tagged: (tag: string, showHidden: boolean, sort: DriveSearchSort) => ['drive', 'tagged', tag, showHidden, sort] as const,
+  tagged: (tag: string, showHidden: boolean, sort: DriveSearchSort) =>
+    ['drive', 'tagged', tag, showHidden, sort] as const,
   tags: ['drive', 'tags'] as const,
   trash: ['drive', 'trash'] as const,
   item: (id: string) => ['drive', 'item', id] as const,
@@ -107,7 +108,10 @@ function problemDetail(error: unknown): { detail: string | null; code: string | 
   return { detail, code: typeof record.code === 'string' ? record.code : null };
 }
 
-function fail(result: { readonly error?: unknown; readonly response: Response }, fallback: string): never {
+function fail(
+  result: { readonly error?: unknown; readonly response: Response },
+  fallback: string,
+): never {
   const { detail, code } = problemDetail(result.error);
   throw new DriveRequestError(result.response.status, detail ?? fallback, code);
 }
@@ -122,13 +126,19 @@ function unwrap<T>(
   return fail(result, fallback);
 }
 
-function requireOk(result: { readonly error?: unknown; readonly response: Response }, fallback: string): void {
+function requireOk(
+  result: { readonly error?: unknown; readonly response: Response },
+  fallback: string,
+): void {
   if (!result.response.ok) {
     fail(result, fallback);
   }
 }
 
-export function driveErrorMessage(error: unknown, fallback = 'Something went wrong. Try again.'): string {
+export function driveErrorMessage(
+  error: unknown,
+  fallback = 'Something went wrong. Try again.',
+): string {
   if (error instanceof Error && error.message.trim()) {
     return error.message.trim();
   }
@@ -509,9 +519,7 @@ export async function enrichDriveItemsWithCachedFolderStats(
       return item;
     }
     const derivedModifiedAt =
-      stat.latestModifiedMs > 0
-        ? new Date(stat.latestModifiedMs).toISOString()
-        : item.modified_at;
+      stat.latestModifiedMs > 0 ? new Date(stat.latestModifiedMs).toISOString() : item.modified_at;
     return {
       ...item,
       item_count: stat.itemCount,
@@ -1100,7 +1108,10 @@ export async function fetchDriveRecursivePage(
 }
 
 /** Indexes fetched rows into `cache.db` so offline Drive search finds them. Never throws. */
-export function indexDriveItems(cacheStore: CacheStore | null | undefined, items: readonly DriveItem[]): void {
+export function indexDriveItems(
+  cacheStore: CacheStore | null | undefined,
+  items: readonly DriveItem[],
+): void {
   if (!cacheStore || items.length === 0) {
     return;
   }
@@ -1153,9 +1164,7 @@ export function useDriveListingQuery(
   const mobileRuntime = useOptionalMobileRuntime();
   const queryClient = useQueryClient();
   const cacheStore =
-    options.cacheStore !== undefined
-      ? options.cacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
   const explicitOffline = Boolean(options.isOffline);
   const enabled =
     (options.enabled ?? true) &&
@@ -1207,9 +1216,7 @@ export function useDriveListingQuery(
           queryKey,
           {
             pages: [
-              online
-                ? { ...cached.listing, has_more: false, next_cursor: null }
-                : cached.listing,
+              online ? { ...cached.listing, has_more: false, next_cursor: null } : cached.listing,
             ],
             pageParams: [null],
           },
@@ -1325,11 +1332,9 @@ export function useDriveListingQuery(
         } else if (view === 'folder') {
           void markCachedDriveFolderListed(cacheStore, folderId).catch(() => undefined);
           if (folderId && page.folder_layout) {
-            void writeCachedDriveFolderLayoutToDb(
-              cacheStore,
-              folderId,
-              page.folder_layout,
-            ).catch(() => undefined);
+            void writeCachedDriveFolderLayoutToDb(cacheStore, folderId, page.folder_layout).catch(
+              () => undefined,
+            );
           }
         }
       }
@@ -1342,18 +1347,13 @@ export function useDriveListingQuery(
           storageScope?.instanceUrl ??
           (authState?.status === 'signed_in' ? authState.instanceUrl : null);
         const userId =
-          storageScope?.userId ??
-          (authState?.status === 'signed_in' ? authState.userId : null);
+          storageScope?.userId ?? (authState?.status === 'signed_in' ? authState.userId : null);
         if (publisher && instanceUrl && userId && authState?.status !== 'signed_out') {
           void publisher
-            .publishFoldersFromItems(
-              { instanceUrl, userId },
-              pageItems,
-              {
-                mode: 'merge',
-                ...(!page.has_more ? { refreshedParentId: folderId } : {}),
-              },
-            )
+            .publishFoldersFromItems({ instanceUrl, userId }, pageItems, {
+              mode: 'merge',
+              ...(!page.has_more ? { refreshedParentId: folderId } : {}),
+            })
             .catch(() => undefined);
         }
       }
@@ -1376,9 +1376,7 @@ export function useDriveFolderChildrenQuery(options: {
   const mobileRuntime = useOptionalMobileRuntime();
   const queryClient = useQueryClient();
   const cacheStore =
-    options.cacheStore !== undefined
-      ? options.cacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
   const explicitOffline = Boolean(options.isOffline);
   const enabled =
     (options.enabled ?? true) &&
@@ -1485,15 +1483,13 @@ export function useDriveFolderChildrenQuery(options: {
         storageScope?.instanceUrl ??
         (authState?.status === 'signed_in' ? authState.instanceUrl : null);
       const userId =
-        storageScope?.userId ??
-        (authState?.status === 'signed_in' ? authState.userId : null);
+        storageScope?.userId ?? (authState?.status === 'signed_in' ? authState.userId : null);
       if (publisher && instanceUrl && userId && authState?.status !== 'signed_out') {
         void publisher
-          .publishFoldersFromItems(
-            { instanceUrl, userId },
-            items,
-            { mode: 'merge', refreshedParentId: parentId },
-          )
+          .publishFoldersFromItems({ instanceUrl, userId }, items, {
+            mode: 'merge',
+            refreshedParentId: parentId,
+          })
           .catch(() => undefined);
       }
       return items;
@@ -1621,14 +1617,15 @@ export function useDriveTaggedQuery(options: {
   readonly cacheStore?: CacheStore | null;
   readonly isOffline?: boolean;
   readonly enabled?: boolean;
-}): UseInfiniteQueryResult<InfiniteData<{ items: DriveItem[]; next_cursor: string | null; has_more: boolean }>, Error> {
+}): UseInfiniteQueryResult<
+  InfiniteData<{ items: DriveItem[]; next_cursor: string | null; has_more: boolean }>,
+  Error
+> {
   const { apiClient, tag, showHidden, sort, order } = options;
   const mobileRuntime = useOptionalMobileRuntime();
   const queryClient = useQueryClient();
   const cacheStore =
-    options.cacheStore !== undefined
-      ? options.cacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
   const explicitOffline = Boolean(options.isOffline);
   const searchSort = driveSearchSortFor(sort, order);
   const queryKey = useMemo(
@@ -1651,7 +1648,10 @@ export function useDriveTaggedQuery(options: {
   }, [apiClient, enabled, explicitOffline, queryClient, queryKey]);
 
   useSeedQueryFromCache<
-    InfiniteData<{ items: DriveItem[]; next_cursor: string | null; has_more: boolean }, string | null>
+    InfiniteData<
+      { items: DriveItem[]; next_cursor: string | null; has_more: boolean },
+      string | null
+    >
   >({
     enabled: enabled && Boolean(cacheStore) && Boolean(tag),
     queryKey,
@@ -1697,9 +1697,10 @@ export function useDriveTaggedQuery(options: {
       if (!tag) {
         return { items: [], next_cursor: null, has_more: false };
       }
-      const existingData = queryClient.getQueryData<
-        InfiniteData<{ items: DriveItem[]; next_cursor: string | null; has_more: boolean }>
-      >(queryKey);
+      const existingData =
+        queryClient.getQueryData<
+          InfiniteData<{ items: DriveItem[]; next_cursor: string | null; has_more: boolean }>
+        >(queryKey);
       let loadedItemCount = 0;
       if (existingData && pageParam !== null) {
         const paramIndex = existingData.pageParams.findIndex((p) => p === pageParam);
@@ -1870,15 +1871,11 @@ export function useDriveItemDetailQuery(options: {
   const mobileRuntime = useOptionalMobileRuntime();
   const queryClient = useQueryClient();
   const cacheStore =
-    options.cacheStore !== undefined
-      ? options.cacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
   const explicitOffline = Boolean(options.isOffline);
   const queryKey = useMemo(() => driveQueryKeys.item(itemId ?? ''), [itemId]);
   const enabled =
-    (options.enabled ?? true) &&
-    Boolean(itemId) &&
-    (apiClient !== null || Boolean(cacheStore));
+    (options.enabled ?? true) && Boolean(itemId) && (apiClient !== null || Boolean(cacheStore));
 
   // Seed from `drive_cached_items` online when not already represented in the open listing.
   useSeedQueryFromCache<DriveItem | null>({
@@ -1964,7 +1961,9 @@ export function useDrivePreferencesQuery(
     staleTime: 30_000,
     queryFn: async ({ signal }) => {
       if (!apiClient || isDriveEffectivelyOffline(explicitOffline)) {
-        return queryClient.getQueryData<DrivePreferences | null>(DRIVE_PREFERENCES_QUERY_KEY) ?? null;
+        return (
+          queryClient.getQueryData<DrivePreferences | null>(DRIVE_PREFERENCES_QUERY_KEY) ?? null
+        );
       }
       const result = await apiClient.GET('/api/v1/me/preferences', { signal });
       return unwrap(result, 'Could not load preferences.');
@@ -2037,7 +2036,10 @@ export async function transferDriveItems(
       ...(destinationId ? { destination_id: destinationId } : {}),
     },
   });
-  const data = unwrap(result, operation === 'move' ? 'Could not move these items.' : 'Could not copy these items.');
+  const data = unwrap(
+    result,
+    operation === 'move' ? 'Could not move these items.' : 'Could not copy these items.',
+  );
   return outcome(data, 'items' in data ? (data.items ?? []) : []);
 }
 
@@ -2107,12 +2109,20 @@ export async function restoreDriveTrashItem(
   apiClient: OutpostApiClient,
   id: string,
 ): Promise<DriveWriteOutcome<components['schemas']['RestoreResult'] | null>> {
-  const result = await apiClient.POST('/api/v1/drive/trash/{id}/restore', { params: { path: { id } } });
+  const result = await apiClient.POST('/api/v1/drive/trash/{id}/restore', {
+    params: { path: { id } },
+  });
   const data = unwrap(result, 'Could not restore this item.');
-  return outcome(data, acceptedJobId(data) ? null : (data as components['schemas']['RestoreResult']));
+  return outcome(
+    data,
+    acceptedJobId(data) ? null : (data as components['schemas']['RestoreResult']),
+  );
 }
 
-export async function deleteDriveTrashItem(apiClient: OutpostApiClient, id: string): Promise<DriveWriteOutcome> {
+export async function deleteDriveTrashItem(
+  apiClient: OutpostApiClient,
+  id: string,
+): Promise<DriveWriteOutcome> {
   const result = await apiClient.DELETE('/api/v1/drive/trash/{id}', { params: { path: { id } } });
   requireOk(result, 'Could not delete this item permanently.');
   return outcome(result.data, undefined);
@@ -2124,13 +2134,18 @@ export async function emptyDriveTrash(apiClient: OutpostApiClient): Promise<Driv
   return outcome(result.data, undefined);
 }
 
-export async function fetchDriveJobs(apiClient: OutpostApiClient, signal?: AbortSignal): Promise<DriveS3Job[]> {
+export async function fetchDriveJobs(
+  apiClient: OutpostApiClient,
+  signal?: AbortSignal,
+): Promise<DriveS3Job[]> {
   const result = await apiClient.GET('/api/v1/drive/jobs', { signal });
   return unwrap(result, 'Could not load Drive activity.').jobs ?? [];
 }
 
 export async function retryDriveJob(apiClient: OutpostApiClient, id: string): Promise<string> {
-  const result = await apiClient.POST('/api/v1/drive/jobs/{id}/retry', { params: { path: { id } } });
+  const result = await apiClient.POST('/api/v1/drive/jobs/{id}/retry', {
+    params: { path: { id } },
+  });
   const data = unwrap(result, 'Could not retry this operation.');
   return acceptedJobId(data) ?? id;
 }

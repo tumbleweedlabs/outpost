@@ -58,12 +58,14 @@ export const NATIVE_DEPENDENCY_LICENSES = {
   'maven:io.tus.java.client:tus-java-client': {
     license: 'MIT',
     versions: ['0.5.1'],
-    source: 'https://repo1.maven.org/maven2/io/tus/java/client/tus-java-client/0.5.1/tus-java-client-0.5.1.pom',
+    source:
+      'https://repo1.maven.org/maven2/io/tus/java/client/tus-java-client/0.5.1/tus-java-client-0.5.1.pom',
   },
   'maven:androidx.work:work-runtime': {
     license: 'Apache-2.0',
     versions: ['2.11.2'],
-    source: 'https://dl.google.com/android/maven2/androidx/work/work-runtime/2.11.2/work-runtime-2.11.2.pom',
+    source:
+      'https://dl.google.com/android/maven2/androidx/work/work-runtime/2.11.2/work-runtime-2.11.2.pom',
   },
   'maven:androidx.biometric:biometric': {
     license: 'Apache-2.0',
@@ -77,7 +79,9 @@ export const NATIVE_DEPENDENCY_LICENSES = {
 const NPM_BACKED_PODS = new Set(['ExpoModulesCore', 'React-Core']);
 
 function compareNativeDeps(a, b) {
-  return `${a.ecosystem}:${a.name}@${a.version}`.localeCompare(`${b.ecosystem}:${b.name}@${b.version}`);
+  return `${a.ecosystem}:${a.name}@${a.version}`.localeCompare(
+    `${b.ecosystem}:${b.name}@${b.version}`,
+  );
 }
 
 function listModuleFiles(moduleDir, subdir, predicate) {
@@ -101,9 +105,16 @@ export function collectNativeDependencies(mobileRoot) {
   const localPods = new Set();
   const moduleDirs = readdirSync(modulesRoot)
     .map((name) => join(modulesRoot, name))
-    .filter((dir) => existsSync(join(dir, 'expo-module.config.json')) || existsSync(join(dir, 'ios')) || existsSync(join(dir, 'android')));
+    .filter(
+      (dir) =>
+        existsSync(join(dir, 'expo-module.config.json')) ||
+        existsSync(join(dir, 'ios')) ||
+        existsSync(join(dir, 'android')),
+    );
 
-  const podspecs = moduleDirs.flatMap((dir) => listModuleFiles(dir, 'ios', (f) => f.endsWith('.podspec')));
+  const podspecs = moduleDirs.flatMap((dir) =>
+    listModuleFiles(dir, 'ios', (f) => f.endsWith('.podspec')),
+  );
   for (const podspec of podspecs) {
     const match = readFileSync(podspec, 'utf8').match(/\.name\s*=\s*['"]([^'"]+)['"]/);
     if (match) localPods.add(match[1]);
@@ -113,7 +124,9 @@ export function collectNativeDependencies(mobileRoot) {
   for (const podspec of podspecs) {
     const source = podspec.slice(mobileRoot.length + 1);
     const text = readFileSync(podspec, 'utf8');
-    for (const match of text.matchAll(/\.dependency\s+['"]([^'"]+)['"](?:\s*,\s*['"]([^'"]+)['"])?/g)) {
+    for (const match of text.matchAll(
+      /\.dependency\s+['"]([^'"]+)['"](?:\s*,\s*['"]([^'"]+)['"])?/g,
+    )) {
       const name = match[1];
       const rootPod = name.split('/')[0];
       if (NPM_BACKED_PODS.has(rootPod) || localPods.has(rootPod)) continue;
@@ -134,7 +147,9 @@ export function collectNativeDependencies(mobileRoot) {
   for (const gradle of gradleFiles) {
     const source = gradle.slice(mobileRoot.length + 1);
     const text = readFileSync(gradle, 'utf8');
-    for (const match of text.matchAll(/^\s*(implementation|api)\s*\(?\s*['"]([^'":]+):([^'":]+):([^'"]+)['"]/gm)) {
+    for (const match of text.matchAll(
+      /^\s*(implementation|api)\s*\(?\s*['"]([^'":]+):([^'":]+):([^'"]+)['"]/gm,
+    )) {
       deps.push({ ecosystem: 'maven', name: `${match[2]}:${match[3]}`, version: match[4], source });
     }
   }
@@ -148,9 +163,19 @@ export function checkNativeDependencyLicenses(mobileRoot) {
   for (const dep of deps) {
     const entry = NATIVE_DEPENDENCY_LICENSES[`${dep.ecosystem}:${dep.name}`];
     if (!entry) {
-      violations.push({ name: dep.name, version: dep.version, license: 'unreviewed native dependency', lockKey: dep.source });
+      violations.push({
+        name: dep.name,
+        version: dep.version,
+        license: 'unreviewed native dependency',
+        lockKey: dep.source,
+      });
     } else if (!isLicenseExpressionAllowed(entry.license)) {
-      violations.push({ name: dep.name, version: dep.version, license: entry.license, lockKey: dep.source });
+      violations.push({
+        name: dep.name,
+        version: dep.version,
+        license: entry.license,
+        lockKey: dep.source,
+      });
     } else if (!entry.versions.includes(dep.version)) {
       violations.push({
         name: dep.name,
@@ -301,9 +326,7 @@ function isAllowedBuildToolException(name, license, directDeps) {
   if (directDeps.has(name)) {
     return false;
   }
-  return BUILD_TOOL_ONLY_EXCEPTIONS.some(
-    (rule) => rule.match(name) && license === rule.license,
-  );
+  return BUILD_TOOL_ONLY_EXCEPTIONS.some((rule) => rule.match(name) && license === rule.license);
 }
 
 /**
@@ -356,9 +379,7 @@ export function checkMobileLicenses(mobileRoot) {
     throw new Error(`No production mobile dependencies found in ${lockPath}`);
   }
 
-  violations.sort((a, b) =>
-    `${a.name}@${a.version}`.localeCompare(`${b.name}@${b.version}`),
-  );
+  violations.sort((a, b) => `${a.name}@${a.version}`.localeCompare(`${b.name}@${b.version}`));
 
   return { checkedCount, violations };
 }

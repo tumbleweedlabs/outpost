@@ -107,12 +107,7 @@ export function isTaskListGroupBy(value: unknown): value is TaskListGroupBy {
 }
 
 export function isTaskListSortBy(value: unknown): value is TaskListSortBy {
-  return (
-    value === 'manual' ||
-    value === 'due' ||
-    value === 'priority' ||
-    value === 'newest'
-  );
+  return value === 'manual' || value === 'due' || value === 'priority' || value === 'newest';
 }
 
 export interface TaskListSection {
@@ -188,9 +183,7 @@ export interface SubtaskProgress {
   readonly label: string;
 }
 
-type SubtaskProgressSource =
-  | Pick<TaskResource, 'subtasks'>
-  | Pick<SyntheticTask, 'subtasks'>;
+type SubtaskProgressSource = Pick<TaskResource, 'subtasks'> | Pick<SyntheticTask, 'subtasks'>;
 
 export function getSubtaskProgress(
   task: SubtaskProgressSource,
@@ -233,9 +226,7 @@ export function isTaskEffectivelyDone(
   return true;
 }
 
-export function isTaskBlocked(
-  task: Pick<TaskResource, 'is_blocked' | 'waiting_on'>,
-): boolean {
+export function isTaskBlocked(task: Pick<TaskResource, 'is_blocked' | 'waiting_on'>): boolean {
   if (task.is_blocked) {
     return true;
   }
@@ -254,11 +245,7 @@ export function formatWaitingOnSummary(
   }
   const extraCount = (task.waiting_on?.length ?? 1) - 1;
   const suffix = extraCount > 0 ? ` +${extraCount}` : '';
-  const rawLabel =
-    first.label?.trim() ||
-    first.task_ref?.trim() ||
-    first.target_id?.trim() ||
-    '';
+  const rawLabel = first.label?.trim() || first.task_ref?.trim() || first.target_id?.trim() || '';
   if (!rawLabel) {
     return `Waiting${suffix}`;
   }
@@ -295,7 +282,12 @@ export function todayDateKeyInTimeZone(timeZone: string, now: Date = new Date())
 function wallClockDateParts(
   ms: number,
   timeZone: string,
-): { readonly date: string; readonly hour: number; readonly minute: number; readonly second: number } | null {
+): {
+  readonly date: string;
+  readonly hour: number;
+  readonly minute: number;
+  readonly second: number;
+} | null {
   const wall = instantToWallClock(ms, timeZone);
   const date = wall.slice(0, 10);
   if (!isValidCivilDate(date)) {
@@ -314,18 +306,14 @@ function wallClockDateParts(
  * Milliseconds until 00:00:01 on the next calendar day in `timeZone` (min 1s).
  * Handles DST transitions cleanly.
  */
-export function msUntilNextMidnightInTimeZone(
-  timeZone: string,
-  now: Date = new Date(),
-): number {
+export function msUntilNextMidnightInTimeZone(timeZone: string, now: Date = new Date()): number {
   const zone = resolveTimeZone(timeZone);
   const cur = wallClockDateParts(now.getTime(), zone);
   if (!cur) {
     return 60_000;
   }
   const today = cur.date;
-  let target =
-    now.getTime() + ((24 - cur.hour) * 3600 - cur.minute * 60 - cur.second + 1) * 1000;
+  let target = now.getTime() + ((24 - cur.hour) * 3600 - cur.minute * 60 - cur.second + 1) * 1000;
 
   for (let i = 0; i < 3; i += 1) {
     const cand = wallClockDateParts(target, zone);
@@ -616,7 +604,10 @@ export function buildTaskListSections(
   if (groupBy === 'due') {
     const tomorrow = addCivilDays(today, 1);
     const weekEnd = addCivilDays(today, 7);
-    const buckets: Record<'overdue' | 'today' | 'tomorrow' | 'week' | 'later' | 'none', TaskResource[]> = {
+    const buckets: Record<
+      'overdue' | 'today' | 'tomorrow' | 'week' | 'later' | 'none',
+      TaskResource[]
+    > = {
       overdue: [],
       today: [],
       tomorrow: [],
@@ -1259,15 +1250,9 @@ export function optimisticallyMoveTaskInList(
     }
   }
   if (crossStage) {
-    const firstInStage = remaining.findIndex(
-      (t) => !t.parent_id && t.column_id === targetColumnId,
-    );
+    const firstInStage = remaining.findIndex((t) => !t.parent_id && t.column_id === targetColumnId);
     if (firstInStage >= 0) {
-      return [
-        ...remaining.slice(0, firstInStage),
-        updated,
-        ...remaining.slice(firstInStage),
-      ];
+      return [...remaining.slice(0, firstInStage), updated, ...remaining.slice(firstInStage)];
     }
     return [updated, ...remaining];
   }
@@ -1299,8 +1284,7 @@ export function formatFollowLead(days?: number): string {
 }
 
 export function formatFollowSummary(follow: TaskFollowResource): string {
-  const target =
-    follow.target_title?.trim() || (follow.kind === 'birthday' ? 'birthday' : 'event');
+  const target = follow.target_title?.trim() || (follow.kind === 'birthday' ? 'birthday' : 'event');
   return `With ${target} · ${formatFollowLead(follow.show_days_before)}`;
 }
 

@@ -90,7 +90,11 @@ export function createMarkdownAutosave(options: MarkdownAutosaveOptions): Markdo
       try {
         result = await options.save(sending, state.etag);
       } catch (error) {
-        result = { ok: false, conflict: false, message: error instanceof Error ? error.message : 'Couldn’t save.' };
+        result = {
+          ok: false,
+          conflict: false,
+          message: error instanceof Error ? error.message : 'Couldn’t save.',
+        };
       }
       if (result.ok) {
         set({
@@ -141,7 +145,12 @@ export function createMarkdownAutosave(options: MarkdownAutosaveOptions): Markdo
       }
       set({
         draft: markdown,
-        status: state.status === 'saving' ? 'saving' : markdown === state.savedContent ? 'saved' : 'dirty',
+        status:
+          state.status === 'saving'
+            ? 'saving'
+            : markdown === state.savedContent
+              ? 'saved'
+              : 'dirty',
       });
       clearTimer();
       if (markdown !== state.savedContent) {

@@ -77,11 +77,7 @@ function normalizeAllowedBaseUrl(rawUrl: string): string | null {
   return null;
 }
 
-function isTokenStillValid(
-  accessExpiresAt: string,
-  nowMs: number,
-  leewaySeconds: number,
-): boolean {
+function isTokenStillValid(accessExpiresAt: string, nowMs: number, leewaySeconds: number): boolean {
   const expiresMs = Date.parse(accessExpiresAt);
   if (!Number.isFinite(expiresMs)) {
     return false;
@@ -184,7 +180,10 @@ export function createMemoryAuthStoreBridge(
   }
 
   return {
-    simulateUnreadable(message = 'Stored credentials could not be decrypted', code = 'decrypt_failed') {
+    simulateUnreadable(
+      message = 'Stored credentials could not be decrypted',
+      code = 'decrypt_failed',
+    ) {
       unreadableError = { message, code };
     },
 
@@ -327,238 +326,245 @@ export function createMemoryAuthStoreBridge(
     },
 
     async refresh(refreshOptions: NativeRefreshOptions = {}): Promise<NativeRefreshResult> {
-      return withLock<NativeRefreshResult>(async () => {
-        if (temporarilyUnavailableError) {
-          return {
-            status: 'transient_error',
-            message: temporarilyUnavailableError.message,
-            errorCode: temporarilyUnavailableError.code,
-          };
-        }
-        if (unreadableError) {
-          return {
-            status: 'terminal_rejected',
-            reason: 'unreadable_credentials',
-            message: unreadableError.message,
-            errorCode: unreadableError.code,
-          };
-        }
-        if (!storedRecord) {
-          return { status: 'no_credentials' };
-        }
-
-        const leewaySeconds =
-          refreshOptions.leewaySeconds ?? DEFAULT_ACCESS_TOKEN_LEEWAY_SECONDS;
-        const staleAccessToken = refreshOptions.staleAccessToken ?? null;
-        const force = Boolean(refreshOptions.force);
-        const nowMs = now();
-
-        const hasPendingAttempt =
-          typeof storedRecord.pendingAttemptId === 'string' &&
-          storedRecord.pendingAttemptId.trim().length > 0;
-
-        const tokenChangedSinceCallerFailed =
-          staleAccessToken !== null &&
-          staleAccessToken.length > 0 &&
-          storedRecord.accessToken !== staleAccessToken;
-
-        const currentAccessValid =
-          storedRecord.accessToken.length > 0 &&
-          isTokenStillValid(storedRecord.accessExpiresAt, nowMs, leewaySeconds);
-
-        // If no previous refresh is pending AND either another caller already rotated away
-        // from the stale access token or the current access token is still fresh (and not forced),
-        // return the stored access token without hitting /api/v1/oauth/token.
-        if (!hasPendingAttempt && currentAccessValid && (tokenChangedSinceCallerFailed || !force)) {
-          return {
-            status: 'ok',
-            accessToken: storedRecord.accessToken,
-            accessExpiresAt: storedRecord.accessExpiresAt,
-            familyId: storedRecord.familyId,
-          };
-        }
-
-        const baseUrl = normalizeAllowedBaseUrl(storedRecord.instanceUrl);
-        if (!baseUrl) {
-          return {
-            status: 'transient_error',
-            message: 'Stored instance URL is not a valid HTTPS origin',
-          };
-        }
-
-        // Persist pending_attempt_id BEFORE sending the HTTP refresh request so a crash
-        // or lost reply can be safely retried within the server's 72-hour retry window.
-        const attemptId = hasPendingAttempt
-          ? storedRecord.pendingAttemptId!.trim()
-          : generateAttemptId();
-
-        if (!hasPendingAttempt) {
-          storedRecord = {
-            ...storedRecord,
-            pendingAttemptId: attemptId,
-          };
-        }
-
-        if (options.onBeforeRefreshRequest) {
-          await options.onBeforeRefreshRequest({ ...storedRecord });
-        }
-
-        const protocolRevision =
-          refreshOptions.protocolRevision ?? DEFAULT_MOBILE_PROTOCOL_REVISION;
-
-        const form = new URLSearchParams({
-          grant_type: 'refresh_token',
-          client_id: storedRecord.clientId,
-          refresh_token: storedRecord.refreshToken,
-          attempt_id: attemptId,
-        });
-        if (refreshOptions.deviceName) {
-          form.set('device_name', refreshOptions.deviceName);
-        }
-        if (refreshOptions.devicePlatform) {
-          form.set('device_platform', refreshOptions.devicePlatform);
-        }
-        if (refreshOptions.appVersion) {
-          form.set('app_version', refreshOptions.appVersion);
-        }
-
-        const requestStartedMs = now();
-        let response: Response;
-        try {
-          response = await fetchImpl(`${baseUrl}/api/v1/oauth/token`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/x-www-form-urlencoded',
-              Accept: 'application/json',
-              'X-Outpost-Mobile-Protocol': String(protocolRevision),
-            },
-            body: form.toString(),
-          });
-        } catch (error) {
-          return {
-            status: 'transient_error',
-            message: error instanceof Error ? error.message : 'Network error during token refresh',
-          };
-        }
-
-        const bodyText = await response.text().catch(() => '');
-        const parsed = parseJsonSafely(bodyText);
-
-        // 1. app_too_old: refused BEFORE token validation; preserve credentials & pending_attempt_id.
-        const errorField =
-          typeof parsed?.error === 'string'
-            ? parsed.error
-            : typeof parsed?.code === 'string'
-              ? parsed.code
-              : undefined;
-
-        if (response.status === 426 || errorField === 'app_too_old') {
-          const minRev =
-            typeof parsed?.min_mobile_protocol_revision === 'number'
-              ? parsed.min_mobile_protocol_revision
-              : undefined;
-          return {
-            status: 'app_too_old',
-            minMobileProtocolRevision: minRev,
-          };
-        }
-
-        // 2. Success: atomically store new tokens & clear pending_attempt_id.
-        if (response.ok) {
-          const accessToken =
-            typeof parsed?.access_token === 'string' ? parsed.access_token.trim() : '';
-          const refreshToken =
-            typeof parsed?.refresh_token === 'string' ? parsed.refresh_token.trim() : '';
-          const expiresIn =
-            typeof parsed?.expires_in === 'number' &&
-            Number.isFinite(parsed.expires_in) &&
-            parsed.expires_in > 0
-              ? parsed.expires_in
-              : null;
-
-          if (!accessToken || !refreshToken || expiresIn === null) {
+      return withLock<NativeRefreshResult>(
+        async () => {
+          if (temporarilyUnavailableError) {
             return {
               status: 'transient_error',
-              message: 'Malformed token response from Instance',
-              httpStatus: response.status,
+              message: temporarilyUnavailableError.message,
+              errorCode: temporarilyUnavailableError.code,
+            };
+          }
+          if (unreadableError) {
+            return {
+              status: 'terminal_rejected',
+              reason: 'unreadable_credentials',
+              message: unreadableError.message,
+              errorCode: unreadableError.code,
+            };
+          }
+          if (!storedRecord) {
+            return { status: 'no_credentials' };
+          }
+
+          const leewaySeconds = refreshOptions.leewaySeconds ?? DEFAULT_ACCESS_TOKEN_LEEWAY_SECONDS;
+          const staleAccessToken = refreshOptions.staleAccessToken ?? null;
+          const force = Boolean(refreshOptions.force);
+          const nowMs = now();
+
+          const hasPendingAttempt =
+            typeof storedRecord.pendingAttemptId === 'string' &&
+            storedRecord.pendingAttemptId.trim().length > 0;
+
+          const tokenChangedSinceCallerFailed =
+            staleAccessToken !== null &&
+            staleAccessToken.length > 0 &&
+            storedRecord.accessToken !== staleAccessToken;
+
+          const currentAccessValid =
+            storedRecord.accessToken.length > 0 &&
+            isTokenStillValid(storedRecord.accessExpiresAt, nowMs, leewaySeconds);
+
+          // If no previous refresh is pending AND either another caller already rotated away
+          // from the stale access token or the current access token is still fresh (and not forced),
+          // return the stored access token without hitting /api/v1/oauth/token.
+          if (
+            !hasPendingAttempt &&
+            currentAccessValid &&
+            (tokenChangedSinceCallerFailed || !force)
+          ) {
+            return {
+              status: 'ok',
+              accessToken: storedRecord.accessToken,
+              accessExpiresAt: storedRecord.accessExpiresAt,
+              familyId: storedRecord.familyId,
             };
           }
 
-          const familyId =
-            typeof parsed?.family_id === 'string' && parsed.family_id.trim().length > 0
-              ? parsed.family_id.trim()
-              : storedRecord.familyId;
-          const accessExpiresAt = new Date(requestStartedMs + expiresIn * 1000).toISOString();
+          const baseUrl = normalizeAllowedBaseUrl(storedRecord.instanceUrl);
+          if (!baseUrl) {
+            return {
+              status: 'transient_error',
+              message: 'Stored instance URL is not a valid HTTPS origin',
+            };
+          }
 
-          const preservedUserId =
-            signInMarker.signedIn &&
-            signInMarker.instanceUrl === storedRecord.instanceUrl &&
-            signInMarker.familyId === familyId
-              ? signInMarker.userId
-              : undefined;
-          storedRecord = {
-            ...storedRecord,
-            familyId,
-            refreshToken,
-            accessToken,
-            accessExpiresAt,
-            pendingAttemptId: null,
-          };
-          signInMarker = {
-            signedIn: true,
-            instanceUrl: storedRecord.instanceUrl,
-            familyId,
-            ...(preservedUserId ? { userId: preservedUserId } : {}),
-            updatedAt: new Date(now()).toISOString(),
-          };
+          // Persist pending_attempt_id BEFORE sending the HTTP refresh request so a crash
+          // or lost reply can be safely retried within the server's 72-hour retry window.
+          const attemptId = hasPendingAttempt
+            ? storedRecord.pendingAttemptId!.trim()
+            : generateAttemptId();
 
+          if (!hasPendingAttempt) {
+            storedRecord = {
+              ...storedRecord,
+              pendingAttemptId: attemptId,
+            };
+          }
+
+          if (options.onBeforeRefreshRequest) {
+            await options.onBeforeRefreshRequest({ ...storedRecord });
+          }
+
+          const protocolRevision =
+            refreshOptions.protocolRevision ?? DEFAULT_MOBILE_PROTOCOL_REVISION;
+
+          const form = new URLSearchParams({
+            grant_type: 'refresh_token',
+            client_id: storedRecord.clientId,
+            refresh_token: storedRecord.refreshToken,
+            attempt_id: attemptId,
+          });
+          if (refreshOptions.deviceName) {
+            form.set('device_name', refreshOptions.deviceName);
+          }
+          if (refreshOptions.devicePlatform) {
+            form.set('device_platform', refreshOptions.devicePlatform);
+          }
+          if (refreshOptions.appVersion) {
+            form.set('app_version', refreshOptions.appVersion);
+          }
+
+          const requestStartedMs = now();
+          let response: Response;
+          try {
+            response = await fetchImpl(`${baseUrl}/api/v1/oauth/token`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                Accept: 'application/json',
+                'X-Outpost-Mobile-Protocol': String(protocolRevision),
+              },
+              body: form.toString(),
+            });
+          } catch (error) {
+            return {
+              status: 'transient_error',
+              message:
+                error instanceof Error ? error.message : 'Network error during token refresh',
+            };
+          }
+
+          const bodyText = await response.text().catch(() => '');
+          const parsed = parseJsonSafely(bodyText);
+
+          // 1. app_too_old: refused BEFORE token validation; preserve credentials & pending_attempt_id.
+          const errorField =
+            typeof parsed?.error === 'string'
+              ? parsed.error
+              : typeof parsed?.code === 'string'
+                ? parsed.code
+                : undefined;
+
+          if (response.status === 426 || errorField === 'app_too_old') {
+            const minRev =
+              typeof parsed?.min_mobile_protocol_revision === 'number'
+                ? parsed.min_mobile_protocol_revision
+                : undefined;
+            return {
+              status: 'app_too_old',
+              minMobileProtocolRevision: minRev,
+            };
+          }
+
+          // 2. Success: atomically store new tokens & clear pending_attempt_id.
+          if (response.ok) {
+            const accessToken =
+              typeof parsed?.access_token === 'string' ? parsed.access_token.trim() : '';
+            const refreshToken =
+              typeof parsed?.refresh_token === 'string' ? parsed.refresh_token.trim() : '';
+            const expiresIn =
+              typeof parsed?.expires_in === 'number' &&
+              Number.isFinite(parsed.expires_in) &&
+              parsed.expires_in > 0
+                ? parsed.expires_in
+                : null;
+
+            if (!accessToken || !refreshToken || expiresIn === null) {
+              return {
+                status: 'transient_error',
+                message: 'Malformed token response from Instance',
+                httpStatus: response.status,
+              };
+            }
+
+            const familyId =
+              typeof parsed?.family_id === 'string' && parsed.family_id.trim().length > 0
+                ? parsed.family_id.trim()
+                : storedRecord.familyId;
+            const accessExpiresAt = new Date(requestStartedMs + expiresIn * 1000).toISOString();
+
+            const preservedUserId =
+              signInMarker.signedIn &&
+              signInMarker.instanceUrl === storedRecord.instanceUrl &&
+              signInMarker.familyId === familyId
+                ? signInMarker.userId
+                : undefined;
+            storedRecord = {
+              ...storedRecord,
+              familyId,
+              refreshToken,
+              accessToken,
+              accessExpiresAt,
+              pendingAttemptId: null,
+            };
+            signInMarker = {
+              signedIn: true,
+              instanceUrl: storedRecord.instanceUrl,
+              familyId,
+              ...(preservedUserId ? { userId: preservedUserId } : {}),
+              updatedAt: new Date(now()).toISOString(),
+            };
+
+            return {
+              status: 'ok',
+              accessToken,
+              accessExpiresAt,
+              familyId,
+            };
+          }
+
+          // 3. Definitive OAuth rejection (400 invalid_grant / invalid_client / invalid_scope / unauthorized_client).
+          if (response.status === 400 && errorField && DEFINITIVE_OAUTH_ERRORS.has(errorField)) {
+            storedRecord = null;
+            signInMarker = { signedIn: false };
+            sharedCapabilities = null;
+            sharedAppLock = { appLockEnabled: false };
+            sharedDriveFolders = null;
+            return {
+              status: 'terminal_rejected',
+              reason: 'refresh_rejected',
+              errorCode: errorField,
+              message:
+                typeof parsed?.error_description === 'string'
+                  ? parsed.error_description
+                  : `Refresh token rejected (${errorField})`,
+            };
+          }
+
+          // 4. Everything else (5xx, 429, 403 HTTPS required, proxy HTML) is transient;
+          // keep stored credentials and pending_attempt_id intact for safe retry.
           return {
-            status: 'ok',
-            accessToken,
-            accessExpiresAt,
-            familyId,
-          };
-        }
-
-        // 3. Definitive OAuth rejection (400 invalid_grant / invalid_client / invalid_scope / unauthorized_client).
-        if (response.status === 400 && errorField && DEFINITIVE_OAUTH_ERRORS.has(errorField)) {
-          storedRecord = null;
-          signInMarker = { signedIn: false };
-          sharedCapabilities = null;
-          sharedAppLock = { appLockEnabled: false };
-          sharedDriveFolders = null;
-          return {
-            status: 'terminal_rejected',
-            reason: 'refresh_rejected',
+            status: 'transient_error',
+            httpStatus: response.status,
             errorCode: errorField,
             message:
               typeof parsed?.error_description === 'string'
                 ? parsed.error_description
-                : `Refresh token rejected (${errorField})`,
+                : `Token refresh failed with HTTP ${response.status}`,
           };
-        }
-
-        // 4. Everything else (5xx, 429, 403 HTTPS required, proxy HTML) is transient;
-        // keep stored credentials and pending_attempt_id intact for safe retry.
-        return {
-          status: 'transient_error',
-          httpStatus: response.status,
-          errorCode: errorField,
-          message:
-            typeof parsed?.error_description === 'string'
-              ? parsed.error_description
-              : `Token refresh failed with HTTP ${response.status}`,
-        };
-      }, refreshOptions.lockTimeoutMs !== undefined
-        ? {
-            ms: refreshOptions.lockTimeoutMs,
-            onTimeout: (): NativeRefreshResult => ({
-              status: 'transient_error',
-              message: 'Another refresh is in progress; skipped this refresh.',
-              errorCode: 'lock_timeout',
-            }),
-          }
-        : undefined);
+        },
+        refreshOptions.lockTimeoutMs !== undefined
+          ? {
+              ms: refreshOptions.lockTimeoutMs,
+              onTimeout: (): NativeRefreshResult => ({
+                status: 'transient_error',
+                message: 'Another refresh is in progress; skipped this refresh.',
+                errorCode: 'lock_timeout',
+              }),
+            }
+          : undefined,
+      );
     },
   };
 }

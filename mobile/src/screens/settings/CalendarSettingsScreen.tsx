@@ -28,11 +28,7 @@ import {
   type CalendarTimeFormat,
   type CalendarWeekStart,
 } from '@/calendar-primitives';
-import {
-  useOptionalCoreRuntime,
-  useOptionalQueryClient,
-  type AuthSessionProvider,
-} from '@/core';
+import { useOptionalCoreRuntime, useOptionalQueryClient, type AuthSessionProvider } from '@/core';
 import { useExternalLookupsState } from '@/settings/external-lookups';
 import {
   shadowTokenToStyle,
@@ -156,8 +152,7 @@ export function CalendarSettingsScreen({
       ? prefsFetchState.status
       : 'loading';
 
-  const loadErrorMessage =
-    prefsLoadState === 'error' ? prefsFetchState.errorMessage : null;
+  const loadErrorMessage = prefsLoadState === 'error' ? prefsFetchState.errorMessage : null;
 
   const mountedRef = useRef(true);
   const prefsReadyRef = useRef(false);
@@ -273,10 +268,7 @@ export function CalendarSettingsScreen({
         : 'loading';
 
   const rawCalendars = providedCalendars ?? calendarFetchState.items;
-  const writableCalendars = useMemo(
-    () => filterWritableCalendars(rawCalendars),
-    [rawCalendars],
-  );
+  const writableCalendars = useMemo(() => filterWritableCalendars(rawCalendars), [rawCalendars]);
 
   // Matches web/server `getDefaultCalendarID`: first visible writable calendar,
   // falling back to the first writable calendar of any kind (local or synced).
@@ -362,29 +354,20 @@ export function CalendarSettingsScreen({
   const handleSelectTimezone = useCallback(
     (zone: string) => {
       void Haptics.selectionAsync().catch(() => undefined);
-      enqueuePatch(
-        (prev) => ({ ...prev, timezone: zone }),
-        { timezone: zone },
-      );
+      enqueuePatch((prev) => ({ ...prev, timezone: zone }), { timezone: zone });
     },
     [enqueuePatch],
   );
 
   const handleResetTimezone = useCallback(() => {
     void Haptics.selectionAsync().catch(() => undefined);
-    enqueuePatch(
-      (prev) => ({ ...prev, timezone: '' }),
-      { timezone: '' },
-    );
+    enqueuePatch((prev) => ({ ...prev, timezone: '' }), { timezone: '' });
   }, [enqueuePatch]);
 
   const handleSelectWeekStart = useCallback(
     (weekStart: CalendarWeekStart) => {
       void Haptics.selectionAsync().catch(() => undefined);
-      enqueuePatch(
-        (prev) => ({ ...prev, weekStart }),
-        { weekStart },
-      );
+      enqueuePatch((prev) => ({ ...prev, weekStart }), { weekStart });
     },
     [enqueuePatch],
   );
@@ -392,10 +375,7 @@ export function CalendarSettingsScreen({
   const handleSelectTimeFormat = useCallback(
     (timeFormat: CalendarTimeFormat) => {
       void Haptics.selectionAsync().catch(() => undefined);
-      enqueuePatch(
-        (prev) => ({ ...prev, timeFormat }),
-        { timeFormat },
-      );
+      enqueuePatch((prev) => ({ ...prev, timeFormat }), { timeFormat });
     },
     [enqueuePatch],
   );
@@ -403,10 +383,7 @@ export function CalendarSettingsScreen({
   const handleSelectDateFormat = useCallback(
     (dateFormat: CalendarDateFormat) => {
       void Haptics.selectionAsync().catch(() => undefined);
-      enqueuePatch(
-        (prev) => ({ ...prev, dateFormat }),
-        { dateFormat },
-      );
+      enqueuePatch((prev) => ({ ...prev, dateFormat }), { dateFormat });
     },
     [enqueuePatch],
   );
@@ -415,29 +392,24 @@ export function CalendarSettingsScreen({
     (calendarId: string) => {
       void Haptics.selectionAsync().catch(() => undefined);
       setDefaultCalendarModalOpen(false);
-      enqueuePatch(
-        (prev) => ({ ...prev, defaultCalendarId: calendarId }),
-        { defaultCalendarId: calendarId },
-      );
+      enqueuePatch((prev) => ({ ...prev, defaultCalendarId: calendarId }), {
+        defaultCalendarId: calendarId,
+      });
     },
     [enqueuePatch],
   );
 
   const handleResetDefaultCalendar = useCallback(() => {
     void Haptics.selectionAsync().catch(() => undefined);
-    enqueuePatch(
-      (prev) => ({ ...prev, defaultCalendarId: '' }),
-      { defaultCalendarId: '' },
-    );
+    enqueuePatch((prev) => ({ ...prev, defaultCalendarId: '' }), { defaultCalendarId: '' });
   }, [enqueuePatch]);
 
   const handleToggleBirthdays = useCallback(
     (enabled: boolean) => {
       void Haptics.selectionAsync().catch(() => undefined);
-      enqueuePatch(
-        (prev) => ({ ...prev, birthdaysEnabled: enabled }),
-        { birthdaysEnabled: enabled },
-      );
+      enqueuePatch((prev) => ({ ...prev, birthdaysEnabled: enabled }), {
+        birthdaysEnabled: enabled,
+      });
     },
     [enqueuePatch],
   );
@@ -445,10 +417,7 @@ export function CalendarSettingsScreen({
   const handleToggleTasksCalendar = useCallback(
     (enabled: boolean) => {
       void Haptics.selectionAsync().catch(() => undefined);
-      enqueuePatch(
-        (prev) => ({ ...prev, tasksEnabled: enabled }),
-        { tasksEnabled: enabled },
-      );
+      enqueuePatch((prev) => ({ ...prev, tasksEnabled: enabled }), { tasksEnabled: enabled });
     },
     [enqueuePatch],
   );
@@ -841,7 +810,10 @@ export function CalendarSettingsScreen({
                 disabled={syncedDisabled}
                 accessibilityRole="button"
                 accessibilityLabel={`Default calendar: ${defaultCalendarTriggerLabel}`}
-                accessibilityState={{ disabled: syncedDisabled, expanded: defaultCalendarModalOpen }}
+                accessibilityState={{
+                  disabled: syncedDisabled,
+                  expanded: defaultCalendarModalOpen,
+                }}
                 onPress={() => setDefaultCalendarModalOpen(true)}
                 style={({ pressed }) => [
                   styles.pickerTrigger,
@@ -1014,10 +986,7 @@ export function CalendarSettingsScreen({
             </View>
             <Text
               testID="calendar-settings-maps-note"
-              style={[
-                typography.caption,
-                { color: colors.textSecondary, marginTop: spacing.xs },
-              ]}
+              style={[typography.caption, { color: colors.textSecondary, marginTop: spacing.xs }]}
             >
               {externalLookups.enabled
                 ? 'Tapping an event address or venue opens Maps (or a maps app chooser when more than one is installed). Controlled by Allow optional external lookups in Sign-in & security.'

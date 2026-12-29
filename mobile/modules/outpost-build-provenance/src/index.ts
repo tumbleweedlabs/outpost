@@ -8,10 +8,8 @@ export type * from './types';
 
 export const OUTPOST_IOS_NATIVE_GIT_SHA_PLIST_KEY = 'OutpostNativeGitSha';
 export const OUTPOST_IOS_BUILD_CHANNEL_PLIST_KEY = 'OutpostBuildChannel';
-export const OUTPOST_ANDROID_NATIVE_GIT_SHA_META_KEY =
-  'com.tumbleweedlabs.outpost.NATIVE_GIT_SHA';
-export const OUTPOST_ANDROID_BUILD_CHANNEL_META_KEY =
-  'com.tumbleweedlabs.outpost.BUILD_CHANNEL';
+export const OUTPOST_ANDROID_NATIVE_GIT_SHA_META_KEY = 'com.tumbleweedlabs.outpost.NATIVE_GIT_SHA';
+export const OUTPOST_ANDROID_BUILD_CHANNEL_META_KEY = 'com.tumbleweedlabs.outpost.BUILD_CHANNEL';
 
 const VALID_CHANNELS = new Set<BuildChannel>(['development', 'dogfood', 'release']);
 const GIT_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;

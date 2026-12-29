@@ -1,13 +1,15 @@
 import type { DOMProps } from 'expo/dom';
-import React, { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 
 import { enableDomEditorProgrammaticKeyboard } from '../../modules/outpost-dom-keyboard/src';
-import {
-  StyleSheet,
-  View,
-  type StyleProp,
-  type ViewStyle,
-} from 'react-native';
+import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 
 export interface SecureDomPropsOptions {
   readonly bgCanvas: string;
@@ -47,7 +49,9 @@ export function createSecureDomProps({
     overScrollMode: 'never',
     automaticallyAdjustContentInsets: false,
     contentInsetAdjustmentBehavior: 'never',
-    style: style ? [{ flex: 1, backgroundColor: bgCanvas }, style] : { flex: 1, backgroundColor: bgCanvas },
+    style: style
+      ? [{ flex: 1, backgroundColor: bgCanvas }, style]
+      : { flex: 1, backgroundColor: bgCanvas },
     containerStyle: containerStyle
       ? [{ flex: 1, backgroundColor: bgCanvas }, containerStyle]
       : { flex: 1, backgroundColor: bgCanvas },

@@ -4,7 +4,15 @@ import path from 'node:path';
 
 import type { components, OutpostApiClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react-native';
 import React from 'react';
 import { Alert, BackHandler, Dimensions, StyleSheet, Text, View } from 'react-native';
 import * as RNGH from 'react-native-gesture-handler';
@@ -80,9 +88,7 @@ const WORK_CAL: CalendarResource = {
   etag: '"cal-work-1"',
 };
 
-function makeEventDocument(
-  overrides: Partial<CalendarEventDocument> = {},
-): CalendarEventDocument {
+function makeEventDocument(overrides: Partial<CalendarEventDocument> = {}): CalendarEventDocument {
   return {
     id: 'evt_arch',
     calendar_id: 'cal_work',
@@ -194,10 +200,7 @@ async function renderWithProviders(
       }}
     >
       <QueryClientProvider client={queryClient}>
-        <ThemeProvider
-          initialPaletteId="graphite"
-          initialMode={options.mode ?? 'light'}
-        >
+        <ThemeProvider initialPaletteId="graphite" initialMode={options.mode ?? 'light'}>
           {ui}
           <ToastHost />
         </ThemeProvider>
@@ -208,9 +211,7 @@ async function renderWithProviders(
   return { ...view, queryClient };
 }
 
-async function createRealQueueHarness(options?: {
-  readonly capabilities?: readonly string[];
-}) {
+async function createRealQueueHarness(options?: { readonly capabilities?: readonly string[] }) {
   const dir = await mkdtemp(path.join(tmpdir(), 'outpost-cal-1120-'));
   const durableStore: DurableStore = await openDurableDatabase({
     dbPath: path.join(dir, 'durable.db'),
@@ -485,15 +486,15 @@ describe('Slice 2: Pinned RSVP & counter-proposal (offline single-event vs capab
 
       expect(screen.getByTestId('calendar-rsvp-capability-notice')).toBeTruthy();
       expect(screen.getByText('Needs Outpost server 1.0.4 or later')).toBeTruthy();
-      expect(
-        screen.getByTestId('calendar-rsvp-accepted').props.accessibilityState?.disabled,
-      ).toBe(true);
-      expect(
-        screen.getByTestId('calendar-rsvp-tentative').props.accessibilityState?.disabled,
-      ).toBe(true);
-      expect(
-        screen.getByTestId('calendar-rsvp-declined').props.accessibilityState?.disabled,
-      ).toBe(true);
+      expect(screen.getByTestId('calendar-rsvp-accepted').props.accessibilityState?.disabled).toBe(
+        true,
+      );
+      expect(screen.getByTestId('calendar-rsvp-tentative').props.accessibilityState?.disabled).toBe(
+        true,
+      );
+      expect(screen.getByTestId('calendar-rsvp-declined').props.accessibilityState?.disabled).toBe(
+        true,
+      );
 
       const snap = await harness.engine.refreshSnapshot();
       expect(snap.items).toHaveLength(0);
@@ -522,9 +523,9 @@ describe('Slice 2: Pinned RSVP & counter-proposal (offline single-event vs capab
     );
 
     expect(screen.getByTestId('calendar-rsvp-recurring-offline-notice')).toBeTruthy();
-    expect(
-      screen.getByTestId('calendar-rsvp-accepted').props.accessibilityState?.disabled,
-    ).toBe(true);
+    expect(screen.getByTestId('calendar-rsvp-accepted').props.accessibilityState?.disabled).toBe(
+      true,
+    );
     expect(
       screen.getByTestId('calendar-propose-new-time-button').props.accessibilityState?.disabled,
     ).toBe(true);
@@ -591,8 +592,12 @@ describe('Slice 2: Pinned RSVP & counter-proposal (offline single-event vs capab
     });
     // Also verify wall time has valid HH:MM:SS (never double :00:00)
     const counterCall = postCalls.find((c) => c.path === '/api/v1/calendar/events/{id}/counter');
-    expect((counterCall?.body as { start?: string })?.start).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
-    expect((counterCall?.body as { end?: string })?.end).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
+    expect((counterCall?.body as { start?: string })?.start).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/,
+    );
+    expect((counterCall?.body as { end?: string })?.end).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/,
+    );
   });
 });
 
@@ -901,9 +906,7 @@ describe('Slice 4: CalendarQuickCreateSheet -> "More options" handoff & Calendar
         }),
       }),
     });
-    expect(onSaved).toHaveBeenCalledWith(
-      expect.objectContaining({ queuedOffline: false }),
-    );
+    expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ queuedOffline: false }));
   });
 
   it('queues offline edits with external attendees into #1113 fail-closed foreground waiting_user hold', async () => {
@@ -970,9 +973,7 @@ describe('Slice 4: CalendarQuickCreateSheet -> "More options" handoff & Calendar
       await fireEvent.press(screen.getByTestId('calendar-guest-confirm-send'));
 
       await waitFor(() => {
-        expect(onSaved).toHaveBeenCalledWith(
-          expect.objectContaining({ queuedOffline: true }),
-        );
+        expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ queuedOffline: true }));
       });
 
       // Verify queued record enters #1113's fail-closed foreground waiting_user hold on reconnect!
@@ -1283,12 +1284,7 @@ describe('Slice 6: Critic settlement regressions (B1/B2 partial stand-in, B3 rec
 
     // 1) Offline with NO cached full EventDocument -> Edit & Delete disabled with clear notice
     await renderWithProviders(
-      <CalendarEventDetailPane
-        item={item}
-        calendars={[WORK_CAL]}
-        isOffline
-        onEdit={onEdit}
-      />,
+      <CalendarEventDetailPane item={item} calendars={[WORK_CAL]} isOffline onEdit={onEdit} />,
     );
 
     expect(screen.getByTestId('calendar-detail-partial-notice')).toBeTruthy();
@@ -1311,12 +1307,7 @@ describe('Slice 6: Critic settlement regressions (B1/B2 partial stand-in, B3 rec
     cachedClient.setQueryData(CALENDAR_QUERY_KEYS.eventDetail(doc.id, doc.recurrence_id), doc);
 
     await renderWithProviders(
-      <CalendarEventDetailPane
-        item={item}
-        calendars={[WORK_CAL]}
-        isOffline
-        onEdit={onEdit}
-      />,
+      <CalendarEventDetailPane item={item} calendars={[WORK_CAL]} isOffline onEdit={onEdit} />,
       { queryClient: cachedClient },
     );
 
@@ -1597,7 +1588,9 @@ describe('Slice 6: Critic settlement regressions (B1/B2 partial stand-in, B3 rec
     await waitFor(() => {
       expect(screen.getByText('Renamed Sync')).toBeTruthy();
     });
-    expect(queryClient.getQueryData(CALENDAR_QUERY_KEYS.eventDetail('evt_fresh_1', null))).toMatchObject({
+    expect(
+      queryClient.getQueryData(CALENDAR_QUERY_KEYS.eventDetail('evt_fresh_1', null)),
+    ).toMatchObject({
       summary: 'Renamed Sync',
     });
   });
@@ -1648,17 +1641,19 @@ describe('Slice 6: Critic settlement regressions (B1/B2 partial stand-in, B3 rec
     const observedKeys: string[] = [];
     let attempt = 0;
     const retryClient = {
-      POST: jest.fn(async (_path: string, opts: { params?: { header?: Record<string, string> } }) => {
-        observedKeys.push(opts.params?.header?.['Idempotency-Key'] ?? '');
-        attempt += 1;
-        if (attempt === 1) {
-          throw new Error('Temporary network blip');
-        }
-        return {
-          data: makeEventDocument({ id: 'evt_retry_ok' }),
-          response: { ok: true, status: 201, headers: new Headers() },
-        };
-      }),
+      POST: jest.fn(
+        async (_path: string, opts: { params?: { header?: Record<string, string> } }) => {
+          observedKeys.push(opts.params?.header?.['Idempotency-Key'] ?? '');
+          attempt += 1;
+          if (attempt === 1) {
+            throw new Error('Temporary network blip');
+          }
+          return {
+            data: makeEventDocument({ id: 'evt_retry_ok' }),
+            response: { ok: true, status: 201, headers: new Headers() },
+          };
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     await renderWithProviders(
@@ -1702,7 +1697,14 @@ describe('Slice 6: Critic settlement regressions (B1/B2 partial stand-in, B3 rec
       created_at: '2026-12-09T08:00:00Z',
       updated_at: '2026-12-09T08:00:00Z',
       tags: [],
-      links: [{ kind: 'event' as const, target_id: 'evt_1', title: 'Sprint Kickoff', status: 'live' as const }],
+      links: [
+        {
+          kind: 'event' as const,
+          target_id: 'evt_1',
+          title: 'Sprint Kickoff',
+          status: 'live' as const,
+        },
+      ],
       waiting_on: [],
     };
     const eventDoc = makeEventDocument({
@@ -1893,7 +1895,10 @@ describe('Slice 7 (#1148): Hierarchical Quick Create <-> Full Editor <-> Dismiss
     const apiClient = {
       GET: jest.fn(async (path: string) => {
         if (path === '/api/v1/calendars') {
-          return { data: { items: [WORK_CAL] }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { items: [WORK_CAL] },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }
         if (path === '/api/v1/me/preferences') {
           return {
@@ -1902,7 +1907,10 @@ describe('Slice 7 (#1148): Hierarchical Quick Create <-> Full Editor <-> Dismiss
           };
         }
         if (path === '/api/v1/calendar/events') {
-          return { data: { items: [] }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { items: [] },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }
         if (path === '/api/v1/calendar/events/{id}') {
           return { data: doc, response: { ok: true, status: 200, headers: new Headers() } };
@@ -1979,7 +1987,10 @@ describe('Slice 7 (#1148): Hierarchical Quick Create <-> Full Editor <-> Dismiss
     const apiClient = {
       GET: jest.fn(async (path: string) => {
         if (path === '/api/v1/calendars') {
-          return { data: { items: [WORK_CAL] }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { items: [WORK_CAL] },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }
         if (path === '/api/v1/me/preferences') {
           return {
@@ -2064,7 +2075,10 @@ describe('Slice 7 (#1148): Hierarchical Quick Create <-> Full Editor <-> Dismiss
     const apiClient = {
       GET: jest.fn(async (path: string) => {
         if (path === '/api/v1/calendars') {
-          return { data: { items: [WORK_CAL] }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { items: [WORK_CAL] },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }
         if (path === '/api/v1/me/preferences') {
           return {
@@ -2186,10 +2200,16 @@ describe('Slice 7 (#1148): Hierarchical Quick Create <-> Full Editor <-> Dismiss
     const apiClient = {
       GET: jest.fn(async (path: string, opts?: { params?: { path?: { id?: string } } }) => {
         if (path === '/api/v1/calendar/calendars') {
-          return { data: { items: [WORK_CAL] }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { items: [WORK_CAL] },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }
         if (path === '/api/v1/preferences') {
-          return { data: { calendar_timezone: 'UTC' }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { calendar_timezone: 'UTC' },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }
         if (path === '/api/v1/mail/accounts') {
           return {
@@ -2233,14 +2253,19 @@ describe('Slice 7 (#1148): Hierarchical Quick Create <-> Full Editor <-> Dismiss
         }
         return { data: { items: [] }, response: { ok: true, status: 200, headers: new Headers() } };
       }),
-      DELETE: jest.fn(async (_path: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-        deleteQueries.push(opts?.params?.query);
-        return { data: undefined, response: { ok: true, status: 204, headers: new Headers() } };
-      }),
+      DELETE: jest.fn(
+        async (_path: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+          deleteQueries.push(opts?.params?.query);
+          return { data: undefined, response: { ok: true, status: 204, headers: new Headers() } };
+        },
+      ),
       POST: jest.fn(async (path: string, opts?: { params?: { path?: { id?: string } } }) => {
         if (path === '/api/v1/calendar/trash/{id}/restore' && opts?.params?.path?.id) {
           restoreCalls.push(opts.params.path.id);
-          return { data: followingDoc, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: followingDoc,
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }
         return { data: { items: [] }, response: { ok: true, status: 200, headers: new Headers() } };
       }),
@@ -2264,9 +2289,7 @@ describe('Slice 7 (#1148): Hierarchical Quick Create <-> Full Editor <-> Dismiss
     await waitFor(() => {
       expect(deleteQueries).toHaveLength(1);
     });
-    expect(deleteQueries[0]).toEqual(
-      expect.objectContaining({ following_tasks_action: 'delete' }),
-    );
+    expect(deleteQueries[0]).toEqual(expect.objectContaining({ following_tasks_action: 'delete' }));
 
     const tasksToast = await screen.findByTestId('toast-item');
     expect(within(tasksToast).getByLabelText('Moved "Sprint Demo" to Trash')).toBeTruthy();
@@ -2377,7 +2400,10 @@ describe('Slice 7 (#1148): Hierarchical Quick Create <-> Full Editor <-> Dismiss
               response: { ok: true, status: 200, headers: new Headers() },
             };
           }
-          return { data: { items: [] }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { items: [] },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }
         return { data: { items: [] }, response: { ok: true, status: 200, headers: new Headers() } };
       }),
@@ -2476,7 +2502,10 @@ describe('Slice 7 (#1148): Hierarchical Quick Create <-> Full Editor <-> Dismiss
               response: { ok: true, status: 200, headers: new Headers() },
             };
           }
-          return { data: { items: [] }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { items: [] },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }),
       }) as unknown as OutpostApiClient;
 
@@ -2537,7 +2566,10 @@ describe('Slice 7 (#1148): Hierarchical Quick Create <-> Full Editor <-> Dismiss
     const apiClient = {
       GET: jest.fn(async (path: string) => {
         if (path === '/api/v1/calendars') {
-          return { data: { items: [WORK_CAL] }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { items: [WORK_CAL] },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }
         if (path === '/api/v1/me/preferences') {
           return {
@@ -2595,7 +2627,10 @@ describe('Slice 7 (#1148): Hierarchical Quick Create <-> Full Editor <-> Dismiss
     const apiClient = {
       GET: jest.fn(async (path: string) => {
         if (path === '/api/v1/calendars') {
-          return { data: { items: [WORK_CAL] }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { items: [WORK_CAL] },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }
         if (path === '/api/v1/me/preferences') {
           return {
@@ -2631,7 +2666,10 @@ describe('Slice 7 (#1148): Hierarchical Quick Create <-> Full Editor <-> Dismiss
     // Quick -> swipe up to Full -> enter title, location, description -> swipe down to Quick -> Save
     await fireEvent.press(await screen.findByTestId('calendar-new-event-button'));
     await swipeSheetY('calendar-create-sheet-pan', -140);
-    await fireEvent.changeText(await screen.findByTestId('calendar-editor-title'), 'Site Walkthrough');
+    await fireEvent.changeText(
+      await screen.findByTestId('calendar-editor-title'),
+      'Site Walkthrough',
+    );
     await fireEvent.changeText(screen.getByTestId('calendar-editor-location'), 'Oak Studio');
     await fireEvent.changeText(
       screen.getByTestId('calendar-editor-notes'),
@@ -2673,9 +2711,7 @@ describe('Ticket #1216: Standalone full-height editor, reminder unit selector, S
     expect(typeof sheetStyle.height).toBe('number');
     expect(sheetStyle.height as number).toBeGreaterThan(500);
 
-    const rootStyle = StyleSheet.flatten(
-      screen.getByTestId('calendar-editor-root').props.style,
-    );
+    const rootStyle = StyleSheet.flatten(screen.getByTestId('calendar-editor-root').props.style);
     expect(rootStyle.flexShrink).toBe(1);
     expect(rootStyle.flexGrow).toBe(1);
     expect(rootStyle.flex).toBeUndefined();
@@ -2701,8 +2737,8 @@ describe('Ticket #1216: Standalone full-height editor, reminder unit selector, S
       alarm_offsets: [
         { minutes_before: 43200, position: 0 }, // -> 30 days
         { minutes_before: 10080, position: 1 }, // -> 1 week
-        { minutes_before: 1440, position: 2 },  // -> 1 day
-        { minutes_before: 60, position: 3 },    // -> 1 hour
+        { minutes_before: 1440, position: 2 }, // -> 1 day
+        { minutes_before: 60, position: 3 }, // -> 1 hour
       ],
     });
 
@@ -2720,23 +2756,33 @@ describe('Ticket #1216: Standalone full-height editor, reminder unit selector, S
 
     // Cleanest-unit display on load
     expect(screen.getByTestId('calendar-editor-reminder-input-0').props.value).toBe('30');
-    expect(within(screen.getByTestId('calendar-editor-reminder-unit-0')).getByText('days')).toBeTruthy();
+    expect(
+      within(screen.getByTestId('calendar-editor-reminder-unit-0')).getByText('days'),
+    ).toBeTruthy();
 
     expect(screen.getByTestId('calendar-editor-reminder-input-1').props.value).toBe('1');
-    expect(within(screen.getByTestId('calendar-editor-reminder-unit-1')).getByText('week')).toBeTruthy();
+    expect(
+      within(screen.getByTestId('calendar-editor-reminder-unit-1')).getByText('week'),
+    ).toBeTruthy();
 
     expect(screen.getByTestId('calendar-editor-reminder-input-2').props.value).toBe('1');
-    expect(within(screen.getByTestId('calendar-editor-reminder-unit-2')).getByText('day')).toBeTruthy();
+    expect(
+      within(screen.getByTestId('calendar-editor-reminder-unit-2')).getByText('day'),
+    ).toBeTruthy();
 
     expect(screen.getByTestId('calendar-editor-reminder-input-3').props.value).toBe('1');
-    expect(within(screen.getByTestId('calendar-editor-reminder-unit-3')).getByText('hour')).toBeTruthy();
+    expect(
+      within(screen.getByTestId('calendar-editor-reminder-unit-3')).getByText('hour'),
+    ).toBeTruthy();
 
     // Switching row 0 (30 days) to weeks clamps oversized 30 -> 4 weeks
     await fireEvent.press(screen.getByTestId('calendar-editor-reminder-unit-0'));
     expect(screen.getByTestId('calendar-editor-reminder-unit-sheet')).toBeTruthy();
     await fireEvent.press(screen.getByTestId('calendar-editor-reminder-unit-option-weeks'));
     expect(screen.getByTestId('calendar-editor-reminder-input-0').props.value).toBe('4');
-    expect(within(screen.getByTestId('calendar-editor-reminder-unit-0')).getByText('weeks')).toBeTruthy();
+    expect(
+      within(screen.getByTestId('calendar-editor-reminder-unit-0')).getByText('weeks'),
+    ).toBeTruthy();
 
     // Clearing a reminder row to blank highlights that row inline once Save is attempted
     await fireEvent.changeText(screen.getByTestId('calendar-editor-reminder-input-0'), '');
@@ -2776,12 +2822,7 @@ describe('Ticket #1216: Standalone full-height editor, reminder unit selector, S
 
   it('uses SingleLineSearchInput for attendee search and unified WritableCalendarPicker without raw Modal', async () => {
     await renderWithProviders(
-      <CalendarEventEditorSheet
-        visible
-        mode="create"
-        calendars={[WORK_CAL]}
-        onClose={jest.fn()}
-      />,
+      <CalendarEventEditorSheet visible mode="create" calendars={[WORK_CAL]} onClose={jest.fn()} />,
     );
 
     const attendeeInput = screen.getByTestId('calendar-editor-attendee-input');

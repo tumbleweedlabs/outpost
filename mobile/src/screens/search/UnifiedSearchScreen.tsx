@@ -1,10 +1,5 @@
 import { isAPIError, type OutpostApiClient } from '@outpost/api-client';
-import {
-  keepPreviousData,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowLeft,
@@ -70,10 +65,7 @@ import {
   SwipeDismissSheetScrollView,
   TwoPaneLayout,
 } from '@/surfaces';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-} from '@/theme';
+import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
 import {
   ContactDetailPane,
@@ -199,8 +191,10 @@ const LazyCalendarEventDetailPane = React.lazy(async () => {
     const mod = await import('../calendar/CalendarEventDetailPane');
     return { default: mod.CalendarEventDetailPane };
   } catch {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const mod = require('../calendar/CalendarEventDetailPane') as typeof import('../calendar/CalendarEventDetailPane');
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const mod =
+      require('../calendar/CalendarEventDetailPane') as typeof import('../calendar/CalendarEventDetailPane');
+    /* eslint-enable @typescript-eslint/no-require-imports */
     return { default: mod.CalendarEventDetailPane };
   }
 });
@@ -357,18 +351,12 @@ function HighlightedLabel({
   );
 }
 
-function metadataString(
-  metadata: Readonly<Record<string, unknown>> | null,
-  key: string,
-): string {
+function metadataString(metadata: Readonly<Record<string, unknown>> | null, key: string): string {
   const val = metadata?.[key];
   return typeof val === 'string' ? val : '';
 }
 
-function metadataBoolean(
-  metadata: Readonly<Record<string, unknown>> | null,
-  key: string,
-): boolean {
+function metadataBoolean(metadata: Readonly<Record<string, unknown>> | null, key: string): boolean {
   return metadata?.[key] === true;
 }
 
@@ -465,9 +453,7 @@ export function UnifiedSearchScreen({
   const apiClient =
     explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
   const cacheStore =
-    explicitCacheStore !== undefined
-      ? explicitCacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
   const isOffline =
     explicitIsOffline !== undefined
       ? explicitIsOffline
@@ -510,9 +496,7 @@ export function UnifiedSearchScreen({
 
   const timezone = useMemo(
     () =>
-      explicitTimezone?.trim() ||
-      userPreferences?.calendar_timezone?.trim() ||
-      getViewerTimezone(),
+      explicitTimezone?.trim() || userPreferences?.calendar_timezone?.trim() || getViewerTimezone(),
     [explicitTimezone, userPreferences?.calendar_timezone],
   );
   const weekStart: 'sunday' | 'monday' =
@@ -796,13 +780,13 @@ export function UnifiedSearchScreen({
   }, [addressBooks, bookNameById, contactsFilters.addressBookId, groupsByBook]);
 
   const selectedBook = contactsFilters.addressBookId
-    ? bookById.get(contactsFilters.addressBookId) ?? null
+    ? (bookById.get(contactsFilters.addressBookId) ?? null)
     : null;
   const selectedGroup = contactsFilters.groupId
-    ? availableGroups.find((entry) => entry.group.id === contactsFilters.groupId)?.group ?? null
+    ? (availableGroups.find((entry) => entry.group.id === contactsFilters.groupId)?.group ?? null)
     : null;
   const selectedCalendar = calendarFilters.calendarId
-    ? calendarById.get(calendarFilters.calendarId) ?? null
+    ? (calendarById.get(calendarFilters.calendarId) ?? null)
     : null;
 
   // Load recent searches (up to 6) + recently opened items (up to 15) from cache.db.
@@ -860,18 +844,14 @@ export function UnifiedSearchScreen({
 
   const effectiveMailQuery = useMemo(
     () =>
-      scope === 'email'
-        ? buildOnlineMailQuery(settledQuery, mailFilters)
-        : settledQuery.trim(),
+      scope === 'email' ? buildOnlineMailQuery(settledQuery, mailFilters) : settledQuery.trim(),
     [mailFilters, scope, settledQuery],
   );
   const effectiveContactsQuery = settledQuery.trim();
   const effectiveCalendarQuery = settledQuery.trim();
   const effectiveTasksQuery = useMemo(
     () =>
-      scope === 'tasks'
-        ? buildOnlineTasksQuery(settledQuery, tasksFilters)
-        : settledQuery.trim(),
+      scope === 'tasks' ? buildOnlineTasksQuery(settledQuery, tasksFilters) : settledQuery.trim(),
     [scope, settledQuery, tasksFilters],
   );
 
@@ -1006,8 +986,7 @@ export function UnifiedSearchScreen({
         settledQuery,
         scope === 'tasks' ? tasksFilters : EMPTY_TASKS_FILTERS,
       );
-      const calRange =
-        scope === 'calendar' ? resolvedCalendarRange.range : null;
+      const calRange = scope === 'calendar' ? resolvedCalendarRange.range : null;
       const calId = scope === 'calendar' ? calendarFilters.calendarId : null;
 
       // Run unified offline search across cache.db v3 FTS5
@@ -1043,11 +1022,8 @@ export function UnifiedSearchScreen({
               contactsLimit: limit,
               contacts: {
                 addressBookId:
-                  scope === 'contacts'
-                    ? (contactsFilters.addressBookId ?? undefined)
-                    : undefined,
-                groupId:
-                  scope === 'contacts' ? (contactsFilters.groupId ?? undefined) : undefined,
+                  scope === 'contacts' ? (contactsFilters.addressBookId ?? undefined) : undefined,
+                groupId: scope === 'contacts' ? (contactsFilters.groupId ?? undefined) : undefined,
               },
             }).then((r) => r.contacts)
           : Promise.resolve([]),
@@ -1103,9 +1079,13 @@ export function UnifiedSearchScreen({
                   ? limit * OFFLINE_DRIVE_TYPE_OVERFETCH
                   : limit,
               drive: {
-                ...(offlineDriveFilters.starred || offlineDriveQuery.starred ? { starredOnly: true } : {}),
+                ...(offlineDriveFilters.starred || offlineDriveQuery.starred
+                  ? { starredOnly: true }
+                  : {}),
                 ...(driveTypeFilter === 'folder' ? { kind: 'folder' as const } : {}),
-                ...(driveTypeFilter && driveTypeFilter !== 'folder' ? { kind: 'file' as const } : {}),
+                ...(driveTypeFilter && driveTypeFilter !== 'folder'
+                  ? { kind: 'file' as const }
+                  : {}),
               },
             }).then((r) => r.drive)
           : Promise.resolve([]),
@@ -1127,9 +1107,7 @@ export function UnifiedSearchScreen({
         extraTags.length > 0
           ? tasksRes.filter((hit) =>
               extraTags.every((requiredTag) =>
-                hit.tags.some(
-                  (t) => t === requiredTag || t.startsWith(`${requiredTag}/`),
-                ),
+                hit.tags.some((t) => t === requiredTag || t.startsWith(`${requiredTag}/`)),
               ),
             )
           : tasksRes;
@@ -1137,9 +1115,7 @@ export function UnifiedSearchScreen({
       return {
         mail: filteredMail.map(normalizeOfflineMailHit),
         contacts: contactsRes.map((hit) => normalizeOfflineContactHit(hit, bookNameById)),
-        calendar: calendarRes.map((hit) =>
-          normalizeOfflineCalendarHit(hit, calendarNameById),
-        ),
+        calendar: calendarRes.map((hit) => normalizeOfflineCalendarHit(hit, calendarNameById)),
         tasks: filteredTasks.map(normalizeOfflineTaskHit),
         notes: sortNoteResults(notesRes.map(normalizeOfflineNoteHit), offlineNotesFilters.sort),
         drive: filterOfflineDriveResults(
@@ -1192,22 +1168,16 @@ export function UnifiedSearchScreen({
 
   const formattedRemoteStatus = useMemo(
     () =>
-      activeRemoteOutcome?.result
-        ? formatRemoteSearchSummary(activeRemoteOutcome.result)
-        : null,
+      activeRemoteOutcome?.result ? formatRemoteSearchSummary(activeRemoteOutcome.result) : null,
     [activeRemoteOutcome],
   );
 
   const activeExtraMail =
     extraMailState && extraMailState.key === mailResetKey ? extraMailState : null;
   const activeExtraContacts =
-    extraContactsState && extraContactsState.key === contactsResetKey
-      ? extraContactsState
-      : null;
+    extraContactsState && extraContactsState.key === contactsResetKey ? extraContactsState : null;
   const activeExtraCalendar =
-    extraCalendarState && extraCalendarState.key === calendarResetKey
-      ? extraCalendarState
-      : null;
+    extraCalendarState && extraCalendarState.key === calendarResetKey ? extraCalendarState : null;
   const activeExtraTasks =
     extraTasksState && extraTasksState.key === tasksResetKey ? extraTasksState : null;
 
@@ -1250,12 +1220,7 @@ export function UnifiedSearchScreen({
       }
     }
     return merged;
-  }, [
-    activeExtraContacts,
-    isOffline,
-    offlineContactHits,
-    onlineUnifiedQuery.data?.contacts.items,
-  ]);
+  }, [activeExtraContacts, isOffline, offlineContactHits, onlineUnifiedQuery.data?.contacts.items]);
 
   const calendarItems = useMemo<readonly UnifiedCalendarResultItem[]>(() => {
     if (isOffline) {
@@ -1360,8 +1325,7 @@ export function UnifiedSearchScreen({
   // via chunked `/api/v1/mail/sender-photos` with `placeholderData: keepPreviousData`.
   const senderPhotoTargets = useMemo<readonly SenderPhotoTarget[]>(() => {
     const targets: SenderPhotoTarget[] = [];
-    const visibleMail =
-      scope === 'all' ? mailItems.slice(0, ALL_SCOPE_PREVIEW_LIMIT) : mailItems;
+    const visibleMail = scope === 'all' ? mailItems.slice(0, ALL_SCOPE_PREVIEW_LIMIT) : mailItems;
     const visibleContacts =
       scope === 'all' ? contactItems.slice(0, ALL_SCOPE_PREVIEW_LIMIT) : contactItems;
     if (scope === 'all' || scope === 'email') {
@@ -1389,8 +1353,7 @@ export function UnifiedSearchScreen({
     enabled: !isOffline && Boolean(apiClient) && senderPhotoBatchKey.length > 0,
     staleTime: 30_000,
     placeholderData: keepPreviousData,
-    queryFn: ({ signal }) =>
-      lookupSenderPhotosForTargets(apiClient!, senderPhotoTargets, signal),
+    queryFn: ({ signal }) => lookupSenderPhotosForTargets(apiClient!, senderPhotoTargets, signal),
   });
   const senderPhotosRecord = senderPhotosQuery.data ?? EMPTY_PHOTO_RECORD;
 
@@ -1402,7 +1365,7 @@ export function UnifiedSearchScreen({
     scope === 'email' &&
     Boolean(
       (activeExtraMail ? activeExtraMail.hasMore : onlineUnifiedQuery.data?.mail.hasMore) &&
-        mailNextCursor,
+      mailNextCursor,
     );
 
   const contactsNextCursor = activeExtraContacts
@@ -1437,7 +1400,7 @@ export function UnifiedSearchScreen({
     scope === 'tasks' &&
     Boolean(
       (activeExtraTasks ? activeExtraTasks.hasMore : onlineUnifiedQuery.data?.tasks.hasMore) &&
-        tasksNextCursor,
+      tasksNextCursor,
     );
 
   const notesNextCursor = activeExtraNotes
@@ -1448,7 +1411,7 @@ export function UnifiedSearchScreen({
     scope === 'notes' &&
     Boolean(
       (activeExtraNotes ? activeExtraNotes.hasMore : onlineUnifiedQuery.data?.notes.hasMore) &&
-        notesNextCursor,
+      notesNextCursor,
     );
 
   const driveNextCursor = activeExtraDrive
@@ -1459,7 +1422,7 @@ export function UnifiedSearchScreen({
     scope === 'drive' &&
     Boolean(
       (activeExtraDrive ? activeExtraDrive.hasMore : onlineUnifiedQuery.data?.drive.hasMore) &&
-        driveNextCursor,
+      driveNextCursor,
     );
 
   const calendarIncomplete =
@@ -1467,9 +1430,7 @@ export function UnifiedSearchScreen({
     Boolean(onlineUnifiedQuery.data?.calendar.incomplete || activeExtraCalendar?.incomplete);
 
   const activeMailLoadMoreError =
-    loadMoreMailError && loadMoreMailError.key === mailResetKey
-      ? loadMoreMailError.message
-      : null;
+    loadMoreMailError && loadMoreMailError.key === mailResetKey ? loadMoreMailError.message : null;
   const activeContactsLoadMoreError =
     loadMoreContactsError && loadMoreContactsError.key === contactsResetKey
       ? loadMoreContactsError.message
@@ -2236,8 +2197,7 @@ export function UnifiedSearchScreen({
           return { addressBookId: null, groupId: prev.groupId };
         }
         const groupsInBook = groupsByBook[bookId] ?? [];
-        const keepsGroup =
-          prev.groupId !== null && groupsInBook.some((g) => g.id === prev.groupId);
+        const keepsGroup = prev.groupId !== null && groupsInBook.some((g) => g.id === prev.groupId);
         return {
           addressBookId: bookId,
           groupId: keepsGroup ? prev.groupId : null,
@@ -2287,18 +2247,13 @@ export function UnifiedSearchScreen({
     (isSelected: boolean, pressed: boolean): ViewStyle => ({
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: colors.borderHairline,
-      backgroundColor: isSelected
-        ? colors.selectionBg
-        : pressed
-          ? colors.bgHover
-          : 'transparent',
+      backgroundColor: isSelected ? colors.selectionBg : pressed ? colors.bgHover : 'transparent',
     }),
     [colors],
   );
 
   const renderEmailRow = (item: UnifiedMailResultItem) => {
-    const isSelected =
-      selectedItem?.kind === 'email' && selectedItem.messageId === item.messageId;
+    const isSelected = selectedItem?.kind === 'email' && selectedItem.messageId === item.messageId;
     const accountColor = accountColorById.get(item.accountId);
     const senderLabel = item.senderName || item.senderAddress || 'Unknown sender';
     const dateLabel = item.dateIso ? formatEmailTimestamp(item.dateIso) : '';
@@ -2309,8 +2264,7 @@ export function UnifiedSearchScreen({
       instanceUrl: resolvedInstanceUrl,
       isDark,
     });
-    const photoUrl =
-      avatar.kind === 'contact' || avatar.kind === 'bimi' ? avatar.url : null;
+    const photoUrl = avatar.kind === 'contact' || avatar.kind === 'bimi' ? avatar.url : null;
     const photoSource = avatar.kind === 'bimi' ? 'bimi' : 'contact';
 
     return (
@@ -2320,10 +2274,7 @@ export function UnifiedSearchScreen({
         onPress={() => handleOpenEmailResult(item)}
         accessibilityRole="button"
         accessibilityLabel={`${item.subject || '(No subject)'} from ${senderLabel}`}
-        style={({ pressed }) => [
-          styles.resultRow,
-          getRowContainerStyle(isSelected, pressed),
-        ]}
+        style={({ pressed }) => [styles.resultRow, getRowContainerStyle(isSelected, pressed)]}
       >
         {accountColor ? (
           <View
@@ -2370,13 +2321,9 @@ export function UnifiedSearchScreen({
               {item.isStarred ? (
                 <Star size={13} color={colors.accent} fill={colors.accent} />
               ) : null}
-              {item.hasAttachments ? (
-                <Paperclip size={13} color={colors.textMuted} />
-              ) : null}
+              {item.hasAttachments ? <Paperclip size={13} color={colors.textMuted} /> : null}
               {dateLabel ? (
-                <Text style={[typography.caption, { color: colors.textMuted }]}>
-                  {dateLabel}
-                </Text>
+                <Text style={[typography.caption, { color: colors.textMuted }]}>{dateLabel}</Text>
               ) : null}
             </View>
           </View>
@@ -2437,10 +2384,7 @@ export function UnifiedSearchScreen({
         onPress={() => handleOpenContactResult(item)}
         accessibilityRole="button"
         accessibilityLabel={displayName}
-        style={({ pressed }) => [
-          styles.resultRow,
-          getRowContainerStyle(isSelected, pressed),
-        ]}
+        style={({ pressed }) => [styles.resultRow, getRowContainerStyle(isSelected, pressed)]}
       >
         {bookColor ? (
           <View
@@ -2478,10 +2422,7 @@ export function UnifiedSearchScreen({
               style={[typography.caption, { color: colors.textSecondary }]}
             />
           ) : secondaryParts.length > 0 ? (
-            <Text
-              numberOfLines={1}
-              style={[typography.caption, { color: colors.textSecondary }]}
-            >
+            <Text numberOfLines={1} style={[typography.caption, { color: colors.textSecondary }]}>
               {secondaryParts.join(' · ')}
             </Text>
           ) : null}
@@ -2518,15 +2459,9 @@ export function UnifiedSearchScreen({
         onPress={() => handleOpenCalendarResult(item)}
         accessibilityRole="button"
         accessibilityLabel={`${item.summary || 'Untitled event'} ${whenLabel}`}
-        style={({ pressed }) => [
-          styles.resultRow,
-          getRowContainerStyle(isSelected, pressed),
-        ]}
+        style={({ pressed }) => [styles.resultRow, getRowContainerStyle(isSelected, pressed)]}
       >
-        <View
-          testID={barTestId}
-          style={[styles.colorBar, { backgroundColor: calColor }]}
-        />
+        <View testID={barTestId} style={[styles.colorBar, { backgroundColor: calColor }]} />
         <View
           style={[
             styles.itemBadgeIcon,
@@ -2574,15 +2509,10 @@ export function UnifiedSearchScreen({
   };
 
   const renderTaskRow = (item: UnifiedTaskResultItem) => {
-    const isSelected =
-      selectedItem?.kind === 'task' && selectedItem.item.taskId === item.taskId;
+    const isSelected = selectedItem?.kind === 'task' && selectedItem.item.taskId === item.taskId;
     const dueLabel = formatTaskSearchDue(item.dueDate, item.dueTime);
     const priorityLabel = priorityBadgeLabel(item.priority);
-    const locationLabel = item.deletedAt
-      ? 'Trash'
-      : item.archivedAt
-        ? 'Archive'
-        : item.columnName;
+    const locationLabel = item.deletedAt ? 'Trash' : item.archivedAt ? 'Archive' : item.columnName;
     const metaParts = [
       item.ref,
       item.parentRef || item.parentTitle
@@ -2601,10 +2531,7 @@ export function UnifiedSearchScreen({
         onPress={() => handleOpenTaskResult(item)}
         accessibilityRole="button"
         accessibilityLabel={`${item.title} ${item.ref}`}
-        style={({ pressed }) => [
-          styles.resultRow,
-          getRowContainerStyle(isSelected, pressed),
-        ]}
+        style={({ pressed }) => [styles.resultRow, getRowContainerStyle(isSelected, pressed)]}
       >
         <View
           style={[
@@ -3103,9 +3030,7 @@ export function UnifiedSearchScreen({
         ]}
       >
         <AlertCircle size={14} color={colors.statusErr} strokeWidth={1.85} />
-        <Text style={[typography.caption, { color: colors.statusErr, flex: 1 }]}>
-          {message}
-        </Text>
+        <Text style={[typography.caption, { color: colors.statusErr, flex: 1 }]}>{message}</Text>
       </View>
     );
   };
@@ -3118,16 +3043,13 @@ export function UnifiedSearchScreen({
     const showNotesGroup = scope === 'all' || scope === 'notes';
     const showDriveGroup = scope === 'all' || scope === 'drive';
 
-    const visibleMail =
-      scope === 'all' ? mailItems.slice(0, ALL_SCOPE_PREVIEW_LIMIT) : mailItems;
+    const visibleMail = scope === 'all' ? mailItems.slice(0, ALL_SCOPE_PREVIEW_LIMIT) : mailItems;
     const visibleContacts =
       scope === 'all' ? contactItems.slice(0, ALL_SCOPE_PREVIEW_LIMIT) : contactItems;
     const visibleCalendar =
       scope === 'all' ? calendarItems.slice(0, ALL_SCOPE_PREVIEW_LIMIT) : calendarItems;
-    const visibleTasks =
-      scope === 'all' ? taskItems.slice(0, ALL_SCOPE_PREVIEW_LIMIT) : taskItems;
-    const visibleNotes =
-      scope === 'all' ? noteItems.slice(0, ALL_SCOPE_PREVIEW_LIMIT) : noteItems;
+    const visibleTasks = scope === 'all' ? taskItems.slice(0, ALL_SCOPE_PREVIEW_LIMIT) : taskItems;
+    const visibleNotes = scope === 'all' ? noteItems.slice(0, ALL_SCOPE_PREVIEW_LIMIT) : noteItems;
     const visibleDrive =
       scope === 'all' ? driveItems.slice(0, ALL_SCOPE_PREVIEW_LIMIT) : driveItems;
 
@@ -3141,13 +3063,13 @@ export function UnifiedSearchScreen({
 
     const hasAnyError = Boolean(
       (isOffline && offlineSearchError) ||
-        (!isOffline &&
-          ((showMailGroup && onlineErrors?.email) ||
-            (showContactsGroup && onlineErrors?.contacts) ||
-            (showCalendarGroup && onlineErrors?.calendar) ||
-            (showTasksGroup && onlineErrors?.tasks) ||
-            (showNotesGroup && onlineErrors?.notes) ||
-            (showDriveGroup && onlineErrors?.drive))),
+      (!isOffline &&
+        ((showMailGroup && onlineErrors?.email) ||
+          (showContactsGroup && onlineErrors?.contacts) ||
+          (showCalendarGroup && onlineErrors?.calendar) ||
+          (showTasksGroup && onlineErrors?.tasks) ||
+          (showNotesGroup && onlineErrors?.notes) ||
+          (showDriveGroup && onlineErrors?.drive))),
     );
 
     return (
@@ -3204,10 +3126,7 @@ export function UnifiedSearchScreen({
                     ]}
                   >
                     <Text
-                      style={[
-                        typography.caption,
-                        { color: colors.accentText, fontWeight: '600' },
-                      ]}
+                      style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
                     >
                       See all in Email
                     </Text>
@@ -3233,9 +3152,7 @@ export function UnifiedSearchScreen({
                   },
                 ]}
               >
-                <Text
-                  style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
-                >
+                <Text style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}>
                   {loadingMoreMail ? 'Loading more…' : 'Load more'}
                 </Text>
               </Pressable>
@@ -3276,10 +3193,7 @@ export function UnifiedSearchScreen({
                     ]}
                   >
                     <Text
-                      style={[
-                        typography.caption,
-                        { color: colors.accentText, fontWeight: '600' },
-                      ]}
+                      style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
                     >
                       See all in Contacts
                     </Text>
@@ -3305,9 +3219,7 @@ export function UnifiedSearchScreen({
                   },
                 ]}
               >
-                <Text
-                  style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
-                >
+                <Text style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}>
                   {loadingMoreContacts ? 'Loading more…' : 'Load more'}
                 </Text>
               </Pressable>
@@ -3348,10 +3260,7 @@ export function UnifiedSearchScreen({
                     ]}
                   >
                     <Text
-                      style={[
-                        typography.caption,
-                        { color: colors.accentText, fontWeight: '600' },
-                      ]}
+                      style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
                     >
                       See all in Calendar
                     </Text>
@@ -3394,9 +3303,7 @@ export function UnifiedSearchScreen({
                   },
                 ]}
               >
-                <Text
-                  style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
-                >
+                <Text style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}>
                   {loadingMoreCalendar ? 'Loading more…' : 'Load more'}
                 </Text>
               </Pressable>
@@ -3437,10 +3344,7 @@ export function UnifiedSearchScreen({
                     ]}
                   >
                     <Text
-                      style={[
-                        typography.caption,
-                        { color: colors.accentText, fontWeight: '600' },
-                      ]}
+                      style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
                     >
                       See all in Tasks
                     </Text>
@@ -3466,9 +3370,7 @@ export function UnifiedSearchScreen({
                   },
                 ]}
               >
-                <Text
-                  style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
-                >
+                <Text style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}>
                   {loadingMoreTasks ? 'Loading more…' : 'Load more'}
                 </Text>
               </Pressable>
@@ -3699,10 +3601,7 @@ export function UnifiedSearchScreen({
         >
           {listPane}
         </View>
-        <HairlineDivider
-          orientation="vertical"
-          testID="unified-search-two-pane-divider"
-        />
+        <HairlineDivider orientation="vertical" testID="unified-search-two-pane-divider" />
         <View
           testID="unified-search-two-pane-detail-pane"
           style={[
@@ -3906,9 +3805,7 @@ export function UnifiedSearchScreen({
           >
             <Pressable
               testID="unified-search-filter-unread"
-              onPress={() =>
-                setMailFilters((prev) => ({ ...prev, unread: !prev.unread }))
-              }
+              onPress={() => setMailFilters((prev) => ({ ...prev, unread: !prev.unread }))}
               accessibilityRole="button"
               accessibilityLabel="Unread"
               accessibilityState={{ selected: mailFilters.unread }}
@@ -3916,12 +3813,8 @@ export function UnifiedSearchScreen({
                 styles.filterChip,
                 {
                   borderRadius: chipCornerRadius,
-                  borderColor: mailFilters.unread
-                    ? colors.selectionBorder
-                    : colors.borderHairline,
-                  backgroundColor: mailFilters.unread
-                    ? colors.selectionBg
-                    : colors.bgCanvas,
+                  borderColor: mailFilters.unread ? colors.selectionBorder : colors.borderHairline,
+                  backgroundColor: mailFilters.unread ? colors.selectionBg : colors.bgCanvas,
                 },
               ]}
             >
@@ -3940,9 +3833,7 @@ export function UnifiedSearchScreen({
 
             <Pressable
               testID="unified-search-filter-starred"
-              onPress={() =>
-                setMailFilters((prev) => ({ ...prev, starred: !prev.starred }))
-              }
+              onPress={() => setMailFilters((prev) => ({ ...prev, starred: !prev.starred }))}
               accessibilityRole="button"
               accessibilityLabel="Starred"
               accessibilityState={{ selected: mailFilters.starred }}
@@ -3950,12 +3841,8 @@ export function UnifiedSearchScreen({
                 styles.filterChip,
                 {
                   borderRadius: chipCornerRadius,
-                  borderColor: mailFilters.starred
-                    ? colors.selectionBorder
-                    : colors.borderHairline,
-                  backgroundColor: mailFilters.starred
-                    ? colors.selectionBg
-                    : colors.bgCanvas,
+                  borderColor: mailFilters.starred ? colors.selectionBorder : colors.borderHairline,
+                  backgroundColor: mailFilters.starred ? colors.selectionBg : colors.bgCanvas,
                 },
               ]}
             >
@@ -3995,25 +3882,19 @@ export function UnifiedSearchScreen({
                   borderColor: mailFilters.hasAttachment
                     ? colors.selectionBorder
                     : colors.borderHairline,
-                  backgroundColor: mailFilters.hasAttachment
-                    ? colors.selectionBg
-                    : colors.bgCanvas,
+                  backgroundColor: mailFilters.hasAttachment ? colors.selectionBg : colors.bgCanvas,
                 },
               ]}
             >
               <Paperclip
                 size={12}
-                color={
-                  mailFilters.hasAttachment ? colors.accentText : colors.textSecondary
-                }
+                color={mailFilters.hasAttachment ? colors.accentText : colors.textSecondary}
               />
               <Text
                 style={[
                   typography.caption,
                   {
-                    color: mailFilters.hasAttachment
-                      ? colors.accentText
-                      : colors.textSecondary,
+                    color: mailFilters.hasAttachment ? colors.accentText : colors.textSecondary,
                     fontWeight: mailFilters.hasAttachment ? '600' : '500',
                   },
                 ]}
@@ -4044,9 +3925,7 @@ export function UnifiedSearchScreen({
                 styles.filterChip,
                 {
                   borderRadius: chipCornerRadius,
-                  borderColor: selectedBook
-                    ? colors.selectionBorder
-                    : colors.borderHairline,
+                  borderColor: selectedBook ? colors.selectionBorder : colors.borderHairline,
                   backgroundColor: selectedBook ? colors.selectionBg : colors.bgCanvas,
                 },
               ]}
@@ -4084,17 +3963,12 @@ export function UnifiedSearchScreen({
                 styles.filterChip,
                 {
                   borderRadius: chipCornerRadius,
-                  borderColor: selectedGroup
-                    ? colors.selectionBorder
-                    : colors.borderHairline,
+                  borderColor: selectedGroup ? colors.selectionBorder : colors.borderHairline,
                   backgroundColor: selectedGroup ? colors.selectionBg : colors.bgCanvas,
                 },
               ]}
             >
-              <Users
-                size={12}
-                color={selectedGroup ? colors.accentText : colors.textSecondary}
-              />
+              <Users size={12} color={selectedGroup ? colors.accentText : colors.textSecondary} />
               <Text
                 style={[
                   typography.caption,
@@ -4135,12 +4009,8 @@ export function UnifiedSearchScreen({
                   styles.filterChip,
                   {
                     borderRadius: chipCornerRadius,
-                    borderColor: selectedCalendar
-                      ? colors.selectionBorder
-                      : colors.borderHairline,
-                    backgroundColor: selectedCalendar
-                      ? colors.selectionBg
-                      : colors.bgCanvas,
+                    borderColor: selectedCalendar ? colors.selectionBorder : colors.borderHairline,
+                    backgroundColor: selectedCalendar ? colors.selectionBg : colors.bgCanvas,
                   },
                 ]}
               >
@@ -4184,9 +4054,7 @@ export function UnifiedSearchScreen({
                       styles.filterChip,
                       {
                         borderRadius: chipCornerRadius,
-                        borderColor: active
-                          ? colors.selectionBorder
-                          : colors.borderHairline,
+                        borderColor: active ? colors.selectionBorder : colors.borderHairline,
                         backgroundColor: active ? colors.selectionBg : colors.bgCanvas,
                       },
                     ]}
@@ -4278,9 +4146,7 @@ export function UnifiedSearchScreen({
                         typography.caption,
                         {
                           flex: 1,
-                          color: calendarFilters.customEnd
-                            ? colors.textPrimary
-                            : colors.textMuted,
+                          color: calendarFilters.customEnd ? colors.textPrimary : colors.textMuted,
                         },
                       ]}
                     >
@@ -4332,9 +4198,7 @@ export function UnifiedSearchScreen({
                 <Pressable
                   key={chip.key}
                   testID={chip.testID}
-                  onPress={() =>
-                    setTasksFilters((prev) => toggleTasksFilter(prev, chip.key))
-                  }
+                  onPress={() => setTasksFilters((prev) => toggleTasksFilter(prev, chip.key))}
                   accessibilityRole="button"
                   accessibilityLabel={chip.label}
                   accessibilityState={{ selected: active }}
@@ -4342,9 +4206,7 @@ export function UnifiedSearchScreen({
                     styles.filterChip,
                     {
                       borderRadius: chipCornerRadius,
-                      borderColor: active
-                        ? colors.selectionBorder
-                        : colors.borderHairline,
+                      borderColor: active ? colors.selectionBorder : colors.borderHairline,
                       backgroundColor: active ? colors.selectionBg : colors.bgCanvas,
                     },
                   ]}
@@ -4485,12 +4347,7 @@ export function UnifiedSearchScreen({
               : 'unified-search-calendar-picker'
         }
       >
-        <View
-          style={[
-            styles.pickerHeader,
-            { borderBottomColor: colors.borderHairline },
-          ]}
-        >
+        <View style={[styles.pickerHeader, { borderBottomColor: colors.borderHairline }]}>
           <Text
             accessibilityRole="header"
             style={[typography.heading, { color: colors.textPrimary }]}
@@ -4510,10 +4367,7 @@ export function UnifiedSearchScreen({
                 testID="unified-search-book-option-all"
                 onPress={() => handleSelectAddressBookFilter(null)}
                 accessibilityRole="button"
-                style={[
-                  styles.pickerOption,
-                  { borderBottomColor: colors.borderHairline },
-                ]}
+                style={[styles.pickerOption, { borderBottomColor: colors.borderHairline }]}
               >
                 <Building2 size={15} color={colors.textSecondary} />
                 <Text style={[typography.body, { flex: 1, color: colors.textPrimary }]}>
@@ -4529,16 +4383,10 @@ export function UnifiedSearchScreen({
                   testID={`unified-search-book-option-${book.id}`}
                   onPress={() => handleSelectAddressBookFilter(book.id)}
                   accessibilityRole="button"
-                  style={[
-                    styles.pickerOption,
-                    { borderBottomColor: colors.borderHairline },
-                  ]}
+                  style={[styles.pickerOption, { borderBottomColor: colors.borderHairline }]}
                 >
                   <View
-                    style={[
-                      styles.swatchDot,
-                      { backgroundColor: book.color || colors.accent },
-                    ]}
+                    style={[styles.swatchDot, { backgroundColor: book.color || colors.accent }]}
                   />
                   <Text style={[typography.body, { flex: 1, color: colors.textPrimary }]}>
                     {book.name}
@@ -4555,18 +4403,13 @@ export function UnifiedSearchScreen({
                 testID="unified-search-group-option-all"
                 onPress={() => handleSelectGroupFilter(null)}
                 accessibilityRole="button"
-                style={[
-                  styles.pickerOption,
-                  { borderBottomColor: colors.borderHairline },
-                ]}
+                style={[styles.pickerOption, { borderBottomColor: colors.borderHairline }]}
               >
                 <Users size={15} color={colors.textSecondary} />
                 <Text style={[typography.body, { flex: 1, color: colors.textPrimary }]}>
                   All Contact Groups
                 </Text>
-                {!contactsFilters.groupId ? (
-                  <Check size={16} color={colors.accentText} />
-                ) : null}
+                {!contactsFilters.groupId ? <Check size={16} color={colors.accentText} /> : null}
               </Pressable>
               {availableGroups.map(({ group, bookName }) => (
                 <Pressable
@@ -4574,10 +4417,7 @@ export function UnifiedSearchScreen({
                   testID={`unified-search-group-option-${group.id}`}
                   onPress={() => handleSelectGroupFilter(group.id)}
                   accessibilityRole="button"
-                  style={[
-                    styles.pickerOption,
-                    { borderBottomColor: colors.borderHairline },
-                  ]}
+                  style={[styles.pickerOption, { borderBottomColor: colors.borderHairline }]}
                 >
                   <Users size={15} color={colors.textSecondary} />
                   <View style={{ flex: 1 }}>
@@ -4602,18 +4442,13 @@ export function UnifiedSearchScreen({
                 testID="unified-search-calendar-option-all"
                 onPress={() => handleSelectCalendarFilter(null)}
                 accessibilityRole="button"
-                style={[
-                  styles.pickerOption,
-                  { borderBottomColor: colors.borderHairline },
-                ]}
+                style={[styles.pickerOption, { borderBottomColor: colors.borderHairline }]}
               >
                 <CalendarDays size={15} color={colors.textSecondary} />
                 <Text style={[typography.body, { flex: 1, color: colors.textPrimary }]}>
                   All Calendars
                 </Text>
-                {!calendarFilters.calendarId ? (
-                  <Check size={16} color={colors.accentText} />
-                ) : null}
+                {!calendarFilters.calendarId ? <Check size={16} color={colors.accentText} /> : null}
               </Pressable>
               {calendars.map((cal) => (
                 <Pressable
@@ -4621,16 +4456,10 @@ export function UnifiedSearchScreen({
                   testID={`unified-search-calendar-option-${cal.id}`}
                   onPress={() => handleSelectCalendarFilter(cal.id)}
                   accessibilityRole="button"
-                  style={[
-                    styles.pickerOption,
-                    { borderBottomColor: colors.borderHairline },
-                  ]}
+                  style={[styles.pickerOption, { borderBottomColor: colors.borderHairline }]}
                 >
                   <View
-                    style={[
-                      styles.swatchDot,
-                      { backgroundColor: cal.color || colors.accent },
-                    ]}
+                    style={[styles.swatchDot, { backgroundColor: cal.color || colors.accent }]}
                   />
                   <Text style={[typography.body, { flex: 1, color: colors.textPrimary }]}>
                     {cal.name}

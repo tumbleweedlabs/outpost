@@ -1,41 +1,18 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import {
-  AlertTriangle,
-  Cake,
-  Calendar,
-  Link2Off,
-  Search,
-  Trash2,
-} from 'lucide-react-native';
+import { AlertTriangle, Cake, Calendar, Link2Off, Search, Trash2 } from 'lucide-react-native';
 import React, { useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import {
-  addCivilDays,
-  type CalendarDateTimePreferences,
-} from '@/calendar-primitives';
+import { addCivilDays, type CalendarDateTimePreferences } from '@/calendar-primitives';
 import type { TaskFollowInputPayload } from '@/queue';
-import {
-  useCalendarBirthdaysQuery,
-  useCalendarOccurrencesQuery,
-} from '@/screens/calendar';
+import { useCalendarBirthdaysQuery, useCalendarOccurrencesQuery } from '@/screens/calendar';
 import {
   ConfirmSheet,
   SingleLineSearchInput,
   SwipeDismissSheet,
   SwipeDismissSheetScrollView,
 } from '@/surfaces';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-} from '@/theme';
+import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
 import {
   FOLLOW_DIALOG_LEAD_OPTIONS,
@@ -194,8 +171,7 @@ export function TaskFollowSection({
   );
   const currentDays = task.follow?.show_days_before ?? 0;
   const hasCustomLead =
-    currentDays > 0 &&
-    !FOLLOW_DIALOG_LEAD_OPTIONS.some((opt) => opt.days === currentDays);
+    currentDays > 0 && !FOLLOW_DIALOG_LEAD_OPTIONS.some((opt) => opt.days === currentDays);
 
   return (
     <View testID={testID} style={styles.container}>
@@ -238,9 +214,7 @@ export function TaskFollowSection({
                 },
               ]}
             >
-              <Text style={[typography.caption, { color: colors.textPrimary }]}>
-                Keep
-              </Text>
+              <Text style={[typography.caption, { color: colors.textPrimary }]}>Keep</Text>
             </Pressable>
             <Pressable
               testID="task-follow-deleted-delete"
@@ -258,9 +232,7 @@ export function TaskFollowSection({
               ]}
             >
               <Trash2 size={13} color={colors.statusErr} strokeWidth={2} />
-              <Text style={[typography.caption, { color: colors.statusErr }]}>
-                Move to Trash
-              </Text>
+              <Text style={[typography.caption, { color: colors.statusErr }]}>Move to Trash</Text>
             </Pressable>
           </View>
         </View>
@@ -317,9 +289,7 @@ export function TaskFollowSection({
           ) : null}
 
           <View style={styles.leadGroup}>
-            <Text style={[typography.micro, { color: colors.textMuted }]}>
-              SHOW ON BOARD FROM
-            </Text>
+            <Text style={[typography.micro, { color: colors.textMuted }]}>SHOW ON BOARD FROM</Text>
             <View style={styles.leadPills}>
               {FOLLOW_DIALOG_LEAD_OPTIONS.map((opt) => {
                 const selected = currentDays === opt.days;
@@ -350,12 +320,8 @@ export function TaskFollowSection({
                       styles.leadPill,
                       {
                         borderRadius: chipRadius,
-                        borderColor: selected
-                          ? colors.selectionBorder
-                          : colors.borderHairline,
-                        backgroundColor: selected
-                          ? colors.selectionBg
-                          : colors.bgElevated,
+                        borderColor: selected ? colors.selectionBorder : colors.borderHairline,
+                        backgroundColor: selected ? colors.selectionBg : colors.bgElevated,
                       },
                     ]}
                   >
@@ -414,9 +380,7 @@ export function TaskFollowSection({
         >
           <Calendar size={14} color={colors.accentText} strokeWidth={2} />
           <Text style={[typography.caption, { color: colors.accentText }]}>
-            {isOffline
-              ? 'Follow event or birthday (online only)'
-              : 'Follow event or birthday'}
+            {isOffline ? 'Follow event or birthday (online only)' : 'Follow event or birthday'}
           </Text>
         </Pressable>
       ) : null}
@@ -429,25 +393,16 @@ export function TaskFollowSection({
         testID="task-follow-picker"
         sheetTestID="task-follow-picker-modal"
       >
-        <View
-          style={[styles.modalHeader, { borderBottomColor: colors.borderHairline }]}
-        >
+        <View style={[styles.modalHeader, { borderBottomColor: colors.borderHairline }]}>
           <Calendar size={16} color={colors.accentText} strokeWidth={2} />
-          <Text
-            style={[
-              typography.bodySemibold,
-              { color: colors.textPrimary, flex: 1 },
-            ]}
-          >
+          <Text style={[typography.bodySemibold, { color: colors.textPrimary, flex: 1 }]}>
             Follow event or birthday
           </Text>
         </View>
 
         {/* Lead-time selector */}
         <View style={styles.modalLeadBar}>
-          <Text style={[typography.micro, { color: colors.textMuted }]}>
-            Show on Board:
-          </Text>
+          <Text style={[typography.micro, { color: colors.textMuted }]}>Show on Board:</Text>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -464,12 +419,8 @@ export function TaskFollowSection({
                     styles.leadPill,
                     {
                       borderRadius: chipRadius,
-                      borderColor: selected
-                        ? colors.selectionBorder
-                        : colors.borderHairline,
-                      backgroundColor: selected
-                        ? colors.selectionBg
-                        : colors.bgSubtle,
+                      borderColor: selected ? colors.selectionBorder : colors.borderHairline,
+                      backgroundColor: selected ? colors.selectionBg : colors.bgSubtle,
                     },
                   ]}
                 >
@@ -524,9 +475,7 @@ export function TaskFollowSection({
 
           {filteredEvents.length > 0 ? (
             <View style={styles.group}>
-              <Text style={[typography.micro, { color: colors.textMuted }]}>
-                CALENDAR EVENTS
-              </Text>
+              <Text style={[typography.micro, { color: colors.textMuted }]}>CALENDAR EVENTS</Text>
               {filteredEvents.map((ev) => {
                 const day = ev.start.slice(0, 10);
                 return (
@@ -571,9 +520,7 @@ export function TaskFollowSection({
 
           {filteredBirthdays.length > 0 ? (
             <View style={styles.group}>
-              <Text style={[typography.micro, { color: colors.textMuted }]}>
-                BIRTHDAYS
-              </Text>
+              <Text style={[typography.micro, { color: colors.textMuted }]}>BIRTHDAYS</Text>
               {filteredBirthdays.map((bday) => (
                 <Pressable
                   key={bday.contact_id}

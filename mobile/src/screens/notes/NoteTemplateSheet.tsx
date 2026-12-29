@@ -90,7 +90,12 @@ export function NoteTemplateSheet({
       backdropAccessibilityLabel="Close templates"
       testID="note-template-sheet"
     >
-      <View style={[styles.header, { padding: spacing.md, gap: spacing.sm, borderBottomColor: colors.borderHairline }]}>
+      <View
+        style={[
+          styles.header,
+          { padding: spacing.md, gap: spacing.sm, borderBottomColor: colors.borderHairline },
+        ]}
+      >
         <Text style={[typography.bodySemibold, { color: colors.textPrimary }]}>
           {creating ? 'New from template' : 'Insert template'}
         </Text>
@@ -125,10 +130,15 @@ export function NoteTemplateSheet({
           <ActivityIndicator style={styles.message} color={colors.textMuted} />
         ) : templates.isError ? (
           <Text style={[typography.secondary, styles.message, { color: colors.statusErr }]}>
-            {templates.error instanceof Error ? templates.error.message : 'Could not load templates.'}
+            {templates.error instanceof Error
+              ? templates.error.message
+              : 'Could not load templates.'}
           </Text>
         ) : templates.data.length === 0 ? (
-          <Text testID="note-template-empty" style={[typography.secondary, styles.message, { color: colors.textSecondary }]}>
+          <Text
+            testID="note-template-empty"
+            style={[typography.secondary, styles.message, { color: colors.textSecondary }]}
+          >
             Add a Markdown file to your templates folder in Drive.
           </Text>
         ) : (
@@ -141,11 +151,17 @@ export function NoteTemplateSheet({
               accessibilityRole="button"
               style={({ pressed }) => [
                 styles.row,
-                { paddingHorizontal: spacing.md, backgroundColor: pressed ? colors.bgHover : 'transparent' },
+                {
+                  paddingHorizontal: spacing.md,
+                  backgroundColor: pressed ? colors.bgHover : 'transparent',
+                },
               ]}
             >
               <FileText size={17} color={colors.textSecondary} strokeWidth={1.9} />
-              <Text numberOfLines={1} style={[typography.body, styles.flex, { color: colors.textPrimary }]}>
+              <Text
+                numberOfLines={1}
+                style={[typography.body, styles.flex, { color: colors.textPrimary }]}
+              >
                 {template.name.replace(/\.md$/i, '')}
               </Text>
               {busyId === template.id ? <ActivityIndicator color={colors.textMuted} /> : null}
@@ -153,7 +169,10 @@ export function NoteTemplateSheet({
           ))
         )}
         {error ? (
-          <Text accessibilityRole="alert" style={[typography.secondary, styles.message, { color: colors.statusErr }]}>
+          <Text
+            accessibilityRole="alert"
+            style={[typography.secondary, styles.message, { color: colors.statusErr }]}
+          >
             {error}
           </Text>
         ) : null}

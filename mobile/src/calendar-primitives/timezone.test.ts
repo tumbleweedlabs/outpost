@@ -128,13 +128,13 @@ describe('calendar-primitives/timezone', () => {
 
     it('converts wall-clock strings to instants accurately across winter, summer, and DST transitions', () => {
       // Standard time (EST = UTC-5)
-      expect(new Date(wallClockToInstant('2026-01-15T09:00:00', 'America/New_York')).toISOString()).toBe(
-        '2026-01-15T14:00:00.000Z',
-      );
+      expect(
+        new Date(wallClockToInstant('2026-01-15T09:00:00', 'America/New_York')).toISOString(),
+      ).toBe('2026-01-15T14:00:00.000Z');
       // Daylight time (EDT = UTC-4)
-      expect(new Date(wallClockToInstant('2026-07-15T09:00:00', 'America/New_York')).toISOString()).toBe(
-        '2026-07-15T13:00:00.000Z',
-      );
+      expect(
+        new Date(wallClockToInstant('2026-07-15T09:00:00', 'America/New_York')).toISOString(),
+      ).toBe('2026-07-15T13:00:00.000Z');
       // Spring-forward nonexistent wall time (02:30 on 2026-03-08 in NY) moves forward cleanly
       const springForward = wallClockToInstant('2026-03-08T02:30:00', 'America/New_York');
       expect(instantToWallClock(springForward, 'America/New_York')).toBe('2026-03-08T03:30:00');
@@ -148,9 +148,9 @@ describe('calendar-primitives/timezone', () => {
 
     it('converts wall-clock times between IANA zones and preserves civil dates', () => {
       // 09:00 EDT in NY = 06:00 PDT in LA = 14:00 BST in London
-      expect(convertWallClock('2026-07-15T09:00:00', 'America/New_York', 'America/Los_Angeles')).toBe(
-        '2026-07-15T06:00:00',
-      );
+      expect(
+        convertWallClock('2026-07-15T09:00:00', 'America/New_York', 'America/Los_Angeles'),
+      ).toBe('2026-07-15T06:00:00');
       expect(convertWallClock('2026-07-15T09:00:00', 'America/New_York', 'Europe/London')).toBe(
         '2026-07-15T14:00:00',
       );

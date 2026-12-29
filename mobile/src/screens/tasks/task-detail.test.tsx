@@ -12,11 +12,7 @@ import * as GestureHandler from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import type { EditorMode, MarkdownEditorDomRef } from '@/markdown-editor';
-import {
-  AppShell,
-  closeAllOverlayDetails,
-  getOverlayDetailStack,
-} from '@/navigation';
+import { AppShell, closeAllOverlayDetails, getOverlayDetailStack } from '@/navigation';
 import { UnifiedSearchHost } from '@/screens/search';
 import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
 import { ME_CAPABILITIES_QUERY_KEY } from '@/settings/me-capabilities';
@@ -35,12 +31,7 @@ import {
   type DurableWave2StagingStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
-import {
-  ThemeProvider,
-  resolveTheme,
-  type ResolvedColorMode,
-  type SurfaceStyle,
-} from '@/theme';
+import { ThemeProvider, resolveTheme, type ResolvedColorMode, type SurfaceStyle } from '@/theme';
 import { tagsQueryKeys } from '@/tags';
 
 import { TaskDescriptionConflictModal } from './TaskDescriptionConflictModal';
@@ -131,11 +122,7 @@ jest.mock('@/markdown-editor/MarkdownEditorDom', () => {
     mockMarkdownDom.triggerOpenTask = (taskRef: string) => {
       props.onOpenTask?.(taskRef);
     };
-    mockMarkdownDom.triggerHostRequest = (
-      requestId: string,
-      kind: string,
-      payloadJson: string,
-    ) => {
+    mockMarkdownDom.triggerHostRequest = (requestId: string, kind: string, payloadJson: string) => {
       props.onHostRequest?.(requestId, kind, payloadJson);
     };
 
@@ -177,9 +164,7 @@ jest.mock('@/markdown-editor/MarkdownEditorDom', () => {
       setReadOnly: () => undefined,
       setKeyboardInset: () => undefined,
       focusEditor: (position) => {
-        mockMarkdownDom.focusEditorCalls.push(
-          typeof position === 'string' ? position : undefined,
-        );
+        mockMarkdownDom.focusEditorCalls.push(typeof position === 'string' ? position : undefined);
       },
       blurEditor: () => undefined,
       requestDiagnostics: () => undefined,
@@ -310,11 +295,7 @@ async function renderWithProviders(
       }}
     >
       <QueryClientProvider client={queryClient}>
-        <ThemeProvider
-          initialMode={options.colorMode ?? 'light'}
-        >
-          {node}
-        </ThemeProvider>
+        <ThemeProvider initialMode={options.colorMode ?? 'light'}>{node}</ThemeProvider>
       </QueryClientProvider>
     </SafeAreaProvider>,
   );
@@ -452,9 +433,7 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
     expect(formatRecurrenceHistory(4, '2026-12-15T10:00:00Z', () => 'Dec 15')).toBe(
       'Done 4 times · last on Dec 15',
     );
-    expect(reminderToSelectValue({ kind: 'minutes_before', offset_minutes: 15 }, true)).toBe(
-      '15m',
-    );
+    expect(reminderToSelectValue({ kind: 'minutes_before', offset_minutes: 15 }, true)).toBe('15m');
     expect(selectValueToReminderInput('15m')).toEqual({
       kind: 'minutes_before',
       offset_minutes: 15,
@@ -486,36 +465,32 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
       if (url === '/api/v1/tasks/{id}') return okResponse(serverLatest);
       return okResponse({});
     });
-    const patchMock = jest.fn(
-      async (_url: string, opts: { body?: Record<string, unknown> }) => {
-        if (opts.body && opts.body.description === 'Conflict draft') {
-          return errorResponse(412, 'precondition_failed', 'ETag mismatch');
-        }
-        return okResponse({ ...initial, ...(opts.body ?? {}), etag: '"etag-2"', version: 2 });
-      },
-    );
-    const postMock = jest.fn(
-      async (url: string, opts?: { body?: Record<string, unknown> }) => {
-        if (url === '/api/v1/tasks') {
-          return okResponse(
-            makeTask({
-              id: 'tsk_sub_1',
-              ref: 'T-02',
-              parent_id: String(opts?.body?.parent_id ?? ''),
-              title: String(opts?.body?.title ?? ''),
-            }),
-            201,
-          );
-        }
-        return okResponse({
-          ...initial,
-          has_recurrence: false,
-          recurrence: undefined,
-          follow_event_deleted: false,
-          etag: '"etag-3"',
-        });
-      },
-    );
+    const patchMock = jest.fn(async (_url: string, opts: { body?: Record<string, unknown> }) => {
+      if (opts.body && opts.body.description === 'Conflict draft') {
+        return errorResponse(412, 'precondition_failed', 'ETag mismatch');
+      }
+      return okResponse({ ...initial, ...(opts.body ?? {}), etag: '"etag-2"', version: 2 });
+    });
+    const postMock = jest.fn(async (url: string, opts?: { body?: Record<string, unknown> }) => {
+      if (url === '/api/v1/tasks') {
+        return okResponse(
+          makeTask({
+            id: 'tsk_sub_1',
+            ref: 'T-02',
+            parent_id: String(opts?.body?.parent_id ?? ''),
+            title: String(opts?.body?.title ?? ''),
+          }),
+          201,
+        );
+      }
+      return okResponse({
+        ...initial,
+        has_recurrence: false,
+        recurrence: undefined,
+        follow_event_deleted: false,
+        etag: '"etag-3"',
+      });
+    });
 
     const apiClient = {
       GET: getMock,
@@ -823,10 +798,7 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
     // Stop repeating
     await fireEvent.press(screen.getByTestId('task-detail-stop-repeating'));
     await waitFor(() => {
-      expect(postMock).toHaveBeenCalledWith(
-        '/api/v1/tasks/{id}/stop-repeating',
-        expect.anything(),
-      );
+      expect(postMock).toHaveBeenCalledWith('/api/v1/tasks/{id}/stop-repeating', expect.anything());
     });
 
     await view.unmount();
@@ -1012,9 +984,9 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
     await waitFor(async () => {
       expect(await stagingStore.getTaskDescriptionConflict(task.id)).toBeNull();
     });
-    expect(
-      (await queueEngine.refreshSnapshot()).items.some((i) => i.id === pending1.id),
-    ).toBe(false);
+    expect((await queueEngine.refreshSnapshot()).items.some((i) => i.id === pending1.id)).toBe(
+      false,
+    );
     expect(screen.getByText('Server prose edited on desktop')).toBeTruthy();
     await view.unmount();
 
@@ -1065,9 +1037,7 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
     });
     // Durable conflict row cleared & pending item retried with forceOverwrite anchored to reviewed server ETag
     expect(await stagingStore.getTaskDescriptionConflict(task.id)).toBeNull();
-    const retried = (await queueEngine.refreshSnapshot()).items.find(
-      (i) => i.id === pending2.id,
-    );
+    const retried = (await queueEngine.refreshSnapshot()).items.find((i) => i.id === pending2.id);
     expect(retried?.ifMatch).toBe('"etag-server-v2"');
     expect((retried?.payload as Record<string, unknown> | undefined)?.forceOverwrite).toBe(true);
     expect((retried?.payload as Record<string, unknown> | undefined)?.baseDescription).toBe(
@@ -1096,26 +1066,24 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
       etag: '"etag-parent-1"',
     });
 
-    const postMock = jest.fn(
-      async (url: string, opts?: { body?: Record<string, unknown> }) => {
-        if (url === '/api/v1/tasks/{id}/complete') {
-          return okResponse({ ...sub1, completed_at: '2026-12-20T12:00:00Z' });
-        }
-        if (url === '/api/v1/tasks') {
-          return okResponse(
-            makeTask({
-              id: 'tsk_sub_2',
-              ref: 'T-03',
-              parent_id: parent.id,
-              parent_title: parent.title,
-              title: String(opts?.body?.title ?? ''),
-            }),
-            201,
-          );
-        }
-        return okResponse(parent);
-      },
-    );
+    const postMock = jest.fn(async (url: string, opts?: { body?: Record<string, unknown> }) => {
+      if (url === '/api/v1/tasks/{id}/complete') {
+        return okResponse({ ...sub1, completed_at: '2026-12-20T12:00:00Z' });
+      }
+      if (url === '/api/v1/tasks') {
+        return okResponse(
+          makeTask({
+            id: 'tsk_sub_2',
+            ref: 'T-03',
+            parent_id: parent.id,
+            parent_title: parent.title,
+            title: String(opts?.body?.title ?? ''),
+          }),
+          201,
+        );
+      }
+      return okResponse(parent);
+    });
     const getMock = jest.fn(async (url: string, opts?: { params?: { path?: { id?: string } } }) => {
       if (url === '/api/v1/tasks/{id}' && opts?.params?.path?.id === sub1.id) {
         return okResponse(sub1);
@@ -1191,7 +1159,13 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
       is_blocked: true,
       waiting_on: [
         { kind: 'contact', target_id: 'cnt_maya', label: 'Maya Lin', status: 'live' },
-        { kind: 'task', target_id: 'tsk_gone', label: 'Old migration', task_ref: 'T-99', status: 'deleted' },
+        {
+          kind: 'task',
+          target_id: 'tsk_gone',
+          label: 'Old migration',
+          task_ref: 'T-99',
+          status: 'deleted',
+        },
       ],
     });
     const taskB = makeTask({
@@ -1227,7 +1201,11 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
       }),
     );
     const getMock = jest.fn(async () => okResponse({ items: [] }));
-    const apiClient = { GET: getMock, PATCH: patchMock, POST: postMock } as unknown as OutpostApiClient;
+    const apiClient = {
+      GET: getMock,
+      PATCH: patchMock,
+      POST: postMock,
+    } as unknown as OutpostApiClient;
 
     const { queryClient } = await renderWithProviders(
       <TaskDetailPane
@@ -1271,10 +1249,7 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
 
     // Add a plain text blocker cleanly
     await fireEvent.press(screen.getByTestId('task-waiting-tab-text'));
-    await fireEvent.changeText(
-      screen.getByTestId('task-waiting-search-input'),
-      'Vendor invoice',
-    );
+    await fireEvent.changeText(screen.getByTestId('task-waiting-search-input'), 'Vendor invoice');
     await fireEvent.press(screen.getByTestId('task-waiting-option-text'));
     await waitFor(() => {
       expect(patchMock).toHaveBeenCalledWith(
@@ -1572,7 +1547,11 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
       return okResponse({ items: [] });
     });
 
-    const apiClient = { GET: getMock, PATCH: patchMock, POST: postMock } as unknown as OutpostApiClient;
+    const apiClient = {
+      GET: getMock,
+      PATCH: patchMock,
+      POST: postMock,
+    } as unknown as OutpostApiClient;
 
     const { view, queryClient } = await renderWithProviders(
       <TaskDetailPane
@@ -1657,9 +1636,7 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
     // Tablet right-hand detail panel opens pre-filled with the parsed draft & creates the task
     await waitFor(() => {
       expect(screen.getByTestId('tasks-detail-tablet-panel')).toBeTruthy();
-      expect(screen.getByTestId('task-detail-title-input').props.value).toBe(
-        'Plan offsite',
-      );
+      expect(screen.getByTestId('task-detail-title-input').props.value).toBe('Plan offsite');
     });
     await waitFor(() => {
       expect(postMock).toHaveBeenCalledWith(
@@ -1727,9 +1704,7 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
         { width: 1024, height: 768, colorMode },
       );
       activeQueryClients.push(flatRender.queryClient);
-      const flatPane = StyleSheet.flatten(
-        screen.getByTestId('task-detail-pane').props.style,
-      );
+      const flatPane = StyleSheet.flatten(screen.getByTestId('task-detail-pane').props.style);
       const flatHeader = StyleSheet.flatten(
         screen.getByTestId('task-detail-surface-flat').props.style,
       );
@@ -1751,9 +1726,7 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
         { width: 390, height: 844, colorMode },
       );
       activeQueryClients.push(phoneRender.queryClient);
-      const phonePane = StyleSheet.flatten(
-        screen.getByTestId('task-detail-pane').props.style,
-      );
+      const phonePane = StyleSheet.flatten(screen.getByTestId('task-detail-pane').props.style);
       const phoneHeader = StyleSheet.flatten(
         screen.getByTestId('task-detail-surface-phone').props.style,
       );
@@ -1945,13 +1918,15 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
 
   it('B3: switching TaskDetailPane from Task A to Task B by ID never leaks Task A placeholder data', async () => {
     const taskA = makeTask({ id: 'tsk_a_only', ref: 'T-70', title: 'Task Alpha' });
-    const getMock = jest.fn(async (_url: string, opts?: { params?: { path?: { id?: string } } }) => {
-      if (opts?.params?.path?.id === 'tsk_a_only') {
-        return okResponse(taskA);
-      }
-      // Task B fails to load (404)
-      return errorResponse(404, 'not_found', 'Not found');
-    });
+    const getMock = jest.fn(
+      async (_url: string, opts?: { params?: { path?: { id?: string } } }) => {
+        if (opts?.params?.path?.id === 'tsk_a_only') {
+          return okResponse(taskA);
+        }
+        // Task B fails to load (404)
+        return errorResponse(404, 'not_found', 'Not found');
+      },
+    );
     const apiClient = { GET: getMock } as unknown as OutpostApiClient;
     const queryClient = createTestQueryClient();
     activeQueryClients.push(queryClient);
@@ -2014,7 +1989,9 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
 
     const getMock = jest.fn(async (url: string, opts?: { params?: { path?: { id?: string } } }) => {
       if (url === '/api/v1/tasks/columns') {
-        return okResponse({ items: [makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' })] });
+        return okResponse({
+          items: [makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' })],
+        });
       }
       if (url === '/api/v1/tasks') {
         return okResponse({ items: [parent], has_more: false, next_cursor: null });
@@ -2074,11 +2051,9 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
 
   it('S5: preserves title and priority edits made while Quick-Add draft create is in flight and flushes them onto the created task', async () => {
     let resolveCreate!: (val: ReturnType<typeof okResponse<TaskResource>>) => void;
-    const createPromise = new Promise<ReturnType<typeof okResponse<TaskResource>>>(
-      (resolve) => {
-        resolveCreate = resolve;
-      },
-    );
+    const createPromise = new Promise<ReturnType<typeof okResponse<TaskResource>>>((resolve) => {
+      resolveCreate = resolve;
+    });
 
     const postMock = jest.fn(() => createPromise);
     const patchMock = jest.fn(async (_url: string, opts: { body?: Record<string, unknown> }) =>
@@ -2234,7 +2209,9 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
     });
     const getMock = jest.fn(async (url: string) => {
       if (url === '/api/v1/tasks/columns') {
-        return okResponse({ items: [makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' })] });
+        return okResponse({
+          items: [makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' })],
+        });
       }
       if (url === '/api/v1/tasks') {
         return okResponse({ items: [task], has_more: false, next_cursor: null });
@@ -2366,16 +2343,12 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
     activeQueryClients.push(queryClient);
 
     // Sideways phone (short side 390 < 600 -> layout.isPhone === true) gets left & right safe-area padding
-    const paneStyle = StyleSheet.flatten(
-      screen.getByTestId('task-detail-pane').props.style,
-    );
+    const paneStyle = StyleSheet.flatten(screen.getByTestId('task-detail-pane').props.style);
     expect(paneStyle.paddingLeft).toBe(44);
     expect(paneStyle.paddingRight).toBe(44);
 
     // N10: Without explicit today prop, 2026-12-20 is NOT formatted as "Today" when live clock is 2027-03-15
-    expect(screen.getByTestId('task-detail-due-date-value').props.children).not.toBe(
-      'Today',
-    );
+    expect(screen.getByTestId('task-detail-due-date-value').props.children).not.toBe('Today');
   });
 
   it('W1 + W2: TasksScreen wires default cross-App link routing without onOpenLink and renders phone detail in-shell so overlays and Unified Search appear on top', async () => {
@@ -2409,18 +2382,20 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
         if (url === '/api/v1/me/preferences') return okResponse({ etag: '"p1"' });
         return okResponse({ items: [] });
       }),
-      POST: jest.fn(async (_url: string, opts?: { body?: { kind?: string; target_id?: string } }) => {
-        const match = taskWithLinks.links?.find(
-          (l) => l.kind === opts?.body?.kind && l.target_id === opts?.body?.target_id,
-        );
-        return okResponse({
-          link: match ?? {
-            kind: opts?.body?.kind ?? 'event',
-            target_id: opts?.body?.target_id ?? '',
-            status: 'live',
-          },
-        });
-      }),
+      POST: jest.fn(
+        async (_url: string, opts?: { body?: { kind?: string; target_id?: string } }) => {
+          const match = taskWithLinks.links?.find(
+            (l) => l.kind === opts?.body?.kind && l.target_id === opts?.body?.target_id,
+          );
+          return okResponse({
+            link: match ?? {
+              kind: opts?.body?.kind ?? 'event',
+              target_id: opts?.body?.target_id ?? '',
+              status: 'live',
+            },
+          });
+        },
+      ),
       PATCH: jest.fn(async () => okResponse(taskWithLinks)),
       DELETE: jest.fn(async () => okResponse(undefined)),
     } as unknown as OutpostApiClient;
@@ -2561,9 +2536,7 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
       }
       if (url === '/api/v1/search') {
         return okResponse({
-          tasks: [
-            { id: 'tsk_m1_other', ref: 'T-201', title: 'Review architecture' },
-          ],
+          tasks: [{ id: 'tsk_m1_other', ref: 'T-201', title: 'Review architecture' }],
         });
       }
       return okResponse({ items: [] });
@@ -2670,8 +2643,16 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
 
       // Live searchTasks and searchNotes route through createMobileMarkdownEditorHost
       await act(async () => {
-        mockMarkdownDom.triggerHostRequest('req_tasks', 'searchTasks', JSON.stringify({ query: 'arch' }));
-        mockMarkdownDom.triggerHostRequest('req_notes', 'searchNotes', JSON.stringify({ query: 'arch' }));
+        mockMarkdownDom.triggerHostRequest(
+          'req_tasks',
+          'searchTasks',
+          JSON.stringify({ query: 'arch' }),
+        );
+        mockMarkdownDom.triggerHostRequest(
+          'req_notes',
+          'searchNotes',
+          JSON.stringify({ query: 'arch' }),
+        );
       });
       await waitFor(() => {
         expect(mockMarkdownDom.hostResponses.req_tasks).toBeDefined();
@@ -2943,7 +2924,9 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
           etag: `"v${patchBodies.length + 1}"`,
           ...(opts?.body?.waiting_on
             ? {
-                waiting_on: (opts.body.waiting_on as { kind: string; target_id: string; label?: string }[]).map((w) => ({
+                waiting_on: (
+                  opts.body.waiting_on as { kind: string; target_id: string; label?: string }[]
+                ).map((w) => ({
                   kind: w.kind,
                   target_id: w.target_id,
                   label: w.label ?? w.target_id,
@@ -3017,12 +3000,15 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
     });
     await fireEvent.press(screen.getByTestId('task-waiting-option-email-msg_wait_2'));
     await waitFor(() => {
-      expect(patchBodies.some((b) =>
-        Array.isArray(b.waiting_on) &&
-        (b.waiting_on as { kind: string; target_id: string }[]).some(
-          (w) => w.kind === 'email' && w.target_id === 'msg_wait_2',
+      expect(
+        patchBodies.some(
+          (b) =>
+            Array.isArray(b.waiting_on) &&
+            (b.waiting_on as { kind: string; target_id: string }[]).some(
+              (w) => w.kind === 'email' && w.target_id === 'msg_wait_2',
+            ),
         ),
-      )).toBe(true);
+      ).toBe(true);
     });
   });
 
@@ -3081,7 +3067,9 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
     const apiClient = {
       GET: jest.fn(async (url: string) => {
         if (url === '/api/v1/tasks/columns') {
-          return okResponse({ items: [makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' })] });
+          return okResponse({
+            items: [makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' })],
+          });
         }
         if (url === '/api/v1/tasks') {
           return okResponse({ items: [task], has_more: false, next_cursor: null });
@@ -3109,7 +3097,11 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
     };
     const dragVertical = async (
       panId: string,
-      opts: { readonly updates: readonly number[]; readonly end: number; readonly afterBegin?: () => void },
+      opts: {
+        readonly updates: readonly number[];
+        readonly end: number;
+        readonly afterBegin?: () => void;
+      },
     ) => {
       const pan = getGesture(panId);
       const ev = (y: number) => ({ translationX: 0, translationY: y, velocityX: 0, velocityY: 0 });
@@ -3221,7 +3213,8 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
     const apiClient = {
       GET: jest.fn(async (url: string) => {
         if (url === '/api/v1/tasks/columns') return okResponse({ items: stages });
-        if (url === '/api/v1/tasks') return okResponse({ items: [], has_more: false, next_cursor: null });
+        if (url === '/api/v1/tasks')
+          return okResponse({ items: [], has_more: false, next_cursor: null });
         if (url === '/api/v1/tasks/counts') {
           return okResponse({ all: 0, today: 0, upcoming: 0, archive: 0, trash: 0 });
         }
@@ -3259,10 +3252,19 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
     };
     const dragVertical = async (
       panId: string,
-      opts: { readonly updates: readonly number[]; readonly end: number; readonly velocityY?: number },
+      opts: {
+        readonly updates: readonly number[];
+        readonly end: number;
+        readonly velocityY?: number;
+      },
     ) => {
       const pan = getGesture(panId);
-      const ev = (y: number, v = 0) => ({ translationX: 0, translationY: y, velocityX: 0, velocityY: v });
+      const ev = (y: number, v = 0) => ({
+        translationX: 0,
+        translationY: y,
+        velocityX: 0,
+        velocityY: v,
+      });
       await act(async () => {
         pan.handlers.onBegin?.(ev(0));
         pan.handlers.onStart?.(ev(0));
@@ -3326,10 +3328,7 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
       expect(postBodies).toHaveLength(0);
 
       // Edit title and add description via 1-tap Markdown editor in Full draft view
-      await fireEvent.changeText(
-        screen.getByTestId('task-detail-title-input'),
-        'Prepare Q4 deck',
-      );
+      await fireEvent.changeText(screen.getByTestId('task-detail-title-input'), 'Prepare Q4 deck');
       await fireEvent.press(screen.getByTestId('task-detail-description-view-body-pressable'));
       await waitFor(() => {
         expect(screen.getByTestId('task-detail-markdown-editor-sheet')).toBeTruthy();
@@ -3421,7 +3420,8 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
     const apiClient = {
       GET: jest.fn(async (url: string) => {
         if (url === '/api/v1/tasks/columns') return okResponse({ items: stages });
-        if (url === '/api/v1/tasks') return okResponse({ items: [], has_more: false, next_cursor: null });
+        if (url === '/api/v1/tasks')
+          return okResponse({ items: [], has_more: false, next_cursor: null });
         if (url === '/api/v1/tasks/counts') {
           return okResponse({ all: 0, today: 0, upcoming: 0, archive: 0, trash: 0 });
         }
@@ -3610,7 +3610,9 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
     const apiClient = {
       GET: jest.fn(async (url: string) => {
         if (url === '/api/v1/tasks/columns') {
-          return okResponse({ items: [makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' })] });
+          return okResponse({
+            items: [makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' })],
+          });
         }
         if (url === '/api/v1/tasks') {
           return okResponse({ items: [task], has_more: false, next_cursor: null });
@@ -3835,14 +3837,14 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
     await fireEvent(input, 'submitEditing');
 
     await waitFor(() => {
-      expect(onNotice).toHaveBeenCalledWith(
-        'Could not add "First failing step": Disk full',
-        true,
-      );
+      expect(onNotice).toHaveBeenCalledWith('Could not add "First failing step": Disk full', true);
     });
 
     // Second subtask submitted right after the throw MUST still run (chain is NOT poisoned)!
-    await fireEvent.changeText(screen.getByTestId('task-detail-add-subtask-input'), 'Second working step');
+    await fireEvent.changeText(
+      screen.getByTestId('task-detail-add-subtask-input'),
+      'Second working step',
+    );
     await fireEvent(screen.getByTestId('task-detail-add-subtask-input'), 'submitEditing');
 
     await waitFor(() => {

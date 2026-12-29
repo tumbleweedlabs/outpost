@@ -24,7 +24,9 @@ export interface DomRevisionSyncController<TPayload = unknown> {
  * Prevents async native→DOM echoes from overwriting in-flight local keystrokes
  * or interrupting active Android Gboard / iOS CJK composition sessions.
  */
-export function createDomRevisionSyncController<TPayload = unknown>(): DomRevisionSyncController<TPayload> {
+export function createDomRevisionSyncController<
+  TPayload = unknown,
+>(): DomRevisionSyncController<TPayload> {
   let draftKey: string | null = null;
   let revision = 0;
   let composing = false;

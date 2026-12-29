@@ -28,7 +28,11 @@ import { ThemeProvider, type SurfaceStyle } from '@/theme';
 
 import { NotesScreen, type NotesScreenProps } from './NotesScreen';
 import type { NoteShareActions } from './note-share';
-import { requestNotesCreate, requestNotesNewFromTemplate, resetNotesCreateRequests } from './notes-create-actions';
+import {
+  requestNotesCreate,
+  requestNotesNewFromTemplate,
+  resetNotesCreateRequests,
+} from './notes-create-actions';
 import {
   NOTES_FOLDERS_SNAPSHOT_KEY,
   NOTES_LAST_NOTE_KEY,
@@ -178,7 +182,13 @@ interface FakeServerOptions {
 function createFakeNotesServer(options: FakeServerOptions = {}) {
   const requests: RecordedRequest[] = [];
   let notes = options.seed ? options.seed(seedNotes()) : seedNotes();
-  let trash: { id: string; kind: 'file' | 'folder'; original_path: string; expires_at: string; size_bytes: number }[] = [
+  let trash: {
+    id: string;
+    kind: 'file' | 'folder';
+    original_path: string;
+    expires_at: string;
+    size_bytes: number;
+  }[] = [
     {
       id: 'nte_old',
       kind: 'file',
@@ -207,7 +217,10 @@ function createFakeNotesServer(options: FakeServerOptions = {}) {
   const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
     new Response(body === undefined ? null : JSON.stringify(body), {
       status,
-      headers: { 'Content-Type': status >= 400 ? 'application/problem+json' : 'application/json', ...headers },
+      headers: {
+        'Content-Type': status >= 400 ? 'application/problem+json' : 'application/json',
+        ...headers,
+      },
     });
 
   const listed = (note: ServerNote): ListedNote => {
@@ -221,7 +234,13 @@ function createFakeNotesServer(options: FakeServerOptions = {}) {
     const method = request.method.toUpperCase();
     const text = await request.clone().text();
     const body = text ? (JSON.parse(text) as unknown) : undefined;
-    requests.push({ method, path: url.pathname, query: url.searchParams, body, ifMatch: request.headers.get('If-Match') });
+    requests.push({
+      method,
+      path: url.pathname,
+      query: url.searchParams,
+      body,
+      ifMatch: request.headers.get('If-Match'),
+    });
     const p = url.pathname;
 
     if (method === 'GET' && p === '/api/v1/me/preferences') {
@@ -301,13 +320,17 @@ function createFakeNotesServer(options: FakeServerOptions = {}) {
           (!parent || note.parent_id === parent) &&
           (!pinnedOnly || note.pinned) &&
           (tags.length === 0 ||
-            note.tags.some((tag) => tags.some((want) => tag === want || tag.startsWith(`${want}/`)))),
+            note.tags.some((tag) =>
+              tags.some((want) => tag === want || tag.startsWith(`${want}/`)),
+            )),
       );
       items = [...items].sort((a, b) => {
         if (a.pinned !== b.pinned) {
           return a.pinned ? -1 : 1;
         }
-        return sort === 'name' ? a.title.localeCompare(b.title) : b.modified_at.localeCompare(a.modified_at);
+        return sort === 'name'
+          ? a.title.localeCompare(b.title)
+          : b.modified_at.localeCompare(a.modified_at);
       });
       const start = cursor ? Number(cursor.replace(/^page_/, '')) || 0 : 0;
       const size = options.pageSize ?? items.length;
@@ -376,7 +399,9 @@ function createFakeNotesServer(options: FakeServerOptions = {}) {
     }
     if (method === 'PATCH' && noteMatch) {
       const name = (body as { name: string }).name;
-      notes = notes.map((n) => (n.id === noteMatch[1] ? { ...n, name, title: name.replace(/\.md$/, '') } : n));
+      notes = notes.map((n) =>
+        n.id === noteMatch[1] ? { ...n, name, title: name.replace(/\.md$/, '') } : n,
+      );
       const note = notes.find((n) => n.id === noteMatch[1])!;
       return json({
         id: note.id,
@@ -449,7 +474,11 @@ function createFakeNotesServer(options: FakeServerOptions = {}) {
       notes = notes.map((n) => (item_ids.includes(n.id) ? { ...n, parent_id: destination_id } : n));
       return json({ items: [], skipped: 0 });
     }
-    if (method === 'GET' && p === '/api/v1/drive/items' && url.searchParams.get('folders_only') === 'true') {
+    if (
+      method === 'GET' &&
+      p === '/api/v1/drive/items' &&
+      url.searchParams.get('folders_only') === 'true'
+    ) {
       const parentPath = folderPathById(url.searchParams.get('parent_id') ?? '');
       if (parentPath === undefined) {
         return json({ title: 'Not found', status: 404 }, 404);
@@ -529,10 +558,7 @@ function renderInShell(
   return render(
     <SafeAreaProvider initialMetrics={metrics}>
       <QueryClientProvider client={queryClient}>
-        <ThemeProvider
-          initialPaletteId="graphite"
-          initialMode={viewport.mode ?? 'light'}
-        >
+        <ThemeProvider initialPaletteId="graphite" initialMode={viewport.mode ?? 'light'}>
           {mobileRuntime ? (
             <MobileRuntimeProvider value={mobileRuntime}>
               {content}
@@ -652,20 +678,29 @@ describe('NotesScreen (live Notes App)', () => {
   it('lists live notes with pins first, never auto-opens one on a phone, and drives the App Drawer', async () => {
     const server = createFakeNotesServer();
     await cacheStore.setValue(NOTES_LAST_NOTE_KEY, 'nte_groceries');
-    const view = await renderNotes({ width: 390, height: 844 }, { apiClient: server.apiClient, isOffline: false });
+    const view = await renderNotes(
+      { width: 390, height: 844 },
+      { apiClient: server.apiClient, isOffline: false },
+    );
 
     await waitFor(() => expect(screen.getByTestId('note-row-nte_groceries')).toBeTruthy());
     expect(rowOrder()).toEqual(['nte_roadmap', 'nte_groceries', 'nte_pitch']);
     expect(screen.getByTestId('note-pin-indicator-nte_roadmap')).toBeTruthy();
-    expect(screen.getByTestId('note-preview-nte_roadmap').props.children).toBe('Ship the live Notes list');
+    expect(screen.getByTestId('note-preview-nte_roadmap').props.children).toBe(
+      'Ship the live Notes list',
+    );
     // Phones never auto-open a note, even with a remembered one.
     expect(screen.queryByTestId('note-editor-pane')).toBeNull();
-    const firstList = server.requests.find((r) => r.method === 'GET' && r.path === '/api/v1/notes')!;
+    const firstList = server.requests.find(
+      (r) => r.method === 'GET' && r.path === '/api/v1/notes',
+    )!;
     expect(firstList.query.get('sort')).toBe('modified');
     expect(firstList.query.get('preview')).toBe('true');
 
     // App Drawer via the header title caret.
-    const picker = within(screen.getByTestId('shell-header-title-slot')).getByTestId('notes-folder-picker');
+    const picker = within(screen.getByTestId('shell-header-title-slot')).getByTestId(
+      'notes-folder-picker',
+    );
     await fireEvent.press(picker);
     expect(screen.getByTestId('notes-view-all')).toBeTruthy();
     expect(screen.getByTestId('notes-view-scratchpad')).toBeTruthy();
@@ -687,7 +722,10 @@ describe('NotesScreen (live Notes App)', () => {
     const subfolderListings = server.requests.filter(
       (r) => r.path === '/api/v1/drive/items' && r.query.get('folders_only') === 'true',
     );
-    expect(subfolderListings.map((r) => r.query.get('parent_id')).sort()).toEqual(['itm_root', 'itm_work']);
+    expect(subfolderListings.map((r) => r.query.get('parent_id')).sort()).toEqual([
+      'itm_root',
+      'itm_work',
+    ]);
 
     // A folder lists only its direct notes, through parent_id + direct.
     await fireEvent.press(screen.getByTestId('notes-folder-itm_work'));
@@ -695,7 +733,9 @@ describe('NotesScreen (live Notes App)', () => {
     const folderList = server.requests.filter((r) => r.path === '/api/v1/notes').at(-1)!;
     expect(folderList.query.get('parent_id')).toBe('itm_work');
     expect(folderList.query.get('direct')).toBe('true');
-    await waitFor(async () => expect(await cacheStore.getValue(NOTES_LAST_SCOPE_KEY)).toBe('itm_work'));
+    await waitFor(async () =>
+      expect(await cacheStore.getValue(NOTES_LAST_SCOPE_KEY)).toBe('itm_work'),
+    );
 
     // #tag multi-select is an OR filter sent as repeated tag params.
     await fireEvent.press(screen.getByTestId('notes-folder-picker'));
@@ -722,7 +762,10 @@ describe('NotesScreen (live Notes App)', () => {
   it('reopens the last list visited on this device', async () => {
     const server = createFakeNotesServer();
     await cacheStore.setValue(NOTES_LAST_SCOPE_KEY, 'pinned');
-    await renderNotes({ width: 390, height: 844 }, { apiClient: server.apiClient, isOffline: false });
+    await renderNotes(
+      { width: 390, height: 844 },
+      { apiClient: server.apiClient, isOffline: false },
+    );
     await waitFor(() =>
       expect(within(screen.getByTestId('notes-folder-picker')).getByText('Pinned')).toBeTruthy(),
     );
@@ -737,13 +780,18 @@ describe('NotesScreen (live Notes App)', () => {
     const server = createFakeNotesServer({
       preferences: { notes_sort: 'name', notes_layout: 'compact' },
       seed: (notes) =>
-        notes.map((n) => (n.id === 'nte_pitch' ? { ...n, modified_at: '2026-12-20T10:00:00Z' } : n)),
+        notes.map((n) =>
+          n.id === 'nte_pitch' ? { ...n, modified_at: '2026-12-20T10:00:00Z' } : n,
+        ),
     });
-    await renderNotes({ width: 390, height: 844 }, { apiClient: server.apiClient, isOffline: false });
+    await renderNotes(
+      { width: 390, height: 844 },
+      { apiClient: server.apiClient, isOffline: false },
+    );
     await waitFor(() =>
-      expect(server.requests.some((r) => r.path === '/api/v1/notes' && r.query.get('sort') === 'name')).toBe(
-        true,
-      ),
+      expect(
+        server.requests.some((r) => r.path === '/api/v1/notes' && r.query.get('sort') === 'name'),
+      ).toBe(true),
     );
     await waitFor(() => expect(rowOrder()).toEqual(['nte_roadmap', 'nte_groceries', 'nte_pitch']));
     // Compact density drops the preview line.
@@ -763,13 +811,17 @@ describe('NotesScreen (live Notes App)', () => {
     // Full swipe right pins.
     await simulatePan('note-row-pan-nte_groceries', FULL_SWIPE_RIGHT);
     await waitFor(() =>
-      expect(server.requests.some((r) => r.method === 'PUT' && r.path === '/api/v1/notes/nte_groceries/pin')).toBe(
-        true,
-      ),
+      expect(
+        server.requests.some(
+          (r) => r.method === 'PUT' && r.path === '/api/v1/notes/nte_groceries/pin',
+        ),
+      ).toBe(true),
     );
     const pinRequest = server.requests.find((r) => r.path === '/api/v1/notes/nte_groceries/pin')!;
     expect(pinRequest.body).toEqual({ pinned: true });
-    await waitFor(() => expect(screen.getByTestId('note-pin-indicator-nte_groceries')).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByTestId('note-pin-indicator-nte_groceries')).toBeTruthy(),
+    );
 
     // Swipe left reveals Delete; the Share Link warning can cancel it.
     await simulatePan('note-row-pan-nte_pitch', OPEN_LEFT_TRAY);
@@ -796,7 +848,10 @@ describe('NotesScreen (live Notes App)', () => {
 
   it('long-press multi-select runs bulk Pin, Move, Tag and Delete via shared BulkActionBar', async () => {
     const server = createFakeNotesServer();
-    await renderNotes({ width: 390, height: 844 }, { apiClient: server.apiClient, isOffline: false });
+    await renderNotes(
+      { width: 390, height: 844 },
+      { apiClient: server.apiClient, isOffline: false },
+    );
     await waitFor(() => expect(screen.getByTestId('note-row-nte_groceries')).toBeTruthy());
 
     await fireEvent(screen.getByTestId('note-row-nte_groceries'), 'longPress');
@@ -817,7 +872,11 @@ describe('NotesScreen (live Notes App)', () => {
     await fireEvent.press(screen.getByTestId('notes-bulk-move-folder-itm_ideas'));
     await waitFor(() => expect(server.count('POST', '/api/v1/drive/items/transfer')).toBe(1));
     const transfer = server.requests.find((r) => r.path === '/api/v1/drive/items/transfer')!;
-    expect(transfer.body).toEqual({ operation: 'move', destination_id: 'itm_ideas', item_ids: ['nte_groceries'] });
+    expect(transfer.body).toEqual({
+      operation: 'move',
+      destination_id: 'itm_ideas',
+      item_ids: ['nte_groceries'],
+    });
 
     // Tag adds an inline #tag through an If-Match guarded save.
     await waitFor(() => expect(screen.queryByTestId('notes-bulk-bar')).toBeNull());
@@ -827,7 +886,9 @@ describe('NotesScreen (live Notes App)', () => {
     await fireEvent.press(screen.getByTestId('notes-bulk-action-tag'));
     await fireEvent.press(await screen.findByTestId('notes-bulk-tag-picker-option-work'));
     await waitFor(() => expect(server.count('PUT', '/api/v1/notes/nte_groceries')).toBe(1));
-    const save = server.requests.find((r) => r.method === 'PUT' && r.path === '/api/v1/notes/nte_groceries')!;
+    const save = server.requests.find(
+      (r) => r.method === 'PUT' && r.path === '/api/v1/notes/nte_groceries',
+    )!;
     expect(save.ifMatch).toBe('"nte_groceries-v1"');
     expect(save.body).toEqual({ content: '# Groceries\n\nGroceries body\n\n#work\n' });
 
@@ -838,14 +899,15 @@ describe('NotesScreen (live Notes App)', () => {
     expect(server.requests.find((r) => r.path === '/api/v1/drive/trash')!.body).toEqual({
       item_ids: ['nte_groceries'],
     });
-    await waitFor(() =>
-      expect(screen.getByLabelText('Moved "Groceries" to Trash')).toBeTruthy(),
-    );
+    await waitFor(() => expect(screen.getByLabelText('Moved "Groceries" to Trash')).toBeTruthy());
   });
 
   it('shows Trash online with Restore and a shared ConfirmSheet for Delete permanently', async () => {
     const server = createFakeNotesServer();
-    await renderNotes({ width: 390, height: 844 }, { apiClient: server.apiClient, isOffline: false });
+    await renderNotes(
+      { width: 390, height: 844 },
+      { apiClient: server.apiClient, isOffline: false },
+    );
     await waitFor(() => expect(screen.getByTestId('note-row-nte_groceries')).toBeTruthy());
     await fireEvent.press(screen.getByTestId('notes-folder-picker'));
     await fireEvent.press(screen.getByTestId('notes-view-deleted'));
@@ -853,13 +915,19 @@ describe('NotesScreen (live Notes App)', () => {
     await waitFor(() => expect(screen.getByTestId('notes-trash-row-nte_old')).toBeTruthy());
     // Attachments deleted alongside notes are left out, like web.
     expect(screen.queryByTestId('notes-trash-row-itm_photo')).toBeNull();
-    expect(server.requests.find((r) => r.path === '/api/v1/drive/trash')!.query.get('under')).toBe('Notes');
+    expect(server.requests.find((r) => r.path === '/api/v1/drive/trash')!.query.get('under')).toBe(
+      'Notes',
+    );
 
     await fireEvent.press(screen.getByTestId('notes-trash-delete-nte_old'));
     expect(server.count('DELETE', '/api/v1/drive/trash/nte_old')).toBe(0);
-    await waitFor(() => expect(screen.getByTestId('notes-trash-delete-confirm-sheet')).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByTestId('notes-trash-delete-confirm-sheet')).toBeTruthy(),
+    );
     expect(
-      within(screen.getByTestId('notes-trash-delete-confirm-sheet-confirm')).getByText('Delete permanently'),
+      within(screen.getByTestId('notes-trash-delete-confirm-sheet-confirm')).getByText(
+        'Delete permanently',
+      ),
     ).toBeTruthy();
     await fireEvent.press(screen.getByTestId('notes-trash-delete-confirm-sheet-confirm'));
     await waitFor(() => expect(screen.queryByTestId('notes-trash-row-nte_old')).toBeNull());
@@ -894,9 +962,13 @@ describe('NotesScreen (live Notes App)', () => {
         },
       );
 
-      await waitFor(() => expect(rowOrder()).toEqual(['nte_roadmap', 'nte_groceries', 'nte_pitch']));
+      await waitFor(() =>
+        expect(rowOrder()).toEqual(['nte_roadmap', 'nte_groceries', 'nte_pitch']),
+      );
       expect(screen.getByTestId('notes-offline-source')).toBeTruthy();
-      expect(screen.getByTestId('note-preview-nte_groceries').props.children).toBe('Groceries body');
+      expect(screen.getByTestId('note-preview-nte_groceries').props.children).toBe(
+        'Groceries body',
+      );
       // Nothing went to the network.
       expect(server.requests).toEqual([]);
 
@@ -907,14 +979,20 @@ describe('NotesScreen (live Notes App)', () => {
       await fireEvent.press(screen.getByTestId('notes-drawer-tag-work'));
       await waitFor(() => expect(rowOrder()).toEqual(['nte_roadmap', 'nte_pitch']));
       // Folder management needs a connection.
-      expect(screen.getByTestId('notes-folder-create-offline').props.children).toBe('Needs connection');
+      expect(screen.getByTestId('notes-folder-create-offline').props.children).toBe(
+        'Needs connection',
+      );
       await fireEvent.press(screen.getByTestId('notes-drawer-tags-clear'));
       await fireEvent.press(screen.getByTestId('notes-folder-picker'));
-      await waitFor(() => expect(rowOrder()).toEqual(['nte_roadmap', 'nte_groceries', 'nte_pitch']));
+      await waitFor(() =>
+        expect(rowOrder()).toEqual(['nte_roadmap', 'nte_groceries', 'nte_pitch']),
+      );
 
       // Swipe right queues a pin and shows it at once.
       await simulatePan('note-row-pan-nte_groceries', FULL_SWIPE_RIGHT);
-      await waitFor(() => expect(screen.getByTestId('note-pin-indicator-nte_groceries')).toBeTruthy());
+      await waitFor(() =>
+        expect(screen.getByTestId('note-pin-indicator-nte_groceries')).toBeTruthy(),
+      );
       const afterPin = await harness.engine.refreshSnapshot();
       expect(afterPin.items.map((item) => item.action)).toContain('notes.note.pin');
       expect((await getOfflineNoteText(cacheStore, 'nte_groceries'))!.pinned).toBe(true);
@@ -938,7 +1016,9 @@ describe('NotesScreen (live Notes App)', () => {
       expect(screen.getByTestId('notes-bulk-move').props.accessibilityState).toEqual(
         expect.objectContaining({ disabled: true }),
       );
-      expect(screen.getByTestId('notes-bulk-bar-subtitle').props.children).toBe('Move: Needs connection');
+      expect(screen.getByTestId('notes-bulk-bar-subtitle').props.children).toBe(
+        'Move: Needs connection',
+      );
       await fireEvent.press(screen.getByTestId('notes-bulk-bar-clear'));
 
       // Recently deleted needs a connection.
@@ -980,7 +1060,9 @@ describe('NotesScreen (live Notes App)', () => {
         },
         queryClient,
       );
-      await waitFor(() => expect(rowOrder()).toEqual(['nte_roadmap', 'nte_groceries', 'nte_pitch']));
+      await waitFor(() =>
+        expect(rowOrder()).toEqual(['nte_roadmap', 'nte_groceries', 'nte_pitch']),
+      );
 
       // Two quick tag taps offline: the second builds on the first.
       await fireEvent(screen.getByTestId('note-row-nte_groceries'), 'longPress');
@@ -989,7 +1071,11 @@ describe('NotesScreen (live Notes App)', () => {
       await fireEvent.press(await screen.findByTestId('notes-bulk-tag-picker-option-work'));
       await fireEvent.press(screen.getByTestId('notes-bulk-tag-picker-option-work/q4'));
       await waitFor(async () =>
-        expect((await getOfflineNoteText(cacheStore, 'nte_groceries'))!.tags).toEqual(['home', 'work', 'work/q4']),
+        expect((await getOfflineNoteText(cacheStore, 'nte_groceries'))!.tags).toEqual([
+          'home',
+          'work',
+          'work/q4',
+        ]),
       );
       const record = (await getOfflineNoteText(cacheStore, 'nte_groceries'))!;
       expect(record.content).toContain('#work');
@@ -1022,7 +1108,9 @@ describe('NotesScreen (live Notes App)', () => {
       await waitFor(() => expect(screen.getByTestId('note-row-nte_groceries')).toBeTruthy());
       await waitFor(() => expect(screen.getByTestId('note-row-nte_roadmap')).toBeTruthy());
       const afterBulkUndo = await harness.engine.refreshSnapshot();
-      expect(afterBulkUndo.items.filter((item) => item.action === 'notes.note.delete')).toHaveLength(0);
+      expect(
+        afterBulkUndo.items.filter((item) => item.action === 'notes.note.delete'),
+      ).toHaveLength(0);
     });
 
     it('restores via server Trash (onNeedsServerRestore) when an offline delete already landed after reconnect', async () => {
@@ -1088,7 +1176,9 @@ describe('NotesScreen (live Notes App)', () => {
       // online ctx and calls POST /api/v1/drive/trash/nte_pitch/restore!
       await fireEvent.press(screen.getByTestId('toast-action'));
       await waitFor(() => expect(cancelItemSpy).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(server.count('POST', '/api/v1/drive/trash/nte_pitch/restore')).toBe(1));
+      await waitFor(() =>
+        expect(server.count('POST', '/api/v1/drive/trash/nte_pitch/restore')).toBe(1),
+      );
       await waitFor(() => expect(screen.getByTestId('note-row-nte_pitch')).toBeTruthy());
     });
   });
@@ -1100,7 +1190,10 @@ describe('NotesScreen (live Notes App)', () => {
   ])('shows the list beside the last note on a tablet in %s (%s)', async (surface, mode) => {
     const server = createFakeNotesServer();
     await cacheStore.setValue(NOTES_LAST_NOTE_KEY, 'nte_pitch');
-    await renderNotes({ width: 1024, height: 768, surface, mode }, { apiClient: server.apiClient, isOffline: false });
+    await renderNotes(
+      { width: 1024, height: 768, surface, mode },
+      { apiClient: server.apiClient, isOffline: false },
+    );
 
     await waitFor(() => expect(screen.getByTestId('note-row-nte_pitch')).toBeTruthy());
     await waitFor(() => expect(screen.getByTestId('note-markdown-editor')).toBeTruthy());
@@ -1139,7 +1232,10 @@ describe('NotesScreen (live Notes App)', () => {
 
   it('creates a folder inside the Notes folder and keeps it in the drawer after the refetch', async () => {
     const server = createFakeNotesServer();
-    await renderNotes({ width: 390, height: 844 }, { apiClient: server.apiClient, isOffline: false });
+    await renderNotes(
+      { width: 390, height: 844 },
+      { apiClient: server.apiClient, isOffline: false },
+    );
     await waitFor(() => expect(screen.getByTestId('note-row-nte_roadmap')).toBeTruthy());
 
     await fireEvent.press(screen.getByTestId('notes-folder-picker'));
@@ -1161,7 +1257,10 @@ describe('NotesScreen (live Notes App)', () => {
 
   it('+ New shows "Untitled Note", creates nothing until the first character, and lands in the open folder', async () => {
     const server = createFakeNotesServer();
-    await renderNotes({ width: 390, height: 844 }, { apiClient: server.apiClient, isOffline: false });
+    await renderNotes(
+      { width: 390, height: 844 },
+      { apiClient: server.apiClient, isOffline: false },
+    );
     await waitFor(() => expect(screen.getByTestId('note-row-nte_roadmap')).toBeTruthy());
 
     await fireEvent.press(screen.getByTestId('notes-folder-picker'));
@@ -1179,9 +1278,9 @@ describe('NotesScreen (live Notes App)', () => {
 
     await fireEvent.changeText(title, 'L');
     await waitFor(() => expect(server.count('POST', '/api/v1/notes')).toBe(1));
-    expect(server.requests.find((r) => r.method === 'POST' && r.path === '/api/v1/notes')!.body).toEqual(
-      expect.objectContaining({ parent_id: 'itm_work', auto_number: true }),
-    );
+    expect(
+      server.requests.find((r) => r.method === 'POST' && r.path === '/api/v1/notes')!.body,
+    ).toEqual(expect.objectContaining({ parent_id: 'itm_work', auto_number: true }));
     // The same editor keeps going; Return renames the new `.md` file to the title.
     await fireEvent.changeText(screen.getByTestId('note-title-input'), 'Launch');
     expect(screen.getByTestId('note-title-input').props.value).toBe('Launch');
@@ -1193,10 +1292,17 @@ describe('NotesScreen (live Notes App)', () => {
   });
 
   it('"New from template" requests open the template sheet only when a Templates folder is set', async () => {
-    const withTemplates = createFakeNotesServer({ preferences: { notes_templates_folder_id: 'itm_templates' } });
-    const first = await renderNotes({ width: 390, height: 844 }, { apiClient: withTemplates.apiClient, isOffline: false });
+    const withTemplates = createFakeNotesServer({
+      preferences: { notes_templates_folder_id: 'itm_templates' },
+    });
+    const first = await renderNotes(
+      { width: 390, height: 844 },
+      { apiClient: withTemplates.apiClient, isOffline: false },
+    );
     await waitFor(() => expect(screen.getByTestId('note-row-nte_roadmap')).toBeTruthy());
-    await waitFor(() => expect(withTemplates.count('GET', '/api/v1/me/preferences')).toBeGreaterThan(0));
+    await waitFor(() =>
+      expect(withTemplates.count('GET', '/api/v1/me/preferences')).toBeGreaterThan(0),
+    );
     await act(async () => requestNotesNewFromTemplate());
     expect(await screen.findByTestId('note-template-sheet')).toBeTruthy();
     expect(screen.getByText('New from template')).toBeTruthy();
@@ -1204,7 +1310,10 @@ describe('NotesScreen (live Notes App)', () => {
 
     resetNotesCreateRequests();
     const without = createFakeNotesServer();
-    await renderNotes({ width: 390, height: 844 }, { apiClient: without.apiClient, isOffline: false });
+    await renderNotes(
+      { width: 390, height: 844 },
+      { apiClient: without.apiClient, isOffline: false },
+    );
     await waitFor(() => expect(screen.getByTestId('note-row-nte_roadmap')).toBeTruthy());
     await act(async () => requestNotesNewFromTemplate());
     // No Templates folder: a plain `+ New` instead.
@@ -1215,7 +1324,10 @@ describe('NotesScreen (live Notes App)', () => {
   it('an "open Scratchpad" request from Universal Create opens the Scratchpad', async () => {
     resetNotesCreateRequests();
     const server = createFakeNotesServer();
-    await renderNotes({ width: 390, height: 844 }, { apiClient: server.apiClient, isOffline: false });
+    await renderNotes(
+      { width: 390, height: 844 },
+      { apiClient: server.apiClient, isOffline: false },
+    );
     await waitFor(() => expect(screen.getByTestId('note-row-nte_roadmap')).toBeTruthy());
     expect(screen.queryByTestId('scratchpad-view')).toBeNull();
 
@@ -1228,8 +1340,13 @@ describe('NotesScreen (live Notes App)', () => {
     resetNotesCreateRequests();
     // Universal Create sends the request first; Notes mounts with preferences not yet read.
     requestNotesNewFromTemplate();
-    const server = createFakeNotesServer({ preferences: { notes_templates_folder_id: 'itm_templates' } });
-    await renderNotes({ width: 390, height: 844 }, { apiClient: server.apiClient, isOffline: false });
+    const server = createFakeNotesServer({
+      preferences: { notes_templates_folder_id: 'itm_templates' },
+    });
+    await renderNotes(
+      { width: 390, height: 844 },
+      { apiClient: server.apiClient, isOffline: false },
+    );
     expect(await screen.findByTestId('note-template-sheet')).toBeTruthy();
     expect(server.count('POST', '/api/v1/notes')).toBe(0);
   });
@@ -1243,7 +1360,10 @@ describe('NotesScreen (live Notes App)', () => {
       capabilities: [MOBILE_CAPABILITIES.NOTES_RECENT_VIEW],
       pageSize: 2,
     });
-    const first = await renderNotes({ width: 390, height: 844 }, { apiClient: server.apiClient, isOffline: false });
+    const first = await renderNotes(
+      { width: 390, height: 844 },
+      { apiClient: server.apiClient, isOffline: false },
+    );
     await waitFor(() => expect(rowOrder()).toEqual(['nte_roadmap', 'nte_groceries']));
 
     // Drawer order: All notes -> Recent -> Pinned -> Scratchpad.
@@ -1264,7 +1384,9 @@ describe('NotesScreen (live Notes App)', () => {
       expect(within(screen.getByTestId('notes-folder-picker')).getByText('Recent')).toBeTruthy(),
     );
     await waitFor(() => expect(rowOrder()).toEqual(['nte_groceries', 'nte_pitch']));
-    const page1 = server.requests.filter((r) => r.path === '/api/v1/notes' && r.query.get('view') === 'recent')[0]!;
+    const page1 = server.requests.filter(
+      (r) => r.path === '/api/v1/notes' && r.query.get('view') === 'recent',
+    )[0]!;
     expect(page1.query.get('sort')).toBeNull();
     expect(page1.query.get('pinned')).toBeNull();
     expect(page1.query.get('parent_id')).toBeNull();
@@ -1283,13 +1405,20 @@ describe('NotesScreen (live Notes App)', () => {
     // and sorts strictly by modified_at DESC client-side without pin boost.
     const oldServer = createFakeNotesServer({ capabilities: [] });
     await cacheStore.setValue(NOTES_LAST_SCOPE_KEY, 'recent');
-    await renderNotes({ width: 390, height: 844 }, { apiClient: oldServer.apiClient, isOffline: false });
+    await renderNotes(
+      { width: 390, height: 844 },
+      { apiClient: oldServer.apiClient, isOffline: false },
+    );
     await waitFor(() => expect(rowOrder()).toEqual(['nte_groceries', 'nte_pitch', 'nte_roadmap']));
     expect(
-      oldServer.requests.some((r) => r.path === '/api/v1/notes' && r.query.get('view') === 'recent'),
+      oldServer.requests.some(
+        (r) => r.path === '/api/v1/notes' && r.query.get('view') === 'recent',
+      ),
     ).toBe(false);
     expect(
-      oldServer.requests.some((r) => r.path === '/api/v1/notes' && r.query.get('sort') === 'modified'),
+      oldServer.requests.some(
+        (r) => r.path === '/api/v1/notes' && r.query.get('sort') === 'modified',
+      ),
     ).toBe(true);
   });
 
@@ -1340,19 +1469,28 @@ describe('NotesScreen (live Notes App)', () => {
     expect(screen.getByTestId('notes-bulk-share-text')).toBeTruthy();
     expect(screen.getByTestId('notes-bulk-share-md')).toBeTruthy();
     await fireEvent.press(screen.getByTestId('notes-bulk-share-text'));
-    await waitFor(() => expect(shareCalls).toEqual([`text:Groceries:${'# Groceries\n\nGroceries body'.length}`]));
+    await waitFor(() =>
+      expect(shareCalls).toEqual([`text:Groceries:${'# Groceries\n\nGroceries body'.length}`]),
+    );
 
     // Rename single note via SwipeDismissSheet.
     await fireEvent.press(screen.getByTestId('notes-bulk-bar-overflow-trigger'));
     await fireEvent.press(screen.getByTestId('notes-bulk-action-rename'));
-    await fireEvent.changeText(await screen.findByTestId('notes-bulk-rename-input'), 'Weekly Groceries');
+    await fireEvent.changeText(
+      await screen.findByTestId('notes-bulk-rename-input'),
+      'Weekly Groceries',
+    );
     await fireEvent.press(screen.getByTestId('notes-bulk-rename-save'));
     await waitFor(() =>
-      expect(server.requests.some((r) => r.method === 'PATCH' && r.path === '/api/v1/notes/nte_groceries')).toBe(
-        true,
-      ),
+      expect(
+        server.requests.some(
+          (r) => r.method === 'PATCH' && r.path === '/api/v1/notes/nte_groceries',
+        ),
+      ).toBe(true),
     );
-    expect(server.requests.find((r) => r.method === 'PATCH')!.body).toEqual({ name: 'Weekly Groceries.md' });
+    expect(server.requests.find((r) => r.method === 'PATCH')!.body).toEqual({
+      name: 'Weekly Groceries.md',
+    });
 
     // Select all & batch subset (2+ notes): narrows cleanly to Pin, Move, Tag…, Delete (no single-only items).
     await fireEvent(screen.getByTestId('note-row-nte_groceries'), 'longPress');
@@ -1381,8 +1519,14 @@ describe('NotesScreen (live Notes App)', () => {
     await fireEvent.press(screen.getByTestId('notes-bulk-bar-overflow-trigger'));
     await fireEvent.press(screen.getByTestId('notes-bulk-action-duplicate'));
     await waitFor(() => expect(server.count('POST', '/api/v1/notes')).toBe(1));
-    expect(server.requests.find((r) => r.method === 'POST' && r.path === '/api/v1/notes')!.body).toEqual(
-      expect.objectContaining({ parent_id: 'itm_ideas', name: 'Pitch ideas copy.md', auto_number: true }),
+    expect(
+      server.requests.find((r) => r.method === 'POST' && r.path === '/api/v1/notes')!.body,
+    ).toEqual(
+      expect.objectContaining({
+        parent_id: 'itm_ideas',
+        name: 'Pitch ideas copy.md',
+        auto_number: true,
+      }),
     );
   });
 
@@ -1412,13 +1556,18 @@ describe('NotesScreen (live Notes App)', () => {
     await fireEvent.press(screen.getByTestId('notes-trash-confirm-cancel'));
     await waitFor(() => expect(screen.queryByTestId('notes-trash-confirm')).toBeNull());
     expect(screen.getByTestId('note-row-nte_pitch')).toBeTruthy();
-    const restoredStyle = StyleSheet.flatten(screen.getByTestId('note-swipe-row-nte_pitch').props.style);
+    const restoredStyle = StyleSheet.flatten(
+      screen.getByTestId('note-swipe-row-nte_pitch').props.style,
+    );
     expect(restoredStyle.height).not.toBe(0);
     await first.unmount();
 
     // Server 500 on Delete -> returns false -> restores row and shows error toast.
     const failingServer = createFakeNotesServer({ failTrash: true });
-    await renderNotes({ width: 390, height: 844 }, { apiClient: failingServer.apiClient, isOffline: false });
+    await renderNotes(
+      { width: 390, height: 844 },
+      { apiClient: failingServer.apiClient, isOffline: false },
+    );
     await waitFor(() => expect(screen.getByTestId('note-row-nte_pitch')).toBeTruthy());
     await fireEvent(screen.getByTestId('note-swipe-row-nte_pitch'), 'layout', {
       nativeEvent: { layout: { width: 390, height: 64 } },
@@ -1430,13 +1579,18 @@ describe('NotesScreen (live Notes App)', () => {
     });
     await waitFor(() => expect(screen.getByText('Trash failed')).toBeTruthy());
     expect(screen.getByTestId('note-row-nte_pitch')).toBeTruthy();
-    const afterFailStyle = StyleSheet.flatten(screen.getByTestId('note-swipe-row-nte_pitch').props.style);
+    const afterFailStyle = StyleSheet.flatten(
+      screen.getByTestId('note-swipe-row-nte_pitch').props.style,
+    );
     expect(afterFailStyle.height).not.toBe(0);
   });
 
   it('restores a swipe-deleted row on 202 S3 job and omits Undo on 202 folder deletes', async () => {
     const jobServer = createFakeNotesServer({ trashAsJob: true });
-    await renderNotes({ width: 390, height: 844 }, { apiClient: jobServer.apiClient, isOffline: false });
+    await renderNotes(
+      { width: 390, height: 844 },
+      { apiClient: jobServer.apiClient, isOffline: false },
+    );
     await waitFor(() => expect(screen.getByTestId('note-row-nte_pitch')).toBeTruthy());
 
     await fireEvent(screen.getByTestId('note-swipe-row-nte_pitch'), 'layout', {
@@ -1448,12 +1602,12 @@ describe('NotesScreen (live Notes App)', () => {
       end: { translationX: -280, velocityX: -500 },
     });
 
-    await waitFor(() =>
-      expect(screen.getByText('Moving "Pitch ideas" to Trash…')).toBeTruthy(),
-    );
+    await waitFor(() => expect(screen.getByText('Moving "Pitch ideas" to Trash…')).toBeTruthy());
     expect(screen.queryByTestId('toast-action')).toBeNull();
     // Row is restored (not left collapsed at height 0 while the S3 job runs).
-    const afterJobStyle = StyleSheet.flatten(screen.getByTestId('note-swipe-row-nte_pitch').props.style);
+    const afterJobStyle = StyleSheet.flatten(
+      screen.getByTestId('note-swipe-row-nte_pitch').props.style,
+    );
     expect(afterJobStyle.height).not.toBe(0);
 
     // Folder delete returning 202 also shows ADR-0038 moving-to-Trash notice with NO Undo.
@@ -1461,9 +1615,7 @@ describe('NotesScreen (live Notes App)', () => {
     await fireEvent.press(screen.getByTestId('notes-folder-picker'));
     await fireEvent(screen.getByTestId('notes-folder-itm_ideas'), 'longPress');
     await fireEvent.press(screen.getByTestId('notes-folder-delete-itm_ideas'));
-    await waitFor(() =>
-      expect(screen.getByText('Moving "Ideas" to Trash…')).toBeTruthy(),
-    );
+    await waitFor(() => expect(screen.getByText('Moving "Ideas" to Trash…')).toBeTruthy());
     expect(screen.queryByTestId('toast-action')).toBeNull();
   });
 
@@ -1485,7 +1637,15 @@ describe('NotesScreen (live Notes App)', () => {
     };
     const emptyQueueSnapshot = {
       items: [],
-      counts: { total: 0, pending: 0, inFlight: 0, conflict: 0, failed: 0, waitingUser: 0, stuck: 0 },
+      counts: {
+        total: 0,
+        pending: 0,
+        inFlight: 0,
+        conflict: 0,
+        failed: 0,
+        waitingUser: 0,
+        stuck: 0,
+      },
     };
     const queueEngine = {
       getSnapshot: jest.fn(() => emptyQueueSnapshot),
@@ -1517,7 +1677,9 @@ describe('NotesScreen (live Notes App)', () => {
     const listFetchesBefore = server.count('GET', '/api/v1/notes');
 
     const flatList = screen.getByTestId('notes-flatlist');
-    const refreshControl = flatList.props.refreshControl as React.ReactElement<{ onRefresh: () => void }>;
+    const refreshControl = flatList.props.refreshControl as React.ReactElement<{
+      onRefresh: () => void;
+    }>;
     await act(async () => {
       refreshControl.props.onRefresh();
     });
@@ -1525,7 +1687,9 @@ describe('NotesScreen (live Notes App)', () => {
     await waitFor(() => expect(syncEngine.catchUpNow).toHaveBeenCalledTimes(1));
     expect(syncEngine.triggerSyncNow).not.toHaveBeenCalled();
     expect(queueEngine.flush).toHaveBeenCalledWith({ ignoreBackoff: true });
-    await waitFor(() => expect(server.count('GET', '/api/v1/notes')).toBeGreaterThan(listFetchesBefore));
+    await waitFor(() =>
+      expect(server.count('GET', '/api/v1/notes')).toBeGreaterThan(listFetchesBefore),
+    );
   });
 
   it('opens Notes list and folders instantaneously from cache.db even when online, then reconciles quietly once the server responds (#1331)', async () => {
@@ -1590,7 +1754,10 @@ describe('NotesScreen (live Notes App)', () => {
           if (route === '/api/v1/notes' || route === '/api/v1/notes/folders') {
             await gate;
           }
-          return (server.apiClient.GET as (r: string, i?: unknown) => Promise<unknown>)(route, init);
+          return (server.apiClient.GET as (r: string, i?: unknown) => Promise<unknown>)(
+            route,
+            init,
+          );
         }),
       } as unknown as NotesScreenProps['apiClient'];
 
@@ -1658,12 +1825,17 @@ describe('NotesScreen (live Notes App)', () => {
       });
       const gatedApiClient = {
         ...server.apiClient,
-        GET: jest.fn(async (route: string, init?: { params?: { query?: { parent_id?: string } } }) => {
-          if (route === '/api/v1/notes' && init?.params?.query?.parent_id === 'itm_ideas') {
-            await folderGate;
-          }
-          return (server.apiClient.GET as (r: string, i?: unknown) => Promise<unknown>)(route, init);
-        }),
+        GET: jest.fn(
+          async (route: string, init?: { params?: { query?: { parent_id?: string } } }) => {
+            if (route === '/api/v1/notes' && init?.params?.query?.parent_id === 'itm_ideas') {
+              await folderGate;
+            }
+            return (server.apiClient.GET as (r: string, i?: unknown) => Promise<unknown>)(
+              route,
+              init,
+            );
+          },
+        ),
       } as unknown as NotesScreenProps['apiClient'];
 
       await renderNotes(

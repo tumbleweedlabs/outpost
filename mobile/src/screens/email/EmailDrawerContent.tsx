@@ -26,14 +26,7 @@ import {
   UploadCloud,
 } from 'lucide-react-native';
 import React, { useMemo, useState } from 'react';
-import {
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
   ActionSheet,
@@ -94,7 +87,12 @@ export interface EmailDrawerContentProps {
 }
 
 type FolderInputDialogState =
-  | { readonly kind: 'create'; readonly accountId: string; readonly parentFolderId?: string; readonly parentName?: string }
+  | {
+      readonly kind: 'create';
+      readonly accountId: string;
+      readonly parentFolderId?: string;
+      readonly parentName?: string;
+    }
   | { readonly kind: 'rename'; readonly folder: MailFolderResource };
 
 type FolderConfirmDialogState =
@@ -214,12 +212,8 @@ export function EmailDrawerContent({
   const { colors, radii, spacing, typography } = theme;
 
   const [viewsExpanded, setViewsExpanded] = useState(true);
-  const [expandedAccounts, setExpandedAccounts] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  const [collapsedFolders, setCollapsedFolders] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+  const [expandedAccounts, setExpandedAccounts] = useState<ReadonlySet<string>>(() => new Set());
+  const [collapsedFolders, setCollapsedFolders] = useState<ReadonlySet<string>>(() => new Set());
   const [menuFolder, setMenuFolder] = useState<MailFolderResource | null>(null);
   const [inputDialog, setInputDialog] = useState<FolderInputDialogState | null>(null);
   const [inputText, setInputText] = useState('');
@@ -231,18 +225,12 @@ export function EmailDrawerContent({
     () => allInboxesUnreadCount(accounts, folders),
     [accounts, folders],
   );
-  const orderedViews = useMemo(
-    () => orderMailViews(views, hiddenViews),
-    [views, hiddenViews],
-  );
+  const orderedViews = useMemo(() => orderMailViews(views, hiddenViews), [views, hiddenViews]);
   const followUpBadge = useMemo(
     () => followUpDrawerBadge(followUpsDueCount, badgeMode),
     [followUpsDueCount, badgeMode],
   );
-  const reconnectUrl = useMemo(
-    () => buildWebMailSettingsUrl(instanceUrl),
-    [instanceUrl],
-  );
+  const reconnectUrl = useMemo(() => buildWebMailSettingsUrl(instanceUrl), [instanceUrl]);
 
   const foldersByAccount = useMemo(() => {
     const map = new Map<string, MailFolderResource[]>();
@@ -352,12 +340,7 @@ export function EmailDrawerContent({
       );
     }
     return (
-      <View
-        style={[
-          styles.countPill,
-          { backgroundColor: colors.badgeBg, borderRadius: radii.xs },
-        ]}
-      >
+      <View style={[styles.countPill, { backgroundColor: colors.badgeBg, borderRadius: radii.xs }]}>
         <Text
           testID={`${testIdPrefix}-count`}
           accessibilityLabel={badge.ariaLabel}
@@ -446,28 +429,28 @@ export function EmailDrawerContent({
             >
               {folderDisplayLabel(folder)}
             </Text>
-            {badgeCount > 0 && badgeMode !== 'off'
-              ? badgeMode === 'dot'
-                ? renderDrawerBadge(
-                    {
-                      kind: 'dot',
-                      ariaLabel: `${folderDisplayLabel(folder)} has unread mail`,
-                    },
-                    `email-drawer-folder-${folder.id}`,
-                  )
-                : (
-                    <Text
-                      testID={`email-drawer-folder-count-${folder.id}`}
-                      style={[
-                        typography.micro,
-                        styles.tabular,
-                        { color: active ? colors.accentText : colors.textMuted },
-                      ]}
-                    >
-                      {String(badgeCount)}
-                    </Text>
-                  )
-              : null}
+            {badgeCount > 0 && badgeMode !== 'off' ? (
+              badgeMode === 'dot' ? (
+                renderDrawerBadge(
+                  {
+                    kind: 'dot',
+                    ariaLabel: `${folderDisplayLabel(folder)} has unread mail`,
+                  },
+                  `email-drawer-folder-${folder.id}`,
+                )
+              ) : (
+                <Text
+                  testID={`email-drawer-folder-count-${folder.id}`}
+                  style={[
+                    typography.micro,
+                    styles.tabular,
+                    { color: active ? colors.accentText : colors.textMuted },
+                  ]}
+                >
+                  {String(badgeCount)}
+                </Text>
+              )
+            ) : null}
           </Pressable>
 
           {showMenu ? (
@@ -593,31 +576,28 @@ export function EmailDrawerContent({
                     ? colors.bgHover
                     : colors.bgElevated,
                 borderColor:
-                  waitingToSendExpiredCount > 0
-                    ? colors.statusWarn
-                    : colors.borderHairline,
+                  waitingToSendExpiredCount > 0 ? colors.statusWarn : colors.borderHairline,
                 borderRadius: radii.sm,
               },
             ]}
           >
             <UploadCloud
               size={16}
-              color={
-                waitingToSendExpiredCount > 0 ? colors.statusWarn : colors.accentText
-              }
+              color={waitingToSendExpiredCount > 0 ? colors.statusWarn : colors.accentText}
               strokeWidth={1.9}
             />
             <View style={styles.waitingToSendCopy}>
               <Text
                 numberOfLines={1}
-                style={[typography.secondary, styles.waitingToSendTitle, { color: colors.textPrimary }]}
+                style={[
+                  typography.secondary,
+                  styles.waitingToSendTitle,
+                  { color: colors.textPrimary },
+                ]}
               >
                 Waiting to send
               </Text>
-              <Text
-                numberOfLines={1}
-                style={[typography.micro, { color: colors.textSecondary }]}
-              >
+              <Text numberOfLines={1} style={[typography.micro, { color: colors.textSecondary }]}>
                 {waitingToSendExpiredCount > 0
                   ? `${waitingToSendExpiredCount} need confirmation (>24h)`
                   : 'Queued on this device'}
@@ -639,10 +619,7 @@ export function EmailDrawerContent({
                   typography.micro,
                   styles.tabular,
                   {
-                    color:
-                      waitingToSendExpiredCount > 0
-                        ? colors.accentFg
-                        : colors.badgeText,
+                    color: waitingToSendExpiredCount > 0 ? colors.accentFg : colors.badgeText,
                   },
                 ]}
               >
@@ -719,20 +696,20 @@ export function EmailDrawerContent({
               >
                 {label}
               </Text>
-              {id === 'follow_ups'
-                ? renderDrawerBadge(followUpBadge, 'email-drawer-followups-badge')
-                : numericCount > 0 ? (
-                    <Text
-                      testID={`email-drawer-unified-count-${id}`}
-                      style={[
-                        typography.micro,
-                        styles.tabular,
-                        { color: active ? colors.accentText : colors.textMuted },
-                      ]}
-                    >
-                      {String(numericCount)}
-                    </Text>
-                  ) : null}
+              {id === 'follow_ups' ? (
+                renderDrawerBadge(followUpBadge, 'email-drawer-followups-badge')
+              ) : numericCount > 0 ? (
+                <Text
+                  testID={`email-drawer-unified-count-${id}`}
+                  style={[
+                    typography.micro,
+                    styles.tabular,
+                    { color: active ? colors.accentText : colors.textMuted },
+                  ]}
+                >
+                  {String(numericCount)}
+                </Text>
+              ) : null}
             </Pressable>
           );
         })}
@@ -811,7 +788,9 @@ export function EmailDrawerContent({
           ) : (
             <ChevronRight size={13} color={colors.textMuted} strokeWidth={2} />
           )}
-          <Text style={[typography.micro, styles.sectionHeadingInline, { color: colors.textMuted }]}>
+          <Text
+            style={[typography.micro, styles.sectionHeadingInline, { color: colors.textMuted }]}
+          >
             VIEWS
           </Text>
         </Pressable>
@@ -887,8 +866,7 @@ export function EmailDrawerContent({
         const hasSyncError =
           account.state === 'error' || account.state === 'reauthorization_required';
         const isActiveFolderInAccount =
-          selection.kind === 'folder' &&
-          accountFolders.some((f) => f.id === selection.id);
+          selection.kind === 'folder' && accountFolders.some((f) => f.id === selection.id);
         const accountExpanded = expandedAccounts.has(account.id) || isActiveFolderInAccount;
 
         return (
@@ -936,10 +914,7 @@ export function EmailDrawerContent({
                     {account.name || account.email}
                   </Text>
                   {account.name && account.name !== account.email ? (
-                    <Text
-                      numberOfLines={1}
-                      style={[typography.micro, { color: colors.textMuted }]}
-                    >
+                    <Text numberOfLines={1} style={[typography.micro, { color: colors.textMuted }]}>
                       {account.email}
                     </Text>
                   ) : null}
@@ -993,10 +968,7 @@ export function EmailDrawerContent({
                       ? 'Re-authentication required'
                       : 'Sync error'}
                   </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={[typography.micro, { color: colors.accentText }]}
-                  >
+                  <Text numberOfLines={1} style={[typography.micro, { color: colors.accentText }]}>
                     Reconnect on the web
                   </Text>
                 </View>
@@ -1034,7 +1006,9 @@ export function EmailDrawerContent({
         backdropAccessibilityLabel="Close folder dialog"
         tabletMaxWidth={360}
       >
-        <View style={[styles.dialogBody, { paddingHorizontal: spacing.lg, paddingTop: spacing.xs }]}>
+        <View
+          style={[styles.dialogBody, { paddingHorizontal: spacing.lg, paddingTop: spacing.xs }]}
+        >
           <Text style={[typography.heading, { color: colors.textPrimary }]}>
             {inputDialog?.kind === 'rename'
               ? 'Rename folder'
@@ -1063,9 +1037,7 @@ export function EmailDrawerContent({
           />
 
           {dialogError ? (
-            <Text style={[typography.caption, { color: colors.statusErr }]}>
-              {dialogError}
-            </Text>
+            <Text style={[typography.caption, { color: colors.statusErr }]}>{dialogError}</Text>
           ) : null}
 
           <View style={styles.dialogActions}>
@@ -1076,19 +1048,14 @@ export function EmailDrawerContent({
               accessibilityRole="button"
               style={[styles.dialogBtn, { borderRadius: radii.sm }]}
             >
-              <Text style={[typography.bodyMedium, { color: colors.textSecondary }]}>
-                Cancel
-              </Text>
+              <Text style={[typography.bodyMedium, { color: colors.textSecondary }]}>Cancel</Text>
             </Pressable>
             <Pressable
               testID="email-folder-dialog-confirm"
               disabled={busy}
               onPress={() => void submitInputDialog()}
               accessibilityRole="button"
-              style={[
-                styles.dialogBtn,
-                { backgroundColor: colors.accent, borderRadius: radii.sm },
-              ]}
+              style={[styles.dialogBtn, { backgroundColor: colors.accent, borderRadius: radii.sm }]}
             >
               <Text style={[typography.bodyMedium, { color: colors.accentFg }]}>
                 {inputDialog?.kind === 'rename' ? 'Rename' : 'Create'}

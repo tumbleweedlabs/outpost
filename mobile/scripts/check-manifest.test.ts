@@ -69,17 +69,16 @@ describe('check-manifest drift guard', () => {
     prodTargets.notificationServiceExtension!.enabled = false;
     prodTargets.shareExtension!.enabled = false;
     prodTargets.fileProviderExtension!.enabled = false;
-    prodTargets.fileProviderExtension!.bundleIdentifier =
-      'com.tumbleweedlabs.outpost.fileProvider';
+    prodTargets.fileProviderExtension!.bundleIdentifier = 'com.tumbleweedlabs.outpost.fileProvider';
 
     const errors = validateManifestInvariants(drifted as unknown as IdentityManifest);
     expect(errors.some((err: string) => err.includes('pushRelay.url'))).toBe(true);
     expect(errors.some((err: string) => err.includes('notificationServiceExtension'))).toBe(true);
     expect(errors.some((err: string) => err.includes('shareExtension'))).toBe(true);
     expect(errors.some((err: string) => err.includes('fileProviderExtension.enabled'))).toBe(true);
-    expect(errors.some((err: string) => err.includes('fileProviderExtension.bundleIdentifier'))).toBe(
-      true,
-    );
+    expect(
+      errors.some((err: string) => err.includes('fileProviderExtension.bundleIdentifier')),
+    ).toBe(true);
   });
 
   it('validates committed boolean entitlement flags (iosNotificationFiltering and iosMailClient)', () => {
@@ -260,7 +259,9 @@ describe('check-manifest drift guard', () => {
     const brokenSwift = 'enum OutpostBackupExclusion { static func noop() {} }';
     const errors = validateIosBackupExclusionSwift(brokenSwift, 'group.com.tumbleweedlabs.outpost');
     expect(errors.some((err: string) => err.includes('isExcludedFromBackupKey'))).toBe(true);
-    expect(errors.some((err: string) => err.includes('group.com.tumbleweedlabs.outpost'))).toBe(true);
+    expect(errors.some((err: string) => err.includes('group.com.tumbleweedlabs.outpost'))).toBe(
+      true,
+    );
   });
 
   it('rejects iOS Info.plist missing BGTaskSchedulerPermittedIdentifiers, stale expo-background-task identifier, undeclared UIBackgroundModes, or missing usage strings', () => {
@@ -277,9 +278,7 @@ describe('check-manifest drift guard', () => {
     expect(errors.some((err: string) => err.includes('"remote-notification"'))).toBe(true);
     expect(errors.some((err: string) => err.includes('location'))).toBe(true);
     expect(
-      errors.some((err: string) =>
-        err.includes('com.tumbleweedlabs.outpost.background.refresh'),
-      ),
+      errors.some((err: string) => err.includes('com.tumbleweedlabs.outpost.background.refresh')),
     ).toBe(true);
     expect(
       errors.some((err: string) =>
@@ -311,9 +310,9 @@ describe('check-manifest drift guard', () => {
       expect.stringContaining('NSFaceIDUsageDescription must explain App Lock'),
     ]);
 
-    expect(validateIosWave1InfoPlist(applyIosBackgroundAndPermissionInfoPlist({}), 'production')).toEqual(
-      [],
-    );
+    expect(
+      validateIosWave1InfoPlist(applyIosBackgroundAndPermissionInfoPlist({}), 'production'),
+    ).toEqual([]);
   });
 
   it('rejects AndroidManifest with active restricted storage permissions, missing blockers, or missing ACTION_DIAL query', () => {

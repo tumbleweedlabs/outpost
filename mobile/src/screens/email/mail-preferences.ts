@@ -74,10 +74,7 @@ export function createMailDisplayPreferencesStore(
     'persistentScopeDir' in layoutOrConfig
       ? layoutOrConfig
       : buildStorageLayout(layoutOrConfig.roots, layoutOrConfig.scope);
-  const filePath = joinStoragePath(
-    resolved.persistentScopeDir,
-    MAIL_DISPLAY_PREFERENCES_FILENAME,
-  );
+  const filePath = joinStoragePath(resolved.persistentScopeDir, MAIL_DISPLAY_PREFERENCES_FILENAME);
 
   return {
     filePath,
@@ -135,7 +132,10 @@ function notify(): void {
   }
 }
 
-function enqueuePersist(targetStore: MailDisplayPreferencesStore | null, snapshot: MailPreferences): void {
+function enqueuePersist(
+  targetStore: MailDisplayPreferencesStore | null,
+  snapshot: MailPreferences,
+): void {
   if (!targetStore) {
     return;
   }
@@ -254,9 +254,7 @@ export interface UseMailPreferencesOptions {
   readonly store?: MailDisplayPreferencesStore | null;
 }
 
-export function useMailPreferences(
-  options?: UseMailPreferencesOptions,
-): MailPreferences & {
+export function useMailPreferences(options?: UseMailPreferencesOptions): MailPreferences & {
   readonly setRowDensity: (rowDensity: MailRowDensity) => void;
   readonly setShowAvatars: (showAvatars: boolean) => void;
 } {

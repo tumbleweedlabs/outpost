@@ -361,7 +361,10 @@ describe('AppDrawer component responsive modes', () => {
         id: string,
         steps: {
           readonly beginX?: number;
-          readonly updates?: readonly { readonly translationX: number; readonly velocityX?: number }[];
+          readonly updates?: readonly {
+            readonly translationX: number;
+            readonly velocityX?: number;
+          }[];
           readonly end: { readonly translationX: number; readonly velocityX?: number };
           readonly success?: boolean;
         },

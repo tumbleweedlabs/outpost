@@ -14,11 +14,7 @@ import React, {
 import { FlatList, Linking, StyleSheet, Text, View } from 'react-native';
 
 import { hasCapability, MOBILE_CAPABILITIES, type CapabilitySource } from '@/auth';
-import {
-  useOptionalCoreRuntime,
-  useOptionalMobileRuntime,
-  usePullToRefresh,
-} from '@/core';
+import { useOptionalCoreRuntime, useOptionalMobileRuntime, usePullToRefresh } from '@/core';
 import { useResponsiveLayout } from '@/layout';
 import {
   AppDrawer,
@@ -36,10 +32,7 @@ import {
 import { CONTACTS_PENDING_ACTIONS, type PendingChangesEngine } from '@/queue';
 import { AddToTasksSheet } from '@/screens/tasks/AddToTasksSheet';
 import { recordRecentOpenedItem, type CacheStore } from '@/storage';
-import {
-  removeScopedCacheFile,
-  writeScopedCacheFile,
-} from '@/storage/scoped-cache-file';
+import { removeScopedCacheFile, writeScopedCacheFile } from '@/storage/scoped-cache-file';
 import { setTabFocused } from '@/sync';
 import {
   ActionSheet,
@@ -257,9 +250,7 @@ export function ContactsScreen({
 
   const apiClient = apiClientProp !== undefined ? apiClientProp : (coreRuntime?.apiClient ?? null);
   const isOffline =
-    isOfflineProp !== undefined
-      ? isOfflineProp
-      : coreRuntime?.reachability.status === 'offline';
+    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
   const queueEngine =
     queueEngineProp !== undefined ? queueEngineProp : (mobileRuntime?.queueEngine ?? null);
   const automaticCacheDir = mobileRuntime?.storage?.layout.automaticCacheDir;
@@ -310,8 +301,9 @@ export function ContactsScreen({
   const [bulkSyncedDeleteTargets, setBulkSyncedDeleteTargets] = useState<
     readonly ContactDeleteTarget[] | null
   >(null);
-  const [calendarHandoffSeed, setCalendarHandoffSeed] =
-    useState<ContactCalendarHandoffSeed | null>(null);
+  const [calendarHandoffSeed, setCalendarHandoffSeed] = useState<ContactCalendarHandoffSeed | null>(
+    null,
+  );
   const [bulkAddToTasksTarget, setBulkAddToTasksTarget] = useState<{
     readonly id: string;
     readonly title: string;
@@ -365,11 +357,7 @@ export function ContactsScreen({
     () => (queueEngine ? queueEngine.getSnapshot() : null),
     [queueEngine],
   );
-  const queueSnapshot = useSyncExternalStore(
-    subscribeQueue,
-    getQueueSnapshot,
-    () => null,
-  );
+  const queueSnapshot = useSyncExternalStore(subscribeQueue, getQueueSnapshot, () => null);
 
   const pendingOfflineDeleteIds = useMemo<ReadonlySet<string>>(
     () => readActiveOfflineDeleteIds(queueSnapshot),
@@ -737,10 +725,7 @@ export function ContactsScreen({
   if (prevOfflineForCursor !== isOffline) {
     setPrevOfflineForCursor(isOffline);
     if (!isOffline && isCacheContactsCursor(anchorCursor)) {
-      const offset = Number.parseInt(
-        anchorCursor!.slice(CACHE_CONTACTS_CURSOR_PREFIX.length),
-        10,
-      );
+      const offset = Number.parseInt(anchorCursor!.slice(CACHE_CONTACTS_CURSOR_PREFIX.length), 10);
       const matched =
         (activeLetter
           ? liveSections?.find(
@@ -748,9 +733,7 @@ export function ContactsScreen({
             )
           : undefined) ??
         (Number.isFinite(offset)
-          ? liveSections?.find(
-              (s) => s.offset === offset && !isCacheContactsCursor(s.start_cursor),
-            )
+          ? liveSections?.find((s) => s.offset === offset && !isCacheContactsCursor(s.start_cursor))
           : undefined);
       setAnchorCursor(matched?.start_cursor ?? null);
     } else if (isOffline && anchorCursor && !isCacheContactsCursor(anchorCursor)) {
@@ -760,10 +743,7 @@ export function ContactsScreen({
       }
     }
   } else if (!isOffline && isCacheContactsCursor(anchorCursor) && hasLiveIndexCursors) {
-    const offset = Number.parseInt(
-      anchorCursor!.slice(CACHE_CONTACTS_CURSOR_PREFIX.length),
-      10,
-    );
+    const offset = Number.parseInt(anchorCursor!.slice(CACHE_CONTACTS_CURSOR_PREFIX.length), 10);
     const matched =
       (activeLetter
         ? liveSections?.find(
@@ -1083,21 +1063,18 @@ export function ContactsScreen({
     [openUrl],
   );
 
-  const handleEmailSingleContact = useCallback(
-    (contact: ContactSummary) => {
-      const email = contact.email?.trim() ?? '';
-      if (!isValidEmailAddress(email)) {
-        return;
-      }
-      const name = formatContactDisplayName(contact, 'first');
-      openComposer({
-        mode: 'new',
-        to: [name && name !== email ? { email, name } : { email }],
-        source: 'contacts',
-      });
-    },
-    [],
-  );
+  const handleEmailSingleContact = useCallback((contact: ContactSummary) => {
+    const email = contact.email?.trim() ?? '';
+    if (!isValidEmailAddress(email)) {
+      return;
+    }
+    const name = formatContactDisplayName(contact, 'first');
+    openComposer({
+      mode: 'new',
+      to: [name && name !== email ? { email, name } : { email }],
+      source: 'contacts',
+    });
+  }, []);
 
   const handleEditSingleContact = useCallback(
     async (contact: ContactSummary) => {
@@ -1110,8 +1087,7 @@ export function ContactsScreen({
         const cached = queryClient.getQueryData<ContactDetailResult>(
           contactsQueryKeys.detail(contact.id),
         );
-        const detail =
-          cached ?? (await fetchContactDetail(apiClient, contact.id, cacheStore));
+        const detail = cached ?? (await fetchContactDetail(apiClient, contact.id, cacheStore));
         setSelectionMode(false);
         setSelectedIds(new Set());
         setEditorState({ mode: 'edit', contact: detail.card, etag: detail.etag });
@@ -1155,27 +1131,21 @@ export function ContactsScreen({
         const existingVip = findContactMailVIP(singleBulkMailVipItems, contact.id);
         if (existingVip) {
           await removeContactMailVIP(apiClient, existingVip.id);
-          queryClient.setQueryData<MailVIPListResponse>(
-            contactsQueryKeys.mailVips(),
-            (prev) => {
-              if (!prev) return prev;
-              const items = prev.items.filter((v) => v.id !== existingVip.id);
-              return { items, resolved_emails: items.flatMap((v) => v.emails) };
-            },
-          );
+          queryClient.setQueryData<MailVIPListResponse>(contactsQueryKeys.mailVips(), (prev) => {
+            if (!prev) return prev;
+            const items = prev.items.filter((v) => v.id !== existingVip.id);
+            return { items, resolved_emails: items.flatMap((v) => v.emails) };
+          });
           showToast({ message: 'Removed from Mail VIP' });
         } else {
           const created = await addContactMailVIP(apiClient, contact.id);
           if (created) {
-            queryClient.setQueryData<MailVIPListResponse>(
-              contactsQueryKeys.mailVips(),
-              (prev) => {
-                if (!prev) return { items: [created], resolved_emails: created.emails };
-                if (prev.items.some((v) => v.id === created.id)) return prev;
-                const items = [created, ...prev.items];
-                return { items, resolved_emails: items.flatMap((v) => v.emails) };
-              },
-            );
+            queryClient.setQueryData<MailVIPListResponse>(contactsQueryKeys.mailVips(), (prev) => {
+              if (!prev) return { items: [created], resolved_emails: created.emails };
+              if (prev.items.some((v) => v.id === created.id)) return prev;
+              const items = [created, ...prev.items];
+              return { items, resolved_emails: items.flatMap((v) => v.emails) };
+            });
           }
           showToast({ message: 'Marked as Mail VIP' });
         }
@@ -1284,14 +1254,7 @@ export function ContactsScreen({
         setMutationBusy(false);
       }
     },
-    [
-      apiClient,
-      automaticCacheDir,
-      automaticFileCache,
-      exportBatchVCard,
-      exportVCard,
-      isOffline,
-    ],
+    [apiClient, automaticCacheDir, automaticFileCache, exportBatchVCard, exportVCard, isOffline],
   );
 
   const handleBulkCopyToBook = useCallback(
@@ -1448,11 +1411,7 @@ export function ContactsScreen({
   }, [listQuery]);
 
   const executeSingleDelete = useCallback(
-    async (
-      detail: ContactDetail,
-      etag: string,
-      followingTasksAction?: 'keep' | 'delete',
-    ) => {
+    async (detail: ContactDetail, etag: string, followingTasksAction?: 'keep' | 'delete') => {
       setDeletePrompt(null);
       setDrawerError(null);
       const target: ContactDeleteTarget = {
@@ -1795,9 +1754,7 @@ export function ContactsScreen({
   const emptyDetail = (
     <View testID="contacts-empty-detail" style={[styles.emptyDetail, { padding: spacing.xxl }]}>
       <ContactRound size={26} color={colors.textMuted} strokeWidth={1.6} />
-      <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-        Select a contact
-      </Text>
+      <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>Select a contact</Text>
       <Text style={[typography.secondary, styles.emptyCopy, { color: colors.textSecondary }]}>
         Choose a person from the directory to view their details.
       </Text>
@@ -1989,7 +1946,7 @@ export function ContactsScreen({
         sheetTestID="contact-delete-following-dialog"
         actions={
           deletePrompt?.kind === 'following_tasks'
-            ? [
+            ? ([
                 {
                   id: 'keep',
                   testID: 'contact-delete-following-keep',
@@ -2013,7 +1970,7 @@ export function ContactsScreen({
                     void executeSingleDelete(deletePrompt.contact, deletePrompt.etag, 'delete');
                   },
                 },
-              ] satisfies ActionSheetAction[]
+              ] satisfies ActionSheetAction[])
             : []
         }
       />

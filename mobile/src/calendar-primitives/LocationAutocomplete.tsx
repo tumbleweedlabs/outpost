@@ -11,10 +11,7 @@ import React, {
 } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import {
-  supportsCalendarLocationSuggestions,
-  type CapabilitySource,
-} from '@/auth/capabilities';
+import { supportsCalendarLocationSuggestions, type CapabilitySource } from '@/auth/capabilities';
 import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
 import {
@@ -525,13 +522,7 @@ export const LocationAutocomplete = forwardRef<
                   : undefined
               }
             >
-              <Text
-                style={[
-                  typography.micro,
-                  styles.groupHeading,
-                  { color: colors.textMuted },
-                ]}
-              >
+              <Text style={[typography.micro, styles.groupHeading, { color: colors.textMuted }]}>
                 {group.heading}
               </Text>
               {group.items.map((item, itemIdx) => {
@@ -562,9 +553,7 @@ export const LocationAutocomplete = forwardRef<
                       handleSelectSuggestion(item);
                     }}
                     accessibilityRole="button"
-                    accessibilityLabel={
-                      subtitle ? `${primaryText}, ${subtitle}` : primaryText
-                    }
+                    accessibilityLabel={subtitle ? `${primaryText}, ${subtitle}` : primaryText}
                     style={({ pressed }) => [
                       styles.itemRow,
                       itemIdx < group.items.length - 1 && {

@@ -3,7 +3,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { createOutpostClient } from '@outpost/api-client';
-import { focusManager, onlineManager, QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  focusManager,
+  onlineManager,
+  QueryClient,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import * as Application from 'expo-application';
 import { useEffect } from 'react';
@@ -12,12 +18,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import * as OutpostAppIcon from '../../modules/outpost-app-icon/src';
 import { useRegisterBottomChromeInset } from '../layout';
-import {
-  TOAST_BOTTOM_GAP,
-  closeToast,
-  resetToastStore,
-  showToast,
-} from '../surfaces';
+import { TOAST_BOTTOM_GAP, closeToast, resetToastStore, showToast } from '../surfaces';
 import { createMemoryOutpostPushBridge } from '../../modules/outpost-push/src';
 import {
   createFileWipeInProgressMarkerStore,
@@ -26,7 +27,13 @@ import {
   createSessionMetadataStore,
   useOptionalAuthStore,
 } from '../auth';
-import { AppShell, resetLinkRouter, subscribeOverlayOpenInApp, type AppId, type WorkspaceLinkTarget } from '../navigation';
+import {
+  AppShell,
+  resetLinkRouter,
+  subscribeOverlayOpenInApp,
+  type AppId,
+  type WorkspaceLinkTarget,
+} from '../navigation';
 import { registerLocalRemindersFactory, type LocalRemindersRefreshReason } from '../notifications';
 import { SignedInCompatibilityBanner } from '../screens/auth';
 import { DEV_DIAGNOSTICS_TEST_ACTION } from '../screens/dev-diagnostics/dev-diagnostics';
@@ -47,11 +54,7 @@ import {
   createNodeStorageFilesystem,
   createNodeTextFileStore,
 } from '../storage/node-sqlite-adapter';
-import {
-  resetTabFocusState,
-  setTabFocused,
-  type DevicePowerState,
-} from '../sync';
+import { resetTabFocusState, setTabFocused, type DevicePowerState } from '../sync';
 import { useTheme } from '../theme';
 import { useDesktopSurfaceSync } from '../theme/desktop-surface-sync';
 import { AuthGate } from './auth-gate';
@@ -336,7 +339,11 @@ describe('RootProviders and shared Stage B core contracts', () => {
       <SafeAreaProvider initialMetrics={initialMetrics}>
         <RootProviders
           foregroundLifecycleSource={fake.source}
-          reachability={{ status: 'offline', lastReachableAt: null, reason: 'instance_unreachable' }}
+          reachability={{
+            status: 'offline',
+            lastReachableAt: null,
+            reason: 'instance_unreachable',
+          }}
         >
           <LifecycleProbe />
         </RootProviders>
@@ -864,7 +871,8 @@ describe('Live RootProviders wiring & AuthGate (#1047)', () => {
 
       let meCalls = 0;
       const mockFetch = jest.fn(async (input: RequestInfo | URL) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         if (url.endsWith('/api/v1/me')) {
           meCalls += 1;
           if (meCalls === 1) {
@@ -1090,9 +1098,9 @@ describe('Live RootProviders wiring & AuthGate (#1047)', () => {
       };
 
       const mockFetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-        const method =
-          init?.method ?? (input instanceof Request ? input.method : 'GET');
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
 
         if (url.endsWith('/api/v1/me')) {
           return new Response(
@@ -1185,8 +1193,9 @@ describe('Live RootProviders wiring & AuthGate (#1047)', () => {
       }) as unknown as typeof fetch;
 
       let capturedApiClient: ReturnType<typeof useOutpostApiClient> = null;
-      let capturedSyncEngine: NonNullable<ReturnType<typeof useOptionalMobileRuntime>>['syncEngine'] =
-        null;
+      let capturedSyncEngine: NonNullable<
+        ReturnType<typeof useOptionalMobileRuntime>
+      >['syncEngine'] = null;
 
       function L1Probe() {
         const { paletteId, mode } = useTheme();
@@ -1357,7 +1366,8 @@ describe('Live RootProviders wiring & AuthGate (#1047)', () => {
 
       let meRequestCount = 0;
       const onlineFetch = jest.fn(async (input: RequestInfo | URL) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         if (url.endsWith('/api/v1/me')) {
           meRequestCount += 1;
           return new Response(
@@ -1731,14 +1741,9 @@ describe('Live RootProviders wiring & AuthGate (#1047)', () => {
 
       const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url =
-          typeof input === 'string'
-            ? input
-            : input instanceof URL
-              ? input.toString()
-              : input.url;
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         const method =
-          init?.method ??
-          (typeof input === 'object' && 'method' in input ? input.method : 'GET');
+          init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET');
 
         if (url.endsWith('/api/v1/meta')) {
           return new Response(
@@ -1996,9 +2001,9 @@ describe('Live RootProviders wiring & AuthGate (#1047)', () => {
       await fireEvent.press(screen.getByTestId('foreground-push-banner-pressable'));
 
       await waitFor(() => {
-        expect(
-          openedTargets.some((t) => t.kind === 'email-thread' && t.id === 'thr_fg_1'),
-        ).toBe(true);
+        expect(openedTargets.some((t) => t.kind === 'email-thread' && t.id === 'thr_fg_1')).toBe(
+          true,
+        );
       });
       expect(navigated).toContain('email');
 
@@ -2086,11 +2091,12 @@ describe('Live RootProviders wiring & AuthGate (#1047)', () => {
         .spyOn(pushBridge, 'wipeDevicePushKey')
         .mockRejectedValueOnce(new Error('Keychain locked during background wipe'));
 
-      const fetchImpl = jest.fn(async () =>
-        new Response(JSON.stringify({}), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }),
+      const fetchImpl = jest.fn(
+        async () =>
+          new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
       ) as unknown as typeof fetch;
 
       const captured: {
@@ -2166,9 +2172,9 @@ describe('Live RootProviders wiring & AuthGate (#1047)', () => {
       expect(
         deleteSpy.mock.calls.filter(([filePath]) => filePath === markerStore.filePath),
       ).toEqual([]);
-      expect(
-        writeSpy.mock.calls.some(([filePath]) => filePath === markerStore.filePath),
-      ).toBe(true);
+      expect(writeSpy.mock.calls.some(([filePath]) => filePath === markerStore.filePath)).toBe(
+        true,
+      );
       expect(await markerStore.read()).not.toBeNull();
 
       await view.unmount();
@@ -2270,9 +2276,7 @@ describe('Live RootProviders wiring & AuthGate (#1047)', () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
-    const syncIconSpy = jest
-      .spyOn(OutpostAppIcon, 'syncAppIconForTheme')
-      .mockResolvedValue(true);
+    const syncIconSpy = jest.spyOn(OutpostAppIcon, 'syncAppIconForTheme').mockResolvedValue(true);
 
     try {
       OutpostAppIcon.resetAppIconSyncDeferralsForTests();
@@ -2299,7 +2303,8 @@ describe('Live RootProviders wiring & AuthGate (#1047)', () => {
 
       const fakeLifecycle = createFakeForegroundSource('foreground');
       const fetchImpl = (async (input: RequestInfo | URL) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         if (url.endsWith('/api/v1/me/preferences')) {
           return new Response(
             JSON.stringify({ theme: 'evergreen', mode: 'dark', surface: 'flat', etag: '"p-1"' }),
@@ -2319,10 +2324,10 @@ describe('Live RootProviders wiring & AuthGate (#1047)', () => {
           );
         }
         if (url.includes('/api/v1/sync/changes')) {
-          return new Response(
-            JSON.stringify({ changes: [], next_cursor: '1', has_more: false }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-          );
+          return new Response(JSON.stringify({ changes: [], next_cursor: '1', has_more: false }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
         }
         return new Response(JSON.stringify({}), {
           status: 200,
@@ -3255,11 +3260,7 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
   }
 
   function resolveRequestUrl(input: RequestInfo | URL): string {
-    return typeof input === 'string'
-      ? input
-      : input instanceof URL
-        ? input.toString()
-        : input.url;
+    return typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
   }
 
   function makeMetaResponse(): Response {
@@ -3299,9 +3300,9 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
     expect(defaultClient.getDefaultOptions().queries?.refetchOnWindowFocus).toBe(false);
     expect(typeof defaultStaleTime).toBe('function');
     if (typeof defaultStaleTime === 'function') {
-      expect(
-        defaultStaleTime({ queryKey: ['mail', 'list', 'unified:all_inboxes'] } as never),
-      ).toBe(DELTA_BACKED_QUERY_STALE_TIME_MS);
+      expect(defaultStaleTime({ queryKey: ['mail', 'list', 'unified:all_inboxes'] } as never)).toBe(
+        DELTA_BACKED_QUERY_STALE_TIME_MS,
+      );
       expect(defaultStaleTime({ queryKey: ['unified-search', 'online', 'invoice'] } as never)).toBe(
         0,
       );
@@ -3468,8 +3469,20 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
       //    only focused Mail refetches immediately; inactive Calendar stays quiet until focused.
       const syncCallsBeforeDeltaResume = syncChangesCalls;
       nextSyncChanges = [
-        { seq: 201, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_1', op: 'upsert' },
-        { seq: 202, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_1', op: 'upsert' },
+        {
+          seq: 201,
+          pillar: 'mail',
+          resource_type: 'mail_message',
+          resource_id: 'msg_1',
+          op: 'upsert',
+        },
+        {
+          seq: 202,
+          pillar: 'calendar',
+          resource_type: 'event',
+          resource_id: 'evt_1',
+          op: 'upsert',
+        },
       ];
       await act(async () => {
         fakeLifecycle.emit('background');
@@ -3530,10 +3543,10 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
         return makeSseResponse(init?.signal);
       }
       if (url.includes('/api/v1/sync/changes')) {
-        return new Response(
-          JSON.stringify({ items: [], latest_seq: 1, has_more: false }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], latest_seq: 1, has_more: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       if (url.endsWith('/api/v1/me')) {
         return new Response(
@@ -3550,7 +3563,14 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
       if (url.includes('/api/v1/mail/accounts')) {
         return new Response(
           JSON.stringify({
-            items: [{ id: 'acc_1', email: 'alex@example.test', display_name: 'Alex', local_copy_window: '90d' }],
+            items: [
+              {
+                id: 'acc_1',
+                email: 'alex@example.test',
+                display_name: 'Alex',
+                local_copy_window: '90d',
+              },
+            ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
@@ -3558,7 +3578,15 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
       if (url.includes('/api/v1/mail/folders')) {
         return new Response(
           JSON.stringify({
-            items: [{ id: 'fld_inbox', account_id: 'acc_1', name: 'Inbox', role: 'inbox', unread_count: 1 }],
+            items: [
+              {
+                id: 'fld_inbox',
+                account_id: 'acc_1',
+                name: 'Inbox',
+                role: 'inbox',
+                unread_count: 1,
+              },
+            ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
@@ -3567,7 +3595,13 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
         return new Response(
           JSON.stringify({
             items: [
-              { id: 'newsletters', name: 'Newsletters', kind: 'builtin', hidden: false, unread_count: 1 },
+              {
+                id: 'newsletters',
+                name: 'Newsletters',
+                kind: 'builtin',
+                hidden: false,
+                unread_count: 1,
+              },
             ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -3597,10 +3631,10 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
         );
       }
       if (url.includes('/api/v1/mail/conversations')) {
-        return new Response(
-          JSON.stringify({ items: [], has_more: false, next_cursor: null }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], has_more: false, next_cursor: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       if (url.includes('/api/v1/tasks/columns')) {
         return new Response(
@@ -3621,10 +3655,10 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
         });
       }
       if (url.includes('/api/v1/tasks')) {
-        return new Response(
-          JSON.stringify({ items: [], has_more: false, next_cursor: null }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], has_more: false, next_cursor: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       if (url.includes('/api/v1/calendars')) {
         return new Response(
@@ -3632,41 +3666,57 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/api/v1/calendar/occurrences') || url.includes('/api/v1/calendar/birthdays')) {
-        return new Response(
-          JSON.stringify({ items: [], next_cursor: null, incomplete: false }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+      if (
+        url.includes('/api/v1/calendar/occurrences') ||
+        url.includes('/api/v1/calendar/birthdays')
+      ) {
+        return new Response(JSON.stringify({ items: [], next_cursor: null, incomplete: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       if (url.includes('/api/v1/address-books')) {
         return new Response(
-          JSON.stringify({ items: [{ id: 'ab_1', name: 'Contacts', is_default: true }], has_more: false }),
+          JSON.stringify({
+            items: [{ id: 'ab_1', name: 'Contacts', is_default: true }],
+            has_more: false,
+          }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
       if (url.includes('/api/v1/contacts')) {
         return new Response(
-          JSON.stringify({ items: [], has_more: false, next_cursor: null, groups: [], letters: [] }),
+          JSON.stringify({
+            items: [],
+            has_more: false,
+            next_cursor: null,
+            groups: [],
+            letters: [],
+          }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
       if (url.includes('/api/v1/drive/items') || url.includes('/api/v1/drive/tags')) {
-        return new Response(
-          JSON.stringify({ items: [], has_more: false, next_cursor: null }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], has_more: false, next_cursor: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       if (url.includes('/api/v1/notes/scratchpad')) {
         return new Response(
-          JSON.stringify({ content: 'Scratchpad text', version: 1, updated_at: '2026-12-24T12:00:00Z' }),
+          JSON.stringify({
+            content: 'Scratchpad text',
+            version: 1,
+            updated_at: '2026-12-24T12:00:00Z',
+          }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
       if (url.includes('/api/v1/notes')) {
-        return new Response(
-          JSON.stringify({ items: [], has_more: false, next_cursor: null }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], has_more: false, next_cursor: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       return new Response(JSON.stringify({ items: [] }), {
         status: 200,
@@ -3803,23 +3853,35 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/api/v1/calendar/occurrences') || url.includes('/api/v1/calendar/birthdays')) {
-        return new Response(
-          JSON.stringify({ items: [], next_cursor: null, incomplete: false }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+      if (
+        url.includes('/api/v1/calendar/occurrences') ||
+        url.includes('/api/v1/calendar/birthdays')
+      ) {
+        return new Response(JSON.stringify({ items: [], next_cursor: null, incomplete: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       if (url.includes('/api/v1/mail/accounts')) {
         return new Response(
           JSON.stringify({
-            items: [{ id: 'acc_1', email: 'alex@example.test', display_name: 'Alex', local_copy_window: '90d' }],
+            items: [
+              {
+                id: 'acc_1',
+                email: 'alex@example.test',
+                display_name: 'Alex',
+                local_copy_window: '90d',
+              },
+            ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
       if (url.includes('/api/v1/mail/folders')) {
         return new Response(
-          JSON.stringify({ items: [{ id: 'fld_inbox', account_id: 'acc_1', name: 'Inbox', role: 'inbox' }] }),
+          JSON.stringify({
+            items: [{ id: 'fld_inbox', account_id: 'acc_1', name: 'Inbox', role: 'inbox' }],
+          }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
@@ -3831,14 +3893,17 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
       }
       if (url.includes('/api/v1/address-books')) {
         return new Response(
-          JSON.stringify({ items: [{ id: 'ab_1', name: 'Contacts', is_default: true }], has_more: false }),
+          JSON.stringify({
+            items: [{ id: 'ab_1', name: 'Contacts', is_default: true }],
+            has_more: false,
+          }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      return new Response(
-        JSON.stringify({ items: [], has_more: false, next_cursor: null }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
+      return new Response(JSON.stringify({ items: [], has_more: false, next_cursor: null }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }) as unknown as typeof fetch;
 
     let calendarActiveFetches = 0;
@@ -3907,9 +3972,27 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
       powerState = { batteryLevel: 0.9, charging: true, lowPowerMode: true };
       const syncCallsBeforeLpmResume = syncChangesCalls;
       nextSyncChanges = [
-        { seq: 51, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_lpm', op: 'upsert' },
-        { seq: 52, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_lpm', op: 'upsert' },
-        { seq: 53, pillar: 'notes', resource_type: 'note_metadata', resource_id: 'nte_lpm', op: 'upsert' },
+        {
+          seq: 51,
+          pillar: 'calendar',
+          resource_type: 'event',
+          resource_id: 'evt_lpm',
+          op: 'upsert',
+        },
+        {
+          seq: 52,
+          pillar: 'mail',
+          resource_type: 'mail_message',
+          resource_id: 'msg_lpm',
+          op: 'upsert',
+        },
+        {
+          seq: 53,
+          pillar: 'notes',
+          resource_type: 'note_metadata',
+          resource_id: 'nte_lpm',
+          op: 'upsert',
+        },
       ];
       await act(async () => {
         fakeLifecycle.emit('background');
@@ -3959,7 +4042,13 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
       ).length;
       const syncCallsBeforeNormalDelta = syncChangesCalls;
       nextSyncChanges = [
-        { seq: 54, pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_normal', op: 'upsert' },
+        {
+          seq: 54,
+          pillar: 'mail',
+          resource_type: 'mail_message',
+          resource_id: 'msg_normal',
+          op: 'upsert',
+        },
       ];
       await act(async () => {
         fakeLifecycle.emit('background');
@@ -4022,10 +4111,10 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
         return makeSseResponse(init?.signal);
       }
       if (url.includes('/api/v1/sync/changes')) {
-        return new Response(
-          JSON.stringify({ items: [], latest_seq: 1, has_more: false }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], latest_seq: 1, has_more: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       if (url.includes('/api/v1/calendars')) {
         return new Response(
@@ -4040,10 +4129,10 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
         );
       }
       if (url.includes('/api/v1/address-books')) {
-        return new Response(
-          JSON.stringify({ items: [], has_more: false }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], has_more: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       if (url.includes('/api/v1/notes/scratchpad')) {
         return new Response(
@@ -4051,10 +4140,10 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      return new Response(
-        JSON.stringify({ items: [], has_more: false, next_cursor: null }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
+      return new Response(JSON.stringify({ items: [], has_more: false, next_cursor: null }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }) as unknown as typeof fetch;
 
     const captured: { runtime: ReturnType<typeof useOptionalMobileRuntime> } = { runtime: null };
@@ -4179,14 +4268,9 @@ describe('Storm-free foreground resume, 6-App sign-in hydration, and Low Power M
       let pushPostCount = 0;
       const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url =
-          typeof input === 'string'
-            ? input
-            : input instanceof URL
-              ? input.toString()
-              : input.url;
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         const method =
-          init?.method ??
-          (typeof input === 'object' && 'method' in input ? input.method : 'GET');
+          init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET');
 
         if (url.endsWith('/api/v1/meta')) {
           return new Response(

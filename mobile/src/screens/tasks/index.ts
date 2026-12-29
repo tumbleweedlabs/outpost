@@ -1,8 +1,4 @@
-export {
-  TasksScreen,
-  type TasksBoardRenderContext,
-  type TasksScreenProps,
-} from './TasksScreen';
+export { TasksScreen, type TasksBoardRenderContext, type TasksScreenProps } from './TasksScreen';
 export {
   TasksArchiveView,
   TasksTrashView,
@@ -253,11 +249,7 @@ export {
   type FollowDetachConfirmModalProps,
   type TaskFollowSectionProps,
 } from './TaskFollowSection';
-export {
-  TaskLinkPicker,
-  type TaskLinkCandidate,
-  type TaskLinkPickerProps,
-} from './TaskLinkPicker';
+export { TaskLinkPicker, type TaskLinkCandidate, type TaskLinkPickerProps } from './TaskLinkPicker';
 export {
   TaskWaitingOnPicker,
   type TaskWaitingContactCandidate,

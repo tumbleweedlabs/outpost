@@ -6,7 +6,12 @@ import { Alert, Dimensions } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { warmDomHostRegistry } from '@/editor-dom';
-import { buildDriveFolderHref, closeAllOverlayDetails, getOverlayDetailStack, openInAppLink } from '@/navigation';
+import {
+  buildDriveFolderHref,
+  closeAllOverlayDetails,
+  getOverlayDetailStack,
+  openInAppLink,
+} from '@/navigation';
 import { shareLinksQueryKeys } from '@/shares';
 import { ToastHost, resetToastStore } from '@/surfaces';
 import { ThemeProvider } from '@/theme';
@@ -132,7 +137,9 @@ async function renderOverlay(
   props: Partial<React.ComponentProps<typeof NoteOverlayPane>>,
   queryClient: QueryClient,
 ) {
-  jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+  jest
+    .spyOn(Dimensions, 'get')
+    .mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
   const server = createNoteServer();
   const element = (isOffline: boolean) => (
     <SafeAreaProvider
@@ -160,7 +167,9 @@ async function renderOverlay(
     </SafeAreaProvider>
   );
   const view = await render(element(false));
-  await waitFor(() => expect(screen.getByTestId('note-title-input').props.value).toBe('Launch plan'));
+  await waitFor(() =>
+    expect(screen.getByTestId('note-title-input').props.value).toBe('Launch plan'),
+  );
   return { view, server, goOffline: () => view.rerender(element(true)) };
 }
 
@@ -310,7 +319,9 @@ describe('NoteOverlayPane Show in Drive and closing', () => {
     });
     expect(allowed).toBe(true);
     // Closing took the editor's latest text and saved it.
-    expect(server.requests.filter((r) => r.method === 'PUT').map((r) => r.path)).toEqual(['/api/v1/notes/nte_plan']);
+    expect(server.requests.filter((r) => r.method === 'PUT').map((r) => r.path)).toEqual([
+      '/api/v1/notes/nte_plan',
+    ]);
 
     await view.unmount();
     expect(onRegisterBeforeClose).toHaveBeenLastCalledWith(null);
@@ -321,7 +332,9 @@ describe('NoteOverlayPane warm WebView slot isolation', () => {
   it('uses the dedicated overlay slot so opening and closing a note overlay never clobbers or blocks the active tab primary slot', async () => {
     const queryClient = newQueryClient();
     const server = createNoteServer();
-    jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 1024, height: 768, scale: 2, fontScale: 1 });
+    jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 1024, height: 768, scale: 2, fontScale: 1 });
 
     // 1. Active NotesScreen tab claims the `primary` warm slot.
     const tabView = await render(

@@ -1,10 +1,7 @@
 import { requireOptionalNativeModule, type EventSubscription } from 'expo-modules-core';
 
 import { DEFAULT_MOBILE_PROTOCOL_REVISION } from '../../outpost-auth-store/src/types';
-import {
-  validateStartDownloadOptions,
-  validateStartTusUploadOptions,
-} from './policy';
+import { validateStartDownloadOptions, validateStartTusUploadOptions } from './policy';
 import type {
   CancelAllTransfersResult,
   StartDownloadOptions,

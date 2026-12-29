@@ -71,26 +71,18 @@ export interface ResolvedBulkActions<T extends BulkActionSpec> {
 
 export const DEFAULT_MAX_PRIMARY_BULK_ACTIONS = 3;
 
-export function resolveBulkSelectionMode(
-  selectedCount: number,
-): BulkSelectionMode | null {
+export function resolveBulkSelectionMode(selectedCount: number): BulkSelectionMode | null {
   if (!Number.isFinite(selectedCount) || selectedCount <= 0) {
     return null;
   }
   return selectedCount === 1 ? 'single' : 'batch';
 }
 
-export function isBulkActionApplicable(
-  scope: BulkActionScope,
-  mode: BulkSelectionMode,
-): boolean {
+export function isBulkActionApplicable(scope: BulkActionScope, mode: BulkSelectionMode): boolean {
   return scope === 'both' || scope === mode;
 }
 
-function normalizeMaxPrimary(
-  raw: number | undefined,
-  fallbackLength: number,
-): number {
+function normalizeMaxPrimary(raw: number | undefined, fallbackLength: number): number {
   if (raw === undefined) {
     return DEFAULT_MAX_PRIMARY_BULK_ACTIONS;
   }

@@ -440,7 +440,9 @@ describe('runtime-identity native-first resolver (#1461)', () => {
         });
         await manager.start();
         expect(postMock).toHaveBeenCalledTimes(1);
-        const sentBody = (postMock.mock.calls[0] as unknown as [string, { body: Record<string, unknown> }])[1].body;
+        const sentBody = (
+          postMock.mock.calls[0] as unknown as [string, { body: Record<string, unknown> }]
+        )[1].body;
         expect(sentBody.app_id).toBe('com.tumbleweedlabs.outpost');
         manager.dispose();
       },
@@ -516,9 +518,8 @@ describe('runtime-identity native-first resolver (#1461)', () => {
           getSignInMarker: async () => ({ signedIn: false, instanceUrl: null, familyId: null }),
         } as unknown as ReturnType<typeof OutpostAuthStoreModule.createNativeAuthStoreBridge>);
 
-        let capturedExecutor:
-          | ((body?: BackgroundTaskExecutionBody) => Promise<number>)
-          | null = null;
+        let capturedExecutor: ((body?: BackgroundTaskExecutionBody) => Promise<number>) | null =
+          null;
         const fakeTaskAdapter: BackgroundMailSendTaskAdapter = {
           defineTask: (_name, executor) => {
             capturedExecutor = executor;
@@ -533,8 +534,9 @@ describe('runtime-identity native-first resolver (#1461)', () => {
         const queryClient = new QueryClient({
           defaultOptions: { queries: { retry: false, gcTime: 0 } },
         });
-        const RootProvidersWithoutRequiredChildren =
-          RootProviders as React.ComponentType<Omit<RootProvidersProps, 'children'>>;
+        const RootProvidersWithoutRequiredChildren = RootProviders as React.ComponentType<
+          Omit<RootProvidersProps, 'children'>
+        >;
         const view = await render(
           React.createElement(
             SafeAreaProvider,

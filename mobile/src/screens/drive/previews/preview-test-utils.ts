@@ -32,12 +32,14 @@ export interface FakeResponseInit {
 
 export function fakeResponse({ status, headers = {}, body }: FakeResponseInit): Response {
   const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
-  const bytes = typeof body === 'string' ? new TextEncoder().encode(body) : body ?? new Uint8Array();
+  const bytes =
+    typeof body === 'string' ? new TextEncoder().encode(body) : (body ?? new Uint8Array());
   return {
     status,
     ok: status >= 200 && status < 300,
     headers: { get: (name: string) => lower[name.toLowerCase()] ?? null },
-    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    arrayBuffer: async () =>
+      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
   } as unknown as Response;
 }
 
@@ -45,7 +47,13 @@ export function fakeResponse({ status, headers = {}, body }: FakeResponseInit): 
 export function createFakeCache(disk: Map<string, Uint8Array>) {
   const entries = new Map<string, AutomaticCacheEntry>();
   const dir = 'file:///cache/auto';
-  const toEntry = (cacheKey: string, relativePath: string, etag: string, size: number, mime: string | null) => {
+  const toEntry = (
+    cacheKey: string,
+    relativePath: string,
+    etag: string,
+    size: number,
+    mime: string | null,
+  ) => {
     const entry: AutomaticCacheEntry = {
       cacheKey,
       contentEtag: etag,
@@ -68,20 +76,45 @@ export function createFakeCache(disk: Map<string, Uint8Array>) {
     get: jest.fn(async (key: string, options?: { expectedContentEtag?: string | null }) => {
       const entry = entries.get(key);
       if (!entry || !disk.has(entry.absolutePath)) return null;
-      if (options?.expectedContentEtag && options.expectedContentEtag !== entry.contentEtag) return null;
+      if (options?.expectedContentEtag && options.expectedContentEtag !== entry.contentEtag)
+        return null;
       return entry;
     }),
-    put: jest.fn(async (input: { cacheKey: string; bytes: Uint8Array; contentEtag?: string | null; extension?: string; mimeType?: string | null }) => {
-      const rel = `previews/${input.cacheKey.replace(/[^a-z0-9]+/giu, '_')}${input.extension ?? ''}`;
-      disk.set(`${dir}/${rel}`, input.bytes);
-      return { entry: toEntry(input.cacheKey, rel, input.contentEtag ?? '', input.bytes.length, input.mimeType ?? null), evictedKeys: [] };
-    }),
+    put: jest.fn(
+      async (input: {
+        cacheKey: string;
+        bytes: Uint8Array;
+        contentEtag?: string | null;
+        extension?: string;
+        mimeType?: string | null;
+      }) => {
+        const rel = `previews/${input.cacheKey.replace(/[^a-z0-9]+/giu, '_')}${input.extension ?? ''}`;
+        disk.set(`${dir}/${rel}`, input.bytes);
+        return {
+          entry: toEntry(
+            input.cacheKey,
+            rel,
+            input.contentEtag ?? '',
+            input.bytes.length,
+            input.mimeType ?? null,
+          ),
+          evictedKeys: [],
+        };
+      },
+    ),
     fetchOrRevalidate: jest.fn(async (input: FetchOrRevalidateCacheFileInput) => {
       const existing = entries.get(input.cacheKey);
-      if (existing && input.expectedContentEtag && existing.contentEtag === input.expectedContentEtag) {
+      if (
+        existing &&
+        input.expectedContentEtag &&
+        existing.contentEtag === input.expectedContentEtag
+      ) {
         return { status: 'hit' as const, entry: existing, evictedKeys: [] };
       }
-      const response = await (input.fetchImpl ?? fetch)(input.url, { method: 'GET', headers: { ...input.headers } });
+      const response = await (input.fetchImpl ?? fetch)(input.url, {
+        method: 'GET',
+        headers: { ...input.headers },
+      });
       if (!response.ok) return { status: 'error' as const, httpStatus: response.status };
       const bytes = new Uint8Array(await response.arrayBuffer());
       const rel = `text/${input.cacheKey.replace(/[^a-z0-9]+/giu, '_')}.txt`;
@@ -122,24 +155,33 @@ export function createFakeEnv(options: FakeEnvOptions = {}) {
       return { status: 'downloaded' as const, uri, file: { uri }, evictedKeys: [] };
     });
   const env: DrivePreviewEnv = {
-    instanceUrl: options.instanceUrl === undefined ? 'https://outpost.example.test' : options.instanceUrl,
+    instanceUrl:
+      options.instanceUrl === undefined ? 'https://outpost.example.test' : options.instanceUrl,
     getAccessToken: async () => 'token-123',
     automaticFileCache: cache as unknown as AutomaticFileCache,
     automaticCacheDir: cache.automaticCacheDir,
     availableOfflineDir: 'file:///durable/available-offline',
-    offlineFiles: { listFilesForItem: async (itemId: string) => (options.offlineFiles ?? []).filter((f) => f.itemId === itemId) },
+    offlineFiles: {
+      listFilesForItem: async (itemId: string) =>
+        (options.offlineFiles ?? []).filter((f) => f.itemId === itemId),
+    },
     fetchImpl: fetchImpl as unknown as typeof fetch,
     fileOps: {
       exists: (uri: string) => disk.has(uri),
       size: (uri: string) => disk.get(uri)?.length ?? null,
-      readPrefix: async (uri: string, max: number) => (disk.get(uri) ?? new Uint8Array()).subarray(0, max),
+      readPrefix: async (uri: string, max: number) =>
+        (disk.get(uri) ?? new Uint8Array()).subarray(0, max),
     },
     downloadToCache: downloadToCache as unknown as DrivePreviewEnv['downloadToCache'],
   };
   return { env, disk, cache, fetchImpl, downloadToCache };
 }
 
-export function offlineFile(itemId: string, localRelPath: string, syncStatus: AvailableOfflineFile['syncStatus'] = 'synced'): AvailableOfflineFile {
+export function offlineFile(
+  itemId: string,
+  localRelPath: string,
+  syncStatus: AvailableOfflineFile['syncStatus'] = 'synced',
+): AvailableOfflineFile {
   return {
     markItemId: itemId,
     itemId,

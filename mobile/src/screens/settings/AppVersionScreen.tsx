@@ -2,14 +2,7 @@ import * as Application from 'expo-application';
 import * as Clipboard from 'expo-clipboard';
 import { Copy, RefreshCw, RotateCw } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { useOptionalMobileRuntime } from '@/core';
 import {
@@ -119,11 +112,7 @@ interface DogfoodOtaDetailsProps {
  * Mounted ONLY when `snapshot.enabled === true` (compile-time dogfood OTA builds).
  * Keeps public store builds completely free of OTA hooks, controls, and confirmation sheets.
  */
-function DogfoodOtaDetails({
-  controller,
-  snapshot,
-  dirtyDraftRegistry,
-}: DogfoodOtaDetailsProps) {
+function DogfoodOtaDetails({ controller, snapshot, dirtyDraftRegistry }: DogfoodOtaDetailsProps) {
   const { theme } = useTheme();
   const { colors, radii, spacing, typography } = theme;
 
@@ -152,7 +141,8 @@ function DogfoodOtaDetails({
   const updateIdDisplay = copyableUpdateId
     ? (formatShortUpdateId(copyableUpdateId) ?? copyableUpdateId)
     : 'Embedded';
-  const fingerprintPrefix = formatRuntimeFingerprintPrefix(snapshot.runtimeVersion) ?? 'Unavailable';
+  const fingerprintPrefix =
+    formatRuntimeFingerprintPrefix(snapshot.runtimeVersion) ?? 'Unavailable';
 
   const isChecking = snapshot.status === 'checking';
   const isDownloading = snapshot.status === 'downloading';

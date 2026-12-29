@@ -75,8 +75,7 @@ export function NativeMarkdownView({
   const openExternal = useOpenExternalLink();
 
   const blocks = useMemo(() => parseNativeMarkdownBlocks(markdown), [markdown]);
-  const checkboxesInteractive =
-    editableCheckboxes && Boolean(onToggleCheckbox || onChangeMarkdown);
+  const checkboxesInteractive = editableCheckboxes && Boolean(onToggleCheckbox || onChangeMarkdown);
 
   const handleToggleLine = (lineIndex: number, currentChecked: boolean) => {
     if (!checkboxesInteractive) return;
@@ -128,19 +127,13 @@ export function NativeMarkdownView({
           );
         case 'strike':
           return (
-            <Text
-              key={key}
-              style={[inheritedStyle, styles.strike, { color: colors.textMuted }]}
-            >
+            <Text key={key} style={[inheritedStyle, styles.strike, { color: colors.textMuted }]}>
               {renderInlineNodes(node.children, key, inheritedStyle)}
             </Text>
           );
         case 'highlight':
           return (
-            <Text
-              key={key}
-              style={[inheritedStyle, { backgroundColor: colors.accentSoft }]}
-            >
+            <Text key={key} style={[inheritedStyle, { backgroundColor: colors.accentSoft }]}>
               {renderInlineNodes(node.children, key, inheritedStyle)}
             </Text>
           );
@@ -235,8 +228,7 @@ export function NativeMarkdownView({
       case 'heading': {
         const fontSize = HEADING_SIZES[block.level];
         const headingStyle: TextStyle = {
-          fontFamily:
-            block.level <= 2 ? fontFamilies.sans.bold : fontFamilies.sans.semibold,
+          fontFamily: block.level <= 2 ? fontFamilies.sans.bold : fontFamilies.sans.semibold,
           fontSize,
           lineHeight: Math.round(fontSize * 1.32),
           color: colors.textPrimary,
@@ -339,9 +331,7 @@ export function NativeMarkdownView({
                 },
               ]}
             >
-              {block.checked ? (
-                <Check size={14} color={colors.accentFg} strokeWidth={2.6} />
-              ) : null}
+              {block.checked ? <Check size={14} color={colors.accentFg} strokeWidth={2.6} /> : null}
             </Pressable>
             <Text style={[labelStyle, styles.listText]}>
               {renderInlineNodes(block.children, `cb-${block.lineIndex}`, labelStyle)}
@@ -451,11 +441,7 @@ export function NativeMarkdownView({
   }
 
   return (
-    <Pressable
-      testID={`${testID}-body-pressable`}
-      accessible={false}
-      onPress={onPressBody}
-    >
+    <Pressable testID={`${testID}-body-pressable`} accessible={false} onPress={onPressBody}>
       {content}
     </Pressable>
   );

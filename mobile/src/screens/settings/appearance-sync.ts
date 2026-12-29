@@ -179,10 +179,7 @@ export async function fetchAppearancePreferences(
       };
     }
 
-    const appearance = normalizeServerAppearance(
-      result.data,
-      result.response.headers.get('ETag'),
-    );
+    const appearance = normalizeServerAppearance(result.data, result.response.headers.get('ETag'));
 
     if (options?.queryClient) {
       const key = options.queryKey ?? APPEARANCE_PREFERENCES_QUERY_KEY;
@@ -191,7 +188,9 @@ export async function fetchAppearancePreferences(
     }
 
     if (options?.appearanceCacheStore) {
-      await options.appearanceCacheStore.write(toPreFirstPaintSnapshot(appearance)).catch(() => undefined);
+      await options.appearanceCacheStore
+        .write(toPreFirstPaintSnapshot(appearance))
+        .catch(() => undefined);
     }
 
     return {
@@ -292,10 +291,7 @@ export async function patchAppearancePreferences(
       };
     }
 
-    const appearance = normalizeServerAppearance(
-      result.data,
-      result.response.headers.get('ETag'),
-    );
+    const appearance = normalizeServerAppearance(result.data, result.response.headers.get('ETag'));
 
     if (options.queryClient) {
       const key = options.queryKey ?? APPEARANCE_PREFERENCES_QUERY_KEY;
@@ -366,7 +362,8 @@ export function createLiveAppearanceSyncController(
   const { apiClient, queryClient, getAppearanceCacheStore, onApply } = options;
 
   let activePromise: Promise<void> | null = null;
-  let queuedTrigger: { readonly force: boolean; readonly syncChange?: SyncChangeItem } | null = null;
+  let queuedTrigger: { readonly force: boolean; readonly syncChange?: SyncChangeItem } | null =
+    null;
 
   function isAlreadyObservedChange(change: SyncChangeItem): boolean {
     const recordedSeq = getQuerySeq(queryClient, APPEARANCE_PREFERENCES_QUERY_HASH);

@@ -43,7 +43,10 @@ export function OutpostPdfViewer({
   const rejected = uri !== null && !isLocalPdfUri(uri);
   useEffect(() => {
     if (rejected && NativePdfViewer) {
-      onError?.({ code: 'unsupported_uri', message: 'Only PDFs saved on this device can be shown.' });
+      onError?.({
+        code: 'unsupported_uri',
+        message: 'Only PDFs saved on this device can be shown.',
+      });
     }
   }, [rejected, uri, onError]);
 

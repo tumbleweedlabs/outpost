@@ -12,7 +12,9 @@ describe('waiting-reminder deduplication and permission prompt sharing (Spec #27
           promptHolder.resolve = () => resolve({ granted: true, canAskAgain: true });
         }),
     );
-    const scheduleNotificationAsync = jest.fn(async ({ identifier }: { identifier: string }) => identifier);
+    const scheduleNotificationAsync = jest.fn(
+      async ({ identifier }: { identifier: string }) => identifier,
+    );
 
     const adapter: WaitingReminderNotificationsAdapter = {
       getPermissionsAsync: jest.fn(async () => ({ granted: false, canAskAgain: true })),

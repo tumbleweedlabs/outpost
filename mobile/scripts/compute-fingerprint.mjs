@@ -45,9 +45,7 @@ export function loadNativeCompatMarker(mobileRoot = DEFAULT_MOBILE_ROOT) {
 
 function resolveProfileEnv(profile, explicitEnv) {
   if (!VALID_PROFILES.includes(profile)) {
-    throw new Error(
-      `Invalid profile "${String(profile)}". Expected "dogfood" or "ambient".`,
-    );
+    throw new Error(`Invalid profile "${String(profile)}". Expected "dogfood" or "ambient".`);
   }
 
   const baseEnv = explicitEnv ? { ...process.env, ...explicitEnv } : { ...process.env };
@@ -64,19 +62,31 @@ function resolveProfileEnv(profile, explicitEnv) {
   // `dogfood` profile: enforce production + OUTPOST_MOBILE_DOGFOOD_OTA=1 and
   // reject conflicting ambient/caller env vars instead of silently overriding.
   const rawVariant = baseEnv.APP_VARIANT;
-  if (rawVariant !== undefined && String(rawVariant).trim() !== '' && String(rawVariant).trim() !== 'production') {
+  if (
+    rawVariant !== undefined &&
+    String(rawVariant).trim() !== '' &&
+    String(rawVariant).trim() !== 'production'
+  ) {
     throw new Error(
       `Profile "dogfood" conflicts with APP_VARIANT="${String(rawVariant)}" (expected "production" or unset).`,
     );
   }
   const rawDogfood = baseEnv.OUTPOST_MOBILE_DOGFOOD_OTA;
-  if (rawDogfood !== undefined && String(rawDogfood).trim() !== '' && String(rawDogfood).trim() !== '1') {
+  if (
+    rawDogfood !== undefined &&
+    String(rawDogfood).trim() !== '' &&
+    String(rawDogfood).trim() !== '1'
+  ) {
     throw new Error(
       `Profile "dogfood" conflicts with OUTPOST_MOBILE_DOGFOOD_OTA="${String(rawDogfood)}" (expected "1" or unset).`,
     );
   }
   const rawChannel = baseEnv.OUTPOST_MOBILE_BUILD_CHANNEL;
-  if (rawChannel !== undefined && String(rawChannel).trim() !== '' && String(rawChannel).trim().toLowerCase() !== 'dogfood') {
+  if (
+    rawChannel !== undefined &&
+    String(rawChannel).trim() !== '' &&
+    String(rawChannel).trim().toLowerCase() !== 'dogfood'
+  ) {
     throw new Error(
       `Profile "dogfood" conflicts with OUTPOST_MOBILE_BUILD_CHANNEL="${String(rawChannel)}" (expected "dogfood" or unset).`,
     );
@@ -173,9 +183,7 @@ export async function computePlatformFingerprint({
   silent = true,
 }) {
   if (!VALID_PLATFORMS.includes(platform)) {
-    throw new Error(
-      `Invalid platform "${String(platform)}". Expected "ios" or "android".`,
-    );
+    throw new Error(`Invalid platform "${String(platform)}". Expected "ios" or "android".`);
   }
   const resolvedRoot = resolveRealRoot(mobileRoot);
   const marker = loadNativeCompatMarker(resolvedRoot);
@@ -227,9 +235,7 @@ export async function computeFingerprints({
   silent = true,
 } = {}) {
   if (platform !== 'all' && !VALID_PLATFORMS.includes(platform)) {
-    throw new Error(
-      `Invalid platform "${String(platform)}". Expected "all", "ios", or "android".`,
-    );
+    throw new Error(`Invalid platform "${String(platform)}". Expected "all", "ios", or "android".`);
   }
   const resolvedRoot = resolveRealRoot(mobileRoot);
   const marker = loadNativeCompatMarker(resolvedRoot);
@@ -321,14 +327,10 @@ function parseCliArgs(argv) {
     }
   }
   if (opts.platform !== 'all' && !VALID_PLATFORMS.includes(opts.platform)) {
-    throw new Error(
-      `Invalid --platform "${opts.platform}". Expected "all", "ios", or "android".`,
-    );
+    throw new Error(`Invalid --platform "${opts.platform}". Expected "all", "ios", or "android".`);
   }
   if (!VALID_PROFILES.includes(opts.profile)) {
-    throw new Error(
-      `Invalid --profile "${opts.profile}". Expected "dogfood" or "ambient".`,
-    );
+    throw new Error(`Invalid --profile "${opts.profile}". Expected "dogfood" or "ambient".`);
   }
   return opts;
 }

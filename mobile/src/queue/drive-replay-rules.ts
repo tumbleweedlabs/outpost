@@ -66,8 +66,7 @@ export const DRIVE_PENDING_ACTIONS = {
   ITEM_TRASH: 'drive.item.trash',
 } as const;
 
-export type DrivePendingAction =
-  (typeof DRIVE_PENDING_ACTIONS)[keyof typeof DRIVE_PENDING_ACTIONS];
+export type DrivePendingAction = (typeof DRIVE_PENDING_ACTIONS)[keyof typeof DRIVE_PENDING_ACTIONS];
 
 /**
  * Drive actions that stay strictly online-only (never queued in Pending Changes).
@@ -172,9 +171,7 @@ export function driveTrashNeedsShareWarning(
  * Drive mutations (rename, move, Trash delete) can safely carry `If-Match` /
  * `expected_write_etag` and `Idempotency-Key`.
  */
-export function canQueueOfflineDriveStructuralMutation(
-  capabilities: CapabilitySource,
-): boolean {
+export function canQueueOfflineDriveStructuralMutation(capabilities: CapabilitySource): boolean {
   return hasCapability(capabilities, MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS);
 }
 
@@ -411,7 +408,12 @@ function isStrongETag(value: string | null | undefined): value is string {
     return false;
   }
   const trimmed = value.trim();
-  return trimmed.length >= 3 && trimmed.startsWith('"') && trimmed.endsWith('"') && !trimmed.startsWith('W/');
+  return (
+    trimmed.length >= 3 &&
+    trimmed.startsWith('"') &&
+    trimmed.endsWith('"') &&
+    !trimmed.startsWith('W/')
+  );
 }
 
 function encodeBase64Utf8(value: string): string {
@@ -432,7 +434,9 @@ function encodeBase64Utf8(value: string): string {
   return out;
 }
 
-function buildTusUploadMetadata(fields: Readonly<Record<string, string | null | undefined>>): string {
+function buildTusUploadMetadata(
+  fields: Readonly<Record<string, string | null | undefined>>,
+): string {
   const entries: string[] = [];
   for (const [key, value] of Object.entries(fields)) {
     if (value !== null && value !== undefined && value.length > 0) {
@@ -540,7 +544,8 @@ function parseRemoteDriveItem(raw: unknown): RemoteDriveItemInfo | null {
     path: asTrimmedString(rec.path),
     parentId: asTrimmedString(rec.parent_id),
     mimeType: asTrimmedString(rec.mime_type),
-    sizeBytes: typeof rec.size_bytes === 'number' && Number.isFinite(rec.size_bytes) ? rec.size_bytes : null,
+    sizeBytes:
+      typeof rec.size_bytes === 'number' && Number.isFinite(rec.size_bytes) ? rec.size_bytes : null,
     writeEtag: asTrimmedString(rec.write_etag) ?? asTrimmedString(rec.etag),
     contentSha256: asTrimmedString(rec.content_sha256)?.toLowerCase() ?? null,
     modifiedAt: asTrimmedString(rec.modified_at),
@@ -837,13 +842,13 @@ async function discoverCausalDriveDependencies(
 
     // 3. Trashing a folder must wait for items moved OUT of it (or modified inside it)
     //    so moving F out of A then trashing A never trashes F.
-    if (
-      candidate.action === DRIVE_PENDING_ACTIONS.ITEM_TRASH &&
-      candidate.kind === 'folder'
-    ) {
+    if (candidate.action === DRIVE_PENDING_ACTIONS.ITEM_TRASH && candidate.kind === 'folder') {
       if (row.action === DRIVE_PENDING_ACTIONS.ITEM_MOVE) {
         const p = row.payload as DriveItemMovePayload | null;
-        if (p && (p.sourceParentId === candidate.entityId || p.destinationId === candidate.entityId)) {
+        if (
+          p &&
+          (p.sourceParentId === candidate.entityId || p.destinationId === candidate.entityId)
+        ) {
           add(row.id);
         }
       } else if (row.action === DRIVE_PENDING_ACTIONS.FOLDER_CREATE) {
@@ -1530,10 +1535,7 @@ export function registerDriveReplayRules(
       };
     }
     const capabilities = deps.getCapabilities();
-    if (
-      capabilities !== undefined &&
-      !canQueueOfflineDriveStructuralMutation(capabilities)
-    ) {
+    if (capabilities !== undefined && !canQueueOfflineDriveStructuralMutation(capabilities)) {
       return {
         kind: 'waiting_user',
         code: DRIVE_QUEUE_ERROR_CODES.CAPABILITY_REQUIRED_MUTATION_PRECONDITIONS,
@@ -1685,7 +1687,9 @@ export function registerDriveReplayRules(
   }): Promise<Uint8Array | null> {
     if (payload.localRelPath && binaryFiles) {
       const fullPath =
-        pendingUploadsDir && !payload.localRelPath.startsWith('/') && !payload.localRelPath.startsWith('file://')
+        pendingUploadsDir &&
+        !payload.localRelPath.startsWith('/') &&
+        !payload.localRelPath.startsWith('file://')
           ? joinStoragePath(pendingUploadsDir, payload.localRelPath)
           : payload.localRelPath;
       const bytes = await binaryFiles.readBytes(fullPath);
@@ -1775,7 +1779,10 @@ export function registerDriveReplayRules(
       readonly collision: 'create_only' | 'replace' | 'keep_both';
       readonly ifMatch: string | null;
       readonly tusUploadUrl?: string | null;
-      readonly onTusUploadUrl?: (url: string | null, rotateIdempotencyKey?: boolean) => Promise<void>;
+      readonly onTusUploadUrl?: (
+        url: string | null,
+        rotateIdempotencyKey?: boolean,
+      ) => Promise<void>;
     },
   ): Promise<DriveUploadResult> {
     const { maxSimple, chunkBytes } = resolveUploadLimits();
@@ -2515,8 +2522,7 @@ export function registerDriveReplayRules(
       }
 
       if (outcome.kind === 'conflict' && outcome.statusCode === 409) {
-        const existingNameHint =
-          'existingName' in outcome ? outcome.existingName : null;
+        const existingNameHint = 'existingName' in outcome ? outcome.existingName : null;
         const lookup = await findRemoteItemByNameInParent(
           ctx,
           parentResolved.parentId,
@@ -2661,9 +2667,11 @@ export function registerDriveReplayRules(
         return outcome;
       }
 
-      if (outcome.kind === 'conflict' && (outcome.statusCode === 409 || outcome.statusCode === 412)) {
-        const existingNameHint =
-          'existingName' in outcome ? outcome.existingName : null;
+      if (
+        outcome.kind === 'conflict' &&
+        (outcome.statusCode === 409 || outcome.statusCode === 412)
+      ) {
+        const existingNameHint = 'existingName' in outcome ? outcome.existingName : null;
         const lookup = await findRemoteItemByNameInParent(
           ctx,
           parentResolved.parentId,
@@ -2760,7 +2768,11 @@ export function registerDriveReplayRules(
       if (link?.name) {
         currentName = link.name;
       }
-      if (link?.parentId !== undefined && link.parentId !== null && !isLocalDriveId(link.parentId)) {
+      if (
+        link?.parentId !== undefined &&
+        link.parentId !== null &&
+        !isLocalDriveId(link.parentId)
+      ) {
         currentParentId = link.parentId;
       }
 
@@ -2832,8 +2844,7 @@ export function registerDriveReplayRules(
 
       if (outcome.kind === 'succeeded') {
         const updated = parseRemoteDriveItem(outcome.data);
-        const nextServerId =
-          updated?.id ?? asTrimmedString(asRecord(outcome.data)?.id) ?? serverId;
+        const nextServerId = updated?.id ?? asTrimmedString(asRecord(outcome.data)?.id) ?? serverId;
         const nextWriteEtag =
           updated?.writeEtag ?? extractWriteEtagFromResponse(outcome.data, outcome.etag ?? null);
         const nextSha =
@@ -2853,9 +2864,11 @@ export function registerDriveReplayRules(
         return outcome;
       }
 
-      if (outcome.kind === 'conflict' && (outcome.statusCode === 412 || outcome.statusCode === 409)) {
-        const existingNameHint =
-          'existingName' in outcome ? outcome.existingName : null;
+      if (
+        outcome.kind === 'conflict' &&
+        (outcome.statusCode === 412 || outcome.statusCode === 409)
+      ) {
+        const existingNameHint = 'existingName' in outcome ? outcome.existingName : null;
         let lookup = await fetchRemoteDriveItem(ctx, serverId);
         if (lookup.kind === 'not_found') {
           lookup = await findRemoteItemByNameInParent(
@@ -3105,7 +3118,10 @@ export function registerDriveReplayRules(
         return outcome;
       }
 
-      if (outcome.kind === 'conflict' && (outcome.statusCode === 412 || outcome.statusCode === 409)) {
+      if (
+        outcome.kind === 'conflict' &&
+        (outcome.statusCode === 412 || outcome.statusCode === 409)
+      ) {
         const lookup = await fetchRemoteDriveItem(ctx, serverId);
         if (lookup.kind === 'retryable') {
           return {
@@ -3364,7 +3380,10 @@ export function registerDriveReplayRules(
         return outcome;
       }
 
-      if (outcome.kind === 'conflict' && (outcome.statusCode === 412 || outcome.statusCode === 409)) {
+      if (
+        outcome.kind === 'conflict' &&
+        (outcome.statusCode === 412 || outcome.statusCode === 409)
+      ) {
         const lookup = await fetchRemoteDriveItem(ctx, serverId);
         if (lookup.kind === 'retryable') {
           return {
@@ -3747,10 +3766,7 @@ export function driveConflictSupportsKeepMine(
       return false;
     }
   }
-  if (
-    record.action === DRIVE_PENDING_ACTIONS.FOLDER_CREATE &&
-    conflict?.itemKind === 'file'
-  ) {
+  if (record.action === DRIVE_PENDING_ACTIONS.FOLDER_CREATE && conflict?.itemKind === 'file') {
     // Cannot reuse/merge a folder onto an existing server file.
     return false;
   }
@@ -4162,10 +4178,8 @@ export async function resolveDriveConflictKeepBoth(
     return null;
   }
   const conflict = await driveStagingStore.getConflictByPendingChangeId(pendingChangeId);
-  const deviceLabel =
-    options.localDeviceName ?? conflict?.localDeviceName ?? 'This device';
-  const dateIso =
-    options.nowIso ?? conflict?.localModifiedAt ?? new Date().toISOString();
+  const deviceLabel = options.localDeviceName ?? conflict?.localDeviceName ?? 'This device';
+  const dateIso = options.nowIso ?? conflict?.localModifiedAt ?? new Date().toISOString();
 
   if (record.action === DRIVE_PENDING_ACTIONS.FILE_CREATE) {
     const payload = record.payload as DriveFileCreatePayload;
@@ -4228,7 +4242,9 @@ export async function resolveDriveConflictKeepBoth(
         localRelPath: conflict?.localRelPath ?? payload.localRelPath ?? null,
         ...(typeof payload.inlineTextContent === 'string'
           ? { textContent: payload.inlineTextContent }
-          : conflict?.localContentText !== null && conflict?.localContentText !== undefined && !conflict.localRelPath
+          : conflict?.localContentText !== null &&
+              conflict?.localContentText !== undefined &&
+              !conflict.localRelPath
             ? { textContent: conflict.localContentText }
             : {}),
         byteSize: conflict?.localByteSize ?? payload.byteSize,
@@ -4286,11 +4302,7 @@ export async function resolveDriveConflictKeepBoth(
 
   if (record.action === DRIVE_PENDING_ACTIONS.ITEM_RENAME) {
     const payload = record.payload as DriveItemRenamePayload;
-    const conflictCopyName = formatDriveConflictCopyName(
-      payload.name,
-      deviceLabel,
-      dateIso,
-    );
+    const conflictCopyName = formatDriveConflictCopyName(payload.name, deviceLabel, dateIso);
     const updated = await engine.retryItem(pendingChangeId, {
       idempotencyKey: newIdempotencyKey(),
       ifMatch: conflict?.serverWriteEtag ?? null,

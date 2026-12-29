@@ -10,7 +10,10 @@ import {
   validateTotalMessageSize,
 } from './attachment-manager';
 import type { ImageManipulatorAdapter } from '../../../mail/composer-engine/photo-converter';
-import type { DurableMailStagingStore, StagedMailAttachmentRecord } from '../../../storage/durable-staging';
+import type {
+  DurableMailStagingStore,
+  StagedMailAttachmentRecord,
+} from '../../../storage/durable-staging';
 import type { ComposerAttachmentItem } from './types';
 
 describe('composer attachment & inline cid: image manager', () => {

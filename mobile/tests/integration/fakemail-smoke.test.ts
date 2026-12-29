@@ -19,7 +19,10 @@ describe('outpost-fakemail integration harness smoke', () => {
     });
     t.after(() => server.stop());
 
-    assert.ok(server.fakeMail, 'expected startTestOutpostServer({ fakeMail: true }) to expose fakeMail');
+    assert.ok(
+      server.fakeMail,
+      'expected startTestOutpostServer({ fakeMail: true }) to expose fakeMail',
+    );
     const fakeMail = server.fakeMail;
 
     const session = await server.bootstrapMobileSession({

@@ -50,7 +50,8 @@ describe('resolveExternalLookups', () => {
     ).toMatchObject({ enabled: true, reason: 'enabled', preferenceSupported: false });
     // Nothing loaded yet on an older server still means the shipped default (on).
     expect(
-      resolveExternalLookups({ capabilities: [], features: undefined, preferences: undefined }).enabled,
+      resolveExternalLookups({ capabilities: [], features: undefined, preferences: undefined })
+        .enabled,
     ).toBe(true);
   });
 
@@ -104,7 +105,9 @@ function wrapper(client: QueryClient) {
 
 describe('useExternalLookupsEnabled', () => {
   it('reads the synced preference and the Admin ceiling from the server', async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
     const apiClient = fakeApi({
       '/api/v1/me/capabilities': {
         capabilities: NEW_SERVER,
@@ -123,7 +126,9 @@ describe('useExternalLookupsEnabled', () => {
   });
 
   it('is on once a newer server reports both allowed', async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
     const apiClient = fakeApi({
       '/api/v1/me/capabilities': {
         capabilities: NEW_SERVER,

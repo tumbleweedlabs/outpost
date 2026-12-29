@@ -22,11 +22,7 @@ import {
   splitWallDateTime,
   weekdayOfCivilDate,
 } from '../calendar-primitives/wall-clock';
-import {
-  DEFAULT_FTS_WRITE_CHUNK_SIZE,
-  serializeCacheFtsWrite,
-  type CacheStore,
-} from './cache-db';
+import { DEFAULT_FTS_WRITE_CHUNK_SIZE, serializeCacheFtsWrite, type CacheStore } from './cache-db';
 import type { SqliteBindValue, SqliteTransaction } from './types';
 
 function runChunkedFtsWrite<T>(
@@ -913,7 +909,10 @@ export function buildFts5MatchQuery(rawQuery: string): string | null {
   return tokens.length > 0 ? tokens.join(' ') : null;
 }
 
-async function enforceMailRetentionCapTx(tx: SqliteTransaction, maxMailItems: number): Promise<number> {
+async function enforceMailRetentionCapTx(
+  tx: SqliteTransaction,
+  maxMailItems: number,
+): Promise<number> {
   const countRow = await tx.getFirst<{ count: number }>(
     'SELECT COUNT(*) AS count FROM mail_search_items',
   );
@@ -1084,10 +1083,10 @@ export async function searchMailOffline(
   const ftsQuery = buildFts5MatchQuery(query);
   const hasExplicitFilter = Boolean(
     options?.accountId ||
-      options?.folderId ||
-      options?.unreadOnly ||
-      options?.starredOnly ||
-      options?.hasAttachmentsOnly,
+    options?.folderId ||
+    options?.unreadOnly ||
+    options?.starredOnly ||
+    options?.hasAttachmentsOnly,
   );
   if (!ftsQuery && !hasExplicitFilter) {
     return [];
@@ -1571,7 +1570,10 @@ function extractIcalParam(header: string, paramName: string): string {
       continue;
     }
     if (part.slice(0, eqIdx).trim().toUpperCase() === target) {
-      return part.slice(eqIdx + 1).trim().replace(/^"+|"+$/g, '');
+      return part
+        .slice(eqIdx + 1)
+        .trim()
+        .replace(/^"+|"+$/g, '');
     }
   }
   return '';
@@ -1580,7 +1582,12 @@ function extractIcalParam(header: string, paramName: string): string {
 function normalizeIcalDateTimeValue(
   rawValue: string,
   tzid: string,
-): { readonly value: string; readonly wall: string; readonly allDay: boolean; readonly timezone: string } | null {
+): {
+  readonly value: string;
+  readonly wall: string;
+  readonly allDay: boolean;
+  readonly timezone: string;
+} | null {
   const trimmed = rawValue.trim();
   const dateMatch = COMPACT_ICAL_DATE_RE.exec(trimmed);
   if (dateMatch) {
@@ -1627,7 +1634,8 @@ function parseIcalendarRecurrenceData(
   const overrides: ParsedIcalendarOverride[] = [];
 
   let inVEvent = false;
-  let veventProps: { readonly header: string; readonly name: string; readonly value: string }[] = [];
+  let veventProps: { readonly header: string; readonly name: string; readonly value: string }[] =
+    [];
 
   const finalizeVEvent = () => {
     let recurrenceId: string | null = null;
@@ -2028,10 +2036,7 @@ export async function upsertCalendarEventsFromDocuments(
         icalData.masterRRule,
         null,
       );
-      const attendees = dedupeStrings([
-        ...(event.attendees ?? []),
-        event.organizer,
-      ]);
+      const attendees = dedupeStrings([...(event.attendees ?? []), event.organizer]);
       const summary = (event.summary ?? '').trim();
       const location = (event.location ?? '').trim();
       const description = (event.description ?? '').trim();
@@ -2238,7 +2243,9 @@ function parseWindowBound(
   return null;
 }
 
-function buildCalendarDateWindow(options?: SearchCalendarOptions): ResolvedCalendarDateWindow | null {
+function buildCalendarDateWindow(
+  options?: SearchCalendarOptions,
+): ResolvedCalendarDateWindow | null {
   const hasStart = Boolean(options?.start?.trim());
   const hasEnd = Boolean(options?.end?.trim());
   if (!hasStart && !hasEnd) {
@@ -2260,8 +2267,7 @@ function buildCalendarDateWindow(options?: SearchCalendarOptions): ResolvedCalen
       empty: true,
     };
   }
-  const empty =
-    startBound !== null && endBound !== null && endBound.ms <= startBound.ms;
+  const empty = startBound !== null && endBound !== null && endBound.ms <= startBound.ms;
   return {
     timezone,
     startMs: startBound?.ms ?? null,
@@ -2467,15 +2473,14 @@ function findFirstRecurringOccurrenceInWindow(
     const endMs = row.ends_at
       ? parseEventTimestampMs(row.ends_at, eventTimezone || window.timezone)
       : startMs;
-    durationMs = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs ? endMs - startMs : 0;
+    durationMs =
+      Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs ? endMs - startMs : 0;
   }
 
   const interval = normalized.interval ?? 1;
   const maxCount = normalized.count ?? 0;
   const untilDate = normalized.until ?? null;
-  const durationBufferDays = allDay
-    ? durationDays + 2
-    : Math.ceil(durationMs / 86_400_000) + 2;
+  const durationBufferDays = allDay ? durationDays + 2 : Math.ceil(durationMs / 86_400_000) + 2;
   const openEndedLookaheadDays =
     normalized.frequency === 'yearly'
       ? Math.max(366, interval * 366 * 4)
@@ -2944,7 +2949,9 @@ export async function evictCalendarSearchItemsByCalendar(
   }
   return serializeCacheFtsWrite(cache, () =>
     cache.withDatabase(async (db) => {
-      const res = await db.run('DELETE FROM calendar_search_items WHERE calendar_id = ?', [trimmed]);
+      const res = await db.run('DELETE FROM calendar_search_items WHERE calendar_id = ?', [
+        trimmed,
+      ]);
       return res.changes;
     }),
   );
@@ -2957,7 +2964,9 @@ function normalizeTaskTag(raw: string | null | undefined): string {
   return raw.trim().replace(/^#+/, '').trim().toLowerCase();
 }
 
-function normalizeTaskTags(tags: readonly (string | null | undefined)[] | null | undefined): string[] {
+function normalizeTaskTags(
+  tags: readonly (string | null | undefined)[] | null | undefined,
+): string[] {
   if (!tags || tags.length === 0) {
     return [];
   }
@@ -3121,10 +3130,7 @@ export async function upsertTaskSearchItems(
       if (!taskId) {
         continue;
       }
-      const { taskNumber, taskRef, taskRefSearch } = formatTaskRefPair(
-        item.taskNumber,
-        item.ref,
-      );
+      const { taskNumber, taskRef, taskRefSearch } = formatTaskRefPair(item.taskNumber, item.ref);
       const tags = normalizeTaskTags(item.tags);
       const waitingOn = dedupeStrings(item.waitingOn);
       const isBlocked = item.isBlocked ?? waitingOn.length > 0;
@@ -3301,17 +3307,17 @@ export async function searchTasksOffline(
   const normalizedTag = normalizeTaskTag(options?.tag);
   const hasExplicitFilter = Boolean(
     options?.dueToday ||
-      options?.overdue ||
-      options?.highPriority ||
-      options?.priority ||
-      options?.openOnly ||
-      options?.doneOnly ||
-      options?.blockedOnly ||
-      options?.recurringOnly ||
-      options?.inArchive ||
-      options?.inTrash ||
-      options?.columnId?.trim() ||
-      normalizedTag,
+    options?.overdue ||
+    options?.highPriority ||
+    options?.priority ||
+    options?.openOnly ||
+    options?.doneOnly ||
+    options?.blockedOnly ||
+    options?.recurringOnly ||
+    options?.inArchive ||
+    options?.inTrash ||
+    options?.columnId?.trim() ||
+    normalizedTag,
   );
   if (!ftsQuery && !hasExplicitFilter) {
     return [];
@@ -3331,7 +3337,9 @@ export async function searchTasksOffline(
   const inArchive = Boolean(options?.inArchive);
   const inTrash = Boolean(options?.inTrash);
   if (inArchive && inTrash) {
-    whereClauses.push('((t.archived_at IS NOT NULL AND t.deleted_at IS NULL) OR t.deleted_at IS NOT NULL)');
+    whereClauses.push(
+      '((t.archived_at IS NOT NULL AND t.deleted_at IS NULL) OR t.deleted_at IS NOT NULL)',
+    );
   } else if (inArchive) {
     whereClauses.push('(t.archived_at IS NOT NULL AND t.deleted_at IS NULL)');
   } else if (inTrash) {
@@ -3826,7 +3834,9 @@ export async function touchOfflineNoteOpened(
   if (!trimmed) {
     return false;
   }
-  const timestampMs = Number.isFinite(openedAtMs) ? Math.max(0, Math.floor(openedAtMs)) : Date.now();
+  const timestampMs = Number.isFinite(openedAtMs)
+    ? Math.max(0, Math.floor(openedAtMs))
+    : Date.now();
   return cache.withTransaction(async (tx) => {
     const res = await tx.run(
       `UPDATE notes_offline_text
@@ -3897,10 +3907,7 @@ export async function listOfflineNotes(
     whereClauses.push('pinned = 1');
   }
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
-  const limitSql =
-    options?.limit !== undefined && Number.isFinite(options.limit)
-      ? 'LIMIT ?'
-      : '';
+  const limitSql = options?.limit !== undefined && Number.isFinite(options.limit) ? 'LIMIT ?' : '';
   if (limitSql) {
     params.push(Math.max(1, Math.floor(options!.limit!)));
   }
@@ -4016,9 +4023,9 @@ export async function searchNotesOffline(
   const normalizedTag = normalizeTaskTag(options?.tag);
   const hasExplicitFilter = Boolean(
     options?.noteFolderId?.trim() ||
-      options?.parentId?.trim() ||
-      options?.pinnedOnly ||
-      normalizedTag,
+    options?.parentId?.trim() ||
+    options?.pinnedOnly ||
+    normalizedTag,
   );
   if (!ftsQuery && !hasExplicitFilter) {
     return [];
@@ -4260,10 +4267,10 @@ export async function searchDriveOffline(
   const normalizedExt = normalizeDriveExtensionFilter(options?.extension);
   const hasExplicitFilter = Boolean(
     options?.kind ||
-      options?.parentId?.trim() ||
-      options?.starredOnly ||
-      normalizedExt ||
-      normalizedTag,
+    options?.parentId?.trim() ||
+    options?.starredOnly ||
+    normalizedExt ||
+    normalizedTag,
   );
   if (!ftsQuery && !hasExplicitFilter) {
     return [];
@@ -4825,254 +4832,257 @@ export async function reconcileSearchIndexForSyncChanges(
       await cache.withTransaction(
         async (tx) => {
           for (const change of chunk) {
-      const pillar = change.pillar.trim().toLowerCase();
-      const resourceType = change.resource_type.trim().toLowerCase();
-      const op = change.op.trim().toLowerCase();
-      const resourceId = change.resource_id.trim();
-      const parentId = (change.parent_id ?? '').trim();
-      const etag = (change.etag ?? '').trim();
+            const pillar = change.pillar.trim().toLowerCase();
+            const resourceType = change.resource_type.trim().toLowerCase();
+            const op = change.op.trim().toLowerCase();
+            const resourceId = change.resource_id.trim();
+            const parentId = (change.parent_id ?? '').trim();
+            const etag = (change.etag ?? '').trim();
 
-      if (!resourceId) {
-        continue;
-      }
+            if (!resourceId) {
+              continue;
+            }
 
-      if (pillar === 'mail') {
-        if (resourceType === 'mail_message') {
-          if (op === 'delete') {
-            const del = await tx.run('DELETE FROM mail_search_items WHERE message_id = ?', [
-              resourceId,
-            ]);
-            mailEvicted += del.changes;
-            const rec = await tx.run(
-              `DELETE FROM recent_opened_items WHERE pillar = 'mail' AND item_id = ?`,
-              [resourceId],
-            );
-            recentItemsRemoved += rec.changes;
-          } else if (op === 'upsert' && parentId) {
-            // A folder change (move, archive, trash, spam) changes `parent_id`.
-            // Evict the stale row immediately so offline search never returns moved/trashed items,
-            // while preserving grouped Unified View / Mail View rows whose `folder_id` is empty.
-            const del = await tx.run(
-              "DELETE FROM mail_search_items WHERE message_id = ? AND folder_id <> '' AND folder_id <> ?",
-              [resourceId, parentId],
-            );
-            mailEvicted += del.changes;
-          }
-        } else if (resourceType === 'mail_folder' && op === 'delete') {
-          const rec = await tx.run(
-            `DELETE FROM recent_opened_items
+            if (pillar === 'mail') {
+              if (resourceType === 'mail_message') {
+                if (op === 'delete') {
+                  const del = await tx.run('DELETE FROM mail_search_items WHERE message_id = ?', [
+                    resourceId,
+                  ]);
+                  mailEvicted += del.changes;
+                  const rec = await tx.run(
+                    `DELETE FROM recent_opened_items WHERE pillar = 'mail' AND item_id = ?`,
+                    [resourceId],
+                  );
+                  recentItemsRemoved += rec.changes;
+                } else if (op === 'upsert' && parentId) {
+                  // A folder change (move, archive, trash, spam) changes `parent_id`.
+                  // Evict the stale row immediately so offline search never returns moved/trashed items,
+                  // while preserving grouped Unified View / Mail View rows whose `folder_id` is empty.
+                  const del = await tx.run(
+                    "DELETE FROM mail_search_items WHERE message_id = ? AND folder_id <> '' AND folder_id <> ?",
+                    [resourceId, parentId],
+                  );
+                  mailEvicted += del.changes;
+                }
+              } else if (resourceType === 'mail_folder' && op === 'delete') {
+                const rec = await tx.run(
+                  `DELETE FROM recent_opened_items
              WHERE pillar = 'mail'
                AND item_id IN (SELECT message_id FROM mail_search_items WHERE folder_id = ?)`,
-            [resourceId],
-          );
-          recentItemsRemoved += rec.changes;
-          const del = await tx.run('DELETE FROM mail_search_items WHERE folder_id = ?', [
-            resourceId,
-          ]);
-          mailEvicted += del.changes;
-        } else if (resourceType === 'mail_account' && op === 'delete') {
-          const rec = await tx.run(
-            `DELETE FROM recent_opened_items
+                  [resourceId],
+                );
+                recentItemsRemoved += rec.changes;
+                const del = await tx.run('DELETE FROM mail_search_items WHERE folder_id = ?', [
+                  resourceId,
+                ]);
+                mailEvicted += del.changes;
+              } else if (resourceType === 'mail_account' && op === 'delete') {
+                const rec = await tx.run(
+                  `DELETE FROM recent_opened_items
              WHERE pillar = 'mail'
                AND item_id IN (SELECT message_id FROM mail_search_items WHERE account_id = ?)`,
-            [resourceId],
-          );
-          recentItemsRemoved += rec.changes;
-          const del = await tx.run('DELETE FROM mail_search_items WHERE account_id = ?', [
-            resourceId,
-          ]);
-          mailEvicted += del.changes;
-        }
-      } else if (pillar === 'contacts') {
-        if (resourceType === 'contact') {
-          if (op === 'delete') {
-            const del = await tx.run('DELETE FROM contacts_search_items WHERE contact_id = ?', [
-              resourceId,
-            ]);
-            contactsEvicted += del.changes;
-            const rec = await tx.run(
-              `DELETE FROM recent_opened_items WHERE pillar = 'contacts' AND item_id = ?`,
-              [resourceId],
-            );
-            recentItemsRemoved += rec.changes;
-          } else if (op === 'upsert' && parentId) {
-            // Moving a contact between Address Books emits `op: 'upsert'` with the new book ID as `parent_id`.
-            const del = await tx.run(
-              'DELETE FROM contacts_search_items WHERE contact_id = ? AND address_book_id <> ?',
-              [resourceId, parentId],
-            );
-            contactsEvicted += del.changes;
-          }
-        } else if (resourceType === 'address_book' && op === 'delete') {
-          const rec = await tx.run(
-            `DELETE FROM recent_opened_items
+                  [resourceId],
+                );
+                recentItemsRemoved += rec.changes;
+                const del = await tx.run('DELETE FROM mail_search_items WHERE account_id = ?', [
+                  resourceId,
+                ]);
+                mailEvicted += del.changes;
+              }
+            } else if (pillar === 'contacts') {
+              if (resourceType === 'contact') {
+                if (op === 'delete') {
+                  const del = await tx.run(
+                    'DELETE FROM contacts_search_items WHERE contact_id = ?',
+                    [resourceId],
+                  );
+                  contactsEvicted += del.changes;
+                  const rec = await tx.run(
+                    `DELETE FROM recent_opened_items WHERE pillar = 'contacts' AND item_id = ?`,
+                    [resourceId],
+                  );
+                  recentItemsRemoved += rec.changes;
+                } else if (op === 'upsert' && parentId) {
+                  // Moving a contact between Address Books emits `op: 'upsert'` with the new book ID as `parent_id`.
+                  const del = await tx.run(
+                    'DELETE FROM contacts_search_items WHERE contact_id = ? AND address_book_id <> ?',
+                    [resourceId, parentId],
+                  );
+                  contactsEvicted += del.changes;
+                }
+              } else if (resourceType === 'address_book' && op === 'delete') {
+                const rec = await tx.run(
+                  `DELETE FROM recent_opened_items
              WHERE pillar = 'contacts'
                AND item_id IN (SELECT contact_id FROM contacts_search_items WHERE address_book_id = ?)`,
-            [resourceId],
-          );
-          recentItemsRemoved += rec.changes;
-          const del = await tx.run(
-            'DELETE FROM contacts_search_items WHERE address_book_id = ?',
-            [resourceId],
-          );
-          contactsEvicted += del.changes;
-        } else if (resourceType === 'contact_group' && op === 'delete') {
-          await removeContactGroupTx(tx, resourceId);
-        }
-      } else if (pillar === 'calendar') {
-        if (resourceType === 'event') {
-          if (op === 'delete') {
-            const del = await tx.run('DELETE FROM calendar_search_items WHERE event_id = ?', [
-              resourceId,
-            ]);
-            calendarEvicted += del.changes;
-            const rec = await tx.run(
-              `DELETE FROM recent_opened_items WHERE pillar = 'calendar' AND item_id = ?`,
-              [resourceId],
-            );
-            recentItemsRemoved += rec.changes;
-          } else if (op === 'upsert') {
-            if (parentId) {
-              // Moving an event between Calendars emits `op: 'upsert'` with the destination calendar_id as `parent_id`.
-              const delMove = await tx.run(
-                'DELETE FROM calendar_search_items WHERE event_id = ? AND calendar_id <> ?',
-                [resourceId, parentId],
-              );
-              calendarEvicted += delMove.changes;
-            }
-            if (etag) {
-              // Remote event edits increment the event ETag; evict stale cached rows while preserving matching ETags.
-              const delStale = await tx.run(
-                "DELETE FROM calendar_search_items WHERE event_id = ? AND COALESCE(etag, '') <> ?",
-                [resourceId, etag],
-              );
-              calendarEvicted += delStale.changes;
-            }
-          }
-        } else if (resourceType === 'calendar' && op === 'delete') {
-          const rec = await tx.run(
-            `DELETE FROM recent_opened_items
+                  [resourceId],
+                );
+                recentItemsRemoved += rec.changes;
+                const del = await tx.run(
+                  'DELETE FROM contacts_search_items WHERE address_book_id = ?',
+                  [resourceId],
+                );
+                contactsEvicted += del.changes;
+              } else if (resourceType === 'contact_group' && op === 'delete') {
+                await removeContactGroupTx(tx, resourceId);
+              }
+            } else if (pillar === 'calendar') {
+              if (resourceType === 'event') {
+                if (op === 'delete') {
+                  const del = await tx.run('DELETE FROM calendar_search_items WHERE event_id = ?', [
+                    resourceId,
+                  ]);
+                  calendarEvicted += del.changes;
+                  const rec = await tx.run(
+                    `DELETE FROM recent_opened_items WHERE pillar = 'calendar' AND item_id = ?`,
+                    [resourceId],
+                  );
+                  recentItemsRemoved += rec.changes;
+                } else if (op === 'upsert') {
+                  if (parentId) {
+                    // Moving an event between Calendars emits `op: 'upsert'` with the destination calendar_id as `parent_id`.
+                    const delMove = await tx.run(
+                      'DELETE FROM calendar_search_items WHERE event_id = ? AND calendar_id <> ?',
+                      [resourceId, parentId],
+                    );
+                    calendarEvicted += delMove.changes;
+                  }
+                  if (etag) {
+                    // Remote event edits increment the event ETag; evict stale cached rows while preserving matching ETags.
+                    const delStale = await tx.run(
+                      "DELETE FROM calendar_search_items WHERE event_id = ? AND COALESCE(etag, '') <> ?",
+                      [resourceId, etag],
+                    );
+                    calendarEvicted += delStale.changes;
+                  }
+                }
+              } else if (resourceType === 'calendar' && op === 'delete') {
+                const rec = await tx.run(
+                  `DELETE FROM recent_opened_items
              WHERE pillar = 'calendar'
                AND item_id IN (SELECT event_id FROM calendar_search_items WHERE calendar_id = ?)`,
-            [resourceId],
-          );
-          recentItemsRemoved += rec.changes;
-          const del = await tx.run('DELETE FROM calendar_search_items WHERE calendar_id = ?', [
-            resourceId,
-          ]);
-          calendarEvicted += del.changes;
-        }
-      } else if (pillar === 'tasks') {
-        if (resourceType === 'task') {
-          if (op === 'delete') {
-            const rec = await tx.run(
-              `DELETE FROM recent_opened_items
+                  [resourceId],
+                );
+                recentItemsRemoved += rec.changes;
+                const del = await tx.run(
+                  'DELETE FROM calendar_search_items WHERE calendar_id = ?',
+                  [resourceId],
+                );
+                calendarEvicted += del.changes;
+              }
+            } else if (pillar === 'tasks') {
+              if (resourceType === 'task') {
+                if (op === 'delete') {
+                  const rec = await tx.run(
+                    `DELETE FROM recent_opened_items
                WHERE pillar = 'tasks'
                  AND (item_id = ? OR item_id IN (SELECT task_id FROM tasks_search_items WHERE parent_id = ?))`,
-              [resourceId, resourceId],
-            );
-            recentItemsRemoved += rec.changes;
-            const del = await tx.run(
-              'DELETE FROM tasks_search_items WHERE task_id = ? OR parent_id = ?',
-              [resourceId, resourceId],
-            );
-            tasksEvicted += del.changes;
-          } else if (op === 'upsert') {
-            if (etag) {
-              // Archive, unarchive, restore, Stage moves, and edits all bump the Task ETag;
-              // evict stale rows while preserving rows already hydrated at this ETag.
-              const delStale = await tx.run(
-                "DELETE FROM tasks_search_items WHERE task_id = ? AND COALESCE(etag, '') <> ?",
-                [resourceId, etag],
-              );
-              tasksEvicted += delStale.changes;
-            }
-            if (change.parent_id !== undefined) {
-              const delReparent = await tx.run(
-                "DELETE FROM tasks_search_items WHERE task_id = ? AND COALESCE(parent_id, '') <> ?",
-                [resourceId, parentId],
-              );
-              tasksEvicted += delReparent.changes;
-            }
-          }
-        } else if (resourceType === 'column' && op === 'delete') {
-          const del = await tx.run('DELETE FROM tasks_search_items WHERE column_id = ?', [
-            resourceId,
-          ]);
-          tasksEvicted += del.changes;
-        }
-      } else if (pillar === 'drive') {
-        if (resourceType === 'item') {
-          if (op === 'delete') {
-            const evicted = await evictDriveAndNoteSubtreeTx(tx, resourceId);
-            driveEvicted += evicted.driveEvicted;
-            notesEvicted += evicted.notesEvicted;
-            recentItemsRemoved += evicted.recentItemsRemoved;
-          } else if (op === 'upsert') {
-            // The Go server omits `parent_id` (`omitempty`) when an item is at
-            // the Workspace root, so moving an item from a subfolder to root
-            // arrives with `parent_id === undefined` (normalized to `""`).
-            // Always compare against `COALESCE(parent_id, '')` to catch both
-            // subfolder-to-subfolder and subfolder-to-root moves cleanly.
-            const delDriveMove = await tx.run(
-              "DELETE FROM drive_search_items WHERE item_id = ? AND COALESCE(parent_id, '') <> ?",
-              [resourceId, parentId],
-            );
-            driveEvicted += delDriveMove.changes;
-            const delNoteMove = await tx.run(
-              "DELETE FROM notes_offline_text WHERE note_id = ? AND COALESCE(parent_id, '') <> ?",
-              [resourceId, parentId],
-            );
-            notesEvicted += delNoteMove.changes;
-            if (etag) {
-              const delDriveStale = await tx.run(
-                "DELETE FROM drive_search_items WHERE item_id = ? AND COALESCE(etag, '') <> ?",
-                [resourceId, etag],
-              );
-              driveEvicted += delDriveStale.changes;
-            }
-          }
-        } else if (resourceType === 'trash_item' && op === 'upsert') {
-          // Moving an item into Trash removes it from active Drive & Notes search immediately.
-          const evicted = await evictDriveAndNoteSubtreeTx(tx, resourceId);
-          driveEvicted += evicted.driveEvicted;
-          notesEvicted += evicted.notesEvicted;
-          recentItemsRemoved += evicted.recentItemsRemoved;
-        }
-      } else if (pillar === 'notes') {
-        if (resourceType === 'note_pin') {
-          // Pin/unpin toggles `pinned` in place; `op: 'delete'` means unpinned, NOT note deleted.
-          await tx.run('UPDATE notes_offline_text SET pinned = ? WHERE note_id = ?', [
-            op === 'delete' ? 0 : 1,
-            resourceId,
-          ]);
-        } else if (resourceType === 'note_folder' && op === 'delete') {
-          const rec = await tx.run(
-            `DELETE FROM recent_opened_items
+                    [resourceId, resourceId],
+                  );
+                  recentItemsRemoved += rec.changes;
+                  const del = await tx.run(
+                    'DELETE FROM tasks_search_items WHERE task_id = ? OR parent_id = ?',
+                    [resourceId, resourceId],
+                  );
+                  tasksEvicted += del.changes;
+                } else if (op === 'upsert') {
+                  if (etag) {
+                    // Archive, unarchive, restore, Stage moves, and edits all bump the Task ETag;
+                    // evict stale rows while preserving rows already hydrated at this ETag.
+                    const delStale = await tx.run(
+                      "DELETE FROM tasks_search_items WHERE task_id = ? AND COALESCE(etag, '') <> ?",
+                      [resourceId, etag],
+                    );
+                    tasksEvicted += delStale.changes;
+                  }
+                  if (change.parent_id !== undefined) {
+                    const delReparent = await tx.run(
+                      "DELETE FROM tasks_search_items WHERE task_id = ? AND COALESCE(parent_id, '') <> ?",
+                      [resourceId, parentId],
+                    );
+                    tasksEvicted += delReparent.changes;
+                  }
+                }
+              } else if (resourceType === 'column' && op === 'delete') {
+                const del = await tx.run('DELETE FROM tasks_search_items WHERE column_id = ?', [
+                  resourceId,
+                ]);
+                tasksEvicted += del.changes;
+              }
+            } else if (pillar === 'drive') {
+              if (resourceType === 'item') {
+                if (op === 'delete') {
+                  const evicted = await evictDriveAndNoteSubtreeTx(tx, resourceId);
+                  driveEvicted += evicted.driveEvicted;
+                  notesEvicted += evicted.notesEvicted;
+                  recentItemsRemoved += evicted.recentItemsRemoved;
+                } else if (op === 'upsert') {
+                  // The Go server omits `parent_id` (`omitempty`) when an item is at
+                  // the Workspace root, so moving an item from a subfolder to root
+                  // arrives with `parent_id === undefined` (normalized to `""`).
+                  // Always compare against `COALESCE(parent_id, '')` to catch both
+                  // subfolder-to-subfolder and subfolder-to-root moves cleanly.
+                  const delDriveMove = await tx.run(
+                    "DELETE FROM drive_search_items WHERE item_id = ? AND COALESCE(parent_id, '') <> ?",
+                    [resourceId, parentId],
+                  );
+                  driveEvicted += delDriveMove.changes;
+                  const delNoteMove = await tx.run(
+                    "DELETE FROM notes_offline_text WHERE note_id = ? AND COALESCE(parent_id, '') <> ?",
+                    [resourceId, parentId],
+                  );
+                  notesEvicted += delNoteMove.changes;
+                  if (etag) {
+                    const delDriveStale = await tx.run(
+                      "DELETE FROM drive_search_items WHERE item_id = ? AND COALESCE(etag, '') <> ?",
+                      [resourceId, etag],
+                    );
+                    driveEvicted += delDriveStale.changes;
+                  }
+                }
+              } else if (resourceType === 'trash_item' && op === 'upsert') {
+                // Moving an item into Trash removes it from active Drive & Notes search immediately.
+                const evicted = await evictDriveAndNoteSubtreeTx(tx, resourceId);
+                driveEvicted += evicted.driveEvicted;
+                notesEvicted += evicted.notesEvicted;
+                recentItemsRemoved += evicted.recentItemsRemoved;
+              }
+            } else if (pillar === 'notes') {
+              if (resourceType === 'note_pin') {
+                // Pin/unpin toggles `pinned` in place; `op: 'delete'` means unpinned, NOT note deleted.
+                await tx.run('UPDATE notes_offline_text SET pinned = ? WHERE note_id = ?', [
+                  op === 'delete' ? 0 : 1,
+                  resourceId,
+                ]);
+              } else if (resourceType === 'note_folder' && op === 'delete') {
+                const rec = await tx.run(
+                  `DELETE FROM recent_opened_items
              WHERE pillar = 'notes'
                AND item_id IN (SELECT note_id FROM notes_offline_text WHERE note_folder_id = ?)`,
-            [resourceId],
-          );
-          recentItemsRemoved += rec.changes;
-          const del = await tx.run('DELETE FROM notes_offline_text WHERE note_folder_id = ?', [
-            resourceId,
-          ]);
-          notesEvicted += del.changes;
-        } else if (
-          (resourceType === 'note_metadata' || resourceType === 'note') &&
-          op === 'delete'
-        ) {
-          const rec = await tx.run(
-            `DELETE FROM recent_opened_items WHERE pillar = 'notes' AND item_id = ?`,
-            [resourceId],
-          );
-          recentItemsRemoved += rec.changes;
-          const del = await tx.run('DELETE FROM notes_offline_text WHERE note_id = ?', [
-            resourceId,
-          ]);
-          notesEvicted += del.changes;
-        }
-      }
+                  [resourceId],
+                );
+                recentItemsRemoved += rec.changes;
+                const del = await tx.run(
+                  'DELETE FROM notes_offline_text WHERE note_folder_id = ?',
+                  [resourceId],
+                );
+                notesEvicted += del.changes;
+              } else if (
+                (resourceType === 'note_metadata' || resourceType === 'note') &&
+                op === 'delete'
+              ) {
+                const rec = await tx.run(
+                  `DELETE FROM recent_opened_items WHERE pillar = 'notes' AND item_id = ?`,
+                  [resourceId],
+                );
+                recentItemsRemoved += rec.changes;
+                const del = await tx.run('DELETE FROM notes_offline_text WHERE note_id = ?', [
+                  resourceId,
+                ]);
+                notesEvicted += del.changes;
+              }
+            }
           }
         },
         { priority: 'background' },

@@ -315,9 +315,7 @@ function ContactEditorSheetHost({
       : undefined;
 
   const isOffline =
-    isOfflineProp !== undefined
-      ? isOfflineProp
-      : coreRuntime?.reachability.status === 'offline';
+    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
 
   const writableBooks = useMemo(() => books.filter((b) => b.writable), [books]);
 
@@ -524,7 +522,9 @@ function ContactEditorSheetHost({
       }
 
       const effectivePhoto = photosWritable
-        ? (pendingCrop ? pendingCrop.dataUri : photo)
+        ? pendingCrop
+          ? pendingCrop.dataUri
+          : photo
         : undefined;
       const draftState = { names, rows, photo: effectivePhoto };
       const invalid = validateContactDraft(baseline, draftState);
@@ -667,9 +667,7 @@ function ContactEditorSheetHost({
     await executeSave(freshEtag);
   }, [apiClient, baseline, cacheStore, conflictEtag, executeSave, isOffline, saving]);
 
-  const effectivePhoto = photosWritable
-    ? (pendingCrop ? pendingCrop.dataUri : photo)
-    : undefined;
+  const effectivePhoto = photosWritable ? (pendingCrop ? pendingCrop.dataUri : photo) : undefined;
   const dirtyPayload = useMemo(
     () => buildSurgicalContactEdit(baseline, { names, rows, photo: effectivePhoto }),
     [baseline, effectivePhoto, names, rows],
@@ -685,11 +683,7 @@ function ContactEditorSheetHost({
     organization: names.organization,
   });
 
-  const confirmDismiss = saving
-    ? () => false
-    : isDirty
-      ? () => confirmDiscardChanges()
-      : undefined;
+  const confirmDismiss = saving ? () => false : isDirty ? () => confirmDiscardChanges() : undefined;
 
   return (
     <SwipeDismissSheet
@@ -705,9 +699,7 @@ function ContactEditorSheetHost({
       tabletMaxWidth={640}
       backdropAccessibilityLabel="Close editor"
       testID="contact-editor-sheet"
-      sheetTestID={
-        !layout.isPhone ? 'contact-editor-tablet-sheet' : 'contact-editor-sheet-surface'
-      }
+      sheetTestID={!layout.isPhone ? 'contact-editor-tablet-sheet' : 'contact-editor-sheet-surface'}
       sheetStyle={
         !layout.isPhone
           ? {
@@ -783,472 +775,458 @@ function ContactEditorSheetHost({
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={[styles.scrollBody, { padding: spacing.lg, gap: spacing.md }]}
         >
-        {/* Offline guard */}
-        {isOffline ? (
-          <View
-            testID="contact-editor-offline-banner"
-            style={[
-              styles.banner,
-              {
-                backgroundColor: colors.waitingSurface,
-                borderColor: colors.borderHairline,
-                borderRadius: radii.sm,
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.sm,
-              },
-            ]}
-          >
-            <WifiOff size={15} color={colors.statusWarn} strokeWidth={1.9} />
-            <Text style={[typography.caption, { color: colors.textPrimary, flex: 1 }]}>
-              {OFFLINE_CONTACTS_EDIT_MESSAGE}
-            </Text>
-          </View>
-        ) : null}
-
-        {/* 412 / 428 conflict recovery banner */}
-        {hasConflict ? (
-          <View
-            testID="contact-editor-conflict-banner"
-            style={[
-              styles.conflictCard,
-              {
-                backgroundColor: colors.waitingSurface,
-                borderColor: colors.statusWarn,
-                borderRadius: radii.md,
-                padding: spacing.md,
-                gap: spacing.sm,
-              },
-            ]}
-          >
-            <View style={styles.conflictHeader}>
-              <AlertTriangle size={16} color={colors.statusWarn} strokeWidth={2} />
-              <Text style={[typography.bodyMedium, { color: colors.textPrimary, flex: 1 }]}>
-                This contact changed elsewhere
+          {/* Offline guard */}
+          {isOffline ? (
+            <View
+              testID="contact-editor-offline-banner"
+              style={[
+                styles.banner,
+                {
+                  backgroundColor: colors.waitingSurface,
+                  borderColor: colors.borderHairline,
+                  borderRadius: radii.sm,
+                  paddingHorizontal: spacing.md,
+                  paddingVertical: spacing.sm,
+                },
+              ]}
+            >
+              <WifiOff size={15} color={colors.statusWarn} strokeWidth={1.9} />
+              <Text style={[typography.caption, { color: colors.textPrimary, flex: 1 }]}>
+                {OFFLINE_CONTACTS_EDIT_MESSAGE}
               </Text>
             </View>
-            <Text style={[typography.caption, { color: colors.textSecondary }]}>
-              Reload the latest version from the server, or overwrite with your edits.
-            </Text>
-            <View style={styles.conflictActions}>
-              <Pressable
-                testID="contact-editor-conflict-reload"
-                disabled={saving || isOffline}
-                onPress={() => void handleReloadLatest()}
-                accessibilityRole="button"
-                accessibilityLabel="Reload latest"
-                style={[
-                  styles.smallBtn,
-                  {
-                    borderRadius: radii.sm,
-                    borderColor: colors.borderStrong,
-                    backgroundColor: colors.bgElevated,
-                  },
-                ]}
-              >
-                <RefreshCw size={13} color={colors.textPrimary} strokeWidth={1.9} />
-                <Text style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}>
-                  Reload latest
+          ) : null}
+
+          {/* 412 / 428 conflict recovery banner */}
+          {hasConflict ? (
+            <View
+              testID="contact-editor-conflict-banner"
+              style={[
+                styles.conflictCard,
+                {
+                  backgroundColor: colors.waitingSurface,
+                  borderColor: colors.statusWarn,
+                  borderRadius: radii.md,
+                  padding: spacing.md,
+                  gap: spacing.sm,
+                },
+              ]}
+            >
+              <View style={styles.conflictHeader}>
+                <AlertTriangle size={16} color={colors.statusWarn} strokeWidth={2} />
+                <Text style={[typography.bodyMedium, { color: colors.textPrimary, flex: 1 }]}>
+                  This contact changed elsewhere
                 </Text>
-              </Pressable>
-              <Pressable
-                testID="contact-editor-conflict-overwrite"
-                disabled={saving || isOffline}
-                onPress={() => void handleOverwriteConflict()}
-                accessibilityRole="button"
-                accessibilityLabel="Overwrite with my changes"
-                style={[
-                  styles.smallBtn,
-                  {
-                    borderRadius: radii.sm,
-                    borderColor: colors.accent,
-                    backgroundColor: colors.accent,
-                  },
-                ]}
-              >
-                <Text style={[typography.caption, { color: colors.accentFg, fontWeight: '600' }]}>
-                  Overwrite with my changes
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-        ) : null}
-
-        {/* Validation or save error */}
-        {validationError || (saveError && !hasConflict) ? (
-          <View
-            testID="contact-editor-error"
-            style={[
-              styles.banner,
-              {
-                backgroundColor: colors.bgSubtle,
-                borderColor: colors.statusErr,
-                borderRadius: radii.sm,
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.sm,
-              },
-            ]}
-          >
-            <Text style={[typography.caption, { color: colors.statusErr, flex: 1 }]}>
-              {validationError ?? saveError}
-            </Text>
-          </View>
-        ) : null}
-
-        {/* Writable Address Book picker on Create (shared ADR-0038 primitive) */}
-        {mode === 'create' ? (
-          <WritableAddressBookPicker
-            testID="contact-editor-book-picker"
-            books={books}
-            value={selectedBookId}
-            defaultBookId={defaultBookId}
-            disabled={saving}
-            onChange={(bookId, book) => {
-              setSelectedBookId(bookId);
-              if (!book.photos_writable) {
-                setPendingCrop(null);
-                setPhoto(undefined);
-              }
-            }}
-          />
-        ) : null}
-
-        {/* Photo section & inline square cropper (<=512x512) */}
-        <View style={styles.photoRow}>
-          <PersonAvatar
-            testID="contact-editor-avatar"
-            imageTestID="contact-editor-photo-preview"
-            name={
-              [names.first_name, names.last_name].filter(Boolean).join(' ') ||
-              names.organization ||
-              undefined
-            }
-            initials={avatarInitials}
-            colorSeed={baseline?.id || avatarInitials}
-            photoUrl={currentPhotoUri}
-            size={64}
-          />
-
-          <View style={styles.photoControls}>
-            {photosWritable ? (
-              <>
-                <View style={styles.chipWrap}>
-                  <Pressable
-                    testID="contact-editor-photo-pick"
-                    disabled={isOffline || photoBusy}
-                    onPress={() => void handlePickPhoto()}
-                    accessibilityRole="button"
-                    accessibilityLabel={hasPhoto ? 'Replace photo' : 'Add photo'}
-                    accessibilityState={{ disabled: isOffline || photoBusy }}
-                    style={[
-                      styles.smallBtn,
-                      {
-                        borderRadius: radii.sm,
-                        borderColor: colors.borderHairline,
-                        backgroundColor: colors.bgSubtle,
-                        opacity: isOffline || photoBusy ? 0.5 : 1,
-                      },
-                    ]}
+              </View>
+              <Text style={[typography.caption, { color: colors.textSecondary }]}>
+                Reload the latest version from the server, or overwrite with your edits.
+              </Text>
+              <View style={styles.conflictActions}>
+                <Pressable
+                  testID="contact-editor-conflict-reload"
+                  disabled={saving || isOffline}
+                  onPress={() => void handleReloadLatest()}
+                  accessibilityRole="button"
+                  accessibilityLabel="Reload latest"
+                  style={[
+                    styles.smallBtn,
+                    {
+                      borderRadius: radii.sm,
+                      borderColor: colors.borderStrong,
+                      backgroundColor: colors.bgElevated,
+                    },
+                  ]}
+                >
+                  <RefreshCw size={13} color={colors.textPrimary} strokeWidth={1.9} />
+                  <Text
+                    style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}
                   >
-                    <Camera size={14} color={colors.textPrimary} strokeWidth={1.9} />
-                    <Text style={[typography.caption, { color: colors.textPrimary }]}>
-                      {hasPhoto ? 'Replace photo' : 'Add photo'}
-                    </Text>
-                  </Pressable>
+                    Reload latest
+                  </Text>
+                </Pressable>
+                <Pressable
+                  testID="contact-editor-conflict-overwrite"
+                  disabled={saving || isOffline}
+                  onPress={() => void handleOverwriteConflict()}
+                  accessibilityRole="button"
+                  accessibilityLabel="Overwrite with my changes"
+                  style={[
+                    styles.smallBtn,
+                    {
+                      borderRadius: radii.sm,
+                      borderColor: colors.accent,
+                      backgroundColor: colors.accent,
+                    },
+                  ]}
+                >
+                  <Text style={[typography.caption, { color: colors.accentFg, fontWeight: '600' }]}>
+                    Overwrite with my changes
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
 
-                  {hasPhoto ? (
+          {/* Validation or save error */}
+          {validationError || (saveError && !hasConflict) ? (
+            <View
+              testID="contact-editor-error"
+              style={[
+                styles.banner,
+                {
+                  backgroundColor: colors.bgSubtle,
+                  borderColor: colors.statusErr,
+                  borderRadius: radii.sm,
+                  paddingHorizontal: spacing.md,
+                  paddingVertical: spacing.sm,
+                },
+              ]}
+            >
+              <Text style={[typography.caption, { color: colors.statusErr, flex: 1 }]}>
+                {validationError ?? saveError}
+              </Text>
+            </View>
+          ) : null}
+
+          {/* Writable Address Book picker on Create (shared ADR-0038 primitive) */}
+          {mode === 'create' ? (
+            <WritableAddressBookPicker
+              testID="contact-editor-book-picker"
+              books={books}
+              value={selectedBookId}
+              defaultBookId={defaultBookId}
+              disabled={saving}
+              onChange={(bookId, book) => {
+                setSelectedBookId(bookId);
+                if (!book.photos_writable) {
+                  setPendingCrop(null);
+                  setPhoto(undefined);
+                }
+              }}
+            />
+          ) : null}
+
+          {/* Photo section & inline square cropper (<=512x512) */}
+          <View style={styles.photoRow}>
+            <PersonAvatar
+              testID="contact-editor-avatar"
+              imageTestID="contact-editor-photo-preview"
+              name={
+                [names.first_name, names.last_name].filter(Boolean).join(' ') ||
+                names.organization ||
+                undefined
+              }
+              initials={avatarInitials}
+              colorSeed={baseline?.id || avatarInitials}
+              photoUrl={currentPhotoUri}
+              size={64}
+            />
+
+            <View style={styles.photoControls}>
+              {photosWritable ? (
+                <>
+                  <View style={styles.chipWrap}>
                     <Pressable
-                      testID="contact-editor-photo-remove"
-                      disabled={isOffline}
-                      onPress={handleRemovePhoto}
+                      testID="contact-editor-photo-pick"
+                      disabled={isOffline || photoBusy}
+                      onPress={() => void handlePickPhoto()}
                       accessibilityRole="button"
-                      accessibilityLabel="Remove photo"
+                      accessibilityLabel={hasPhoto ? 'Replace photo' : 'Add photo'}
+                      accessibilityState={{ disabled: isOffline || photoBusy }}
                       style={[
                         styles.smallBtn,
                         {
                           borderRadius: radii.sm,
                           borderColor: colors.borderHairline,
                           backgroundColor: colors.bgSubtle,
+                          opacity: isOffline || photoBusy ? 0.5 : 1,
                         },
                       ]}
                     >
-                      <Trash2 size={13} color={colors.statusErr} strokeWidth={1.9} />
-                      <Text style={[typography.caption, { color: colors.statusErr }]}>
-                        Remove
+                      <Camera size={14} color={colors.textPrimary} strokeWidth={1.9} />
+                      <Text style={[typography.caption, { color: colors.textPrimary }]}>
+                        {hasPhoto ? 'Replace photo' : 'Add photo'}
                       </Text>
                     </Pressable>
-                  ) : null}
-                </View>
 
-                {pendingCrop ? (
-                  <View
-                    testID="contact-editor-photo-cropper"
-                    style={[
-                      styles.cropConfirmBox,
-                      {
-                        backgroundColor: colors.bgElevated,
-                        borderColor: colors.borderStrong,
-                        borderRadius: radii.sm,
-                        padding: spacing.sm,
-                        gap: spacing.xs,
-                      },
-                    ]}
-                  >
-                    <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                      {`Square crop ready (${pendingCrop.width}×${pendingCrop.height} px)`}
-                    </Text>
-                    <View style={styles.conflictActions}>
+                    {hasPhoto ? (
                       <Pressable
-                        testID="contact-editor-photo-confirm"
-                        onPress={handleConfirmPendingCrop}
+                        testID="contact-editor-photo-remove"
+                        disabled={isOffline}
+                        onPress={handleRemovePhoto}
                         accessibilityRole="button"
-                        accessibilityLabel="Use cropped photo"
+                        accessibilityLabel="Remove photo"
                         style={[
                           styles.smallBtn,
                           {
-                            borderRadius: radii.xs,
-                            borderColor: colors.accent,
-                            backgroundColor: colors.accent,
-                          },
-                        ]}
-                      >
-                        <Text style={[typography.caption, { color: colors.accentFg, fontWeight: '600' }]}>
-                          Use photo
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        testID="contact-editor-photo-cancel"
-                        onPress={() => setPendingCrop(null)}
-                        accessibilityRole="button"
-                        accessibilityLabel="Cancel crop"
-                        style={[
-                          styles.smallBtn,
-                          {
-                            borderRadius: radii.xs,
+                            borderRadius: radii.sm,
                             borderColor: colors.borderHairline,
                             backgroundColor: colors.bgSubtle,
                           },
                         ]}
                       >
-                        <Text style={[typography.caption, { color: colors.textPrimary }]}>
-                          Cancel
+                        <Trash2 size={13} color={colors.statusErr} strokeWidth={1.9} />
+                        <Text style={[typography.caption, { color: colors.statusErr }]}>
+                          Remove
                         </Text>
                       </Pressable>
-                    </View>
-                  </View>
-                ) : null}
-              </>
-            ) : (
-              <View
-                testID="contact-editor-photos-disabled-note"
-                style={[
-                  styles.inlineNote,
-                  {
-                    backgroundColor: colors.bgSubtle,
-                    borderColor: colors.borderHairline,
-                    borderRadius: radii.sm,
-                    padding: spacing.sm,
-                  },
-                ]}
-              >
-                <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                  {PHOTOS_NOT_WRITABLE_NOTE}
-                </Text>
-              </View>
-            )}
-          </View>
-        </View>
-
-        {/* Primary names: First name, Last name, Company */}
-        <View style={{ gap: spacing.sm }}>
-          {PRIMARY_NAME_FIELDS.map(([field, label]) => (
-            <View key={field} style={{ gap: 4 }}>
-              <Text style={[typography.caption, { color: colors.textMuted }]}>{label}</Text>
-              <TextInput
-                testID={`contact-editor-${field}`}
-                value={names[field]}
-                onChangeText={(text) => handleNameChange(field, text)}
-                placeholder={label}
-                placeholderTextColor={colors.textMuted}
-                editable={!isOffline && !saving}
-                style={[
-                  styles.input,
-                  typography.body,
-                  {
-                    color: colors.textPrimary,
-                    backgroundColor: colors.bgElevated,
-                    borderColor: colors.borderHairline,
-                    borderRadius: radii.sm,
-                  },
-                ]}
-              />
-            </View>
-          ))}
-
-          {/* Collapsible More name fields */}
-          <Pressable
-            testID="contact-editor-more-names-toggle"
-            onPress={() => {
-              const next = !moreNamesOpen;
-              setMoreNamesOpen(next);
-              if (next && mode === 'create') {
-                setCreateDetentIndex(1);
-              }
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="More name fields"
-            accessibilityState={{ expanded: moreNamesOpen }}
-            style={styles.collapseHeader}
-          >
-            {moreNamesOpen ? (
-              <ChevronDown size={15} color={colors.textSecondary} />
-            ) : (
-              <ChevronRight size={15} color={colors.textSecondary} />
-            )}
-            <Text style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}>
-              More name fields
-            </Text>
-          </Pressable>
-
-          {moreNamesOpen ? (
-            <View testID="contact-editor-more-names" style={{ gap: spacing.sm }}>
-              {MORE_NAME_FIELDS.map(([field, label]) => (
-                <View key={field} style={{ gap: 4 }}>
-                  <Text style={[typography.caption, { color: colors.textMuted }]}>{label}</Text>
-                  <TextInput
-                    testID={`contact-editor-${field}`}
-                    value={names[field]}
-                    onChangeText={(text) => handleNameChange(field, text)}
-                    placeholder={label}
-                    placeholderTextColor={colors.textMuted}
-                    editable={!isOffline && !saving}
-                    style={[
-                      styles.input,
-                      typography.body,
-                      {
-                        color: colors.textPrimary,
-                        backgroundColor: colors.bgElevated,
-                        borderColor: colors.borderHairline,
-                        borderRadius: radii.sm,
-                      },
-                    ]}
-                  />
-                </View>
-              ))}
-            </View>
-          ) : null}
-        </View>
-
-        {/* Repeatable detail rows with custom X-ABLABEL support */}
-        <View style={{ gap: spacing.sm }}>
-          {liveRows.map((row) => {
-            const fieldHeading = getDetailFieldDisplayName(row);
-            const labelPresets = CONTACT_LABEL_CHOICES[row.kind] ?? [];
-            const showLabelEditor = supportsCustomLabel(row);
-            const isAddress = row.kind === 'ADR';
-            const isNote = row.kind === 'NOTE';
-
-            return (
-              <View
-                key={row.key}
-                testID={`contact-editor-row-${row.key}`}
-                style={[
-                  styles.detailCard,
-                  {
-                    backgroundColor: colors.bgElevated,
-                    borderColor: colors.borderHairline,
-                    borderRadius: radii.md,
-                    padding: spacing.sm,
-                    gap: spacing.xs,
-                  },
-                ]}
-              >
-                <View style={styles.detailCardHeader}>
-                  <Text style={[typography.caption, { color: colors.textMuted, fontWeight: '600' }]}>
-                    {fieldHeading}
-                  </Text>
-                  <Pressable
-                    testID={`contact-editor-row-remove-${row.key}`}
-                    onPress={() => handleRemoveRow(row.key)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Remove ${fieldHeading}`}
-                  >
-                    <X size={15} color={colors.textMuted} />
-                  </Pressable>
-                </View>
-
-                {showLabelEditor ? (
-                  <View style={{ gap: 6 }}>
-                    {labelPresets.length > 0 ? (
-                      <View style={styles.chipWrap}>
-                        {labelPresets.map((preset) => {
-                          const selected =
-                            row.label.trim().toLowerCase() === preset.toLowerCase();
-                          return (
-                            <Pressable
-                              key={preset}
-                              onPress={() => handleUpdateRow(row.key, { label: preset })}
-                              style={[
-                                styles.labelPresetChip,
-                                {
-                                  borderRadius: radii.pill,
-                                  borderColor: selected
-                                    ? colors.selectionBorder
-                                    : colors.borderHairline,
-                                  backgroundColor: selected ? colors.selectionBg : colors.bgSubtle,
-                                },
-                              ]}
-                            >
-                              <Text
-                                style={[
-                                  typography.caption,
-                                  { color: selected ? colors.accentText : colors.textSecondary },
-                                ]}
-                              >
-                                {preset}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
                     ) : null}
+                  </View>
 
+                  {pendingCrop ? (
+                    <View
+                      testID="contact-editor-photo-cropper"
+                      style={[
+                        styles.cropConfirmBox,
+                        {
+                          backgroundColor: colors.bgElevated,
+                          borderColor: colors.borderStrong,
+                          borderRadius: radii.sm,
+                          padding: spacing.sm,
+                          gap: spacing.xs,
+                        },
+                      ]}
+                    >
+                      <Text style={[typography.caption, { color: colors.textSecondary }]}>
+                        {`Square crop ready (${pendingCrop.width}×${pendingCrop.height} px)`}
+                      </Text>
+                      <View style={styles.conflictActions}>
+                        <Pressable
+                          testID="contact-editor-photo-confirm"
+                          onPress={handleConfirmPendingCrop}
+                          accessibilityRole="button"
+                          accessibilityLabel="Use cropped photo"
+                          style={[
+                            styles.smallBtn,
+                            {
+                              borderRadius: radii.xs,
+                              borderColor: colors.accent,
+                              backgroundColor: colors.accent,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              typography.caption,
+                              { color: colors.accentFg, fontWeight: '600' },
+                            ]}
+                          >
+                            Use photo
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          testID="contact-editor-photo-cancel"
+                          onPress={() => setPendingCrop(null)}
+                          accessibilityRole="button"
+                          accessibilityLabel="Cancel crop"
+                          style={[
+                            styles.smallBtn,
+                            {
+                              borderRadius: radii.xs,
+                              borderColor: colors.borderHairline,
+                              backgroundColor: colors.bgSubtle,
+                            },
+                          ]}
+                        >
+                          <Text style={[typography.caption, { color: colors.textPrimary }]}>
+                            Cancel
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ) : null}
+                </>
+              ) : (
+                <View
+                  testID="contact-editor-photos-disabled-note"
+                  style={[
+                    styles.inlineNote,
+                    {
+                      backgroundColor: colors.bgSubtle,
+                      borderColor: colors.borderHairline,
+                      borderRadius: radii.sm,
+                      padding: spacing.sm,
+                    },
+                  ]}
+                >
+                  <Text style={[typography.caption, { color: colors.textSecondary }]}>
+                    {PHOTOS_NOT_WRITABLE_NOTE}
+                  </Text>
+                </View>
+              )}
+            </View>
+          </View>
+
+          {/* Primary names: First name, Last name, Company */}
+          <View style={{ gap: spacing.sm }}>
+            {PRIMARY_NAME_FIELDS.map(([field, label]) => (
+              <View key={field} style={{ gap: 4 }}>
+                <Text style={[typography.caption, { color: colors.textMuted }]}>{label}</Text>
+                <TextInput
+                  testID={`contact-editor-${field}`}
+                  value={names[field]}
+                  onChangeText={(text) => handleNameChange(field, text)}
+                  placeholder={label}
+                  placeholderTextColor={colors.textMuted}
+                  editable={!isOffline && !saving}
+                  style={[
+                    styles.input,
+                    typography.body,
+                    {
+                      color: colors.textPrimary,
+                      backgroundColor: colors.bgElevated,
+                      borderColor: colors.borderHairline,
+                      borderRadius: radii.sm,
+                    },
+                  ]}
+                />
+              </View>
+            ))}
+
+            {/* Collapsible More name fields */}
+            <Pressable
+              testID="contact-editor-more-names-toggle"
+              onPress={() => {
+                const next = !moreNamesOpen;
+                setMoreNamesOpen(next);
+                if (next && mode === 'create') {
+                  setCreateDetentIndex(1);
+                }
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="More name fields"
+              accessibilityState={{ expanded: moreNamesOpen }}
+              style={styles.collapseHeader}
+            >
+              {moreNamesOpen ? (
+                <ChevronDown size={15} color={colors.textSecondary} />
+              ) : (
+                <ChevronRight size={15} color={colors.textSecondary} />
+              )}
+              <Text
+                style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}
+              >
+                More name fields
+              </Text>
+            </Pressable>
+
+            {moreNamesOpen ? (
+              <View testID="contact-editor-more-names" style={{ gap: spacing.sm }}>
+                {MORE_NAME_FIELDS.map(([field, label]) => (
+                  <View key={field} style={{ gap: 4 }}>
+                    <Text style={[typography.caption, { color: colors.textMuted }]}>{label}</Text>
                     <TextInput
-                      testID={`contact-editor-row-label-${row.key}`}
-                      value={row.label}
-                      onChangeText={(text) => handleUpdateRow(row.key, { label: text })}
-                      placeholder="Custom label (e.g. Work, Assistant)"
+                      testID={`contact-editor-${field}`}
+                      value={names[field]}
+                      onChangeText={(text) => handleNameChange(field, text)}
+                      placeholder={label}
                       placeholderTextColor={colors.textMuted}
                       editable={!isOffline && !saving}
                       style={[
                         styles.input,
-                        typography.caption,
+                        typography.body,
                         {
                           color: colors.textPrimary,
-                          backgroundColor: colors.bgCanvas,
+                          backgroundColor: colors.bgElevated,
                           borderColor: colors.borderHairline,
-                          borderRadius: radii.xs,
+                          borderRadius: radii.sm,
                         },
                       ]}
                     />
                   </View>
-                ) : null}
+                ))}
+              </View>
+            ) : null}
+          </View>
 
-                {isAddress ? (
-                  <View style={{ gap: 6 }}>
-                    {CONTACT_ADDRESS_FIELD_LABELS.map(([addrKey, addrLabel]) => (
+          {/* Repeatable detail rows with custom X-ABLABEL support */}
+          <View style={{ gap: spacing.sm }}>
+            {liveRows.map((row) => {
+              const fieldHeading = getDetailFieldDisplayName(row);
+              const labelPresets = CONTACT_LABEL_CHOICES[row.kind] ?? [];
+              const showLabelEditor = supportsCustomLabel(row);
+              const isAddress = row.kind === 'ADR';
+              const isNote = row.kind === 'NOTE';
+
+              return (
+                <View
+                  key={row.key}
+                  testID={`contact-editor-row-${row.key}`}
+                  style={[
+                    styles.detailCard,
+                    {
+                      backgroundColor: colors.bgElevated,
+                      borderColor: colors.borderHairline,
+                      borderRadius: radii.md,
+                      padding: spacing.sm,
+                      gap: spacing.xs,
+                    },
+                  ]}
+                >
+                  <View style={styles.detailCardHeader}>
+                    <Text
+                      style={[typography.caption, { color: colors.textMuted, fontWeight: '600' }]}
+                    >
+                      {fieldHeading}
+                    </Text>
+                    <Pressable
+                      testID={`contact-editor-row-remove-${row.key}`}
+                      onPress={() => handleRemoveRow(row.key)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Remove ${fieldHeading}`}
+                    >
+                      <X size={15} color={colors.textMuted} />
+                    </Pressable>
+                  </View>
+
+                  {showLabelEditor ? (
+                    <View style={{ gap: 6 }}>
+                      {labelPresets.length > 0 ? (
+                        <View style={styles.chipWrap}>
+                          {labelPresets.map((preset) => {
+                            const selected =
+                              row.label.trim().toLowerCase() === preset.toLowerCase();
+                            return (
+                              <Pressable
+                                key={preset}
+                                onPress={() => handleUpdateRow(row.key, { label: preset })}
+                                style={[
+                                  styles.labelPresetChip,
+                                  {
+                                    borderRadius: radii.pill,
+                                    borderColor: selected
+                                      ? colors.selectionBorder
+                                      : colors.borderHairline,
+                                    backgroundColor: selected
+                                      ? colors.selectionBg
+                                      : colors.bgSubtle,
+                                  },
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    typography.caption,
+                                    { color: selected ? colors.accentText : colors.textSecondary },
+                                  ]}
+                                >
+                                  {preset}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      ) : null}
+
                       <TextInput
-                        key={addrKey}
-                        testID={`contact-editor-row-${row.key}-adr-${addrKey}`}
-                        value={row.address?.[addrKey] ?? ''}
-                        onChangeText={(text) =>
-                          handleUpdateAddressField(row.key, addrKey, text)
-                        }
-                        placeholder={addrLabel}
+                        testID={`contact-editor-row-label-${row.key}`}
+                        value={row.label}
+                        onChangeText={(text) => handleUpdateRow(row.key, { label: text })}
+                        placeholder="Custom label (e.g. Work, Assistant)"
                         placeholderTextColor={colors.textMuted}
                         editable={!isOffline && !saving}
                         style={[
                           styles.input,
-                          typography.secondary,
+                          typography.caption,
                           {
                             color: colors.textPrimary,
                             backgroundColor: colors.bgCanvas,
@@ -1257,113 +1235,86 @@ function ContactEditorSheetHost({
                           },
                         ]}
                       />
-                    ))}
-                  </View>
-                ) : (
-                  <TextInput
-                    testID={`contact-editor-row-value-${row.key}`}
-                    value={row.value}
-                    onChangeText={(text) => handleUpdateRow(row.key, { value: text })}
-                    placeholder={
-                      row.kind === 'BDAY' || row.kind === 'ANNIVERSARY'
-                        ? 'YYYY-MM-DD'
-                        : fieldHeading
-                    }
-                    placeholderTextColor={colors.textMuted}
-                    multiline={isNote}
-                    keyboardType={
-                      row.kind === 'EMAIL'
-                        ? 'email-address'
-                        : row.kind === 'TEL'
-                          ? 'phone-pad'
-                          : row.kind === 'URL'
-                            ? 'url'
-                            : 'default'
-                    }
-                    autoCapitalize={
-                      row.kind === 'EMAIL' || row.kind === 'URL' ? 'none' : 'sentences'
-                    }
-                    editable={!isOffline && !saving}
-                    style={[
-                      styles.input,
-                      isNote ? styles.noteInput : undefined,
-                      typography.body,
-                      {
-                        color: colors.textPrimary,
-                        backgroundColor: colors.bgCanvas,
-                        borderColor: colors.borderHairline,
-                        borderRadius: radii.xs,
-                      },
-                    ]}
-                  />
-                )}
-              </View>
-            );
-          })}
-        </View>
+                    </View>
+                  ) : null}
 
-        {/* Add common fields */}
-        <View style={styles.chipWrap}>
-          {COMMON_ADD_FIELDS.filter((f) => f.kind !== 'BDAY' || !hasBirthday).map((field) => (
-            <Pressable
-              key={field.id}
-              testID={`contact-editor-add-${field.id}`}
-              disabled={isOffline || saving}
-              onPress={() => handleAddField(field.kind)}
-              accessibilityRole="button"
-              accessibilityLabel={field.label}
-              style={[
-                styles.addFieldBtn,
-                {
-                  borderRadius: radii.pill,
-                  borderColor: colors.borderHairline,
-                  backgroundColor: colors.bgSubtle,
-                },
-              ]}
-            >
-              <Plus size={12} color={colors.accentText} strokeWidth={2.2} />
-              <Text style={[typography.caption, { color: colors.textPrimary }]}>
-                {field.label}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
+                  {isAddress ? (
+                    <View style={{ gap: 6 }}>
+                      {CONTACT_ADDRESS_FIELD_LABELS.map(([addrKey, addrLabel]) => (
+                        <TextInput
+                          key={addrKey}
+                          testID={`contact-editor-row-${row.key}-adr-${addrKey}`}
+                          value={row.address?.[addrKey] ?? ''}
+                          onChangeText={(text) => handleUpdateAddressField(row.key, addrKey, text)}
+                          placeholder={addrLabel}
+                          placeholderTextColor={colors.textMuted}
+                          editable={!isOffline && !saving}
+                          style={[
+                            styles.input,
+                            typography.secondary,
+                            {
+                              color: colors.textPrimary,
+                              backgroundColor: colors.bgCanvas,
+                              borderColor: colors.borderHairline,
+                              borderRadius: radii.xs,
+                            },
+                          ]}
+                        />
+                      ))}
+                    </View>
+                  ) : (
+                    <TextInput
+                      testID={`contact-editor-row-value-${row.key}`}
+                      value={row.value}
+                      onChangeText={(text) => handleUpdateRow(row.key, { value: text })}
+                      placeholder={
+                        row.kind === 'BDAY' || row.kind === 'ANNIVERSARY'
+                          ? 'YYYY-MM-DD'
+                          : fieldHeading
+                      }
+                      placeholderTextColor={colors.textMuted}
+                      multiline={isNote}
+                      keyboardType={
+                        row.kind === 'EMAIL'
+                          ? 'email-address'
+                          : row.kind === 'TEL'
+                            ? 'phone-pad'
+                            : row.kind === 'URL'
+                              ? 'url'
+                              : 'default'
+                      }
+                      autoCapitalize={
+                        row.kind === 'EMAIL' || row.kind === 'URL' ? 'none' : 'sentences'
+                      }
+                      editable={!isOffline && !saving}
+                      style={[
+                        styles.input,
+                        isNote ? styles.noteInput : undefined,
+                        typography.body,
+                        {
+                          color: colors.textPrimary,
+                          backgroundColor: colors.bgCanvas,
+                          borderColor: colors.borderHairline,
+                          borderRadius: radii.xs,
+                        },
+                      ]}
+                    />
+                  )}
+                </View>
+              );
+            })}
+          </View>
 
-        {/* Collapsible More fields (Nickname, Job title, Anniversary, Other date, IM, Social) */}
-        <Pressable
-          testID="contact-editor-more-fields-toggle"
-          onPress={() => {
-            const next = !moreFieldsOpen;
-            setMoreFieldsOpen(next);
-            if (next && mode === 'create') {
-              setCreateDetentIndex(1);
-            }
-          }}
-          accessibilityRole="button"
-          accessibilityLabel="More fields"
-          accessibilityState={{ expanded: moreFieldsOpen }}
-          style={styles.collapseHeader}
-        >
-          {moreFieldsOpen ? (
-            <ChevronDown size={15} color={colors.textSecondary} />
-          ) : (
-            <ChevronRight size={15} color={colors.textSecondary} />
-          )}
-          <Text style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}>
-            More fields
-          </Text>
-        </Pressable>
-
-        {moreFieldsOpen ? (
-          <View testID="contact-editor-more-fields" style={styles.chipWrap}>
-            {MORE_ADD_FIELDS.map((field) => (
+          {/* Add common fields */}
+          <View style={styles.chipWrap}>
+            {COMMON_ADD_FIELDS.filter((f) => f.kind !== 'BDAY' || !hasBirthday).map((field) => (
               <Pressable
                 key={field.id}
                 testID={`contact-editor-add-${field.id}`}
                 disabled={isOffline || saving}
-                onPress={() => handleAddField(field.kind, field.otherDate)}
+                onPress={() => handleAddField(field.kind)}
                 accessibilityRole="button"
-                accessibilityLabel={`Add ${field.label}`}
+                accessibilityLabel={field.label}
                 style={[
                   styles.addFieldBtn,
                   {
@@ -1380,7 +1331,59 @@ function ContactEditorSheetHost({
               </Pressable>
             ))}
           </View>
-        ) : null}
+
+          {/* Collapsible More fields (Nickname, Job title, Anniversary, Other date, IM, Social) */}
+          <Pressable
+            testID="contact-editor-more-fields-toggle"
+            onPress={() => {
+              const next = !moreFieldsOpen;
+              setMoreFieldsOpen(next);
+              if (next && mode === 'create') {
+                setCreateDetentIndex(1);
+              }
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="More fields"
+            accessibilityState={{ expanded: moreFieldsOpen }}
+            style={styles.collapseHeader}
+          >
+            {moreFieldsOpen ? (
+              <ChevronDown size={15} color={colors.textSecondary} />
+            ) : (
+              <ChevronRight size={15} color={colors.textSecondary} />
+            )}
+            <Text style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}>
+              More fields
+            </Text>
+          </Pressable>
+
+          {moreFieldsOpen ? (
+            <View testID="contact-editor-more-fields" style={styles.chipWrap}>
+              {MORE_ADD_FIELDS.map((field) => (
+                <Pressable
+                  key={field.id}
+                  testID={`contact-editor-add-${field.id}`}
+                  disabled={isOffline || saving}
+                  onPress={() => handleAddField(field.kind, field.otherDate)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Add ${field.label}`}
+                  style={[
+                    styles.addFieldBtn,
+                    {
+                      borderRadius: radii.pill,
+                      borderColor: colors.borderHairline,
+                      backgroundColor: colors.bgSubtle,
+                    },
+                  ]}
+                >
+                  <Plus size={12} color={colors.accentText} strokeWidth={2.2} />
+                  <Text style={[typography.caption, { color: colors.textPrimary }]}>
+                    {field.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
         </SwipeDismissSheetScrollView>
 
         <ContactPhotoCropModal

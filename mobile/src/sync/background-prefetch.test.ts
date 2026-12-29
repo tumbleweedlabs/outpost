@@ -30,7 +30,9 @@ describe('isBackgroundPrefetchTarget', () => {
 
 describe('runBackgroundReadPrefetch', () => {
   it('refreshes text targets (restored ones through fetch code), Inbox as one fresh page, then Scratchpad and Note text', async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
     const calls: string[] = [];
     const inboxKey = ['mail', 'list', DEFAULT_INBOX_SELECTION_KEY, 'grouped', 'newest'];
     const calendarKey = ['calendar', 'occurrences', '2026-12-14', '2026-12-21', 'UTC'];
@@ -99,8 +101,14 @@ describe('runBackgroundReadPrefetch', () => {
       expect(calls.sort()).toEqual(['calendar:fetcher', 'inbox:fetcher', 'tasks:screen']);
       expect(result.failedKeys).toEqual([]);
       expect(saved).toHaveLength(3);
-      expect(queryClient.getQueryData(inboxKey)).toEqual({ pages: [{ id: 'fresh' }], pageParams: [undefined] });
-      expect(queryClient.getQueryData(calendarKey)).toEqual({ items: ['fresh event'], incomplete: false });
+      expect(queryClient.getQueryData(inboxKey)).toEqual({
+        pages: [{ id: 'fresh' }],
+        pageParams: [undefined],
+      });
+      expect(queryClient.getQueryData(calendarKey)).toEqual({
+        items: ['fresh event'],
+        incomplete: false,
+      });
       expect(queryClient.getQueryData(['tasks', 'list', 'today', 'UTC'])).toEqual(['fresh task']);
       expect(order).toEqual(['scratchpad', 'notes']);
     } finally {
@@ -109,7 +117,9 @@ describe('runBackgroundReadPrefetch', () => {
   });
 
   it('keeps every Inbox page when the fresh first page fails, reports it, and still refreshes the rest', async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
     const inboxKey = ['mail', 'list', DEFAULT_INBOX_SELECTION_KEY, 'flat', 'default'];
     const tasksKey = ['tasks', 'list', 'upcoming', 'UTC'];
     const scrolled = { pages: [{ id: 'p0' }, { id: 'p1' }], pageParams: [undefined, 'p1'] };
@@ -140,7 +150,9 @@ describe('runBackgroundReadPrefetch', () => {
   });
 
   it('reports a failing screen fetch instead of calling it refreshed', async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
     let fail = false;
     const key = ['tasks', 'list', 'all', 'UTC'];
     try {
@@ -161,7 +173,9 @@ describe('runBackgroundReadPrefetch', () => {
   });
 
   it('fetches nothing once the OS has ended the task', async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
     const controller = new AbortController();
     const calls: string[] = [];
     try {
@@ -191,7 +205,9 @@ describe('runBackgroundReadPrefetch', () => {
   });
 
   it('runs lightweight non-Mail targets before prefetchMail (even when Mail was never visited) and stops cleanly on disk-full', async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
     const order: string[] = [];
     const observedBudgets: string[] = [];
     try {
@@ -302,7 +318,15 @@ describe('runBackgroundReadPrefetch', () => {
         },
       });
 
-      expect(order).toEqual(['calendar', 'contacts', 'tasks', 'drive', 'notes', 'scratchpad', 'mail']);
+      expect(order).toEqual([
+        'calendar',
+        'contacts',
+        'tasks',
+        'drive',
+        'notes',
+        'scratchpad',
+        'mail',
+      ]);
       expect(legacyFetcher).not.toHaveBeenCalled();
       expect(okRes.stoppedOnDiskFull).toBe(false);
       expect(okRes.failedKeys).toEqual([]);

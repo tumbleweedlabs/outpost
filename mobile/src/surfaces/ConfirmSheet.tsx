@@ -1,12 +1,6 @@
 import { AlertTriangle } from 'lucide-react-native';
 import React from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { chromeMetrics, useTheme } from '../theme';
 import { SwipeDismissSheet } from './SwipeDismissSheet';
@@ -111,13 +105,7 @@ export function ConfirmSheet({
         ]}
       >
         <View style={[styles.titleRow, { gap: spacing.sm }]}>
-          {isDanger ? (
-            <AlertTriangle
-              size={18}
-              color={colors.statusErr}
-              strokeWidth={2}
-            />
-          ) : null}
+          {isDanger ? <AlertTriangle size={18} color={colors.statusErr} strokeWidth={2} /> : null}
           <Text
             accessibilityRole="header"
             style={[typography.heading, styles.titleText, { color: colors.textPrimary }]}
@@ -127,9 +115,7 @@ export function ConfirmSheet({
         </View>
 
         {message ? (
-          <Text style={[typography.secondary, { color: colors.textSecondary }]}>
-            {message}
-          </Text>
+          <Text style={[typography.secondary, { color: colors.textSecondary }]}>{message}</Text>
         ) : null}
 
         {children}
@@ -189,9 +175,7 @@ export function ConfirmSheet({
               },
             ]}
           >
-            {busy ? (
-              <ActivityIndicator size="small" color={colors.accentFg} />
-            ) : null}
+            {busy ? <ActivityIndicator size="small" color={colors.accentFg} /> : null}
             <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>
               {confirmLabel}
             </Text>

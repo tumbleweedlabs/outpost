@@ -23,14 +23,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  Linking,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { CapabilitySource } from '@/auth/capabilities';
 import { useMapsHandoff, type MapsHandoffDeps } from '@/calendar-primitives/maps-handoff';
@@ -45,10 +38,7 @@ import {
 import { AddToTasksSheet } from '@/screens/tasks/AddToTasksSheet';
 import { LinkedTasksSection } from '@/screens/tasks/LinkedTasksSection';
 import type { CacheStore } from '@/storage';
-import {
-  removeScopedCacheFile,
-  writeScopedCacheFile,
-} from '@/storage/scoped-cache-file';
+import { removeScopedCacheFile, writeScopedCacheFile } from '@/storage/scoped-cache-file';
 import {
   ActionSheet,
   PersonAvatar,
@@ -127,11 +117,7 @@ export interface ContactDetailPaneProps {
   readonly canDeleteOffline?: boolean;
   readonly onEdit?: (detail: ContactDetail, etag: string) => void;
   readonly onAddToCalendar?: (detail: ContactDetail, primaryEmail: string | null) => void;
-  readonly onDelete?: (
-    detail: ContactDetail,
-    etag: string,
-    book: AddressBook | undefined,
-  ) => void;
+  readonly onDelete?: (detail: ContactDetail, etag: string, book: AddressBook | undefined) => void;
   readonly onCopyToBook?: (
     detail: ContactDetail,
     etag: string,
@@ -287,9 +273,7 @@ export function ContactDetailPane({
   });
 
   const isOffline =
-    isOfflineProp !== undefined
-      ? isOfflineProp
-      : coreRuntime?.reachability.status === 'offline';
+    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
 
   const [quickPicker, setQuickPicker] = useState<QuickPickerState | null>(null);
   const [groupPickerOpen, setGroupPickerOpen] = useState(false);
@@ -360,10 +344,7 @@ export function ContactDetailPane({
   // on a serial two-hop waterfall (`showMailVip` still gates on `hasMailAccount`).
   const mailVipsQuery = useMailVIPsQuery(apiClient, !trashed && !isOffline);
 
-  const rawDetails = useMemo(
-    () => resolvedDetail?.details ?? [],
-    [resolvedDetail?.details],
-  );
+  const rawDetails = useMemo(() => resolvedDetail?.details ?? [], [resolvedDetail?.details]);
 
   const displayName = resolvedDetail
     ? formatContactDisplayName(resolvedDetail, 'first')
@@ -442,8 +423,8 @@ export function ContactDetailPane({
       }))
       .sort(
         (a, b) =>
-          (a.rank < 0 ? FIELD_ORDER.length : a.rank) -
-            (b.rank < 0 ? FIELD_ORDER.length : b.rank) || a.index - b.index,
+          (a.rank < 0 ? FIELD_ORDER.length : a.rank) - (b.rank < 0 ? FIELD_ORDER.length : b.rank) ||
+          a.index - b.index,
       )
       .map((entry) => entry.detail);
   }, [rawDetails]);
@@ -588,26 +569,20 @@ export function ContactDetailPane({
     try {
       if (activeVip) {
         await removeContactMailVIP(apiClient, activeVip.id);
-        queryClient.setQueryData<MailVIPListResponse>(
-          contactsQueryKeys.mailVips(),
-          (prev) => {
-            if (!prev) return prev;
-            const items = prev.items.filter((v) => v.id !== activeVip.id);
-            return { items, resolved_emails: items.flatMap((v) => v.emails) };
-          },
-        );
+        queryClient.setQueryData<MailVIPListResponse>(contactsQueryKeys.mailVips(), (prev) => {
+          if (!prev) return prev;
+          const items = prev.items.filter((v) => v.id !== activeVip.id);
+          return { items, resolved_emails: items.flatMap((v) => v.emails) };
+        });
       } else {
         const created = await addContactMailVIP(apiClient, contactId);
         if (created) {
-          queryClient.setQueryData<MailVIPListResponse>(
-            contactsQueryKeys.mailVips(),
-            (prev) => {
-              if (!prev) return { items: [created], resolved_emails: created.emails };
-              if (prev.items.some((v) => v.id === created.id)) return prev;
-              const items = [created, ...prev.items];
-              return { items, resolved_emails: items.flatMap((v) => v.emails) };
-            },
-          );
+          queryClient.setQueryData<MailVIPListResponse>(contactsQueryKeys.mailVips(), (prev) => {
+            if (!prev) return { items: [created], resolved_emails: created.emails };
+            if (prev.items.some((v) => v.id === created.id)) return prev;
+            const items = [created, ...prev.items];
+            return { items, resolved_emails: items.flatMap((v) => v.emails) };
+          });
         }
       }
       await queryClient.invalidateQueries({ queryKey: contactsQueryKeys.mailVips() });
@@ -821,10 +796,7 @@ export function ContactDetailPane({
     <View testID="contact-detail-pane" style={[styles.root, { backgroundColor: colors.bgCanvas }]}>
       <SwipeDismissSheetScrollView
         gestureTestID="contact-detail-scroll-native"
-        contentContainerStyle={[
-          styles.scrollContent,
-          { padding: spacing.lg, gap: spacing.md },
-        ]}
+        contentContainerStyle={[styles.scrollContent, { padding: spacing.lg, gap: spacing.md }]}
       >
         {/* Read-only Address Book lock banner */}
         {isReadOnlyBook && resolvedBook ? (
@@ -896,10 +868,7 @@ export function ContactDetailPane({
             testID="contact-detail-avatar"
             imageTestID="contact-detail-photo"
             name={displayName}
-            email={
-              rawDetails.find((d) => d.kind === 'EMAIL' && d.value.trim())?.value ??
-              undefined
-            }
+            email={rawDetails.find((d) => d.kind === 'EMAIL' && d.value.trim())?.value ?? undefined}
             initials={getContactInitials(resolvedDetail)}
             colorSeed={resolvedDetail.id || displayName}
             photoUrl={resolvedDetail.photo_url}
@@ -1210,8 +1179,13 @@ export function ContactDetailPane({
         </View>
 
         {/* Contact Groups chips (+ / x when writable) & Read-only "Imported categories" */}
-        {assignedGroups.length > 0 || (isWritableBook && availableGroupsToAdd.length > 0) || importedCategories.length > 0 ? (
-          <View testID="contact-groups-section" style={[sectionContainerStyle, { gap: spacing.sm }]}>
+        {assignedGroups.length > 0 ||
+        (isWritableBook && availableGroupsToAdd.length > 0) ||
+        importedCategories.length > 0 ? (
+          <View
+            testID="contact-groups-section"
+            style={[sectionContainerStyle, { gap: spacing.sm }]}
+          >
             {assignedGroups.length > 0 || (isWritableBook && availableGroupsToAdd.length > 0) ? (
               <View style={{ gap: spacing.xs }}>
                 <Text style={[typography.caption, { color: colors.textMuted, fontWeight: '600' }]}>
@@ -1309,7 +1283,10 @@ export function ContactDetailPane({
 
         {/* Contact detail fields: tap-to-act + Copy on every field */}
         {sortedFields.length > 0 ? (
-          <View testID="contact-fields-section" style={[sectionContainerStyle, { gap: spacing.sm }]}>
+          <View
+            testID="contact-fields-section"
+            style={[sectionContainerStyle, { gap: spacing.sm }]}
+          >
             {sortedFields.map((detail) => {
               const fieldTitle = getDetailFieldDisplayName(detail);
               const labelSuffix = detail.label?.trim() ? ` · ${detail.label.trim()}` : '';
@@ -1360,10 +1337,7 @@ export function ContactDetailPane({
                 <View
                   key={`${detail.kind}-${detail.line}`}
                   testID={`contact-field-${detail.line}`}
-                  style={[
-                    styles.fieldRow,
-                    { borderBottomColor: colors.borderHairline },
-                  ]}
+                  style={[styles.fieldRow, { borderBottomColor: colors.borderHairline }]}
                 >
                   <View style={styles.fieldMain}>
                     <Text style={[typography.caption, { color: colors.textMuted }]}>
@@ -1497,7 +1471,10 @@ export function ContactDetailPane({
                   >
                     <Text
                       numberOfLines={1}
-                      style={[typography.secondary, { color: colors.textPrimary, fontWeight: '500' }]}
+                      style={[
+                        typography.secondary,
+                        { color: colors.textPrimary, fontWeight: '500' },
+                      ]}
                     >
                       {hit.subject || '(No subject)'}
                     </Text>
@@ -1551,11 +1528,7 @@ export function ContactDetailPane({
 
       <ActionSheet
         visible={transferMode !== null}
-        title={
-          transferMode === 'copy'
-            ? 'Copy to writable Address Book'
-            : 'Move to Address Book'
-        }
+        title={transferMode === 'copy' ? 'Copy to writable Address Book' : 'Move to Address Book'}
         showCancel
         onDismiss={() => setTransferMode(null)}
         testID="contact-book-transfer-sheet"
@@ -1604,9 +1577,7 @@ export function ContactDetailPane({
       {!trashed && !onAddToCalendar ? (
         <ContactCalendarHandoffSheet
           contact={
-            calendarHandoffOpen
-              ? { displayName, email: emailChoices[0]?.value ?? null }
-              : null
+            calendarHandoffOpen ? { displayName, email: emailChoices[0]?.value ?? null } : null
           }
           apiClient={apiClient}
           cacheStore={cacheStore}
@@ -1693,9 +1664,7 @@ function ContactOverlayView({
  * Registers `ContactDetailPane` as the `#1085` `OverlayDetailHost` renderer
  * for `'contact'` targets (`/contacts/:id`, `outpost-item://contact/:id`).
  */
-export function registerContactsOverlayRenderer(
-  config?: OverlayContactRendererConfig,
-): () => void {
+export function registerContactsOverlayRenderer(config?: OverlayContactRendererConfig): () => void {
   return registerOverlayDetailRenderer('contact', (props) => (
     <ContactOverlayView props={props} config={config} />
   ));

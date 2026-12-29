@@ -105,9 +105,7 @@ export function TwoPaneLayout({
               ]}
             >
               <ChevronLeft size={18} color={colors.accentText} />
-              <Text style={[typography.bodyMedium, { color: colors.accentText }]}>
-                {backLabel}
-              </Text>
+              <Text style={[typography.bodyMedium, { color: colors.accentText }]}>{backLabel}</Text>
             </Pressable>
           </View>
         ) : null}

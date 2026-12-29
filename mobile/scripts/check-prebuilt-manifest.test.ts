@@ -77,11 +77,7 @@ function buildValidAndroidStringsXml(options?: {
     options?.buildChannel ??
     (variant === 'development' ? 'development' : dogfoodOta ? 'dogfood' : 'release');
   const gitSha =
-    options?.gitSha !== undefined
-      ? options.gitSha
-      : dogfoodOta
-        ? SAMPLE_DOGFOOD_GIT_SHA
-        : null;
+    options?.gitSha !== undefined ? options.gitSha : dogfoodOta ? SAMPLE_DOGFOOD_GIT_SHA : null;
   const runtimeVersion =
     options?.runtimeVersion !== undefined
       ? options.runtimeVersion
@@ -121,8 +117,7 @@ function buildValidIosExpoPlistXml(options?: {
 }): string {
   const dogfoodOta = Boolean(options?.dogfoodOta);
   const enabled = options?.enabled ?? dogfoodOta;
-  const checkOnLaunch =
-    options?.checkOnLaunch ?? (dogfoodOta ? 'ERROR_RECOVERY_ONLY' : 'NEVER');
+  const checkOnLaunch = options?.checkOnLaunch ?? (dogfoodOta ? 'ERROR_RECOVERY_ONLY' : 'NEVER');
   const launchWaitMs = options?.launchWaitMs ?? 0;
   const url =
     options?.url !== undefined
@@ -165,20 +160,20 @@ function buildValidIosExpoPlistXml(options?: {
   if (metadata !== null) {
     const dictEntries = Object.entries(metadata)
       .map(
-        ([k, v]) =>
-          `    <key>${escapeXmlAttr(k)}</key>\n    <string>${escapeXmlAttr(v)}</string>`,
+        ([k, v]) => `    <key>${escapeXmlAttr(k)}</key>\n    <string>${escapeXmlAttr(v)}</string>`,
       )
       .join('\n');
-    entries.push(
-      `  <key>EXUpdatesCodeSigningMetadata</key>\n  <dict>\n${dictEntries}\n  </dict>`,
-    );
+    entries.push(`  <key>EXUpdatesCodeSigningMetadata</key>\n  <dict>\n${dictEntries}\n  </dict>`);
   }
   if (runtimeVersion !== null) {
     entries.push(
       `  <key>EXUpdatesRuntimeVersion</key>\n  <string>${escapeXmlAttr(runtimeVersion)}</string>`,
     );
   }
-  if (options?.disableAntiBrickingMeasures !== undefined && options.disableAntiBrickingMeasures !== null) {
+  if (
+    options?.disableAntiBrickingMeasures !== undefined &&
+    options.disableAntiBrickingMeasures !== null
+  ) {
     entries.push(
       `  <key>EXUpdatesDisableAntiBrickingMeasures</key>\n  <${options.disableAntiBrickingMeasures ? 'true' : 'false'}/>`,
     );
@@ -186,8 +181,7 @@ function buildValidIosExpoPlistXml(options?: {
   if (options?.requestHeaders !== undefined && options.requestHeaders !== null) {
     const headerEntries = Object.entries(options.requestHeaders)
       .map(
-        ([k, v]) =>
-          `    <key>${escapeXmlAttr(k)}</key>\n    <string>${escapeXmlAttr(v)}</string>`,
+        ([k, v]) => `    <key>${escapeXmlAttr(k)}</key>\n    <string>${escapeXmlAttr(v)}</string>`,
       )
       .join('\n');
     entries.push(
@@ -252,8 +246,7 @@ function buildValidAndroidManifestXml(options?: {
   const exported = options?.pushServiceExported ?? 'false';
   const allowBackup = options?.allowBackup ?? 'false';
   const gwpAsanMode = options?.gwpAsanMode ?? 'never';
-  const cleartext =
-    options?.usesCleartextTraffic ?? (variant === 'production' ? 'false' : 'true');
+  const cleartext = options?.usesCleartextTraffic ?? (variant === 'production' ? 'false' : 'true');
   const extraServices = (options?.extraServices ?? []).join('\n');
 
   const updatesEnabled = options?.updatesEnabled ?? (dogfoodOta ? 'true' : 'false');
@@ -666,7 +659,8 @@ function buildValidNseInfoPlistXml(options?: {
 }): string {
   const bundleId = options?.bundleIdentifier ?? 'com.tumbleweedlabs.outpost.notification-service';
   const appGroup = options?.appGroup ?? 'group.com.tumbleweedlabs.outpost';
-  const keychainGroup = options?.keychainGroup ?? '$(AppIdentifierPrefix)com.tumbleweedlabs.outpost';
+  const keychainGroup =
+    options?.keychainGroup ?? '$(AppIdentifierPrefix)com.tumbleweedlabs.outpost';
   const shortVersion = options?.shortVersion ?? '$(MARKETING_VERSION)';
   const bundleVersion = options?.bundleVersion ?? '$(CURRENT_PROJECT_VERSION)';
 
@@ -715,7 +709,8 @@ function buildValidShareInfoPlistXml(options?: {
 }): string {
   const bundleId = options?.bundleIdentifier ?? 'com.tumbleweedlabs.outpost.share';
   const appGroup = options?.appGroup ?? 'group.com.tumbleweedlabs.outpost';
-  const keychainGroup = options?.keychainGroup ?? '$(AppIdentifierPrefix)com.tumbleweedlabs.outpost';
+  const keychainGroup =
+    options?.keychainGroup ?? '$(AppIdentifierPrefix)com.tumbleweedlabs.outpost';
   const oauthSchemeBlock =
     options?.oauthScheme === null
       ? ''
@@ -726,8 +721,7 @@ function buildValidShareInfoPlistXml(options?: {
     options?.faceIdUsageDescription === null
       ? ''
       : `  <key>NSFaceIDUsageDescription</key>\n  <string>${
-          options?.faceIdUsageDescription ??
-          'Unlock Outpost to choose a Drive folder when sharing.'
+          options?.faceIdUsageDescription ?? 'Unlock Outpost to choose a Drive folder when sharing.'
         }</string>`;
   const activationRule =
     options?.activationRuleXml ??
@@ -787,10 +781,10 @@ function buildValidFileProviderInfoPlistXml(options?: {
 }): string {
   const bundleId = options?.bundleIdentifier ?? 'com.tumbleweedlabs.outpost.file-provider';
   const appGroup = options?.appGroup ?? 'group.com.tumbleweedlabs.outpost';
-  const keychainGroup = options?.keychainGroup ?? '$(AppIdentifierPrefix)com.tumbleweedlabs.outpost';
+  const keychainGroup =
+    options?.keychainGroup ?? '$(AppIdentifierPrefix)com.tumbleweedlabs.outpost';
   const supportsEnum = options?.supportsEnumeration ?? true;
-  const effectiveDocGroup =
-    options?.documentGroup === undefined ? appGroup : options.documentGroup;
+  const effectiveDocGroup = options?.documentGroup === undefined ? appGroup : options.documentGroup;
   const docGroupLine =
     effectiveDocGroup !== null
       ? `    <key>NSExtensionFileProviderDocumentGroup</key>\n    <string>${effectiveDocGroup}</string>\n`
@@ -1119,9 +1113,9 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
           '<!-- <uses-permission android:name="android.permission.READ_CONTACTS" /> -->',
         ],
       });
-      expect(
-        validatePrebuiltAndroidManifestXml(commentedOnly, { variant: 'production' }),
-      ).toEqual([]);
+      expect(validatePrebuiltAndroidManifestXml(commentedOnly, { variant: 'production' })).toEqual(
+        [],
+      );
 
       const withActiveBanned = buildValidAndroidManifestXml({
         extraPermissions: [
@@ -1597,9 +1591,9 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
         identity: prodIdentityWithTeam,
         expectNotificationFiltering: true,
       });
-      expect(
-        missingFiltering.some((e) => e.includes(IOS_NOTIFICATION_FILTERING_ENTITLEMENT)),
-      ).toBe(true);
+      expect(missingFiltering.some((e) => e.includes(IOS_NOTIFICATION_FILTERING_ENTITLEMENT))).toBe(
+        true,
+      );
 
       const validFiltering = validatePrebuiltIosPlistAndEntitlements({
         mainInfoPlistXml: buildValidMainInfoPlistXml(),
@@ -1741,9 +1735,9 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
         identity: allEnabledIdentity,
         requireTeamId: true,
       });
-      expect(
-        missingComplianceErrors.some((e) => e.includes('ITSAppUsesNonExemptEncryption')),
-      ).toBe(true);
+      expect(missingComplianceErrors.some((e) => e.includes('ITSAppUsesNonExemptEncryption'))).toBe(
+        true,
+      );
     });
 
     it('reads committed iosNotificationFiltering and iosMailClient manifest flags when env vars are unset', () => {
@@ -1881,15 +1875,7 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
 
       const cliMismatchTeam = spawnSync(
         process.execPath,
-        [
-          SCRIPT_PATH,
-          '--platform',
-          'ios',
-          '--variant',
-          'production',
-          '--ios-dir',
-          iosDir,
-        ],
+        [SCRIPT_PATH, '--platform', 'ios', '--variant', 'production', '--ios-dir', iosDir],
         {
           encoding: 'utf8',
           env: {
@@ -1914,17 +1900,19 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
         buildValidAndroidManifestXml({ omitMailtoSendto: true }),
         { variant: 'production' },
       );
-      expect(missingSendto.some((e) => e.includes('android.intent.action.SENDTO') && e.includes('mailto'))).toBe(
-        true,
-      );
+      expect(
+        missingSendto.some(
+          (e) => e.includes('android.intent.action.SENDTO') && e.includes('mailto'),
+        ),
+      ).toBe(true);
 
       const missingView = validatePrebuiltAndroidManifestXml(
         buildValidAndroidManifestXml({ omitMailtoView: true }),
         { variant: 'production' },
       );
-      expect(missingView.some((e) => e.includes('android.intent.action.VIEW') && e.includes('mailto'))).toBe(
-        true,
-      );
+      expect(
+        missingView.some((e) => e.includes('android.intent.action.VIEW') && e.includes('mailto')),
+      ).toBe(true);
     });
 
     it('rejects Android prebuilt manifests missing .ics/.vcf MIME or webcal:// intent filters (#1240)', () => {
@@ -1966,7 +1954,9 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
         nseEntitlementsXml: buildValidNseEntitlementsXml(),
         identity,
       });
-      expect(wrongRank.some((e) => e.includes('LSHandlerRank') && e.includes('Alternate'))).toBe(true);
+      expect(wrongRank.some((e) => e.includes('LSHandlerRank') && e.includes('Alternate'))).toBe(
+        true,
+      );
 
       const inPlaceTrue = validatePrebuiltIosPlistAndEntitlements({
         mainInfoPlistXml: buildValidMainInfoPlistXml({ supportsOpeningDocumentsInPlace: true }),
@@ -2192,7 +2182,12 @@ describe('mobile/scripts/check-prebuilt-manifest.mjs', () => {
       expect(cliIosBundlePass.status).toBe(0);
 
       // Add a second EXConstants.bundle/app.config -> ambiguous failure
-      const dupBundle = path.join(validApp, 'Frameworks', 'EXConstants.framework', 'EXConstants.bundle');
+      const dupBundle = path.join(
+        validApp,
+        'Frameworks',
+        'EXConstants.framework',
+        'EXConstants.bundle',
+      );
       fs.mkdirSync(dupBundle, { recursive: true });
       fs.writeFileSync(
         path.join(dupBundle, 'app.config'),
@@ -2287,7 +2282,10 @@ exec ${JSON.stringify(process.execPath)} "$@"
         { mode: 0o755 },
       );
 
-      const runChildVariantCheck = (scriptName: 'release-ios.sh' | 'release-android.sh', envOverride?: string) => {
+      const runChildVariantCheck = (
+        scriptName: 'release-ios.sh' | 'release-android.sh',
+        envOverride?: string,
+      ) => {
         if (fs.existsSync(logFile)) {
           fs.unlinkSync(logFile);
         }
@@ -2315,7 +2313,10 @@ exec ${JSON.stringify(process.execPath)} "$@"
         'APP_VARIANT=development',
       );
 
-      const iosScript = fs.readFileSync(path.join(MOBILE_ROOT, 'scripts', 'release-ios.sh'), 'utf8');
+      const iosScript = fs.readFileSync(
+        path.join(MOBILE_ROOT, 'scripts', 'release-ios.sh'),
+        'utf8',
+      );
       const iosScriptCode = iosScript
         .split('\n')
         .filter((line) => !line.trimStart().startsWith('#'))
@@ -2429,7 +2430,9 @@ exec ${JSON.stringify(process.execPath)} "$@"
       );
       expect(leakedNonDogfood.some((e) => e.includes('EXUpdatesEnabled'))).toBe(true);
       expect(leakedNonDogfood.some((e) => e.includes('EXUpdatesURL'))).toBe(true);
-      expect(leakedNonDogfood.some((e) => e.includes('EXUpdatesCodeSigningCertificate'))).toBe(true);
+      expect(leakedNonDogfood.some((e) => e.includes('EXUpdatesCodeSigningCertificate'))).toBe(
+        true,
+      );
       expect(leakedNonDogfood.some((e) => e.includes('EXUpdatesCodeSigningMetadata'))).toBe(true);
       expect(leakedNonDogfood.some((e) => e.includes('EXUpdatesRuntimeVersion'))).toBe(true);
 
@@ -2572,9 +2575,9 @@ exec ${JSON.stringify(process.execPath)} "$@"
         expectedGitSha: SAMPLE_DOGFOOD_GIT_SHA,
       });
       expect(wrongFpErrors.some((e) => e.includes(SAMPLE_RUNTIME_FINGERPRINT))).toBe(true);
-      expect(wrongFpErrors.some((e) => e.includes('0000000000000000000000000000000000000000'))).toBe(
-        true,
-      );
+      expect(
+        wrongFpErrors.some((e) => e.includes('0000000000000000000000000000000000000000')),
+      ).toBe(true);
 
       // Test certificate inside dogfood archive fails without allowTestOtaConfig
       fs.writeFileSync(
@@ -2653,9 +2656,7 @@ exec ${JSON.stringify(process.execPath)} "$@"
         { encoding: 'utf8' },
       );
       expect(cliDefaultProdCertMismatch.status).toBe(1);
-      expect(cliDefaultProdCertMismatch.stderr).toMatch(
-        /does not match expected certificate PEM/,
-      );
+      expect(cliDefaultProdCertMismatch.stderr).toMatch(/does not match expected certificate PEM/);
 
       // Explicit nonexistent --expected-cert-path fails loudly instead of skipping cert verification.
       const cliMissingExpectedCert = spawnSync(
@@ -3120,7 +3121,9 @@ exec ${JSON.stringify(process.execPath)} "$@"
         }),
         { variant: 'production', dogfoodOtaEnabled: true, allowTestOtaConfig: true },
       );
-      expect(iosInsecure.some((e) => e.includes('EXUpdatesDisableAntiBrickingMeasures'))).toBe(true);
+      expect(iosInsecure.some((e) => e.includes('EXUpdatesDisableAntiBrickingMeasures'))).toBe(
+        true,
+      );
       expect(iosInsecure.some((e) => e.includes('EXUpdatesRequestHeaders'))).toBe(true);
 
       // Explicit false + empty headers dict passes
@@ -3443,8 +3446,12 @@ with zipfile.ZipFile(out, 'w') as zf:
         }),
       );
       // Convert both plists to real Apple binary plist (`bplist00`), matching xcodebuild output.
-      expect(spawnSync('plutil', ['-convert', 'binary1', infoXmlPath], { encoding: 'utf8' }).status).toBe(0);
-      expect(spawnSync('plutil', ['-convert', 'binary1', expoXmlPath], { encoding: 'utf8' }).status).toBe(0);
+      expect(
+        spawnSync('plutil', ['-convert', 'binary1', infoXmlPath], { encoding: 'utf8' }).status,
+      ).toBe(0);
+      expect(
+        spawnSync('plutil', ['-convert', 'binary1', expoXmlPath], { encoding: 'utf8' }).status,
+      ).toBe(0);
       expect(fs.readFileSync(infoXmlPath).subarray(0, 8).toString('ascii')).toBe('bplist00');
       expect(fs.readFileSync(expoXmlPath).subarray(0, 8).toString('ascii')).toBe('bplist00');
 

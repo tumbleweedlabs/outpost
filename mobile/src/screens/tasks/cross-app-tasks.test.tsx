@@ -44,11 +44,7 @@ import {
   fetchMultiLinkedTasks,
   selectLinkedTargetIds,
 } from './tasks-queries';
-import {
-  formatTaskDueLabel,
-  type TaskColumnResource,
-  type TaskResource,
-} from './types';
+import { formatTaskDueLabel, type TaskColumnResource, type TaskResource } from './types';
 
 jest.mock('@/markdown-editor/MarkdownEditorDom', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -138,9 +134,7 @@ async function renderWithProviders(
   resetToastStore();
   const view = await render(
     <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
-      <ThemeProvider
-        initialMode={options?.colorMode ?? 'light'}
-      >
+      <ThemeProvider initialMode={options?.colorMode ?? 'light'}>
         <QueryClientProvider client={queryClient}>
           {ui}
           <ToastHost />
@@ -235,29 +229,34 @@ describe('LinkedTasksSection (#1126)', () => {
     const uncompleteCalls: string[] = [];
 
     const apiClient = {
-      GET: jest.fn(async (url: string, init?: { params?: { path?: { id?: string }; query?: Record<string, string> } }) => {
-        if (url === '/api/v1/tasks/linked') {
-          const targetId = init?.params?.query?.target_id;
-          if (targetId === 'msg_1') {
-            return { data: { items: [currentT1] }, response: { ok: true, status: 200 } };
+      GET: jest.fn(
+        async (
+          url: string,
+          init?: { params?: { path?: { id?: string }; query?: Record<string, string> } },
+        ) => {
+          if (url === '/api/v1/tasks/linked') {
+            const targetId = init?.params?.query?.target_id;
+            if (targetId === 'msg_1') {
+              return { data: { items: [currentT1] }, response: { ok: true, status: 200 } };
+            }
+            if (targetId === 'msg_2') {
+              return { data: { items: [currentT1, t2] }, response: { ok: true, status: 200 } };
+            }
+            return { data: { items: [] }, response: { ok: true, status: 200 } };
           }
-          if (targetId === 'msg_2') {
-            return { data: { items: [currentT1, t2] }, response: { ok: true, status: 200 } };
+          if (url === '/api/v1/tasks/{id}') {
+            const id = init?.params?.path?.id;
+            if (id === 'tsk_12' || id === 'T-12') {
+              return { data: currentT1, response: { ok: true, status: 200 } };
+            }
+            return { data: t2, response: { ok: true, status: 200 } };
+          }
+          if (url === '/api/v1/tasks/columns') {
+            return { data: { items: TEST_STAGES }, response: { ok: true, status: 200 } };
           }
           return { data: { items: [] }, response: { ok: true, status: 200 } };
-        }
-        if (url === '/api/v1/tasks/{id}') {
-          const id = init?.params?.path?.id;
-          if (id === 'tsk_12' || id === 'T-12') {
-            return { data: currentT1, response: { ok: true, status: 200 } };
-          }
-          return { data: t2, response: { ok: true, status: 200 } };
-        }
-        if (url === '/api/v1/tasks/columns') {
-          return { data: { items: TEST_STAGES }, response: { ok: true, status: 200 } };
-        }
-        return { data: { items: [] }, response: { ok: true, status: 200 } };
-      }),
+        },
+      ),
       POST: jest.fn(async (url: string, init?: { params?: { path?: { id?: string } } }) => {
         if (url === '/api/v1/tasks/{id}/complete') {
           const id = init?.params?.path?.id ?? '';
@@ -313,7 +312,9 @@ describe('LinkedTasksSection (#1126)', () => {
       .getQueryCache()
       .getAll()
       .map((q) => q.queryKey);
-    expect(cachedKeys.some((k) => k[0] === TASKS_QUERY_KEYS.root[0] && k[1] === 'linked')).toBe(true);
+    expect(cachedKeys.some((k) => k[0] === TASKS_QUERY_KEYS.root[0] && k[1] === 'linked')).toBe(
+      true,
+    );
 
     // Inline checkbox completes online
     await fireEvent.press(screen.getByTestId('linked-task-checkbox-T-12'));
@@ -430,7 +431,9 @@ describe('LinkedTasksSection (#1126)', () => {
     });
 
     await fireEvent.press(screen.getByTestId('linked-task-open-T-20'));
-    expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ id: 'tsk_wait', ref: 'T-20' }));
+    expect(onOpenTask).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'tsk_wait', ref: 'T-20' }),
+    );
     await view.unmount();
   });
 });
@@ -731,55 +734,71 @@ describe('AddToTasksSheet (#1126)', () => {
       let currentT12 = { ...tToday };
 
       const apiClient = {
-        GET: jest.fn(async (url: string, init?: { params?: { path?: { id?: string }; query?: Record<string, string> } }) => {
-          if (url === '/api/v1/tasks') {
-            const viewParam = init?.params?.query?.view;
-            if (viewParam === 'today') {
-              return { data: { items: [currentT12] }, response: { ok: true, status: 200 } };
+        GET: jest.fn(
+          async (
+            url: string,
+            init?: { params?: { path?: { id?: string }; query?: Record<string, string> } },
+          ) => {
+            if (url === '/api/v1/tasks') {
+              const viewParam = init?.params?.query?.view;
+              if (viewParam === 'today') {
+                return { data: { items: [currentT12] }, response: { ok: true, status: 200 } };
+              }
+              return {
+                data: { items: [currentT12, tRecent, tSearchOnly] },
+                response: { ok: true, status: 200 },
+              };
             }
-            return { data: { items: [currentT12, tRecent, tSearchOnly] }, response: { ok: true, status: 200 } };
-          }
-          if (url === '/api/v1/tasks/linked') {
+            if (url === '/api/v1/tasks/linked') {
+              return { data: { items: [] }, response: { ok: true, status: 200 } };
+            }
+            if (url === '/api/v1/tasks/search') {
+              const q = (init?.params?.query?.q ?? '').toLowerCase();
+              const hits = [currentT12, tRecent, tSearchOnly]
+                .filter((t) => t.title.toLowerCase().includes(q) || t.ref.toLowerCase().includes(q))
+                .map((t) => ({
+                  id: t.id,
+                  ref: t.ref,
+                  title: t.title,
+                  column_id: t.column_id,
+                  column_name: 'Inbox',
+                  is_done: false,
+                  due_date: t.due_date,
+                }));
+              return {
+                data: { items: hits, next_cursor: null, total_count: hits.length },
+                response: { ok: true, status: 200 },
+              };
+            }
+            if (url === '/api/v1/tasks/{id}') {
+              const id = init?.params?.path?.id;
+              if (id === 'tsk_12') {
+                return { data: currentT12, response: { ok: true, status: 200 } };
+              }
+              return { data: tSearchOnly, response: { ok: true, status: 200 } };
+            }
             return { data: { items: [] }, response: { ok: true, status: 200 } };
-          }
-          if (url === '/api/v1/tasks/search') {
-            const q = (init?.params?.query?.q ?? '').toLowerCase();
-            const hits = [currentT12, tRecent, tSearchOnly]
-              .filter((t) => t.title.toLowerCase().includes(q) || t.ref.toLowerCase().includes(q))
-              .map((t) => ({
-                id: t.id,
-                ref: t.ref,
-                title: t.title,
-                column_id: t.column_id,
-                column_name: 'Inbox',
-                is_done: false,
-                due_date: t.due_date,
-              }));
-            return { data: { items: hits, next_cursor: null, total_count: hits.length }, response: { ok: true, status: 200 } };
-          }
-          if (url === '/api/v1/tasks/{id}') {
-            const id = init?.params?.path?.id;
-            if (id === 'tsk_12') {
+          },
+        ),
+        PATCH: jest.fn(
+          async (
+            url: string,
+            init?: { params?: { path?: { id?: string } }; body?: Record<string, unknown> },
+          ) => {
+            if (url === '/api/v1/tasks/{id}') {
+              const id = init?.params?.path?.id ?? '';
+              patchBodies.push({ id, body: init?.body ?? {} });
+              const links = (init?.body?.links ?? []) as { kind: 'email'; target_id: string }[];
+              currentT12 = {
+                ...currentT12,
+                etag: `"v${patchBodies.length + 1}"`,
+                links: links.map((l) => ({ ...l, title: 'Status email', status: 'live' as const })),
+              };
               return { data: currentT12, response: { ok: true, status: 200 } };
             }
-            return { data: tSearchOnly, response: { ok: true, status: 200 } };
-          }
-          return { data: { items: [] }, response: { ok: true, status: 200 } };
-        }),
-        PATCH: jest.fn(async (url: string, init?: { params?: { path?: { id?: string } }; body?: Record<string, unknown> }) => {
-          if (url === '/api/v1/tasks/{id}') {
-            const id = init?.params?.path?.id ?? '';
-            patchBodies.push({ id, body: init?.body ?? {} });
-            const links = (init?.body?.links ?? []) as { kind: 'email'; target_id: string }[];
-            currentT12 = {
-              ...currentT12,
-              etag: `"v${patchBodies.length + 1}"`,
-              links: links.map((l) => ({ ...l, title: 'Status email', status: 'live' as const })),
-            };
-            return { data: currentT12, response: { ok: true, status: 200 } };
-          }
-          return { data: {}, response: { ok: true, status: 200 } };
-        }),
+            return { data: {}, response: { ok: true, status: 200 } };
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       const notices: { message: string; undo?: () => void }[] = [];
@@ -928,20 +947,28 @@ describe('CalendarEventDetailPane cross-App flows (#1126)', () => {
         }
         return { data: { items: [] }, response: { ok: true, status: 200 } };
       }),
-      POST: jest.fn(async (url: string, init?: { params?: { path?: { id?: string } }; body?: Record<string, unknown> }) => {
-        if (url === '/api/v1/tasks') {
-          postBodies.push(init?.body ?? {});
-          return { data: makeTask({ id: 'tsk_new_evt', ref: 'T-52' }), response: { ok: true, status: 201 } };
-        }
-        if (url === '/api/v1/tasks/{id}/complete') {
-          completeCalls.push(init?.params?.path?.id ?? '');
-          return {
-            data: { ...linkedTask, column_id: 'col_done', completed_at: '2026-12-20T10:00:00Z' },
-            response: { ok: true, status: 200 },
-          };
-        }
-        return { data: {}, response: { ok: true, status: 200 } };
-      }),
+      POST: jest.fn(
+        async (
+          url: string,
+          init?: { params?: { path?: { id?: string } }; body?: Record<string, unknown> },
+        ) => {
+          if (url === '/api/v1/tasks') {
+            postBodies.push(init?.body ?? {});
+            return {
+              data: makeTask({ id: 'tsk_new_evt', ref: 'T-52' }),
+              response: { ok: true, status: 201 },
+            };
+          }
+          if (url === '/api/v1/tasks/{id}/complete') {
+            completeCalls.push(init?.params?.path?.id ?? '');
+            return {
+              data: { ...linkedTask, column_id: 'col_done', completed_at: '2026-12-20T10:00:00Z' },
+              response: { ok: true, status: 200 },
+            };
+          }
+          return { data: {}, response: { ok: true, status: 200 } };
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     const view = await renderWithProviders(
@@ -1039,7 +1066,10 @@ describe('CalendarEventDetailPane cross-App flows (#1126)', () => {
       POST: jest.fn(async (url: string, init?: { body?: Record<string, unknown> }) => {
         if (url === '/api/v1/tasks') {
           postBodies.push(init?.body ?? {});
-          return { data: makeTask({ id: 'tsk_bday_new', ref: 'T-62' }), response: { ok: true, status: 201 } };
+          return {
+            data: makeTask({ id: 'tsk_bday_new', ref: 'T-62' }),
+            response: { ok: true, status: 201 },
+          };
         }
         return { data: {}, response: { ok: true, status: 200 } };
       }),
@@ -1276,12 +1306,12 @@ describe('CalendarEventDetailPane cross-App flows (#1126)', () => {
         timezone: 'UTC',
       });
 
-      expect((queryClient.getQueryData<readonly TaskResource[]>(threadAKey) ?? []).map((t) => t.id)).toEqual([
-        'tsk_a',
-      ]);
-      expect((queryClient.getQueryData<readonly TaskResource[]>(threadBKey) ?? []).map((t) => t.id)).toEqual([
-        'tsk_b',
-      ]);
+      expect(
+        (queryClient.getQueryData<readonly TaskResource[]>(threadAKey) ?? []).map((t) => t.id),
+      ).toEqual(['tsk_a']);
+      expect(
+        (queryClient.getQueryData<readonly TaskResource[]>(threadBKey) ?? []).map((t) => t.id),
+      ).toEqual(['tsk_b']);
 
       await executeUndoAddToTaskLink({
         apiClient: null,
@@ -1295,9 +1325,9 @@ describe('CalendarEventDetailPane cross-App flows (#1126)', () => {
       });
 
       expect(queryClient.getQueryData<readonly TaskResource[]>(threadAKey)).toEqual([]);
-      expect((queryClient.getQueryData<readonly TaskResource[]>(threadBKey) ?? []).map((t) => t.id)).toEqual([
-        'tsk_b',
-      ]);
+      expect(
+        (queryClient.getQueryData<readonly TaskResource[]>(threadBKey) ?? []).map((t) => t.id),
+      ).toEqual(['tsk_b']);
     } finally {
       queryClient.clear();
       await env.cleanup();
@@ -1381,7 +1411,10 @@ describe('CalendarEventDetailPane cross-App flows (#1126)', () => {
           return { data: birthdayResponse, response: { ok: true, status: 200 } };
         }
         if (url === '/api/v1/calendar/occurrences') {
-          return { data: { items: [], has_more: false, next_cursor: null }, response: { ok: true, status: 200 } };
+          return {
+            data: { items: [], has_more: false, next_cursor: null },
+            response: { ok: true, status: 200 },
+          };
         }
         if (url === '/api/v1/tasks/linked') {
           return {
@@ -1481,9 +1514,9 @@ describe('CalendarEventDetailPane cross-App flows (#1126)', () => {
 
   it('#1149: formats bare HH:MM due_time cleanly without stray trailing commas', () => {
     expect(formatTaskDueLabel('2026-12-08', '14:30', '2026-12-20')).toBe('Dec 8, 2:30 PM');
-    expect(
-      formatTaskDueLabel('2026-12-08', '14:30', '2026-12-20', { timeFormat: '24h' }),
-    ).toBe('Dec 8, 14:30');
+    expect(formatTaskDueLabel('2026-12-08', '14:30', '2026-12-20', { timeFormat: '24h' })).toBe(
+      'Dec 8, 14:30',
+    );
     expect(formatTaskDueLabel('2026-12-08', '', '2026-12-20')).toBe('Dec 8');
     expect(formatTaskDueLabel('2026-12-08', 'not-a-time', '2026-12-20')).toBe('Dec 8');
   });
@@ -1575,11 +1608,19 @@ describe('CalendarEventDetailPane cross-App flows (#1126)', () => {
     );
     expect(afterAFailed?.find((t) => t.id === 'tsk_opt_a')?.completed_at).toBeUndefined();
     expect(afterAFailed?.find((t) => t.id === 'tsk_opt_a')?.column_id).toBe('col_inbox');
-    expect(afterAFailed?.find((t) => t.id === 'tsk_opt_b')?.completed_at).toBe('2026-12-20T10:00:01Z');
+    expect(afterAFailed?.find((t) => t.id === 'tsk_opt_b')?.completed_at).toBe(
+      '2026-12-20T10:00:01Z',
+    );
     expect(afterAFailed?.find((t) => t.id === 'tsk_opt_b')?.column_id).toBe('col_done');
 
-    resolveB({ data: { ...tB, column_id: 'col_done', completed_at: '2026-12-20T10:00:01Z' }, response: { ok: true, status: 200 } });
-    resolveRep({ data: { ...tRepeat, due_date: '2026-12-27' }, response: { ok: true, status: 200 } });
+    resolveB({
+      data: { ...tB, column_id: 'col_done', completed_at: '2026-12-20T10:00:01Z' },
+      response: { ok: true, status: 200 },
+    });
+    resolveRep({
+      data: { ...tRepeat, due_date: '2026-12-27' },
+      response: { ok: true, status: 200 },
+    });
     await Promise.all([pB, pRep]);
 
     // executeTaskUncomplete updates optimistically and rolls back on error
@@ -1757,7 +1798,9 @@ describe('CalendarEventDetailPane cross-App flows (#1126)', () => {
       POST: jest.fn(async (_url: string, init?: { body?: Record<string, unknown> }) => {
         const body = init?.body ?? {};
         postBodies.push(body);
-        const follow = body.follow as { kind: 'event'; event_id: string; show_days_before?: number } | undefined;
+        const follow = body.follow as
+          | { kind: 'event'; event_id: string; show_days_before?: number }
+          | undefined;
         return {
           data: makeTask({
             id: `tsk_ev_${postBodies.length}`,

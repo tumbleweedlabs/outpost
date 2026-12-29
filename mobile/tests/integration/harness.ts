@@ -2091,7 +2091,10 @@ export async function assertSingleSmtpDelivery(
   if (expected.subject !== undefined) {
     assert.match(
       delivered.data,
-      new RegExp(`^Subject:\\s*${expected.subject.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\r?$`, 'm'),
+      new RegExp(
+        `^Subject:\\s*${expected.subject.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\r?$`,
+        'm',
+      ),
       `Expected delivered MIME message to include Subject "${expected.subject}", got:\n${delivered.data}`,
     );
   }

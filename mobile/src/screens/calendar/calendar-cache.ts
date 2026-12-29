@@ -5,10 +5,7 @@ import {
   type OutpostApiClient,
 } from '@outpost/api-client';
 
-import {
-  supportsCalendarOccurrenceBatch,
-  type CapabilitySource,
-} from '../../auth/capabilities';
+import { supportsCalendarOccurrenceBatch, type CapabilitySource } from '../../auth/capabilities';
 import { wallClockToInstant } from '../../calendar-primitives/timezone';
 import type { CalendarResource } from '../../calendar-primitives/types';
 import { addCivilDays, isValidCivilDate } from '../../calendar-primitives/wall-clock';
@@ -167,7 +164,12 @@ export async function writeCachedBirthdaysToDb(
             if (Array.isArray(stored)) {
               return stored;
             }
-            if (stored && typeof stored === 'object' && 'items' in stored && Array.isArray(stored.items)) {
+            if (
+              stored &&
+              typeof stored === 'object' &&
+              'items' in stored &&
+              Array.isArray(stored.items)
+            ) {
               return stored.items;
             }
             return [];
@@ -342,7 +344,12 @@ export async function readCachedCalendarsFromDb(
     if (Array.isArray(stored)) {
       return stored;
     }
-    if (stored && typeof stored === 'object' && 'calendars' in stored && Array.isArray(stored.calendars)) {
+    if (
+      stored &&
+      typeof stored === 'object' &&
+      'calendars' in stored &&
+      Array.isArray(stored.calendars)
+    ) {
       return stored.calendars;
     }
   }

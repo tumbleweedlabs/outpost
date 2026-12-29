@@ -78,7 +78,10 @@ function check(
   fallback: string,
 ): void {
   if (!result.response.ok) {
-    throw new NotesRequestError(result.response.status, notesProblemMessage(result.error, fallback));
+    throw new NotesRequestError(
+      result.response.status,
+      notesProblemMessage(result.error, fallback),
+    );
   }
 }
 
@@ -87,7 +90,9 @@ function check(
  * request fails for lack of a connection (and the queue is available).
  */
 /** A Note made on this device (`local_note_…`) is addressed by its local ID until its create lands. */
-function noteTarget(id: string): { readonly localNoteId: string } | { readonly serverNoteId: string } {
+function noteTarget(
+  id: string,
+): { readonly localNoteId: string } | { readonly serverNoteId: string } {
   return isLocalNoteId(id) ? { localNoteId: id } : { serverNoteId: id };
 }
 
@@ -224,7 +229,9 @@ export async function trashNotes(
       }
       const queued: { recordId: string; noteId: string }[] = [];
       for (const note of notes) {
-        const known = options.confirmedShares ? (options.cachedActiveShareCounts.get(note.id) ?? 0) : 0;
+        const known = options.confirmedShares
+          ? (options.cachedActiveShareCounts.get(note.id) ?? 0)
+          : 0;
         const record = await enqueueNoteDelete(ctx.queueEngine!, ctx.stagingStore!, {
           ...noteTarget(note.id),
           title: note.title,
@@ -264,7 +271,9 @@ export async function undoTrashNotes(
       // A delete being sent right now can't be pulled back: wait for it to land
       // (or fail) so Undo restores it from Trash rather than racing it.
       const snapshot = await waitForSettledRecords(engine, mine);
-      const waiting = new Set(snapshot.items.filter((item) => mine.has(item.id)).map((item) => item.id));
+      const waiting = new Set(
+        snapshot.items.filter((item) => mine.has(item.id)).map((item) => item.id),
+      );
       const sent: string[] = [];
       for (const entry of outcome.queued) {
         if (waiting.has(entry.recordId)) {
@@ -569,7 +578,9 @@ export async function renameNote(
           ...existing,
           title: outcome.title,
           name: noteFileNameFromTitle(outcome.title),
-          path: dir ? `${dir}/${noteFileNameFromTitle(outcome.title)}` : noteFileNameFromTitle(outcome.title),
+          path: dir
+            ? `${dir}/${noteFileNameFromTitle(outcome.title)}`
+            : noteFileNameFromTitle(outcome.title),
           relPath: relDir
             ? `${relDir}/${noteFileNameFromTitle(outcome.title)}`
             : noteFileNameFromTitle(outcome.title),
@@ -728,7 +739,9 @@ export async function tagNotes(
     }
     const apiClient = ctx.apiClient;
     try {
-      const current = await apiClient.GET('/api/v1/notes/{id}', { params: { path: { id: note.id } } });
+      const current = await apiClient.GET('/api/v1/notes/{id}', {
+        params: { path: { id: note.id } },
+      });
       check(current, 'Could not read the note.');
       const doc = current.data!;
       const etag = current.response.headers.get('ETag') ?? doc.etag;

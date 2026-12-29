@@ -3,10 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { openDurableDatabase } from './durable-db';
-import {
-  DEVICE_SETTING_KEYS,
-  createDeviceSettingsStore,
-} from './device-settings-store';
+import { DEVICE_SETTING_KEYS, createDeviceSettingsStore } from './device-settings-store';
 import { createNodeSqliteDriver } from './node-sqlite-adapter';
 
 describe('device settings store (durable.db, per signed-in scope)', () => {
@@ -57,9 +54,9 @@ describe('device settings store (durable.db, per signed-in scope)', () => {
         [DEVICE_SETTING_KEYS.allowCellularLargeTransfers, '"yes"', '2026-12-20T00:00:00.000Z'],
       );
       const settings = createDeviceSettingsStore({ durableStore: durable });
-      expect(await settings.getBoolean(DEVICE_SETTING_KEYS.allowCellularLargeTransfers, false)).toBe(
-        false,
-      );
+      expect(
+        await settings.getBoolean(DEVICE_SETTING_KEYS.allowCellularLargeTransfers, false),
+      ).toBe(false);
     } finally {
       await durable.close();
     }

@@ -12,27 +12,14 @@ import {
   X,
 } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { addCivilDays } from '@/calendar-primitives';
 import { openInAppLink } from '@/navigation';
 import type { TaskLinkInputPayload, TaskLinkKind } from '@/queue';
 import { useCalendarOccurrencesQuery } from '@/screens/calendar';
-import {
-  SingleLineSearchInput,
-  SwipeDismissSheet,
-  SwipeDismissSheetScrollView,
-} from '@/surfaces';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-} from '@/theme';
+import { SingleLineSearchInput, SwipeDismissSheet, SwipeDismissSheetScrollView } from '@/surfaces';
+import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
 import type { TaskWaitingContactCandidate } from './TaskWaitingOnPicker';
 import type { TaskLinkResource, TaskResource } from './types';
@@ -126,9 +113,7 @@ export function TaskLinkPicker({
   const [activeTab, setActiveTab] = useState<LinkPickerTab>('task');
   const [query, setQuery] = useState('');
   const trimmedQuery = query.trim();
-  const canQueryRemote = Boolean(
-    pickerOpen && !isOffline && apiClient && trimmedQuery.length > 0,
-  );
+  const canQueryRemote = Boolean(pickerOpen && !isOffline && apiClient && trimmedQuery.length > 0);
   const [remoteState, setRemoteState] = useState<{
     readonly queryKey: string;
     readonly items: readonly TaskLinkCandidate[];
@@ -146,8 +131,7 @@ export function TaskLinkPicker({
   const remoteError =
     remoteQueryKey && remoteState.queryKey === remoteQueryKey ? remoteState.error : null;
   const loadingRemote =
-    Boolean(remoteQueryKey) &&
-    (remoteState.queryKey !== remoteQueryKey || remoteState.loading);
+    Boolean(remoteQueryKey) && (remoteState.queryKey !== remoteQueryKey || remoteState.loading);
 
   const links = useMemo(() => task.links ?? [], [task.links]);
   const existingKeys = useMemo(
@@ -161,11 +145,7 @@ export function TaskLinkPicker({
     end: rangeEnd,
     timezone,
     enabled:
-      pickerOpen &&
-      activeTab === 'event' &&
-      !query.trim() &&
-      !isOffline &&
-      Boolean(apiClient),
+      pickerOpen && activeTab === 'event' && !query.trim() && !isOffline && Boolean(apiClient),
   });
 
   useEffect(() => {
@@ -180,7 +160,10 @@ export function TaskLinkPicker({
         let items: TaskLinkCandidate[] = [];
         let errorMessage: string | null = null;
         const extractSearchError = (
-          res: { readonly response?: { readonly ok?: boolean; readonly status?: number }; readonly error?: unknown },
+          res: {
+            readonly response?: { readonly ok?: boolean; readonly status?: number };
+            readonly error?: unknown;
+          },
           fallback: string,
         ): string | null => {
           if (res.response && !res.response.ok) {
@@ -232,10 +215,7 @@ export function TaskLinkPicker({
           items = (res.data?.items ?? []).map((item) => ({
             kind: 'contact' as const,
             targetId: item.id,
-            title:
-              item.name_highlight?.text?.trim() ||
-              item.emails?.[0] ||
-              'Unnamed contact',
+            title: item.name_highlight?.text?.trim() || item.emails?.[0] || 'Unnamed contact',
             subtitle: item.emails?.[0],
           }));
         } else if (activeTab === 'email') {
@@ -314,11 +294,7 @@ export function TaskLinkPicker({
     if (activeTab === 'task') {
       for (const t of knownTasks) {
         if (t.deleted_at || t.archived_at || t.id === task.id) continue;
-        if (
-          !q ||
-          t.title.toLowerCase().includes(q) ||
-          t.ref.toLowerCase().includes(q)
-        ) {
+        if (!q || t.title.toLowerCase().includes(q) || t.ref.toLowerCase().includes(q)) {
           push({
             kind: 'task',
             targetId: t.id,
@@ -438,9 +414,7 @@ export function TaskLinkPicker({
             ]}
           >
             <Plus size={12} color={colors.accentText} strokeWidth={2.2} />
-            <Text style={[typography.caption, { color: colors.accentText }]}>
-              Add link
-            </Text>
+            <Text style={[typography.caption, { color: colors.accentText }]}>Add link</Text>
           </Pressable>
         ) : null}
       </View>
@@ -464,12 +438,8 @@ export function TaskLinkPicker({
                   styles.chip,
                   {
                     borderRadius: chipRadius,
-                    borderColor: isDeleted
-                      ? colors.borderHairline
-                      : colors.borderStrong,
-                    backgroundColor: isDeleted
-                      ? colors.bgSubtle
-                      : colors.bgElevated,
+                    borderColor: isDeleted ? colors.borderHairline : colors.borderStrong,
+                    backgroundColor: isDeleted ? colors.bgSubtle : colors.bgElevated,
                     opacity: isDeleted ? 0.65 : 1,
                   },
                 ]}
@@ -500,19 +470,12 @@ export function TaskLinkPicker({
                     onPress={() => handlePressLinkChip(link)}
                     accessibilityRole="link"
                     accessibilityLabel={`Open linked ${link.kind}: ${displayLabel}`}
-                    style={({ pressed }) => [
-                      styles.chipBody,
-                      { opacity: pressed ? 0.7 : 1 },
-                    ]}
+                    style={({ pressed }) => [styles.chipBody, { opacity: pressed ? 0.7 : 1 }]}
                   >
                     {renderLinkIcon(link.kind, iconColor)}
                     <Text
                       numberOfLines={1}
-                      style={[
-                        typography.caption,
-                        styles.chipText,
-                        { color: colors.accentText },
-                      ]}
+                      style={[typography.caption, styles.chipText, { color: colors.accentText }]}
                     >
                       {displayLabel}
                     </Text>
@@ -536,9 +499,7 @@ export function TaskLinkPicker({
           })}
         </View>
       ) : (
-        <Text style={[typography.caption, { color: colors.textMuted }]}>
-          No linked items
-        </Text>
+        <Text style={[typography.caption, { color: colors.textMuted }]}>No linked items</Text>
       )}
 
       {/* + Add Link picker: swipe down, tap outside, or Back to close. */}
@@ -549,16 +510,9 @@ export function TaskLinkPicker({
         testID="task-link-picker"
         sheetTestID="task-link-picker-modal"
       >
-        <View
-          style={[styles.modalHeader, { borderBottomColor: colors.borderHairline }]}
-        >
+        <View style={[styles.modalHeader, { borderBottomColor: colors.borderHairline }]}>
           <Link2 size={16} color={colors.accentText} strokeWidth={2} />
-          <Text
-            style={[
-              typography.bodySemibold,
-              { color: colors.textPrimary, flex: 1 },
-            ]}
-          >
+          <Text style={[typography.bodySemibold, { color: colors.textPrimary, flex: 1 }]}>
             Add link
           </Text>
         </View>
@@ -578,12 +532,8 @@ export function TaskLinkPicker({
                   styles.tabPill,
                   {
                     borderRadius: chipRadius,
-                    borderColor: active
-                      ? colors.selectionBorder
-                      : colors.borderHairline,
-                    backgroundColor: active
-                      ? colors.selectionBg
-                      : colors.bgSubtle,
+                    borderColor: active ? colors.selectionBorder : colors.borderHairline,
+                    backgroundColor: active ? colors.selectionBg : colors.bgSubtle,
                   },
                 ]}
               >
@@ -675,17 +625,11 @@ export function TaskLinkPicker({
               >
                 {renderLinkIcon(cand.kind, colors.accentText, 15)}
                 <View style={styles.optionCopy}>
-                  <Text
-                    numberOfLines={1}
-                    style={[typography.body, { color: colors.textPrimary }]}
-                  >
+                  <Text numberOfLines={1} style={[typography.body, { color: colors.textPrimary }]}>
                     {cand.taskRef ? `${cand.taskRef} · ${cand.title}` : cand.title}
                   </Text>
                   {cand.subtitle ? (
-                    <Text
-                      numberOfLines={1}
-                      style={[typography.micro, { color: colors.textMuted }]}
-                    >
+                    <Text numberOfLines={1} style={[typography.micro, { color: colors.textMuted }]}>
                       {cand.subtitle}
                     </Text>
                   ) : null}
