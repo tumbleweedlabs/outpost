@@ -100,5 +100,8 @@ func TestMayHaveCalendarPart(t *testing.T) {
 		if got := mayHaveCalendarPart(tc.row); got != tc.want {
 			t.Errorf("%s: mayHaveCalendarPart = %v, want %v", tc.name, got, tc.want)
 		}
+		if detail := messageDetailFromRow(tc.row); detail.MayHaveInvitation != tc.want {
+			t.Errorf("%s: messageDetailFromRow().MayHaveInvitation = %v, want %v", tc.name, detail.MayHaveInvitation, tc.want)
+		}
 	}
 }
