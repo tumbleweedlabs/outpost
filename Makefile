@@ -190,7 +190,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet test-ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-lint ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version check-js-tool-versions test-check-js-tool-versions check-root-hygiene test-check-root-hygiene check-drive-packaging-pins test-drive-packaging-pins check-repo-contracts test-repo-contracts ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e lint-scripts test-lint-scripts lint-workflows preflight
+.PHONY: preflight-setup fmt lint ci-go ci-go-vet test-ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-lint ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version check-js-tool-versions test-check-js-tool-versions check-root-hygiene test-check-root-hygiene check-drive-packaging-pins test-drive-packaging-pins check-repo-contracts test-repo-contracts ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e lint-scripts test-lint-scripts lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -477,6 +477,20 @@ check-packaging:
 		bash scripts/test-docker.sh --compose dev && \
 		bash scripts/test-docker.sh --compose reference && \
 		bash scripts/test-docker-prebuilt.sh --platform "$$docker_platform" --compose both --skip-web-build
+
+# Formats Go (excluding generated sqlcgen and byte-exact testdata) and JS/TS/CSS
+# across web, all six shared packages, Outpost Drive tray UI/tests, and mobile
+# using root .oxfmtrc.json exclusions (keeping zero node_modules in drive/tray).
+fmt:
+	git ls-files -z '*.go' ':!internal/db/sqlcgen/**' ':!testdata/**' ':!**/testdata/**' | xargs -0 gofmt -s -w
+	npm --prefix web exec -- oxfmt --write web packages drive/tray
+	npm --prefix mobile exec -- oxfmt --write mobile
+
+# Runs all static lint checks across Go, web/shared/tray, mobile (Oxlint and
+# ESLint), tracked shell scripts, and GitHub Actions workflows.
+lint: ci-go-vet ci-contract-web-lint lint-scripts lint-workflows
+	npm --prefix mobile exec -- oxlint --type-aware --deny-warnings mobile
+	npm --prefix mobile run lint
 
 # Dynamically discovers every tracked .sh file and every tracked extensionless
 # sh/bash-shebang script across the repo and lints them with shellcheck -x.
