@@ -31,7 +31,7 @@ Canonical entry point for contributors and AI coding agents (`CLAUDE.md` is a sy
 - `make fmt` — Format Go (`gofmt -s`) and JS/TS/CSS (`oxfmt`) surfaces.
 - `make lint` — Run Go, JS/TS, repo-wide shell, and workflow linters.
 - `make pre-pr BASE=origin/main` — Surface-aware local pre-PR gate before opening a PR.
-- Configure git blame to skip bulk formatting commits once `.git-blame-ignore-revs` lands in the formatting rollout (once per checkout):
+- Configure git blame to skip bulk formatting commits listed in `.git-blame-ignore-revs` (once per checkout):
 
   ```sh
   git config blame.ignoreRevsFile .git-blame-ignore-revs

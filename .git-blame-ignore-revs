@@ -1,0 +1,12 @@
+# Bulk formatting commits excluded from GitHub web Blame and opted-in local `git blame`.
+# Configure once per checkout:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# PR 2a (#1591 / #1547): chore(format): gofmt -s across Go packages
+baddedbb52ddb6042e0b02a2a2a7c6620313cef7
+
+# PR 2b (#1592 / #1548): chore(format): format web, packages, and drive tray with oxfmt
+90f2efa1471c3973b27527dfb7874a6c140bb563
+
+# PR 2c (#1593 / #1549): chore(format): format mobile with oxfmt
+b7d0da9e1ef03e35d006cec04c67601cb3e7ded1
