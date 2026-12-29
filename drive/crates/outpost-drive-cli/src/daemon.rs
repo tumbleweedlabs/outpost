@@ -5306,7 +5306,10 @@ mod tests {
         let _ = daemon.set_sync_paused(false);
         daemon.handle_replay_busy_wake(&runtime, &busy_no_progress);
         assert!(daemon.busy_retry_wake.lock().unwrap().is_some());
-        daemon.handle_replay_busy_wake(&runtime, &outpost_drive_core::offline::ReplayReport::default());
+        daemon.handle_replay_busy_wake(
+            &runtime,
+            &outpost_drive_core::offline::ReplayReport::default(),
+        );
         assert_eq!(daemon.busy_retry_streak.load(Ordering::SeqCst), 0);
         assert!(daemon.busy_retry_wake.lock().unwrap().is_none());
     }

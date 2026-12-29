@@ -1379,12 +1379,17 @@ impl OfflineWriteEngine {
                     )
                     .await?;
                 }
-                Err(DriveError::NameConflict { message, .. }) => {
+                Err(DriveError::NameConflict {
+                    current_etag,
+                    message,
+                    ..
+                }) => {
                     let conflict = self
                         .hold_name_collision_conflict(
                             access_token,
                             op,
                             temp_id.as_deref(),
+                            current_etag.as_deref(),
                             &message,
                         )
                         .await?;
@@ -1501,9 +1506,19 @@ impl OfflineWriteEngine {
                     waited_job_id: None,
                 })
             }
-            Err(DriveError::NameConflict { message, .. }) => {
-                self.handle_create_name_collision(access_token, op, &staged_abs, &message)
-                    .await
+            Err(DriveError::NameConflict {
+                current_etag,
+                message,
+                ..
+            }) => {
+                self.handle_create_name_collision(
+                    access_token,
+                    op,
+                    &staged_abs,
+                    current_etag.as_deref(),
+                    &message,
+                )
+                .await
             }
             Err(DriveError::ItemNotFound { .. }) => {
                 // Parent folder was deleted remotely before this file could upload!
@@ -1789,12 +1804,17 @@ impl OfflineWriteEngine {
                             }
                         }
                     }
-                    Err(DriveError::NameConflict { message, .. }) => {
+                    Err(DriveError::NameConflict {
+                        current_etag,
+                        message,
+                        ..
+                    }) => {
                         let conflict = self
                             .hold_name_collision_conflict(
                                 access_token,
                                 op,
                                 Some(&item_id),
+                                current_etag.as_deref(),
                                 &message,
                             )
                             .await?;
@@ -1926,12 +1946,17 @@ impl OfflineWriteEngine {
                             }
                         }
                     }
-                    Err(DriveError::NameConflict { message, .. }) => {
+                    Err(DriveError::NameConflict {
+                        current_etag,
+                        message,
+                        ..
+                    }) => {
                         let conflict = self
                             .hold_name_collision_conflict(
                                 access_token,
                                 op,
                                 Some(&item_id),
+                                current_etag.as_deref(),
                                 &message,
                             )
                             .await?;
@@ -2350,6 +2375,7 @@ impl OfflineWriteEngine {
                                             access_token,
                                             op,
                                             Some(&item_id),
+                                            colliding.write_etag.as_deref(),
                                             &err_text,
                                         )
                                         .await?;
@@ -2464,7 +2490,8 @@ impl OfflineWriteEngine {
                 // Requires the target item/folder itself to sit under the destination
                 // parent (never partial child moves).
                 if let Some(live) = live_item {
-                    let expected_parent = normalize_optional_id(op.destination_parent_id.as_deref());
+                    let expected_parent =
+                        normalize_optional_id(op.destination_parent_id.as_deref());
                     let live_parent = normalize_optional_id(Some(live.parent_id.as_str()));
                     let applied = live.id == item_id && live_parent == expected_parent;
                     if applied {
@@ -3251,10 +3278,14 @@ impl OfflineWriteEngine {
 
         if server_sha_downloaded.eq_ignore_ascii_case(&local_sha256) {
             let _ = self.remove_durable_rel_file(&server_rel);
+            let mut healed_item = server_item;
+            if healed_item.content_sha256.is_none() {
+                healed_item.content_sha256 = Some(server_sha_downloaded);
+            }
             return Ok(EditConflictDecision::Outcome(
                 self.complete_identical_edit_self_heal(
                     &op,
-                    &server_item,
+                    &healed_item,
                     old_expected_etag,
                     staged_abs,
                     "identical_bytes",
@@ -3341,6 +3372,7 @@ impl OfflineWriteEngine {
         access_token: &str,
         mut op: PendingChangeRecord,
         staged_abs: &Path,
+        fallback_etag: Option<&str>,
         message: &str,
     ) -> Result<ReplayStepOutcome> {
         let target_path = op
@@ -3382,9 +3414,13 @@ impl OfflineWriteEngine {
                     .await?;
                 if dl_sha.eq_ignore_ascii_case(&local_sha256) {
                     let _ = self.remove_durable_rel_file(&rel);
+                    let mut healed_item = server_item.clone();
+                    if healed_item.content_sha256.is_none() {
+                        healed_item.content_sha256 = Some(dl_sha);
+                    }
                     return self.complete_create_collision_self_heal(
                         &op,
-                        server_item,
+                        &healed_item,
                         staged_abs,
                         "identical_bytes",
                     );
@@ -3408,7 +3444,14 @@ impl OfflineWriteEngine {
                 .as_ref()
                 .and_then(|i| i.modified_at.as_deref())
                 .and_then(parse_rfc3339_unix_secs),
-            server_write_etag: existing_server.as_ref().and_then(|i| i.write_etag.clone()),
+            // Preserve the colliding item's strong ETag returned directly by Outpost's
+            // `409 already_exists` payload/ETag header if the follow-up recursive listing
+            // did not locate the colliding entry; KeepMine still pins `If-Match` strictly
+            // to this exact ETag so it can never overwrite an unseen newer version.
+            server_write_etag: existing_server
+                .as_ref()
+                .and_then(|i| i.write_etag.clone())
+                .or_else(|| fallback_etag.map(str::to_string)),
             server_content_sha256: existing_server
                 .as_ref()
                 .and_then(|i| i.content_sha256.clone())
@@ -3618,6 +3661,7 @@ impl OfflineWriteEngine {
         access_token: &str,
         mut op: PendingChangeRecord,
         local_item_id: Option<&str>,
+        fallback_etag: Option<&str>,
         message: &str,
     ) -> Result<ConflictRecord> {
         let target_path = op
@@ -3659,7 +3703,14 @@ impl OfflineWriteEngine {
                 .as_ref()
                 .and_then(|i| i.modified_at.as_deref())
                 .and_then(parse_rfc3339_unix_secs),
-            server_write_etag: existing_server.as_ref().and_then(|i| i.write_etag.clone()),
+            // Preserve the colliding item's strong ETag returned directly by Outpost's
+            // `409 already_exists` payload/ETag header if the follow-up recursive listing
+            // did not locate the colliding entry; KeepMine still pins `If-Match` strictly
+            // to this exact ETag so it can never overwrite an unseen newer version.
+            server_write_etag: existing_server
+                .as_ref()
+                .and_then(|i| i.write_etag.clone())
+                .or_else(|| fallback_etag.map(str::to_string)),
             server_content_sha256: existing_server
                 .as_ref()
                 .and_then(|i| i.content_sha256.clone())
@@ -4295,10 +4346,20 @@ impl OfflineWriteEngine {
                             .to_string(),
                     ));
                 }
-                Err(DriveError::VersionConflict { message, .. }) => {
+                Err(DriveError::VersionConflict {
+                    current_etag,
+                    message,
+                    ..
+                }) => {
                     self.cleanup_conflict_artifacts(conflict)?;
                     match self
-                        .handle_create_name_collision(access_token, op, &staged_abs, &message)
+                        .handle_create_name_collision(
+                            access_token,
+                            op,
+                            &staged_abs,
+                            current_etag.as_deref(),
+                            &message,
+                        )
                         .await?
                     {
                         ReplayStepOutcome::HeldConflict { conflict: c, .. } => {
@@ -8287,17 +8348,34 @@ mod tests {
         assert_eq!(rep1.skipped_busy[0].0, op_a1.id);
 
         // op_a1 remains queued with the exact same Idempotency-Key and zero conflicts!
-        let a1_after_pass1 = engine.storage().get_pending_change(&op_a1.id).unwrap().unwrap();
+        let a1_after_pass1 = engine
+            .storage()
+            .get_pending_change(&op_a1.id)
+            .unwrap()
+            .unwrap();
         assert_eq!(a1_after_pass1.state, STATE_QUEUED);
-        assert_eq!(a1_after_pass1.idempotency_key.as_deref(), Some(orig_a1_key.as_str()));
-        assert!(engine.storage().get_pending_change(&op_a2.id).unwrap().is_some());
-        assert!(engine.storage().get_pending_change(&op_a3.id).unwrap().is_some());
+        assert_eq!(
+            a1_after_pass1.idempotency_key.as_deref(),
+            Some(orig_a1_key.as_str())
+        );
+        assert!(engine
+            .storage()
+            .get_pending_change(&op_a2.id)
+            .unwrap()
+            .is_some());
+        assert!(engine
+            .storage()
+            .get_pending_change(&op_a3.id)
+            .unwrap()
+            .is_some());
         assert!(engine.list_conflicts().unwrap().is_empty());
 
         // Dependents op_a2 (transfer) and op_a3 (trash) must NOT have been sent during Pass 1!
         {
             let reqs = recorded.lock().unwrap();
-            assert!(!reqs.iter().any(|r| r.path == "/api/v1/drive/items/transfer"));
+            assert!(!reqs
+                .iter()
+                .any(|r| r.path == "/api/v1/drive/items/transfer"));
             assert!(!reqs.iter().any(|r| r.path == "/api/v1/drive/trash"));
         }
 
@@ -8320,14 +8398,21 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(a1_requests.len(), 2);
-        assert_eq!(a1_requests[0].header("idempotency-key"), Some(orig_a1_key.as_str()));
-        assert_eq!(a1_requests[1].header("idempotency-key"), Some(orig_a1_key.as_str()));
+        assert_eq!(
+            a1_requests[0].header("idempotency-key"),
+            Some(orig_a1_key.as_str())
+        );
+        assert_eq!(
+            a1_requests[1].header("idempotency-key"),
+            Some(orig_a1_key.as_str())
+        );
 
         server_task.abort();
     }
 
     #[tokio::test]
-    async fn storage_job_conflict_during_tus_upload_preserves_session_and_skips_only_busy_subtree() {
+    async fn storage_job_conflict_during_tus_upload_preserves_session_and_skips_only_busy_subtree()
+    {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let busy_patch = Arc::new(AtomicBool::new(true));
@@ -8393,7 +8478,9 @@ mod tests {
             ..ReplayConfig::default()
         });
 
-        let tus_op = engine.queue_create_file(None, "big.bin", b"01234567").unwrap();
+        let tus_op = engine
+            .queue_create_file(None, "big.bin", b"01234567")
+            .unwrap();
         let orig_key = tus_op.idempotency_key.clone().unwrap();
         let folder_op = engine.queue_create_folder(None, "Independent").unwrap();
 
@@ -8408,10 +8495,17 @@ mod tests {
             ReplayStepOutcome::Completed { op_id, .. } if op_id == &folder_op.id
         ));
 
-        let persisted = engine.storage().get_pending_change(&tus_op.id).unwrap().unwrap();
+        let persisted = engine
+            .storage()
+            .get_pending_change(&tus_op.id)
+            .unwrap()
+            .unwrap();
         assert_eq!(persisted.state, STATE_QUEUED);
         assert_eq!(persisted.tus_upload_id.as_deref(), Some("upl_busy"));
-        assert_eq!(persisted.idempotency_key.as_deref(), Some(orig_key.as_str()));
+        assert_eq!(
+            persisted.idempotency_key.as_deref(),
+            Some(orig_key.as_str())
+        );
 
         busy_patch.store(false, Ordering::SeqCst);
         let rep2 = engine.replay_all("tok").await.unwrap();
@@ -8434,10 +8528,22 @@ mod tests {
     #[tokio::test]
     async fn transient_401_429_5xx_and_network_errors_still_abort_replay_all_pass() {
         for (status, body) in [
-            ("401 Unauthorized", r#"{"code":"unauthenticated","detail":"expired"}"#),
-            ("429 Too Many Requests", r#"{"code":"rate_limited","detail":"slow down"}"#),
-            ("500 Internal Server Error", r#"{"code":"internal","detail":"boom"}"#),
-            ("503 Service Unavailable", r#"{"code":"service_unavailable","detail":"down"}"#),
+            (
+                "401 Unauthorized",
+                r#"{"code":"unauthenticated","detail":"expired"}"#,
+            ),
+            (
+                "429 Too Many Requests",
+                r#"{"code":"rate_limited","detail":"slow down"}"#,
+            ),
+            (
+                "500 Internal Server Error",
+                r#"{"code":"internal","detail":"boom"}"#,
+            ),
+            (
+                "503 Service Unavailable",
+                r#"{"code":"service_unavailable","detail":"down"}"#,
+            ),
         ] {
             let status_s = status.to_string();
             let body_s = body.to_string();
@@ -8477,10 +8583,18 @@ mod tests {
                 "expected pass abort on {status}"
             );
             assert!(rep.skipped_busy.is_empty());
-            assert!(rep.completed.is_empty(), "unrelated op_b must NOT run after {status}");
+            assert!(
+                rep.completed.is_empty(),
+                "unrelated op_b must NOT run after {status}"
+            );
             assert!(rep.failed.is_empty());
             assert_eq!(
-                engine.storage().get_pending_change(&op_a.id).unwrap().unwrap().state,
+                engine
+                    .storage()
+                    .get_pending_change(&op_a.id)
+                    .unwrap()
+                    .unwrap()
+                    .state,
                 STATE_QUEUED
             );
             assert!(!recorded
@@ -8524,7 +8638,12 @@ mod tests {
             assert!(rep.completed.is_empty());
             assert!(rep.failed.is_empty());
             assert_eq!(
-                engine.storage().get_pending_change(&op_a.id).unwrap().unwrap().state,
+                engine
+                    .storage()
+                    .get_pending_change(&op_a.id)
+                    .unwrap()
+                    .unwrap()
+                    .state,
                 STATE_QUEUED
             );
         }
@@ -8640,7 +8759,9 @@ mod tests {
             storage_busy_retry_delay: Duration::ZERO,
             ..ReplayConfig::default()
         });
-        let _op = engine.queue_create_file(None, "fresh.txt", b"hello").unwrap();
+        let _op = engine
+            .queue_create_file(None, "fresh.txt", b"hello")
+            .unwrap();
 
         let outcome = engine.replay_next("tok").await.unwrap();
         assert!(matches!(
@@ -9000,7 +9121,11 @@ mod tests {
                 .parent_id,
             "fld_dest"
         );
-        assert!(engine.storage().get_remote_item("fld_trash").unwrap().is_none());
+        assert!(engine
+            .storage()
+            .get_remote_item("fld_trash")
+            .unwrap()
+            .is_none());
 
         server_task.abort();
     }
@@ -9011,10 +9136,22 @@ mod tests {
         //    and malformed/missing-count 2xx): NEVER send POST /api/v1/drive/trash, park ONLY the
         //    Trash op failed, and let unrelated subtrees finish in the same pass!
         let park_failed_cases: &[(&str, &str, &str)] = &[
-            ("403 Forbidden", "application/problem+json", r#"{"code":"sharing_paused","detail":"paused"}"#),
-            ("405 Method Not Allowed", "application/problem+json", r#"{"code":"method_not_allowed"}"#),
+            (
+                "403 Forbidden",
+                "application/problem+json",
+                r#"{"code":"sharing_paused","detail":"paused"}"#,
+            ),
+            (
+                "405 Method Not Allowed",
+                "application/problem+json",
+                r#"{"code":"method_not_allowed"}"#,
+            ),
             ("410 Gone", "application/problem+json", r#"{"code":"gone"}"#),
-            ("501 Not Implemented", "application/problem+json", r#"{"code":"not_implemented"}"#),
+            (
+                "501 Not Implemented",
+                "application/problem+json",
+                r#"{"code":"not_implemented"}"#,
+            ),
             ("200 OK", "application/json", "not-valid-json"),
             ("200 OK", "application/json", "{}"),
             ("200 OK", "application/json", r#"{"affected_item_count":0}"#),
@@ -9059,17 +9196,30 @@ mod tests {
             );
             assert_eq!(rep.failed.len(), 1, "case {status} ({body})");
             assert_eq!(rep.failed[0].0, op_trash.id);
-            assert_eq!(rep.completed.len(), 1, "unrelated op must complete for {status} ({body})");
+            assert_eq!(
+                rep.completed.len(),
+                1,
+                "unrelated op must complete for {status} ({body})"
+            );
             assert!(matches!(
                 &rep.completed[0],
                 ReplayStepOutcome::Completed { op_id, .. } if op_id == &op_other.id
             ));
             assert_eq!(
-                engine.storage().get_pending_change(&op_trash.id).unwrap().unwrap().state,
+                engine
+                    .storage()
+                    .get_pending_change(&op_trash.id)
+                    .unwrap()
+                    .unwrap()
+                    .state,
                 STATE_FAILED
             );
             assert!(
-                !recorded.lock().unwrap().iter().any(|r| r.path == "/api/v1/drive/trash"),
+                !recorded
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.path == "/api/v1/drive/trash"),
                 "POST /api/v1/drive/trash must NEVER be sent for {status} ({body})"
             );
             server_task.abort();
@@ -9079,9 +9229,15 @@ mod tests {
         //    keep Trash op queued, and stop the pass so unrelated ops do NOT run!
         for &(status, body) in &[
             ("401 Unauthorized", r#"{"code":"unauthenticated"}"#),
-            ("429 Too Many Requests", r#"{"code":"rate_limited","retry_after_seconds":5}"#),
+            (
+                "429 Too Many Requests",
+                r#"{"code":"rate_limited","retry_after_seconds":5}"#,
+            ),
             ("500 Internal Server Error", r#"{"code":"internal"}"#),
-            ("503 Service Unavailable", r#"{"code":"service_unavailable"}"#),
+            (
+                "503 Service Unavailable",
+                r#"{"code":"service_unavailable"}"#,
+            ),
         ] {
             let status_s = status.to_string();
             let body_s = body.to_string();
@@ -9090,7 +9246,10 @@ mod tests {
                     ("POST", "/api/v1/drive/trash/impact") => {
                         ScriptedHttpResponse::problem(&status_s, body_s.clone())
                     }
-                    _ => ScriptedHttpResponse::problem("500 Internal Server Error", r#"{"code":"unexpected"}"#),
+                    _ => ScriptedHttpResponse::problem(
+                        "500 Internal Server Error",
+                        r#"{"code":"unexpected"}"#,
+                    ),
                 }
             })
             .await;
@@ -9115,7 +9274,12 @@ mod tests {
             assert!(rep.completed.is_empty());
             assert!(rep.failed.is_empty());
             assert_eq!(
-                engine.storage().get_pending_change(&op_trash.id).unwrap().unwrap().state,
+                engine
+                    .storage()
+                    .get_pending_change(&op_trash.id)
+                    .unwrap()
+                    .unwrap()
+                    .state,
                 STATE_QUEUED
             );
             assert!(!recorded
@@ -9168,7 +9332,12 @@ mod tests {
             assert_eq!(rep.failed[0].0, op_trash.id);
             assert_eq!(rep.completed.len(), 1);
             assert_eq!(
-                engine.storage().get_pending_change(&op_trash.id).unwrap().unwrap().state,
+                engine
+                    .storage()
+                    .get_pending_change(&op_trash.id)
+                    .unwrap()
+                    .unwrap()
+                    .state,
                 STATE_FAILED
             );
             assert!(engine.storage().get_remote_item("itm_t").unwrap().is_some());
@@ -9195,7 +9364,10 @@ mod tests {
                     ("GET", p) if p.starts_with("/api/v1/drive/items/itm_t") => {
                         ScriptedHttpResponse::problem(&get_status_s, get_body_s.clone())
                     }
-                    _ => ScriptedHttpResponse::problem("500 Internal Server Error", r#"{"code":"unexpected"}"#),
+                    _ => ScriptedHttpResponse::problem(
+                        "500 Internal Server Error",
+                        r#"{"code":"unexpected"}"#,
+                    ),
                 }
             })
             .await;
@@ -9227,8 +9399,8 @@ mod tests {
 
         //    (c) live GET fails with transient 503 -> retains queued Trash and stops pass!
         {
-            let (base_url, recorded, server_task) = spawn_routed_http_server(|req| {
-                match (req.method.as_str(), req.path.as_str()) {
+            let (base_url, recorded, server_task) =
+                spawn_routed_http_server(|req| match (req.method.as_str(), req.path.as_str()) {
                     ("POST", "/api/v1/drive/trash/impact") => {
                         ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
                     }
@@ -9238,10 +9410,12 @@ mod tests {
                             r#"{"code":"service_unavailable"}"#,
                         )
                     }
-                    _ => ScriptedHttpResponse::problem("500 Internal Server Error", r#"{"code":"unexpected"}"#),
-                }
-            })
-            .await;
+                    _ => ScriptedHttpResponse::problem(
+                        "500 Internal Server Error",
+                        r#"{"code":"unexpected"}"#,
+                    ),
+                })
+                .await;
 
             let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
             engine.set_config(ReplayConfig {
@@ -9260,7 +9434,12 @@ mod tests {
             assert!(rep.completed.is_empty());
             assert!(rep.failed.is_empty());
             assert_eq!(
-                engine.storage().get_pending_change(&op_trash.id).unwrap().unwrap().state,
+                engine
+                    .storage()
+                    .get_pending_change(&op_trash.id)
+                    .unwrap()
+                    .unwrap()
+                    .state,
                 STATE_QUEUED
             );
             assert!(!recorded
@@ -9314,7 +9493,12 @@ mod tests {
             assert_eq!(rep.failed[0].0, op_trash.id);
             assert_eq!(rep.completed.len(), 1);
             assert_eq!(
-                engine.storage().get_pending_change(&op_trash.id).unwrap().unwrap().state,
+                engine
+                    .storage()
+                    .get_pending_change(&op_trash.id)
+                    .unwrap()
+                    .unwrap()
+                    .state,
                 STATE_FAILED
             );
             assert!(
@@ -9353,9 +9537,73 @@ mod tests {
             assert!(rep.completed.is_empty());
             assert!(rep.failed.is_empty());
             assert_eq!(
-                engine.storage().get_pending_change(&op_trash.id).unwrap().unwrap().state,
+                engine
+                    .storage()
+                    .get_pending_change(&op_trash.id)
+                    .unwrap()
+                    .unwrap()
+                    .state,
                 STATE_QUEUED
             );
         }
+    }
+
+    #[tokio::test]
+    async fn create_name_collision_preserves_409_etag_when_listing_omits_colliding_item() {
+        let (base_url, _recorded, server_task) = spawn_routed_http_server(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", p) if p.starts_with("/api/v1/drive/items/upload") => {
+                    ScriptedHttpResponse {
+                        status: "409 Conflict".to_string(),
+                        headers: vec![
+                            ("Content-Type".to_string(), "application/problem+json".to_string()),
+                            ("ETag".to_string(), "\"v1:existing-409\"".to_string()),
+                        ],
+                        body: br#"{"code":"already_exists","existing_name":"dup.txt","etag":"\"v1:existing-409\"","detail":"already exists"}"#
+                            .to_vec(),
+                    }
+                }
+                ("GET", p) if p.starts_with("/api/v1/drive/items") => ScriptedHttpResponse {
+                    status: "200 OK".to_string(),
+                    headers: vec![
+                        ("Content-Type".to_string(), "application/json".to_string()),
+                        ("X-Outpost-Latest-Seq".to_string(), "1".to_string()),
+                    ],
+                    body: br#"{"items":[],"breadcrumbs":[],"next_cursor":"","has_more":false}"#
+                        .to_vec(),
+                },
+                _ => ScriptedHttpResponse::problem(
+                    "500 Internal Server Error",
+                    r#"{"code":"unexpected"}"#,
+                ),
+            }
+        })
+        .await;
+
+        let (_tmp, engine) = make_engine(&base_url, 1_797_984_000);
+        let op = engine
+            .queue_create_file(None, "dup.txt", b"local bytes")
+            .unwrap();
+
+        let report = engine.replay_all("tok").await.unwrap();
+        assert_eq!(report.conflicts_held.len(), 1);
+        assert_eq!(
+            report.conflicts_held[0].reason,
+            CONFLICT_REASON_NAME_COLLISION
+        );
+        assert_eq!(
+            report.conflicts_held[0].server_write_etag.as_deref(),
+            Some("\"v1:existing-409\"")
+        );
+        assert_eq!(
+            engine
+                .storage()
+                .get_pending_change(&op.id)
+                .unwrap()
+                .unwrap()
+                .state,
+            STATE_CONFLICT
+        );
+        server_task.abort();
     }
 }
