@@ -467,6 +467,7 @@ func lookupMessagesForBIMI(
 	for _, mid := range msgIDs {
 		args = append(args, mid)
 	}
+	//nolint:gosec // placeholders contains only static "?" tokens; all values are bound via args.
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id, from_address, auth_dmarc_pass, auth_bimi_selector
 FROM mail_messages
@@ -506,6 +507,7 @@ func lookupAllowedRemoteSenders(
 	for _, addr := range addresses {
 		args = append(args, addr)
 	}
+	//nolint:gosec // placeholders contains only static "?" tokens; all values are bound via args.
 	rows, err := tx.QueryContext(ctx,
 		`SELECT address
 FROM mail_remote_image_senders

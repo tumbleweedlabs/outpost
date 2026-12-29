@@ -70,12 +70,12 @@ func registerDriveTUS(root chi.Router, api huma.API, deps Dependencies) {
 		}
 		svc, principal, err := driveRequest(ctx, deps)
 		if err != nil {
-			WriteProblem(w, r, err.(*Problem))
+			WriteProblem(w, r, problemFromError(err))
 			return
 		}
 		accounts, _, err := accountService(ctx, deps)
 		if err != nil {
-			WriteProblem(w, r, err.(*Problem))
+			WriteProblem(w, r, problemFromError(err))
 			return
 		}
 		length, ok := parseNonNegativeIntHeader(r.Header.Values("Upload-Length"))
@@ -191,7 +191,7 @@ func registerDriveTUS(root chi.Router, api huma.API, deps Dependencies) {
 		w.Header().Set("Cache-Control", "no-store")
 		svc, principal, err := driveRequest(ctx, deps)
 		if err != nil {
-			w.WriteHeader(err.(*Problem).Status)
+			w.WriteHeader(problemFromError(err).Status)
 			return
 		}
 		session, err := svc.GetTUSUpload(ctx, principal.WorkspaceID, chi.URLParam(r, "id"))
@@ -221,12 +221,12 @@ func registerDriveTUS(root chi.Router, api huma.API, deps Dependencies) {
 		}
 		svc, principal, err := driveRequest(ctx, deps)
 		if err != nil {
-			WriteProblem(w, r, err.(*Problem))
+			WriteProblem(w, r, problemFromError(err))
 			return
 		}
 		accounts, _, err := accountService(ctx, deps)
 		if err != nil {
-			WriteProblem(w, r, err.(*Problem))
+			WriteProblem(w, r, problemFromError(err))
 			return
 		}
 		if media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); media != tusPatchContentType {
@@ -275,12 +275,12 @@ func registerDriveTUS(root chi.Router, api huma.API, deps Dependencies) {
 		w.Header().Set("Tus-Resumable", tusResumableVersion)
 		svc, principal, err := driveRequest(ctx, deps)
 		if err != nil {
-			WriteProblem(w, r, err.(*Problem))
+			WriteProblem(w, r, problemFromError(err))
 			return
 		}
 		accounts, _, err := accountService(ctx, deps)
 		if err != nil {
-			WriteProblem(w, r, err.(*Problem))
+			WriteProblem(w, r, problemFromError(err))
 			return
 		}
 		err = svc.CancelTUSUpload(ctx, principal.WorkspaceID, chi.URLParam(r, "id"), func(ctx context.Context, q *sqlcgen.Queries) error {

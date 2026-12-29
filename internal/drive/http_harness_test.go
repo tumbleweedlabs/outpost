@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/drive"
-	"github.com/tumbleweedlabs/outpost/internal/fts"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
@@ -406,15 +405,6 @@ func defaultNoteFolder(t testing.TB, ti *testutil.TestInstance, cookie *http.Coo
 		t.Fatal("expected default Notes folder to be registered for provisioned Workspace")
 	}
 	return list.Items[0]
-}
-
-func highlighted(h fts.HighlightedText) []string {
-	runes := []rune(h.Text)
-	out := []string{}
-	for _, s := range h.Spans {
-		out = append(out, string(runes[s.Start:s.End]))
-	}
-	return out
 }
 
 func attachWorkspaceS3(t testing.TB, ti *testutil.TestInstance, adminCookie *http.Cookie, userID string, s3 *fakes3.Server, bucket, prefix string, readOnly ...bool) drive.WorkspaceStorage {

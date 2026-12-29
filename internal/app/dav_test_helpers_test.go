@@ -20,13 +20,6 @@ import (
 const (
 	davSetupPath = "/api/v1/me/dav"
 
-	davSyncProps = `<D:prop><D:getcontenttype/><D:getetag/></D:prop>`
-	davFixtureNS = ` xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"`
-
-	cardFixtureNS = ` xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav" xmlns:CS="http://calendarserver.org/ns/"`
-	cardSyncProps = `<D:prop><D:getetag/><D:getcontenttype/></D:prop>`
-	cardDataProps = `<D:prop><D:getetag/><C:address-data/></D:prop>`
-
 	appleAda = "BEGIN:VCARD\r\nVERSION:3.0\r\nPRODID:-//Apple Inc.//iOS 18.1//EN\r\nN:Lovelace;Ada;;;\r\nFN:Ada Lovelace\r\n" +
 		"ORG:Analytical Engines;\r\nitem1.EMAIL;type=INTERNET;type=pref:ada@example.test\r\nitem1.X-ABLABEL:_$!<Other>!$_\r\n" +
 		"item2.TEL;type=pref:+1 555 0100\r\nitem2.X-ABLABEL:Lab line\r\nX-ABShowAs:PERSON\r\n" +
@@ -141,17 +134,6 @@ type davFixtureResponse struct {
 	} `xml:"DAV: propstat"`
 }
 
-func (r davFixtureResponse) props(t *testing.T) davFixtureProperties {
-	t.Helper()
-	for _, stat := range r.PropStats {
-		if stat.Status == "HTTP/1.1 200 OK" {
-			return stat.Prop
-		}
-	}
-	t.Fatalf("no successful props on %+v", r)
-	return davFixtureProperties{}
-}
-
 type davFixtureMultistatus struct {
 	XMLName   xml.Name             `xml:"DAV: multistatus"`
 	Responses []davFixtureResponse `xml:"DAV: response"`
@@ -165,32 +147,6 @@ func readDAVMultistatus(t *testing.T, body string) davFixtureMultistatus {
 		t.Fatalf("invalid multistatus: %v\n%s", err, body)
 	}
 	return result
-}
-
-func syncDAVReport(token, more string) string {
-	return `<D:sync-collection` + davFixtureNS + `><D:sync-token>` + token + `</D:sync-token><D:sync-level>1</D:sync-level>` + davSyncProps + more + `</D:sync-collection>`
-}
-
-func (c davFixtureClient) sync(t *testing.T, collection, token, more string) davFixtureMultistatus {
-	t.Helper()
-	_, raw := c.call(t, "REPORT", collection, syncDAVReport(token, more), nil, 207)
-	result := readDAVMultistatus(t, raw)
-	if result.Token == "" {
-		t.Fatalf("missing sync token: %s", raw)
-	}
-	return result
-}
-
-func (c davFixtureClient) collection(t *testing.T, href string) davFixtureProperties {
-	t.Helper()
-	_, raw := c.call(t, "PROPFIND", href,
-		`<D:propfind`+davFixtureNS+` xmlns:CS="http://calendarserver.org/ns/" xmlns:A="http://apple.com/ns/ical/"><D:prop><D:sync-token/><CS:getctag/><A:calendar-color/><A:calendar-order/><D:displayname/><D:getetag/></D:prop></D:propfind>`,
-		map[string]string{"Depth": "0"}, 207)
-	out := readDAVMultistatus(t, raw)
-	if len(out.Responses) != 1 || out.Responses[0].Href != href {
-		t.Fatalf("expected properties for %s: %s", href, raw)
-	}
-	return out.Responses[0].props(t)
 }
 
 type cardDAVClient struct {
@@ -212,85 +168,6 @@ func (c cardDAVClient) put(t *testing.T, path, card string, headers map[string]s
 	}
 	resp, _ := c.call(t, http.MethodPut, path, card, all, want)
 	return resp
-}
-
-type cardFixtureProperties struct {
-	ETag      string `xml:"DAV: getetag"`
-	Content   string `xml:"DAV: getcontenttype"`
-	Card      string `xml:"urn:ietf:params:xml:ns:carddav address-data"`
-	SyncToken string `xml:"DAV: sync-token"`
-	CTag      string `xml:"http://calendarserver.org/ns/ getctag"`
-	Name      string `xml:"DAV: displayname"`
-}
-
-type cardFixtureResponse struct {
-	Href      string `xml:"DAV: href"`
-	Status    string `xml:"DAV: status"`
-	PropStats []struct {
-		Status string                `xml:"DAV: status"`
-		Prop   cardFixtureProperties `xml:"DAV: prop"`
-	} `xml:"DAV: propstat"`
-}
-
-func (r cardFixtureResponse) props(t *testing.T) cardFixtureProperties {
-	t.Helper()
-	for _, stat := range r.PropStats {
-		if stat.Status == "HTTP/1.1 200 OK" {
-			return stat.Prop
-		}
-	}
-	t.Fatalf("no successful props on %+v", r)
-	return cardFixtureProperties{}
-}
-
-type cardFixtureMultistatus struct {
-	XMLName   xml.Name              `xml:"DAV: multistatus"`
-	Responses []cardFixtureResponse `xml:"DAV: response"`
-	Token     string                `xml:"DAV: sync-token"`
-}
-
-func readCardMultistatus(t *testing.T, body string) cardFixtureMultistatus {
-	t.Helper()
-	var result cardFixtureMultistatus
-	if err := xml.Unmarshal([]byte(body), &result); err != nil {
-		t.Fatalf("invalid multistatus: %v\n%s", err, body)
-	}
-	return result
-}
-
-func cardSyncReport(token, props, more string) string {
-	return `<D:sync-collection` + cardFixtureNS + `><D:sync-token>` + token + `</D:sync-token><D:sync-level>1</D:sync-level>` + props + more + `</D:sync-collection>`
-}
-
-func (c cardDAVClient) sync(t *testing.T, book, token, more string) cardFixtureMultistatus {
-	t.Helper()
-	_, raw := c.call(t, "REPORT", book, cardSyncReport(token, cardSyncProps, more), nil, 207)
-	result := readCardMultistatus(t, raw)
-	if result.Token == "" {
-		t.Fatalf("missing sync token: %s", raw)
-	}
-	return result
-}
-
-func (c cardDAVClient) collection(t *testing.T, href string) cardFixtureProperties {
-	t.Helper()
-	_, raw := c.call(t, "PROPFIND", href, `<D:propfind`+cardFixtureNS+`><D:prop><D:resourcetype/><D:getetag/><CS:getctag/><D:sync-token/><D:displayname/></D:prop></D:propfind>`,
-		map[string]string{"Depth": "0"}, 207)
-	out := readCardMultistatus(t, raw)
-	if len(out.Responses) != 1 || out.Responses[0].Href != href {
-		t.Fatalf("expected properties for %s: %s", href, raw)
-	}
-	return out.Responses[0].props(t)
-}
-
-func (c cardDAVClient) query(t *testing.T, path, filter, more string, want int) (cardFixtureMultistatus, string) {
-	t.Helper()
-	_, raw := c.call(t, "REPORT", path, `<C:addressbook-query`+cardFixtureNS+`>`+cardDataProps+filter+more+`</C:addressbook-query>`,
-		map[string]string{"Depth": "1"}, want)
-	if want != 207 {
-		return cardFixtureMultistatus{}, raw
-	}
-	return readCardMultistatus(t, raw), raw
 }
 
 type addressBookFixture struct {
@@ -315,13 +192,6 @@ func bookContacts(t *testing.T, f isolationFixture, bookID, query string) []book
 	resp, body := doJSONReq(t, f.ti, http.MethodGet, addressBooksPath+"/"+bookID+"/contacts"+query, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
 	return decodeIsolation[struct{ Items []bookContact }](t, body).Items
-}
-
-func bookGroups(t *testing.T, f isolationFixture, bookID string) []groupDocument {
-	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, addressBooksPath+"/"+bookID+"/groups", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	return decodeIsolation[struct{ Items []groupDocument }](t, body).Items
 }
 
 func rawContactVCard(t *testing.T, f isolationFixture, contactID string) (string, string) {

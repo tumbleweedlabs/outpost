@@ -484,7 +484,7 @@ func downscaleInlineImage(ctx context.Context, raw []byte, contentType, filename
 		return nil, "", "", err
 	}
 
-	var src image.Image = decoded
+	src := decoded
 	if orient := inlineImageOrientation(raw, contentType); orient >= 2 && orient <= 8 {
 		oriented, oerr := applyEXIFOrientation(ctx, decoded, orient)
 		if oerr != nil {

@@ -232,10 +232,10 @@ func TestInteropRadicaleContactsTwoWay(t *testing.T) {
 	fay := card.create(t, work, "Fay")
 	card.editContact(t, ada, map[string]string{"first_name": "Ada", "last_name": "Byron"})
 	hikers := card.createGroup(t, people, "Hikers")
-	builders := card.createGroup(t, work, "Builders")
+	card.createGroup(t, work, "Builders")
 	f.change(t, http.MethodPatch, contactGroupsPath+"/"+friends.ID, friends.ETag, map[string][]string{"add_contact_ids": {bob.ID}}, 200, "")
 	f.settled(t)
-	builders = card.group(t, work, "Builders")
+	builders := card.group(t, work, "Builders")
 	f.change(t, http.MethodPatch, contactGroupsPath+"/"+builders.ID, builders.ETag, map[string][]string{"add_contact_ids": {dave.ID}}, 200, "")
 	f.settled(t)
 

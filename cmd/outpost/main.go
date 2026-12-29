@@ -160,10 +160,8 @@ func (r commandRegistry) run(ctx context.Context, args []string, env map[string]
 	}
 	var exitErr *exitCodeError
 	if errors.As(err, &exitErr) {
-		if err != exitErr {
+		if exitErr.err != nil || errors.Unwrap(err) != nil {
 			fmt.Fprintf(stderr, "outpost: %v\n", err)
-		} else if exitErr.err != nil {
-			fmt.Fprintf(stderr, "outpost: %v\n", exitErr.err)
 		}
 		if exitErr.code != 0 {
 			return exitErr.code

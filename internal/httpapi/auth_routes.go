@@ -843,6 +843,7 @@ func buildLoginOutput(ctx context.Context, deps Dependencies, svc *auth.Service,
 }
 
 func buildSessionCookie(secure bool, clk clock.Clock, rawToken string, expiresAt time.Time, sharedDevice bool) *http.Cookie {
+	//nolint:gosec // HttpOnly and SameSite=Lax are set; Secure tracks HTTPS context for local HTTP support.
 	c := &http.Cookie{
 		Name:     auth.SessionCookieNameForHTTPS(secure),
 		Value:    rawToken,
@@ -871,6 +872,7 @@ func buildSessionCookie(secure bool, clk clock.Clock, rawToken string, expiresAt
 }
 
 func buildClearCookie(name string, secure bool) *http.Cookie {
+	//nolint:gosec // HttpOnly and SameSite=Lax are set; Secure tracks HTTPS context for local HTTP support.
 	return &http.Cookie{
 		Name:     name,
 		Value:    "",

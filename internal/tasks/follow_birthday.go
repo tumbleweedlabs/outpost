@@ -130,7 +130,6 @@ func (s *Service) applyBirthdayFollowCompletionTx(
 	schedDueDate = row.ScheduledDueDate
 	schedDueTime = row.ScheduledDueTime
 	startDate = row.StartDate
-	returnDate = sql.NullString{}
 
 	if row.FollowKind != FollowKindBirthday || !row.FollowContactID.Valid || strings.TrimSpace(row.FollowContactID.String) == "" {
 		return dueDate, dueTime, schedDueDate, schedDueTime, startDate, row.ReturnDate, nil

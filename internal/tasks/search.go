@@ -324,7 +324,6 @@ func (s *Service) Search(ctx context.Context, workspaceID string, params SearchP
 		score       float64
 		titleMarked string
 		excerpts    [3]string
-		hit         TaskSearchHit
 	}
 
 	err = s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {

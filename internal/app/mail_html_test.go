@@ -131,7 +131,7 @@ func TestMailMessageHTMLAndInlineImagesHTTP(t *testing.T) {
 		t.Fatalf("Share Link for a mail message: %d %s, want a 4xx refusal", resp.StatusCode, body)
 	}
 
-	shareCookie := &http.Cookie{Name: "outpost_share_unlock", Value: "not-a-session"}
+	shareCookie := requestCookie("outpost_share_unlock", "not-a-session")
 	for _, path := range []string{
 		mailMessagesPath + "/" + msgID + "/html",
 		mailMessagesPath + "/" + msgID + "/inline?cid=" + url.QueryEscape(htmlMailLogoCID),

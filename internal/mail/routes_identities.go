@@ -92,11 +92,7 @@ func registerIdentityRoutes(deps RouteDeps) {
 		if err != nil {
 			return nil, err
 		}
-		b := in.Body
-		identity, err := svc.CreateIdentity(ctx, principal.WorkspaceID, principal.UserID, IdentityParams{
-			AccountID: b.AccountID, Email: b.Email, DisplayName: b.DisplayName, ReplyTo: b.ReplyTo,
-			NewSignatureID: b.NewSignatureID, ReplySignatureID: b.ReplySignatureID,
-		})
+		identity, err := svc.CreateIdentity(ctx, principal.WorkspaceID, principal.UserID, IdentityParams(in.Body))
 		if err != nil {
 			return nil, mapIdentityError(ctx, deps, err)
 		}
@@ -114,10 +110,7 @@ func registerIdentityRoutes(deps RouteDeps) {
 		if err != nil {
 			return nil, err
 		}
-		b := in.Body
-		identity, err := svc.UpdateIdentity(ctx, principal.WorkspaceID, principal.UserID, in.ID, in.IfMatch, IdentityPatch{
-			Email: b.Email, DisplayName: b.DisplayName, ReplyTo: b.ReplyTo, NewSignatureID: b.NewSignatureID, ReplySignatureID: b.ReplySignatureID,
-		})
+		identity, err := svc.UpdateIdentity(ctx, principal.WorkspaceID, principal.UserID, in.ID, in.IfMatch, IdentityPatch(in.Body))
 		if err != nil {
 			return nil, mapIdentityError(ctx, deps, err)
 		}

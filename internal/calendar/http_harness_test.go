@@ -1,7 +1,6 @@
 package calendar_test
 
 import (
-	"bytes"
 	"encoding/xml"
 	"io"
 	"net/http"
@@ -233,43 +232,6 @@ func assertScopedStarts(t testing.TB, f calendarFixture, want []string) {
 	if page.Incomplete || !slices.Equal(got, want) {
 		t.Fatalf("occurrences = %v, want %v (incomplete %t)", got, want, page.Incomplete)
 	}
-}
-
-func driveGetAfterIndex(t testing.TB, ti *testutil.TestInstance, cookie *http.Cookie, endpoint string) (*http.Response, []byte) {
-	t.Helper()
-	var res *http.Response
-	var raw []byte
-	eventuallyCalendar(t, "Drive finished indexing", func() bool {
-		res, raw = apiclient.DoJSON(t, ti, http.MethodGet, endpoint, nil, cookie, nil)
-		return res.StatusCode != http.StatusServiceUnavailable || !bytes.Contains(raw, []byte(`"code":"drive_indexing"`))
-	})
-	return res, raw
-}
-
-func createNoteHTTP(t testing.TB, f calendarFixture, payload map[string]any, extraHeaders map[string]string) drive.NoteDocument {
-	t.Helper()
-	headers := apiclient.SameOriginHeaders(f.TI)
-	for k, v := range extraHeaders {
-		headers[k] = v
-	}
-	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPost, notesBasePath, payload, f.AliceCookie, headers)
-	apiclient.AssertStatus(t, resp, body, http.StatusCreated, "")
-	doc := apiclient.Decode[drive.NoteDocument](t, body)
-	if doc.ID == "" || doc.ETag == "" || resp.Header.Get("ETag") != doc.ETag {
-		t.Fatalf("invalid created note response: %+v, ETag header=%q", doc, resp.Header.Get("ETag"))
-	}
-	return doc
-}
-
-func getNoteHTTP(t testing.TB, ti *testutil.TestInstance, cookie *http.Cookie, id string) drive.NoteDocument {
-	t.Helper()
-	resp, body := driveGetAfterIndex(t, ti, cookie, notesBasePath+"/"+id)
-	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
-	doc := apiclient.Decode[drive.NoteDocument](t, body)
-	if doc.ETag == "" || resp.Header.Get("ETag") != doc.ETag {
-		t.Fatalf("missing or mismatched ETag on getNote: %+v, header=%q", doc, resp.Header.Get("ETag"))
-	}
-	return doc
 }
 
 func successfulUpload(t testing.TB, f calendarFixture, parent, name string, content []byte, headers map[string]string) drive.UploadResult {

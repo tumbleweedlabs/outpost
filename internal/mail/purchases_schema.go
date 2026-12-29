@@ -3,7 +3,6 @@ package mail
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"strconv"
 	"strings"
 	"unicode"
@@ -151,11 +150,7 @@ func ExtractPurchaseSchemaSignals(rawHTML string) PurchaseSchemaSignals {
 		tt := tok.Next()
 		switch tt {
 		case html.ErrorToken:
-			if tok.Err() == io.EOF {
-				popFramesAbove(0)
-			} else {
-				popFramesAbove(0)
-			}
+			popFramesAbove(0)
 			return out
 
 		case html.TextToken:

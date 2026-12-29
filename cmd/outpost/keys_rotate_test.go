@@ -93,7 +93,7 @@ func seedRotateInstance(t *testing.T, ctx context.Context, env map[string]string
 	req.Header.Set("Origin", env["OUTPOST_PUBLIC_URL"])
 	req.Header.Set("Content-Type", "application/json")
 	cookieName := auth.SessionCookieNameForHTTPS(inst.Config().IsHTTPS())
-	req.AddCookie(&http.Cookie{Name: cookieName, Value: login.SessionToken})
+	req.AddCookie(&http.Cookie{Name: cookieName, Value: login.SessionToken}) //nolint:gosec // client request Cookie header only carries Name and Value
 	rec := httptest.NewRecorder()
 	inst.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {

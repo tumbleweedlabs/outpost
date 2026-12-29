@@ -174,13 +174,6 @@ func BuildDraftMessage(m OutgoingMessage) (BuiltMessage, error) {
 	return BuiltMessage{Raw: raw, MessageID: messageID, Text: text}, nil
 }
 
-// composeEditorHTML cleans HTML from a remote draft against the composer's own
-// allowlist (without inline styles or wrapper document) so it loads safely into
-// the rich-text editor.
-func composeEditorHTML(raw string) string {
-	return composeEditorHTMLWithImages(raw, nil)
-}
-
 // composeEditorHTMLWithImages cleans HTML from a remote draft against the
 // composer's allowlist, rewriting matched inline <img> references via
 // resolveImage while preserving alt text and bounded pixel widths (from HTML

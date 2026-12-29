@@ -435,7 +435,7 @@ func TestVerifyCertificate(t *testing.T) {
 		_, _ = gw.Write([]byte(validSampleSVG))
 		_ = gw.Close()
 		gzPayload := gzBuf.Bytes()
-		sha1SVG := sha1.Sum([]byte(validSampleSVG))
+		sha1SVG := sha1.Sum([]byte(validSampleSVG)) //nolint:gosec // tests RFC 3709 SHA-1 BIMI logotype hash compatibility
 		sha1OnlyExt := mustBuildCustomLogotype(t, "image/svg+xml", "data:image/svg+xml;base64,"+base64.StdEncoding.EncodeToString(gzPayload), []asn1HashAlgAndValue{
 			{HashAlg: pkix.AlgorithmIdentifier{Algorithm: oidHashSHA1}, HashValue: sha1SVG[:]},
 		})

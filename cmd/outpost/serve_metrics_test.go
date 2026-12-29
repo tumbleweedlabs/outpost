@@ -42,7 +42,7 @@ func (b *lockedBuffer) String() string {
 func startServeProcess(t *testing.T, binary string, extraEnv []string) (
 	cmd *exec.Cmd,
 	logs <-chan serveLogLine,
-	waitExit func() (error, string),
+	waitExit func() (string, error),
 ) {
 	t.Helper()
 	for _, entry := range extraEnv {
@@ -83,7 +83,7 @@ func startServeProcess(t *testing.T, binary string, extraEnv []string) (
 
 	var waitOnce sync.Once
 	var waitErr error
-	waitExit = func() (error, string) {
+	waitExit = func() (string, error) {
 		waitOnce.Do(func() {
 			go func() {
 				for range logCh {
@@ -92,7 +92,7 @@ func startServeProcess(t *testing.T, binary string, extraEnv []string) (
 			<-scanDone
 			waitErr = cmd.Wait()
 		})
-		return waitErr, stdoutBuf.String() + stderrBuf.String()
+		return stdoutBuf.String() + stderrBuf.String(), waitErr
 	}
 
 	t.Cleanup(func() {
@@ -140,7 +140,7 @@ func TestServePrometheusMetricsListener(t *testing.T) {
 			}
 		}
 		if mainAddr == "" || metricsAddr == "" {
-			err, out := waitExit()
+			out, err := waitExit()
 			t.Fatalf("expected both listening log lines, got main=%q metrics=%q (exit=%v)\n%s", mainAddr, metricsAddr, err, out)
 		}
 		if mainAddr == metricsAddr {
@@ -211,7 +211,7 @@ func TestServePrometheusMetricsListener(t *testing.T) {
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("send SIGTERM: %v", err)
 		}
-		if err, out := waitExit(); err != nil {
+		if out, err := waitExit(); err != nil {
 			t.Fatalf("outpost serve did not exit cleanly on SIGTERM: %v\n%s", err, out)
 		}
 	})
@@ -249,7 +249,7 @@ func TestServePrometheusMetricsListener(t *testing.T) {
 			}
 		}
 		if mainAddr == "" {
-			err, out := waitExit()
+			out, err := waitExit()
 			t.Fatalf("expected main listening log line (exit=%v)\n%s", err, out)
 		}
 		go func() {
@@ -272,7 +272,7 @@ func TestServePrometheusMetricsListener(t *testing.T) {
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("send SIGTERM: %v", err)
 		}
-		if err, out := waitExit(); err != nil {
+		if out, err := waitExit(); err != nil {
 			t.Fatalf("outpost serve did not exit cleanly on SIGTERM: %v\n%s", err, out)
 		}
 	})
@@ -302,7 +302,7 @@ func TestServePrometheusMetricsListener(t *testing.T) {
 			}
 		}()
 
-		exitErr, out := waitExit()
+		out, exitErr := waitExit()
 		if exitErr == nil {
 			t.Fatalf("expected non-zero exit when metrics port is already in use:\n%s", out)
 		}

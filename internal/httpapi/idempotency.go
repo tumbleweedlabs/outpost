@@ -43,7 +43,7 @@ func transactionalCreationWithOptions(deps Dependencies, admin, stepUp bool, opt
 	return httpx.TransactionalCreation(httpx.TransactionalCreationConfig{
 		PreCheck: func(_ context.Context, principal *authctx.Principal) *Problem {
 			if _, err := availableAuth(deps); err != nil {
-				return err.(*Problem)
+				return problemFromError(err)
 			}
 			// A committed step-up-gated response can contain a credential.
 			if stepUp && principal.AuthKind != authctx.AuthKindSession {

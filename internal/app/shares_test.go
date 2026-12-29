@@ -1139,7 +1139,7 @@ func TestShareUnlocksExpireAndStayInvalidAfterPolicyChanges(t *testing.T) {
 	cookie := unlock(true)
 	assertLive(cookie)
 	assertLocked("/api/v1/public/shares/"+sibling, cookie)
-	tampered := *cookie
+	tampered := *cookie //nolint:gosec // test copies existing client request cookie to mutate its value
 	tampered.Value += "x"
 	assertLocked(download, &tampered)
 

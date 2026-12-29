@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -315,7 +316,7 @@ func TestSSEAuthExpiredAndStalledConsumerAndTargetedDisconnect(t *testing.T) {
 	var sawAuthExpired bool
 	for {
 		f, err := readNextFrame(t, rExp)
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -358,7 +359,7 @@ func TestSSEAuthExpiredAndStalledConsumerAndTargetedDisconnect(t *testing.T) {
 	if err := json.Unmarshal([]byte(revFrame.Data), &revPayload); err != nil || revPayload.Reason != "session_revoked" {
 		t.Fatalf("tokA auth.revoked payload = (%+v, %v), want reason=session_revoked", revPayload, err)
 	}
-	if _, err := readNextFrame(t, rTokA); err != io.EOF {
+	if _, err := readNextFrame(t, rTokA); !errors.Is(err, io.EOF) {
 		t.Fatalf("expected EOF after auth.revoked on tokA, got %v", err)
 	}
 
@@ -775,7 +776,7 @@ func TestSSEDisconnectOAuthFamilyEmitsAuthRevokedWhileShutdownClosesQuietly(t *t
 	if err := json.Unmarshal([]byte(fA.Data), &payload); err != nil || payload.Reason != "device_revoked" {
 		t.Fatalf("family A payload = (%+v, %v), want reason=device_revoked", payload, err)
 	}
-	if _, err := readNextFrame(t, rA); err != io.EOF {
+	if _, err := readNextFrame(t, rA); !errors.Is(err, io.EOF) {
 		t.Fatalf("family A expected EOF after auth.revoked, got %v", err)
 	}
 
@@ -1253,7 +1254,7 @@ func TestSSE500EventReplayOverflowReconnectsWithoutMissingSequence(t *testing.T)
 	var lastSeq int64
 	for {
 		frame, err := readNextFrame(t, r1)
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -1673,7 +1674,7 @@ func TestSSEExpireTokenAndConcurrentCancelFlushTerminalEvent(t *testing.T) {
 		if err := json.Unmarshal([]byte(f.Data), &payload); err != nil || payload.Reason != "shared_device_expired" {
 			t.Fatalf("auth.expired payload = (%+v, %v), want reason=shared_device_expired", payload, err)
 		}
-		if _, err := readNextFrame(t, r); err != io.EOF {
+		if _, err := readNextFrame(t, r); !errors.Is(err, io.EOF) {
 			t.Fatalf("expected EOF after auth.expired, got %v", err)
 		}
 	})
@@ -1744,7 +1745,7 @@ func TestSSEExpireTokenAndConcurrentCancelFlushTerminalEvent(t *testing.T) {
 		if err := json.Unmarshal([]byte(f.Data), &payload); err != nil || payload.Reason != "shared_device_expired" {
 			t.Fatalf("auth.expired payload = (%+v, %v), want reason=shared_device_expired", payload, err)
 		}
-		if _, err := readNextFrame(t, r); err != io.EOF {
+		if _, err := readNextFrame(t, r); !errors.Is(err, io.EOF) {
 			t.Fatalf("expected EOF after auth.expired, got %v", err)
 		}
 	})
@@ -1814,7 +1815,7 @@ func TestSSEExpireTokenAndConcurrentCancelFlushTerminalEvent(t *testing.T) {
 		if err := json.Unmarshal([]byte(f.Data), &payload); err != nil || payload.Reason != "session_revoked" {
 			t.Fatalf("auth.revoked payload = (%+v, %v), want reason=session_revoked", payload, err)
 		}
-		if _, err := readNextFrame(t, r); err != io.EOF {
+		if _, err := readNextFrame(t, r); !errors.Is(err, io.EOF) {
 			t.Fatalf("expected EOF after auth.revoked, got %v", err)
 		}
 	})

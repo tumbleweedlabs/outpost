@@ -638,7 +638,7 @@ func assertSQLiteContainsNone(t *testing.T, dbPath string, forbidden []string) {
 
 	for _, tbl := range tableNames {
 		func() {
-			rows, err := rawDB.Query("SELECT * FROM " + tbl)
+			rows, err := rawDB.Query("SELECT * FROM " + tbl) //nolint:gosec // tbl is read from sqlite_master in test-only PII table scan
 			if err != nil {
 				t.Fatalf("query %s: %v", tbl, err)
 			}

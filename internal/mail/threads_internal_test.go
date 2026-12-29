@@ -3,6 +3,7 @@ package mail
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -356,7 +357,7 @@ func TestThreadingMergedConversationIDStillOpens(t *testing.T) {
 		}
 	}
 	// Another Workspace cannot open it through the alias.
-	if _, err := f.svc.GetConversation(t.Context(), f.workspace(), thrY, false); err != ErrConversationNotFound {
+	if _, err := f.svc.GetConversation(t.Context(), f.workspace(), thrY, false); !errors.Is(err, ErrConversationNotFound) {
 		t.Fatalf("other Workspace: err = %v, want not found", err)
 	}
 }

@@ -467,7 +467,7 @@ func TestAdminStreamDisconnectsOnLogout(t *testing.T) {
 
 	for {
 		_, err := readAdminSSEEvent(reader)
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -501,7 +501,7 @@ func TestAdminStreamDisconnectsOnAdminRoleRevocation(t *testing.T) {
 
 	for {
 		_, err := readAdminSSEEvent(reader)
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

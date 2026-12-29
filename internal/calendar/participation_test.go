@@ -43,7 +43,7 @@ func TestParticipationAndRespond(t *testing.T) {
 	if !strings.Contains(payload.Raw, "ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.test\r\n") {
 		t.Fatalf("another attendee changed:\n%s", payload.Raw)
 	}
-	if _, err := Respond(invite, "bo@example.test", ParticipationDeclined); err != ErrNotInvited {
+	if _, err := Respond(invite, "bo@example.test", ParticipationDeclined); !errors.Is(err, ErrNotInvited) {
 		t.Fatalf("stranger respond err = %v", err)
 	}
 	if _, err := Respond(invite, "me@example.test", "maybe"); err == nil {

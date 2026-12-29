@@ -23,7 +23,7 @@ var ErrMCPAttendeesForbidden = errors.New("calendar: MCP cannot create, modify, 
 type OriginKind uint8
 
 const (
-	originInvalid OriginKind = iota
+	_ OriginKind = iota
 
 	// OriginKindUser is a User's direct create, edit, or delete through the
 	// Calendar API. It versions events the User organizes, optionally queues

@@ -124,7 +124,7 @@ func TestPrunerLoopDeterministicExpiryAndTombstonePreservation(t *testing.T) {
 		t.Fatalf("UnrevokeInstance() error = %v", err)
 	}
 	fc.Advance(24 * time.Hour) // day 32
-	_ = <-runs
+	<-runs
 	if _, err := st.GetInstance(ctx, revokedInst.RelayInstanceID); err != nil {
 		t.Fatalf("unrevoked instance should survive immediate prune pass, got err = %v", err)
 	}
@@ -139,7 +139,7 @@ func TestPrunerLoopDeterministicExpiryAndTombstonePreservation(t *testing.T) {
 		t.Fatalf("UpdateHeartbeat(31d) error = %v", err)
 	}
 	fc.Advance(20 * 24 * time.Hour) // day 51
-	_ = <-runs
+	<-runs
 	if err := st.UpdateHeartbeat(ctx, activeInst.RelayInstanceID, "1.0.5"); err != nil {
 		t.Fatalf("UpdateHeartbeat(51d) error = %v", err)
 	}
@@ -148,7 +148,7 @@ func TestPrunerLoopDeterministicExpiryAndTombstonePreservation(t *testing.T) {
 	}
 
 	fc.Advance(20 * 24 * time.Hour) // day 71
-	_ = <-runs
+	<-runs
 	if err := st.UpdateHeartbeat(ctx, activeInst.RelayInstanceID, "1.0.5"); err != nil {
 		t.Fatalf("UpdateHeartbeat(71d) error = %v", err)
 	}
