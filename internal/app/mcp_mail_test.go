@@ -196,7 +196,7 @@ func TestMCPMailReadDraftsAndUntrustedWrapping(t *testing.T) {
 		t.Fatalf("page2 = %+v (page1=%s)", page2.Conversations, page1.Conversations[0].ID)
 	}
 
-	allConvs := append(page1.Conversations, page2.Conversations...)
+	allConvs := slices.Concat(page1.Conversations, page2.Conversations)
 	var threadConvID, htmlConvID string
 	for _, c := range allConvs {
 		if strings.Contains(c.Subject.Text, "Quarterly Review") {

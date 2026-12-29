@@ -263,18 +263,17 @@ func (s *Service) syncDriveFTSBatchTx(ctx context.Context, q *sqlcgen.Queries, w
 	if err != nil {
 		return false, fmt.Errorf("drive search: batch insert FTS entries: %w", err)
 	}
+	defer rows.Close()
 	rowIDs := make(map[string]int64, len(newItems))
 	for rows.Next() {
 		var rowID int64
 		var itemID string
 		if err := rows.Scan(&rowID, &itemID); err != nil {
-			_ = rows.Close()
 			return false, fmt.Errorf("drive search: scan FTS entry rowid: %w", err)
 		}
 		rowIDs[itemID] = rowID
 	}
 	if err := rows.Err(); err != nil {
-		_ = rows.Close()
 		return false, fmt.Errorf("drive search: iterate FTS entry rowids: %w", err)
 	}
 	if err := rows.Close(); err != nil {

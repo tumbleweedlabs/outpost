@@ -439,11 +439,11 @@ func takeBackAll(t testing.TB, dbPath string, cols []colVersion, tables []tableV
 	if err != nil {
 		return // No goose_db_version yet, or unreadable DB.
 	}
+	defer rows.Close()
 	applied := make(map[int64]bool)
 	for rows.Next() {
 		var v int64
 		if err := rows.Scan(&v); err != nil {
-			_ = rows.Close()
 			t.Fatalf("testutil: scan applied migration version: %v", err)
 		}
 		applied[v] = true

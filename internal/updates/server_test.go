@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -733,7 +734,7 @@ func TestPublishValidationAndSecurityRejections(t *testing.T) {
 		t.Parallel()
 		in := baseIn()
 		_, _, rawManifest, validSig := buildPublishMultipart(t, f.server.URL, f.privateKey, in)
-		in.overrideManifest = append(rawManifest, ' ')
+		in.overrideManifest = slices.Concat(rawManifest, []byte{' '})
 		in.overrideSig = validSig
 		resp, _, _ := doPublish(t, f, f.token, in)
 		defer resp.Body.Close()

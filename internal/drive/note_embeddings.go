@@ -319,17 +319,16 @@ func (s *Service) purgeIneligibleNoteEmbeddingsTx(ctx context.Context, dbtx sqlc
 	if err != nil {
 		return fmt.Errorf("drive embeddings: list ineligible notes: %w", err)
 	}
+	defer rows.Close()
 	var itemIDs []string
 	for rows.Next() {
 		var itemID string
 		if err := rows.Scan(&itemID); err != nil {
-			_ = rows.Close()
 			return fmt.Errorf("drive embeddings: scan ineligible note id: %w", err)
 		}
 		itemIDs = append(itemIDs, itemID)
 	}
 	if err := rows.Err(); err != nil {
-		_ = rows.Close()
 		return fmt.Errorf("drive embeddings: iterate ineligible note ids: %w", err)
 	}
 	if err := rows.Close(); err != nil {
@@ -426,6 +425,7 @@ func (s *Service) syncRelocatedNoteEmbeddingsTx(ctx context.Context, dbtx sqlcge
 	if err != nil {
 		return false, fmt.Errorf("drive embeddings: classify relocated notes: %w", err)
 	}
+	defer rows.Close()
 	var purgeIDs, dirtyIDs []string
 	for rows.Next() {
 		var (
@@ -434,7 +434,6 @@ func (s *Service) syncRelocatedNoteEmbeddingsTx(ctx context.Context, dbtx sqlcge
 			indexed  int
 		)
 		if err := rows.Scan(&itemID, &eligible, &indexed); err != nil {
-			_ = rows.Close()
 			return false, fmt.Errorf("drive embeddings: scan relocated note state: %w", err)
 		}
 		if eligible == 0 {
@@ -444,7 +443,6 @@ func (s *Service) syncRelocatedNoteEmbeddingsTx(ctx context.Context, dbtx sqlcge
 		}
 	}
 	if err := rows.Err(); err != nil {
-		_ = rows.Close()
 		return false, fmt.Errorf("drive embeddings: iterate relocated note state: %w", err)
 	}
 	if err := rows.Close(); err != nil {

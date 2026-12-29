@@ -305,12 +305,12 @@ func (s *Service) executeHybridSearch(
 		if err != nil {
 			return fmt.Errorf("mail hybrid fts search: %w", err)
 		}
+		defer ftsRows.Close()
 		var ftsHits []embeddings.FTSHit
 		ftsMetaByID := make(map[string]hybridFTSCandidate)
 		for ftsRows.Next() {
 			var c hybridFTSCandidate
 			if err := ftsRows.Scan(&c.id, &c.ftsRowID, &c.folderName, &c.folderRole); err != nil {
-				_ = ftsRows.Close()
 				return fmt.Errorf("scan mail hybrid fts hit: %w", err)
 			}
 			ftsHits = append(ftsHits, embeddings.FTSHit{
@@ -319,10 +319,10 @@ func (s *Service) executeHybridSearch(
 			})
 			ftsMetaByID[c.id] = c
 		}
-		if err := ftsRows.Close(); err != nil {
+		if err := ftsRows.Err(); err != nil {
 			return err
 		}
-		if err := ftsRows.Err(); err != nil {
+		if err := ftsRows.Close(); err != nil {
 			return err
 		}
 
@@ -398,11 +398,11 @@ func (s *Service) executeHybridSearch(
 					if err != nil {
 						return fmt.Errorf("mail hybrid fts tail search: %w", err)
 					}
+					defer tailRows.Close()
 					var tailHits []embeddings.FusedHit
 					for tailRows.Next() {
 						var c hybridFTSCandidate
 						if err := tailRows.Scan(&c.id, &c.ftsRowID, &c.folderName, &c.folderRole); err != nil {
-							_ = tailRows.Close()
 							return fmt.Errorf("scan mail hybrid fts tail hit: %w", err)
 						}
 						rank := tailOffset + len(tailHits) + 1
@@ -415,10 +415,10 @@ func (s *Service) executeHybridSearch(
 							SemanticOnly: false,
 						})
 					}
-					if err := tailRows.Close(); err != nil {
+					if err := tailRows.Err(); err != nil {
 						return err
 					}
-					if err := tailRows.Err(); err != nil {
+					if err := tailRows.Close(); err != nil {
 						return err
 					}
 					if len(tailHits) > 0 {
@@ -494,25 +494,27 @@ WHERE m.workspace_id = ?
 			args = append(args, p.args...)
 		}
 
-		rows, err := tx.QueryContext(ctx, sb.String(), args...)
-		if err != nil {
-			return nil, nil, fmt.Errorf("filter mail hybrid vector candidates: %w", err)
-		}
-		for rows.Next() {
-			var (
-				msgID string
-				meta  hybridVecCandidateMeta
-			)
-			if err := rows.Scan(&msgID, &meta.folderName, &meta.folderRole, &meta.ftsRowID); err != nil {
-				_ = rows.Close()
-				return nil, nil, fmt.Errorf("scan mail hybrid vector candidate: %w", err)
+		if err := func() error {
+			rows, err := tx.QueryContext(ctx, sb.String(), args...)
+			if err != nil {
+				return fmt.Errorf("filter mail hybrid vector candidates: %w", err)
 			}
-			allowed[msgID] = meta
-		}
-		if err := rows.Close(); err != nil {
-			return nil, nil, err
-		}
-		if err := rows.Err(); err != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var (
+					msgID string
+					meta  hybridVecCandidateMeta
+				)
+				if err := rows.Scan(&msgID, &meta.folderName, &meta.folderRole, &meta.ftsRowID); err != nil {
+					return fmt.Errorf("scan mail hybrid vector candidate: %w", err)
+				}
+				allowed[msgID] = meta
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			return rows.Close()
+		}(); err != nil {
 			return nil, nil, err
 		}
 	}
