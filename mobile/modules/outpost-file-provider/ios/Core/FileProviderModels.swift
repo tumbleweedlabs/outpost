@@ -808,7 +808,15 @@ struct DriveTrashImpactDTO: Decodable {
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
-    activeShareCount = try c.decodeIfPresent(Int.self, forKey: .activeShareCount) ?? 0
+    let count = try c.decode(Int.self, forKey: .activeShareCount)
+    guard count >= 0 else {
+      throw DecodingError.dataCorruptedError(
+        forKey: .activeShareCount,
+        in: c,
+        debugDescription: "active_share_count must be a non-negative integer"
+      )
+    }
+    activeShareCount = count
     affectedItemCount = try c.decodeIfPresent(Int.self, forKey: .affectedItemCount) ?? 0
   }
 }

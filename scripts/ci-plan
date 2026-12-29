@@ -666,6 +666,14 @@ def compute_native_and_drive_gates(paths: list[str]) -> tuple[bool, bool, bool, 
                 run_ios = True
                 run_android = True
 
+        # Shared offline Drive JSON contract vectors & schema trigger Drive Linux
+        # plus iOS Swift and Android Kotlin native suites, explicitly keeping
+        # macOS Xcode builds off on vector-only edits.
+        if path.startswith("testdata/drive-offline-contract/"):
+            run_drive_linux = True
+            run_ios = True
+            run_android = True
+
         # Outpost Drive Linux & macOS exact path lists.
         if path == "docs/outpost-drive-install.md":
             run_drive_linux = True
@@ -1228,6 +1236,7 @@ def compute_focused_pr_plan(
     go_changed_files: list[str] = []
     config_doc_only_go = False
     updates_interop_only_go = False
+    drive_offline_contract_only_go = False
     calendar_testdata_changed = False
 
     all_e2e_specs = discover_e2e_specs(repo)
@@ -1481,6 +1490,20 @@ def compute_focused_pr_plan(
                 return fail_closed_core(f"fail-closed: unmapped web/src/{area}/ directory ({path})")
             continue
 
+        # Shared offline Drive JSON contract vectors & schema -> run contract
+        # validator (contract-scripts + go-vet + scoped go-rest for internal/httpapi),
+        # Drive checks (via gates), Mobile checks/unit, and iOS/Android native
+        # suites (via gates) without build-binaries, contract-checks, go-app,
+        # drive-macos-checks, or Chromium E2E.
+        if path.startswith("testdata/drive-offline-contract/"):
+            run_contract_scripts = True
+            run_go_vet = True
+            run_go_rest = True
+            run_mobile_checks = True
+            run_mobile_unit = True
+            drive_offline_contract_only_go = True
+            continue
+
         # Known Go feature packages (outside shared plumbing)
         go_owner, is_pkg_only = classify_go_owner(path)
         if go_owner is not None:
@@ -1510,7 +1533,7 @@ def compute_focused_pr_plan(
     selected_go_rest_pkgs: list[str] = []
     go_rest_shards = 0
 
-    if go_changed_files or config_doc_only_go or updates_interop_only_go:
+    if go_changed_files or config_doc_only_go or updates_interop_only_go or drive_offline_contract_only_go:
         mod_path, graph = scan_go_module_graph(repo)
         if not mod_path or not graph:
             return make_full_plan("fail-closed: unable to resolve Go module package graph")
@@ -1535,6 +1558,13 @@ def compute_focused_pr_plan(
             updates_ip = f"{mod_path}/internal/updates"
             if updates_ip in graph:
                 pkg_only_ips.add(updates_ip)
+            else:
+                go_rest_all = True
+
+        if drive_offline_contract_only_go:
+            httpapi_ip = f"{mod_path}/internal/httpapi"
+            if httpapi_ip in graph:
+                pkg_only_ips.add(httpapi_ip)
             else:
                 go_rest_all = True
 
