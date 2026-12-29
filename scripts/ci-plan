@@ -496,7 +496,34 @@ VERIFIED_NON_DOC_PATHS = (
     "NOTICE",
 )
 
+ROOT_HYGIENE_PATHS = (
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".coderabbit.yaml",
+    ".git-blame-ignore-revs",
+)
+
+JS_LINT_FORMAT_CONFIG_PATHS = (
+    ".oxlintrc.json",
+    ".oxfmtrc.json",
+    ".editorconfig",
+)
+
+DRIVE_TRAY_WEB_EXTENSIONS = (
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".jsx",
+    ".ts",
+    ".tsx",
+    ".css",
+    ".html",
+)
+
 HEX_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
+SHELL_SHEBANG_RE = re.compile(
+    r"^#![ \t]*(?:/(?:usr/)?(?:local/)?bin/(?:env[ \t]+(?:-[A-Za-z0-9]+[ \t]+)*)?)(?:ba|da|a|k)?sh(?:[ \t\r\n]|$)"
+)
 SINGLE_IMP_RE = re.compile(r'^\s*import\s+(?:[A-Za-z0-9_.]+\s+)?["`]([^"`]+)["`]', re.MULTILINE)
 BLOCK_IMP_RE = re.compile(r'^\s*import\s*\((.*?)\)', re.MULTILINE | re.DOTALL)
 STR_LIT_RE = re.compile(r'["`]([^"`]+)["`]')
@@ -512,6 +539,88 @@ def is_doc_only_path(path: str) -> bool:
     if path.startswith("docs/") and len(path) > 5:
         return True
     return path in ("CHANGELOG.md", "CODING_STANDARDS.md", "GLOSSARY.md", "README.md")
+
+
+def is_drive_tray_web_path(path: str) -> bool:
+    if path.startswith("drive/tray/ui/") or path.startswith("drive/tray/tests/"):
+        return True
+    if path == "drive/tray/package.json":
+        return True
+    if path.startswith("drive/tray/") and not path.startswith("drive/tray/src-tauri/"):
+        return path.endswith(DRIVE_TRAY_WEB_EXTENSIONS)
+    return False
+
+
+def check_blob_shell_shebang(repo: str, rev: str, path: str) -> tuple[bool, bool]:
+    """Return (is_shell, ok) for path at git revision rev.
+    Returns (False, False) on unexpected git errors so callers fail closed."""
+    rc, raw = run_git(repo, ["ls-tree", "-z", rev, "--", path], binary=True)
+    if rc != 0:
+        return False, False
+    assert isinstance(raw, bytes)
+    entries = [e for e in raw.split(b"\x00") if e]
+    if not entries:
+        return False, True
+    header = entries[0].split(b"\t", 1)[0].decode("utf-8", errors="replace").split()
+    if len(header) < 3:
+        return False, False
+    mode, obj_type, oid = header[0], header[1], header[2]
+    if obj_type != "blob" or mode not in ("100644", "100755"):
+        return False, True
+    try:
+        proc = subprocess.Popen(
+            ["git", "-C", repo, "cat-file", "blob", oid],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return False, False
+    assert proc.stdout is not None
+    try:
+        head_bytes = proc.stdout.read(256)
+    finally:
+        proc.stdout.close()
+    rc = proc.wait()
+    if len(head_bytes) < 256 and rc != 0:
+        return False, False
+    first_line = head_bytes.split(b"\n", 1)[0].rstrip(b"\r")
+    if b"\x00" in first_line or not first_line.startswith(b"#!"):
+        return False, True
+    try:
+        line_str = first_line.decode("utf-8")
+    except UnicodeDecodeError:
+        return False, True
+    return bool(SHELL_SHEBANG_RE.match(line_str)), True
+
+
+def inspect_shell_script(
+    repo: str,
+    base: str,
+    path: str,
+    cache: dict[str, tuple[bool, bool]],
+) -> tuple[bool, bool]:
+    """Return (is_shell, ok) for a changed path across HEAD and base.
+    Matches *.sh by extension and extensionless tracked regular files by shebang."""
+    cached = cache.get(path)
+    if cached is not None:
+        return cached
+    if path.endswith(".sh"):
+        res = (True, True)
+    elif "." in os.path.basename(path):
+        res = (False, True)
+    else:
+        is_sh_head, ok_head = check_blob_shell_shebang(repo, "HEAD", path)
+        if not ok_head:
+            res = (False, False)
+        elif is_sh_head:
+            res = (True, True)
+        elif base:
+            is_sh_base, ok_base = check_blob_shell_shebang(repo, base, path)
+            res = (is_sh_base, ok_base)
+        else:
+            res = (False, False)
+    cache[path] = res
+    return res
 
 
 def compute_native_and_drive_gates(paths: list[str]) -> tuple[bool, bool, bool, bool]:
@@ -1073,7 +1182,13 @@ def go_package_dir_for_file(path: str) -> str:
     return path.rsplit("/", 1)[0]
 
 
-def compute_focused_pr_plan(repo: str, paths: list[str], gates: tuple[bool, bool, bool, bool]) -> dict:
+def compute_focused_pr_plan(
+    repo: str,
+    base: str,
+    paths: list[str],
+    gates: tuple[bool, bool, bool, bool],
+    shell_cache: dict[str, tuple[bool, bool]],
+) -> dict:
     # Any shared plumbing, dependency, migration, auth, HTTP wiring, workflow,
     # root config, packages/, or unmapped path fails closed immediately to FULL
     # core (while still honoring exact path-list gates for mobile native & Drive).
@@ -1115,7 +1230,29 @@ def compute_focused_pr_plan(repo: str, paths: list[str], gates: tuple[bool, bool
     all_e2e_specs = discover_e2e_specs(repo)
 
     for path in paths:
+        is_shell, shell_ok = inspect_shell_script(repo, base, path, shell_cache)
+        if not shell_ok:
+            return fail_closed_core(f"fail-closed: unable to inspect path for shell shebang ({path})")
+        if is_shell:
+            run_contract_scripts = True
+
         if is_doc_only_path(path):
+            continue
+
+        # Root repo-hygiene files -> fast contract-scripts job only.
+        if path in ROOT_HYGIENE_PATHS:
+            run_contract_scripts = True
+            continue
+
+        # Go linter config -> Go vet job only.
+        if path == ".golangci.yml":
+            run_go_vet = True
+            continue
+
+        # Shared JS/TS/CSS linter & formatter configs -> web static + mobile static.
+        if path in JS_LINT_FORMAT_CONFIG_PATHS:
+            run_contract_web = True
+            run_mobile_checks = True
             continue
 
         # CI-verified docs
@@ -1196,9 +1333,14 @@ def compute_focused_pr_plan(repo: str, paths: list[str], gates: tuple[bool, bool
             return fail_closed_core(f"fail-closed: shared CI or harness script changed ({path})")
 
         # Outpost Drive (Linux vs macOS) — gated centrally via gates;
-        # drive/ci/Dockerfile also runs contract-scripts (check-drive-packaging-pins).
+        # drive/ci/Dockerfile also runs contract-scripts (check-drive-packaging-pins);
+        # Outpost Drive tray UI/tests also run contract-web (web Oxlint/Oxfmt);
+        # tracked shell scripts under drive/ already added run_contract_scripts above.
         if path == "drive/ci/Dockerfile":
             run_contract_scripts = True
+            continue
+        if is_drive_tray_web_path(path):
+            run_contract_web = True
             continue
         if path.startswith("drive/"):
             continue
@@ -1605,9 +1747,17 @@ def main() -> int:
     shadow_plan: dict | None = None
 
     paths, base_or_reason = resolve_changed_paths(repo, event, before)
+    shell_cache: dict[str, tuple[bool, bool]] = {}
+
+    def is_doc_only_change(path: str) -> bool:
+        if not is_doc_only_path(path):
+            return False
+        is_shell, ok = inspect_shell_script(repo, base_or_reason, path, shell_cache)
+        return ok and not is_shell
+
     if paths is None:
         executed = make_full_plan(base_or_reason)
-    elif all(is_doc_only_path(p) for p in paths):
+    elif all(is_doc_only_change(p) for p in paths):
         docs_only = True
         executed = make_docs_only_plan(
             f"all {len(paths)} changed file(s) match docs-only allowlist (base={base_or_reason})"
@@ -1633,7 +1783,7 @@ def main() -> int:
                     run_drive_macos_checks=gate_drive_macos,
                 )
             else:
-                focused = compute_focused_pr_plan(repo, paths, gates)
+                focused = compute_focused_pr_plan(repo, base_or_reason, paths, gates, shell_cache)
                 if selection_mode == "enforce":
                     executed = focused
                 else:
