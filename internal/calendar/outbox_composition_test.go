@@ -469,7 +469,8 @@ func TestOutboxMasterlessSeriesDeclineRecomposeAndRestore(t *testing.T) {
 		t.Fatalf("masterless edit push must recompose hidden session 1:\n%+v", pushes)
 	}
 
-	// Restore session 1 from partial Trash -> zero push queued.
+	// Restore session 1 from partial Trash -> re-attaches to the original series
+	// with zero push queued and keeps both rid1 and rid2 present and live.
 	h.outbox.reset()
 	restored, err := h.svc.RestoreTrashEvent(ctx, h.principal, detail.TrashID)
 	if err != nil {
@@ -478,8 +479,28 @@ func TestOutboxMasterlessSeriesDeclineRecomposeAndRestore(t *testing.T) {
 	if len(h.outbox.snapshot()) != 0 {
 		t.Fatalf("partial synced declined restore must queue zero outbox calls, got %+v", h.outbox.snapshot())
 	}
+	if restored.Row.ID != detail.Row.ID {
+		t.Fatalf("restored masterless row ID = %q, want original series ID %q", restored.Row.ID, detail.Row.ID)
+	}
 	if calendar.ParticipationForOccurrence(restored.Row.Ical, "alice@synced.test", rid1) != calendar.ParticipationDeclined {
 		t.Fatalf("restored masterless row missing session 1:\n%s", restored.Row.Ical)
+	}
+	if calendar.ParticipationForOccurrence(restored.Row.Ical, "alice@synced.test", rid2) != calendar.ParticipationNeedsAction ||
+		!strings.Contains(restored.Row.Ical, "RECURRENCE-ID:20270510T090000Z") {
+		t.Fatalf("restored masterless row missing session 2:\n%s", restored.Row.Ical)
+	}
+	occPage, err := h.svc.ListOccurrences(ctx, h.principal.WorkspaceID, "2027-05-01", "2027-05-20", "UTC", "", 20)
+	if err != nil {
+		t.Fatalf("ListOccurrences after masterless restore: %v", err)
+	}
+	gotLive := map[string]bool{}
+	for _, item := range occPage.Items {
+		if item.ID == detail.Row.ID {
+			gotLive[item.RecurrenceID] = true
+		}
+	}
+	if !gotLive[rid1] || !gotLive[rid2] || len(gotLive) != 2 {
+		t.Fatalf("expected both %s and %s live on %s after restore, got %+v", rid1, rid2, detail.Row.ID, occPage.Items)
 	}
 }
 
