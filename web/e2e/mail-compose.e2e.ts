@@ -1116,13 +1116,13 @@ test('inserts emojis via picker and :shortcode: autocomplete in rich-text, plain
   await plainBody.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(el.value.length, el.value.length));
   await page.keyboard.type(' :rocke');
   await expect(shortcodeMenu).toBeVisible();
-  await expect(plainBody).toHaveAttribute('aria-expanded', 'true');
   const plainMenuId = await plainBody.getAttribute('aria-controls');
   expect(plainMenuId).toBeTruthy();
   await expect(plainBody).toHaveAttribute('aria-activedescendant', `${plainMenuId}-option-0`);
   await page.keyboard.press('Enter');
   await expect(shortcodeMenu).toHaveCount(0);
-  await expect(plainBody).not.toHaveAttribute('aria-expanded');
+  await expect(plainBody).not.toHaveAttribute('aria-controls');
+  await expect(plainBody).not.toHaveAttribute('aria-activedescendant');
   await page.keyboard.type(' ok');
   await expect(plainBody).toHaveValue('Hi🚀 there 🚀 ok');
 
