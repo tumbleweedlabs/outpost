@@ -380,6 +380,7 @@ STANDALONE_SCRIPT_PATTERNS = (
     "scripts/check-deploy*",
     "scripts/check-drive-packaging-pins*",
     "scripts/check-go-test-hygiene.go",
+    "scripts/check-js-tool-versions*",
     "scripts/check-repo-contracts*",
     "scripts/check-root-hygiene*",
     "scripts/check-vulns*",
@@ -556,7 +557,7 @@ def is_drive_tray_web_path(path: str) -> bool:
 def check_blob_shell_shebang(repo: str, rev: str, path: str) -> tuple[bool, bool]:
     """Return (is_shell, ok) for path at git revision rev.
     Returns (False, False) on unexpected git errors so callers fail closed."""
-    rc, raw = run_git(repo, ["ls-tree", "-z", rev, "--", path], binary=True)
+    rc, raw = run_git(repo, ["--literal-pathspecs", "ls-tree", "-z", rev, "--", path], binary=True)
     if rc != 0:
         return False, False
     assert isinstance(raw, bytes)

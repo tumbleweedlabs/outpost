@@ -231,13 +231,13 @@ check_shell_script_path() {
             return 2
         fi
         local first_line=""
-        IFS= read -r first_line <"$file" || true
+        IFS= read -r -n 256 first_line <"$file" || true
         if is_shell_shebang "$first_line"; then
             return 0
         fi
     fi
     local ls_tree_out
-    if ! ls_tree_out=$(git ls-tree "$merge_base" -- "$file" 2>/dev/null); then
+    if ! ls_tree_out=$(git --literal-pathspecs ls-tree "$merge_base" -- "$file" 2>/dev/null); then
         return 2
     fi
     if [[ -n $ls_tree_out ]]; then
@@ -248,7 +248,7 @@ check_shell_script_path() {
                 return 2
             fi
             local blob_first_line=""
-            IFS= read -r blob_first_line < <(git cat-file blob "$oid" 2>/dev/null) || true
+            IFS= read -r -n 256 blob_first_line < <(git cat-file blob "$oid" 2>/dev/null) || true
             if is_shell_shebang "$blob_first_line"; then
                 return 0
             fi
@@ -587,8 +587,9 @@ while IFS= read -r file; do
             ;;
         scripts/build-release* | scripts/check-binary* | \
             scripts/check-deploy* | scripts/check-drive-packaging-pins* | \
-            scripts/check-go-test-hygiene.go | scripts/check-repo-contracts* | \
-            scripts/check-root-hygiene* | scripts/check-vulns* | \
+            scripts/check-go-test-hygiene.go | scripts/check-js-tool-versions* | \
+            scripts/check-repo-contracts* | scripts/check-root-hygiene* | \
+            scripts/check-vulns* | \
             scripts/docs-screenshots | scripts/ghcr-manifest* | \
             scripts/interop/* | scripts/lint-scripts* | \
             scripts/mobile-cd-workflows.test.sh | scripts/plan-vps-edge* | \
