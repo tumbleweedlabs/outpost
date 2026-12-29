@@ -1123,12 +1123,13 @@ class DriveOfflineContractVectorsTest(
             TransferHttp.UploadFailureAction.RETRY_LATER ->
               DocumentsTusUploadOutcome.Offline("Transient HTTP ${patchResp.statusCode} during tus patch.")
             else -> {
-              val info = TransferHttp.errorInfo(patchResp.statusCode, null, TransferHttp.UPLOAD_FAILED)
-              DocumentsTusOutcomeMapper.fromStatusAndCode(
-                statusCode = info.httpStatus,
-                code = info.code,
-                message = info.message
+              val info = TransferHttp.errorInfo(
+                status = patchResp.statusCode,
+                body = null,
+                fallbackCode = TransferHttp.UPLOAD_FAILED,
+                etagHeader = patchResp.headerValue("ETag")
               )
+              DocumentsTusOutcomeMapper.fromErrorInfo(info)
             }
           }
         }

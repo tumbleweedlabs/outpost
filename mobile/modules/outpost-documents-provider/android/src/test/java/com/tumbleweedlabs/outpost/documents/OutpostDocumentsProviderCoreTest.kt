@@ -2761,6 +2761,309 @@ class OutpostDocumentsProviderCoreTest {
     assertTrue(manifestXml.contains("android.content.action.DOCUMENTS_PROVIDER"))
   }
 
+  @Test
+  fun tusOutcomeMapperFromErrorInfoPreservesEtagAndExistingName() {
+    val conflictError = com.tumbleweedlabs.outpost.tus.TransferHttp.errorInfo(
+      status = 412,
+      body = """{"code":"version_conflict","detail":"Changed on server.","current_etag":"\"w-remote-9\""}""",
+      fallbackCode = com.tumbleweedlabs.outpost.tus.TransferHttp.UPLOAD_FAILED
+    )
+    val conflictOutcome = DocumentsTusOutcomeMapper.fromErrorInfo(conflictError)
+    assertEquals(DocumentsTusUploadOutcome.Conflict(currentETag = "\"w-remote-9\""), conflictOutcome)
+
+    val collisionError = com.tumbleweedlabs.outpost.tus.TransferHttp.errorInfo(
+      status = 409,
+      body = """{"code":"already_exists","detail":"Name collision.","existing_name":"Notes.md"}""",
+      fallbackCode = com.tumbleweedlabs.outpost.tus.TransferHttp.UPLOAD_FAILED,
+      etagHeader = "\"w-existing-3\""
+    )
+    val collisionOutcome = DocumentsTusOutcomeMapper.fromErrorInfo(collisionError)
+    assertEquals(
+      DocumentsTusUploadOutcome.NameCollision(
+        existingName = "Notes.md",
+        remoteWriteETag = "\"w-existing-3\""
+      ),
+      collisionOutcome
+    )
+  }
+
+  @Test
+  fun ancestorFolderTrashStaysHeldAcrossPassesWhileTransitiveDescendantHasConflictEnvelope() {
+    val authStore = makeAuthStore(signedIn = true)
+    val stateStore = DocumentsProviderStateStore(File(tempDir, "state-ancestor-trash-hold"))
+    val handoffStore = DocumentsConflictHandoffStore(File(tempDir, "handoff-ancestor-trash-hold"))
+    stateStore.upsertItem(DriveDocumentItem(id = "fld_a", parentId = null, name = "A", kind = "folder"))
+    stateStore.upsertItem(DriveDocumentItem(id = "fld_b", parentId = "fld_a", name = "B", kind = "folder"))
+    stateStore.upsertItem(
+      DriveDocumentItem(
+        id = "itm_deep",
+        parentId = "fld_b",
+        name = "deep.txt",
+        kind = "file",
+        writeETag = "\"w-1\"",
+        contentSha256 = DocumentsByteComparator.sha256Hex(File(tempDir, "base-deep.txt").apply { writeText("base") })
+      )
+    )
+
+    val localBytes = "local edit".toByteArray()
+    val remoteBytes = "remote edit".toByteArray()
+    val remoteSha = DocumentsByteComparator.sha256Hex(File(tempDir, "remote-deep.txt").apply { writeBytes(remoteBytes) })
+
+    val offlineHttp = StubDocumentsHttpClient(
+      sendResponses = mutableListOf(
+        Result.failure(UnknownHostException("offline")),
+        Result.failure(UnknownHostException("offline"))
+      )
+    )
+    val offlineSvc = DocumentsProviderService(
+      authStore = authStore,
+      httpClient = offlineHttp,
+      stateStore = stateStore,
+      changeNotifier = RecordingChangeNotifier(),
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader(),
+      conflictHandoffStore = handoffStore
+    )
+
+    // Queue offline edit to A/B/deep.txt, offline Trash of ancestor folder A, and an unrelated root folder create.
+    val session = offlineSvc.prepareWriteSession("itm_deep", truncate = true)
+    session.stagedFile.writeBytes(localBytes)
+    offlineSvc.commitWriteSession(session)
+    val trashOutcome = offlineSvc.deleteDocument("fld_a")
+    assertTrue(trashOutcome.queuedOffline)
+    offlineSvc.createDocument(DocumentsProviderConstants.ROOT_DOCUMENT_ID, DocumentsProviderConstants.DIRECTORY_MIME_TYPE, "Independent")
+
+    // Pass 1: edit A/B/deep.txt hits 412 version_conflict -> handed off; Independent folder succeeds; Trash A stays held!
+    val pass1Http = StubDocumentsHttpClient(
+      uploadResponses = mutableListOf(
+        Result.success(
+          DocumentsHttpResponse(
+            statusCode = 412,
+            body = """{"code":"version_conflict","etag":"\"w-2\""}""".toByteArray()
+          )
+        )
+      ),
+      sendResponses = mutableListOf(
+        // GET /api/v1/drive/items/itm_deep for conflict inspection
+        Result.success(
+          DocumentsHttpResponse(
+            statusCode = 200,
+            body = """{"id":"itm_deep","parent_id":"fld_b","name":"deep.txt","kind":"file","size_bytes":${remoteBytes.size},"write_etag":"\"w-2\"","content_sha256":"$remoteSha"}""".toByteArray()
+          )
+        ),
+        // POST /api/v1/drive/items/folders for Independent
+        Result.success(
+          DocumentsHttpResponse(
+            statusCode = 201,
+            body = """{"id":"fld_ind","parent_id":null,"name":"Independent","kind":"folder"}""".toByteArray()
+          )
+        )
+      ),
+      downloadHandler = { _, dest ->
+        dest.writeBytes(remoteBytes)
+        DocumentsDownloadResponse(statusCode = 200, file = dest)
+      }
+    )
+    val onlineSvc1 = DocumentsProviderService(
+      authStore = authStore,
+      httpClient = pass1Http,
+      stateStore = stateStore,
+      changeNotifier = RecordingChangeNotifier(),
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader(),
+      conflictHandoffStore = handoffStore
+    )
+    val pass1 = onlineSvc1.processPendingQueue()
+    assertEquals(1, pass1.handedOffConflicts)
+    assertEquals(1, pass1.succeeded)
+    assertEquals(1, pass1.remaining)
+    assertEquals(1, handoffStore.listConflictFiles().size)
+    assertFalse(pass1Http.sendRequests.any { it.url.endsWith("/api/v1/drive/trash") || it.url.endsWith("/api/v1/drive/trash/impact") })
+
+    // Pass 2: edit mutation is gone from queue, only conflict envelope remains -> Trash A MUST STILL stay held!
+    val pass2Http = StubDocumentsHttpClient()
+    val onlineSvc2 = DocumentsProviderService(
+      authStore = authStore,
+      httpClient = pass2Http,
+      stateStore = stateStore,
+      changeNotifier = RecordingChangeNotifier(),
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader(),
+      conflictHandoffStore = handoffStore
+    )
+    val pass2 = onlineSvc2.processPendingQueue()
+    assertEquals(0, pass2.succeeded)
+    assertEquals(1, pass2.remaining)
+    assertTrue("No network calls should fire while Trash A is held behind A/B/deep.txt conflict", pass2Http.sendRequests.isEmpty())
+
+    // Pass 3: once conflict envelope is resolved/cleared, Trash A unblocks and completes cleanly!
+    handoffStore.clearAll()
+    val pass3Http = StubDocumentsHttpClient(
+      sendResponses = mutableListOf(
+        Result.success(DocumentsHttpResponse(statusCode = 200, body = """{"active_share_count":0,"affected_item_count":3}""".toByteArray())),
+        Result.success(DocumentsHttpResponse(statusCode = 204))
+      )
+    )
+    val onlineSvc3 = DocumentsProviderService(
+      authStore = authStore,
+      httpClient = pass3Http,
+      stateStore = stateStore,
+      changeNotifier = RecordingChangeNotifier(),
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader(),
+      conflictHandoffStore = handoffStore
+    )
+    val pass3 = onlineSvc3.processPendingQueue()
+    assertEquals(1, pass3.succeeded)
+    assertEquals(0, pass3.remaining)
+    assertTrue(pass3Http.sendRequests.any { it.url.endsWith("/api/v1/drive/trash") })
+  }
+
+  @Test
+  fun nonConflict412RetainsQueuedStructuralOpsWithoutStoppingDrainAndOnlineDoesNotStageConflict() {
+    val authStore = makeAuthStore(signedIn = true)
+    val stateStore = DocumentsProviderStateStore(File(tempDir, "state-non-conflict-412"))
+    val handoffStore = DocumentsConflictHandoffStore(File(tempDir, "handoff-non-conflict-412"))
+    stateStore.upsertItem(DriveDocumentItem(id = "itm_r", parentId = null, name = "r.txt", kind = "file", writeETag = "\"w-r1\""))
+    stateStore.upsertItem(DriveDocumentItem(id = "itm_m", parentId = null, name = "m.txt", kind = "file", writeETag = "\"w-m1\""))
+    stateStore.upsertItem(DriveDocumentItem(id = "itm_t", parentId = null, name = "t.txt", kind = "file", writeETag = "\"w-t1\""))
+    stateStore.upsertItem(DriveDocumentItem(id = "fld_dst", parentId = null, name = "Dest", kind = "folder"))
+
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_r",
+        kind = DocumentMutationKind.ITEM_RENAME,
+        documentId = "itm_r",
+        fileName = "r2.txt",
+        previousName = "r.txt",
+        baseWriteETag = "\"w-r1\"",
+        idempotencyKey = "idem-r",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 1_797_930_000_000L
+      )
+    )
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_m",
+        kind = DocumentMutationKind.ITEM_MOVE,
+        documentId = "itm_m",
+        sourceParentId = null,
+        targetParentId = "fld_dst",
+        fileName = "m.txt",
+        baseWriteETag = "\"w-m1\"",
+        idempotencyKey = "idem-m",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 1_797_930_001_000L
+      )
+    )
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_t",
+        kind = DocumentMutationKind.ITEM_TRASH,
+        documentId = "itm_t",
+        fileName = "t.txt",
+        baseWriteETag = "\"w-t1\"",
+        idempotencyKey = "idem-t",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 1_797_930_002_000L
+      )
+    )
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_ok",
+        kind = DocumentMutationKind.FOLDER_CREATE,
+        documentId = "${DocumentsProviderConstants.PENDING_FOLDER_PREFIX}ok",
+        itemKind = "folder",
+        fileName = "OkFolder",
+        idempotencyKey = "idem-ok",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 1_797_930_003_000L
+      )
+    )
+
+    val nonConflict412 = DocumentsHttpResponse(
+      statusCode = 412,
+      body = """{"code":"tus_version_unsupported","detail":"Unsupported protocol version."}""".toByteArray()
+    )
+    val queuedHttp = StubDocumentsHttpClient(
+      sendResponses = mutableListOf(
+        Result.success(nonConflict412), // rename
+        Result.success(nonConflict412), // move
+        Result.success(DocumentsHttpResponse(statusCode = 200, body = """{"active_share_count":0,"affected_item_count":1}""".toByteArray())), // trash impact
+        Result.success(nonConflict412), // trash
+        Result.success(DocumentsHttpResponse(statusCode = 201, body = """{"id":"fld_ok","parent_id":null,"name":"OkFolder","kind":"folder"}""".toByteArray())) // folder create
+      )
+    )
+    val queuedSvc = DocumentsProviderService(
+      authStore = authStore,
+      httpClient = queuedHttp,
+      stateStore = stateStore,
+      changeNotifier = RecordingChangeNotifier(),
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader(),
+      conflictHandoffStore = handoffStore
+    )
+
+    val drain = queuedSvc.processPendingQueue()
+    assertEquals(3, drain.retainedSkipped)
+    assertEquals(1, drain.succeeded)
+    assertEquals(0, drain.retryOffline)
+    assertEquals(0, drain.handedOffConflicts)
+    assertEquals(3, drain.remaining)
+    assertTrue("Non-conflict 412 must never stage conflict envelopes", handoffStore.listConflictFiles().isEmpty())
+
+    // Online rename, move, and delete receiving non-conflict 412 must throw HttpError (NOT VersionConflict) and stage NO conflict!
+    val onlineState = DocumentsProviderStateStore(File(tempDir, "state-online-non-conflict-412"))
+    onlineState.upsertItem(DriveDocumentItem(id = "itm_on", parentId = null, name = "on.txt", kind = "file", writeETag = "\"w-on1\""))
+    val onlineHttp = StubDocumentsHttpClient(
+      sendResponses = mutableListOf(
+        Result.success(nonConflict412), // rename
+        Result.success(nonConflict412), // move
+        Result.success(DocumentsHttpResponse(statusCode = 200, body = """{"active_share_count":0,"affected_item_count":1}""".toByteArray())), // delete impact
+        Result.success(nonConflict412) // delete
+      )
+    )
+    val onlineSvc = DocumentsProviderService(
+      authStore = authStore,
+      httpClient = onlineHttp,
+      stateStore = onlineState,
+      changeNotifier = RecordingChangeNotifier(),
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader(),
+      conflictHandoffStore = handoffStore
+    )
+
+    try {
+      onlineSvc.renameDocument("itm_on", "on2.txt")
+      fail("Expected HttpError on non-conflict 412 rename")
+    } catch (e: DocumentsProviderException.HttpError) {
+      assertEquals(412, e.statusCode)
+      assertEquals("tus_version_unsupported", e.code)
+    }
+
+    try {
+      onlineSvc.moveDocument("itm_on", DocumentsProviderConstants.ROOT_DOCUMENT_ID, "fld_dst")
+      fail("Expected HttpError on non-conflict 412 move")
+    } catch (e: DocumentsProviderException.HttpError) {
+      assertEquals(412, e.statusCode)
+      assertEquals("tus_version_unsupported", e.code)
+    }
+
+    try {
+      onlineSvc.deleteDocument("itm_on")
+      fail("Expected HttpError on non-conflict 412 delete")
+    } catch (e: DocumentsProviderException.HttpError) {
+      assertEquals(412, e.statusCode)
+      assertEquals("tus_version_unsupported", e.code)
+    }
+
+    assertTrue("Online non-conflict 412 must never stage conflict envelopes", handoffStore.listConflictFiles().isEmpty())
+  }
+
   private fun locateModuleAndroidDir(): File {
     var cursor: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
     while (cursor != null) {

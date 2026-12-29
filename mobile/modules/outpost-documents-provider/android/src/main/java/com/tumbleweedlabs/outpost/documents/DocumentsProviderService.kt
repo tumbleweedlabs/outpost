@@ -463,22 +463,19 @@ class DocumentsProviderService(
     // Finish removing a mutation if a prior crash happened after writing its own conflict
     // envelope but before removing the queue row (so it never blocks behind its own file).
     val ownConflictId = conflictIdForMutation(mutation.mutationId)
-    if (conflictHandoffStore.hasConflictFile(ownConflictId)) {
+    val existingOwnConflict = conflictHandoffStore.readConflictSummary(ownConflictId)
+    if (existingOwnConflict != null) {
       stateStore.removePendingMutation(mutation.mutationId)
-      val ownEnvelopeFile = File(conflictHandoffStore.conflictsDir, "$ownConflictId.json")
-      val recordedKind = runCatching {
-        JSONObject(ownEnvelopeFile.readText(Charsets.UTF_8)).optString("conflictKind", "")
-      }.getOrNull()?.takeIf { it.isNotEmpty() } ?: "version_conflict"
       return@synchronized PendingWriteProcessResult.HandedOffConflict(
-        conflictId = ownConflictId,
-        conflictKind = recordedKind,
-        envelopeFile = ownEnvelopeFile
+        conflictId = existingOwnConflict.conflictId,
+        conflictKind = existingOwnConflict.conflictKind.ifEmpty { "version_conflict" },
+        envelopeFile = existingOwnConflict.envelopeFile
       )
     }
 
     val allMutations = stateStore.listPendingMutations()
-    val conflictedItemIds = conflictHandoffStore.listConflictedItemIds()
-    if (isMutationBlocked(mutation, allMutations, conflictedItemIds)) {
+    val conflictSummaries = conflictHandoffStore.listConflictSummaries()
+    if (isMutationBlocked(mutation, allMutations, conflictSummaries)) {
       return@synchronized when (mutation.status) {
         PendingMutationStatus.HELD_SHARE_LINK -> PendingWriteProcessResult.HeldActiveShareLinks(
           mutationId = mutation.mutationId,
@@ -536,9 +533,9 @@ class DocumentsProviderService(
     val skippedInPass = skipMutationIds.toMutableSet()
     while (true) {
       val snapshot = stateStore.listPendingMutations()
-      val conflictedItemIds = conflictHandoffStore.listConflictedItemIds()
+      val conflictSummaries = conflictHandoffStore.listConflictSummaries()
       val nextReady = snapshot.firstOrNull { m ->
-        m.mutationId !in skippedInPass && !isMutationBlocked(m, snapshot, conflictedItemIds)
+        m.mutationId !in skippedInPass && !isMutationBlocked(m, snapshot, conflictSummaries)
       } ?: break
 
       when (val outcome = processSingleMutationLocked(nextReady)) {
@@ -658,7 +655,7 @@ class DocumentsProviderService(
   private fun isMutationBlocked(
     mutation: PendingDocumentMutation,
     allMutations: List<PendingDocumentMutation>,
-    conflictedItemIds: Set<String> = emptySet()
+    conflictSummaries: List<ConflictHandoffSummary> = emptyList()
   ): Boolean {
     if (mutation.status != PendingMutationStatus.PENDING) return true
 
@@ -669,7 +666,8 @@ class DocumentsProviderService(
     // Dependent mutations targeting or nested under an item with an un-ingested conflict
     // hand-off file must wait rather than overtaking the conflicted edit; notifyDocumentsChanged
     // wakes background replay once Outpost ingests/resolves the conflict.
-    if (conflictedItemIds.isNotEmpty()) {
+    if (conflictSummaries.isNotEmpty()) {
+      val conflictedItemIds = conflictSummaries.mapNotNull { it.itemId.takeIf(String::isNotEmpty) }.toSet()
       if (mutation.documentId in conflictedItemIds ||
         resolvedDocId in conflictedItemIds ||
         (mutation.parentId != null && mutation.parentId in conflictedItemIds) ||
@@ -678,6 +676,22 @@ class DocumentsProviderService(
         (resolvedTargetParentId != null && resolvedTargetParentId in conflictedItemIds)
       ) {
         return true
+      }
+      // Keep holding an ancestor folder's Move to Trash across replay passes while any direct
+      // or transitive descendant has an unresolved conflict hand-off envelope.
+      if (mutation.kind == DocumentMutationKind.ITEM_TRASH && mutation.isFolder) {
+        val conflictSeeds = conflictSummaries.flatMap { summary ->
+          listOfNotNull(
+            summary.itemId.takeIf(String::isNotEmpty),
+            summary.parentId,
+            summary.destinationId
+          )
+        }
+        if (stateStore.hasAnyDescendantInsideFolder(conflictSeeds, resolvedDocId, allMutations) ||
+          stateStore.hasAnyDescendantInsideFolder(conflictSeeds, mutation.documentId, allMutations)
+        ) {
+          return true
+        }
       }
     }
 
@@ -1503,6 +1517,16 @@ class DocumentsProviderService(
       changeNotifier.notifyChildDocumentsChanged(parentDocId)
       return handed
     }
+    if (response.statusCode == 412) {
+      val detail = extractJsonString(response.body, "detail")
+        ?: extractJsonString(response.body, "code")
+        ?: "Rename rejected with HTTP 412."
+      return PendingWriteProcessResult.RetainAndSkip(
+        mutationId = mutation.mutationId,
+        reason = detail,
+        retryInSameDrain = false
+      )
+    }
     if (response.statusCode !in 200..299) {
       throw mapHttpError(response, documentId = serverId)
     }
@@ -1643,6 +1667,16 @@ class DocumentsProviderService(
       changeNotifier.notifyChildDocumentsChanged(targetDocId)
       return handed
     }
+    if (response.statusCode == 412) {
+      val detail = extractJsonString(response.body, "detail")
+        ?: extractJsonString(response.body, "code")
+        ?: "Move rejected with HTTP 412."
+      return PendingWriteProcessResult.RetainAndSkip(
+        mutationId = mutation.mutationId,
+        reason = detail,
+        retryInSameDrain = false
+      )
+    }
     if (response.statusCode !in 200..299) {
       throw mapHttpError(response, documentId = serverId)
     }
@@ -1777,6 +1811,16 @@ class DocumentsProviderService(
       }
       changeNotifier.notifyChildDocumentsChanged(parentDocId)
       return handed
+    }
+    if (response.statusCode == 412) {
+      val detail = extractJsonString(response.body, "detail")
+        ?: extractJsonString(response.body, "code")
+        ?: "Trash rejected with HTTP 412."
+      return PendingWriteProcessResult.RetainAndSkip(
+        mutationId = mutation.mutationId,
+        reason = detail,
+        retryInSameDrain = false
+      )
     }
 
     throw mapHttpError(response, documentId = serverId)
@@ -2570,7 +2614,7 @@ class DocumentsProviderService(
     }
 
     // Online path-ETag recovery (L2): if bytes did not change remotely, adopt refreshed ETag and retry once.
-    if (response.statusCode == 412 && preconditionsEnabled && !isFolder) {
+    if (isVersionConflict412(response) && preconditionsEnabled && !isFolder) {
       val remote = fetchRemoteItemForConflict(resolvedDocId, context)
       val cachedSha = cachedItem?.contentSha256?.trim()?.lowercase()
       if (remote != null && !cachedSha.isNullOrEmpty() && remote.contentSha256 == cachedSha && !remote.writeETag.isNullOrBlank()) {
@@ -2607,7 +2651,7 @@ class DocumentsProviderService(
       }
     }
 
-    if (response.statusCode == 412) {
+    if (isVersionConflict412(response)) {
       val remote = fetchRemoteItemForConflict(resolvedDocId, context)
       handOffConflict(
         conflictKind = "version_conflict",
@@ -2793,7 +2837,7 @@ class DocumentsProviderService(
     }
 
     // Online path-ETag recovery (L2)
-    if (response.statusCode == 412 && preconditionsEnabled && !isFolder) {
+    if (isVersionConflict412(response) && preconditionsEnabled && !isFolder) {
       val remote = fetchRemoteItemForConflict(resolvedDocId, context)
       val cachedSha = cachedItem?.contentSha256?.trim()?.lowercase()
       if (remote != null && !cachedSha.isNullOrEmpty() && remote.contentSha256 == cachedSha && !remote.writeETag.isNullOrBlank()) {
@@ -2837,7 +2881,7 @@ class DocumentsProviderService(
       }
     }
 
-    if (response.statusCode == 412) {
+    if (isVersionConflict412(response)) {
       val remote = fetchRemoteItemForConflict(resolvedDocId, context)
       handOffConflict(
         conflictKind = "move_conflict",
@@ -3068,7 +3112,7 @@ class DocumentsProviderService(
     }
 
     // Online path-ETag recovery (L2)
-    if (response.statusCode == 412 && preconditionsEnabled && !isFolder) {
+    if (isVersionConflict412(response) && preconditionsEnabled && !isFolder) {
       val remote = fetchRemoteItemForConflict(resolvedDocId, context)
       val cachedSha = cachedItem?.contentSha256?.trim()?.lowercase()
       if (remote != null && !cachedSha.isNullOrEmpty() && remote.contentSha256 == cachedSha && !remote.writeETag.isNullOrBlank()) {
@@ -3113,7 +3157,7 @@ class DocumentsProviderService(
       }
     }
 
-    if (response.statusCode == 412) {
+    if (isVersionConflict412(response)) {
       val remote = fetchRemoteItemForConflict(resolvedDocId, context)
       handOffConflict(
         conflictKind = "trash_conflict",
@@ -4071,11 +4115,13 @@ class DocumentsProviderService(
         }
         else -> DocumentsProviderException.HttpError(409, code, message)
       }
-      412 -> {
+      412 -> if (code == null || code == "version_conflict" || code == "precondition_failed") {
         val etag = json?.optString("etag", "")?.takeIf { it.isNotBlank() }
           ?: json?.optString("current_etag", "")?.takeIf { it.isNotBlank() }
           ?: response.headerValue("ETag")
         DocumentsProviderException.VersionConflict(etag)
+      } else {
+        DocumentsProviderException.HttpError(412, code, message)
       }
       422 -> if (code == "invalid_name") {
         DocumentsProviderException.InvalidName(message.ifEmpty { "Invalid filename." })

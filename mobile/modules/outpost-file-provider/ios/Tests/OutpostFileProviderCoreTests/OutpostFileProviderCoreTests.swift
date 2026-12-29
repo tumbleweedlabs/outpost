@@ -4592,6 +4592,204 @@ final class OutpostFileProviderCoreTests: XCTestCase {
     }
   }
 
+  func testAncestorFolderTrashStaysHeldAcrossReplayPassesWhileTransitiveDescendantHasConflictEnvelope() throws {
+    let h = makeHarness(signedIn: true, capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+    let baseData = Data("base content".utf8)
+    let localData = Data("local edit".utf8)
+    let remoteData = Data("remote edit".utf8)
+    let baseURL = tempDir.appendingPathComponent("base-deep.txt")
+    let remoteURL = tempDir.appendingPathComponent("remote-deep.txt")
+    try baseData.write(to: baseURL)
+    try remoteData.write(to: remoteURL)
+    let baseSha = try FileProviderByteComparator.sha256Hex(ofFileAt: baseURL)
+    let remoteSha = try FileProviderByteComparator.sha256Hex(ofFileAt: remoteURL)
+
+    h.stateStore.saveWriteETags(from: [
+      FileProviderDriveItem(id: "fld_a", parentId: nil, name: "A", kind: "folder", sizeBytes: 0),
+      FileProviderDriveItem(id: "fld_b", parentId: "fld_a", name: "B", kind: "folder", sizeBytes: 0),
+      FileProviderDriveItem(
+        id: "itm_deep",
+        parentId: "fld_b",
+        name: "file.txt",
+        kind: "file",
+        sizeBytes: Int64(baseData.count),
+        writeETag: "\"etag-1\"",
+        contentSha256: baseSha
+      ),
+    ])
+
+    let editURL = tempDir.appendingPathComponent("deep-edit.txt")
+    try localData.write(to: editURL)
+
+    // Offline: queue edit A/B/file.txt, Trash ancestor folder A, and an unrelated root folder create.
+    h.http.onSend = { _ in throw URLError(.notConnectedToInternet) }
+    h.http.onUpload = { _, _ in throw URLError(.notConnectedToInternet) }
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_deep",
+      parentIdentifier: "fld_b",
+      filename: "file.txt",
+      parentChanged: false,
+      filenameChanged: false,
+      contentsChanged: true,
+      baseWriteETag: "\"etag-1\"",
+      contentsURL: editURL,
+      temporaryDirectoryURL: tempDir
+    )
+    let trashQueued = try h.service.deleteItem(itemIdentifier: "fld_a", baseWriteETag: nil)
+    XCTAssertTrue(trashQueued.queuedOffline)
+    _ = try h.service.createItem(
+      parentIdentifier: FileProviderConstants.rootIdentifier,
+      filename: "Independent",
+      isFolder: true,
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+
+    let trashRequests = LockedBox(0)
+
+    // Pass 1: edit A/B/file.txt hits 412 version_conflict -> handed off; Independent succeeds; Trash A stays held!
+    h.http.onUpload = { _, _ in
+      FileProviderHttpResponse(statusCode: 412, body: Data("{\"code\":\"version_conflict\",\"etag\":\"\\\"etag-2\\\"\"}".utf8))
+    }
+    h.http.onSend = { request in
+      if request.url.path == "/api/v1/drive/trash" || request.url.path == "/api/v1/drive/trash/impact" {
+        trashRequests.withValue { $0 += 1 }
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_deep" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"id\":\"itm_deep\",\"parent_id\":\"fld_b\",\"name\":\"file.txt\",\"kind\":\"file\",\"size_bytes\":\(remoteData.count),\"write_etag\":\"\\\"etag-2\\\"\",\"content_sha256\":\"\(remoteSha)\"}".utf8)
+        )
+      }
+      if request.method == "POST" && request.url.path == "/api/v1/drive/items/folders" {
+        return FileProviderHttpResponse(
+          statusCode: 201,
+          body: Data("{\"id\":\"fld_ind\",\"parent_id\":null,\"name\":\"Independent\",\"kind\":\"folder\",\"size_bytes\":0}".utf8)
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 500)
+    }
+    h.http.onDownload = { _, dest in
+      try remoteData.write(to: dest)
+      return FileProviderDownloadResponse(statusCode: 200, fileURL: dest)
+    }
+
+    let pass1 = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+    XCTAssertEqual(pass1.handedOffConflictIds.count, 1)
+    XCTAssertEqual(pass1.succeededIds.count, 1)
+    XCTAssertEqual(pass1.retainedOfflineIds.count, 1)
+    XCTAssertEqual(trashRequests.get(), 0)
+    let envelopes = h.conflictStore.listConflictEnvelopes()
+    XCTAssertEqual(envelopes.count, 1)
+    XCTAssertEqual(envelopes[0].itemId, "itm_deep")
+
+    // Pass 2: edit is gone from queue, only conflict envelope remains -> Trash A MUST stay held across passes!
+    let pass2 = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+    XCTAssertTrue(pass2.succeededIds.isEmpty)
+    XCTAssertEqual(pass2.retainedOfflineIds.count, 1)
+    XCTAssertEqual(trashRequests.get(), 0)
+
+    // Pass 3: once conflict envelope is cleared, Trash A unblocks and completes cleanly!
+    try h.conflictStore.removeConflict(conflictId: envelopes[0].conflictId)
+    h.http.onSend = { request in
+      if request.url.path == "/api/v1/drive/trash/impact" {
+        return FileProviderHttpResponse(statusCode: 200, body: Data("{\"active_share_count\":0,\"affected_item_count\":3}".utf8))
+      }
+      if request.url.path == "/api/v1/drive/trash" {
+        trashRequests.withValue { $0 += 1 }
+        return FileProviderHttpResponse(statusCode: 204)
+      }
+      return FileProviderHttpResponse(statusCode: 500)
+    }
+
+    let pass3 = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+    XCTAssertEqual(pass3.succeededIds.count, 1)
+    XCTAssertTrue(pass3.retainedOfflineIds.isEmpty)
+    XCTAssertEqual(trashRequests.get(), 1)
+    XCTAssertTrue(h.stateStore.listPendingMutations().isEmpty)
+  }
+
+  func testOnlineS3JobFailureDetectsDivergenceAndCollisionViaLiveStateWithOpaqueError() throws {
+    let h = makeHarness(signedIn: true, capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+    h.stateStore.saveWriteETag("\"etag-r1\"", for: "itm_r", name: "orig.txt", parentId: "fld_1")
+    h.stateStore.saveWriteETag("\"etag-m1\"", for: "itm_m", name: "move.txt", parentId: "fld_1")
+
+    // 1. Online rename S3 job fails with opaque non-English text; live GET shows shifted write_etag -> version_conflict!
+    h.http.onSend = { request in
+      if request.method == "PATCH" && request.url.path == "/api/v1/drive/items/itm_r" {
+        return FileProviderHttpResponse(statusCode: 202, body: Data("{\"job_id\":\"job_on_r1\"}".utf8))
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/jobs/job_on_r1" {
+        return FileProviderHttpResponse(statusCode: 200, body: Data("{\"id\":\"job_on_r1\",\"status\":\"failed\",\"last_error\":\"erreur_interne_42\"}".utf8))
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_r" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"id\":\"itm_r\",\"parent_id\":\"fld_1\",\"name\":\"orig.txt\",\"kind\":\"file\",\"size_bytes\":10,\"write_etag\":\"\\\"etag-r2\\\"\"}".utf8)
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 500)
+    }
+
+    let renameDivOutcome = try h.service.modifyItem(
+      itemIdentifier: "itm_r",
+      parentIdentifier: "fld_1",
+      filename: "renamed.txt",
+      parentChanged: false,
+      filenameChanged: true,
+      contentsChanged: false,
+      baseWriteETag: "\"etag-r1\"",
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+    guard case .handedOffConflict = renameDivOutcome.conflictResolution else {
+      XCTFail("Expected .handedOffConflict for online rename S3 job version divergence")
+      return
+    }
+    XCTAssertEqual(h.conflictStore.listConflictEnvelopes().first(where: { $0.itemId == "itm_r" })?.conflictKind, .versionConflict)
+
+    // 2. Online move S3 job fails with opaque non-English text; live GET shows unchanged ETag,
+    //    destination listing contains colliding sibling -> name_collision!
+    h.http.onSend = { request in
+      if request.method == "POST" && request.url.path == "/api/v1/drive/items/transfer" {
+        return FileProviderHttpResponse(statusCode: 202, body: Data("{\"job_id\":\"job_on_m1\"}".utf8))
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/jobs/job_on_m1" {
+        return FileProviderHttpResponse(statusCode: 200, body: Data("{\"id\":\"job_on_m1\",\"status\":\"failed\",\"last_error\":\"fehler_ziel_99\"}".utf8))
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_m" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"id\":\"itm_m\",\"parent_id\":\"fld_1\",\"name\":\"move.txt\",\"kind\":\"file\",\"size_bytes\":10,\"write_etag\":\"\\\"etag-m1\\\"\"}".utf8)
+        )
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/drive/items" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"items\":[{\"id\":\"itm_other\",\"parent_id\":\"fld_dst\",\"name\":\"move.txt\",\"kind\":\"file\",\"size_bytes\":12,\"write_etag\":\"\\\"etag-other\\\"\"}],\"next_cursor\":null,\"has_more\":false}".utf8)
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 500)
+    }
+
+    let moveColOutcome = try h.service.modifyItem(
+      itemIdentifier: "itm_m",
+      parentIdentifier: "fld_dst",
+      filename: "move.txt",
+      parentChanged: true,
+      filenameChanged: false,
+      contentsChanged: false,
+      baseWriteETag: "\"etag-m1\"",
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+    guard case .handedOffConflict = moveColOutcome.conflictResolution else {
+      XCTFail("Expected .handedOffConflict for online move S3 job name collision")
+      return
+    }
+    XCTAssertEqual(h.conflictStore.listConflictEnvelopes().first(where: { $0.itemId == "itm_m" })?.conflictKind, .nameCollision)
+  }
+
   // MARK: - 8. ADR-0035 / ADR-0036 Source Hygiene Scan (Zero SQLite / RN / Hermes / ExpoModulesCore in Extension)
 
   func testExtensionAndCoreSourcesContainZeroSQLiteReactNativeOrExpoModulesImports() throws {

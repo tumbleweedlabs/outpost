@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{AccountKey, InstanceUrl};
 use crate::error::{DriveError, Result};
+use crate::offline::{OP_CREATE_FILE, OP_EDIT};
 use crate::protocol::RevocationAction;
 
 /// Exact 43-byte FreeDesktop Cache Directory Tagging Standard header.
@@ -2351,7 +2352,7 @@ impl AccountStorage {
                                 params![op_id, new_etag, normalized_rebased_sha],
                             )
                             .map_err(map_db_err)?;
-                            if op_kind == "edit" || op_kind == "create_file" {
+                            if op_kind == OP_EDIT || op_kind == OP_CREATE_FILE {
                                 before_surviving_edit = false;
                             }
                         } else {

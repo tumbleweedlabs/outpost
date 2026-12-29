@@ -1962,4 +1962,86 @@ final class FileProviderDriveSemanticsTests: XCTestCase {
       h.conflictStore.listConflictEnvelopes().contains { $0.itemId == "itm_mod_big" && $0.conflictKind == .editVsRemoteDelete }
     )
   }
+
+  func testDriveOnlineTrashS3JobFailureInspectsLiveStateWithoutEnglishMatching() throws {
+    let h = try makeDriveHarness(capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+    h.stateStore.saveWriteETag("\"etag-d1\"", for: "itm_dt", name: "secret.txt", parentId: nil)
+
+    // 1. Opaque non-English job failure + shifted live write_etag -> hands off trash_conflict and throws cannotSynchronize!
+    h.http.onSend = { req in
+      if req.method == "POST" && req.url.path == "/api/v1/drive/trash/impact" {
+        return FileProviderHttpResponse(statusCode: 200, body: Data(#"{"active_share_count":0,"affected_item_count":1}"#.utf8))
+      }
+      if req.method == "POST" && req.url.path == "/api/v1/drive/trash" {
+        return FileProviderHttpResponse(statusCode: 202, body: Data(#"{"job_id":"job_dt_1"}"#.utf8))
+      }
+      if req.method == "GET" && req.url.path == "/api/v1/jobs/job_dt_1" {
+        return FileProviderHttpResponse(statusCode: 200, body: Data(#"{"id":"job_dt_1","status":"failed","last_error":"erreur_stockage_77"}"#.utf8))
+      }
+      if req.method == "GET" && req.url.path == "/api/v1/drive/items/itm_dt" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data(#"{"id":"itm_dt","name":"secret.txt","kind":"file","size_bytes":20,"write_etag":"\"etag-d2\""}"#.utf8)
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 500)
+    }
+
+    XCTAssertThrowsError(try h.service.deleteItem(itemIdentifier: "itm_dt", baseWriteETag: "\"etag-d1\"")) { error in
+      guard case FileProviderError.cannotSynchronize(_, let conflictId) = error else {
+        XCTFail("Expected .cannotSynchronize with trash conflict, got \(error)")
+        return
+      }
+      XCTAssertNotNil(conflictId)
+    }
+    XCTAssertTrue(
+      h.conflictStore.listConflictEnvelopes().contains { $0.itemId == "itm_dt" && $0.conflictKind == .trashConflict }
+    )
+
+    // 2. Opaque non-English job failure + unchanged write_etag + live active share link -> activeShareLinkHold!
+    final class ImpactCounter: @unchecked Sendable {
+      private let lock = NSLock()
+      private var value = 0
+      func next() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        value += 1
+        return value
+      }
+    }
+    let impactCounter = ImpactCounter()
+    h.stateStore.saveWriteETag("\"etag-s1\"", for: "itm_ds", name: "shared.txt", parentId: nil)
+    h.http.onSend = { req in
+      if req.method == "POST" && req.url.path == "/api/v1/drive/trash/impact" {
+        let n = impactCounter.next()
+        // First preflight sees 0 shares; second live inspection after job failure sees 1 active share link.
+        let count = n == 1 ? 0 : 1
+        return FileProviderHttpResponse(statusCode: 200, body: Data("{\"active_share_count\":\(count),\"affected_item_count\":1}".utf8))
+      }
+      if req.method == "POST" && req.url.path == "/api/v1/drive/trash" {
+        return FileProviderHttpResponse(statusCode: 202, body: Data(#"{"job_id":"job_ds_1"}"#.utf8))
+      }
+      if req.method == "GET" && req.url.path == "/api/v1/jobs/job_ds_1" {
+        return FileProviderHttpResponse(statusCode: 200, body: Data(#"{"id":"job_ds_1","status":"failed","last_error":"fehler_code_88"}"#.utf8))
+      }
+      if req.method == "GET" && req.url.path == "/api/v1/drive/items/itm_ds" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data(#"{"id":"itm_ds","name":"shared.txt","kind":"file","size_bytes":20,"write_etag":"\"etag-s1\""}"#.utf8)
+        )
+      }
+      if req.method == "GET" && req.url.path == "/api/v1/shares" {
+        return FileProviderHttpResponse(statusCode: 200, body: Data(#"{"items":[]}"#.utf8))
+      }
+      return FileProviderHttpResponse(statusCode: 500)
+    }
+
+    XCTAssertThrowsError(try h.service.deleteItem(itemIdentifier: "itm_ds", baseWriteETag: "\"etag-s1\"")) { error in
+      guard case FileProviderError.activeShareLinkHold(let activeShareCount, _, _) = error else {
+        XCTFail("Expected .activeShareLinkHold via live impact check, got \(error)")
+        return
+      }
+      XCTAssertEqual(activeShareCount, 1)
+    }
+  }
 }

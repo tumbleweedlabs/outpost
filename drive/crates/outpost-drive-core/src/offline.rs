@@ -2347,6 +2347,15 @@ impl OfflineWriteEngine {
                     });
                 }
                 Some(live) => {
+                    if Self::s3_mutation_already_applied(&op, &item_id, &live) {
+                        return self.complete_s3_rename_or_move(
+                            op,
+                            &item_id,
+                            job_id,
+                            baseline.as_ref(),
+                            Some(live),
+                        );
+                    }
                     if let Some(exp) = op.expected_write_etag.as_deref().filter(|s| !s.is_empty()) {
                         if live.write_etag.as_deref() != Some(exp) {
                             let conflict = self
@@ -2365,9 +2374,9 @@ impl OfflineWriteEngine {
                     }
                     if matches!(op.op.as_str(), OP_RENAME | OP_MOVE) {
                         if let Some(target_path) = op.local_path.as_deref() {
-                            if let Ok(Some(colliding)) = self
+                            if let Some(colliding) = self
                                 .find_remote_item_at_path_online(access_token, target_path)
-                                .await
+                                .await?
                             {
                                 if colliding.id != item_id {
                                     let conflict = self
@@ -2437,6 +2446,28 @@ impl OfflineWriteEngine {
         }
     }
 
+    fn s3_mutation_already_applied(
+        op: &PendingChangeRecord,
+        item_id: &str,
+        live: &RemoteDriveItem,
+    ) -> bool {
+        if live.id != item_id {
+            return false;
+        }
+        match op.op.as_str() {
+            OP_RENAME => op
+                .name
+                .as_deref()
+                .is_some_and(|expected| live.name == expected),
+            OP_MOVE => {
+                let expected_parent = normalize_optional_id(op.destination_parent_id.as_deref());
+                let live_parent = normalize_optional_id(Some(live.parent_id.as_str()));
+                live_parent == expected_parent
+            }
+            _ => false,
+        }
+    }
+
     async fn reconcile_missing_s3_job(
         &self,
         access_token: &str,
@@ -2466,35 +2497,11 @@ impl OfflineWriteEngine {
                     });
                 }
             }
-            OP_RENAME => {
-                // Requires the target item/folder itself to reflect the new name
-                // (never partial child moves).
+            OP_RENAME | OP_MOVE => {
+                // Requires the target item/folder itself to reflect the new name or
+                // destination parent (never partial child moves).
                 if let Some(live) = live_item {
-                    let applied = live.id == item_id
-                        && op
-                            .name
-                            .as_deref()
-                            .is_some_and(|expected| live.name == expected);
-                    if applied {
-                        return self.complete_s3_rename_or_move(
-                            op,
-                            item_id,
-                            job_id,
-                            baseline,
-                            Some(live),
-                        );
-                    }
-                }
-            }
-            OP_MOVE => {
-                // Requires the target item/folder itself to sit under the destination
-                // parent (never partial child moves).
-                if let Some(live) = live_item {
-                    let expected_parent =
-                        normalize_optional_id(op.destination_parent_id.as_deref());
-                    let live_parent = normalize_optional_id(Some(live.parent_id.as_str()));
-                    let applied = live.id == item_id && live_parent == expected_parent;
-                    if applied {
+                    if Self::s3_mutation_already_applied(&op, item_id, &live) {
                         return self.complete_s3_rename_or_move(
                             op,
                             item_id,
@@ -9604,6 +9611,131 @@ mod tests {
                 .state,
             STATE_CONFLICT
         );
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn failed_s3_job_completes_when_live_state_already_applied_mutation() {
+        let (base_url, _recorded, server_task) = spawn_routed_http_server(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("PATCH", "/api/v1/drive/items/itm_r") => ScriptedHttpResponse::json(
+                    "202 Accepted",
+                    r#"{"job_id":"job_applied"}"#,
+                ),
+                ("GET", p) if p.starts_with("/api/v1/events") => {
+                    ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                }
+                ("GET", "/api/v1/jobs/job_applied") => ScriptedHttpResponse::json(
+                    "200 OK",
+                    r#"{"id":"job_applied","kind":"drive.rename","status":"failed","last_error":"post-commit cleanup failed"}"#,
+                ),
+                ("GET", p) if p.starts_with("/api/v1/drive/items/itm_r") => {
+                    ScriptedHttpResponse::json(
+                        "200 OK",
+                        r#"{"id":"itm_r","parent_id":"","name":"renamed.md","kind":"file","size_bytes":4,"path":"renamed.md","write_etag":"\"etag-2\"","content_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+                    )
+                }
+                _ => ScriptedHttpResponse::problem(
+                    "500 Internal Server Error",
+                    r#"{"code":"unexpected"}"#,
+                ),
+            }
+        })
+        .await;
+
+        let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+        engine.set_config(ReplayConfig {
+            storage_busy_retry_delay: Duration::ZERO,
+            ..ReplayConfig::default()
+        });
+        let mut baseline = sample_file("itm_r", "", "orig.md", "orig.md", "\"etag-1\"");
+        baseline.content_sha256 =
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string());
+        engine
+            .storage()
+            .replace_remote_tree(&[baseline], 1)
+            .unwrap();
+        let op = engine.queue_rename("itm_r", "renamed.md").unwrap();
+
+        let report = engine.replay_all("tok").await.unwrap();
+        assert_eq!(report.completed.len(), 1);
+        assert!(matches!(
+            &report.completed[0],
+            ReplayStepOutcome::Completed { op_id, .. } if op_id == &op.id
+        ));
+        assert!(report.conflicts_held.is_empty());
+        assert!(report.failed.is_empty());
+        assert!(engine
+            .storage()
+            .get_pending_change(&op.id)
+            .unwrap()
+            .is_none());
+        let cached = engine.storage().get_remote_item("itm_r").unwrap().unwrap();
+        assert_eq!(cached.name, "renamed.md");
+        assert_eq!(cached.write_etag.as_deref(), Some("\"etag-2\""));
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn failed_s3_job_propagates_transient_collision_lookup_error_instead_of_parking_failed() {
+        let (base_url, _recorded, server_task) = spawn_routed_http_server(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("PATCH", "/api/v1/drive/items/itm_r") => ScriptedHttpResponse::json(
+                    "202 Accepted",
+                    r#"{"job_id":"job_transient"}"#,
+                ),
+                ("GET", p) if p.starts_with("/api/v1/events") => {
+                    ScriptedHttpResponse::problem("404 Not Found", r#"{"code":"not_found"}"#)
+                }
+                ("GET", "/api/v1/jobs/job_transient") => ScriptedHttpResponse::json(
+                    "200 OK",
+                    r#"{"id":"job_transient","kind":"drive.rename","status":"failed","last_error":"opaque_error"}"#,
+                ),
+                ("GET", p) if p.starts_with("/api/v1/drive/items/itm_r") => {
+                    ScriptedHttpResponse::json(
+                        "200 OK",
+                        r#"{"id":"itm_r","parent_id":"","name":"orig.md","kind":"file","size_bytes":4,"path":"orig.md","write_etag":"\"etag-1\""}"#,
+                    )
+                }
+                ("GET", p) if p.starts_with("/api/v1/drive/items") => ScriptedHttpResponse::problem(
+                    "503 Service Unavailable",
+                    r#"{"code":"service_unavailable"}"#,
+                ),
+                _ => ScriptedHttpResponse::problem(
+                    "500 Internal Server Error",
+                    r#"{"code":"unexpected"}"#,
+                ),
+            }
+        })
+        .await;
+
+        let (_tmp, mut engine) = make_engine(&base_url, 1_797_984_000);
+        engine.set_config(ReplayConfig {
+            storage_busy_retry_delay: Duration::ZERO,
+            ..ReplayConfig::default()
+        });
+        engine
+            .storage()
+            .replace_remote_tree(
+                &[sample_file("itm_r", "", "orig.md", "orig.md", "\"etag-1\"")],
+                1,
+            )
+            .unwrap();
+        let op = engine.queue_rename("itm_r", "taken.md").unwrap();
+
+        let report = engine.replay_all("tok").await.unwrap();
+        assert!(
+            report.stopped_transient_error.is_some(),
+            "transient 503 during collision lookup must stop the pass for retry"
+        );
+        assert!(report.failed.is_empty(), "op must not be parked failed");
+        assert!(report.conflicts_held.is_empty());
+        let stored = engine
+            .storage()
+            .get_pending_change(&op.id)
+            .unwrap()
+            .unwrap();
+        assert_ne!(stored.state, STATE_FAILED);
         server_task.abort();
     }
 }
