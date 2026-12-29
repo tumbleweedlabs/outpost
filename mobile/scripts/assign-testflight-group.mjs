@@ -911,5 +911,10 @@ async function main() {
 }
 
 if (isMainModule) {
-  main();
+  main().catch((error) => {
+    console.error(
+      `assign-testflight-group failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    process.exit(1);
+  });
 }

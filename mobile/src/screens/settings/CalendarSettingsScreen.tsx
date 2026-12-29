@@ -1,5 +1,4 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import { useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import * as WebBrowser from 'expo-web-browser';
 import { Check, ChevronDown, CircleAlert, ExternalLink, MapPin } from 'lucide-react-native';
@@ -29,7 +28,11 @@ import {
   type CalendarTimeFormat,
   type CalendarWeekStart,
 } from '@/calendar-primitives';
-import { useOptionalCoreRuntime, type AuthSessionProvider } from '@/core';
+import {
+  useOptionalCoreRuntime,
+  useOptionalQueryClient,
+  type AuthSessionProvider,
+} from '@/core';
 import { useExternalLookupsState } from '@/settings/external-lookups';
 import {
   shadowTokenToStyle,
@@ -64,14 +67,6 @@ export interface CalendarSettingsScreenProps {
 }
 
 const SAMPLE_CIVIL_DATE = '2026-12-09';
-
-function useOptionalQueryClient() {
-  try {
-    return useQueryClient();
-  } catch {
-    return null;
-  }
-}
 
 async function defaultOpenWebBrowser(url: string): Promise<void> {
   try {

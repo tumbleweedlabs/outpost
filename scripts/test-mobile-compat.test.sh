@@ -1519,6 +1519,7 @@ PY
     assert_contains "$dry_mob_static" "npm --prefix mobile run tokens:check"
     assert_contains "$dry_mob_static" "npm --prefix mobile run check:manifest"
     assert_contains "$dry_mob_static" "npm --prefix mobile run typecheck"
+    assert_contains "$dry_mob_static" "oxlint --type-aware --deny-warnings"
     assert_contains "$dry_mob_static" "npm --prefix mobile run lint"
     assert_not_contains "$dry_mob_static" "npm --prefix mobile test"
 

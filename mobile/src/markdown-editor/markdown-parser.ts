@@ -24,7 +24,16 @@ export type NativeMarkdownBlock =
   /** A run of blank lines between blocks, shown as that many empty lines (like the editor). */
   | { readonly kind: 'blank'; readonly lines: number; readonly lineIndex: number };
 
-const ASCII_CONTROL_RE = /[\u0000-\u001F\u007F]/;
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const HTTP_SCHEME_RE = /^https?:\/\/[^/\s?#]/i;
 const WEBCAL_SCHEME_RE = /^webcals?:\/\/[^/\s?#]/i;
 const MAILTO_SCHEME_RE = /^mailto:[^\s<>?#]+/i;
@@ -37,19 +46,19 @@ const TASK_REF_RE = /^t-0*([1-9]\d*)$/i;
  * CodeMirror into the native React Native bundle.
  */
 export function parseSafeNativeExternalUrl(raw: string): string | null {
-  if (!raw || ASCII_CONTROL_RE.test(raw)) return null;
+  if (!raw || hasAsciiControlChar(raw)) return null;
   let candidate = raw.trim();
   if (candidate.startsWith('<') && candidate.endsWith('>')) {
     candidate = candidate.slice(1, -1).trim();
   }
-  if (!candidate || candidate.includes('<') || candidate.includes('>') || ASCII_CONTROL_RE.test(candidate)) {
+  if (!candidate || candidate.includes('<') || candidate.includes('>') || hasAsciiControlChar(candidate)) {
     return null;
   }
   candidate = unescapeMarkdown(candidate);
-  if (!candidate || ASCII_CONTROL_RE.test(candidate)) return null;
+  if (!candidate || hasAsciiControlChar(candidate)) return null;
   if (candidate.includes('&')) {
     candidate = decodeHtmlEntities(candidate);
-    if (!candidate || ASCII_CONTROL_RE.test(candidate)) return null;
+    if (!candidate || hasAsciiControlChar(candidate)) return null;
   }
   const isHttp = HTTP_SCHEME_RE.test(candidate);
   const isWebcal = !isHttp && WEBCAL_SCHEME_RE.test(candidate);

@@ -143,8 +143,18 @@ export async function resolveAvailableOfflineUri(
   return resolved?.uri ?? null;
 }
 
+function replaceAsciiControlChars(value: string, replacement: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    out += value.charCodeAt(i) <= 0x1f ? replacement : value[i];
+  }
+  return out;
+}
+
 function sanitizeFileName(name: string): string {
-  const cleaned = name.replace(/[/\\:*?"<>|\u0000-\u001f]+/gu, '_').trim();
+  const cleaned = replaceAsciiControlChars(name, '/')
+    .replace(/[/\\:*?"<>|]+/gu, '_')
+    .trim();
   return (cleaned || 'file').slice(0, 160);
 }
 

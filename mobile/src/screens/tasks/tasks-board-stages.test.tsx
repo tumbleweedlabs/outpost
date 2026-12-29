@@ -889,7 +889,10 @@ describe('Tasks Part 2 — Slice 2: TasksQuickAddSheet (@outpost/tasks-quick-add
       const snap = await queueEngine.refreshSnapshot();
       expect(snap.items).toHaveLength(1);
       expect(snap.items[0]?.action).toBe(TASK_PENDING_ACTIONS.TASK_CREATE);
-      expect((snap.items[0]?.payload as { task?: { title?: string; tags?: string[] } }).task).toEqual(
+      expect(
+        (snap.items[0]?.payload as { task?: { title?: string; tags?: string[] } } | undefined)
+          ?.task,
+      ).toEqual(
         expect.objectContaining({
           title: 'Pack charger',
           tags: ['travel'],

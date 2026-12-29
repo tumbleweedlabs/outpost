@@ -476,7 +476,7 @@ export function createExpoStorageFilesystem(
       if (dest.exists) {
         dest.delete();
       }
-      new File(srcUri).copy(dest);
+      await new File(srcUri).copy(dest);
     },
 
     async moveFile(srcPath: string, destPath: string): Promise<void> {
@@ -511,9 +511,9 @@ export function createExpoStorageFilesystem(
         dest.delete();
       }
       try {
-        src.move(dest);
+        await src.move(dest);
       } catch {
-        src.copy(dest);
+        await src.copy(dest);
         if (src.exists) {
           src.delete();
         }
@@ -570,7 +570,7 @@ export function createExpoTextFileStore(
         }
       }
       const file = new File(toFileUri(filePath));
-      file.write(content);
+      await file.write(content);
     },
 
     async deleteFile(filePath: string): Promise<void> {
@@ -640,7 +640,7 @@ export function createExpoBinaryFileStore(
         }
       }
       const file = new File(toFileUri(filePath));
-      file.write(bytes);
+      await file.write(bytes);
     },
 
     async deleteFile(filePath: string): Promise<void> {

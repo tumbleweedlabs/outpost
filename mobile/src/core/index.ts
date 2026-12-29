@@ -113,6 +113,7 @@ export {
   type RuntimeIdentityVariant,
   type RuntimeOAuthIdentity,
 } from './runtime-identity';
+export { useOptionalQueryClient } from './use-optional-query-client';
 export {
   useSeedQueryFromCache,
   type UseSeedQueryFromCacheOptions,

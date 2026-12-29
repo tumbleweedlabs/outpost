@@ -19,7 +19,7 @@ const FORWARD_MARKER_PATTERNS = [
 
 const SHARE_LINK_PATH_RE = /^\/s\/[A-Za-z0-9_-]{4,}$/u;
 const SHARE_LINK_CANDIDATE_RE =
-  /(?:https?:\/\/[^\s<>()]+|(?:^|(?<=[\s<(\[]))\/s\/[A-Za-z0-9_-]{4,})(?=$|[\s<>().,;!?'"\]])/giu;
+  /(?:https?:\/\/[^\s<>()]+|(?:^|(?<=[\s<([]))\/s\/[A-Za-z0-9_-]{4,})(?=$|[\s<>().,;!?'"\]])/giu;
 
 export function isForwardMarkerLine(line: string): boolean {
   const trimmed = line.trim();
