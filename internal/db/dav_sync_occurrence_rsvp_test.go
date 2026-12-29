@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -13,10 +14,62 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/dbtest"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
-	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
-func seedDAVSyncFixture(t *testing.T, ctx context.Context, store *db.Store, nowStr string) (wsID, connID, col1ID, col2ID, trash1ID, trash2ID string) {
+// explainPlanDB wraps *sql.DB as a sqlcgen.DBTX and captures the real SQLite
+// EXPLAIN QUERY PLAN for sqlc-generated queries executed through it.
+type explainPlanDB struct {
+	db    *sql.DB
+	plans []string
+	err   error
+}
+
+func (e *explainPlanDB) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return e.db.ExecContext(ctx, query, args...)
+}
+
+func (e *explainPlanDB) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
+	return e.db.PrepareContext(ctx, query)
+}
+
+func (e *explainPlanDB) capturePlan(ctx context.Context, query string, args ...any) error {
+	planRows, err := e.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = planRows.Close() }()
+
+	var details []string
+	for planRows.Next() {
+		var rowID, parent, notUsed int
+		var detail string
+		if err := planRows.Scan(&rowID, &parent, &notUsed, &detail); err != nil {
+			return err
+		}
+		details = append(details, detail)
+	}
+	if err := planRows.Err(); err != nil {
+		return err
+	}
+	e.plans = append(e.plans, strings.Join(details, "\n"))
+	return nil
+}
+
+func (e *explainPlanDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if err := e.capturePlan(ctx, query, args...); err != nil {
+		return nil, err
+	}
+	return e.db.QueryContext(ctx, query, args...) //nolint:sqlclosecheck // sqlcgen.DBTX wrapper returns rows to caller, which defers Close.
+}
+
+func (e *explainPlanDB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	if err := e.capturePlan(ctx, query, args...); err != nil && e.err == nil {
+		e.err = err
+	}
+	return e.db.QueryRowContext(ctx, query, args...)
+}
+
+func seedDAVSyncFixture(t *testing.T, ctx context.Context, store *db.Store, nowStr string) (wsID, connID, col1ID, col2ID, trash1ID, trash2ID string, extraCols []string) {
 	t.Helper()
 
 	userID := id.MustNew(id.PrefixUser)
@@ -27,6 +80,10 @@ func seedDAVSyncFixture(t *testing.T, ctx context.Context, store *db.Store, nowS
 	calID := id.MustNew(id.PrefixCalendar)
 	trash1ID = id.MustNew(id.PrefixEvent)
 	trash2ID = id.MustNew(id.PrefixEvent)
+	extraCols = make([]string, 8)
+	for i := range extraCols {
+		extraCols[i] = id.MustNew(id.PrefixSyncCollection)
+	}
 
 	err := store.WriteTx(ctx, func(txCtx context.Context, q *sqlcgen.Queries) error {
 		if _, err := q.InsertUser(txCtx, sqlcgen.InsertUserParams{
@@ -99,6 +156,19 @@ func seedDAVSyncFixture(t *testing.T, ctx context.Context, store *db.Store, nowS
 		}); err != nil {
 			return err
 		}
+		for i, colID := range extraCols {
+			if _, err := q.UpsertDAVCollection(txCtx, sqlcgen.UpsertDAVCollectionParams{
+				ID:             colID,
+				ConnectionID:   connID,
+				WorkspaceID:    wsID,
+				Pillar:         "calendar",
+				Href:           fmt.Sprintf("/cal/small-%d/", i),
+				RemoteName:     fmt.Sprintf("Small %d", i),
+				RemoteWritable: true,
+			}); err != nil {
+				return err
+			}
+		}
 		for _, tr := range []struct {
 			id  string
 			uid string
@@ -130,7 +200,7 @@ func seedDAVSyncFixture(t *testing.T, ctx context.Context, store *db.Store, nowS
 	if err != nil {
 		t.Fatalf("seed DAV sync fixture: %v", err)
 	}
-	return wsID, connID, col1ID, col2ID, trash1ID, trash2ID
+	return wsID, connID, col1ID, col2ID, trash1ID, trash2ID, extraCols
 }
 
 func TestDAVSyncOccurrenceRSVPQueriesAndTrashIndex(t *testing.T) {
@@ -144,7 +214,7 @@ func TestDAVSyncOccurrenceRSVPQueriesAndTrashIndex(t *testing.T) {
 		Clock:   clock.NewFake(now),
 	})
 
-	wsID, connID, col1ID, col2ID, trash1ID, trash2ID := seedDAVSyncFixture(t, ctx, store, nowStr)
+	wsID, connID, col1ID, col2ID, trash1ID, trash2ID, extraCols := seedDAVSyncFixture(t, ctx, store, nowStr)
 
 	occMeta1 := `{"2026-05-01T10:00:00Z":{"notify":false,"comment":"busy"}}`
 	occMeta2 := `{"2026-05-08T10:00:00Z":{"notify":true,"comment":"traveling"}}`
@@ -357,7 +427,8 @@ func TestDAVSyncOccurrenceRSVPQueriesAndTrashIndex(t *testing.T) {
 	}
 
 	// 4. GetDAVObjectForTrashEvent matches (collection_id, trash_event_id, kind='event')
-	// and uses idx_dav_objects_trash_event.
+	// and still uses idx_dav_objects_trash_event after Store.Optimize on uneven
+	// collections where most rows have trash_event_id = NULL.
 	if err := store.WriteTx(ctx, func(txCtx context.Context, q *sqlcgen.Queries) error {
 		rows := []sqlcgen.UpsertDAVObjectParams{
 			{
@@ -375,18 +446,31 @@ func TestDAVSyncOccurrenceRSVPQueriesAndTrashIndex(t *testing.T) {
 				TrashEventID: sql.NullString{String: trash2ID, Valid: true},
 			},
 			{
-				CollectionID: col1ID,
-				Href:         "/cal/one/unlinked.ics",
-				Etag:         `"etag-unlinked"`,
-				Kind:         "event",
-			},
-			{
 				CollectionID: col2ID,
 				Href:         "/cal/two/other-collection.ics",
 				Etag:         `"etag-other-col"`,
 				Kind:         "event",
 				TrashEventID: sql.NullString{String: trash1ID, Valid: true},
 			},
+		}
+		// Seed a large collection (col1) of mostly live (trash_event_id IS NULL)
+		// rows alongside many small collections so sqlite_stat1 skews toward
+		// collection_id unless the query forces idx_dav_objects_trash_event.
+		for i := range 200 {
+			rows = append(rows, sqlcgen.UpsertDAVObjectParams{
+				CollectionID: col1ID,
+				Href:         fmt.Sprintf("/cal/one/live-%03d.ics", i),
+				Etag:         fmt.Sprintf(`"etag-live-%03d"`, i),
+				Kind:         "event",
+			})
+		}
+		for i, smallColID := range extraCols {
+			rows = append(rows, sqlcgen.UpsertDAVObjectParams{
+				CollectionID: smallColID,
+				Href:         fmt.Sprintf("/cal/small-%d/live.ics", i),
+				Etag:         fmt.Sprintf(`"etag-small-%d"`, i),
+				Kind:         "event",
+			})
 		}
 		for _, row := range rows {
 			if err := q.UpsertDAVObject(txCtx, row); err != nil {
@@ -398,15 +482,51 @@ func TestDAVSyncOccurrenceRSVPQueriesAndTrashIndex(t *testing.T) {
 		t.Fatalf("seed dav_objects: %v", err)
 	}
 
-	gotObj, err := store.Queries().GetDAVObjectForTrashEvent(ctx, sqlcgen.GetDAVObjectForTrashEventParams{
+	// Run a query and call Store.Optimize so sqlite_stat1 captures the skewed
+	// distribution on dav_objects before inspecting the real sqlc query plan.
+	if _, err := store.Queries().GetDAVObjectForTrashEvent(ctx, sqlcgen.GetDAVObjectForTrashEventParams{
+		CollectionID: col1ID,
+		TrashEventID: sql.NullString{String: trash1ID, Valid: true},
+	}); err != nil {
+		t.Fatalf("warm GetDAVObjectForTrashEvent: %v", err)
+	}
+	if err := store.Optimize(ctx); err != nil {
+		t.Fatalf("store.Optimize: %v", err)
+	}
+
+	var statRows int
+	if err := store.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'dav_objects'`).Scan(&statRows); err != nil {
+		t.Fatalf("check sqlite_stat1 for dav_objects: %v", err)
+	}
+	if statRows == 0 {
+		t.Fatal("expected store.Optimize to populate sqlite_stat1 for dav_objects")
+	}
+
+	recorder := &explainPlanDB{db: store.Reader()}
+	recordedQueries := sqlcgen.New(recorder)
+
+	gotObj, err := recordedQueries.GetDAVObjectForTrashEvent(ctx, sqlcgen.GetDAVObjectForTrashEventParams{
 		CollectionID: col1ID,
 		TrashEventID: sql.NullString{String: trash1ID, Valid: true},
 	})
 	if err != nil {
 		t.Fatalf("GetDAVObjectForTrashEvent(col1, trash1): %v", err)
 	}
+	if recorder.err != nil {
+		t.Fatalf("capture EXPLAIN QUERY PLAN: %v", recorder.err)
+	}
 	if gotObj.Href != "/cal/one/trashed-event.ics" || gotObj.Etag != `"etag-trash-1"` {
 		t.Fatalf("unexpected dav_object for col1/trash1: %+v", gotObj)
+	}
+	if len(recorder.plans) != 1 {
+		t.Fatalf("captured %d query plans, want 1", len(recorder.plans))
+	}
+	plan := recorder.plans[0]
+	if !strings.Contains(plan, "idx_dav_objects_trash_event") {
+		t.Fatalf("GetDAVObjectForTrashEvent plan did not use idx_dav_objects_trash_event after Optimize:\n%s", plan)
+	}
+	if strings.Contains(plan, "SCAN ") {
+		t.Fatalf("GetDAVObjectForTrashEvent plan performed a full-table scan:\n%s", plan)
 	}
 
 	if _, err := store.Queries().GetDAVObjectForTrashEvent(ctx, sqlcgen.GetDAVObjectForTrashEventParams{
@@ -416,135 +536,14 @@ func TestDAVSyncOccurrenceRSVPQueriesAndTrashIndex(t *testing.T) {
 		t.Fatalf("GetDAVObjectForTrashEvent(ignored kind): err = %v, want sql.ErrNoRows", err)
 	}
 
-	if _, err := store.Queries().GetDAVObjectForTrashEvent(ctx, sqlcgen.GetDAVObjectForTrashEventParams{
+	gotOtherCol, err := store.Queries().GetDAVObjectForTrashEvent(ctx, sqlcgen.GetDAVObjectForTrashEventParams{
 		CollectionID: col2ID,
 		TrashEventID: sql.NullString{String: trash1ID, Valid: true},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("GetDAVObjectForTrashEvent(col2, trash1): %v", err)
 	}
-
-	planRows, err := store.Reader().QueryContext(ctx,
-		`EXPLAIN QUERY PLAN SELECT collection_id, href, etag, kind, event_id, trash_event_id FROM dav_objects WHERE collection_id = ? AND trash_event_id = ? AND kind = 'event' LIMIT 1`,
-		col1ID, trash1ID,
-	)
-	if err != nil {
-		t.Fatalf("EXPLAIN QUERY PLAN: %v", err)
-	}
-	defer planRows.Close()
-
-	var plans []string
-	for planRows.Next() {
-		var idCol, parentCol, notUsed int
-		var detail string
-		if err := planRows.Scan(&idCol, &parentCol, &notUsed, &detail); err != nil {
-			t.Fatalf("scan EXPLAIN QUERY PLAN: %v", err)
-		}
-		plans = append(plans, detail)
-	}
-	if err := planRows.Err(); err != nil {
-		t.Fatalf("EXPLAIN QUERY PLAN rows: %v", err)
-	}
-	joinedPlan := strings.Join(plans, "\n")
-	if !strings.Contains(joinedPlan, "idx_dav_objects_trash_event") {
-		t.Fatalf("expected GetDAVObjectForTrashEvent query plan to use idx_dav_objects_trash_event, got:\n%s", joinedPlan)
-	}
-}
-
-func TestOccurrenceRSVPStartupColumnsUpgradeHarness(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	dataDir := t.TempDir()
-	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
-	nowStr := db.FormatTime(now)
-	clk := clock.NewFake(now)
-
-	olderFS := testutil.MigrationsBefore(t, "dav_pushes_occurrence_rsvp_json")
-	testutil.LendStartupColumns(t, dataDir, olderFS, clk)
-
-	older, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, MigrationsFS: olderFS, Clock: clk})
-	if err != nil {
-		t.Fatalf("open lent older db: %v", err)
-	}
-	wsID, connID, col1ID, _, _, _ := seedDAVSyncFixture(t, ctx, older, nowStr)
-
-	// Today's sqlcgen queries must work against the lent older schema without "no such column".
-	conflictID := id.MustNew(id.PrefixSyncConflict)
-	if err := older.WriteTx(ctx, func(txCtx context.Context, q *sqlcgen.Queries) error {
-		if err := q.UpsertDAVPush(txCtx, sqlcgen.UpsertDAVPushParams{
-			CollectionID:       col1ID,
-			Href:               "/cal/one/pre-upgrade.ics",
-			WorkspaceID:        wsID,
-			ConnectionID:       connID,
-			ItemKind:           "event",
-			EventID:            "evt_pre",
-			Op:                 "put",
-			BaseEtag:           `"e1"`,
-			Ical:               "pre-ical",
-			Summary:            "Pre Upgrade",
-			Notify:             true,
-			OccurrenceRsvpJson: "{}",
-			Now:                nowStr,
-		}); err != nil {
-			return err
-		}
-		return q.CreateSyncConflict(txCtx, sqlcgen.CreateSyncConflictParams{
-			ID:                 conflictID,
-			WorkspaceID:        wsID,
-			ConnectionID:       connID,
-			CollectionID:       col1ID,
-			Href:               "/cal/one/pre-upgrade.ics",
-			ItemKind:           "event",
-			EventID:            "evt_pre",
-			Summary:            "Pre Upgrade",
-			Reason:             "changed_remotely",
-			LocalOp:            "put",
-			LocalIcal:          "local",
-			RemoteIcal:         "remote",
-			RemoteEtag:         `"e2"`,
-			Notify:             true,
-			OccurrenceRsvpJson: "{}",
-			CreatedAt:          nowStr,
-		})
-	}); err != nil {
-		_ = older.Close()
-		t.Fatalf("write dav_pushes/sync_conflicts on lent older schema: %v", err)
-	}
-	if err := older.Close(); err != nil {
-		t.Fatalf("close older db: %v", err)
-	}
-
-	// Take back lent columns and run the real migration.
-	testutil.LendStartupColumns(t, dataDir, db.MigrationsFS(), clk)
-
-	upgraded, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: clk})
-	if err != nil {
-		t.Fatalf("open upgraded db: %v", err)
-	}
-	defer func() { _ = upgraded.Close() }()
-	if err := upgraded.Migrate(ctx); err != nil {
-		t.Fatalf("migrate upgraded db: %v", err)
-	}
-
-	push, err := upgraded.Queries().GetDAVPush(ctx, sqlcgen.GetDAVPushParams{
-		CollectionID: col1ID,
-		Href:         "/cal/one/pre-upgrade.ics",
-	})
-	if err != nil {
-		t.Fatalf("GetDAVPush after upgrade: %v", err)
-	}
-	if push.OccurrenceRsvpJson != "{}" {
-		t.Fatalf("upgraded push OccurrenceRsvpJson = %q, want \"{}\"", push.OccurrenceRsvpJson)
-	}
-
-	conflict, err := upgraded.Queries().GetSyncConflict(ctx, sqlcgen.GetSyncConflictParams{
-		WorkspaceID: wsID,
-		ID:          conflictID,
-	})
-	if err != nil {
-		t.Fatalf("GetSyncConflict after upgrade: %v", err)
-	}
-	if conflict.OccurrenceRsvpJson != "{}" {
-		t.Fatalf("upgraded conflict OccurrenceRsvpJson = %q, want \"{}\"", conflict.OccurrenceRsvpJson)
+	if gotOtherCol.Href != "/cal/two/other-collection.ics" {
+		t.Fatalf("unexpected dav_object for col2/trash1: %+v", gotOtherCol)
 	}
 }

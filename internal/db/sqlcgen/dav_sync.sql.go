@@ -1022,7 +1022,11 @@ func (q *Queries) GetDAVObjectForEvent(ctx context.Context, arg GetDAVObjectForE
 }
 
 const getDAVObjectForTrashEvent = `-- name: GetDAVObjectForTrashEvent :one
-SELECT collection_id, href, etag, kind, event_id, trash_event_id FROM dav_objects WHERE collection_id = ? AND trash_event_id = ? AND kind = 'event' LIMIT 1
+SELECT collection_id, href, etag, kind, event_id, trash_event_id FROM dav_objects
+WHERE +collection_id = ?1
+  AND trash_event_id = ?2
+  AND kind = 'event'
+LIMIT 1
 `
 
 type GetDAVObjectForTrashEventParams struct {

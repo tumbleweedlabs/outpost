@@ -222,7 +222,11 @@ SELECT * FROM dav_objects WHERE collection_id = ? AND href = ?;
 SELECT * FROM dav_objects WHERE collection_id = ? AND event_id = ? AND kind = 'event' LIMIT 1;
 
 -- name: GetDAVObjectForTrashEvent :one
-SELECT * FROM dav_objects WHERE collection_id = ? AND trash_event_id = ? AND kind = 'event' LIMIT 1;
+SELECT * FROM dav_objects
+WHERE +collection_id = sqlc.arg(collection_id)
+  AND trash_event_id = sqlc.arg(trash_event_id)
+  AND kind = 'event'
+LIMIT 1;
 
 -- name: SetDAVConnectionReadOnly :exec
 UPDATE dav_connections SET read_only = sqlc.arg(read_only)
