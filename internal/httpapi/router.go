@@ -88,10 +88,10 @@ type Dependencies struct {
 	ProviderNetwork outbound.Network
 	// MobileProtocol supplies the active mobile protocol revision policy
 	// (current, minimum accepted, warn-below). Nil uses version.DefaultMobileProtocolPolicy.
-	MobileProtocol func() version.MobileProtocolPolicy
+	MobileProtocol func() version.ClientProtocolPolicy
 	// DriveProtocol supplies the active Outpost Drive protocol revision policy
 	// (current, minimum accepted, warn-below). Nil uses version.DefaultDriveProtocolPolicy.
-	DriveProtocol func() version.DriveProtocolPolicy
+	DriveProtocol func() version.ClientProtocolPolicy
 	// ServerVersion overrides version.ServerVersion for weak ETag derivation
 	// in parallel tests. Nil uses version.ServerVersion.
 	ServerVersion func() string
@@ -181,6 +181,8 @@ func NewRouter(deps Dependencies) (*Router, error) {
 		deps.StaticFS = web.DistFS()
 	}
 
+	gate := newDefaultClientProtocolGate(deps.MobileProtocol, deps.DriveProtocol)
+
 	root := chi.NewRouter()
 	root.Use(logging.RequestIDMiddleware(deps.Logger, func() time.Time { return deps.Clock.Now() }))
 	root.Use(metricsMiddleware(deps.SystemCounters))
@@ -191,8 +193,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 		return nil
 	}))
 	root.Use(httpsRequestContextMiddleware(deps.Config))
-	root.Use(mobileProtocolContextMiddleware(deps.MobileProtocol))
-	root.Use(driveProtocolContextMiddleware(deps.DriveProtocol))
+	root.Use(clientProtocolGateContextMiddleware(gate))
 	root.Use(HSTSMiddleware(deps.Config))
 	root.Use(recoverMiddleware(deps.Logger))
 	root.Use(dav.Middleware(deps.DAV))
@@ -260,7 +261,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 
 	api := humachi.New(root, humaCfg)
 
-	registerMetaRoute(api, deps)
+	registerMetaRoute(api, deps, gate)
 
 	authedAPI := huma.NewGroup(api)
 	authedAPI.UseMiddleware(humaAuthMiddleware(api, deps.Authenticator, deps.Config))
@@ -289,10 +290,10 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	stepUpAPI := huma.NewGroup(authedAPI)
 	stepUpAPI.UseMiddleware(humaStepUpMiddleware(api, deps.Clock))
 
-	registerOAuthRoutes(root, authedAPI, deps)
+	registerOAuthRoutes(root, authedAPI, deps, gate)
 	registerAuthRoutes(api, authedAPI, stepUpAPI, deps)
 	registerDevicesRoutes(authedAPI, deps)
-	registerMobilePairingRoutes(api, stepUpAPI, deps)
+	registerMobilePairingRoutes(api, stepUpAPI, deps, gate)
 	registerPreferences(authedAPI, deps)
 	registerNotifications(authedAPI, deps)
 	registerProfile(authedAPI, deps)

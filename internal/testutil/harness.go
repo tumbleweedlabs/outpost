@@ -107,8 +107,8 @@ type configOptions struct {
 	onEmbeddingsBackfillBatch    func(embeddings.BackfillCheckpoint)
 	modelDownloadClient          *http.Client
 	modelCatalogOverride         []embeddings.CatalogModel
-	mobileProtocol               func() version.MobileProtocolPolicy
-	driveProtocol                func() version.DriveProtocolPolicy
+	mobileProtocol               func() version.ClientProtocolPolicy
+	driveProtocol                func() version.ClientProtocolPolicy
 	plainHTTP                    bool
 }
 
@@ -274,13 +274,13 @@ func WithPlainHTTP() Option {
 
 // WithMobileProtocolPolicy overrides the server's mobile protocol revision
 // policy for this TestInstance without mutating process globals.
-func WithMobileProtocolPolicy(fn func() version.MobileProtocolPolicy) Option {
+func WithMobileProtocolPolicy(fn func() version.ClientProtocolPolicy) Option {
 	return func(o *configOptions) { o.mobileProtocol = fn }
 }
 
 // WithDriveProtocolPolicy overrides the server's Outpost Drive protocol
 // revision policy for this TestInstance without mutating process globals.
-func WithDriveProtocolPolicy(fn func() version.DriveProtocolPolicy) Option {
+func WithDriveProtocolPolicy(fn func() version.ClientProtocolPolicy) Option {
 	return func(o *configOptions) { o.driveProtocol = fn }
 }
 

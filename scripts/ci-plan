@@ -455,7 +455,7 @@ DRIVE_SHARED_EXACT_PATHS = (
     "api/openapi.json",
     "go.mod",
     "go.sum",
-    "internal/httpapi/mobile_protocol.go",
+    "internal/httpapi/client_protocol.go",
     "internal/httpapi/meta.go",
     "internal/httpapi/preferences.go",
     "internal/httpx/idempotency.go",

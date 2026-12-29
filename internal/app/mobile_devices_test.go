@@ -498,8 +498,8 @@ func TestMobileDevicesAppTooOldRejectedBeforeRevocation(t *testing.T) {
 
 	var minRev atomic.Int64
 	minRev.Store(1)
-	ti := testutil.NewTestInstance(t, testutil.WithMobileProtocolPolicy(func() version.MobileProtocolPolicy {
-		return version.MobileProtocolPolicy{Current: 2, Min: int(minRev.Load()), Warn: 2}
+	ti := testutil.NewTestInstance(t, testutil.WithMobileProtocolPolicy(func() version.ClientProtocolPolicy {
+		return version.ClientProtocolPolicy{Current: 2, Min: int(minRev.Load()), Warn: 2}
 	}))
 	const password = "correct horse battery staple"
 	_, adminCookie := setupAdminHTTP(t, ti, "admin@example.test", "admin", password)
