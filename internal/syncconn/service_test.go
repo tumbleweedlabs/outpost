@@ -59,26 +59,14 @@ type outboxHolder struct {
 	svc *syncconn.Service
 }
 
-func (h *outboxHolder) OnEventUpsertTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
-	return h.svc.OnEventUpsertTx(ctx, q, event)
+func (h *outboxHolder) QueueEventPushTx(ctx context.Context, q *sqlcgen.Queries, intent calendar.EventPushIntent) error {
+	return h.svc.QueueEventPushTx(ctx, q, intent)
 }
-func (h *outboxHolder) OnEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent, opts calendar.EventDeclinePushOptions) error {
-	return h.svc.OnEventDeclineTx(ctx, q, event, opts)
+func (h *outboxHolder) UpdateEventTrashLinkTx(ctx context.Context, q *sqlcgen.Queries, link calendar.EventTrashLink) error {
+	return h.svc.UpdateEventTrashLinkTx(ctx, q, link)
 }
-func (h *outboxHolder) OnEventTrashDeclinedLocalTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
-	return h.svc.OnEventTrashDeclinedLocalTx(ctx, q, event)
-}
-func (h *outboxHolder) OnEventRestoreDeclinedTx(ctx context.Context, q *sqlcgen.Queries, trashID string, restored sqlcgen.CalendarEvent) error {
-	return h.svc.OnEventRestoreDeclinedTx(ctx, q, trashID, restored)
-}
-func (h *outboxHolder) OnEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
-	return h.svc.OnEventDeleteTx(ctx, q, event)
-}
-func (h *outboxHolder) EventSyncStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, eventID string) (string, string, error) {
-	return h.svc.EventSyncStateTx(ctx, q, workspaceID, eventID)
-}
-func (h *outboxHolder) HasPendingEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, eventID string) (bool, error) {
-	return h.svc.HasPendingEventDeleteTx(ctx, q, workspaceID, calendarID, eventID)
+func (h *outboxHolder) EventOutboxStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, eventID string) (calendar.EventOutboxState, error) {
+	return h.svc.EventOutboxStateTx(ctx, q, workspaceID, calendarID, eventID)
 }
 func (h *outboxHolder) OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries, c sqlcgen.Contact) error {
 	return h.svc.OnContactUpsertTx(ctx, q, c)

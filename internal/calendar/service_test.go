@@ -24,95 +24,225 @@ import (
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
+type outboxStateKey struct {
+	calendarID string
+	eventID    string
+}
+
+type outboxStateRead struct {
+	workspaceID string
+	calendarID  string
+	eventID     string
+}
+
 type outboxCall struct {
-	op         string
+	kind       string // "push" or "trash_link"
+	op         string // "put", "delete", "to_trash", "restore"
 	calendarID string
 	eventID    string
 	summary    string
 	notify     bool
 	comment    string
-	toTrash    bool
+	isDecline  bool
+	push       calendar.EventPushIntent
+	link       calendar.EventTrashLink
 }
 
 type recordingOutbox struct {
-	mu           sync.Mutex
-	calls        []outboxCall
-	upsertErr    error
-	deleteErr    error
-	syncState    map[string][2]string
-	failOnUpsert func(sqlcgen.CalendarEvent) error
+	mu               sync.Mutex
+	calls            []outboxCall
+	pushes           []calendar.EventPushIntent
+	links            []calendar.EventTrashLink
+	stateReads       []outboxStateRead
+	states           map[outboxStateKey]calendar.EventOutboxState
+	autoTrackPending bool
+	pushErr          error
+	deleteErr        error
+	linkErr          error
+	stateErr         error
+	failOnPush       func(calendar.EventPushIntent) error
+	onTrashLink      func(context.Context, *sqlcgen.Queries, calendar.EventTrashLink) error
 }
 
-func (o *recordingOutbox) OnEventUpsertTx(_ context.Context, _ *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.calls = append(o.calls, outboxCall{op: "upsert", calendarID: event.CalendarID, eventID: event.ID, summary: event.Summary, notify: true})
-	if o.failOnUpsert != nil {
-		return o.failOnUpsert(event)
+func cloneOccurrenceRSVP(in map[string]calendar.OccurrenceRSVPIntent) map[string]calendar.OccurrenceRSVPIntent {
+	if len(in) == 0 {
+		return nil
 	}
-	return o.upsertErr
+	out := make(map[string]calendar.OccurrenceRSVPIntent, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
-func (o *recordingOutbox) OnEventDeclineTx(_ context.Context, _ *sqlcgen.Queries, event sqlcgen.CalendarEvent, opts calendar.EventDeclinePushOptions) error {
+func cloneOutboxState(in calendar.EventOutboxState) calendar.EventOutboxState {
+	out := in
+	if in.PendingDecline != nil {
+		pd := *in.PendingDecline
+		pd.OccurrenceRSVP = cloneOccurrenceRSVP(in.PendingDecline.OccurrenceRSVP)
+		out.PendingDecline = &pd
+	}
+	return out
+}
+
+func (o *recordingOutbox) QueueEventPushTx(_ context.Context, _ *sqlcgen.Queries, intent calendar.EventPushIntent) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	copied := intent
+	copied.OccurrenceRSVP = cloneOccurrenceRSVP(intent.OccurrenceRSVP)
+	o.pushes = append(o.pushes, copied)
 	o.calls = append(o.calls, outboxCall{
-		op: "decline", calendarID: event.CalendarID, eventID: event.ID, summary: event.Summary,
-		notify: opts.Notify, comment: opts.Comment, toTrash: opts.ToTrash,
+		kind:       "push",
+		op:         string(copied.Op),
+		calendarID: copied.CalendarID,
+		eventID:    copied.EventID,
+		summary:    copied.Summary,
+		notify:     copied.Notify,
+		comment:    copied.Comment,
+		isDecline:  copied.IsDecline,
+		push:       copied,
 	})
-	if o.failOnUpsert != nil {
-		return o.failOnUpsert(event)
+	if o.failOnPush != nil {
+		if err := o.failOnPush(copied); err != nil {
+			return err
+		}
 	}
-	return o.upsertErr
-}
-
-func (o *recordingOutbox) OnEventTrashDeclinedLocalTx(_ context.Context, _ *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.calls = append(o.calls, outboxCall{op: "trash_declined_local", calendarID: event.CalendarID, eventID: event.ID, summary: event.Summary})
+	if copied.Op == calendar.EventPushPut && o.pushErr != nil {
+		return o.pushErr
+	}
+	if copied.Op == calendar.EventPushDelete && o.deleteErr != nil {
+		return o.deleteErr
+	}
+	if o.autoTrackPending {
+		if o.states == nil {
+			o.states = map[outboxStateKey]calendar.EventOutboxState{}
+		}
+		key := outboxStateKey{calendarID: copied.CalendarID, eventID: copied.EventID}
+		st := calendar.EventOutboxState{
+			SyncState:        "pending",
+			HasPendingDelete: copied.Op == calendar.EventPushDelete,
+		}
+		if copied.Op == calendar.EventPushPut && copied.IsDecline {
+			st.PendingDecline = &calendar.PendingEventDecline{
+				Notify:         copied.Notify,
+				Comment:        copied.Comment,
+				RecurrenceID:   copied.RecurrenceID,
+				OccurrenceRSVP: cloneOccurrenceRSVP(copied.OccurrenceRSVP),
+			}
+		}
+		o.states[key] = st
+	}
 	return nil
 }
 
-func (o *recordingOutbox) OnEventRestoreDeclinedTx(_ context.Context, _ *sqlcgen.Queries, trashID string, restored sqlcgen.CalendarEvent) error {
+func (o *recordingOutbox) UpdateEventTrashLinkTx(ctx context.Context, q *sqlcgen.Queries, link calendar.EventTrashLink) error {
 	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.calls = append(o.calls, outboxCall{op: "restore_declined", calendarID: restored.CalendarID, eventID: restored.ID, summary: trashID})
-	return nil
-}
-
-func (o *recordingOutbox) OnEventDeleteTx(_ context.Context, _ *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.calls = append(o.calls, outboxCall{op: "delete", calendarID: event.CalendarID, eventID: event.ID, summary: event.Summary})
-	return o.deleteErr
-}
-
-func (o *recordingOutbox) EventSyncStateTx(_ context.Context, _ *sqlcgen.Queries, _, eventID string) (string, string, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if pair, ok := o.syncState[eventID]; ok {
-		return pair[0], pair[1], nil
+	o.links = append(o.links, link)
+	o.calls = append(o.calls, outboxCall{
+		kind:       "trash_link",
+		op:         string(link.Action),
+		calendarID: link.CalendarID,
+		eventID:    link.EventID,
+		summary:    link.TrashEventID,
+		link:       link,
+	})
+	hook := o.onTrashLink
+	linkErr := o.linkErr
+	if o.autoTrackPending && o.states != nil {
+		switch link.Action {
+		case calendar.EventTrashLinkRestore:
+			if link.TrashEventID != "" && link.EventID != "" && link.TrashEventID != link.EventID {
+				oldKey := outboxStateKey{calendarID: link.CalendarID, eventID: link.TrashEventID}
+				if st, ok := o.states[oldKey]; ok {
+					delete(o.states, oldKey)
+					o.states[outboxStateKey{calendarID: link.CalendarID, eventID: link.EventID}] = st
+				}
+			}
+		}
 	}
-	return "", "", nil
+	o.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx, q, link); err != nil {
+			return err
+		}
+	}
+	return linkErr
 }
 
-func (o *recordingOutbox) HasPendingEventDeleteTx(_ context.Context, _ *sqlcgen.Queries, _, _, _ string) (bool, error) {
-	return false, nil
+func (o *recordingOutbox) EventOutboxStateTx(_ context.Context, _ *sqlcgen.Queries, workspaceID, calendarID, eventID string) (calendar.EventOutboxState, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.stateReads = append(o.stateReads, outboxStateRead{
+		workspaceID: workspaceID,
+		calendarID:  calendarID,
+		eventID:     eventID,
+	})
+	if o.stateErr != nil {
+		return calendar.EventOutboxState{}, o.stateErr
+	}
+	if st, ok := o.states[outboxStateKey{calendarID: calendarID, eventID: eventID}]; ok {
+		return cloneOutboxState(st), nil
+	}
+	return calendar.EventOutboxState{}, nil
+}
+
+func (o *recordingOutbox) setState(calendarID, eventID string, st calendar.EventOutboxState) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.states == nil {
+		o.states = map[outboxStateKey]calendar.EventOutboxState{}
+	}
+	o.states[outboxStateKey{calendarID: calendarID, eventID: eventID}] = cloneOutboxState(st)
+}
+
+func (o *recordingOutbox) clearStates() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.states = map[outboxStateKey]calendar.EventOutboxState{}
 }
 
 func (o *recordingOutbox) reset() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.calls = nil
-	o.upsertErr = nil
+	o.pushes = nil
+	o.links = nil
+	o.stateReads = nil
+	o.pushErr = nil
 	o.deleteErr = nil
-	o.failOnUpsert = nil
+	o.linkErr = nil
+	o.stateErr = nil
+	o.failOnPush = nil
+	o.onTrashLink = nil
 }
 
 func (o *recordingOutbox) snapshot() []outboxCall {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return append([]outboxCall(nil), o.calls...)
+}
+
+func (o *recordingOutbox) snapshotPushes() []calendar.EventPushIntent {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	out := make([]calendar.EventPushIntent, len(o.pushes))
+	for i, p := range o.pushes {
+		p.OccurrenceRSVP = cloneOccurrenceRSVP(p.OccurrenceRSVP)
+		out[i] = p
+	}
+	return out
+}
+
+func (o *recordingOutbox) snapshotLinks() []calendar.EventTrashLink {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]calendar.EventTrashLink(nil), o.links...)
+}
+
+func (o *recordingOutbox) snapshotStateReads() []outboxStateRead {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]outboxStateRead(nil), o.stateReads...)
 }
 
 type recordingMailer struct {
@@ -320,7 +450,7 @@ func newTestHarness(t *testing.T) *testHarness {
 		t.Fatalf("new jobs manager: %v", err)
 	}
 
-	outbox := &recordingOutbox{syncState: map[string][2]string{}}
+	outbox := &recordingOutbox{states: map[outboxStateKey]calendar.EventOutboxState{}}
 	mailer := &recordingMailer{
 		sender: calendar.InvitationSender{
 			IdentityID: identID,
@@ -717,8 +847,8 @@ func TestWriteOriginsAcrossCalendarTypes(t *testing.T) {
 				// Verify ProviderOutbox behavior.
 				calls := h.outbox.snapshot()
 				if orig.wantPush {
-					if len(calls) != 1 || calls[0].op != "upsert" || calls[0].eventID != inserted.ID {
-						t.Fatalf("outbox calls after insert = %+v, want 1 upsert", calls)
+					if len(calls) != 1 || calls[0].op != string(calendar.EventPushPut) || calls[0].eventID != inserted.ID {
+						t.Fatalf("outbox calls after insert = %+v, want 1 put", calls)
 					}
 				} else if len(calls) != 0 {
 					t.Fatalf("outbox calls after insert = %+v, want 0", calls)
@@ -756,8 +886,8 @@ func TestWriteOriginsAcrossCalendarTypes(t *testing.T) {
 				}
 				calls = h.outbox.snapshot()
 				if orig.wantPush {
-					if len(calls) != 1 || calls[0].op != "upsert" {
-						t.Fatalf("outbox calls after replace = %+v, want 1 upsert", calls)
+					if len(calls) != 1 || calls[0].op != string(calendar.EventPushPut) {
+						t.Fatalf("outbox calls after replace = %+v, want 1 put", calls)
 					}
 				} else if len(calls) != 0 {
 					t.Fatalf("outbox calls after replace = %+v, want 0", calls)
@@ -811,7 +941,7 @@ func TestSingleTransactionAtomicity(t *testing.T) {
 
 	t.Run("outbox error rolls back event, FTS, and workspace change", func(t *testing.T) {
 		h.outbox.reset()
-		h.outbox.upsertErr = errors.New("boom outbox")
+		h.outbox.pushErr = errors.New("boom outbox")
 		eventID := id.MustNew(id.PrefixEvent)
 		err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			_, err := h.svc.InsertEventTx(ctx, q, calendar.OriginDAV(), h.principal.WorkspaceID, syncedA.ID, eventID, "", h.makePayload(t, "Rollback Outbox", nil))
@@ -881,8 +1011,8 @@ func TestSingleTransactionAtomicity(t *testing.T) {
 			t.Fatalf("move: %v", err)
 		}
 		calls := h.outbox.snapshot()
-		if len(calls) != 2 || calls[0].op != "delete" || calls[0].calendarID != syncedA.ID || calls[1].op != "upsert" || calls[1].calendarID != syncedB.ID {
-			t.Fatalf("move outbox calls = %+v, want delete(%s) then upsert(%s)", calls, syncedA.ID, syncedB.ID)
+		if len(calls) != 2 || calls[0].op != string(calendar.EventPushDelete) || calls[0].calendarID != syncedA.ID || calls[1].op != string(calendar.EventPushPut) || calls[1].calendarID != syncedB.ID {
+			t.Fatalf("move outbox calls = %+v, want delete(%s) then put(%s)", calls, syncedA.ID, syncedB.ID)
 		}
 	})
 
@@ -965,7 +1095,7 @@ func TestCalendarServiceSearchOccurrencesRemindersTransferAndFeed(t *testing.T) 
 	}
 
 	// Verify GetEvent surfaces sync state from ProviderOutbox.
-	h.outbox.syncState[created.ID] = [2]string{"pending", ""}
+	h.outbox.setState(cal.ID, created.ID, calendar.EventOutboxState{SyncState: "pending"})
 	detail, err := h.svc.GetEvent(ctx, h.principal.WorkspaceID, created.ID, "")
 	if err != nil {
 		t.Fatalf("GetEvent: %v", err)

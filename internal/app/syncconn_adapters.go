@@ -28,53 +28,25 @@ func (a *syncConnOutboxAdapter) bind(svc *syncconn.Service) {
 	a.svc.Store(svc)
 }
 
-func (a *syncConnOutboxAdapter) OnEventUpsertTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
+func (a *syncConnOutboxAdapter) QueueEventPushTx(ctx context.Context, q *sqlcgen.Queries, intent calendar.EventPushIntent) error {
 	if svc := a.svc.Load(); svc != nil {
-		return svc.OnEventUpsertTx(ctx, q, event)
+		return svc.QueueEventPushTx(ctx, q, intent)
 	}
 	return nil
 }
 
-func (a *syncConnOutboxAdapter) OnEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent, opts calendar.EventDeclinePushOptions) error {
+func (a *syncConnOutboxAdapter) UpdateEventTrashLinkTx(ctx context.Context, q *sqlcgen.Queries, link calendar.EventTrashLink) error {
 	if svc := a.svc.Load(); svc != nil {
-		return svc.OnEventDeclineTx(ctx, q, event, opts)
+		return svc.UpdateEventTrashLinkTx(ctx, q, link)
 	}
 	return nil
 }
 
-func (a *syncConnOutboxAdapter) OnEventTrashDeclinedLocalTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
+func (a *syncConnOutboxAdapter) EventOutboxStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, eventID string) (calendar.EventOutboxState, error) {
 	if svc := a.svc.Load(); svc != nil {
-		return svc.OnEventTrashDeclinedLocalTx(ctx, q, event)
+		return svc.EventOutboxStateTx(ctx, q, workspaceID, calendarID, eventID)
 	}
-	return nil
-}
-
-func (a *syncConnOutboxAdapter) OnEventRestoreDeclinedTx(ctx context.Context, q *sqlcgen.Queries, trashID string, restored sqlcgen.CalendarEvent) error {
-	if svc := a.svc.Load(); svc != nil {
-		return svc.OnEventRestoreDeclinedTx(ctx, q, trashID, restored)
-	}
-	return nil
-}
-
-func (a *syncConnOutboxAdapter) OnEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error {
-	if svc := a.svc.Load(); svc != nil {
-		return svc.OnEventDeleteTx(ctx, q, event)
-	}
-	return nil
-}
-
-func (a *syncConnOutboxAdapter) EventSyncStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, eventID string) (string, string, error) {
-	if svc := a.svc.Load(); svc != nil {
-		return svc.EventSyncStateTx(ctx, q, workspaceID, eventID)
-	}
-	return "", "", nil
-}
-
-func (a *syncConnOutboxAdapter) HasPendingEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, eventID string) (bool, error) {
-	if svc := a.svc.Load(); svc != nil {
-		return svc.HasPendingEventDeleteTx(ctx, q, workspaceID, calendarID, eventID)
-	}
-	return false, nil
+	return calendar.EventOutboxState{}, nil
 }
 
 func (a *syncConnOutboxAdapter) OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries, contact sqlcgen.Contact) error {

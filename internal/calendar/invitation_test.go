@@ -1200,26 +1200,14 @@ func TestCounterAndDeclineCounterBuildAndParse(t *testing.T) {
 
 type noopAutoApplyOutbox struct{}
 
-func (noopAutoApplyOutbox) OnEventUpsertTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent) error {
+func (noopAutoApplyOutbox) QueueEventPushTx(context.Context, *sqlcgen.Queries, EventPushIntent) error {
 	return nil
 }
-func (noopAutoApplyOutbox) OnEventDeclineTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent, EventDeclinePushOptions) error {
+func (noopAutoApplyOutbox) UpdateEventTrashLinkTx(context.Context, *sqlcgen.Queries, EventTrashLink) error {
 	return nil
 }
-func (noopAutoApplyOutbox) OnEventTrashDeclinedLocalTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent) error {
-	return nil
-}
-func (noopAutoApplyOutbox) OnEventRestoreDeclinedTx(context.Context, *sqlcgen.Queries, string, sqlcgen.CalendarEvent) error {
-	return nil
-}
-func (noopAutoApplyOutbox) OnEventDeleteTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent) error {
-	return nil
-}
-func (noopAutoApplyOutbox) EventSyncStateTx(context.Context, *sqlcgen.Queries, string, string) (string, string, error) {
-	return "", "", nil
-}
-func (noopAutoApplyOutbox) HasPendingEventDeleteTx(context.Context, *sqlcgen.Queries, string, string, string) (bool, error) {
-	return false, nil
+func (noopAutoApplyOutbox) EventOutboxStateTx(context.Context, *sqlcgen.Queries, string, string, string) (EventOutboxState, error) {
+	return EventOutboxState{}, nil
 }
 
 type noopAutoApplyMailer struct{}

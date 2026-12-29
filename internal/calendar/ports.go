@@ -2,6 +2,7 @@ package calendar
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/url"
 
@@ -34,58 +35,96 @@ func (e InvalidRecipientError) Error() string {
 	return e.Detail
 }
 
-// EventDeclinePushOptions configures a synced Calendar Received Invitation
-// decline push recorded in the provider outbox.
-type EventDeclinePushOptions struct {
-	Notify       bool
-	Comment      string
-	ToTrash      bool
-	RecurrenceID string
+// EventPushOp identifies the outbound provider mutation recorded for an event.
+type EventPushOp string
+
+const (
+	EventPushPut    EventPushOp = "put"
+	EventPushDelete EventPushOp = "delete"
+)
+
+// EventPushIntent carries a pre-composed, wire-ready outbound provider push
+// for one Calendar event inside the caller's write transaction.
+type EventPushIntent struct {
+	WorkspaceID      string
+	CalendarID       string
+	EventID          string
+	UID              string
+	DavName          sql.NullString
+	Op               EventPushOp
+	Summary          string
+	Ical             string
+	Notify           bool
+	Comment          string
+	IsDecline        bool
+	RecurrenceID     string
+	OccurrenceRSVP   map[string]OccurrenceRSVPIntent
+	LinkTrashEventID string
 }
 
-// ProviderOutbox records outbound provider sync pushes inside the same SQLite
-// write transaction as a Calendar event mutation and reports upload state on
-// event reads.
+// EventTrashLinkAction identifies a local-only provider-object identity link
+// update between live calendar_events and calendar_event_trash.
+type EventTrashLinkAction string
+
+const (
+	EventTrashLinkToTrash EventTrashLinkAction = "to_trash"
+	EventTrashLinkRestore EventTrashLinkAction = "restore"
+)
+
+// EventTrashLink carries the identity fields for a local-only provider Trash
+// link update. It never enqueues an upstream provider push.
+type EventTrashLink struct {
+	WorkspaceID  string
+	CalendarID   string
+	Action       EventTrashLinkAction
+	EventID      string
+	TrashEventID string
+	UID          string
+	DavName      sql.NullString
+}
+
+// PendingEventDecline describes an unsent decline PUT currently queued for an
+// event in its synced collection.
+type PendingEventDecline struct {
+	Notify         bool
+	Comment        string
+	RecurrenceID   string
+	OccurrenceRSVP map[string]OccurrenceRSVPIntent
+}
+
+// EventOutboxState summarizes the provider outbox state for one event strictly
+// within its current Calendar's synced collection.
+type EventOutboxState struct {
+	SyncState        string
+	SyncDetail       string
+	HasPendingDelete bool
+	PendingDecline   *PendingEventDecline
+}
+
+// ProviderOutbox is the narrow transactional persistence and provider-identity
+// link seam between Calendar and Sync Connections. Calendar composes all
+// wire-ready RFC 5545 payloads, per-occurrence RSVP metadata, and quiet-delete
+// flags before invoking ProviderOutbox.
 type ProviderOutbox interface {
-	OnEventUpsertTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error
-	OnEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent, opts EventDeclinePushOptions) error
-	OnEventTrashDeclinedLocalTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error
-	OnEventRestoreDeclinedTx(ctx context.Context, q *sqlcgen.Queries, trashID string, restored sqlcgen.CalendarEvent) error
-	OnEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) error
-	EventSyncStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, eventID string) (state, detail string, err error)
-	HasPendingEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, eventID string) (bool, error)
+	QueueEventPushTx(ctx context.Context, q *sqlcgen.Queries, intent EventPushIntent) error
+	UpdateEventTrashLinkTx(ctx context.Context, q *sqlcgen.Queries, link EventTrashLink) error
+	EventOutboxStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, eventID string) (EventOutboxState, error)
 }
 
 // NopProviderOutbox is an explicit no-op ProviderOutbox for callers and tests
 // with no outbound provider sync configured.
 type NopProviderOutbox struct{}
 
-func (NopProviderOutbox) OnEventUpsertTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent) error {
+func (NopProviderOutbox) QueueEventPushTx(context.Context, *sqlcgen.Queries, EventPushIntent) error {
 	return nil
 }
 
-func (NopProviderOutbox) OnEventDeclineTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent, EventDeclinePushOptions) error {
+func (NopProviderOutbox) UpdateEventTrashLinkTx(context.Context, *sqlcgen.Queries, EventTrashLink) error {
 	return nil
 }
 
-func (NopProviderOutbox) OnEventTrashDeclinedLocalTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent) error {
-	return nil
-}
-
-func (NopProviderOutbox) OnEventRestoreDeclinedTx(context.Context, *sqlcgen.Queries, string, sqlcgen.CalendarEvent) error {
-	return nil
-}
-
-func (NopProviderOutbox) OnEventDeleteTx(context.Context, *sqlcgen.Queries, sqlcgen.CalendarEvent) error {
-	return nil
-}
-
-func (NopProviderOutbox) EventSyncStateTx(context.Context, *sqlcgen.Queries, string, string) (string, string, error) {
-	return "", "", nil
-}
-
-func (NopProviderOutbox) HasPendingEventDeleteTx(context.Context, *sqlcgen.Queries, string, string, string) (bool, error) {
-	return false, nil
+func (NopProviderOutbox) EventOutboxStateTx(context.Context, *sqlcgen.Queries, string, string, string) (EventOutboxState, error) {
+	return EventOutboxState{}, nil
 }
 
 // InvitationSender identifies a validated Sending Identity for organizer iMIP
