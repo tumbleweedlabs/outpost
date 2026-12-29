@@ -450,11 +450,7 @@ func (s *Service) keepRemoteTx(ctx context.Context, q *sqlcgen.Queries, collecti
 	}
 	livePayload := payload
 	if usable {
-		accountAddress, err := calendar.AccountAddressTx(ctx, q, collection.WorkspaceID, calendarID)
-		if err != nil {
-			return err
-		}
-		livePayload, err = s.calendar.ReconcileRemoteDeclinedOccurrencesTx(ctx, q, collection.WorkspaceID, calendarID, accountAddress, sent.Href, payload, calendar.ReconcileDeclinedOccurrencesOptions{})
+		livePayload, err = s.calendar.ReconcileRemoteDeclinedOccurrencesTx(ctx, q, collection.WorkspaceID, calendarID, "", sent.Href, payload, calendar.ReconcileDeclinedOccurrencesOptions{})
 		if err != nil {
 			return err
 		}
@@ -522,455 +518,136 @@ func (s *Service) keepRemoteTx(ctx context.Context, q *sqlcgen.Queries, collecti
 }
 
 // keepRemoteDeclineTx settles a 412 collision, rejection, or concurrent pull
-// for an in-flight decline-to-Trash push without ever resurrecting the event
-// or declined occurrence onto live calendar_events. On a version collision
-// (organizer edited while decline was queued), it re-applies PARTSTAT=DECLINED
-// onto the latest remote copy (whole series or targeted single occurrence),
-// updates Calendar Trash / suppression in place, and rebases dav_pushes guarded
-// by revision while durably preserving notify, comment, is_decline, and
-// recurrence_id.
+// for an in-flight decline-to-Trash push via calendar.Service's two-phase
+// prepare/apply contract:
+//  1. Phase 1 (PrepareDeclineRebaseTx) evaluates remote state read-only and
+//     computes any rebased wire-ready iCalendar payload and updated RSVP
+//     metadata without mutating live events, Calendar Trash, or suppressions.
+//  2. For RebasePush, syncconn executes RebaseDeclineDAVPush guarded by
+//     revision and overrides <= maxOverrides.
+//  3. Phase 2 (ApplyDeclineRebaseTx) applies either the winning rebased
+//     live/Trash/suppression updates or conflict-fallback reconciliation so
+//     Trash is never left half-mutated on a lost revision race or rejection.
 func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush,
 	remote *providersync.Object, reason, detail string, review bool) error {
-	calendarID := collection.CalendarID.String
-	liveEvent, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: collection.WorkspaceID, ID: sent.EventID})
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		liveEvent = sqlcgen.CalendarEvent{}
-	case err != nil:
-		return err
-	}
-	hasLive := liveEvent.ID != "" && liveEvent.CalendarID == calendarID
-	occRID := calendar.NormalizeRecurrenceID(sent.RecurrenceID)
-
-	var trashed sqlcgen.CalendarEventTrash
-	hasTrash := false
-	if occRID == "" && !hasLive && collection.CalendarID.Valid {
-		row, terr := q.GetTrashedDeclinedEventByID(ctx, sqlcgen.GetTrashedDeclinedEventByIDParams{
-			WorkspaceID: collection.WorkspaceID,
-			ID:          sent.EventID,
-			CalendarID:  collection.CalendarID,
-		})
-		switch {
-		case terr == nil:
-			trashed, hasTrash = row, true
-		case !errors.Is(terr, sql.ErrNoRows):
-			return terr
-		}
-	}
-
-	if remote == nil {
-		// Organizer deleted/canceled the event remotely before our decline landed.
-		if _, err := q.DeleteDAVPushRevision(ctx, sqlcgen.DeleteDAVPushRevisionParams{
-			CollectionID: collection.ID, Href: sent.Href, Revision: sent.Revision,
-		}); err != nil {
-			return err
-		}
-		if err := q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: sent.Href}); err != nil {
-			return err
-		}
-		eventID, trashEventID := "", ""
-		if hasLive {
-			eventID = liveEvent.ID
-		} else if hasTrash {
-			trashEventID = trashed.ID
-		}
-		if err := s.calendar.DeleteRemoteEventTx(ctx, q, calendar.DeleteRemoteEventInput{
-			WorkspaceID:  collection.WorkspaceID,
-			CalendarID:   calendarID,
-			DavHref:      sent.Href,
-			EventID:      eventID,
-			TrashEventID: trashEventID,
-		}); err != nil {
-			return err
-		}
-		return refreshConflicts(ctx, q, collection.ID, sent.Href, "", "", "")
-	}
-
-	remoteRaw, remoteETag := calendar.NormalizeRemote(remote.Data), remote.ETag
-	payload, isEvent, inspectErr := calendar.InspectRemote(remoteRaw)
-	usable := isEvent && inspectErr == nil
-	if !usable {
-		if _, err := q.DeleteDAVPushRevision(ctx, sqlcgen.DeleteDAVPushRevisionParams{
-			CollectionID: collection.ID, Href: sent.Href, Revision: sent.Revision,
-		}); err != nil {
-			return err
-		}
-		if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
-			CollectionID: collection.ID, Href: sent.Href, Etag: remoteETag, Kind: "ignored",
-		}); err != nil {
-			return err
-		}
-		return refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, remoteETag, "")
-	}
-
-	liveID := sql.NullString{}
-	trashID := sql.NullString{}
-	if hasLive {
-		liveID = sql.NullString{String: liveEvent.ID, Valid: true}
-	} else if hasTrash {
-		trashID = sql.NullString{String: trashed.ID, Valid: true}
-	}
-
-	// If the organizer canceled the remote event in place, stop pushing and mark
-	// any trashed copy/occurrences canceled without resurrecting them live.
-	if calendar.IsEventCancelled(payload.Raw) {
-		if _, err := q.DeleteDAVPushRevision(ctx, sqlcgen.DeleteDAVPushRevisionParams{
-			CollectionID: collection.ID, Href: sent.Href, Revision: sent.Revision,
-		}); err != nil {
-			return err
-		}
-		if occRID != "" && payload.UID != "" {
-			if err := s.calendar.MarkTrashedDeclinedOccurrencesCancelledTx(ctx, q, collection.WorkspaceID, calendarID, payload.UID); err != nil {
-				return err
-			}
-		}
-		if hasLive {
-			if liveEvent.Ical != payload.Raw {
-				if _, err := s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), liveEvent, calendarID, payload); err != nil {
-					return err
-				}
-			}
-		} else if hasTrash {
-			cancelledAt := trashed.CancelledAt
-			if cancelledAt == "" {
-				cancelledAt = s.Now()
-			}
-			if err := s.calendar.UpdateTrashedDeclineTx(ctx, q, collection.WorkspaceID, trashed.ID, payload, cancelledAt); err != nil {
-				return err
-			}
-		}
-		if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
-			CollectionID: collection.ID, Href: sent.Href, Etag: remoteETag, Kind: "event", EventID: liveID, TrashEventID: trashID,
-		}); err != nil {
-			return err
-		}
-		return refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, remoteETag, liveID.String)
-	}
-
-	accountAddress, err := calendar.AccountAddressTx(ctx, q, collection.WorkspaceID, calendarID)
-	if err != nil {
-		return err
-	}
-
-	// Single-occurrence decline-to-Trash 412 / rejection handling. Collect ALL
-	// unsent declined occurrence keys carried in sent.Ical (plus occRID) so
-	// multiple occurrence declines queued on the same series before the first
-	// push finishes are all preserved on rebase and never treated as "accepted
-	// elsewhere" due to inherited master ACCEPTED status.
-	if occRID != "" {
-		decodedOcc := calendar.DecodeOccurrenceRSVP(sent.OccurrenceRsvpJson)
-		hasStructuredOcc := len(decodedOcc) > 0
-		sentOcc := queuedOccurrenceRSVP(sent, accountAddress)
-		pendingSet := map[string]bool{occRID: true}
-		pendingList := []string{occRID}
-		for _, rid := range sortedOccurrenceRSVPKeys(sentOcc) {
-			if !pendingSet[rid] {
-				pendingSet[rid] = true
-				pendingList = append(pendingList, rid)
-			}
-		}
-		if accountAddress != "" {
-			for _, rid := range calendar.DeclinedOverrideRecurrenceIDs(sent.Ical, accountAddress) {
-				if !pendingSet[rid] {
-					pendingSet[rid] = true
-					pendingList = append(pendingList, rid)
-				}
-			}
-		}
-
-		existingPending := make([]string, 0, len(pendingList))
-		for _, rid := range pendingList {
-			occ, oerr := calendar.InspectRemoteOccurrence(ctx, payload.Raw, rid, accountAddress)
-			if oerr != nil {
-				return oerr
-			}
-			if occ.Exists && !occ.Cancelled {
-				existingPending = append(existingPending, rid)
-			}
-		}
-		if len(existingPending) == 0 {
-			// Organizer cancelled/deleted every pending declined occurrence remotely.
-			if _, err := q.DeleteDAVPushRevision(ctx, sqlcgen.DeleteDAVPushRevisionParams{
-				CollectionID: collection.ID, Href: sent.Href, Revision: sent.Revision,
-			}); err != nil {
-				return err
-			}
-			livePayload, rerr := s.calendar.ReconcileRemoteDeclinedOccurrencesTx(ctx, q, collection.WorkspaceID, calendarID, accountAddress, sent.Href, payload, calendar.ReconcileDeclinedOccurrencesOptions{})
-			if rerr != nil {
-				return rerr
-			}
-			if hasLive && liveEvent.Ical != livePayload.Raw {
-				if liveEvent, err = s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), liveEvent, calendarID, livePayload); err != nil {
-					return err
-				}
-			}
-			if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
-				CollectionID: collection.ID, Href: sent.Href, Etag: remoteETag, Kind: "event", EventID: liveID,
-			}); err != nil {
-				return err
-			}
-			return refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, remoteETag, liveID.String)
-		}
-
-		survivingOcc := make(map[string]calendar.OccurrenceRSVPIntent, len(existingPending))
-		rebasedNotify := false
-		rebasedRID := ""
-		for _, rid := range existingPending {
-			intent, ok := sentOcc[rid]
-			if !ok {
-				// When occurrence_rsvp_json was populated, any declined override
-				// in sent.Ical outside sentOcc is an earlier already-synced
-				// decline — never inherit sent.Notify from a cancelled sibling.
-				if hasStructuredOcc {
-					continue
-				}
-				comment := calendar.RSVPCommentForOccurrence(sent.Ical, rid)
-				if rid == occRID && strings.TrimSpace(sent.Comment) != "" {
-					comment = strings.TrimSpace(sent.Comment)
-				}
-				intent = calendar.OccurrenceRSVPIntent{Notify: sent.Notify, Comment: comment}
-			}
-			survivingOcc[rid] = intent
-			if intent.Notify {
-				rebasedNotify = true
-			}
-			if rebasedRID == "" {
-				rebasedRID = rid
-			}
-		}
-		if rebasedRID == "" {
-			// Every occurrence in sentOcc was cancelled remotely, leaving only
-			// earlier already-synced declined occurrence(s) in existingPending.
-			rebasedRID = existingPending[0]
-			survivingOcc[rebasedRID] = calendar.OccurrenceRSVPIntent{
-				Notify:  false,
-				Comment: calendar.RSVPCommentForOccurrence(sent.Ical, rebasedRID),
-			}
-		}
-		rebasedComment := survivingOcc[rebasedRID].Comment
-		survivingOccJSON := calendar.EncodeOccurrenceRSVP(survivingOcc)
-
-		if reason != ConflictRejected && sent.Overrides < maxOverrides {
-			connectionReadOnly, err := q.GetDAVConnectionReadOnly(ctx, collection.ConnectionID)
-			if err != nil {
-				return err
-			}
-			if !davReadOnly(collection, connectionReadOnly) && accountAddress != "" {
-				rebasedSeries := payload
-				rebasedOK := true
-				for _, rid := range existingPending {
-					updated, rerr := calendar.RespondOccurrence(rebasedSeries.Raw, accountAddress, rid, calendar.ParticipationDeclined)
-					if rerr != nil {
-						rebasedOK = false
-						break
-					}
-					rebasedSeries = updated
-				}
-				if rebasedOK {
-					livePayload, recErr := s.calendar.ReconcileRemoteDeclinedOccurrencesTx(
-						ctx, q, collection.WorkspaceID, calendarID, accountAddress, sent.Href, rebasedSeries,
-						calendar.ReconcileDeclinedOccurrencesOptions{PendingDeclineRIDs: pendingSet},
-					)
-					if recErr != nil {
-						return recErr
-					}
-					pushICal := rebasedSeries.Raw
-					if hasLive {
-						if liveEvent.Ical != livePayload.Raw {
-							if liveEvent, err = s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), liveEvent, calendarID, livePayload); err != nil {
-								return err
-							}
-						}
-						recomposed, cerr := s.recomposeSyncedEventICalTx(ctx, q, liveEvent)
-						if cerr != nil {
-							return cerr
-						}
-						pushICal = recomposed
-					}
-					// Bake wire-ready RFC 5545 RSVP comments directly into
-					// pushICal for every surviving pending occurrence (including
-					// the primary occurrence).
-					for _, rid := range existingPending {
-						if intent, ok := survivingOcc[rid]; ok {
-							pushICal = calendar.WithCommentForOccurrence(pushICal, rid, intent.Comment)
-						} else if prevComment := calendar.RSVPCommentForOccurrence(sent.Ical, rid); prevComment != "" {
-							pushICal = calendar.WithCommentForOccurrence(pushICal, rid, prevComment)
-						}
-					}
-					if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
-						CollectionID: collection.ID, Href: sent.Href, Etag: remoteETag, Kind: "event", EventID: liveID,
-					}); err != nil {
-						return err
-					}
-					nextAttempt := s.Now()
-					if sent.NextAttemptAt > nextAttempt {
-						nextAttempt = sent.NextAttemptAt
-					}
-					overrides, err := q.RebaseDeclineDAVPush(ctx, sqlcgen.RebaseDeclineDAVPushParams{
-						BaseEtag:           remoteETag,
-						Ical:               pushICal,
-						Summary:            livePayload.Summary,
-						Notify:             rebasedNotify,
-						Comment:            rebasedComment,
-						RecurrenceID:       rebasedRID,
-						OccurrenceRsvpJson: survivingOccJSON,
-						Now:                nextAttempt,
-						CollectionID:       collection.ID,
-						Href:               sent.Href,
-						Revision:           sent.Revision,
-					})
-					if err != nil && !errors.Is(err, sql.ErrNoRows) {
-						return err
-					}
-					if err == nil && overrides <= maxOverrides {
-						return refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, remoteETag, liveID.String)
-					}
-				}
-			}
-		}
-
-		// Fallback for hard rejection or exhausted overrides on a single-occurrence
-		// decline: reconcile against all active Trash/suppression rows so other
-		// declined dates stay hidden, an already-restored occRID is NOT hidden
-		// again, and trashed declined copies keep their declined state intact.
-		if _, err := q.DeleteDAVPushRevision(ctx, sqlcgen.DeleteDAVPushRevisionParams{
-			CollectionID: collection.ID, Href: sent.Href, Revision: sent.Revision,
-		}); err != nil {
-			return err
-		}
-		if hasLive {
-			livePayload, recErr := s.calendar.ReconcileRemoteDeclinedOccurrencesTx(
-				ctx, q, collection.WorkspaceID, calendarID, accountAddress, sent.Href, payload,
-				calendar.ReconcileDeclinedOccurrencesOptions{
-					PendingDeclineRIDs:     pendingSet,
-					PreserveTrashOnPending: true,
-				},
-			)
-			if recErr != nil {
-				return recErr
-			}
-			if liveEvent.Ical != livePayload.Raw {
-				if _, err := s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), liveEvent, calendarID, livePayload); err != nil {
-					return err
-				}
-			}
-		}
-		if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
-			CollectionID: collection.ID, Href: sent.Href, Etag: remoteETag, Kind: "event", EventID: liveID,
-		}); err != nil {
-			return err
-		}
-		conflictEventID := liveID.String
-		if conflictEventID == "" {
-			conflictEventID = sent.EventID
-		}
-		if err := refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, remoteETag, conflictEventID); err != nil {
-			return err
-		}
-		if !review {
-			return nil
-		}
-		conflictID, err := id.New(id.PrefixSyncConflict)
-		if err != nil {
-			return err
-		}
-		summary := sent.Summary
-		if payload.Summary != "" {
-			summary = payload.Summary
-		}
-		return q.CreateSyncConflict(ctx, sqlcgen.CreateSyncConflictParams{
-			ID: conflictID, WorkspaceID: collection.WorkspaceID, ConnectionID: collection.ConnectionID, CollectionID: collection.ID,
-			Href: sent.Href, ItemKind: ItemEvent, EventID: conflictEventID, Summary: summary, Reason: reason, Detail: detail, LocalOp: sent.Op,
-			LocalIcal: sent.Ical, RemoteIcal: remoteRaw, RemoteEtag: remoteETag,
-			Notify: rebasedNotify, Comment: rebasedComment, IsDecline: true, RecurrenceID: rebasedRID, OccurrenceRsvpJson: survivingOccJSON, CreatedAt: s.Now(),
-		})
-	}
-
-	// Whole-event / whole-series 412 collision: rebase our decline onto the
-	// organizer's updated remote event so the next retry carries the exact
-	// durable notify flag and comment without losing organizer edits or
-	// resurrecting the event live.
-	if reason != ConflictRejected && sent.Overrides < maxOverrides {
+	canRebase := false
+	if remote != nil && reason != ConflictRejected && sent.Overrides < maxOverrides {
 		connectionReadOnly, err := q.GetDAVConnectionReadOnly(ctx, collection.ConnectionID)
 		if err != nil {
 			return err
 		}
-		if !davReadOnly(collection, connectionReadOnly) && accountAddress != "" {
-			if rebased, rerr := calendar.Respond(payload.Raw, accountAddress, calendar.ParticipationDeclined); rerr == nil {
-				if hasLive {
-					if liveEvent.Ical != rebased.Raw {
-						if liveEvent, err = s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), liveEvent, calendarID, rebased); err != nil {
-							return err
-						}
-					}
-				} else if hasTrash {
-					if err := s.calendar.UpdateTrashedDeclineTx(ctx, q, collection.WorkspaceID, trashed.ID, rebased, ""); err != nil {
-						return err
-					}
-				}
-				if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
-					CollectionID: collection.ID, Href: sent.Href, Etag: remoteETag, Kind: "event", EventID: liveID, TrashEventID: trashID,
-				}); err != nil {
-					return err
-				}
-				nextAttempt := s.Now()
-				if sent.NextAttemptAt > nextAttempt {
-					nextAttempt = sent.NextAttemptAt
-				}
-				pushICal := calendar.WithCommentForOccurrence(rebased.Raw, "", strings.TrimSpace(sent.Comment))
-				overrides, err := q.RebaseDeclineDAVPush(ctx, sqlcgen.RebaseDeclineDAVPushParams{
-					BaseEtag:           remoteETag,
-					Ical:               pushICal,
-					Summary:            rebased.Summary,
-					Notify:             sent.Notify,
-					Comment:            sent.Comment,
-					RecurrenceID:       sent.RecurrenceID,
-					OccurrenceRsvpJson: "{}",
-					Now:                nextAttempt,
-					CollectionID:       collection.ID,
-					Href:               sent.Href,
-					Revision:           sent.Revision,
-				})
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
-					return err
-				}
-				if err == nil && overrides <= maxOverrides {
-					return refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, remoteETag, liveID.String)
-				}
-			}
-		}
+		canRebase = !davReadOnly(collection, connectionReadOnly)
 	}
 
-	// Fallback when rejected by provider, overrides exhausted, or account is no
-	// longer an attendee: clear the push guarded by revision, keep the Trash
-	// copy's declined state intact (never overwriting it with the provider's
-	// unanswered/accepted version and NEVER resurrecting it live), and record a
-	// Sync Conflict carrying durable notify/comment/is_decline for "Keep mine".
+	remoteData, remoteETag := "", ""
+	if remote != nil {
+		remoteData, remoteETag = remote.Data, remote.ETag
+	}
+
+	plan, err := s.calendar.PrepareDeclineRebaseTx(ctx, q, calendar.DeclineRebaseInput{
+		WorkspaceID:    collection.WorkspaceID,
+		CalendarID:     collection.CalendarID.String,
+		DavHref:        sent.Href,
+		HasRemote:      remote != nil,
+		RemoteICal:     remoteData,
+		CanRebase:      canRebase,
+		EventID:        sent.EventID,
+		SentICal:       sent.Ical,
+		SentSummary:    sent.Summary,
+		Notify:         sent.Notify,
+		Comment:        sent.Comment,
+		RecurrenceID:   sent.RecurrenceID,
+		OccurrenceRSVP: calendar.DecodeOccurrenceRSVP(sent.OccurrenceRsvpJson),
+	})
+	if err != nil {
+		return err
+	}
+
+	liveID := sql.NullString{String: plan.LiveEventID, Valid: plan.LiveEventID != ""}
+	trashID := sql.NullString{String: plan.TrashEventID, Valid: plan.TrashEventID != ""}
+
+	switch plan.Decision {
+	case calendar.DeclineRebaseDropPush:
+		if _, err := q.DeleteDAVPushRevision(ctx, sqlcgen.DeleteDAVPushRevisionParams{
+			CollectionID: collection.ID, Href: sent.Href, Revision: sent.Revision,
+		}); err != nil {
+			return err
+		}
+		if err := s.calendar.ApplyDeclineRebaseTx(ctx, q, plan, false); err != nil {
+			return err
+		}
+		switch {
+		case plan.RemoteDeleted:
+			if err := q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: sent.Href}); err != nil {
+				return err
+			}
+			return refreshConflicts(ctx, q, collection.ID, sent.Href, "", "", "")
+		case plan.RemoteIgnored:
+			if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
+				CollectionID: collection.ID, Href: sent.Href, Etag: remoteETag, Kind: "ignored",
+			}); err != nil {
+				return err
+			}
+			return refreshConflicts(ctx, q, collection.ID, sent.Href, plan.RemoteRaw, remoteETag, "")
+		default:
+			if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
+				CollectionID: collection.ID, Href: sent.Href, Etag: remoteETag, Kind: "event", EventID: liveID, TrashEventID: trashID,
+			}); err != nil {
+				return err
+			}
+			return refreshConflicts(ctx, q, collection.ID, sent.Href, plan.RemoteRaw, remoteETag, plan.LiveEventID)
+		}
+
+	case calendar.DeclineRebaseRebasePush:
+		nextAttempt := s.Now()
+		if sent.NextAttemptAt > nextAttempt {
+			nextAttempt = sent.NextAttemptAt
+		}
+		overrides, err := q.RebaseDeclineDAVPush(ctx, sqlcgen.RebaseDeclineDAVPushParams{
+			BaseEtag:           remoteETag,
+			Ical:               plan.RebasedICal,
+			Summary:            plan.RebasedSummary,
+			Notify:             plan.Notify,
+			Comment:            plan.Comment,
+			RecurrenceID:       plan.RecurrenceID,
+			OccurrenceRsvpJson: calendar.EncodeOccurrenceRSVP(plan.OccurrenceRSVP),
+			Now:                nextAttempt,
+			CollectionID:       collection.ID,
+			Href:               sent.Href,
+			Revision:           sent.Revision,
+		})
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil && overrides <= maxOverrides {
+			if err := s.calendar.ApplyDeclineRebaseTx(ctx, q, plan, true); err != nil {
+				return err
+			}
+			if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
+				CollectionID: collection.ID, Href: sent.Href, Etag: remoteETag, Kind: "event", EventID: liveID, TrashEventID: trashID,
+			}); err != nil {
+				return err
+			}
+			return refreshConflicts(ctx, q, collection.ID, sent.Href, plan.RemoteRaw, remoteETag, plan.LiveEventID)
+		}
+		// CAS lost (revision changed or overrides > maxOverrides): fall through
+		// to conflict fallback without any premature live/Trash mutations.
+	}
+
 	if _, err := q.DeleteDAVPushRevision(ctx, sqlcgen.DeleteDAVPushRevisionParams{
 		CollectionID: collection.ID, Href: sent.Href, Revision: sent.Revision,
 	}); err != nil {
 		return err
 	}
-	if hasLive {
-		if liveEvent.Ical != payload.Raw {
-			if _, err := s.calendar.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), liveEvent, calendarID, payload); err != nil {
-				return err
-			}
-		}
+	if err := s.calendar.ApplyDeclineRebaseTx(ctx, q, plan, false); err != nil {
+		return err
 	}
 	if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
 		CollectionID: collection.ID, Href: sent.Href, Etag: remoteETag, Kind: "event", EventID: liveID, TrashEventID: trashID,
 	}); err != nil {
 		return err
 	}
-	conflictEventID := liveID.String
-	if conflictEventID == "" && trashID.Valid {
-		conflictEventID = trashID.String
-	}
-	if conflictEventID == "" {
-		conflictEventID = sent.EventID
-	}
-	if err := refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, remoteETag, conflictEventID); err != nil {
+	if err := refreshConflicts(ctx, q, collection.ID, sent.Href, plan.RemoteRaw, remoteETag, plan.ConflictEventID); err != nil {
 		return err
 	}
 	if !review {
@@ -980,15 +657,12 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 	if err != nil {
 		return err
 	}
-	summary := sent.Summary
-	if payload.Summary != "" {
-		summary = payload.Summary
-	}
 	return q.CreateSyncConflict(ctx, sqlcgen.CreateSyncConflictParams{
 		ID: conflictID, WorkspaceID: collection.WorkspaceID, ConnectionID: collection.ConnectionID, CollectionID: collection.ID,
-		Href: sent.Href, ItemKind: ItemEvent, EventID: conflictEventID, Summary: summary, Reason: reason, Detail: detail, LocalOp: sent.Op,
-		LocalIcal: sent.Ical, RemoteIcal: remoteRaw, RemoteEtag: remoteETag,
-		Notify: sent.Notify, Comment: sent.Comment, IsDecline: true, RecurrenceID: sent.RecurrenceID, OccurrenceRsvpJson: "{}", CreatedAt: s.Now(),
+		Href: sent.Href, ItemKind: ItemEvent, EventID: plan.ConflictEventID, Summary: plan.ConflictSummary, Reason: reason, Detail: detail, LocalOp: sent.Op,
+		LocalIcal: sent.Ical, RemoteIcal: plan.RemoteRaw, RemoteEtag: remoteETag,
+		Notify: plan.Notify, Comment: plan.Comment, IsDecline: true, RecurrenceID: plan.RecurrenceID,
+		OccurrenceRsvpJson: calendar.EncodeOccurrenceRSVP(plan.OccurrenceRSVP), CreatedAt: s.Now(),
 	})
 }
 
