@@ -1030,3 +1030,452 @@ func TestPrepareKeepMineConflictDeclineAndNonDecline(t *testing.T) {
 		}
 	})
 }
+
+func TestDeclineRebaseEdgeCases(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	t.Run("sibling declined occurrence accepted remotely resurrects in both Phase 1 and Phase 2 while pending decline stays hidden", func(t *testing.T) {
+		t.Parallel()
+		h := newTestHarness(t)
+		wsID := h.principal.WorkspaceID
+		calID, _, _ := seedSyncedCalendarForOutboxTest(t, h, "Work", "caldav", "alice@example.test")
+		uid := "occ-sibling-accepted@example.test"
+
+		series := seedMirroredEvent(t, h, calID, mirrorSeriesICal(uid, "Weekly Sync", "ACCEPTED"))
+		apr12 := "2027-04-12T10:00:00Z"
+		apr19 := "2027-04-19T10:00:00Z"
+		apr26 := "2027-04-26T10:00:00Z"
+
+		// Decline Apr 12 and Apr 19 (already in Trash), then Apr 26 (pending decline).
+		series = declineOccurrenceEvent(t, h, series, apr12)
+		series = declineOccurrenceEvent(t, h, series, apr19)
+		series = declineOccurrenceEvent(t, h, series, apr26)
+
+		// Construct a sent push whose SentICal only carries the pending decline Apr 26
+		// (so Apr 12 and Apr 19 are non-pending trashed siblings).
+		sentPayload, err := calendar.RespondOccurrence(mirrorSeriesICal(uid, "Weekly Sync", "ACCEPTED"), "alice@example.test", apr26, calendar.ParticipationDeclined)
+		if err != nil {
+			t.Fatalf("build sent payload: %v", err)
+		}
+		h.resetChanges()
+
+		// Remote: organizer renamed series, user accepted Apr 12 and marked Apr 19
+		// tentative on another device while Apr 26 stays unchanged.
+		apr12Accepted := mirrorOccurrenceVEvent(uid, "20270412T100000Z", "20270412T100000Z", "20270412T110000Z", "Weekly Sync (Updated)", "", "ACCEPTED")
+		apr19Tentative := mirrorOccurrenceVEvent(uid, "20270419T100000Z", "20270419T100000Z", "20270419T110000Z", "Weekly Sync (Updated)", "", "TENTATIVE")
+		remoteSeries := mirrorSeriesICal(uid, "Weekly Sync (Updated)", "NEEDS-ACTION", apr12Accepted, apr19Tentative)
+
+		var plan calendar.DeclineRebasePlan
+		if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			var err error
+			plan, err = h.svc.PrepareDeclineRebaseTx(ctx, q, calendar.DeclineRebaseInput{
+				WorkspaceID:  wsID,
+				CalendarID:   calID,
+				DavHref:      "/cal/sib-accepted.ics",
+				HasRemote:    true,
+				RemoteICal:   remoteSeries,
+				CanRebase:    true,
+				EventID:      series.ID,
+				SentICal:     sentPayload.Raw,
+				SentSummary:  "Weekly Sync",
+				Notify:       false,
+				Comment:      "Still skipping 26",
+				RecurrenceID: apr26,
+				OccurrenceRSVP: map[string]calendar.OccurrenceRSVPIntent{
+					apr26: {Notify: false, Comment: "Still skipping 26"},
+				},
+			})
+			return err
+		}); err != nil {
+			t.Fatalf("PrepareDeclineRebaseTx: %v", err)
+		}
+
+		if plan.Decision != calendar.DeclineRebaseRebasePush {
+			t.Fatalf("decision = %q, want rebase_push", plan.Decision)
+		}
+		if strings.Contains(plan.RebasedICal, "EXDATE") {
+			t.Fatalf("rebased wire payload leaked local EXDATE:\n%s", plan.RebasedICal)
+		}
+		// Phase 1 must agree with Phase 2: Apr 12 stays ACCEPTED, Apr 19 stays
+		// TENTATIVE (neither overwritten with DECLINED), and Apr 26 is DECLINED.
+		if !strings.Contains(plan.RebasedICal, "RECURRENCE-ID:20270412T100000Z") ||
+			!strings.Contains(plan.RebasedICal, "PARTSTAT=ACCEPTED") ||
+			!strings.Contains(plan.RebasedICal, "RECURRENCE-ID:20270419T100000Z") ||
+			!strings.Contains(plan.RebasedICal, "PARTSTAT=TENTATIVE") ||
+			!strings.Contains(plan.RebasedICal, "RECURRENCE-ID:20270426T100000Z") ||
+			!strings.Contains(plan.RebasedICal, "COMMENT;X-OUTPOST-RSVP=1:Still skipping 26") {
+			t.Fatalf("Phase 1 RebasedICal disagreed on accepted/tentative siblings:\n%s", plan.RebasedICal)
+		}
+		// Phase 1 must not delete Apr 12 / Apr 19 Trash rows prematurely.
+		if changes := h.snapshotChanges(); len(changes) != 0 {
+			t.Fatalf("Phase 1 emitted premature changes: %+v", changes)
+		}
+
+		// Phase 2 (CAS won): Apr 12 and Apr 19 Trash rows are deleted (resurrected live),
+		// while Apr 26 stays in Trash and hidden on live series.
+		if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			return h.svc.ApplyDeclineRebaseTx(ctx, q, plan, true)
+		}); err != nil {
+			t.Fatalf("ApplyDeclineRebaseTx(true): %v", err)
+		}
+		if err := h.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			live, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: wsID, ID: series.ID})
+			if err != nil {
+				return err
+			}
+			if strings.Contains(live.Ical, "EXDATE:20270412T100000Z") || strings.Contains(live.Ical, "EXDATE:20270419T100000Z") {
+				t.Fatalf("Phase 2 kept accepted/tentative sibling hidden via EXDATE:\n%s", live.Ical)
+			}
+			if !strings.Contains(live.Ical, "EXDATE:20270426T100000Z") {
+				t.Fatalf("Phase 2 lost hide EXDATE for still-declined Apr 26:\n%s", live.Ical)
+			}
+			rows, err := q.ListTrashedDeclinedOccurrencesByCalendarUID(ctx, sqlcgen.ListTrashedDeclinedOccurrencesByCalendarUIDParams{
+				WorkspaceID: wsID, CalendarID: sql.NullString{String: calID, Valid: true}, Uid: uid,
+			})
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 || calendar.NormalizeRecurrenceID(rows[0].RecurrenceID) != apr26 || rows[0].Summary != "Weekly Sync (Updated)" {
+				t.Fatalf("expected only Apr 26 left in Trash with organizer rename, got %+v", rows)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("masterless recurring series rebases cleanly across Phase 1 and Phase 2", func(t *testing.T) {
+		t.Parallel()
+		h := newTestHarness(t)
+		wsID := h.principal.WorkspaceID
+		calID, _, _ := seedSyncedCalendarForOutboxTest(t, h, "Work", "caldav", "alice@example.test")
+		uid := "masterless-rebase@example.test"
+
+		masterless := func(summary string) string {
+			return strings.Join([]string{
+				"BEGIN:VCALENDAR",
+				"VERSION:2.0",
+				"PRODID:-//Test//EN",
+				mirrorOccurrenceVEvent(uid, "20270419T100000Z", "20270419T100000Z", "20270419T110000Z", summary, "", "ACCEPTED"),
+				mirrorOccurrenceVEvent(uid, "20270426T100000Z", "20270426T100000Z", "20270426T110000Z", summary, "", "ACCEPTED"),
+				"END:VCALENDAR",
+				"",
+			}, "\r\n")
+		}
+
+		series := seedMirroredEvent(t, h, calID, masterless("Masterless Invite"))
+		apr19 := "2027-04-19T10:00:00Z"
+		series = declineOccurrenceEvent(t, h, series, apr19)
+		h.outbox.mu.Lock()
+		lastPush := h.outbox.pushes[len(h.outbox.pushes)-1]
+		h.outbox.mu.Unlock()
+		h.resetChanges()
+
+		remoteUpdated := masterless("Masterless Invite (Renamed)")
+		var plan calendar.DeclineRebasePlan
+		if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			var err error
+			plan, err = h.svc.PrepareDeclineRebaseTx(ctx, q, calendar.DeclineRebaseInput{
+				WorkspaceID:  wsID,
+				CalendarID:   calID,
+				DavHref:      "/cal/masterless.ics",
+				HasRemote:    true,
+				RemoteICal:   remoteUpdated,
+				CanRebase:    true,
+				EventID:      series.ID,
+				SentICal:     lastPush.Ical,
+				SentSummary:  "Masterless Invite",
+				Notify:       true,
+				Comment:      "Skip masterless 19",
+				RecurrenceID: apr19,
+				OccurrenceRSVP: map[string]calendar.OccurrenceRSVPIntent{
+					apr19: {Notify: true, Comment: "Skip masterless 19"},
+				},
+			})
+			return err
+		}); err != nil {
+			t.Fatalf("PrepareDeclineRebaseTx(masterless): %v", err)
+		}
+
+		if plan.Decision != calendar.DeclineRebaseRebasePush || !plan.Notify || plan.RecurrenceID != apr19 || plan.Comment != "Skip masterless 19" {
+			t.Fatalf("unexpected masterless plan: %+v", plan)
+		}
+		if !strings.Contains(plan.RebasedICal, "SUMMARY:Masterless Invite (Renamed)") ||
+			!strings.Contains(plan.RebasedICal, "RECURRENCE-ID:20270419T100000Z") ||
+			!strings.Contains(plan.RebasedICal, "RECURRENCE-ID:20270426T100000Z") ||
+			!strings.Contains(plan.RebasedICal, "PARTSTAT=DECLINED") ||
+			!strings.Contains(plan.RebasedICal, "COMMENT;X-OUTPOST-RSVP=1:Skip masterless 19") {
+			t.Fatalf("unexpected masterless RebasedICal:\n%s", plan.RebasedICal)
+		}
+		if changes := h.snapshotChanges(); len(changes) != 0 {
+			t.Fatalf("Phase 1 mutated masterless series prematurely: %+v", changes)
+		}
+
+		if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			return h.svc.ApplyDeclineRebaseTx(ctx, q, plan, true)
+		}); err != nil {
+			t.Fatalf("ApplyDeclineRebaseTx(masterless): %v", err)
+		}
+		if err := h.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			live, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: wsID, ID: series.ID})
+			if err != nil {
+				return err
+			}
+			// Live masterless series should keep only Apr 26 (renamed) and hide Apr 19.
+			if live.Summary != "Masterless Invite (Renamed)" ||
+				strings.Contains(live.Ical, "RECURRENCE-ID:20270419T100000Z") ||
+				!strings.Contains(live.Ical, "RECURRENCE-ID:20270426T100000Z") {
+				t.Fatalf("Phase 2 masterless live series unexpected:\n%s", live.Ical)
+			}
+			rows, err := q.ListTrashedDeclinedOccurrencesByCalendarUID(ctx, sqlcgen.ListTrashedDeclinedOccurrencesByCalendarUIDParams{
+				WorkspaceID: wsID, CalendarID: sql.NullString{String: calID, Valid: true}, Uid: uid,
+			})
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 || rows[0].Summary != "Masterless Invite (Renamed)" {
+				t.Fatalf("Phase 2 masterless Trash row = %+v", rows)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("pre-upgrade empty OccurrenceRSVP falls back to scalar notify/comment/recurrence_id during rebase and Keep mine", func(t *testing.T) {
+		t.Parallel()
+		h := newTestHarness(t)
+		wsID := h.principal.WorkspaceID
+		calID, _, _ := seedSyncedCalendarForOutboxTest(t, h, "Work", "caldav", "alice@example.test")
+		uid := "pre-upgrade-scalar@example.test"
+
+		series := seedMirroredEvent(t, h, calID, mirrorSeriesICal(uid, "Legacy Series", "ACCEPTED"))
+		apr19 := "2027-04-19T10:00:00Z"
+		apr26 := "2027-04-26T10:00:00Z"
+		series = declineOccurrenceEvent(t, h, series, apr19)
+		series = declineOccurrenceEvent(t, h, series, apr26)
+		h.outbox.mu.Lock()
+		lastPush := h.outbox.pushes[len(h.outbox.pushes)-1]
+		h.outbox.mu.Unlock()
+
+		// Build a pre-upgrade sent payload carrying RSVP comments on both overrides
+		// while passing OccurrenceRSVP: nil (decoded from '{}').
+		sentLegacy := calendar.WithCommentForOccurrence(lastPush.Ical, apr19, "Scalar 19 note")
+		sentLegacy = calendar.WithCommentForOccurrence(sentLegacy, apr26, "Legacy sibling 26 note")
+
+		// 1. Rebase with primary Apr 19 cancelled remotely and nil OccurrenceRSVP:
+		//    must promote Apr 26 preserving scalar Notify=false and its wire comment.
+		apr19Cancelled := mirrorOccurrenceVEvent(uid, "20270419T100000Z", "20270419T100000Z", "20270419T110000Z", "Legacy Series (Edited)", "CANCELLED", "ACCEPTED")
+		remoteSeries := mirrorSeriesICal(uid, "Legacy Series (Edited)", "ACCEPTED", apr19Cancelled)
+
+		var plan calendar.DeclineRebasePlan
+		if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			var err error
+			plan, err = h.svc.PrepareDeclineRebaseTx(ctx, q, calendar.DeclineRebaseInput{
+				WorkspaceID:    wsID,
+				CalendarID:     calID,
+				DavHref:        "/cal/legacy-scalar.ics",
+				HasRemote:      true,
+				RemoteICal:     remoteSeries,
+				CanRebase:      true,
+				EventID:        series.ID,
+				SentICal:       sentLegacy,
+				SentSummary:    "Legacy Series",
+				Notify:         false,
+				Comment:        "Scalar 19 note",
+				RecurrenceID:   apr19,
+				OccurrenceRSVP: nil, // pre-upgrade '{}' row
+			})
+			return err
+		}); err != nil {
+			t.Fatalf("PrepareDeclineRebaseTx(pre-upgrade): %v", err)
+		}
+		if plan.Decision != calendar.DeclineRebaseRebasePush || plan.Notify || plan.RecurrenceID != apr26 || plan.Comment != "Legacy sibling 26 note" {
+			t.Fatalf("pre-upgrade rebase plan = %+v", plan)
+		}
+		if !strings.Contains(plan.RebasedICal, "COMMENT;X-OUTPOST-RSVP=1:Legacy sibling 26 note") ||
+			strings.Contains(plan.RebasedICal, "Scalar 19 note") {
+			t.Fatalf("pre-upgrade rebased Ical unexpected:\n%s", plan.RebasedICal)
+		}
+
+		// 2. Keep mine with nil OccurrenceRSVP (pre-upgrade sync_conflicts row):
+		//    must fall back to scalar (Notify, Comment, RecurrenceID) cleanly.
+		var km calendar.KeepMineConflictResult
+		if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			var err error
+			km, err = h.svc.PrepareKeepMineConflictTx(ctx, q, calendar.KeepMineConflictInput{
+				WorkspaceID:    wsID,
+				CalendarID:     calID,
+				EventID:        series.ID,
+				Op:             calendar.EventPushPut,
+				LocalICal:      sentLegacy,
+				Summary:        "Legacy Series",
+				Notify:         false,
+				Comment:        "Scalar Keep mine note",
+				IsDecline:      true,
+				RecurrenceID:   apr19,
+				OccurrenceRSVP: nil, // pre-upgrade '{}' row
+			})
+			return err
+		}); err != nil {
+			t.Fatalf("PrepareKeepMineConflictTx(pre-upgrade): %v", err)
+		}
+		if !km.IsDecline || km.Notify || km.RecurrenceID != apr19 || km.Comment != "Scalar Keep mine note" {
+			t.Fatalf("pre-upgrade Keep mine result = %+v", km)
+		}
+		if got := km.OccurrenceRSVP[apr19]; len(km.OccurrenceRSVP) != 1 || got != (calendar.OccurrenceRSVPIntent{Notify: false, Comment: "Scalar Keep mine note"}) {
+			t.Fatalf("pre-upgrade Keep mine OccurrenceRSVP = %+v", km.OccurrenceRSVP)
+		}
+		if strings.Contains(km.Ical, "EXDATE") || !strings.Contains(km.Ical, "COMMENT;X-OUTPOST-RSVP=1:Scalar Keep mine note") {
+			t.Fatalf("pre-upgrade Keep mine wire Ical unexpected:\n%s", km.Ical)
+		}
+	})
+
+	t.Run("post-purge calendar_decline_suppressions stay hidden and recomposed across Phase 1 and Phase 2 rebase", func(t *testing.T) {
+		t.Parallel()
+		h := newTestHarness(t)
+		wsID := h.principal.WorkspaceID
+		calID, _, _ := seedSyncedCalendarForOutboxTest(t, h, "Work", "caldav", "alice@example.test")
+		uid := "suppressed-rebase@example.test"
+
+		series := seedMirroredEvent(t, h, calID, mirrorSeriesICal(uid, "Suppressed Series", "ACCEPTED"))
+		apr12 := "2027-04-12T10:00:00Z"
+		apr19 := "2027-04-19T10:00:00Z"
+
+		// Decline Apr 12 and permanently delete it from Trash -> creates a
+		// calendar_decline_suppressions row for Apr 12.
+		series = declineOccurrenceEvent(t, h, series, apr12)
+		var apr12TrashID string
+		if err := h.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			rows, err := q.ListTrashedDeclinedOccurrencesByCalendarUID(ctx, sqlcgen.ListTrashedDeclinedOccurrencesByCalendarUIDParams{
+				WorkspaceID: wsID, CalendarID: sql.NullString{String: calID, Valid: true}, Uid: uid,
+			})
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 {
+				t.Fatalf("expected 1 trashed occurrence for Apr 12, got %d", len(rows))
+			}
+			apr12TrashID = rows[0].ID
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.svc.PermanentDeleteTrashEvent(ctx, h.principal, apr12TrashID); err != nil {
+			t.Fatalf("PermanentDeleteTrashEvent(Apr 12): %v", err)
+		}
+
+		// Now decline Apr 19 (queued push) while organizer edits remote series
+		// (keeping Apr 12 reset to NEEDS-ACTION on master so suppression must keep it hidden!).
+		series = declineOccurrenceEvent(t, h, series, apr19)
+		h.outbox.mu.Lock()
+		lastPush := h.outbox.pushes[len(h.outbox.pushes)-1]
+		h.outbox.mu.Unlock()
+
+		var supBefore sqlcgen.CalendarDeclineSuppression
+		if err := h.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			rows, err := q.ListCalendarDeclineOccurrenceSuppressions(ctx, sqlcgen.ListCalendarDeclineOccurrenceSuppressionsParams{
+				WorkspaceID: wsID, CalendarID: calID, Uid: uid,
+			})
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 {
+				t.Fatalf("expected 1 suppression marker for Apr 12, got %d", len(rows))
+			}
+			supBefore = rows[0]
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		h.resetChanges()
+
+		remoteUpdated := mirrorSeriesICal(uid, "Suppressed Series (Org Edit)", "NEEDS-ACTION")
+		var plan calendar.DeclineRebasePlan
+		if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			var err error
+			plan, err = h.svc.PrepareDeclineRebaseTx(ctx, q, calendar.DeclineRebaseInput{
+				WorkspaceID:  wsID,
+				CalendarID:   calID,
+				DavHref:      "/cal/suppressed-rebase.ics",
+				HasRemote:    true,
+				RemoteICal:   remoteUpdated,
+				CanRebase:    true,
+				EventID:      series.ID,
+				SentICal:     lastPush.Ical,
+				SentSummary:  "Suppressed Series",
+				Notify:       true,
+				Comment:      "Apr 19 note",
+				RecurrenceID: apr19,
+				OccurrenceRSVP: map[string]calendar.OccurrenceRSVPIntent{
+					apr19: {Notify: true, Comment: "Apr 19 note"},
+				},
+			})
+			return err
+		}); err != nil {
+			t.Fatalf("PrepareDeclineRebaseTx(suppressed): %v", err)
+		}
+
+		if plan.Decision != calendar.DeclineRebaseRebasePush || !plan.Notify || plan.RecurrenceID != apr19 || plan.Comment != "Apr 19 note" {
+			t.Fatalf("unexpected suppressed rebase plan: %+v", plan)
+		}
+		if strings.Contains(plan.RebasedICal, "EXDATE") {
+			t.Fatalf("rebased wire payload leaked local EXDATE:\n%s", plan.RebasedICal)
+		}
+		if !strings.Contains(plan.RebasedICal, "SUMMARY:Suppressed Series (Org Edit)") ||
+			!strings.Contains(plan.RebasedICal, "RECURRENCE-ID:20270412T100000Z") ||
+			!strings.Contains(plan.RebasedICal, "RECURRENCE-ID:20270419T100000Z") ||
+			!strings.Contains(plan.RebasedICal, "COMMENT;X-OUTPOST-RSVP=1:Apr 19 note") {
+			t.Fatalf("rebased wire payload missing suppressed Apr 12 or pending Apr 19:\n%s", plan.RebasedICal)
+		}
+
+		// Phase 1 must NOT mutate calendar_decline_suppressions prematurely!
+		if err := h.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			rows, err := q.ListCalendarDeclineOccurrenceSuppressions(ctx, sqlcgen.ListCalendarDeclineOccurrenceSuppressionsParams{
+				WorkspaceID: wsID, CalendarID: calID, Uid: uid,
+			})
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 || rows[0].OverrideIcal != supBefore.OverrideIcal || rows[0].DavHref != supBefore.DavHref {
+				t.Fatalf("Phase 1 mutated suppression row prematurely: before=%+v after=%+v", supBefore, rows[0])
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Phase 2 (CAS won): suppression marker refreshed with organizer edit + dav_href,
+		// and live series hides BOTH suppressed Apr 12 and trashed Apr 19 via EXDATE.
+		if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			return h.svc.ApplyDeclineRebaseTx(ctx, q, plan, true)
+		}); err != nil {
+			t.Fatalf("ApplyDeclineRebaseTx(suppressed): %v", err)
+		}
+		if err := h.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			live, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: wsID, ID: series.ID})
+			if err != nil {
+				return err
+			}
+			if live.Summary != "Suppressed Series (Org Edit)" ||
+				!strings.Contains(live.Ical, "20270412T100000Z") ||
+				!strings.Contains(live.Ical, "20270419T100000Z") ||
+				!strings.Contains(live.Ical, "EXDATE") {
+				t.Fatalf("Phase 2 live series missing hide EXDATEs for suppressed Apr 12 or Apr 19:\n%s", live.Ical)
+			}
+			rows, err := q.ListCalendarDeclineOccurrenceSuppressions(ctx, sqlcgen.ListCalendarDeclineOccurrenceSuppressionsParams{
+				WorkspaceID: wsID, CalendarID: calID, Uid: uid,
+			})
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 || rows[0].DavHref != "/cal/suppressed-rebase.ics" || !strings.Contains(rows[0].OverrideIcal, "SUMMARY:Suppressed Series (Org Edit)") {
+				t.Fatalf("Phase 2 did not refresh suppression row cleanly: %+v", rows)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

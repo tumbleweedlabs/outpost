@@ -851,7 +851,6 @@ func TestOccurrenceRSVPTransportAndWireReadyPushHTTP(t *testing.T) {
 	})
 }
 
-
 func TestTwoPhaseDeclineRebaseAndKeepMineHTTP(t *testing.T) {
 	t.Parallel()
 
