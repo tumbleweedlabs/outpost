@@ -1,6 +1,15 @@
 import { Popover as BasePopover } from '@base-ui/react/popover';
 import { X } from 'lucide-react';
-import { useCallback, useMemo, useRef, useState, type ComponentProps, type ReactElement, type ReactNode, type RefObject } from 'react';
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactElement,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { useAppActivityContext } from '../../shell/app-activity-context';
 import './dialog.css';
 import { shouldBlockOverlayDismiss } from './overlay-dirty-guard';
@@ -26,7 +35,9 @@ interface PopoverProps {
   /** Where focus goes when it opens. Defaults to the first focusable element. */
   initialFocus?: RefObject<HTMLElement | null>;
   /** Where focus returns when it closes. Defaults to the trigger, or what had focus before. */
-  finalFocus?: RefObject<HTMLElement | null> | ((closeType: string) => void | boolean | HTMLElement | null);
+  finalFocus?:
+    | RefObject<HTMLElement | null>
+    | ((closeType: string) => void | boolean | HTMLElement | null);
   testID?: string;
   popupID?: string;
   className?: string;
@@ -43,7 +54,7 @@ function virtualAnchor(anchor: Anchor | null | undefined) {
   if (!anchor) return undefined;
   const resolve = () => {
     const value = typeof anchor === 'function' ? anchor() : anchor;
-    return value instanceof Element ? value.getBoundingClientRect() : value ?? new DOMRect();
+    return value instanceof Element ? value.getBoundingClientRect() : (value ?? new DOMRect());
   };
   return { getBoundingClientRect: resolve };
 }
@@ -108,10 +119,22 @@ export function Popover({
         : null) ??
     opener.current;
 
-  const { isPhone, setPopupEl, portalRef, portalContainer, inTopLayer, effectiveDirty, onPopupKeyDown } = usePhoneOverlay({
+  const {
+    isPhone,
+    setPopupEl,
+    portalRef,
+    portalContainer,
+    inTopLayer,
+    effectiveDirty,
+    onPopupKeyDown,
+  } = usePhoneOverlay({
     open: isOpen,
-    onBack: () => { if (isOpenRef.current) setOpen(false, { reason: 'back' }); },
-    onSwipeDismiss: () => { if (isOpenRef.current) setOpen(false, { reason: 'swipe-down' }); },
+    onBack: () => {
+      if (isOpenRef.current) setOpen(false, { reason: 'back' });
+    },
+    onSwipeDismiss: () => {
+      if (isOpenRef.current) setOpen(false, { reason: 'swipe-down' });
+    },
     dirty,
     history,
     resolveAnchor: resolveAnchorElement,
@@ -127,7 +150,14 @@ export function Popover({
       open={isOpen}
       modal={isPhone}
       onOpenChange={(next, details) => {
-        if (!next && shouldBlockOverlayDismiss({ dirty: effectiveDirty, reason: details?.reason, isPhoneSheet: isPhone })) {
+        if (
+          !next &&
+          shouldBlockOverlayDismiss({
+            dirty: effectiveDirty,
+            reason: details?.reason,
+            isPhoneSheet: isPhone,
+          })
+        ) {
           details?.cancel();
           return;
         }
@@ -136,13 +166,17 @@ export function Popover({
     >
       {trigger && (
         <BasePopover.Trigger
-          ref={(node: HTMLElement | null) => { triggerRef.current = node; }}
+          ref={(node: HTMLElement | null) => {
+            triggerRef.current = node;
+          }}
           render={trigger}
         />
       )}
       {isActivityVisible && (
         <BasePopover.Portal ref={portalRef} container={portalContainer}>
-          {isPhone && isOpen && <div className="dialog-backdrop" role="presentation" aria-hidden="true" />}
+          {isPhone && isOpen && (
+            <div className="dialog-backdrop" role="presentation" aria-hidden="true" />
+          )}
           <BasePopover.Positioner
             className={isPhone ? 'popover-sheet-positioner' : 'popover-positioner'}
             side={side}
@@ -151,15 +185,20 @@ export function Popover({
             sticky={sticky}
             collisionAvoidance={collisionAvoidance}
             disableAnchorTracking={isPhone}
-            positionMethod={isPhone ? undefined : (inTopLayer ? 'fixed' : undefined)}
+            positionMethod={isPhone ? undefined : inTopLayer ? 'fixed' : undefined}
             anchor={isPhone ? undefined : positioned}
             collisionPadding={8}
-            render={isPhone ? (p) => <div {...stripFloatingPositionerProps(p, isOpen)} /> : undefined}
+            render={
+              isPhone ? (p) => <div {...stripFloatingPositionerProps(p, isOpen)} /> : undefined
+            }
           >
             <BasePopover.Popup
               ref={setPopupEl}
               id={popupID}
-              className={(isPhone ? 'dialog popover phone-overlay-sheet' : 'popover') + (className ? ' ' + className : '')}
+              className={
+                (isPhone ? 'dialog popover phone-overlay-sheet' : 'popover') +
+                (className ? ' ' + className : '')
+              }
               data-phone-form={isPhone ? 'sheet' : undefined}
               aria-label={title ? undefined : label}
               data-testid={testID}
@@ -170,11 +209,20 @@ export function Popover({
             >
               {isPhone ? (
                 <>
-                  <div className="phone-sheet-handle" aria-hidden="true" data-testid={testID ? `${testID}-handle` : undefined} />
+                  <div
+                    className="phone-sheet-handle"
+                    aria-hidden="true"
+                    data-testid={testID ? `${testID}-handle` : undefined}
+                  />
                   {title && (
                     <div className="dialog-heading popover-sheet-header">
                       <BasePopover.Title className="popover-title">{title}</BasePopover.Title>
-                      <button type="button" className="icon-button" aria-label={`Close ${title}`} onClick={close}>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        aria-label={`Close ${title}`}
+                        onClick={close}
+                      >
                         <X aria-hidden="true" size={17} />
                       </button>
                     </div>
@@ -183,7 +231,9 @@ export function Popover({
                 </>
               ) : (
                 <>
-                  {title && <BasePopover.Title className="popover-title">{title}</BasePopover.Title>}
+                  {title && (
+                    <BasePopover.Title className="popover-title">{title}</BasePopover.Title>
+                  )}
                   {content}
                 </>
               )}

@@ -19,7 +19,12 @@ describe('leadingHeading', () => {
 
 describe('leadingHeadingRange', () => {
   it('places the heading text, without its # marks, in the source', () => {
-    for (const source of ['# Alpha\nBody', '  # Alpha #\nBody', '---\ntags: [a]\n---\n\n#\tAlpha  ##  \n', '﻿\n\n# Alpha\r\n']) {
+    for (const source of [
+      '# Alpha\nBody',
+      '  # Alpha #\nBody',
+      '---\ntags: [a]\n---\n\n#\tAlpha  ##  \n',
+      '﻿\n\n# Alpha\r\n',
+    ]) {
       const range = leadingHeadingRange(source)!;
       expect(source.slice(range.from, range.to)).toBe('Alpha');
       expect(range.text).toBe('Alpha');

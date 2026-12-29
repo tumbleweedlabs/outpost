@@ -109,7 +109,9 @@ export function InlineImageBar({
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const presetGroupRef = useRef<HTMLDivElement | null>(null);
-  const presetButtonRefs = useRef<Partial<Record<InlineImageSizePreset, HTMLButtonElement | null>>>({});
+  const presetButtonRefs = useRef<Partial<Record<InlineImageSizePreset, HTMLButtonElement | null>>>(
+    {},
+  );
   const altButtonRef = useRef<HTMLButtonElement | null>(null);
   const altInputRef = useRef<HTMLInputElement | null>(null);
   const removeButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -119,7 +121,9 @@ export function InlineImageBar({
   const [selected, setSelected] = useState<SelectedInlineImage | null>(null);
   const [focusActive, setFocusActive] = useState(false);
   const [altOpen, setAltOpen] = useState(false);
-  const [domNaturalSize, setDomNaturalSize] = useState<{ width: number; height: number } | null>(null);
+  const [domNaturalSize, setDomNaturalSize] = useState<{ width: number; height: number } | null>(
+    null,
+  );
   const [outOfView, setOutOfView] = useState(false);
   const lastSelectionKeyRef = useRef<string>('');
 
@@ -207,11 +211,11 @@ export function InlineImageBar({
     if (!imgEl) return;
     const readSize = () => {
       if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
-        setDomNaturalSize((prev) => (
+        setDomNaturalSize((prev) =>
           prev?.width === imgEl.naturalWidth && prev?.height === imgEl.naturalHeight
             ? prev
-            : { width: imgEl.naturalWidth, height: imgEl.naturalHeight }
-        ));
+            : { width: imgEl.naturalWidth, height: imgEl.naturalHeight },
+        );
       }
     };
     readSize();
@@ -219,8 +223,10 @@ export function InlineImageBar({
     return () => imgEl.removeEventListener('load', readSize);
   }, [editor, selectedPos, selectedSrc]);
 
-  const naturalWidth = (meta?.width && meta.width > 0 ? meta.width : null) ?? domNaturalSize?.width ?? null;
-  const naturalHeight = (meta?.height && meta.height > 0 ? meta.height : null) ?? domNaturalSize?.height ?? null;
+  const naturalWidth =
+    (meta?.width && meta.width > 0 ? meta.width : null) ?? domNaturalSize?.width ?? null;
+  const naturalHeight =
+    (meta?.height && meta.height > 0 ? meta.height : null) ?? domNaturalSize?.height ?? null;
 
   const activePreset = selected ? activePresetForWidth(selected.width) : null;
   const enabledPresets = useMemo(() => enabledPresetsForWidth(naturalWidth), [naturalWidth]);
@@ -233,25 +239,31 @@ export function InlineImageBar({
 
   const visible = selected !== null && focusActive;
 
-  useImperativeHandle(barHandleRef, () => ({
-    focusToolbar: () => {
-      if (!selected) return false;
-      setFocusActive(true);
-      const button = presetButtonRefs.current[tabStopPreset]
-        ?? enabledPresets.map((option) => presetButtonRefs.current[option.key]).find(Boolean);
-      if (button) {
-        button.focus();
+  useImperativeHandle(
+    barHandleRef,
+    () => ({
+      focusToolbar: () => {
+        if (!selected) return false;
+        setFocusActive(true);
+        const button =
+          presetButtonRefs.current[tabStopPreset] ??
+          enabledPresets.map((option) => presetButtonRefs.current[option.key]).find(Boolean);
+        if (button) {
+          button.focus();
+          return true;
+        }
+        queueMicrotask(() => {
+          const delayed =
+            presetButtonRefs.current[tabStopPreset] ??
+            enabledPresets.map((option) => presetButtonRefs.current[option.key]).find(Boolean);
+          delayed?.focus();
+        });
         return true;
-      }
-      queueMicrotask(() => {
-        const delayed = presetButtonRefs.current[tabStopPreset]
-          ?? enabledPresets.map((option) => presetButtonRefs.current[option.key]).find(Boolean);
-        delayed?.focus();
-      });
-      return true;
-    },
-    containsElement: (node: Node | null) => Boolean(node && hostRef.current?.contains(node)),
-  }), [enabledPresets, selected, tabStopPreset]);
+      },
+      containsElement: (node: Node | null) => Boolean(node && hostRef.current?.contains(node)),
+    }),
+    [enabledPresets, selected, tabStopPreset],
+  );
 
   const reposition = useCallback(() => {
     const host = hostRef.current;
@@ -266,9 +278,11 @@ export function InlineImageBar({
     const scrollRect = scrollEl?.getBoundingClientRect();
     const focusedInBar = Boolean(document.activeElement && host.contains(document.activeElement));
     if (
-      (imgRect.width === 0 && imgRect.height === 0)
-      || (scrollRect && (scrollRect.width === 0 || scrollRect.height === 0))
-      || (!focusedInBar && scrollRect && (imgRect.bottom < scrollRect.top || imgRect.top > scrollRect.bottom))
+      (imgRect.width === 0 && imgRect.height === 0) ||
+      (scrollRect && (scrollRect.width === 0 || scrollRect.height === 0)) ||
+      (!focusedInBar &&
+        scrollRect &&
+        (imgRect.bottom < scrollRect.top || imgRect.top > scrollRect.bottom))
     ) {
       setOutOfView(true);
       return;
@@ -291,7 +305,10 @@ export function InlineImageBar({
     let top = belowTop;
     if (belowTop + barHeight > viewportHeight - margin && aboveTop >= margin) {
       top = aboveTop;
-    } else if (belowTop + barHeight > viewportHeight - margin && visibleTop > viewportHeight - visibleBottom) {
+    } else if (
+      belowTop + barHeight > viewportHeight - margin &&
+      visibleTop > viewportHeight - visibleBottom
+    ) {
       top = Math.max(margin, aboveTop);
     } else {
       top = Math.max(margin, Math.min(belowTop, viewportHeight - barHeight - margin));
@@ -347,28 +364,34 @@ export function InlineImageBar({
     }
   }, [altOpen]);
 
-  const applyPreset = useCallback((preset: InlineImageSizePreset) => {
-    if (!editor || editor.isDestroyed || !selected) return;
-    if (isPresetDisabled(preset, naturalWidth)) return;
-    const nextWidth = presetWidthFor(preset);
-    const { doc } = editor.state;
-    const node = doc.nodeAt(selected.pos);
-    if (!node || node.type.name !== 'inlineImage') return;
-    const tr = editor.state.tr.setNodeAttribute(selected.pos, 'width', nextWidth);
-    tr.setSelection(NodeSelection.create(tr.doc, selected.pos));
-    editor.view.dispatch(tr);
-    onPickPreset?.(preset);
-  }, [editor, naturalWidth, onPickPreset, selected]);
+  const applyPreset = useCallback(
+    (preset: InlineImageSizePreset) => {
+      if (!editor || editor.isDestroyed || !selected) return;
+      if (isPresetDisabled(preset, naturalWidth)) return;
+      const nextWidth = presetWidthFor(preset);
+      const { doc } = editor.state;
+      const node = doc.nodeAt(selected.pos);
+      if (!node || node.type.name !== 'inlineImage') return;
+      const tr = editor.state.tr.setNodeAttribute(selected.pos, 'width', nextWidth);
+      tr.setSelection(NodeSelection.create(tr.doc, selected.pos));
+      editor.view.dispatch(tr);
+      onPickPreset?.(preset);
+    },
+    [editor, naturalWidth, onPickPreset, selected],
+  );
 
-  const updateAlt = useCallback((nextAlt: string) => {
-    if (!editor || editor.isDestroyed || !selected) return;
-    const { doc } = editor.state;
-    const node = doc.nodeAt(selected.pos);
-    if (!node || node.type.name !== 'inlineImage') return;
-    const tr = editor.state.tr.setNodeAttribute(selected.pos, 'alt', nextAlt);
-    tr.setSelection(NodeSelection.create(tr.doc, selected.pos));
-    editor.view.dispatch(tr);
-  }, [editor, selected]);
+  const updateAlt = useCallback(
+    (nextAlt: string) => {
+      if (!editor || editor.isDestroyed || !selected) return;
+      const { doc } = editor.state;
+      const node = doc.nodeAt(selected.pos);
+      if (!node || node.type.name !== 'inlineImage') return;
+      const tr = editor.state.tr.setNodeAttribute(selected.pos, 'alt', nextAlt);
+      tr.setSelection(NodeSelection.create(tr.doc, selected.pos));
+      editor.view.dispatch(tr);
+    },
+    [editor, selected],
+  );
 
   const removeImage = useCallback(() => {
     if (!editor || editor.isDestroyed || !selected) return;
@@ -394,7 +417,13 @@ export function InlineImageBar({
   const onBarFocusOut = (event: FocusEvent<HTMLDivElement>) => {
     const next = event.relatedTarget as Node | null;
     if (next && hostRef.current?.contains(next)) return;
-    if (next && editor && !editor.isDestroyed && (next === editor.view.dom || editor.view.dom.contains(next))) return;
+    if (
+      next &&
+      editor &&
+      !editor.isDestroyed &&
+      (next === editor.view.dom || editor.view.dom.contains(next))
+    )
+      return;
     setFocusActive(false);
     setAltOpen(false);
   };
@@ -407,8 +436,8 @@ export function InlineImageBar({
       return;
     }
     if (
-      (event.key === 'Backspace' || event.key === 'Delete')
-      && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)
+      (event.key === 'Backspace' || event.key === 'Delete') &&
+      !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)
     ) {
       event.preventDefault();
       event.stopPropagation();
@@ -417,7 +446,9 @@ export function InlineImageBar({
   };
 
   const onPresetKeyDown = (event: globalThis.KeyboardEvent) => {
-    const rtl = presetGroupRef.current ? getComputedStyle(presetGroupRef.current).direction === 'rtl' : false;
+    const rtl = presetGroupRef.current
+      ? getComputedStyle(presetGroupRef.current).direction === 'rtl'
+      : false;
     let direction: 'prev' | 'next' | 'first' | 'last' | null = null;
     if (event.key === 'ArrowRight') direction = rtl ? 'prev' : 'next';
     else if (event.key === 'ArrowLeft') direction = rtl ? 'next' : 'prev';
@@ -426,7 +457,9 @@ export function InlineImageBar({
     if (!direction) return;
     event.preventDefault();
     event.stopPropagation();
-    const targetPresetAttr = (document.activeElement as HTMLElement | null)?.dataset.preset as InlineImageSizePreset | undefined;
+    const targetPresetAttr = (document.activeElement as HTMLElement | null)?.dataset.preset as
+      | InlineImageSizePreset
+      | undefined;
     const currentKey = targetPresetAttr ?? activePreset;
     const next = stepEnabledPreset(currentKey, direction, naturalWidth);
     applyPreset(next.key);
@@ -467,15 +500,18 @@ export function InlineImageBar({
           {INLINE_IMAGE_PRESETS.map((preset) => {
             const disabled = isPresetDisabled(preset.key, naturalWidth);
             const pressed = activePreset === preset.key;
-            const title = preset.width !== null
-              ? `${preset.label} (${preset.width} px)`
-              : naturalWidth
-                ? `Original (${naturalWidth} px)`
-                : 'Original size';
+            const title =
+              preset.width !== null
+                ? `${preset.label} (${preset.width} px)`
+                : naturalWidth
+                  ? `Original (${naturalWidth} px)`
+                  : 'Original size';
             return (
               <button
                 key={preset.key}
-                ref={(el) => { presetButtonRefs.current[preset.key] = el; }}
+                ref={(el) => {
+                  presetButtonRefs.current[preset.key] = el;
+                }}
                 type="button"
                 className="compose-inline-image-preset"
                 data-preset={preset.key}
@@ -492,7 +528,11 @@ export function InlineImageBar({
         </div>
         {readout && (
           <>
-            <span className="compose-inline-image-sep" role="separator" aria-orientation="vertical" />
+            <span
+              className="compose-inline-image-sep"
+              role="separator"
+              aria-orientation="vertical"
+            />
             <span className="compose-inline-image-meta" data-testid="compose-inline-image-meta">
               {readout}
             </span>
@@ -510,7 +550,14 @@ export function InlineImageBar({
           data-testid="compose-inline-image-alt-toggle"
           onClick={() => setAltOpen((open) => !open)}
           onKeyDown={(event) => {
-            if (altOpen && event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            if (
+              altOpen &&
+              event.key === 'Tab' &&
+              !event.shiftKey &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey
+            ) {
               event.preventDefault();
               altInputRef.current?.focus();
             }
@@ -527,7 +574,14 @@ export function InlineImageBar({
           data-testid="compose-inline-image-remove"
           onClick={removeImage}
           onKeyDown={(event) => {
-            if (altOpen && event.key === 'Tab' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            if (
+              altOpen &&
+              event.key === 'Tab' &&
+              event.shiftKey &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey
+            ) {
               event.preventDefault();
               altInputRef.current?.focus();
             }

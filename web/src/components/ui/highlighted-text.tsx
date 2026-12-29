@@ -9,7 +9,14 @@ export type HighlightedSegment = { text: string; highlighted: boolean };
 export function splitHighlightedSegments(value: HighlightedText): HighlightedSegment[] {
   const chars = Array.from(value.text);
   const validSpans = [...(value.spans ?? [])]
-    .filter((span) => Number.isInteger(span.start) && Number.isInteger(span.end) && span.start >= 0 && span.end > span.start && span.end <= chars.length)
+    .filter(
+      (span) =>
+        Number.isInteger(span.start) &&
+        Number.isInteger(span.end) &&
+        span.start >= 0 &&
+        span.end > span.start &&
+        span.end <= chars.length,
+    )
     .sort((a, b) => a.start - b.start);
 
   if (validSpans.length === 0) {
@@ -38,13 +45,25 @@ export function splitHighlightedSegments(value: HighlightedText): HighlightedSeg
   return segments;
 }
 
-export function HighlightedTextView({ value, markClassName = 'search-highlight-mark' }: { value: HighlightedText; markClassName?: string }) {
+export function HighlightedTextView({
+  value,
+  markClassName = 'search-highlight-mark',
+}: {
+  value: HighlightedText;
+  markClassName?: string;
+}) {
   const segments = splitHighlightedSegments(value);
   return (
     <>
-      {segments.map((segment, index) => segment.highlighted
-        ? <mark key={index} className={markClassName}>{segment.text}</mark>
-        : <Fragment key={index}>{segment.text}</Fragment>)}
+      {segments.map((segment, index) =>
+        segment.highlighted ? (
+          <mark key={index} className={markClassName}>
+            {segment.text}
+          </mark>
+        ) : (
+          <Fragment key={index}>{segment.text}</Fragment>
+        ),
+      )}
     </>
   );
 }

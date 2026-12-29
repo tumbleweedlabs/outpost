@@ -5,7 +5,9 @@ import { buildHTTPSRedirectURL, HTTPSRefusalScreen, normalizeHTTPSBaseURL } from
 describe('HTTPS refusal URL helpers', () => {
   it('normalizes valid https:// base URLs and rejects unsafe schemes or credentials', () => {
     expect(normalizeHTTPSBaseURL('https://outpost.example/')).toBe('https://outpost.example');
-    expect(normalizeHTTPSBaseURL('https://127.0.0.1:8443/app///')).toBe('https://127.0.0.1:8443/app');
+    expect(normalizeHTTPSBaseURL('https://127.0.0.1:8443/app///')).toBe(
+      'https://127.0.0.1:8443/app',
+    );
     expect(normalizeHTTPSBaseURL('http://outpost.example')).toBeNull();
     expect(normalizeHTTPSBaseURL('javascript:alert(1)')).toBeNull();
     expect(normalizeHTTPSBaseURL('https://user:pass@outpost.example')).toBeNull();
@@ -15,24 +17,30 @@ describe('HTTPS refusal URL helpers', () => {
 
   it('preserves safe path, query, and hash while blocking open redirects', () => {
     expect(
-      buildHTTPSRedirectURL('https://outpost.example', { pathname: '/login', search: '?next=%2Fmail' }),
+      buildHTTPSRedirectURL('https://outpost.example', {
+        pathname: '/login',
+        search: '?next=%2Fmail',
+      }),
     ).toBe('https://outpost.example/login?next=%2Fmail');
 
-    expect(
-      buildHTTPSRedirectURL('https://outpost.example/', { pathname: '/s/AbCdEf123456' }),
-    ).toBe('https://outpost.example/s/AbCdEf123456');
+    expect(buildHTTPSRedirectURL('https://outpost.example/', { pathname: '/s/AbCdEf123456' })).toBe(
+      'https://outpost.example/s/AbCdEf123456',
+    );
 
     expect(
-      buildHTTPSRedirectURL('https://outpost.example', { pathname: '/invite', hash: '#token=secret123' }),
+      buildHTTPSRedirectURL('https://outpost.example', {
+        pathname: '/invite',
+        hash: '#token=secret123',
+      }),
     ).toBe('https://outpost.example/invite#token=secret123');
 
     // Subpath base URLs are prefixed once and never doubled.
-    expect(
-      buildHTTPSRedirectURL('https://outpost.example/sub/', { pathname: '/login' }),
-    ).toBe('https://outpost.example/sub/login');
-    expect(
-      buildHTTPSRedirectURL('https://outpost.example/sub', { pathname: '/sub/login' }),
-    ).toBe('https://outpost.example/sub/login');
+    expect(buildHTTPSRedirectURL('https://outpost.example/sub/', { pathname: '/login' })).toBe(
+      'https://outpost.example/sub/login',
+    );
+    expect(buildHTTPSRedirectURL('https://outpost.example/sub', { pathname: '/sub/login' })).toBe(
+      'https://outpost.example/sub/login',
+    );
     expect(
       buildHTTPSRedirectURL('https://outpost.example/sub', { pathname: '/sub', search: '?a=1' }),
     ).toBe('https://outpost.example/sub?a=1');
@@ -44,9 +52,9 @@ describe('HTTPS refusal URL helpers', () => {
     expect(
       buildHTTPSRedirectURL('https://outpost.example', { pathname: '/%2f%2fevil.test/phish' }),
     ).toBe('https://outpost.example/');
-    expect(
-      buildHTTPSRedirectURL('https://outpost.example', { pathname: '/\\evil.test' }),
-    ).toBe('https://outpost.example/');
+    expect(buildHTTPSRedirectURL('https://outpost.example', { pathname: '/\\evil.test' })).toBe(
+      'https://outpost.example/',
+    );
 
     // Non-HTTPS or invalid base URLs produce null.
     expect(buildHTTPSRedirectURL('http://outpost.example', { pathname: '/login' })).toBeNull();
@@ -99,9 +107,7 @@ describe('HTTPSRefusalScreen', () => {
   });
 
   it('renders public_url_not_https naming OUTPOST_PUBLIC_URL with no https:// link or password input', () => {
-    const html = renderToStaticMarkup(
-      <HTTPSRefusalScreen reason="public_url_not_https" />,
-    );
+    const html = renderToStaticMarkup(<HTTPSRefusalScreen reason="public_url_not_https" />);
     expect(html).toContain('data-reason="public_url_not_https"');
     expect(html).toContain('OUTPOST_PUBLIC_URL');
     expect(html).not.toContain('<a ');

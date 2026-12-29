@@ -79,13 +79,21 @@ export interface DraftRef {
 
 export function toAddress(entry: string): MailAddress {
   const address = addressOf(entry);
-  const name = entry.endsWith('>') ? entry.slice(0, entry.lastIndexOf('<')).trim().replace(/^"(.*)"$/u, '$1').trim() : '';
+  const name = entry.endsWith('>')
+    ? entry
+        .slice(0, entry.lastIndexOf('<'))
+        .trim()
+        .replace(/^"(.*)"$/u, '$1')
+        .trim()
+    : '';
   return name ? { name, address } : { address };
 }
 
 export function fromAddress({ name, address }: MailAddress): string {
   if (!name) return address;
-  return /[",;<>@]/u.test(name) ? `"${name.replaceAll('"', '')}" <${address}>` : `${name} <${address}>`;
+  return /[",;<>@]/u.test(name)
+    ? `"${name.replaceAll('"', '')}" <${address}>`
+    : `${name} <${address}>`;
 }
 
 export function fieldsFromDraft(draft: MailDraft): ComposeFields {
@@ -98,9 +106,10 @@ export function fieldsFromDraft(draft: MailDraft): ComposeFields {
     subject: draft.subject,
     bodyHTML: draft.body_html,
     quoteHTML: draft.quote_html,
-    source: draft.source_kind && draft.source_message_id
-      ? { messageID: draft.source_message_id, kind: draft.source_kind }
-      : null,
+    source:
+      draft.source_kind && draft.source_message_id
+        ? { messageID: draft.source_message_id, kind: draft.source_kind }
+        : null,
     attachments: (draft.attachments ?? []).filter((file) => !file.inline).map(attachmentFromDraft),
     inlineImages: (draft.attachments ?? []).filter((file) => file.inline).map(inlineImageFromDraft),
     plainText: draft.plain_text,
@@ -112,8 +121,11 @@ export function fieldsFromDraft(draft: MailDraft): ComposeFields {
 
 export function attachmentFromDraft(file: MailDraftAttachment): ComposeAttachment {
   return {
-    id: file.id, sourcePartID: file.source_part_id ?? '', filename: file.filename,
-    contentType: file.content_type, sizeBytes: file.size_bytes,
+    id: file.id,
+    sourcePartID: file.source_part_id ?? '',
+    filename: file.filename,
+    contentType: file.content_type,
+    sizeBytes: file.size_bytes,
   };
 }
 
@@ -137,7 +149,9 @@ export function keptFiles(fields: ComposeFields, stored: MailDraft | null): Comp
   if (stored) {
     const ids = new Set((stored.attachments ?? []).map((file) => file.id));
     const storedInlineByURL = new Map(
-      (stored.attachments ?? []).filter((file) => file.inline).map((file) => [file.content_url, inlineImageFromDraft(file)]),
+      (stored.attachments ?? [])
+        .filter((file) => file.inline)
+        .map((file) => [file.content_url, inlineImageFromDraft(file)]),
     );
     return {
       ...fields,
@@ -156,7 +170,9 @@ export function keptFiles(fields: ComposeFields, stored: MailDraft | null): Comp
   return {
     ...fields,
     bodyHTML,
-    attachments: fields.attachments.filter((file) => file.sourcePartID).map((file) => ({ ...file, id: '' })),
+    attachments: fields.attachments
+      .filter((file) => file.sourcePartID)
+      .map((file) => ({ ...file, id: '' })),
     inlineImages: [],
   };
 }
@@ -169,8 +185,16 @@ export function isBlank(fields: ComposeFields, signature?: SignatureContent): bo
     ? withoutSignatureText(fields.bodyText, signature).trim()
     : strippedHTML.replace(/<[^>]*>/gu, '').trim() ||
       (fields.plainText === null ? withoutSignatureText(fields.bodyText, signature).trim() : '');
-  return fields.to.length + fields.cc.length + fields.bcc.length === 0 && !fields.subject.trim() && !text &&
-    !fields.quoteHTML && fields.attachments.length === 0 && !fields.calendarInvite && !fields.followUp && !/<img\b/u.test(strippedHTML);
+  return (
+    fields.to.length + fields.cc.length + fields.bcc.length === 0 &&
+    !fields.subject.trim() &&
+    !text &&
+    !fields.quoteHTML &&
+    fields.attachments.length === 0 &&
+    !fields.calendarInvite &&
+    !fields.followUp &&
+    !/<img\b/u.test(strippedHTML)
+  );
 }
 
 // Whether a current-session new-message composer is blank (or holds only the
@@ -275,10 +299,16 @@ function isValidDraftRecurrence(
   start: string,
 ): boolean {
   if (rec.frequency === 'none') return false;
-  if (rec.interval !== undefined && (!Number.isInteger(rec.interval) || rec.interval < 1 || rec.interval > 999)) {
+  if (
+    rec.interval !== undefined &&
+    (!Number.isInteger(rec.interval) || rec.interval < 1 || rec.interval > 999)
+  ) {
     return false;
   }
-  if (rec.count !== undefined && (!Number.isInteger(rec.count) || rec.count < 1 || rec.count > 10000)) {
+  if (
+    rec.count !== undefined &&
+    (!Number.isInteger(rec.count) || rec.count < 1 || rec.count > 10000)
+  ) {
     return false;
   }
   if (rec.until) {
@@ -301,7 +331,9 @@ export function cleanDraftCalendarInvite(invite: MailDraftCalendarInvite): MailD
   const rawEnd = invite.end?.trim() ?? '';
   const start = rawStart && isValidDraftStart(rawStart, allDay) ? rawStart : '';
   const end =
-    rawEnd && isValidDraftStart(rawEnd, allDay) && (!start || validEventDuration(start, rawEnd, allDay) !== undefined)
+    rawEnd &&
+    isValidDraftStart(rawEnd, allDay) &&
+    (!start || validEventDuration(start, rawEnd, allDay) !== undefined)
       ? rawEnd
       : '';
   const timezone = allDay ? '' : (invite.timezone?.trim() ?? '');
@@ -338,9 +370,13 @@ export function draftBody(fields: ComposeFields) {
     // Left out until the User picks, so a new draft starts in the account's default.
     ...(fields.plainText === null ? {} : { plain_text: fields.plainText }),
     // A forward's original file is copied onto the draft by its part.
-    attachments: fields.attachments.map((file) => (file.id ? { id: file.id } : { source_part_id: file.sourcePartID })),
+    attachments: fields.attachments.map((file) =>
+      file.id ? { id: file.id } : { source_part_id: file.sourcePartID },
+    ),
     // Read when the draft is created, so the server can thread the reply.
-    ...(fields.source ? { source_message_id: fields.source.messageID, source_kind: fields.source.kind } : {}),
+    ...(fields.source
+      ? { source_message_id: fields.source.messageID, source_kind: fields.source.kind }
+      : {}),
     // Tri-state API contract: explicit null clears an existing invite on PUT;
     // sending the invite object creates/updates it.
     calendar_invite: fields.calendarInvite ? cleanDraftCalendarInvite(fields.calendarInvite) : null,
@@ -359,12 +395,14 @@ export async function getReplySeed(
   timezone?: string,
 ): Promise<MailReplySeed> {
   const resolvedTimezone = timezone ?? resolveDateTimePrefs().timezone;
-  return requireData(await apiClient.GET('/api/v1/mail/messages/{id}/reply-seed', {
-    params: {
-      path: { id: messageID },
-      query: { kind, ...(resolvedTimezone ? { timezone: resolvedTimezone } : {}) },
-    },
-  }));
+  return requireData(
+    await apiClient.GET('/api/v1/mail/messages/{id}/reply-seed', {
+      params: {
+        path: { id: messageID },
+        query: { kind, ...(resolvedTimezone ? { timezone: resolvedTimezone } : {}) },
+      },
+    }),
+  );
 }
 
 export async function getDraft(id: string): Promise<MailDraft> {
@@ -378,10 +416,12 @@ export async function saveDraft(ref: DraftRef | null, fields: ComposeFields): Pr
   if (!ref) {
     return requireData(await apiClient.POST('/api/v1/mail/drafts', { body: draftBody(fields) }));
   }
-  return requireData(await apiClient.PUT('/api/v1/mail/drafts/{id}', {
-    params: { path: { id: ref.id }, header: { 'If-Match': ref.etag } },
-    body: draftBody(fields),
-  }));
+  return requireData(
+    await apiClient.PUT('/api/v1/mail/drafts/{id}', {
+      params: { path: { id: ref.id }, header: { 'If-Match': ref.etag } },
+      body: draftBody(fields),
+    }),
+  );
 }
 
 // deleteDraft carries the version it last saw, so discarding a stale copy
@@ -413,11 +453,20 @@ export function deleteDraftKeepalive(ref: DraftRef): void {
 // sendDraft hands the saved draft to the Outbox. Pass deliverAt to schedule it
 // for a future time instead of the Undo Send delay. The same key on a retried
 // request returns the same Outbox entry, so a flaky network never sends twice.
-export async function sendDraft(ref: DraftRef, idempotencyKey: string, deliverAt?: Date): Promise<MailOutboxEntry> {
-  return requireData(await apiClient.POST('/api/v1/mail/drafts/{id}/send', {
-    params: { path: { id: ref.id }, header: { 'If-Match': ref.etag, 'Idempotency-Key': idempotencyKey } },
-    ...(deliverAt ? { body: { deliver_at: deliverAt.toISOString() } } : {}),
-  }));
+export async function sendDraft(
+  ref: DraftRef,
+  idempotencyKey: string,
+  deliverAt?: Date,
+): Promise<MailOutboxEntry> {
+  return requireData(
+    await apiClient.POST('/api/v1/mail/drafts/{id}/send', {
+      params: {
+        path: { id: ref.id },
+        header: { 'If-Match': ref.etag, 'Idempotency-Key': idempotencyKey },
+      },
+      ...(deliverAt ? { body: { deliver_at: deliverAt.toISOString() } } : {}),
+    }),
+  );
 }
 
 export async function getOutboxEntry(id: string): Promise<MailOutboxEntry> {
@@ -434,7 +483,10 @@ export type DriveAttachOutcome =
 
 // attachFromDrive copies a visible Drive file into the draft on the server.
 // An oversized file returns too_large so the composer can offer a Share Link.
-export async function attachFromDrive(draftID: string, itemID: string): Promise<DriveAttachOutcome> {
+export async function attachFromDrive(
+  draftID: string,
+  itemID: string,
+): Promise<DriveAttachOutcome> {
   const result = await apiClient.POST('/api/v1/mail/drafts/{id}/attachments/from-drive', {
     params: { path: { id: draftID } },
     body: { item_id: itemID },
@@ -456,8 +508,11 @@ export async function attachFromDrive(draftID: string, itemID: string): Promise<
 // uploadAttachment stores one file on a draft, reporting how much has gone.
 // It returns a function that cancels the upload.
 export function uploadAttachment(
-  draftID: string, file: File, inline: boolean,
-  onProgress: (loaded: number) => void, onOutcome: (outcome: UploadOutcome) => void,
+  draftID: string,
+  file: File,
+  inline: boolean,
+  onProgress: (loaded: number) => void,
+  onOutcome: (outcome: UploadOutcome) => void,
 ): () => void {
   const params = new URLSearchParams({ name: file.name });
   if (inline) params.set('inline', 'true');
@@ -468,11 +523,18 @@ export function uploadAttachment(
     if (request.status === 201 && response?.id) {
       onOutcome({ kind: 'stored', attachment: response });
     } else {
-      onOutcome({ kind: 'error', detail: response?.detail ?? 'The file could not be attached. Try again.' });
+      onOutcome({
+        kind: 'error',
+        detail: response?.detail ?? 'The file could not be attached. Try again.',
+      });
     }
   };
-  request.onerror = () => onOutcome({ kind: 'error', detail: 'Connection lost while attaching. Try again.' });
-  request.open('POST', `/api/v1/mail/drafts/${encodeURIComponent(draftID)}/attachments?${params.toString()}`);
+  request.onerror = () =>
+    onOutcome({ kind: 'error', detail: 'Connection lost while attaching. Try again.' });
+  request.open(
+    'POST',
+    `/api/v1/mail/drafts/${encodeURIComponent(draftID)}/attachments?${params.toString()}`,
+  );
   request.responseType = 'json';
   request.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
   request.send(file);

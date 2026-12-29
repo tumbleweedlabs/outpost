@@ -21,7 +21,9 @@
     block-size: var(--workspace-header-control-size);
     background: var(--accent);
     color: var(--accent-fg);
-    transition: background-color 0.12s, box-shadow 0.12s;
+    transition:
+      background-color 0.12s,
+      box-shadow 0.12s;
   }
 
   .header-new-primary {

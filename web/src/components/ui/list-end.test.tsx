@@ -20,9 +20,13 @@ describe('shouldFetchNextPage', () => {
     expect(shouldFetchNextPage(false, makeList({ hasNextPage: true }))).toBe(false);
     expect(shouldFetchNextPage(true, makeList({ hasNextPage: false }))).toBe(false);
     // Waits for any in-flight refresh or fetch so realtime refreshes never drop a page.
-    expect(shouldFetchNextPage(true, makeList({ hasNextPage: true, isFetching: true }))).toBe(false);
+    expect(shouldFetchNextPage(true, makeList({ hasNextPage: true, isFetching: true }))).toBe(
+      false,
+    );
     // Never auto-retries when the next page failed; waits for the user to click Try again.
-    expect(shouldFetchNextPage(true, makeList({ hasNextPage: true, isFetchNextPageError: true }))).toBe(false);
+    expect(
+      shouldFetchNextPage(true, makeList({ hasNextPage: true, isFetchNextPageError: true })),
+    ).toBe(false);
   });
 });
 
@@ -30,8 +34,14 @@ describe('resolveListEndMargins', () => {
   it('defaults both scrollMargin and rootMargin to 600px and honors overrides', () => {
     expect(resolveListEndMargins()).toEqual({ scrollMargin: '600px', rootMargin: '600px' });
     expect(resolveListEndMargins('240px')).toEqual({ scrollMargin: '240px', rootMargin: '240px' });
-    expect(resolveListEndMargins(undefined, '300px')).toEqual({ scrollMargin: '300px', rootMargin: '300px' });
-    expect(resolveListEndMargins('600px', '0px')).toEqual({ scrollMargin: '600px', rootMargin: '0px' });
+    expect(resolveListEndMargins(undefined, '300px')).toEqual({
+      scrollMargin: '300px',
+      rootMargin: '300px',
+    });
+    expect(resolveListEndMargins('600px', '0px')).toEqual({
+      scrollMargin: '600px',
+      rootMargin: '0px',
+    });
   });
 });
 
@@ -44,10 +54,16 @@ describe('ListEnd', () => {
 
   it('renders default and custom loading text while more pages exist', () => {
     const defaultHtml = renderToStaticMarkup(<ListEnd list={makeList({ hasNextPage: true })} />);
-    expect(defaultHtml).toBe('<div class="list-end"><span role="status">Loading more…</span></div>');
+    expect(defaultHtml).toBe(
+      '<div class="list-end"><span role="status">Loading more…</span></div>',
+    );
 
     const customHtml = renderToStaticMarkup(
-      <ListEnd list={makeList({ hasNextPage: true })} loading="Loading more drafts…" testID="mail-drafts-list-end" />,
+      <ListEnd
+        list={makeList({ hasNextPage: true })}
+        loading="Loading more drafts…"
+        testID="mail-drafts-list-end"
+      />,
     );
     expect(customHtml).toBe(
       '<div class="list-end" data-testid="mail-drafts-list-end"><span role="status">Loading more drafts…</span></div>',
@@ -61,24 +77,35 @@ describe('ListEnd', () => {
         error="More drafts could not be loaded."
       />,
     );
-    expect(html).toContain('<span role="status" class="list-end-error">More drafts could not be loaded.</span>');
+    expect(html).toContain(
+      '<span role="status" class="list-end-error">More drafts could not be loaded.</span>',
+    );
     expect(html).toContain('<button type="button" class="secondary-button">Try again</button>');
   });
 
   it('disables Try again while a background refresh is in flight and switches to loading during retry', () => {
     const refreshingHtml = renderToStaticMarkup(
-      <ListEnd list={makeList({ hasNextPage: true, isFetchNextPageError: true, isFetching: true })} />,
+      <ListEnd
+        list={makeList({ hasNextPage: true, isFetchNextPageError: true, isFetching: true })}
+      />,
     );
     expect(refreshingHtml).toContain('disabled=""');
     expect(refreshingHtml).toContain('Could not load more.');
 
     const retryingHtml = renderToStaticMarkup(
       <ListEnd
-        list={makeList({ hasNextPage: true, isFetchNextPageError: true, isFetching: true, isFetchingNextPage: true })}
+        list={makeList({
+          hasNextPage: true,
+          isFetchNextPageError: true,
+          isFetching: true,
+          isFetchingNextPage: true,
+        })}
         loading="Loading more drafts…"
       />,
     );
-    expect(retryingHtml).toBe('<div class="list-end"><span role="status">Loading more drafts…</span></div>');
+    expect(retryingHtml).toBe(
+      '<div class="list-end"><span role="status">Loading more drafts…</span></div>',
+    );
     expect(retryingHtml).not.toContain('Try again');
   });
 
@@ -91,7 +118,10 @@ describe('ListEnd', () => {
     );
 
     const retryHtml = renderToStaticMarkup(
-      <ListEnd list={makeList({ hasNextPage: true, isFetchNextPageError: true })} retryLabel="Reload page" />,
+      <ListEnd
+        list={makeList({ hasNextPage: true, isFetchNextPageError: true })}
+        retryLabel="Reload page"
+      />,
     );
     expect(retryHtml).toContain('>Reload page</button>');
   });
@@ -111,6 +141,8 @@ describe('ListEnd', () => {
     const endHtml = renderToStaticMarkup(
       <MailListEnd list={makeList()} loading="Loading older mail…" end="No more mail" />,
     );
-    expect(endHtml).toBe('<div class="list-end mail-list-end"><span role="status">No more mail</span></div>');
+    expect(endHtml).toBe(
+      '<div class="list-end mail-list-end"><span role="status">No more mail</span></div>',
+    );
   });
 });

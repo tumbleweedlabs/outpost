@@ -2,7 +2,10 @@ import { admin, expect, pickDate, pickTime, post, setPreferences, test } from '.
 
 test.use({ preSeedAdmin: true });
 
-function wallMinuteParts(instant: Date, timeZone: string): { day: string; hour: number; minute: number } {
+function wallMinuteParts(
+  instant: Date,
+  timeZone: string,
+): { day: string; hour: number; minute: number } {
   const formatter = new Intl.DateTimeFormat('en-CA', {
     timeZone,
     hourCycle: 'h23',
@@ -12,7 +15,9 @@ function wallMinuteParts(instant: Date, timeZone: string): { day: string; hour: 
     hour: '2-digit',
     minute: '2-digit',
   });
-  const parts = Object.fromEntries(formatter.formatToParts(instant).map(({ type, value }) => [type, value]));
+  const parts = Object.fromEntries(
+    formatter.formatToParts(instant).map(({ type, value }) => [type, value]),
+  );
   return {
     day: `${parts.year!.padStart(4, '0')}-${parts.month}-${parts.day}`,
     hour: Number(parts.hour),
@@ -229,7 +234,9 @@ test('EventDialog uses inclusive all-day End dates, preserves toggleAllDay clock
   const endDate = editDialog.getByTestId('calendar-event-end-date');
   await expect(startDate).toHaveAttribute('data-value', '2027-03-16');
   await expect(endDate).toHaveAttribute('data-value', '2027-03-16');
-  await expect(editDialog.getByText('The end date is the first day after the event.')).toHaveCount(0);
+  await expect(editDialog.getByText('The end date is the first day after the event.')).toHaveCount(
+    0,
+  );
 
   // Track PATCH requests to verify client-side validation blocks invalid submit before any network call.
   let patchCount = 0;
@@ -249,10 +256,22 @@ test('EventDialog uses inclusive all-day End dates, preserves toggleAllDay clock
 
   // Unchecking All day while End < Start never produces End < Start.
   await editDialog.getByLabel('All day').uncheck();
-  await expect(editDialog.getByTestId('calendar-event-start-date')).toHaveAttribute('data-value', '2027-03-16');
-  await expect(editDialog.getByTestId('calendar-event-end-date')).toHaveAttribute('data-value', '2027-03-16');
-  await expect(editDialog.getByTestId('calendar-event-start-time')).toHaveAttribute('data-value', '09:00');
-  await expect(editDialog.getByTestId('calendar-event-end-time')).toHaveAttribute('data-value', '10:00');
+  await expect(editDialog.getByTestId('calendar-event-start-date')).toHaveAttribute(
+    'data-value',
+    '2027-03-16',
+  );
+  await expect(editDialog.getByTestId('calendar-event-end-date')).toHaveAttribute(
+    'data-value',
+    '2027-03-16',
+  );
+  await expect(editDialog.getByTestId('calendar-event-start-time')).toHaveAttribute(
+    'data-value',
+    '09:00',
+  );
+  await expect(editDialog.getByTestId('calendar-event-end-time')).toHaveAttribute(
+    'data-value',
+    '10:00',
+  );
 
   // Re-check All day, set two-day inclusive range Mar 16 - Mar 17, save, and verify API stores exclusive end Mar 18.
   await editDialog.getByLabel('All day').check();
@@ -271,8 +290,14 @@ test('EventDialog uses inclusive all-day End dates, preserves toggleAllDay clock
   await expect(popover).toBeVisible();
   await popover.getByRole('button', { name: 'Edit event', exact: true }).click();
   await expect(editDialog).toBeVisible();
-  await expect(editDialog.getByTestId('calendar-event-start-date')).toHaveAttribute('data-value', '2027-03-16');
-  await expect(editDialog.getByTestId('calendar-event-end-date')).toHaveAttribute('data-value', '2027-03-17');
+  await expect(editDialog.getByTestId('calendar-event-start-date')).toHaveAttribute(
+    'data-value',
+    '2027-03-16',
+  );
+  await expect(editDialog.getByTestId('calendar-event-end-date')).toHaveAttribute(
+    'data-value',
+    '2027-03-17',
+  );
   await editDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(editDialog).toHaveCount(0);
 
@@ -283,13 +308,28 @@ test('EventDialog uses inclusive all-day End dates, preserves toggleAllDay clock
   await popover.getByRole('button', { name: 'More options', exact: true }).click();
   await expect(editDialog).toBeVisible();
 
-  await expect(editDialog.getByTestId('calendar-event-start-time')).toHaveAttribute('data-value', '14:00');
-  await expect(editDialog.getByTestId('calendar-event-end-time')).toHaveAttribute('data-value', '15:30');
+  await expect(editDialog.getByTestId('calendar-event-start-time')).toHaveAttribute(
+    'data-value',
+    '14:00',
+  );
+  await expect(editDialog.getByTestId('calendar-event-end-time')).toHaveAttribute(
+    'data-value',
+    '15:30',
+  );
   await editDialog.getByLabel('All day').check();
-  await expect(editDialog.getByTestId('calendar-event-end-date')).toHaveAttribute('data-value', '2027-03-16');
+  await expect(editDialog.getByTestId('calendar-event-end-date')).toHaveAttribute(
+    'data-value',
+    '2027-03-16',
+  );
   await editDialog.getByLabel('All day').uncheck();
-  await expect(editDialog.getByTestId('calendar-event-start-time')).toHaveAttribute('data-value', '14:00');
-  await expect(editDialog.getByTestId('calendar-event-end-time')).toHaveAttribute('data-value', '15:30');
+  await expect(editDialog.getByTestId('calendar-event-start-time')).toHaveAttribute(
+    'data-value',
+    '14:00',
+  );
+  await expect(editDialog.getByTestId('calendar-event-end-time')).toHaveAttribute(
+    'data-value',
+    '15:30',
+  );
 
   const patchBeforeInvalid = patchCount;
   const endTime = editDialog.getByTestId('calendar-event-end-time');
@@ -335,7 +375,10 @@ test('desktop + New event and c seed nextWholeHourRange, and EventDialog TimeZon
 }) => {
   await post(context, origin, '/auth/setup', admin);
   await post(context, origin, '/calendars', { name: 'Personal' });
-  await setPreferences(context, origin, { calendar_timezone: 'America/Los_Angeles', calendar_time_format: '24h' });
+  await setPreferences(context, origin, {
+    calendar_timezone: 'America/Los_Angeles',
+    calendar_time_format: '24h',
+  });
 
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto('/calendar');
@@ -391,7 +434,9 @@ test('desktop + New event and c seed nextWholeHourRange, and EventDialog TimeZon
   const tzPopover = fullDialog.locator('.calendar-zone-popover:popover-open');
   await expect(tzPopover).toBeVisible();
   await expect(tzPopover.getByRole('option', { name: /Pacific Time — Los Angeles/ })).toBeVisible();
-  await expect(tzPopover.getByRole('option', { name: /Japan Standard Time — Tokyo/ })).toBeVisible();
+  await expect(
+    tzPopover.getByRole('option', { name: /Japan Standard Time — Tokyo/ }),
+  ).toBeVisible();
   // Layout below stays stable (top-layer overlay does not push Location down) and stays within viewport.
   expect((await fullDialog.getByLabel('Location').boundingBox())!.y).toBe(locationBoxBefore.y);
   const desktopPopBox = (await tzPopover.boundingBox())!;
@@ -442,14 +487,19 @@ test('desktop + New event and c seed nextWholeHourRange, and EventDialog TimeZon
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto('/calendar?view=day&date=2027-04-05');
   const viewedTimed = page.getByRole('region', { name: 'Timed events' });
-  await expect(viewedTimed.locator('[data-calendar-day="2027-04-05"]')).toHaveAttribute('data-can-create', 'true');
+  await expect(viewedTimed.locator('[data-calendar-day="2027-04-05"]')).toHaveAttribute(
+    'data-can-create',
+    'true',
+  );
   await expect(viewedTimed.getByText('00:00', { exact: true })).toBeVisible();
   await expect(newEventButton).toBeEnabled();
   const beforeViewed = new Date();
   await newEventButton.click();
   await expect(quickDialog).toBeVisible();
   const afterViewed = new Date();
-  const viewedStartDate = (await quickDialog.getByTestId('calendar-event-start-date').getAttribute('data-value'))!;
+  const viewedStartDate = (await quickDialog
+    .getByTestId('calendar-event-start-date')
+    .getAttribute('data-value'))!;
   expect(viewedStartDate).toBe('2027-04-05');
   assertNextWholeHourSeed(
     viewedStartDate,
@@ -470,5 +520,7 @@ test('desktop + New event and c seed nextWholeHourRange, and EventDialog TimeZon
   await expect(settingsTz).toBeVisible();
   await settingsTz.click();
   await expect(page.locator('.calendar-zone-popover:popover-open')).toHaveCount(0);
-  await expect(page.locator('.date-time-zone .calendar-zone-suggestions [role="option"]')).toHaveCount(0);
+  await expect(
+    page.locator('.date-time-zone .calendar-zone-suggestions [role="option"]'),
+  ).toHaveCount(0);
 });

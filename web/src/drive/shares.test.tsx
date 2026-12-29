@@ -65,8 +65,10 @@ describe('ShareLinkCustomExpiryFields', () => {
     );
 
     expect(dateErrorHtml).toContain('role="alert">Choose an expiration date.</p>');
-    const dateButton = dateErrorHtml.match(/<button[^>]*data-testid="share-expiry-date"[^>]*>/)?.[0] ?? '';
-    const timeInput = dateErrorHtml.match(/<input[^>]*data-testid="share-expiry-time"[^>]*>/)?.[0] ?? '';
+    const dateButton =
+      dateErrorHtml.match(/<button[^>]*data-testid="share-expiry-date"[^>]*>/)?.[0] ?? '';
+    const timeInput =
+      dateErrorHtml.match(/<input[^>]*data-testid="share-expiry-time"[^>]*>/)?.[0] ?? '';
     expect(dateButton).toContain('aria-invalid="true"');
     expect(dateButton).toContain('aria-describedby=');
     expect(timeInput).not.toContain('aria-invalid="true"');
@@ -87,8 +89,10 @@ describe('ShareLinkCustomExpiryFields', () => {
       />,
     );
 
-    const dateButton2 = timeErrorHtml.match(/<button[^>]*data-testid="share-expiry-date"[^>]*>/)?.[0] ?? '';
-    const timeInput2 = timeErrorHtml.match(/<input[^>]*data-testid="share-expiry-time"[^>]*>/)?.[0] ?? '';
+    const dateButton2 =
+      timeErrorHtml.match(/<button[^>]*data-testid="share-expiry-date"[^>]*>/)?.[0] ?? '';
+    const timeInput2 =
+      timeErrorHtml.match(/<input[^>]*data-testid="share-expiry-time"[^>]*>/)?.[0] ?? '';
     expect(dateButton2).not.toContain('aria-invalid="true"');
     expect(dateButton2).not.toContain('aria-describedby=');
     expect(timeInput2).toContain('aria-invalid="true"');

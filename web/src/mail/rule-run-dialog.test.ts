@@ -1,13 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { jobName } from '../admin/job-names';
-import {
-  formatMailRuleRunAppliedSummary,
-  formatMailRuleRunMatchSummary,
-} from './rule-run-dialog';
-import {
-  effectiveMailRuleViewName,
-  summarizeMailRuleOutcome,
-} from './rule-summary';
+import { formatMailRuleRunAppliedSummary, formatMailRuleRunMatchSummary } from './rule-run-dialog';
+import { effectiveMailRuleViewName, summarizeMailRuleOutcome } from './rule-summary';
 
 describe('MailRuleRunDialog summary formatting', () => {
   it('formats synchronous and truncated dry_run match summaries', () => {
@@ -62,7 +56,9 @@ describe('MailRuleRunDialog summary formatting', () => {
   it('formats Rule-backed Mail View summaries and Admin job label', () => {
     const emptyFolders = new Map<string, { display_name: string; imap_name: string }>();
     expect(effectiveMailRuleViewName({ name: 'Receipts', view_name: '' })).toBe('Receipts');
-    expect(effectiveMailRuleViewName({ name: 'Receipts', view_name: '  Tax Receipts  ' })).toBe('Tax Receipts');
+    expect(effectiveMailRuleViewName({ name: 'Receipts', view_name: '  Tax Receipts  ' })).toBe(
+      'Tax Receipts',
+    );
 
     expect(
       summarizeMailRuleOutcome(

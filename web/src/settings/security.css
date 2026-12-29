@@ -1,10 +1,19 @@
 @reference "../styles.css";
 
 @layer components.settings {
-  .security-rows > li:first-child { border-block-start: 0; }
-  .security-on { @apply font-medium; color: var(--text-primary); }
-  .security-view-all { @apply inline-flex items-center gap-0.5; }
-  .security-activity-row time { @apply shrink-0 text-sm; }
+  .security-rows > li:first-child {
+    border-block-start: 0;
+  }
+  .security-on {
+    @apply font-medium;
+    color: var(--text-primary);
+  }
+  .security-view-all {
+    @apply inline-flex items-center gap-0.5;
+  }
+  .security-activity-row time {
+    @apply shrink-0 text-sm;
+  }
 
   /* Unified Signed-in devices rows (browsers, mobile apps, and Outpost Drive). */
   .security-device-info {
@@ -118,7 +127,8 @@
     background: color-mix(in oklab, var(--status-warn) 8%, var(--bg-canvas));
   }
 
-  :root[data-surface="inset"] .security-device-kind:not([data-kind="mobile"]):not([data-kind="drive"]) {
+  :root[data-surface="inset"]
+    .security-device-kind:not([data-kind="mobile"]):not([data-kind="drive"]) {
     background: var(--bg-elevated);
   }
 
@@ -142,7 +152,8 @@
     background: color-mix(in oklab, var(--status-warn) 7%, var(--bg-canvas));
   }
 
-  :root[data-surface="flat"] .security-device-kind:not([data-kind="mobile"]):not([data-kind="drive"]) {
+  :root[data-surface="flat"]
+    .security-device-kind:not([data-kind="mobile"]):not([data-kind="drive"]) {
     background: var(--bg-canvas);
   }
 

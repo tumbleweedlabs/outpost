@@ -39,7 +39,8 @@ export interface NotesListWarmupParams {
 export const notesFoldersQueryKey = (userID: string) => ['notes', userID, 'folders'] as const;
 export const notesListWarmupQueryKey = (userID: string, params: NotesListWarmupParams) =>
   ['notes', userID, 'list', params] as const;
-export const notesTagsCountQueryKey = (userID: string) => ['notes', userID, 'tags', 'count', null] as const;
+export const notesTagsCountQueryKey = (userID: string) =>
+  ['notes', userID, 'tags', 'count', null] as const;
 export const notesScratchpadQueryKey = (userID: string) => ['notes', userID, 'scratchpad'] as const;
 export const notesDocumentQueryKey = (userID: string, noteID: string) =>
   ['notes', userID, 'note', noteID] as const;
@@ -63,7 +64,10 @@ function batchItemToNoteDocument(item: NoteBatchItem): NoteDocument {
   };
 }
 
-function compareByModifiedDesc(a: Pick<ListedNote, 'id' | 'modified_at'>, b: Pick<ListedNote, 'id' | 'modified_at'>): number {
+function compareByModifiedDesc(
+  a: Pick<ListedNote, 'id' | 'modified_at'>,
+  b: Pick<ListedNote, 'id' | 'modified_at'>,
+): number {
   const aTime = Date.parse(a.modified_at);
   const bTime = Date.parse(b.modified_at);
   if (Number.isFinite(aTime) && Number.isFinite(bTime) && aTime !== bTime) return bTime - aTime;
@@ -101,7 +105,14 @@ export function createNotesWarmupTasks(): WarmupTask[] {
             collected: number;
             started: boolean;
             maxSeq: bigint | undefined;
-          } = { pages: [], pageParams: [], cursor: undefined, collected: 0, started: false, maxSeq: undefined };
+          } = {
+            pages: [],
+            pageParams: [],
+            cursor: undefined,
+            collected: 0,
+            started: false,
+            maxSeq: undefined,
+          };
 
           ctx.enqueue({
             id: 'notes:list',
@@ -182,7 +193,11 @@ export function createNotesWarmupTasks(): WarmupTask[] {
           return { doc: requireData(res), response: res.response };
         });
         throwIfAborted(ctx.signal);
-        if (ctx.commitQueryData<ScratchpadDocument>('notes', key, fetched.doc, { response: fetched.response })) {
+        if (
+          ctx.commitQueryData<ScratchpadDocument>('notes', key, fetched.doc, {
+            response: fetched.response,
+          })
+        ) {
           const store = ctx.getStore();
           if (store && !store.isDisabled()) {
             await store
@@ -266,18 +281,19 @@ async function warmNotesListAndEnqueueBatches(
     serverRecent: false,
   };
   const allListKey = notesListWarmupQueryKey(ctx.userID, allParams);
-  let allData = ctx.queryClient.getQueryData<InfiniteData<NoteList, string | undefined>>(allListKey);
+  let allData =
+    ctx.queryClient.getQueryData<InfiniteData<NoteList, string | undefined>>(allListKey);
   const existingNotes = allData?.pages.flatMap((p) => p.items ?? []) ?? [];
   const needsMore =
-    !hasFreshCachedQuery(ctx.queryClient, allListKey)
-    || !allData
-    || (existingNotes.length < NOTES_PREWARM_BODY_LIMIT && Boolean(allData.pages.at(-1)?.next_cursor));
+    !hasFreshCachedQuery(ctx.queryClient, allListKey) ||
+    !allData ||
+    (existingNotes.length < NOTES_PREWARM_BODY_LIMIT && Boolean(allData.pages.at(-1)?.next_cursor));
 
   if (needsMore) {
     while (
-      (!progress.started || progress.cursor)
-      && progress.collected < NOTES_PREWARM_BODY_LIMIT
-      && progress.pages.length < MAX_LIST_PAGES
+      (!progress.started || progress.cursor) &&
+      progress.collected < NOTES_PREWARM_BODY_LIMIT &&
+      progress.pages.length < MAX_LIST_PAGES
     ) {
       throwIfAborted(ctx.signal);
       const pageParam = progress.cursor;

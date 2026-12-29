@@ -16,7 +16,9 @@ describe('RFC 9457 error helpers', () => {
 
   it('throws when requireData receives an ok response with undefined data', () => {
     const response = new Response(null, { status: 204 });
-    expect(() => requireData({ response, data: undefined })).toThrow('Outpost returned an empty response.');
+    expect(() => requireData({ response, data: undefined })).toThrow(
+      'Outpost returned an empty response.',
+    );
   });
 
   it('maps known Outpost error codes to user-facing messages and keeps problem metadata', () => {
@@ -52,17 +54,29 @@ describe('RFC 9457 error helpers', () => {
     expect(() =>
       checkResponse({
         response: r1,
-        error: { code: 'version_conflict', detail: 'Note was updated elsewhere.', current_etag: '"v2"' },
+        error: {
+          code: 'version_conflict',
+          detail: 'Note was updated elsewhere.',
+          current_etag: '"v2"',
+        },
       }),
-    ).toThrowError(expect.objectContaining({
-      status: 412,
-      code: 'version_conflict',
-      message: 'Note was updated elsewhere.',
-      problem: { code: 'version_conflict', detail: 'Note was updated elsewhere.', current_etag: '"v2"' },
-    }));
+    ).toThrowError(
+      expect.objectContaining({
+        status: 412,
+        code: 'version_conflict',
+        message: 'Note was updated elsewhere.',
+        problem: {
+          code: 'version_conflict',
+          detail: 'Note was updated elsewhere.',
+          current_etag: '"v2"',
+        },
+      }),
+    );
 
     const r2 = new Response(null, { status: 500 });
-    expect(() => checkResponse({ response: r2, error: { title: 'Internal Server Error' } })).toThrowError(
+    expect(() =>
+      checkResponse({ response: r2, error: { title: 'Internal Server Error' } }),
+    ).toThrowError(
       expect.objectContaining({
         status: 500,
         code: '',

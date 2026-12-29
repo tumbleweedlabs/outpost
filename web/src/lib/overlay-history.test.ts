@@ -97,11 +97,18 @@ describe('overlay-history', () => {
     const h = createHarness(['/mail', '/ui-kit/sheet']);
     try {
       const closed: string[] = [];
-      const pageHandle = h.manager.push(() => { closed.push('page'); });
-      const sheetHandle = h.manager.push(() => { closed.push('sheet'); });
+      const pageHandle = h.manager.push(() => {
+        closed.push('page');
+      });
+      const sheetHandle = h.manager.push(() => {
+        closed.push('sheet');
+      });
 
       expect(h.history.location.state.__TSR_index).toBe(3);
-      expect(readOverlayHistoryStack(h.history.location.state)).toEqual([pageHandle.id, sheetHandle.id]);
+      expect(readOverlayHistoryStack(h.history.location.state)).toEqual([
+        pageHandle.id,
+        sheetHandle.id,
+      ]);
 
       // First Back closes the top sheet only.
       h.history.back();
@@ -331,14 +338,24 @@ describe('overlay-history', () => {
       // Pressing Back closes the overlay without invoking the dirty note blocker!
       // Test the wrapped blocker directly (createMemoryHistory skips blockers on back(),
       // while createBrowserHistory calls blockerFn on popstate).
-      const blockers = (h.history as unknown as { _getBlockers: () => Array<{ blockerFn: (args: unknown) => boolean }> })._getBlockers();
+      const blockers = (
+        h.history as unknown as {
+          _getBlockers: () => Array<{ blockerFn: (args: unknown) => boolean }>;
+        }
+      )._getBlockers();
       expect(blockers).toHaveLength(1);
       const overlayLoc = h.history.location;
       const baseLoc = {
         ...overlayLoc,
         state: { __TSR_index: 1, __TSR_key: 'base', key: 'base' },
       };
-      expect(blockers[0]!.blockerFn({ currentLocation: overlayLoc, nextLocation: baseLoc, action: 'BACK' })).toBe(false);
+      expect(
+        blockers[0]!.blockerFn({
+          currentLocation: overlayLoc,
+          nextLocation: baseLoc,
+          action: 'BACK',
+        }),
+      ).toBe(false);
       expect(blockerCalls).not.toHaveBeenCalled();
 
       // Navigating to a different route while the overlay is open STILL invokes the blocker and stays blocked.
@@ -444,7 +461,9 @@ describe('overlay-history', () => {
       initialEntries: ['/mail', '/ui-kit/sheet'],
       initialIndex: 1,
     });
-    const asyncListeners = new Set<(event: { location: typeof mem.location; action: { type: string } }) => void>();
+    const asyncListeners = new Set<
+      (event: { location: typeof mem.location; action: { type: string } }) => void
+    >();
     const pendingPops: Array<() => void> = [];
     const flushAsyncPops = async () => {
       await flushMicrotasks();
@@ -460,9 +479,13 @@ describe('overlay-history', () => {
         return mem.location as unknown as OverlayRouterHistory['location'];
       },
       subscribe(cb) {
-        asyncListeners.add(cb as (event: { location: typeof mem.location; action: { type: string } }) => void);
+        asyncListeners.add(
+          cb as (event: { location: typeof mem.location; action: { type: string } }) => void,
+        );
         return () => {
-          asyncListeners.delete(cb as (event: { location: typeof mem.location; action: { type: string } }) => void);
+          asyncListeners.delete(
+            cb as (event: { location: typeof mem.location; action: { type: string } }) => void,
+          );
         };
       },
       push(path, state, opts) {
@@ -608,7 +631,10 @@ describe('overlay-history', () => {
 
   it('identifies overlay-only transitions accurately', () => {
     const base = { href: '/notes/1', state: { __TSR_index: 1 } };
-    const overlay = { href: '/notes/1', state: { __TSR_index: 2, [OVERLAY_HISTORY_STATE_KEY]: ['ov-1'] } };
+    const overlay = {
+      href: '/notes/1',
+      state: { __TSR_index: 2, [OVERLAY_HISTORY_STATE_KEY]: ['ov-1'] },
+    };
     const other = { href: '/mail', state: { __TSR_index: 0 } };
 
     expect(isOverlayOnlyTransition(base, overlay)).toBe(true);

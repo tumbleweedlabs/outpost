@@ -48,7 +48,7 @@ export async function startShowcaseInstance(): Promise<DocsInstance> {
     TZ: docsTimeZone,
   };
   const configuredDataDir = process.env.OUTPOST_DOCS_DATA_DIR?.trim();
-  const dataDir = configuredDataDir || await mkdtemp(join(tmpdir(), 'outpost-docs-data-'));
+  const dataDir = configuredDataDir || (await mkdtemp(join(tmpdir(), 'outpost-docs-data-')));
   if (configuredDataDir) {
     await mkdir(dataDir, { recursive: true });
   }
@@ -130,21 +130,28 @@ export async function startShowcaseInstance(): Promise<DocsInstance> {
     const origin = proxy.origin;
 
     // Confirm /readyz serves HTTP 200 through the local HTTPS proxy (bounded by Playwright's beforeAll timeout).
-    await expect.poll(async () => {
-      if (child!.exitCode !== null || child!.signalCode !== null) {
-        return 'exited';
-      }
-      try {
-        const response = await fetch(origin + '/readyz', { signal: AbortSignal.timeout(1_000) });
-        if (response.ok) return 'ready';
-      } catch {
-        // Socket can bind briefly before HTTP handlers accept requests.
-      }
-      return 'starting';
-    }, {
-      message: `outpost serve at ${origin} becomes ready\n${logs}`,
-      intervals: [25, 50, 100],
-    }).toBe('ready');
+    await expect
+      .poll(
+        async () => {
+          if (child!.exitCode !== null || child!.signalCode !== null) {
+            return 'exited';
+          }
+          try {
+            const response = await fetch(origin + '/readyz', {
+              signal: AbortSignal.timeout(1_000),
+            });
+            if (response.ok) return 'ready';
+          } catch {
+            // Socket can bind briefly before HTTP handlers accept requests.
+          }
+          return 'starting';
+        },
+        {
+          message: `outpost serve at ${origin} becomes ready\n${logs}`,
+          intervals: [25, 50, 100],
+        },
+      )
+      .toBe('ready');
 
     const stop = async () => {
       try {

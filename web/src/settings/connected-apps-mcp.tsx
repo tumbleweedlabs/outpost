@@ -52,7 +52,8 @@ const userMCPTokensPath = '/api/v1/me/mcp/tokens' as const;
 const userMCPTokenByIDPath = '/api/v1/me/mcp/tokens/{id}' as const;
 const userMCPConnectionByIDPath = '/api/v1/me/mcp/connections/{id}' as const;
 
-export const MCP_RECONNECT_NOTE = 'Reconnect your assistant, or start a new chat, to see newly allowed tools.';
+export const MCP_RECONNECT_NOTE =
+  'Reconnect your assistant, or start a new chat, to see newly allowed tools.';
 
 export const MCP_TOKEN_EXPIRY_OPTIONS: readonly { value: MCPTokenExpiry; label: string }[] = [
   { value: '30d', label: '30 days' },
@@ -116,12 +117,17 @@ export function summarizeAllowedIdentities(
 ): string | null {
   if (allowedIDs.length === 0) return null;
   const byID = new Map(identities.map((id) => [id.id, id]));
-  const matched = allowedIDs.map((id) => byID.get(id)?.email).filter((email): email is string => Boolean(email));
+  const matched = allowedIDs
+    .map((id) => byID.get(id)?.email)
+    .filter((email): email is string => Boolean(email));
   const removed = allowedIDs.length - matched.length;
   if (matched.length === 0) {
     return 'From: removed address (sending blocked)';
   }
-  const base = matched.length <= 2 ? `From: ${matched.join(', ')}` : `From: ${matched[0]} +${matched.length - 1} more`;
+  const base =
+    matched.length <= 2
+      ? `From: ${matched.join(', ')}`
+      : `From: ${matched[0]} +${matched.length - 1} more`;
   return removed > 0 ? `${base} (+${removed} removed)` : base;
 }
 
@@ -208,8 +214,8 @@ function MCPNativeDialog({
     const el = dialogRef.current;
     if (el) {
       const focusTarget =
-        initialFocusRef?.current
-        ?? el.querySelector<HTMLElement>(
+        initialFocusRef?.current ??
+        el.querySelector<HTMLElement>(
           '.mcp-modal-body button:not(:disabled), .mcp-modal-body input:not(:disabled), .mcp-modal-body select:not(:disabled), .mcp-modal-actions button:not(:disabled)',
         );
       if (focusTarget) {
@@ -309,7 +315,11 @@ function InlineCopyButton({
         data-failed={state === 'failed' ? '' : undefined}
         onClick={() => void handleCopy()}
       >
-        {state === 'copied' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+        {state === 'copied' ? (
+          <Check size={14} aria-hidden="true" />
+        ) : (
+          <Copy size={14} aria-hidden="true" />
+        )}
         <span>{buttonText}</span>
       </button>
       <span className="mcp-copy-status" role="status">
@@ -385,7 +395,8 @@ export function MCPSendingIdentitySelector({
 
         {!hasIdentities && (
           <p className="muted" data-testid="mcp-identities-empty">
-            No Sending Identities configured yet. Add a Mail Account in Settings → Mail to restrict From addresses.
+            No Sending Identities configured yet. Add a Mail Account in Settings → Mail to restrict
+            From addresses.
           </p>
         )}
 
@@ -430,7 +441,8 @@ export function MCPSendingIdentitySelector({
       <p className="mcp-outbox-reminder" data-testid="mcp-outbox-reminder">
         <Info size={14} aria-hidden="true" />
         <span>
-          Assistant emails never send automatically — they wait in Mail Outbox for your explicit approval.
+          Assistant emails never send automatically — they wait in Mail Outbox for your explicit
+          approval.
         </span>
       </p>
     </div>
@@ -460,9 +472,9 @@ export function UserMCPDisableDialog({
     >
       <div className="mcp-modal-body">
         <p>
-          Turning MCP off permanently revokes and deletes all of your MCP Connections, MCP Access Tokens, and pending
-          authorizations. <strong>Turning MCP back on restores nothing</strong> — you will need to reconnect assistants
-          and create new access tokens.
+          Turning MCP off permanently revokes and deletes all of your MCP Connections, MCP Access
+          Tokens, and pending authorizations. <strong>Turning MCP back on restores nothing</strong>{' '}
+          — you will need to reconnect assistants and create new access tokens.
         </p>
         <div className="mcp-modal-stats" data-testid="user-mcp-disable-counts">
           <span>
@@ -474,7 +486,8 @@ export function UserMCPDisableDialog({
         </div>
         {countsStale && (
           <p className="muted" role="note" data-testid="user-mcp-stale-counts-note">
-            Could not refresh live counts from the server; the numbers above are from when this page loaded.
+            Could not refresh live counts from the server; the numbers above are from when this page
+            loaded.
           </p>
         )}
         <p className="muted">
@@ -516,7 +529,10 @@ export function EditMCPPermissionsDialog({
   pending: boolean;
   error: Error | null;
 }) {
-  const validIdentitySet = useMemo(() => new Set(sendingIdentities.map((id) => id.id)), [sendingIdentities]);
+  const validIdentitySet = useMemo(
+    () => new Set(sendingIdentities.map((id) => id.id)),
+    [sendingIdentities],
+  );
   const savedIDs = useMemo(() => item.allowed_identity_ids ?? [], [item.allowed_identity_ids]);
   const initialSelectedIDs = useMemo(
     () => savedIDs.filter((id) => validIdentitySet.has(id)),
@@ -524,7 +540,9 @@ export function EditMCPPermissionsDialog({
   );
   const removedSavedCount = savedIDs.length - initialSelectedIDs.length;
 
-  const [draftPerms, setDraftPerms] = useState<MCPPermissions>(() => cloneMCPPermissions(item.permissions));
+  const [draftPerms, setDraftPerms] = useState<MCPPermissions>(() =>
+    cloneMCPPermissions(item.permissions),
+  );
   const [identityMode, setIdentityMode] = useState<IdentityRestrictionMode>(() =>
     savedIDs.length > 0 ? 'selected' : 'any',
   );
@@ -559,13 +577,18 @@ export function EditMCPPermissionsDialog({
       busy={pending}
       close={close}
     >
-      <form className="mcp-modal-form" aria-label={`Edit permissions for ${item.name}`} onSubmit={handleSubmit}>
+      <form
+        className="mcp-modal-form"
+        aria-label={`Edit permissions for ${item.name}`}
+        onSubmit={handleSubmit}
+      >
         <div className="mcp-modal-body">
           <p className="muted" data-testid="mcp-edit-permissions-help">
-            Removed permissions take effect on the next <code>/mcp</code> request without disconnecting or
-            re-authorizing this {item.kind === 'connection' ? 'assistant' : 'token'}. Outpost notifies assistants
-            that listen for live tool updates when permissions change; other assistants may need you to reconnect or
-            start a new chat to see newly allowed tools.
+            Removed permissions take effect on the next <code>/mcp</code> request without
+            disconnecting or re-authorizing this{' '}
+            {item.kind === 'connection' ? 'assistant' : 'token'}. Outpost notifies assistants that
+            listen for live tool updates when permissions change; other assistants may need you to
+            reconnect or start a new chat to see newly allowed tools.
           </p>
 
           <MCPPermissionMatrix
@@ -599,7 +622,9 @@ export function EditMCPPermissionsDialog({
                 setLocalError(null);
                 setIdentitiesDirty(true);
                 setSelectedIDs((prev) =>
-                  checked ? [...prev, identityID] : prev.filter((existing) => existing !== identityID),
+                  checked
+                    ? [...prev, identityID]
+                    : prev.filter((existing) => existing !== identityID),
                 );
               }}
             />
@@ -720,7 +745,13 @@ export function RevokeMCPCredentialDialog({
         <ActionError error={error} />
       </div>
       <div className="mcp-modal-actions">
-        <button ref={cancelRef} type="button" className="secondary-button" disabled={pending} onClick={close}>
+        <button
+          ref={cancelRef}
+          type="button"
+          className="secondary-button"
+          disabled={pending}
+          onClick={close}
+        >
           Cancel
         </button>
         <button
@@ -776,7 +807,11 @@ export function CreateMCPTokenDialog({
       setLocalError('Enter a name for this access token.');
       return;
     }
-    if (showMailSendSelector && draft.identityMode === 'selected' && draft.selectedIdentityIDs.length === 0) {
+    if (
+      showMailSendSelector &&
+      draft.identityMode === 'selected' &&
+      draft.selectedIdentityIDs.length === 0
+    ) {
       setIdentityError('Select at least one Sending Identity or choose Any Sending Identity.');
       return;
     }
@@ -802,8 +837,8 @@ export function CreateMCPTokenDialog({
       <form className="mcp-modal-form" aria-label="Create MCP access token" onSubmit={handleSubmit}>
         <div className="mcp-modal-body">
           <p className="muted">
-            Create a scoped <code>/mcp</code>-only Bearer token (<code>op_mcp_…</code>) for headless or CLI agents.
-            The secret is shown once after creation.
+            Create a scoped <code>/mcp</code>-only Bearer token (<code>op_mcp_…</code>) for headless
+            or CLI agents. The secret is shown once after creation.
           </p>
 
           <div className="mcp-modal-field-grid">
@@ -911,14 +946,20 @@ export function MCPTokenCreatedDialog({
       <div className="mcp-modal-body">
         <div className="secret-result" data-testid="mcp-token-secret-result">
           <p>
-            Copy this MCP Access Token for <strong>{created.label}</strong> now. It is shown only once and cannot be
-            viewed again.
+            Copy this MCP Access Token for <strong>{created.label}</strong> now. It is shown only
+            once and cannot be viewed again.
           </p>
           <CopyValue label="New MCP Access Token" value={created.token} />
         </div>
       </div>
       <div className="mcp-modal-actions">
-        <button ref={doneRef} type="button" className="primary-button" data-testid="mcp-token-created-done" onClick={close}>
+        <button
+          ref={doneRef}
+          type="button"
+          className="primary-button"
+          data-testid="mcp-token-created-done"
+          onClick={close}
+        >
           Done
         </button>
       </div>
@@ -1148,14 +1189,16 @@ function MCPCredentialRow({
             {item.kind === 'connection' ? (
               item.reconnect_by ? (
                 <>
-                  {item.expired ? 'Expired' : 'Reconnect by'} <RelativeTime value={item.reconnect_by} midSentence />
+                  {item.expired ? 'Expired' : 'Reconnect by'}{' '}
+                  <RelativeTime value={item.reconnect_by} midSentence />
                 </>
               ) : (
                 'No reconnect deadline'
               )
             ) : item.expires_at ? (
               <>
-                {item.expired ? 'Expired' : 'Expires'} <RelativeTime value={item.expires_at} midSentence />
+                {item.expired ? 'Expired' : 'Expires'}{' '}
+                <RelativeTime value={item.expires_at} midSentence />
               </>
             ) : (
               'No expiration'
@@ -1269,7 +1312,9 @@ export function UserMCPSectionContent({
   const [permissionEditedName, setPermissionEditedName] = useState<string | null>(null);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [createDraft, setCreateDraft] = useState<CreateMCPTokenDraft>(() => createInitialTokenDraft());
+  const [createDraft, setCreateDraft] = useState<CreateMCPTokenDraft>(() =>
+    createInitialTokenDraft(),
+  );
   const [createdToken, setCreatedToken] = useState<CreatedMCPToken | null>(null);
 
   const refreshAll = async () => {
@@ -1319,7 +1364,9 @@ export function UserMCPSectionContent({
     void toggleAction.run(async () => {
       let updated: UserMCPResource | undefined;
       await stepUp(async () => {
-        const res = requireData(await apiClient.POST(userMCPDisablePath, { body: { confirm: true } }));
+        const res = requireData(
+          await apiClient.POST(userMCPDisablePath, { body: { confirm: true } }),
+        );
         updated = res.mcp;
       });
       if (!updated) return;
@@ -1400,9 +1447,13 @@ export function UserMCPSectionContent({
   function handleConfirmRevoke(item: UserMCPCredential) {
     void revokeAction.run(async () => {
       if (item.kind === 'connection') {
-        checkResponse(await apiClient.DELETE(userMCPConnectionByIDPath, { params: { path: { id: item.id } } }));
+        checkResponse(
+          await apiClient.DELETE(userMCPConnectionByIDPath, { params: { path: { id: item.id } } }),
+        );
       } else {
-        checkResponse(await apiClient.DELETE(userMCPTokenByIDPath, { params: { path: { id: item.id } } }));
+        checkResponse(
+          await apiClient.DELETE(userMCPTokenByIDPath, { params: { path: { id: item.id } } }),
+        );
       }
       await refreshAll();
       setRevokingItem(null);
@@ -1450,7 +1501,11 @@ export function UserMCPSectionContent({
   const items = resource.items ?? [];
   const hasCredentials = items.length > 0;
   const anyRowActionPending =
-    toggleAction.pending || editAction.pending || renameAction.pending || revokeAction.pending || createAction.pending;
+    toggleAction.pending ||
+    editAction.pending ||
+    renameAction.pending ||
+    revokeAction.pending ||
+    createAction.pending;
 
   return (
     <section
@@ -1463,9 +1518,9 @@ export function UserMCPSectionContent({
         <h2 id="ai-assistants-title">AI assistants (MCP)</h2>
       </div>
       <p className="muted">
-        Connect external AI assistants to your Workspace over the Model Context Protocol (MCP) with per-assistant
-        permissions. Removed permissions take effect immediately; some assistants need a reconnect or a new chat to
-        see newly allowed tools.
+        Connect external AI assistants to your Workspace over the Model Context Protocol (MCP) with
+        per-assistant permissions. Removed permissions take effect immediately; some assistants need
+        a reconnect or a new chat to see newly allowed tools.
       </p>
 
       <div className="mcp-user-toggle-wrap" data-testid="user-mcp-toggle-wrap">
@@ -1488,11 +1543,17 @@ export function UserMCPSectionContent({
       {resource.enabled && (
         <div className="mcp-user-body" data-testid="user-mcp-enabled-body">
           {resource.admin_ceiling_empty && (
-            <div className="mcp-user-notice" data-tone="warn" role="note" data-testid="user-mcp-empty-ceiling">
+            <div
+              className="mcp-user-notice"
+              data-tone="warn"
+              role="note"
+              data-testid="user-mcp-empty-ceiling"
+            >
               <AlertTriangle size={16} aria-hidden="true" />
               <p>
-                <strong>No permissions are currently enabled by an Admin.</strong> Connected assistants will not see any
-                Workspace tools until an Admin allows at least one App and tier.
+                <strong>No permissions are currently enabled by an Admin.</strong> Connected
+                assistants will not see any Workspace tools until an Admin allows at least one App
+                and tier.
               </p>
             </div>
           )}
@@ -1526,8 +1587,8 @@ export function UserMCPSectionContent({
 
           {!resource.access_tokens_enabled && (
             <p className="muted" data-testid="mcp-access-tokens-disabled-note">
-              Static MCP Access Tokens are currently disabled by an Admin. OAuth MCP Connections can still be managed
-              here.
+              Static MCP Access Tokens are currently disabled by an Admin. OAuth MCP Connections can
+              still be managed here.
             </p>
           )}
 
@@ -1644,10 +1705,7 @@ export function UserMCPSectionContent({
       )}
 
       {createdToken && (
-        <MCPTokenCreatedDialog
-          created={createdToken}
-          close={() => setCreatedToken(null)}
-        />
+        <MCPTokenCreatedDialog created={createdToken} close={() => setCreatedToken(null)} />
       )}
     </section>
   );

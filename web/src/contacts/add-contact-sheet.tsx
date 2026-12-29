@@ -25,9 +25,13 @@ function useWritableBooks(userID: string) {
   const books = useInfiniteQuery({
     queryKey: ['contacts', userID, 'books'],
     initialPageParam: undefined as string | undefined,
-    queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/address-books', {
-      params: { query: { cursor: pageParam } }, signal,
-    })),
+    queryFn: async ({ pageParam, signal }) =>
+      requireData(
+        await apiClient.GET('/api/v1/address-books', {
+          params: { query: { cursor: pageParam } },
+          signal,
+        }),
+      ),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
   // Read every page: the writable books may all sit past the first one.
@@ -44,7 +48,12 @@ function useWritableBooks(userID: string) {
  * form as New contact in Contacts, filled with their name and address, in a
  * sheet over the message so Mail stays where it was.
  */
-export function AddContactSheet({ userID, name, address, close }: {
+export function AddContactSheet({
+  userID,
+  name,
+  address,
+  close,
+}: {
   userID: string;
   name: string;
   address: string;
@@ -61,18 +70,22 @@ export function AddContactSheet({ userID, name, address, close }: {
     return { first_name: first, last_name: last, email: address };
   });
   const save = useMutation({
-    mutationFn: async ({ body, key, book }: { body: Edit; key: string; book: string }) => requireData(
-      await apiClient.POST('/api/v1/address-books/{id}/contacts', {
-        params: { path: { id: book } },
-        headers: { 'Idempotency-Key': key },
-        body,
-      }),
-    ),
+    mutationFn: async ({ body, key, book }: { body: Edit; key: string; book: string }) =>
+      requireData(
+        await apiClient.POST('/api/v1/address-books/{id}/contacts', {
+          params: { path: { id: book } },
+          headers: { 'Idempotency-Key': key },
+          body,
+        }),
+      ),
     onSuccess: async (card) => {
       close();
       showToast({
         message: `Added ${displayName(card) || address} to Contacts`,
-        action: { label: 'Open', run: () => void navigate({ to: '/contacts', search: { contact: card.id, reveal: '1' } }) },
+        action: {
+          label: 'Open',
+          run: () => void navigate({ to: '/contacts', search: { contact: card.id, reveal: '1' } }),
+        },
       });
       await Promise.all([
         cache.invalidateQueries({ queryKey: ['contacts', userID] }),
@@ -87,8 +100,15 @@ export function AddContactSheet({ userID, name, address, close }: {
 
   return (
     <>
-      <ContactForm asSheet etag="" changed={false} initial={initial} onDirty={onDirty}
-        pending={save.isPending} saveDisabled={!book} saveError={save.error}
+      <ContactForm
+        asSheet
+        etag=""
+        changed={false}
+        initial={initial}
+        onDirty={onDirty}
+        pending={save.isPending}
+        saveDisabled={!book}
+        saveError={save.error}
         onClearSaveError={save.error ? () => save.reset() : undefined}
         photos={!!book?.photos_writable}
         cancel={() => {
@@ -96,19 +116,40 @@ export function AddContactSheet({ userID, name, address, close }: {
           if (phone) setConfirmDiscard(true);
           else close();
         }}
-        dismiss={() => { if (!save.isPending) close(); }}
-        save={(body, key) => { if (book) save.mutate({ body, key, book: book.id }); }}
-        extra={<div className="contact-add-book">
-          {books.length > 1 && <>
-            <label htmlFor={bookField}>Address Book</label>
-            <select id={bookField} value={book?.id ?? ''} onChange={(event) => setBookID(event.target.value)}>
-              {books.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-            </select>
-          </>}
-          {books.length === 1 && <p>Saves to {book?.name}</p>}
-          {noBooks && <p role="alert">No Address Book can take new Contacts. Create one in Contacts first.</p>}
-          {query.isError && <p role="alert">Could not load your Address Books.</p>}
-        </div>} />
+        dismiss={() => {
+          if (!save.isPending) close();
+        }}
+        save={(body, key) => {
+          if (book) save.mutate({ body, key, book: book.id });
+        }}
+        extra={
+          <div className="contact-add-book">
+            {books.length > 1 && (
+              <>
+                <label htmlFor={bookField}>Address Book</label>
+                <select
+                  id={bookField}
+                  value={book?.id ?? ''}
+                  onChange={(event) => setBookID(event.target.value)}
+                >
+                  {books.map(({ id, name }) => (
+                    <option key={id} value={id}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+            {books.length === 1 && <p>Saves to {book?.name}</p>}
+            {noBooks && (
+              <p role="alert">
+                No Address Book can take new Contacts. Create one in Contacts first.
+              </p>
+            )}
+            {query.isError && <p role="alert">Could not load your Address Books.</p>}
+          </div>
+        }
+      />
       {confirmDiscard && (
         <ConfirmDialog
           title="Discard your changes?"
@@ -117,7 +158,10 @@ export function AddContactSheet({ userID, name, address, close }: {
           cancelLabel="Keep editing"
           destructive
           testID="discard-contact"
-          onConfirm={() => { setConfirmDiscard(false); close(); }}
+          onConfirm={() => {
+            setConfirmDiscard(false);
+            close();
+          }}
           close={() => setConfirmDiscard(false)}
         />
       )}

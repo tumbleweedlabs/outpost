@@ -26,7 +26,9 @@ function markFollowUpDueInDB(dataDir: string, followUpID: string) {
     try {
       const past = hoursAgo(1);
       database
-        .prepare("UPDATE mail_follow_ups SET status = 'due', remind_at = ?, updated_at = ? WHERE id = ?")
+        .prepare(
+          "UPDATE mail_follow_ups SET status = 'due', remind_at = ?, updated_at = ? WHERE id = ?",
+        )
         .run(past, past, followUpID);
       recordWorkspaceChangeInDB(database, {
         pillar: 'mail',
@@ -48,7 +50,11 @@ function markFollowUpDueInDB(dataDir: string, followUpID: string) {
 }
 
 /** Waits for the Mail account to finish syncing cleanly and for non-follow-up IO jobs to drain. */
-async function waitForMailAccountSyncIdle(context: BrowserContext, origin: string, accountID: string) {
+async function waitForMailAccountSyncIdle(
+  context: BrowserContext,
+  origin: string,
+  accountID: string,
+) {
   await expect
     .poll(async () => {
       const [acctRes, jobsRes] = await Promise.all([
@@ -142,35 +148,43 @@ test('retroactive clock, presets (9:00 AM custom default), clickable pill action
   const popUser = 'pop@example.test';
   const popPass = 'pop-secret-pw';
   await fakeMail.addAccount(popUser, popPass);
-  const popAccount = await post<components['schemas']['MailAccountResource']>(context, origin, '/mail/accounts', {
-    name: 'Home POP',
-    email: popUser,
-    color: '#10b981',
-    provider: 'pop3',
-    imap_host: fakeMail.pop3Host,
-    imap_port: fakeMail.pop3Port,
-    imap_security: 'local_bridge',
-    imap_username: popUser,
-    imap_password: popPass,
-    smtp_host: fakeMail.smtpHost,
-    smtp_port: fakeMail.smtpPort,
-    smtp_security: 'local_bridge',
-    smtp_username: popUser,
-    smtp_password: popPass,
-  });
+  const popAccount = await post<components['schemas']['MailAccountResource']>(
+    context,
+    origin,
+    '/mail/accounts',
+    {
+      name: 'Home POP',
+      email: popUser,
+      color: '#10b981',
+      provider: 'pop3',
+      imap_host: fakeMail.pop3Host,
+      imap_port: fakeMail.pop3Port,
+      imap_security: 'local_bridge',
+      imap_username: popUser,
+      imap_password: popPass,
+      smtp_host: fakeMail.smtpHost,
+      smtp_port: fakeMail.smtpPort,
+      smtp_security: 'local_bridge',
+      smtp_username: popUser,
+      smtp_password: popPass,
+    },
+  );
   const popDraft = await post<{ id: string; etag: string }>(context, origin, '/mail/drafts', {
     account_id: popAccount.id,
     to: [{ address: 'jordan@partner.example' }],
     subject: 'POP3 contract follow-up',
     body_text: 'Sending the POP3 contract copy.',
   });
-  const popSendRes = await context.request.post(`${origin}/api/v1/mail/drafts/${popDraft.id}/send`, {
-    headers: {
-      Origin: origin,
-      'If-Match': popDraft.etag,
-      'Idempotency-Key': randomUUID(),
+  const popSendRes = await context.request.post(
+    `${origin}/api/v1/mail/drafts/${popDraft.id}/send`,
+    {
+      headers: {
+        Origin: origin,
+        'If-Match': popDraft.etag,
+        'Idempotency-Key': randomUUID(),
+      },
     },
-  });
+  );
   await expect(popSendRes).toBeOK();
 
   await page.goto('/mail');
@@ -220,21 +234,33 @@ test('retroactive clock, presets (9:00 AM custom default), clickable pill action
 
   // Arm 2 days retroactively via `h` on the conversation sent reply.
   await page.keyboard.press('h');
-  await page.getByTestId('mail-follow-up-menu').filter({ visible: true }).getByRole('menuitem', { name: /^2 days/ }).click();
+  await page
+    .getByTestId('mail-follow-up-menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: /^2 days/ })
+    .click();
   const threadPill = sentCard.getByTestId('mail-follow-up-pill');
   await expect(threadPill).toBeVisible();
   await expect(threadPill).toHaveAttribute('data-status', 'pending');
 
   // Switch to Unified Sent: verify both IMAP Sent and POP3 local Sent appear and stay in Sent.
   await unified.getByRole('button', { name: /^Sent/ }).click();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Proposal sent to Alex' })).toBeVisible();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'POP3 contract follow-up' })).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Proposal sent to Alex' }),
+  ).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'POP3 contract follow-up' }),
+  ).toBeVisible();
 
   // Arm on IMAP Sent message, then Reschedule -> Mark done -> Re-arm -> Cancel via clickable pill.
   await listPane.locator('.mail-message-row', { hasText: 'Proposal sent to Alex' }).click();
   await expect(readingPane.getByRole('heading', { name: 'Proposal sent to Alex' })).toBeVisible();
   await readingPane.getByTestId('mail-follow-up-trigger').click();
-  await page.getByTestId('mail-follow-up-menu').filter({ visible: true }).getByRole('menuitem', { name: /^2 days/ }).click();
+  await page
+    .getByTestId('mail-follow-up-menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: /^2 days/ })
+    .click();
   const sentPill = readingPane.getByTestId('mail-follow-up-pill');
   await expect(sentPill).toBeVisible();
   await expect(sentPill).toHaveAttribute('data-status', 'pending');
@@ -251,27 +277,49 @@ test('retroactive clock, presets (9:00 AM custom default), clickable pill action
 
   // Mark done via clickable clock pill (sent copy remains in Sent).
   await sentPill.click();
-  await page.getByTestId('mail-follow-up-menu').filter({ visible: true }).getByTestId('mail-follow-up-mark-done').click();
+  await page
+    .getByTestId('mail-follow-up-menu')
+    .filter({ visible: true })
+    .getByTestId('mail-follow-up-mark-done')
+    .click();
   await expect(readingPane.getByTestId('mail-follow-up-pill')).toHaveCount(0);
   await expect(readingPane.getByTestId('mail-follow-up-trigger')).toBeVisible();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Proposal sent to Alex' })).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Proposal sent to Alex' }),
+  ).toBeVisible();
 
   // Re-arm and Cancel via clickable clock pill.
   await readingPane.getByTestId('mail-follow-up-trigger').click();
-  await page.getByTestId('mail-follow-up-menu').filter({ visible: true }).getByRole('menuitem', { name: /^3 days/ }).click();
+  await page
+    .getByTestId('mail-follow-up-menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: /^3 days/ })
+    .click();
   await expect(sentPill).toBeVisible();
   await sentPill.click();
-  await page.getByTestId('mail-follow-up-menu').filter({ visible: true }).getByTestId('mail-follow-up-cancel').click();
+  await page
+    .getByTestId('mail-follow-up-menu')
+    .filter({ visible: true })
+    .getByTestId('mail-follow-up-cancel')
+    .click();
   await expect(readingPane.getByTestId('mail-follow-up-pill')).toHaveCount(0);
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Proposal sent to Alex' })).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Proposal sent to Alex' }),
+  ).toBeVisible();
 
   // POP3 local Sent copy also supports retroactive follow-up arming.
   await listPane.locator('.mail-message-row', { hasText: 'POP3 contract follow-up' }).click();
   await expect(readingPane.getByRole('heading', { name: 'POP3 contract follow-up' })).toBeVisible();
   await readingPane.getByTestId('mail-follow-up-trigger').click();
-  await page.getByTestId('mail-follow-up-menu').filter({ visible: true }).getByRole('menuitem', { name: /^2 days/ }).click();
+  await page
+    .getByTestId('mail-follow-up-menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: /^2 days/ })
+    .click();
   await expect(readingPane.getByTestId('mail-follow-up-pill')).toBeVisible();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'POP3 contract follow-up' })).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'POP3 contract follow-up' }),
+  ).toBeVisible();
 });
 
 test('Follow-ups groups Due (Reply, Reschedule, Done) and Waiting, patches live on SSE, honors badge_mode without inflating rail/title, lifts Outbox beneath All Mail, and jumps via Cmd/Ctrl+K', async ({
@@ -361,13 +409,16 @@ test('Follow-ups groups Due (Reply, Reschedule, Done) and Waiting, patches live 
     subject: 'Stuck outbox item',
     body_text: 'Waiting in outbox.',
   });
-  const outboxSendRes = await context.request.post(`${origin}/api/v1/mail/drafts/${outboxDraft.id}/send`, {
-    headers: {
-      Origin: origin,
-      'If-Match': outboxDraft.etag,
-      'Idempotency-Key': randomUUID(),
+  const outboxSendRes = await context.request.post(
+    `${origin}/api/v1/mail/drafts/${outboxDraft.id}/send`,
+    {
+      headers: {
+        Origin: origin,
+        'If-Match': outboxDraft.etag,
+        'Idempotency-Key': randomUUID(),
+      },
     },
-  });
+  );
   await expect(outboxSendRes).toBeOK();
 
   await page.goto('/mail');
@@ -377,9 +428,9 @@ test('Follow-ups groups Due (Reply, Reschedule, Done) and Waiting, patches live 
   // 1. Verify exact App Drawer order: Follow-ups between Snoozed and Scheduled,
   // and conditional Outbox lifted directly beneath All Mail (before Accounts).
   await expect(page.getByTestId('mail-outbox-nav')).toBeVisible();
-  const unifiedOrder = await unified.locator('button[data-unified-view]').evaluateAll((els) =>
-    els.map((el) => el.getAttribute('data-unified-view')),
-  );
+  const unifiedOrder = await unified
+    .locator('button[data-unified-view]')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('data-unified-view')));
   expect(unifiedOrder).toEqual([
     'all_inboxes',
     'flagged',
@@ -390,9 +441,9 @@ test('Follow-ups groups Due (Reply, Reschedule, Done) and Waiting, patches live 
     'sent',
     'all_mail',
   ]);
-  const sidebarNavOrder = await sidebar.locator('nav').evaluateAll((els) =>
-    els.map((el) => el.getAttribute('aria-label')),
-  );
+  const sidebarNavOrder = await sidebar
+    .locator('nav')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
   expect(sidebarNavOrder).toEqual(['Unified views', 'Outbox', 'Mail views', 'Mail Accounts']);
 
   // 2. With only a Waiting reminder (due_count = 0), Follow-ups shows NO badge or dot.
@@ -427,7 +478,11 @@ test('Follow-ups groups Due (Reply, Reschedule, Done) and Waiting, patches live 
   // decrementing the badge from 2 -> 1 without reload or cancelling the active Inbox message list.
   await post(context, origin, `/mail/follow-ups/${invoiceFU.id}/done`);
   await expect(page.getByTestId('mail-follow-ups-badge-count')).toHaveText('1');
-  await expect(page.getByTestId('mail-list-pane').locator('.mail-message-row', { hasText: 'Unread inbox note' })).toBeVisible();
+  await expect(
+    page
+      .getByTestId('mail-list-pane')
+      .locator('.mail-message-row', { hasText: 'Unread inbox note' }),
+  ).toBeVisible();
 
   // Switch badge_mode to 'off' -> Follow-ups indicator hides completely.
   await setPreferences(context, origin, { badge_mode: 'off' });
@@ -449,7 +504,9 @@ test('Follow-ups groups Due (Reply, Reschedule, Done) and Waiting, patches live 
   await expect(paletteOption).toBeVisible();
   await paletteOption.click();
 
-  await expect(page).toHaveURL((url) => url.pathname === '/mail' && url.searchParams.get('view') === 'follow_ups');
+  await expect(page).toHaveURL(
+    (url) => url.pathname === '/mail' && url.searchParams.get('view') === 'follow_ups',
+  );
   const followUpsView = page.getByTestId('mail-follow-ups-view');
   await expect(followUpsView).toBeVisible();
   await expect(page.getByTestId('mail-follow-ups-badge-count')).toHaveText('1');
@@ -459,8 +516,12 @@ test('Follow-ups groups Due (Reply, Reschedule, Done) and Waiting, patches live 
   const waitingSection = followUpsView.getByTestId('mail-follow-ups-waiting');
   await expect(dueSection.getByTestId('mail-follow-ups-due-count')).toHaveText('1');
   await expect(waitingSection.getByTestId('mail-follow-ups-waiting-count')).toHaveText('1');
-  const dueRow = dueSection.getByTestId('mail-follow-up-row').filter({ hasText: 'Contract review' });
-  const waitingRow = waitingSection.getByTestId('mail-follow-up-row').filter({ hasText: 'Design signoff' });
+  const dueRow = dueSection
+    .getByTestId('mail-follow-up-row')
+    .filter({ hasText: 'Contract review' });
+  const waitingRow = waitingSection
+    .getByTestId('mail-follow-up-row')
+    .filter({ hasText: 'Design signoff' });
   await expect(dueRow).toBeVisible();
   await expect(waitingRow).toBeVisible();
 
@@ -469,7 +530,10 @@ test('Follow-ups groups Due (Reply, Reschedule, Done) and Waiting, patches live 
   await dueRow.locator('.follow-up-row-open').click();
   const readingPane = page.getByTestId('mail-reading-pane');
   await expect(readingPane.getByRole('heading', { name: 'Contract review' })).toBeVisible();
-  await expect(readingPane.getByTestId('mail-follow-up-pill')).toHaveAttribute('data-status', 'due');
+  await expect(readingPane.getByTestId('mail-follow-up-pill')).toHaveAttribute(
+    'data-status',
+    'due',
+  );
   await page.keyboard.press('h');
   const readerDueMenu = page.getByTestId('mail-follow-up-menu').filter({ visible: true });
   await expect(readerDueMenu).toBeVisible();
@@ -486,13 +550,19 @@ test('Follow-ups groups Due (Reply, Reschedule, Done) and Waiting, patches live 
 
   // One-click Reschedule on the Due row moves it into Waiting and clears the Due badge live.
   await dueRow.getByTestId('mail-follow-up-reschedule').click();
-  await page.getByTestId('mail-follow-up-menu').filter({ visible: true }).getByRole('menuitem', { name: /^3 days/ }).click();
+  await page
+    .getByTestId('mail-follow-up-menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: /^3 days/ })
+    .click();
   await expect(followUpsView.getByTestId('mail-follow-ups-due')).toHaveCount(0);
   await expect(waitingSection.getByTestId('mail-follow-ups-waiting-count')).toHaveText('2');
   await expect(page.getByTestId('mail-follow-ups-badge-count')).toHaveCount(0);
 
   // One-click Done removes the reminder from Waiting.
-  const movedContractRow = waitingSection.getByTestId('mail-follow-up-row').filter({ hasText: 'Contract review' });
+  const movedContractRow = waitingSection
+    .getByTestId('mail-follow-up-row')
+    .filter({ hasText: 'Contract review' });
   await movedContractRow.getByTestId('mail-follow-up-done').click();
   await expect(movedContractRow).toHaveCount(0);
   await expect(waitingSection.getByTestId('mail-follow-ups-waiting-count')).toHaveText('1');
@@ -556,9 +626,9 @@ test('on a <768px phone, Mailboxes renders Follow-ups between Snoozed and Schedu
   await expect(sidebar).toBeVisible();
   await expect(page.getByTestId('mail-outbox-nav')).toBeVisible();
 
-  const unifiedOrder = await unified.locator('button[data-unified-view]').evaluateAll((els) =>
-    els.map((el) => el.getAttribute('data-unified-view')),
-  );
+  const unifiedOrder = await unified
+    .locator('button[data-unified-view]')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('data-unified-view')));
   expect(unifiedOrder).toEqual([
     'all_inboxes',
     'flagged',
@@ -569,18 +639,22 @@ test('on a <768px phone, Mailboxes renders Follow-ups between Snoozed and Schedu
     'sent',
     'all_mail',
   ]);
-  const sidebarNavOrder = await sidebar.locator('nav').evaluateAll((els) =>
-    els.map((el) => el.getAttribute('aria-label')),
-  );
+  const sidebarNavOrder = await sidebar
+    .locator('nav')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
   expect(sidebarNavOrder).toEqual(['Unified views', 'Outbox', 'Mail views', 'Mail Accounts']);
 
   await unified.getByRole('button', { name: /^Follow-ups/ }).click();
   const followUpsView = page.getByTestId('mail-follow-ups-view');
   await expect(followUpsView).toBeVisible();
-  await expect(followUpsView.getByTestId('mail-follow-up-row').filter({ hasText: 'Mobile follow-up check' })).toBeVisible();
+  await expect(
+    followUpsView.getByTestId('mail-follow-up-row').filter({ hasText: 'Mobile follow-up check' }),
+  ).toBeVisible();
 
   // Zero horizontal overflow on phone.
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
   expect(overflow).toBe(0);
 });
 
@@ -650,16 +724,26 @@ test('Compose Send split-button arming, reload persistence, Scheduled Send confl
   // Arm "2 days" preset, close Compose (saves draft), reload page, and reopen from Drafts.
   await sheet.getByTestId('compose-schedule-send').click();
   await splitMenu.getByTestId('compose-follow-up-preset-2d').click();
-  await expect(sheet.getByTestId('compose-follow-up-pill')).toContainText('Follow up in 2 days if no reply');
+  await expect(sheet.getByTestId('compose-follow-up-pill')).toContainText(
+    'Follow up in 2 days if no reply',
+  );
 
   await sheet.getByRole('button', { name: 'Close' }).click();
   await expect(sheet).toBeHidden();
 
   await page.reload();
-  await page.getByRole('navigation', { name: 'Unified views' }).getByRole('button', { name: /^Drafts/ }).click();
-  await page.getByTestId('mail-drafts-view').getByRole('button', { name: /Q4 timeline check/ }).click();
+  await page
+    .getByRole('navigation', { name: 'Unified views' })
+    .getByRole('button', { name: /^Drafts/ })
+    .click();
+  await page
+    .getByTestId('mail-drafts-view')
+    .getByRole('button', { name: /Q4 timeline check/ })
+    .click();
   await expect(sheet).toBeVisible();
-  await expect(sheet.getByTestId('compose-follow-up-pill')).toContainText('Follow up in 2 days if no reply');
+  await expect(sheet.getByTestId('compose-follow-up-pill')).toContainText(
+    'Follow up in 2 days if no reply',
+  );
 
   // 3. Undo Send cancels the pending send and restores the armed pill on the reopened draft.
   await sheet.getByRole('button', { name: 'Send', exact: true }).click();
@@ -667,7 +751,9 @@ test('Compose Send split-button arming, reload persistence, Scheduled Send confl
   await expect(toast.getByTestId('send-undo')).toBeVisible();
   await toast.getByTestId('send-undo').click();
   await expect(sheet).toBeVisible();
-  await expect(sheet.getByTestId('compose-follow-up-pill')).toContainText('Follow up in 2 days if no reply');
+  await expect(sheet.getByTestId('compose-follow-up-pill')).toContainText(
+    'Follow up in 2 days if no reply',
+  );
 
   // 4. Fixed follow-up date earlier than Scheduled Send deliver_at prompts for a later date.
   await sheet.getByTestId('compose-schedule-send').click();
@@ -681,7 +767,9 @@ test('Compose Send split-button arming, reload persistence, Scheduled Send confl
   await sheet.getByTestId('compose-schedule-send').click();
   await splitMenu.getByRole('menuitem', { name: /^Next week/ }).click();
   await expect(fuDialog).toBeVisible();
-  await expect(fuDialog.getByTestId('compose-follow-up-dialog-reason')).toContainText('before the scheduled send time');
+  await expect(fuDialog.getByTestId('compose-follow-up-dialog-reason')).toContainText(
+    'before the scheduled send time',
+  );
 
   // Accept the updated post-deliver_at follow-up time -> schedules cleanly.
   await fuDialog.getByTestId('compose-follow-up-submit').click();
@@ -719,7 +807,10 @@ test('due follow-ups surface in the Mail Notification Bell (dismissing leaves th
   await sheet.getByRole('textbox', { name: 'Message' }).click();
   await sheet.getByRole('textbox', { name: 'Message' }).fill('Checking in on the revised scope.');
   await sheet.getByTestId('compose-schedule-send').click();
-  await page.getByRole('menu', { name: 'Schedule send' }).getByTestId('compose-follow-up-preset-2d').click();
+  await page
+    .getByRole('menu', { name: 'Schedule send' })
+    .getByTestId('compose-follow-up-preset-2d')
+    .click();
   await expect(sheet.getByTestId('compose-follow-up-pill')).toContainText('2 days');
   await sheet.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(sheet).toBeHidden();
@@ -732,7 +823,9 @@ test('due follow-ups surface in the Mail Notification Bell (dismissing leaves th
       const res = await context.request.get(`${origin}/api/v1/mail/follow-ups`);
       if (!res.ok()) return '';
       const list = (await res.json()) as components['schemas']['MailFollowUpListResponse'];
-      const match = [...list.due, ...list.waiting].find((item) => item.subject === 'Bell follow-up alert');
+      const match = [...list.due, ...list.waiting].find(
+        (item) => item.subject === 'Bell follow-up alert',
+      );
       if (!match?.sent_message_id) return '';
       followUpID = match.id;
       return followUpID;
@@ -768,7 +861,9 @@ test('due follow-ups surface in the Mail Notification Bell (dismissing leaves th
   await bellItem.locator('a').click();
   await expect(page).toHaveURL(/\/mail\?.*view=follow_ups/);
   const dueSection = page.getByTestId('mail-follow-ups-due');
-  await expect(dueSection.getByTestId('mail-follow-up-row').filter({ hasText: 'Bell follow-up alert' })).toBeVisible();
+  await expect(
+    dueSection.getByTestId('mail-follow-up-row').filter({ hasText: 'Bell follow-up alert' }),
+  ).toBeVisible();
 
   // Dismissing the Bell entry clears it from the Bell while leaving the thread in Due.
   await bell.click();
@@ -779,7 +874,9 @@ test('due follow-ups surface in the Mail Notification Bell (dismissing leaves th
   await expect(bellItem).toHaveCount(0);
   await expect(popover.getByTestId('notifications-group-mail')).toHaveCount(0);
   await expect(popover.getByTestId(`notification-mail-${account.id}`)).toHaveCount(0);
-  await expect(dueSection.getByTestId('mail-follow-up-row').filter({ hasText: 'Bell follow-up alert' })).toBeVisible();
+  await expect(
+    dueSection.getByTestId('mail-follow-up-row').filter({ hasText: 'Bell follow-up alert' }),
+  ).toBeVisible();
 
   // 2. User Settings -> Mail -> Reading & sending (#mail-suggest-follow-up) controls the Compose chip.
   await page.goto('/settings/mail#mail-suggest-follow-up');
@@ -795,13 +892,17 @@ test('due follow-ups surface in the Mail Notification Bell (dismissing leaves th
   await expect(page.getByTestId('badge-settings')).toContainText('Mail Views and Follow-ups');
   const followUpNotifSetting = page.getByTestId('mail-followup-notifications-setting');
   await expect(followUpNotifSetting).toBeVisible();
-  await expect(followUpNotifSetting.getByRole('switch', { name: 'Follow-up reminders' })).toBeVisible();
+  await expect(
+    followUpNotifSetting.getByRole('switch', { name: 'Follow-up reminders' }),
+  ).toBeVisible();
 
   // 4. Ctrl+K finds both new Settings anchors.
   const searchBox = page.getByRole('combobox', { name: /search/i });
   await searchBox.click();
   await searchBox.fill('Suggest follow-up');
-  await expect(page.getByRole('option', { name: /Suggest follow-up reminders/i }).first()).toBeVisible();
+  await expect(
+    page.getByRole('option', { name: /Suggest follow-up reminders/i }).first(),
+  ).toBeVisible();
   await searchBox.fill('Follow-up reminders');
   await expect(page.getByRole('option', { name: /Follow-up reminders/i }).first()).toBeVisible();
 });

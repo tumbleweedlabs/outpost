@@ -37,9 +37,15 @@ export interface AttachmentHostAdapter {
   /** Inserts an existing attachment chosen from `![[` autocomplete. */
   selectImage?: (view: EditorView, from: number, to: number, id: string) => void;
   /** Searches attachable images for `![[` autocomplete. */
-  searchImages?: (query: string, signal: AbortSignal) => Promise<readonly AttachmentImageSuggestion[]>;
+  searchImages?: (
+    query: string,
+    signal: AbortSignal,
+  ) => Promise<readonly AttachmentImageSuggestion[]>;
   /** Resolves a `![[...]]` or relative Markdown link into attachment metadata. */
-  resolve?: (request: AttachmentResolveRequest, signal?: AbortSignal) => Promise<ResolvedAttachment>;
+  resolve?: (
+    request: AttachmentResolveRequest,
+    signal?: AbortSignal,
+  ) => Promise<ResolvedAttachment>;
   /**
    * Optional reactive subscription (for example, backed by TanStack QueryObserver
    * on web). When omitted, `AttachmentWidget` falls back to calling `resolve()`.
@@ -70,7 +76,12 @@ export function canCompleteInMarkdown(state: EditorState, pos: number) {
   const tree = ensureSyntaxTree(state, pos, 50) ?? syntaxTree(state);
   const node = tree.resolveInner(pos, -1).cursor();
   do {
-    if (['FencedCode', 'CodeBlock', 'InlineCode', 'ObsidianComment', 'Frontmatter'].includes(node.name)) return false;
+    if (
+      ['FencedCode', 'CodeBlock', 'InlineCode', 'ObsidianComment', 'Frontmatter'].includes(
+        node.name,
+      )
+    )
+      return false;
   } while (node.parent());
   return true;
 }
@@ -120,5 +131,10 @@ export const completeAttachment: CompletionSource = async (context) => {
   // CodeMirror automatically adds a closing bracket. Replace only the closer
   // that belongs to the in-progress embed.
   const suffix = state.sliceDoc(pos, Math.min(state.doc.length, pos + 2));
-  return { from: match.from, to: pos + (/^\]{1,2}/.exec(suffix)?.[0].length ?? 0), options, filter: false };
+  return {
+    from: match.from,
+    to: pos + (/^\]{1,2}/.exec(suffix)?.[0].length ?? 0),
+    options,
+    filter: false,
+  };
 };

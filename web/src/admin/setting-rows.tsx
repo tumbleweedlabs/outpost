@@ -13,7 +13,13 @@ import { useId, type FormEvent, type ReactNode } from 'react';
 import { ActionError, SubmitButton, useAction } from '../account/controls';
 import { Dialog } from '../components/ui/dialog';
 
-export function SettingRows({ title, description, testID, children, headingID }: {
+export function SettingRows({
+  title,
+  description,
+  testID,
+  children,
+  headingID,
+}: {
   title: string;
   description?: ReactNode;
   testID?: string;
@@ -31,7 +37,15 @@ export function SettingRows({ title, description, testID, children, headingID }:
   );
 }
 
-export function SettingRow({ label, value, hint, managed, restart, action, testID }: {
+export function SettingRow({
+  label,
+  value,
+  hint,
+  managed,
+  restart,
+  action,
+  testID,
+}: {
   label: string;
   value: ReactNode;
   hint?: ReactNode;
@@ -50,8 +64,18 @@ export function SettingRow({ label, value, hint, managed, restart, action, testI
         {hint && <small className="muted">{hint}</small>}
         {(managed || restart) && (
           <span className="admin-setting-badges">
-            {managed && <span className="admin-setting-badge"><Lock size={12} aria-hidden="true" />Managed by config</span>}
-            {restart && <span className="admin-setting-badge"><RotateCw size={12} aria-hidden="true" />Applies after restart</span>}
+            {managed && (
+              <span className="admin-setting-badge">
+                <Lock size={12} aria-hidden="true" />
+                Managed by config
+              </span>
+            )}
+            {restart && (
+              <span className="admin-setting-badge">
+                <RotateCw size={12} aria-hidden="true" />
+                Applies after restart
+              </span>
+            )}
           </span>
         )}
       </dd>
@@ -62,14 +86,31 @@ export function SettingRow({ label, value, hint, managed, restart, action, testI
 
 /** An Edit button that opens a setting's dialog. */
 export function EditButton({ label, onClick }: { label: string; onClick: () => void }) {
-  return <button type="button" className="secondary-button" aria-label={'Edit ' + label.toLowerCase()} onClick={onClick}>Edit</button>;
+  return (
+    <button
+      type="button"
+      className="secondary-button"
+      aria-label={'Edit ' + label.toLowerCase()}
+      onClick={onClick}
+    >
+      Edit
+    </button>
+  );
 }
 
 /**
  * A small dialog that edits one setting or a group. `save` runs inside the
  * identity check; the dialog closes when it resolves.
  */
-export function EditSettingDialog({ title, testID, close, save, children, saveLabel = 'Save', sensitive = true }: {
+export function EditSettingDialog({
+  title,
+  testID,
+  close,
+  save,
+  children,
+  saveLabel = 'Save',
+  sensitive = true,
+}: {
   title: string;
   testID: string;
   close: () => void;
@@ -84,19 +125,30 @@ export function EditSettingDialog({ title, testID, close, save, children, saveLa
   const formID = useId();
   return (
     <Dialog variant="account" title={title} testID={testID} close={close}>
-      <form id={formID} className="account-form admin-setting-form" noValidate={false}
+      <form
+        id={formID}
+        className="account-form admin-setting-form"
+        noValidate={false}
         onSubmit={(event: FormEvent<HTMLFormElement>) => {
           event.preventDefault();
           const form = new FormData(event.currentTarget);
           void action.run(async () => {
             if ((await save(form)) !== false) close();
           });
-        }}>
+        }}
+      >
         {children}
-        {sensitive && <p className="muted admin-setting-sensitive"><Lock size={13} aria-hidden="true" />You may be asked for your password before this saves.</p>}
+        {sensitive && (
+          <p className="muted admin-setting-sensitive">
+            <Lock size={13} aria-hidden="true" />
+            You may be asked for your password before this saves.
+          </p>
+        )}
         <ActionError error={action.error} />
         <div className="admin-setting-form-actions">
-          <button type="button" className="secondary-button" onClick={close}>Cancel</button>
+          <button type="button" className="secondary-button" onClick={close}>
+            Cancel
+          </button>
           <SubmitButton pending={action.pending}>{saveLabel}</SubmitButton>
         </div>
       </form>

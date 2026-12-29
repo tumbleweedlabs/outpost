@@ -1,7 +1,16 @@
 import { CalendarDays } from 'lucide-react';
 import { focusFirstSearchResult, type PillarSearchAdapter } from '../shell/search-adapter';
-import { formatDate, preferredCalendarClock, validateCalendarSearch, type CalendarSearch } from './dates';
-import { calendarResultLocation, searchCalendarRequest, type CalendarSearchHit } from './search-query';
+import {
+  formatDate,
+  preferredCalendarClock,
+  validateCalendarSearch,
+  type CalendarSearch,
+} from './dates';
+import {
+  calendarResultLocation,
+  searchCalendarRequest,
+  type CalendarSearchHit,
+} from './search-query';
 
 export interface CalendarSearchAdapterDeps {
   search?: typeof searchCalendarRequest;
@@ -30,9 +39,8 @@ export function createCalendarSearchAdapter(
         keepPhoneOpen: Boolean(trimmed),
         navigation: {
           to: '/calendar',
-          search: (previous) => (samePillar
-            ? { ...validateCalendarSearch(previous), q: nextQ }
-            : { q: nextQ }),
+          search: (previous) =>
+            samePillar ? { ...validateCalendarSearch(previous), q: nextQ } : { q: nextQ },
           replace,
           resetScroll: false,
         },
@@ -69,10 +77,11 @@ export function createCalendarSearchAdapter(
           highlight: hit.summary_highlight.text ? hit.summary_highlight : undefined,
           snippet: hit.snippet,
           dedupeKeys: ['calendar-event:' + hit.id],
-          run: () => navigate({
-            to: '/calendar',
-            search: calendarResultLocation(hit, { view: 'agenda', date }),
-          }),
+          run: () =>
+            navigate({
+              to: '/calendar',
+              search: calendarResultLocation(hit, { view: 'agenda', date }),
+            }),
         };
       });
     },

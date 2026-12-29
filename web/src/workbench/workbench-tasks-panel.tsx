@@ -15,24 +15,8 @@ import {
   dropTargetForElements,
   monitorForElements,
 } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter';
-import {
-  CalendarDays,
-  ChevronDown,
-  ChevronRight,
-  Hourglass,
-  Plus,
-  Repeat,
-  X,
-} from 'lucide-react';
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { CalendarDays, ChevronDown, ChevronRight, Hourglass, Plus, Repeat, X } from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { SwipeableListProvider, SwipeableRow } from '../components/ui/swipeable-row';
 import { showToast } from '../components/ui/toast';
 import { formatDueDate, isTaskEffectivelyDone } from '../tasks/api/format';
@@ -88,7 +72,10 @@ function isTaskBlocked(task: Task): boolean {
   return Boolean(task.is_blocked) || (task.waiting_on?.length ?? 0) > 0;
 }
 
-function taskMatchesAnyTagFilter(taskTags: readonly string[] | null | undefined, activeFilters: readonly string[]): boolean {
+function taskMatchesAnyTagFilter(
+  taskTags: readonly string[] | null | undefined,
+  activeFilters: readonly string[],
+): boolean {
   if (activeFilters.length === 0) return true;
   if (!taskTags || taskTags.length === 0) return false;
   return taskTags.some((rawTag) => {
@@ -215,9 +202,9 @@ export function WorkbenchTasksPanel({
       setQuickAddSeed(req.seed ?? '');
     }
     const inboxReadyInColumns =
-      filter.scope === 'columns'
-      && inboxColumn !== undefined
-      && selectedColumns.some((col) => col.id === inboxColumn.id);
+      filter.scope === 'columns' &&
+      inboxColumn !== undefined &&
+      selectedColumns.some((col) => col.id === inboxColumn.id);
     if (inboxReadyInColumns && inboxColumn) {
       setAddingTarget({ kind: 'section', columnID: inboxColumn.id });
       setCollapsedSections((prev) => {
@@ -299,7 +286,10 @@ export function WorkbenchTasksPanel({
   }, [addingTarget]);
 
   const handleQuickAddSubmit = useCallback(
-    async (targetColumn: TaskColumn | undefined, payload: QuickAddSubmitPayload): Promise<boolean> => {
+    async (
+      targetColumn: TaskColumn | undefined,
+      payload: QuickAddSubmitPayload,
+    ): Promise<boolean> => {
       const columnName = targetColumn?.name ?? 'Inbox';
       try {
         const created = await createTask.mutateAsync({
@@ -433,7 +423,8 @@ export function WorkbenchTasksPanel({
       return;
     }
     return monitorForElements({
-      canMonitor: ({ source }) => isTaskCardDrag(source.data) && source.data.surface === 'workbench',
+      canMonitor: ({ source }) =>
+        isTaskCardDrag(source.data) && source.data.surface === 'workbench',
       onDragStart: ({ source }) => {
         if (!isTaskCardDrag(source.data)) return;
         setDraggingID(source.data.taskID);
@@ -469,7 +460,12 @@ export function WorkbenchTasksPanel({
           const isCollapsed = curCollapsed.has(targetColID);
           const before = isCollapsed
             ? null
-            : dropPoint(colTarget.element, location.current.input.clientY, draggedID, '.workbench-task-row');
+            : dropPoint(
+                colTarget.element,
+                location.current.input.clientY,
+                draggedID,
+                '.workbench-task-row',
+              );
           resolvedDrop = { group: targetColID, before };
         }
         if (!resolvedDrop) return;
@@ -504,20 +500,20 @@ export function WorkbenchTasksPanel({
   }, [canDrag, updateDrop]);
 
   const scopeSummary =
-    filter.scope === 'today'
-      ? 'Today'
-      : filter.scope === 'upcoming'
-        ? 'Upcoming'
-        : 'All tasks';
+    filter.scope === 'today' ? 'Today' : filter.scope === 'upcoming' ? 'Upcoming' : 'All tasks';
   const showColumnSubsetMeta =
-    filter.scope === 'columns'
-    && activeColumns.length > 0
-    && selectedColumns.length < activeColumns.length;
+    filter.scope === 'columns' &&
+    activeColumns.length > 0 &&
+    selectedColumns.length < activeColumns.length;
 
   const showFloatingInboxBanner = addingTarget?.kind === 'banner';
 
   return (
-    <div className="workbench-tasks-panel" data-testid="workbench-tasks-panel" data-scope={filter.scope}>
+    <div
+      className="workbench-tasks-panel"
+      data-testid="workbench-tasks-panel"
+      data-scope={filter.scope}
+    >
       <div className="workbench-tasks-toolbar">
         <div className="workbench-tasks-scope-summary" data-testid="workbench-tasks-scope-label">
           <span>{scopeSummary}</span>
@@ -543,7 +539,11 @@ export function WorkbenchTasksPanel({
       {filter.tags.length > 0 && (
         <div className="workbench-tasks-active-tags" data-testid="workbench-active-tags">
           {filter.tags.map((tag) => (
-            <span key={tag} className="workbench-tasks-active-tag" data-testid={`workbench-active-tag-${tag}`}>
+            <span
+              key={tag}
+              className="workbench-tasks-active-tag"
+              data-testid={`workbench-active-tag-${tag}`}
+            >
               <bdi>#{tag}</bdi>
               <button
                 type="button"
@@ -560,7 +560,10 @@ export function WorkbenchTasksPanel({
       )}
 
       {showFloatingInboxBanner && (
-        <div className="workbench-inbox-quick-add-banner" data-testid="workbench-inbox-quick-add-banner">
+        <div
+          className="workbench-inbox-quick-add-banner"
+          data-testid="workbench-inbox-quick-add-banner"
+        >
           <TaskQuickAdd
             key={quickAddKey}
             userID={userID}
@@ -585,7 +588,9 @@ export function WorkbenchTasksPanel({
         {filter.scope === 'columns' && (
           <div className="workbench-task-sections" data-testid="workbench-task-rows">
             {isLoading && columnGroups.length === 0 ? (
-              <p className="workbench-task-empty" role="status">Loading tasks…</p>
+              <p className="workbench-task-empty" role="status">
+                Loading tasks…
+              </p>
             ) : (
               <>
                 {columnGroups.map((group) => (
@@ -596,7 +601,9 @@ export function WorkbenchTasksPanel({
                     canDrag={canDrag}
                     draggingID={draggingID}
                     drop={drop}
-                    isAdding={addingTarget?.kind === 'section' && addingTarget.columnID === group.column.id}
+                    isAdding={
+                      addingTarget?.kind === 'section' && addingTarget.columnID === group.column.id
+                    }
                     userID={userID}
                     today={today}
                     timeFormat={timeFormat}
@@ -636,7 +643,9 @@ export function WorkbenchTasksPanel({
         {filter.scope === 'today' && todayGroups && (
           <div className="workbench-task-sections" data-testid="workbench-task-rows">
             {isLoading ? (
-              <p className="workbench-task-empty" role="status">Loading Today…</p>
+              <p className="workbench-task-empty" role="status">
+                Loading Today…
+              </p>
             ) : todayGroups.overdue.length === 0 && todayGroups.dueToday.length === 0 ? (
               <p className="workbench-task-empty" data-testid="workbench-task-empty">
                 {filter.tags.length > 0 ? 'No matching tasks due today.' : 'Nothing due today.'}
@@ -708,7 +717,9 @@ export function WorkbenchTasksPanel({
         {filter.scope === 'upcoming' && (
           <div className="workbench-task-sections" data-testid="workbench-task-rows">
             {isLoading ? (
-              <p className="workbench-task-empty" role="status">Loading Upcoming…</p>
+              <p className="workbench-task-empty" role="status">
+                Loading Upcoming…
+              </p>
             ) : upcomingGroups.length === 0 ? (
               <p className="workbench-task-empty" data-testid="workbench-task-empty">
                 {filter.tags.length > 0 ? 'No matching upcoming tasks.' : 'No upcoming tasks.'}
@@ -910,7 +921,12 @@ function WorkbenchColumnSection({
           setNext({ group: columnID, before: null });
           return;
         }
-        const before = dropPoint(el, location.current.input.clientY, source.data.taskID, '.workbench-task-row');
+        const before = dropPoint(
+          el,
+          location.current.input.clientY,
+          source.data.taskID,
+          '.workbench-task-row',
+        );
         setNext({ group: columnID, before });
       },
       onDrag: ({ source, location }) => {
@@ -924,7 +940,12 @@ function WorkbenchColumnSection({
           setNext({ group: columnID, before: null });
           return;
         }
-        const before = dropPoint(el, location.current.input.clientY, source.data.taskID, '.workbench-task-row');
+        const before = dropPoint(
+          el,
+          location.current.input.clientY,
+          source.data.taskID,
+          '.workbench-task-row',
+        );
         setNext({ group: columnID, before });
       },
     });
@@ -1135,12 +1156,7 @@ function WorkbenchTaskRow({
           data-testid={`workbench-task-row-${task.ref}`}
           data-done={done || undefined}
         >
-          <TaskCheck
-            task={task}
-            today={today}
-            disabled={completePending}
-            onToggle={onToggleDone}
-          />
+          <TaskCheck task={task} today={today} disabled={completePending} onToggle={onToggleDone} />
           <button
             type="button"
             className="workbench-task-row-button"

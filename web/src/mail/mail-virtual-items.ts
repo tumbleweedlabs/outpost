@@ -118,9 +118,9 @@ export function estimateMailItemHeight(
   }
   const hasSnippet = Boolean((item.row.hasDraft && item.row.draftSnippet) || item.row.snippet);
   if (density === 'comfortable') {
-    return hasSnippet ? (phone ? 104 : 98) : (phone ? 82 : 76);
+    return hasSnippet ? (phone ? 104 : 98) : phone ? 82 : 76;
   }
-  return hasSnippet ? (phone ? 92 : 84) : (phone ? 70 : 64);
+  return hasSnippet ? (phone ? 92 : 84) : phone ? 70 : 64;
 }
 
 /** Initial height estimate for Mail search hit rows before ResizeObserver measurement settles. */
@@ -131,7 +131,7 @@ export function estimateMailSearchHitHeight(options: {
   phone: boolean;
 }): number {
   const { hasSnippet, hasFolder, density, phone } = options;
-  let base = density === 'comfortable' ? (phone ? 86 : 80) : (phone ? 74 : 66);
+  let base = density === 'comfortable' ? (phone ? 86 : 80) : phone ? 74 : 66;
   if (hasSnippet) base += 18;
   if (hasFolder) base += 18;
   return base;

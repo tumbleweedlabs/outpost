@@ -12,7 +12,8 @@ export interface CapturedOverlayOpener {
 }
 
 const MENU_SELECTOR = '[role="menu"], .menu-popup';
-const CONTAINER_SELECTOR = '[role="dialog"], [role="alertdialog"], section, nav, article, [role="region"], [role="list"], table, main';
+const CONTAINER_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], section, nav, article, [role="region"], [role="list"], table, main';
 const FOCUSABLE_SELECTOR = [
   'a[href]',
   'button:not(:disabled)',
@@ -75,7 +76,9 @@ function findTriggerForMenu(menu: HTMLElement): HTMLElement | null {
   const doc = menu.ownerDocument;
   if (!doc) return null;
   if (menu.id) {
-    const controller = doc.querySelector<HTMLElement>(`[aria-controls="${escapeSelectorValue(menu.id)}"]`);
+    const controller = doc.querySelector<HTMLElement>(
+      `[aria-controls="${escapeSelectorValue(menu.id)}"]`,
+    );
     if (isHTMLElement(controller) && !menu.contains(controller)) return controller;
   }
   const labelledBy = menu.getAttribute('aria-labelledby');
@@ -161,9 +164,7 @@ export function captureOverlayOpener(
   if (!doc) return { opener: null, menuTrigger: null, containers: [] };
   const active = doc.activeElement;
   const opener =
-    isHTMLElement(active) && active !== doc.body && active !== doc.documentElement
-      ? active
-      : null;
+    isHTMLElement(active) && active !== doc.body && active !== doc.documentElement ? active : null;
   const menuTrigger = findMenuTrigger(opener);
   // Walk containers from the menu trigger when available because portaled menus
   // live directly under document.body rather than inside the triggering list.

@@ -3,8 +3,11 @@ import { addDays, createCalendarClock, type CalendarEvent } from './dates';
 import { nextWholeHourRange } from './quick-time';
 
 type EventDocument = components['schemas']['CalendarEventDocument'];
-type EventTimes = Pick<CalendarEvent, 'start' | 'end'> & Pick<EventDocument, 'wall_start' | 'wall_end' | 'timezone' | 'end_timezone'>;
-export type GridTimeChange = { kind: 'move'; start: string; newDay?: boolean } | { kind: 'resize'; end: string };
+type EventTimes = Pick<CalendarEvent, 'start' | 'end'> &
+  Pick<EventDocument, 'wall_start' | 'wall_end' | 'timezone' | 'end_timezone'>;
+export type GridTimeChange =
+  | { kind: 'move'; start: string; newDay?: boolean }
+  | { kind: 'resize'; end: string };
 export type GridCreateTime = { start: string; end?: string };
 export type EventTimingValidationError = { field: 'start' | 'end'; message: string };
 export type RememberedTimedClock = {
@@ -20,7 +23,8 @@ const hours = 3_600_000;
 const dayMs = 24 * hours;
 const dateRe = /^(\d{4})-(\d{2})-(\d{2})$/;
 const wallRe = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
-const timeError = 'That time is skipped or repeats because of a clock change. Choose another time or use the event editor.';
+const timeError =
+  'That time is skipped or repeats because of a clock change. Choose another time or use the event editor.';
 
 function parseCivilDateUTC(value: string): number | undefined {
   const match = dateRe.exec(value);
@@ -31,7 +35,11 @@ function parseCivilDateUTC(value: string): number | undefined {
   if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return undefined;
   const date = new Date(0);
   date.setUTCFullYear(year, month - 1, day);
-  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
     return undefined;
   }
   return date.getTime();
@@ -62,7 +70,11 @@ function formatWallDateTimeUTC(ms: number): string | undefined {
  * all-day events, or milliseconds for timed events), or `undefined` when either
  * endpoint is missing, invalid, or End is at/before Start.
  */
-export function validEventDuration(start: string, end: string, allDay: boolean): number | undefined {
+export function validEventDuration(
+  start: string,
+  end: string,
+  allDay: boolean,
+): number | undefined {
   if (!start || !end) return undefined;
   if (allDay) {
     const startMs = parseCivilDateUTC(start);
@@ -170,12 +182,16 @@ export function toggleEventAllDay(
     const startClock = !current.allDay ? extractWallClockTime(current.start) : '';
     const endClock = !current.allDay ? extractWallClockTime(current.end) : '';
     const endsAtNextMidnight = Boolean(
-      !current.allDay && validStartDay && validEndDay && validEndDay > validStartDay && endClock === '00:00:00',
+      !current.allDay &&
+      validStartDay &&
+      validEndDay &&
+      validEndDay > validStartDay &&
+      endClock === '00:00:00',
     );
     const nextRemembered: RememberedTimedClock | undefined = !current.allDay
       ? {
           startTime: startClock || remembered?.startTime || '09:00:00',
-          endTime: validEndDay ? (endClock || remembered?.endTime || '10:00:00') : '',
+          endTime: validEndDay ? endClock || remembered?.endTime || '10:00:00' : '',
           endsAtNextMidnight,
         }
       : remembered;
@@ -217,9 +233,10 @@ export function toggleEventAllDay(
   } else {
     const endTime = remembered?.endTime || '10:00:00';
     const candidate = `${inclusiveEndDay}T${endTime}`;
-    nextEnd = validEventDuration(nextStart, candidate, false) !== undefined
-      ? candidate
-      : shiftEndForStartChange('', '2000-01-01T01:00:00', nextStart, false, hours);
+    nextEnd =
+      validEventDuration(nextStart, candidate, false) !== undefined
+        ? candidate
+        : shiftEndForStartChange('', '2000-01-01T01:00:00', nextStart, false, hours);
   }
 
   return {
@@ -238,7 +255,12 @@ export function validateEventDraftTiming(draft: {
 }): EventTimingValidationError | undefined {
   const start = draft.start.trim();
   const end = draft.end.trim();
-  if (!start || (draft.allDay ? parseCivilDateUTC(start) === undefined : parseWallDateTimeUTC(start) === undefined)) {
+  if (
+    !start ||
+    (draft.allDay
+      ? parseCivilDateUTC(start) === undefined
+      : parseWallDateTimeUTC(start) === undefined)
+  ) {
     return {
       field: 'start',
       message: draft.allDay ? 'Choose a start date.' : 'Choose a start date and time.',
@@ -291,17 +313,25 @@ function toWall(value: number) {
 // times in the event's own zone, so check both mappings before writing.
 function wallInstant(wall: string, clock: ReturnType<typeof createCalendarClock>) {
   const value = wallValue(wall);
-  const offsets = new Set([-36, 0, 36].map((hour) => {
-    const nearby = value + hour * hours;
-    return wallValue(clock.wallClock(new Date(nearby))) - nearby;
-  }));
-  const instants = [...offsets].map((offset) => value - offset)
+  const offsets = new Set(
+    [-36, 0, 36].map((hour) => {
+      const nearby = value + hour * hours;
+      return wallValue(clock.wallClock(new Date(nearby))) - nearby;
+    }),
+  );
+  const instants = [...offsets]
+    .map((offset) => value - offset)
     .filter((instant) => clock.wallClock(new Date(instant)) === wall);
   if (instants.length !== 1) throw new Error(timeError);
   return instants[0]!;
 }
 
-function timeInSourceZone(instant: number, zone: string | undefined, previous: string, previousWall: string) {
+function timeInSourceZone(
+  instant: number,
+  zone: string | undefined,
+  previous: string,
+  previousWall: string,
+) {
   if (!zone) throw new Error('Use the event editor to change this event’s time.');
   let clock;
   try {
@@ -310,21 +340,34 @@ function timeInSourceZone(instant: number, zone: string | undefined, previous: s
     throw new Error('Use the event editor to change this event’s time.');
   }
   if (clock.wallClock(new Date(previous)) !== previousWall) {
-    throw new Error('The event uses a different time zone definition. Use the event editor to change its time.');
+    throw new Error(
+      'The event uses a different time zone definition. Use the event editor to change its time.',
+    );
   }
   const wall = clock.wallClock(new Date(instant));
   wallInstant(wall, clock);
   return wall;
 }
 
-export function gridTimingPatch(event: EventTimes, change: GridTimeChange, viewZone: string, series?: EventTimes) {
+export function gridTimingPatch(
+  event: EventTimes,
+  change: GridTimeChange,
+  viewZone: string,
+  series?: EventTimes,
+) {
   const zoned = event.start.endsWith('Z');
-  const gridInstant = (wall: string) => zoned ? wallInstant(wall, createCalendarClock(viewZone)) : wallValue(wall);
+  const gridInstant = (wall: string) =>
+    zoned ? wallInstant(wall, createCalendarClock(viewZone)) : wallValue(wall);
   const startAt = zoned ? Date.parse(event.start) : wallValue(event.start);
   const endAt = zoned ? Date.parse(event.end) : wallValue(event.end);
-  const sourceStart = (at: number) => zoned ? timeInSourceZone(at, event.timezone, event.start, event.wall_start) : toWall(at);
-  const sourceEnd = (at: number) => !zoned ? toWall(at) : event.wall_end
-    ? timeInSourceZone(at, event.end_timezone, event.end, event.wall_end) : sourceStart(at);
+  const sourceStart = (at: number) =>
+    zoned ? timeInSourceZone(at, event.timezone, event.start, event.wall_start) : toWall(at);
+  const sourceEnd = (at: number) =>
+    !zoned
+      ? toWall(at)
+      : event.wall_end
+        ? timeInSourceZone(at, event.end_timezone, event.end, event.wall_end)
+        : sourceStart(at);
 
   if (change.kind === 'resize') {
     const at = gridInstant(change.end);
@@ -333,10 +376,13 @@ export function gridTimingPatch(event: EventTimes, change: GridTimeChange, viewZ
     // Apply the selected duration at the master start, keeping its own zone.
     const masterStart = Date.parse(series.start.endsWith('Z') ? series.start : series.start + 'Z');
     const masterEnd = masterStart + at - startAt;
-    return { end: series.start.endsWith('Z')
-      ? series.wall_end ? timeInSourceZone(masterEnd, series.end_timezone, series.end, series.wall_end)
-        : timeInSourceZone(masterEnd, series.timezone, series.start, series.wall_start)
-      : toWall(masterEnd) };
+    return {
+      end: series.start.endsWith('Z')
+        ? series.wall_end
+          ? timeInSourceZone(masterEnd, series.end_timezone, series.end, series.wall_end)
+          : timeInSourceZone(masterEnd, series.timezone, series.start, series.wall_start)
+        : toWall(masterEnd),
+    };
   }
 
   const at = gridInstant(change.start);

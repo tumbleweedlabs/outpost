@@ -37,7 +37,13 @@ describe('splitHighlightedSegments', () => {
   });
 
   it('draws spans that touch as one match', () => {
-    const segments = splitHighlightedSegments({ text: 'summary.txt', spans: [{ start: 0, end: 3 }, { start: 3, end: 7 }] });
+    const segments = splitHighlightedSegments({
+      text: 'summary.txt',
+      spans: [
+        { start: 0, end: 3 },
+        { start: 3, end: 7 },
+      ],
+    });
     expect(segments).toEqual([
       { text: 'summary', highlighted: true },
       { text: '.txt', highlighted: false },

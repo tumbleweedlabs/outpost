@@ -40,7 +40,12 @@ function resolveTargetElement(target: EventTarget | undefined): ElementLike | nu
   }
   if ('parentElement' in target) {
     const parent = (target as { parentElement?: unknown }).parentElement;
-    if (parent && typeof parent === 'object' && 'closest' in parent && typeof (parent as { closest?: unknown }).closest === 'function') {
+    if (
+      parent &&
+      typeof parent === 'object' &&
+      'closest' in parent &&
+      typeof (parent as { closest?: unknown }).closest === 'function'
+    ) {
       return parent as unknown as ElementLike;
     }
   }
@@ -130,7 +135,12 @@ export function shouldIgnoreShortcutKeyEvent(
     getModifierState?: (key: string) => boolean;
   },
 ): boolean {
-  return Boolean(event.defaultPrevented || event.isComposing || event.repeat || event.getModifierState?.('AltGraph'));
+  return Boolean(
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.repeat ||
+    event.getModifierState?.('AltGraph'),
+  );
 }
 
 export function createShortcutCoordinator<Id extends string = ShortcutActionId>() {
@@ -205,18 +215,29 @@ export function createShortcutCoordinator<Id extends string = ShortcutActionId>(
       }
       const match = matcher.press(strokes, now);
       if (!match) return false;
-      if (targetKind === 'text' && (!('action' in match) || !isEditingAllowedAction(match.action))) {
+      if (
+        targetKind === 'text' &&
+        (!('action' in match) || !isEditingAllowedAction(match.action))
+      ) {
         matcher.reset();
         return false;
       }
       if (targetKind === 'select' || targetKind === 'workbench') {
         if ('action' in match) {
           const scope = scopes.get(match.action);
-          if (!scope || !isSharedShortcutScope(scope) || (targetKind === 'workbench' && match.action === 'shell.create')) {
+          if (
+            !scope ||
+            !isSharedShortcutScope(scope) ||
+            (targetKind === 'workbench' && match.action === 'shell.create')
+          ) {
             matcher.reset();
             return false;
           }
-        } else if (!sharedChordPrefixes.some((prefix) => candidates.some((candidate) => equivalentStroke(prefix, candidate)))) {
+        } else if (
+          !sharedChordPrefixes.some((prefix) =>
+            candidates.some((candidate) => equivalentStroke(prefix, candidate)),
+          )
+        ) {
           matcher.reset();
           return false;
         }
@@ -248,7 +269,11 @@ function onGlobalKeyDown(event: KeyboardEvent) {
   if (shouldIgnoreShortcutKeyEvent(event)) return;
   if (event.key === 'Alt') refreshKeyboardLayout();
   if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
-  if (hasVisibleElement('.dialog[data-open], dialog[open]:not([data-draft-editor]), [data-pillar-switcher]')) {
+  if (
+    hasVisibleElement(
+      '.dialog[data-open], dialog[open]:not([data-draft-editor]), [data-pillar-switcher]',
+    )
+  ) {
     globalCoordinator.reset();
     return;
   }
@@ -264,7 +289,9 @@ function onGlobalKeyDown(event: KeyboardEvent) {
     performance.now(),
     targetKind,
     () => event.preventDefault(),
-    guard ? { blockedActions: guard.blockedActions, onActionDispatched: guard.onAction } : undefined,
+    guard
+      ? { blockedActions: guard.blockedActions, onActionDispatched: guard.onAction }
+      : undefined,
   );
 }
 
@@ -275,7 +302,10 @@ function onGlobalKeyDown(event: KeyboardEvent) {
  * Backspace, and ⌘⌫) and notifies `onSafeAction` whenever a safe shortcut
  * executes so the card can close immediately.
  */
-export function useShortcutCardGuard(active: boolean, onSafeAction: (action: ShortcutActionId) => void) {
+export function useShortcutCardGuard(
+  active: boolean,
+  onSafeAction: (action: ShortcutActionId) => void,
+) {
   const onSafeActionRef = useRef(onSafeAction);
   useLayoutEffect(() => {
     onSafeActionRef.current = onSafeAction;
@@ -291,8 +321,14 @@ export function useShortcutCardGuard(active: boolean, onSafeAction: (action: Sho
     const blockDirectDelete = (event: KeyboardEvent) => {
       if (event.isComposing || isEditingTarget(event.composedPath()[0])) return;
       if (hasVisibleElement('.dialog[data-open], dialog[open]')) return;
-      const isDelete = event.key === 'Delete' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
-      const isBackspace = event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.shiftKey;
+      const isDelete =
+        event.key === 'Delete' &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !event.shiftKey;
+      const isBackspace =
+        event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.shiftKey;
       if (!isDelete && !isBackspace) return;
       event.preventDefault();
       event.stopPropagation();
@@ -343,11 +379,12 @@ export function useShortcuts(
   // modifier-release commit work cleanly without competing preventDefault calls.
   // Two-key chord overrides (e.g. `g p`) still flow through the shared coordinator.
   const registeredDefinitions = useMemo(
-    () => definitions.filter((definition) => {
-      if (definition.id !== 'nav.switchPillar') return true;
-      const parsed = parseBinding(definition.binding);
-      return Boolean(parsed && parsed.length > 1);
-    }),
+    () =>
+      definitions.filter((definition) => {
+        if (definition.id !== 'nav.switchPillar') return true;
+        const parsed = parseBinding(definition.binding);
+        return Boolean(parsed && parsed.length > 1);
+      }),
     [definitions],
   );
 

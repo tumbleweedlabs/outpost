@@ -4,11 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { TooltipProvider } from '../components/ui/icon-button';
 import type { NoteFolder } from '../notes/api';
 import type { Item } from './listing';
-import {
-  buildDriveTagPickerOptions,
-  CONTENT_TAG_TOOLTIP,
-  DriveItemTagEditor,
-} from './tag-picker';
+import { buildDriveTagPickerOptions, CONTENT_TAG_TOOLTIP, DriveItemTagEditor } from './tag-picker';
 
 function renderWithProviders(element: React.ReactElement): string {
   const client = new QueryClient({
@@ -38,8 +34,22 @@ function makeItem(overrides: Partial<Item> = {}): Item {
 
 describe('buildDriveTagPickerOptions', () => {
   const shared = [
-    { path: 'project/alpha', count: 4, note_count: 1, task_count: 2, drive_count: 1, last_used_at: '2026-12-13T00:00:00Z' },
-    { path: 'finance', count: 2, note_count: 0, task_count: 1, drive_count: 1, last_used_at: '2026-12-13T00:00:00Z' },
+    {
+      path: 'project/alpha',
+      count: 4,
+      note_count: 1,
+      task_count: 2,
+      drive_count: 1,
+      last_used_at: '2026-12-13T00:00:00Z',
+    },
+    {
+      path: 'finance',
+      count: 2,
+      note_count: 0,
+      task_count: 1,
+      drive_count: 1,
+      last_used_at: '2026-12-13T00:00:00Z',
+    },
   ];
 
   it('filters excluded tags and appends a Create option for valid new canonical tags', () => {
@@ -52,8 +62,12 @@ describe('buildDriveTagPickerOptions', () => {
 
   it('omits Create option when query matches an existing suggestion, is excluded, or is numeric-only', () => {
     expect(buildDriveTagPickerOptions('#Finance', shared, new Set())).toHaveLength(2);
-    expect(buildDriveTagPickerOptions('#828', shared, new Set()).some((opt) => opt.isCreate)).toBe(false);
-    expect(buildDriveTagPickerOptions('bad tag!', shared, new Set()).some((opt) => opt.isCreate)).toBe(false);
+    expect(buildDriveTagPickerOptions('#828', shared, new Set()).some((opt) => opt.isCreate)).toBe(
+      false,
+    );
+    expect(
+      buildDriveTagPickerOptions('bad tag!', shared, new Set()).some((opt) => opt.isCreate),
+    ).toBe(false);
   });
 });
 

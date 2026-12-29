@@ -169,7 +169,11 @@ export function clampWorkbenchWidth(width: number, viewportWidth: number): numbe
 }
 
 function currentViewportWidth(): number {
-  if (typeof window === 'undefined' || !Number.isFinite(window.innerWidth) || window.innerWidth <= 0) {
+  if (
+    typeof window === 'undefined' ||
+    !Number.isFinite(window.innerWidth) ||
+    window.innerWidth <= 0
+  ) {
     return 1440;
   }
   return window.innerWidth;
@@ -184,7 +188,10 @@ function currentViewportWidth(): number {
 export function restoreFocusFromWorkbench(force = false): void {
   if (typeof document === 'undefined') return;
   const active = document.activeElement;
-  if (!force && (!active || typeof active.closest !== 'function' || !active.closest('[data-workbench]'))) {
+  if (
+    !force &&
+    (!active || typeof active.closest !== 'function' || !active.closest('[data-workbench]'))
+  ) {
     return;
   }
   const toggle = document.querySelector<HTMLElement>('[data-testid="workbench-toggle"]');

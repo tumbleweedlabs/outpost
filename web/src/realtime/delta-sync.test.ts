@@ -34,7 +34,9 @@ const MiB = 1024 * 1024;
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => { resolve = res; });
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
   return { promise, resolve };
 }
 
@@ -71,37 +73,65 @@ describe('surgical SSE delta patching and zero initial-open refetch storms', () 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const userID = 'usr_surgical';
     const otherUserID = 'usr_other';
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
     const transport = createFakeStreamTransport();
 
-    const calEvents = vi.fn(async () => ({ items: [{ event_id: 'evt_1', title: 'Standup' }, { event_id: 'evt_2', title: 'Lunch' }], incomplete: false }));
+    const calEvents = vi.fn(async () => ({
+      items: [
+        { event_id: 'evt_1', title: 'Standup' },
+        { event_id: 'evt_2', title: 'Lunch' },
+      ],
+      incomplete: false,
+    }));
     const calCalendars = vi.fn(async () => [{ id: 'cal_1', name: 'Personal' }]);
     const calEvent1 = vi.fn(async () => ({ id: 'evt_1', title: 'Standup' }));
     const calEvent2 = vi.fn(async () => ({ id: 'evt_2', title: 'Lunch' }));
     const calTrash = vi.fn(async () => ({ items: [] }));
     const otherUserCal = vi.fn(async () => ({ items: [] }));
 
-    const tasksList = vi.fn(async () => [{ id: 'tsk_1', title: 'One' }, { id: 'tsk_2', title: 'Two' }]);
+    const tasksList = vi.fn(async () => [
+      { id: 'tsk_1', title: 'One' },
+      { id: 'tsk_2', title: 'Two' },
+    ]);
     const tasksColumns = vi.fn(async () => [{ id: 'col_1', name: 'Todo' }]);
     const taskDetail1 = vi.fn(async () => ({ id: 'tsk_1', title: 'One' }));
     const taskDetail2 = vi.fn(async () => ({ id: 'tsk_2', title: 'Two' }));
     const otherUserTasks = vi.fn(async () => [{ id: 'tsk_other' }]);
 
-    const driveFolderA = vi.fn(async () => ({ pages: [{ items: [{ id: 'itm_a1', name: 'A1.txt' }] }], pageParams: [undefined] }));
-    const driveFolderB = vi.fn(async () => ({ pages: [{ items: [{ id: 'itm_b1', name: 'B1.txt' }] }], pageParams: [undefined] }));
+    const driveFolderA = vi.fn(async () => ({
+      pages: [{ items: [{ id: 'itm_a1', name: 'A1.txt' }] }],
+      pageParams: [undefined],
+    }));
+    const driveFolderB = vi.fn(async () => ({
+      pages: [{ items: [{ id: 'itm_b1', name: 'B1.txt' }] }],
+      pageParams: [undefined],
+    }));
     const driveItemA1 = vi.fn(async () => ({ id: 'itm_a1', name: 'A1.txt' }));
     const driveItemB1 = vi.fn(async () => ({ id: 'itm_b1', name: 'B1.txt' }));
-    const notesList = vi.fn(async () => ({ pages: [{ items: [{ id: 'itm_n1', title: 'Note 1' }] }], pageParams: [undefined] }));
+    const notesList = vi.fn(async () => ({
+      pages: [{ items: [{ id: 'itm_n1', title: 'Note 1' }] }],
+      pageParams: [undefined],
+    }));
     const noteBody1 = vi.fn(async () => ({ id: 'itm_n1', content: 'Body 1' }));
     const noteBody2 = vi.fn(async () => ({ id: 'itm_n2', content: 'Body 2' }));
     const noteFolders = vi.fn(async () => ({ items: [{ id: 'fld_notes', path: '/Notes' }] }));
 
-    observe(queryClient, ['calendar', userID, 'occurrences', '2026-12-01', '2026-12-31', 'UTC'], calEvents);
+    observe(
+      queryClient,
+      ['calendar', userID, 'occurrences', '2026-12-01', '2026-12-31', 'UTC'],
+      calEvents,
+    );
     observe(queryClient, ['calendar', userID, 'calendars'], calCalendars);
     observe(queryClient, ['calendar', userID, 'event', 'evt_1'], calEvent1);
     observe(queryClient, ['calendar', userID, 'event', 'evt_2'], calEvent2);
     observe(queryClient, ['calendar', userID, 'trash'], calTrash);
-    observe(queryClient, ['calendar', otherUserID, 'occurrences', '2026-12-01', '2026-12-31', 'UTC'], otherUserCal);
+    observe(
+      queryClient,
+      ['calendar', otherUserID, 'occurrences', '2026-12-01', '2026-12-31', 'UTC'],
+      otherUserCal,
+    );
 
     observe(queryClient, ['tasks', userID, 'list', 'board', 'UTC'], tasksList);
     observe(queryClient, ['tasks', userID, 'columns', 'UTC'], tasksColumns);
@@ -109,8 +139,16 @@ describe('surgical SSE delta patching and zero initial-open refetch storms', () 
     observe(queryClient, ['tasks', userID, 'detail', 'tsk_2'], taskDetail2);
     observe(queryClient, ['tasks', otherUserID, 'list', 'board', 'UTC'], otherUserTasks);
 
-    observe(queryClient, ['drive', userID, 'fld_a', false, { sort: 'name', order: 'asc' }], driveFolderA);
-    observe(queryClient, ['drive', userID, 'fld_b', false, { sort: 'name', order: 'asc' }], driveFolderB);
+    observe(
+      queryClient,
+      ['drive', userID, 'fld_a', false, { sort: 'name', order: 'asc' }],
+      driveFolderA,
+    );
+    observe(
+      queryClient,
+      ['drive', userID, 'fld_b', false, { sort: 'name', order: 'asc' }],
+      driveFolderB,
+    );
     observe(queryClient, ['drive', userID, 'item', 'itm_a1', false], driveItemA1);
     observe(queryClient, ['drive', userID, 'item', 'itm_b1', false], driveItemB1);
     observe(queryClient, ['notes', userID, 'list', {}], notesList);
@@ -121,9 +159,25 @@ describe('surgical SSE delta patching and zero initial-open refetch storms', () 
     await vi.advanceTimersByTimeAsync(0);
 
     const allSpies = [
-      calEvents, calCalendars, calEvent1, calEvent2, calTrash, otherUserCal,
-      tasksList, tasksColumns, taskDetail1, taskDetail2, otherUserTasks,
-      driveFolderA, driveFolderB, driveItemA1, driveItemB1, notesList, noteBody1, noteBody2, noteFolders,
+      calEvents,
+      calCalendars,
+      calEvent1,
+      calEvent2,
+      calTrash,
+      otherUserCal,
+      tasksList,
+      tasksColumns,
+      taskDetail1,
+      taskDetail2,
+      otherUserTasks,
+      driveFolderA,
+      driveFolderB,
+      driveItemA1,
+      driveItemB1,
+      notesList,
+      noteBody1,
+      noteBody2,
+      noteFolders,
     ];
     for (const s of allSpies) {
       expect(s).toHaveBeenCalledTimes(1);
@@ -138,7 +192,10 @@ describe('surgical SSE delta patching and zero initial-open refetch storms', () 
       windowTarget: null,
       documentTarget: null,
     });
-    cleanups.push(() => disp.stop(), () => queryClient.clear());
+    cleanups.push(
+      () => disp.stop(),
+      () => queryClient.clear(),
+    );
 
     disp.start();
     const conn = transport.handles[0]!;
@@ -149,7 +206,11 @@ describe('surgical SSE delta patching and zero initial-open refetch storms', () 
     for (const s of allSpies) expect(s).not.toHaveBeenCalled();
 
     // 1. Calendar event upsert targets occurrences + evt_1 only (NOT calendars, evt_2, trash, or other user).
-    conn.emit('item.changed', { pillar: 'calendar', resource_type: 'event', resource_id: 'evt_1', op: 'upsert', seq: 101 }, '101');
+    conn.emit(
+      'item.changed',
+      { pillar: 'calendar', resource_type: 'event', resource_id: 'evt_1', op: 'upsert', seq: 101 },
+      '101',
+    );
     await vi.advanceTimersByTimeAsync(200);
     expect(calEvents).toHaveBeenCalledTimes(1);
     expect(calEvent1).toHaveBeenCalledTimes(1);
@@ -159,7 +220,11 @@ describe('surgical SSE delta patching and zero initial-open refetch storms', () 
     expect(otherUserCal).not.toHaveBeenCalled();
 
     // 2. Tasks task upsert targets tasksList + taskDetail1 only (NOT columns, taskDetail2, or other user).
-    conn.emit('item.changed', { pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_1', op: 'upsert', seq: 102 }, '102');
+    conn.emit(
+      'item.changed',
+      { pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_1', op: 'upsert', seq: 102 },
+      '102',
+    );
     await vi.advanceTimersByTimeAsync(200);
     expect(tasksList).toHaveBeenCalledTimes(1);
     expect(taskDetail1).toHaveBeenCalledTimes(1);
@@ -170,14 +235,29 @@ describe('surgical SSE delta patching and zero initial-open refetch storms', () 
     // 3. Tasks column upsert targets columns only (NOT tasksList or task details).
     tasksList.mockClear();
     taskDetail1.mockClear();
-    conn.emit('item.changed', { pillar: 'tasks', resource_type: 'column', resource_id: 'col_1', op: 'upsert', seq: 103 }, '103');
+    conn.emit(
+      'item.changed',
+      { pillar: 'tasks', resource_type: 'column', resource_id: 'col_1', op: 'upsert', seq: 103 },
+      '103',
+    );
     await vi.advanceTimersByTimeAsync(200);
     expect(tasksColumns).toHaveBeenCalledTimes(1);
     expect(tasksList).not.toHaveBeenCalled();
     expect(taskDetail1).not.toHaveBeenCalled();
 
     // 4. Drive item upsert in fld_a targets fld_a + driveItemA1 + notesList (NOT fld_b, driveItemB1, or unrelated noteBody2).
-    conn.emit('item.changed', { pillar: 'drive', resource_type: 'item', resource_id: 'itm_a1', parent_id: 'fld_a', op: 'upsert', seq: 104 }, '104');
+    conn.emit(
+      'item.changed',
+      {
+        pillar: 'drive',
+        resource_type: 'item',
+        resource_id: 'itm_a1',
+        parent_id: 'fld_a',
+        op: 'upsert',
+        seq: 104,
+      },
+      '104',
+    );
     await vi.advanceTimersByTimeAsync(200);
     expect(driveFolderA).toHaveBeenCalledTimes(1);
     expect(driveItemA1).toHaveBeenCalledTimes(1);
@@ -189,7 +269,18 @@ describe('surgical SSE delta patching and zero initial-open refetch storms', () 
     // 5. Notes note upsert for itm_n1 targets notesList + noteBody1 only (NOT noteBody2 or noteFolders).
     notesList.mockClear();
     noteFolders.mockClear();
-    conn.emit('item.changed', { pillar: 'notes', resource_type: 'note', resource_id: 'itm_n1', parent_id: 'fld_notes', op: 'upsert', seq: 105 }, '105');
+    conn.emit(
+      'item.changed',
+      {
+        pillar: 'notes',
+        resource_type: 'note',
+        resource_id: 'itm_n1',
+        parent_id: 'fld_notes',
+        op: 'upsert',
+        seq: 105,
+      },
+      '105',
+    );
     await vi.advanceTimersByTimeAsync(200);
     expect(notesList).toHaveBeenCalledTimes(1);
     expect(noteBody1).toHaveBeenCalledTimes(1);
@@ -198,8 +289,16 @@ describe('surgical SSE delta patching and zero initial-open refetch storms', () 
 
     // 6. Sequence-gated dedup: an event whose seq <= query's observed seq fires 0 refetches.
     calEvents.mockClear();
-    recordQuerySeqValue(queryClient, ['calendar', userID, 'occurrences', '2026-12-01', '2026-12-31', 'UTC'], 120n);
-    conn.emit('item.changed', { pillar: 'calendar', resource_type: 'event', resource_id: 'evt_1', op: 'upsert', seq: 115 }, '115');
+    recordQuerySeqValue(
+      queryClient,
+      ['calendar', userID, 'occurrences', '2026-12-01', '2026-12-31', 'UTC'],
+      120n,
+    );
+    conn.emit(
+      'item.changed',
+      { pillar: 'calendar', resource_type: 'event', resource_id: 'evt_1', op: 'upsert', seq: 115 },
+      '115',
+    );
     await vi.advanceTimersByTimeAsync(200);
     expect(calEvents).not.toHaveBeenCalled();
   });
@@ -214,15 +313,36 @@ describe('surgical SSE delta patching and zero initial-open refetch storms', () 
     const lifeA = createFakeLifecycleTargets();
     const lifeB = createFakeLifecycleTargets();
 
-    const storeA = createUserCacheStore({ userID, indexedDB: idb.factory, estimateStorage: async () => ({ quota: 10 * 1024 * MiB }) });
-    const storeB = createUserCacheStore({ userID, indexedDB: idb.factory, estimateStorage: async () => ({ quota: 10 * 1024 * MiB }) });
-    const qcA = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
-    const qcB = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
-    cleanups.push(() => storeA.close(), () => storeB.close(), () => qcA.clear(), () => qcB.clear(), () => setSyncLeaderRole(userID, null));
+    const storeA = createUserCacheStore({
+      userID,
+      indexedDB: idb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
+    const storeB = createUserCacheStore({
+      userID,
+      indexedDB: idb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
+    const qcA = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const qcB = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    cleanups.push(
+      () => storeA.close(),
+      () => storeB.close(),
+      () => qcA.clear(),
+      () => qcB.clear(),
+      () => setSyncLeaderRole(userID, null),
+    );
 
     const tasksListKey = ['tasks', userID, 'list', 'board', 'UTC'] as const;
     const taskDetailKey = ['tasks', userID, 'detail', 'tsk_1'] as const;
-    const initialTasks = [{ id: 'tsk_1', title: 'Delete me' }, { id: 'tsk_2', title: 'Keep me' }];
+    const initialTasks = [
+      { id: 'tsk_1', title: 'Delete me' },
+      { id: 'tsk_2', title: 'Keep me' },
+    ];
     qcA.setQueryData(tasksListKey, initialTasks);
     qcB.setQueryData(tasksListKey, initialTasks);
     qcA.setQueryData(taskDetailKey, { id: 'tsk_1', title: 'Delete me' });
@@ -247,8 +367,20 @@ describe('surgical SSE delta patching and zero initial-open refetch storms', () 
       dataUpdatedAt: 1000,
       seq: 50n,
     });
-    await storeA.putRecord({ app: 'tasks', entityType: 'task', id: 'tsk_1', tier: 'detail', data: { id: 'tsk_1' }, seq: 50n });
-    await storeA.putETag({ requestKey: '/api/v1/tasks/tsk_1', etag: 'W/"50"', bodyText: '{"id":"tsk_1"}', seq: 50n });
+    await storeA.putRecord({
+      app: 'tasks',
+      entityType: 'task',
+      id: 'tsk_1',
+      tier: 'detail',
+      data: { id: 'tsk_1' },
+      seq: 50n,
+    });
+    await storeA.putETag({
+      requestKey: '/api/v1/tasks/tsk_1',
+      etag: 'W/"50"',
+      bodyText: '{"id":"tsk_1"}',
+      seq: 50n,
+    });
     await storeA.setSyncSeq(50n);
 
     const dispA = createWorkspaceEventDispatcher({
@@ -273,10 +405,17 @@ describe('surgical SSE delta patching and zero initial-open refetch storms', () 
       documentTarget: lifeB.documentTarget,
       getCacheStore: () => storeB,
     });
-    cleanups.push(() => dispA.stop(), () => dispB.stop());
+    cleanups.push(
+      () => dispA.stop(),
+      () => dispB.stop(),
+    );
 
     const aLeader = deferred<void>();
-    cleanups.push(dispA.subscribeRole(() => { if (dispA.isLeader()) aLeader.resolve(); }));
+    cleanups.push(
+      dispA.subscribeRole(() => {
+        if (dispA.isLeader()) aLeader.resolve();
+      }),
+    );
     dispA.start();
     await aLeader.promise;
     transportA.handles[0]!.open({ latestSeq: 50n });
@@ -366,9 +505,17 @@ describe('surgical SSE delta patching and zero initial-open refetch storms', () 
     const conn = transport.handles[0]!;
     conn.open({ latestSeq: 12n });
 
-    conn.emit('item.changed', { pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_z', op: 'upsert', seq: 13 }, '13');
+    conn.emit(
+      'item.changed',
+      { pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_z', op: 'upsert', seq: 13 },
+      '13',
+    );
     await vi.advanceTimersByTimeAsync(40);
-    conn.emit('item.changed', { pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_x', op: 'delete', seq: 14 }, '14');
+    conn.emit(
+      'item.changed',
+      { pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_x', op: 'delete', seq: 14 },
+      '14',
+    );
     await vi.advanceTimersByTimeAsync(120);
 
     expect(fetchList).toHaveBeenCalledTimes(1);
@@ -378,9 +525,16 @@ describe('surgical SSE delta patching and zero initial-open refetch storms', () 
   it('applies multiple deletes to an unloaded IndexedDB snapshot in one catch-up without resurrecting the first item', async () => {
     const userID = 'usr_multi_del';
     const idb = createFakeIndexedDB();
-    const store = createUserCacheStore({ userID, indexedDB: idb.factory, estimateStorage: async () => ({ quota: 10 * 1024 * MiB }) });
+    const store = createUserCacheStore({
+      userID,
+      indexedDB: idb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    cleanups.push(() => store.close(), () => qc.clear());
+    cleanups.push(
+      () => store.close(),
+      () => qc.clear(),
+    );
 
     const listKey = ['tasks', userID, 'list', 'board', 'UTC'] as const;
     await store.putSnapshot({
@@ -461,13 +615,38 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
     const lifeA = createFakeLifecycleTargets();
     const lifeB = createFakeLifecycleTargets();
 
-    const storeA = createUserCacheStore({ userID, indexedDB: idb.factory, estimateStorage: async () => ({ quota: 10 * 1024 * MiB }) });
-    const storeB = createUserCacheStore({ userID, indexedDB: idb.factory, estimateStorage: async () => ({ quota: 10 * 1024 * MiB }) });
-    const qcA = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
-    const qcB = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
-    cleanups.push(() => storeA.close(), () => storeB.close(), () => qcA.clear(), () => qcB.clear(), () => setSyncLeaderRole(userID, null));
+    const storeA = createUserCacheStore({
+      userID,
+      indexedDB: idb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
+    const storeB = createUserCacheStore({
+      userID,
+      indexedDB: idb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
+    const qcA = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const qcB = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    cleanups.push(
+      () => storeA.close(),
+      () => storeB.close(),
+      () => qcA.clear(),
+      () => qcB.clear(),
+      () => setSyncLeaderRole(userID, null),
+    );
 
-    const calOccKey = ['calendar', userID, 'occurrences', '2026-12-01', '2026-12-31', 'UTC'] as const;
+    const calOccKey = [
+      'calendar',
+      userID,
+      'occurrences',
+      '2026-12-01',
+      '2026-12-31',
+      'UTC',
+    ] as const;
     const mailFetchA = vi.fn(async () => ['msg_1']);
     const contactsFetchA = vi.fn(async () => ['cnt_1']);
     const contactsFetchB = vi.fn(async () => ['cnt_1']);
@@ -481,7 +660,13 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
     observe(qcB, ['tasks', userID, 'detail', 'tsk_edited'], taskDetailFetchB);
     await flushMicrotasks();
 
-    const initialCal = { items: [{ event_id: 'evt_gone', title: 'Canceled' }, { event_id: 'evt_stay', title: 'Stay' }], incomplete: false };
+    const initialCal = {
+      items: [
+        { event_id: 'evt_gone', title: 'Canceled' },
+        { event_id: 'evt_stay', title: 'Stay' },
+      ],
+      incomplete: false,
+    };
     qcA.setQueryData(calOccKey, initialCal);
     qcB.setQueryData(calOccKey, initialCal);
     await storeA.putSnapshot({
@@ -502,8 +687,20 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
       if (since === 100n) {
         return {
           items: [
-            { seq: 101n, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_gone', op: 'delete' },
-            { seq: 300n, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_other', op: 'upsert' },
+            {
+              seq: 101n,
+              pillar: 'calendar',
+              resource_type: 'event',
+              resource_id: 'evt_gone',
+              op: 'delete',
+            },
+            {
+              seq: 300n,
+              pillar: 'tasks',
+              resource_type: 'task',
+              resource_id: 'tsk_other',
+              op: 'upsert',
+            },
           ],
           latestSeq: 650n,
           hasMore: true,
@@ -512,7 +709,13 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
       if (since === 300n) {
         return {
           items: [
-            { seq: 500n, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_edited', op: 'upsert' },
+            {
+              seq: 500n,
+              pillar: 'tasks',
+              resource_type: 'task',
+              resource_id: 'tsk_edited',
+              op: 'upsert',
+            },
           ],
           latestSeq: 650n,
           hasMore: true,
@@ -520,7 +723,13 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
       }
       return {
         items: [
-          { seq: 650n, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_gone', op: 'delete' },
+          {
+            seq: 650n,
+            pillar: 'calendar',
+            resource_type: 'event',
+            resource_id: 'evt_gone',
+            op: 'delete',
+          },
         ],
         latestSeq: 650n,
         hasMore: false,
@@ -552,10 +761,17 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
       getCacheStore: () => storeB,
       fetchSyncChanges: fetchSyncChangesB,
     });
-    cleanups.push(() => dispA.stop(), () => dispB.stop());
+    cleanups.push(
+      () => dispA.stop(),
+      () => dispB.stop(),
+    );
 
     const aLeader = deferred<void>();
-    cleanups.push(dispA.subscribeRole(() => { if (dispA.isLeader()) aLeader.resolve(); }));
+    cleanups.push(
+      dispA.subscribeRole(() => {
+        if (dispA.isLeader()) aLeader.resolve();
+      }),
+    );
     dispA.start();
     await aLeader.promise;
     transportA.handles[0]!.open({ latestSeq: 100n });
@@ -589,8 +805,14 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
     // IndexedDB was NOT wiped (generation unchanged), sync_seq advanced to 650, and calendar snapshot patched in place!
     expect(storeA.getGeneration()).toBe(genBefore);
     expect(await storeA.getSyncSeq()).toBe(650n);
-    expect(qcA.getQueryData(calOccKey)).toEqual({ items: [{ event_id: 'evt_stay', title: 'Stay' }], incomplete: false });
-    expect(qcB.getQueryData(calOccKey)).toEqual({ items: [{ event_id: 'evt_stay', title: 'Stay' }], incomplete: false });
+    expect(qcA.getQueryData(calOccKey)).toEqual({
+      items: [{ event_id: 'evt_stay', title: 'Stay' }],
+      incomplete: false,
+    });
+    expect(qcB.getQueryData(calOccKey)).toEqual({
+      items: [{ event_id: 'evt_stay', title: 'Stay' }],
+      incomplete: false,
+    });
     expect(patch.kind).toBe('delta');
     expect(patch.syncSeq).toBe('650');
 
@@ -605,11 +827,25 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
   it('patches exactly 5,000 changes surgically without wiping and rebuilds cache ONLY when backlog exceeds 5,000', async () => {
     const userID = 'usr_5000';
     const idb = createFakeIndexedDB();
-    const store = createUserCacheStore({ userID, indexedDB: idb.factory, estimateStorage: async () => ({ quota: 10 * 1024 * MiB }) });
+    const store = createUserCacheStore({
+      userID,
+      indexedDB: idb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    cleanups.push(() => store.close(), () => qc.clear());
+    cleanups.push(
+      () => store.close(),
+      () => qc.clear(),
+    );
 
-    await store.putRecord({ app: 'mail', entityType: 'folder', id: 'f1', tier: 'core_metadata', data: { id: 'f1' }, seq: 1n });
+    await store.putRecord({
+      app: 'mail',
+      entityType: 'folder',
+      id: 'f1',
+      tier: 'core_metadata',
+      data: { id: 'f1' },
+      seq: 1n,
+    });
     await store.setSyncSeq(1n);
 
     // Helper to synthesize N changes across 200-item pages.
@@ -621,7 +857,13 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
         const items: SyncChangeItem[] = [];
         for (let i = 1; i <= count; i += 1) {
           const seq = since + BigInt(i);
-          items.push({ seq, pillar: 'tasks', resource_type: 'task', resource_id: `tsk_${seq}`, op: 'upsert' });
+          items.push({
+            seq,
+            pillar: 'tasks',
+            resource_type: 'task',
+            resource_id: `tsk_${seq}`,
+            op: 'upsert',
+          });
         }
         emitted += count;
         const hasMore = emitted < total || extraHasMore;
@@ -672,11 +914,29 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
     const lifeA = createFakeLifecycleTargets();
     const lifeB = createFakeLifecycleTargets();
 
-    const storeA = createUserCacheStore({ userID, indexedDB: idb.factory, estimateStorage: async () => ({ quota: 10 * 1024 * MiB }) });
-    const storeB = createUserCacheStore({ userID, indexedDB: idb.factory, estimateStorage: async () => ({ quota: 10 * 1024 * MiB }) });
-    const qcA = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
-    const qcB = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
-    cleanups.push(() => storeA.close(), () => storeB.close(), () => qcA.clear(), () => qcB.clear(), () => setSyncLeaderRole(userID, null));
+    const storeA = createUserCacheStore({
+      userID,
+      indexedDB: idb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
+    const storeB = createUserCacheStore({
+      userID,
+      indexedDB: idb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
+    const qcA = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const qcB = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    cleanups.push(
+      () => storeA.close(),
+      () => storeB.close(),
+      () => qcA.clear(),
+      () => qcB.clear(),
+      () => setSyncLeaderRole(userID, null),
+    );
 
     const contactsFetchA = vi.fn(async () => ['v1']);
     const contactsFetchB = vi.fn(async () => ['v1']);
@@ -684,7 +944,14 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
     observe(qcB, ['contacts', userID, 'list'], contactsFetchB);
     await flushMicrotasks();
 
-    await storeA.putRecord({ app: 'contacts', entityType: 'contact', id: 'stale_1', tier: 'detail', data: { id: 'stale_1' }, seq: 10n });
+    await storeA.putRecord({
+      app: 'contacts',
+      entityType: 'contact',
+      id: 'stale_1',
+      tier: 'detail',
+      data: { id: 'stale_1' },
+      seq: 10n,
+    });
     await storeA.setSyncSeq(10n);
     const genBefore = storeA.getGeneration();
 
@@ -716,10 +983,17 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
       documentTarget: lifeB.documentTarget,
       getCacheStore: () => storeB,
     });
-    cleanups.push(() => dispA.stop(), () => dispB.stop());
+    cleanups.push(
+      () => dispA.stop(),
+      () => dispB.stop(),
+    );
 
     const aLeader = deferred<void>();
-    cleanups.push(dispA.subscribeRole(() => { if (dispA.isLeader()) aLeader.resolve(); }));
+    cleanups.push(
+      dispA.subscribeRole(() => {
+        if (dispA.isLeader()) aLeader.resolve();
+      }),
+    );
     dispA.start();
     await aLeader.promise;
     transportA.handles[0]!.open({ latestSeq: 10n });
@@ -753,13 +1027,30 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
   it('catches up stale persisted IndexedDB sync_seq via sync/changes on cold initial SSE open without wiping', async () => {
     const userID = 'usr_cold_open';
     const idb = createFakeIndexedDB();
-    const store = createUserCacheStore({ userID, indexedDB: idb.factory, estimateStorage: async () => ({ quota: 10 * 1024 * MiB }) });
+    const store = createUserCacheStore({
+      userID,
+      indexedDB: idb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
     const transport = createFakeStreamTransport();
-    cleanups.push(() => store.close(), () => qc.clear());
+    cleanups.push(
+      () => store.close(),
+      () => qc.clear(),
+    );
 
     const notesKey = ['notes', userID, 'list', {}] as const;
-    const initialNotes = { pages: [{ items: [{ id: 'itm_deleted', title: 'Old' }, { id: 'itm_keep', title: 'Keep' }] }], pageParams: [undefined] };
+    const initialNotes = {
+      pages: [
+        {
+          items: [
+            { id: 'itm_deleted', title: 'Old' },
+            { id: 'itm_keep', title: 'Keep' },
+          ],
+        },
+      ],
+      pageParams: [undefined],
+    };
     qc.setQueryData(notesKey, initialNotes);
     await store.putSnapshot({
       queryHash: hashKey(notesKey),
@@ -782,7 +1073,15 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
     const fetchSyncChanges = vi.fn<FetchSyncChangesFn>(async ({ since }) => {
       expect(since).toBe(20n);
       return {
-        items: [{ seq: 25n, pillar: 'notes', resource_type: 'note', resource_id: 'itm_deleted', op: 'delete' }],
+        items: [
+          {
+            seq: 25n,
+            pillar: 'notes',
+            resource_type: 'note',
+            resource_id: 'itm_deleted',
+            op: 'delete',
+          },
+        ],
         latestSeq: 25n,
         hasMore: false,
       };
@@ -806,7 +1105,10 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
     await store.flush();
 
     expect(fetchSyncChanges).toHaveBeenCalledTimes(1);
-    expect(qc.getQueryData(notesKey)).toEqual({ pages: [{ items: [{ id: 'itm_keep', title: 'Keep' }] }], pageParams: [undefined] });
+    expect(qc.getQueryData(notesKey)).toEqual({
+      pages: [{ items: [{ id: 'itm_keep', title: 'Keep' }] }],
+      pageParams: [undefined],
+    });
     expect(await store.getSyncSeq()).toBe(25n);
   });
 
@@ -820,51 +1122,116 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
     const lifeA = createFakeLifecycleTargets();
     const lifeB = createFakeLifecycleTargets();
 
-    const storeA = createUserCacheStore({ userID, indexedDB: idb.factory, estimateStorage: async () => ({ quota: 10 * 1024 * MiB }) });
-    const storeB = createUserCacheStore({ userID, indexedDB: idb.factory, estimateStorage: async () => ({ quota: 10 * 1024 * MiB }) });
-    const qcA = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
-    const qcB = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
-    cleanups.push(() => storeA.close(), () => storeB.close(), () => qcA.clear(), () => qcB.clear(), () => setSyncLeaderRole(userID, null));
+    const storeA = createUserCacheStore({
+      userID,
+      indexedDB: idb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
+    const storeB = createUserCacheStore({
+      userID,
+      indexedDB: idb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
+    const qcA = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const qcB = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    cleanups.push(
+      () => storeA.close(),
+      () => storeB.close(),
+      () => qcA.clear(),
+      () => qcB.clear(),
+      () => setSyncLeaderRole(userID, null),
+    );
 
     // Leader holds ONLY Mail. Follower holds a Drive folder, a Tasks list, and an open Note!
     const mailFetchA = vi.fn(async () => ['msg_1']);
-    const folderFetchB = vi.fn(async () => ({ pages: [{ items: [{ id: 'itm_old' }], total_count: 1 }], pageParams: [undefined] }));
+    const folderFetchB = vi.fn(async () => ({
+      pages: [{ items: [{ id: 'itm_old' }], total_count: 1 }],
+      pageParams: [undefined],
+    }));
     const tasksKeyB = ['tasks', userID, 'list', 'board', 'UTC'] as const;
 
     observe(qcA, ['mail', userID, 'messages', 'inbox'], mailFetchA);
-    observe(qcB, ['drive', userID, 'fld_follower', false, { sort: 'name', order: 'asc' }], folderFetchB);
+    observe(
+      qcB,
+      ['drive', userID, 'fld_follower', false, { sort: 'name', order: 'asc' }],
+      folderFetchB,
+    );
     qcB.setQueryData(tasksKeyB, [{ id: 'tsk_gone' }, { id: 'tsk_keep' }]);
     await flushMicrotasks();
 
     const fetchSyncChangesA = vi.fn<FetchSyncChangesFn>(async () => ({
       items: [
-        { seq: 101n, pillar: 'drive', resource_type: 'item', resource_id: 'itm_new', parent_id: 'fld_follower', op: 'upsert' },
-        { seq: 102n, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_gone', op: 'delete' },
-        { seq: 103n, pillar: 'drive', resource_type: 'item', resource_id: 'itm_note_open', parent_id: 'fld_notes', op: 'upsert' },
+        {
+          seq: 101n,
+          pillar: 'drive',
+          resource_type: 'item',
+          resource_id: 'itm_new',
+          parent_id: 'fld_follower',
+          op: 'upsert',
+        },
+        {
+          seq: 102n,
+          pillar: 'tasks',
+          resource_type: 'task',
+          resource_id: 'tsk_gone',
+          op: 'delete',
+        },
+        {
+          seq: 103n,
+          pillar: 'drive',
+          resource_type: 'item',
+          resource_id: 'itm_note_open',
+          parent_id: 'fld_notes',
+          op: 'upsert',
+        },
       ],
       latestSeq: 103n,
       hasMore: false,
     }));
 
     const dispA = createWorkspaceEventDispatcher({
-      userID, tabID: 'tab-A', queryClient: qcA, connect: transportA.connect,
-      locks: locks.manager, createBroadcastChannel: hub.createChannel,
-      windowTarget: lifeA.windowTarget, documentTarget: lifeA.documentTarget,
-      getCacheStore: () => storeA, fetchSyncChanges: fetchSyncChangesA,
+      userID,
+      tabID: 'tab-A',
+      queryClient: qcA,
+      connect: transportA.connect,
+      locks: locks.manager,
+      createBroadcastChannel: hub.createChannel,
+      windowTarget: lifeA.windowTarget,
+      documentTarget: lifeA.documentTarget,
+      getCacheStore: () => storeA,
+      fetchSyncChanges: fetchSyncChangesA,
     });
     const dispB = createWorkspaceEventDispatcher({
-      userID, tabID: 'tab-B', queryClient: qcB, connect: transportB.connect,
-      locks: locks.manager, createBroadcastChannel: hub.createChannel,
-      windowTarget: lifeB.windowTarget, documentTarget: lifeB.documentTarget,
+      userID,
+      tabID: 'tab-B',
+      queryClient: qcB,
+      connect: transportB.connect,
+      locks: locks.manager,
+      createBroadcastChannel: hub.createChannel,
+      windowTarget: lifeB.windowTarget,
+      documentTarget: lifeB.documentTarget,
       getCacheStore: () => storeB,
     });
-    cleanups.push(() => dispA.stop(), () => dispB.stop());
+    cleanups.push(
+      () => dispA.stop(),
+      () => dispB.stop(),
+    );
 
     const noteSignalsB: boolean[] = [];
-    cleanups.push(dispB.subscribeNoteRefresh('itm_note_open', (reconnect) => noteSignalsB.push(reconnect)));
+    cleanups.push(
+      dispB.subscribeNoteRefresh('itm_note_open', (reconnect) => noteSignalsB.push(reconnect)),
+    );
 
     const aLeader = deferred<void>();
-    cleanups.push(dispA.subscribeRole(() => { if (dispA.isLeader()) aLeader.resolve(); }));
+    cleanups.push(
+      dispA.subscribeRole(() => {
+        if (dispA.isLeader()) aLeader.resolve();
+      }),
+    );
     dispA.start();
     await aLeader.promise;
     transportA.handles[0]!.open({ latestSeq: 100n });
@@ -901,9 +1268,17 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
     const lifeA = createFakeLifecycleTargets();
     const lifeB = createFakeLifecycleTargets();
 
-    const qcA = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
-    const qcB = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
-    cleanups.push(() => qcA.clear(), () => qcB.clear(), () => setSyncLeaderRole(userID, null));
+    const qcA = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const qcB = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    cleanups.push(
+      () => qcA.clear(),
+      () => qcB.clear(),
+      () => setSyncLeaderRole(userID, null),
+    );
 
     const contactsA = vi.fn(async () => ['v1']);
     const contactsB = vi.fn(async () => ['v1']);
@@ -917,27 +1292,52 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
       if (attempt === 1) throw new Error('502 Bad Gateway');
       expect(since).toBe(50n);
       return {
-        items: [{ seq: 65n, pillar: 'contacts', resource_type: 'contact', resource_id: 'cnt_1', op: 'upsert' }],
+        items: [
+          {
+            seq: 65n,
+            pillar: 'contacts',
+            resource_type: 'contact',
+            resource_id: 'cnt_1',
+            op: 'upsert',
+          },
+        ],
         latestSeq: 65n,
         hasMore: false,
       };
     });
 
     const dispA = createWorkspaceEventDispatcher({
-      userID, tabID: 'tab-A', queryClient: qcA, connect: transportA.connect,
-      locks: locks.manager, createBroadcastChannel: hub.createChannel,
-      windowTarget: lifeA.windowTarget, documentTarget: lifeA.documentTarget,
+      userID,
+      tabID: 'tab-A',
+      queryClient: qcA,
+      connect: transportA.connect,
+      locks: locks.manager,
+      createBroadcastChannel: hub.createChannel,
+      windowTarget: lifeA.windowTarget,
+      documentTarget: lifeA.documentTarget,
       fetchSyncChanges: fetchSyncChangesA,
     });
     const dispB = createWorkspaceEventDispatcher({
-      userID, tabID: 'tab-B', queryClient: qcB, connect: transportB.connect,
-      locks: locks.manager, createBroadcastChannel: hub.createChannel,
-      windowTarget: lifeB.windowTarget, documentTarget: lifeB.documentTarget,
+      userID,
+      tabID: 'tab-B',
+      queryClient: qcB,
+      connect: transportB.connect,
+      locks: locks.manager,
+      createBroadcastChannel: hub.createChannel,
+      windowTarget: lifeB.windowTarget,
+      documentTarget: lifeB.documentTarget,
     });
-    cleanups.push(() => dispA.stop(), () => dispB.stop());
+    cleanups.push(
+      () => dispA.stop(),
+      () => dispB.stop(),
+    );
 
     const aLeader = deferred<void>();
-    cleanups.push(dispA.subscribeRole(() => { if (dispA.isLeader()) aLeader.resolve(); }));
+    cleanups.push(
+      dispA.subscribeRole(() => {
+        if (dispA.isLeader()) aLeader.resolve();
+      }),
+    );
     dispA.start();
     await aLeader.promise;
     const conn1 = transportA.handles[0]!;
@@ -982,15 +1382,27 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
       sinceCalls.push(since);
       if (sinceCalls.length === 1) return firstPage.promise;
       return {
-        items: [{ seq: 200n, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_gap', op: 'upsert' }],
+        items: [
+          {
+            seq: 200n,
+            pillar: 'tasks',
+            resource_type: 'task',
+            resource_id: 'tsk_gap',
+            op: 'upsert',
+          },
+        ],
         latestSeq: 200n,
         hasMore: false,
       };
     });
 
     const disp = createWorkspaceEventDispatcher({
-      userID, queryClient: qc, connect: transport.connect,
-      locks: null, windowTarget: null, documentTarget: null,
+      userID,
+      queryClient: qc,
+      connect: transport.connect,
+      locks: null,
+      windowTarget: null,
+      documentTarget: null,
       fetchSyncChanges,
     });
     cleanups.push(() => disp.stop());
@@ -1004,7 +1416,17 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
     expect(sinceCalls).toEqual([100n]);
 
     // A live event at seq 190 arrives while catch-up #1 is still in flight.
-    conn.emit('item.changed', { pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_190', op: 'upsert', seq: 190 }, '190');
+    conn.emit(
+      'item.changed',
+      {
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_190',
+        op: 'upsert',
+        seq: 190,
+      },
+      '190',
+    );
     await flushMicrotasks();
 
     // Second resync.required arrives and aborts catch-up #1 -> must still start from 100n (contiguous syncedSeq), NOT 190n!
@@ -1080,10 +1502,16 @@ describe('QueryClient refetchOnWindowFocus policy for delta-synced queries', () 
     await flushMicrotasks();
 
     for (const { qk, fn } of deltaFetches) {
-      expect(fn, `expected 0 window-focus refetches while SSE healthy for ${JSON.stringify(qk)}`).not.toHaveBeenCalled();
+      expect(
+        fn,
+        `expected 0 window-focus refetches while SSE healthy for ${JSON.stringify(qk)}`,
+      ).not.toHaveBeenCalled();
     }
     for (const { qk, fn } of nonDeltaFetches) {
-      expect(fn, `expected non-delta query ${JSON.stringify(qk)} to refetch on focus`).toHaveBeenCalledTimes(1);
+      expect(
+        fn,
+        `expected non-delta query ${JSON.stringify(qk)} to refetch on focus`,
+      ).toHaveBeenCalledTimes(1);
     }
 
     // 2. When SSE is down/blocked: tab focus return falls back and refreshes stale delta-synced queries!
@@ -1094,7 +1522,10 @@ describe('QueryClient refetchOnWindowFocus policy for delta-synced queries', () 
     await flushMicrotasks();
 
     for (const { qk, fn } of deltaFetches) {
-      expect(fn, `expected focus fallback when SSE is down for ${JSON.stringify(qk)}`).toHaveBeenCalledTimes(1);
+      expect(
+        fn,
+        `expected focus fallback when SSE is down for ${JSON.stringify(qk)}`,
+      ).toHaveBeenCalledTimes(1);
     }
   });
 });
@@ -1103,10 +1534,17 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
   it('stays completely silent on zero-gap reconnect and preserves IndexedDB on transient non-410 sync/changes errors', async () => {
     const userID = 'usr_reconnect';
     const idb = createFakeIndexedDB();
-    const store = createUserCacheStore({ userID, indexedDB: idb.factory, estimateStorage: async () => ({ quota: 10 * 1024 * MiB }) });
+    const store = createUserCacheStore({
+      userID,
+      indexedDB: idb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
     const transport = createFakeStreamTransport();
-    cleanups.push(() => store.close(), () => qc.clear());
+    cleanups.push(
+      () => store.close(),
+      () => qc.clear(),
+    );
 
     const contactsFetch = vi.fn(async () => ['c1']);
     const jobsFetch = vi.fn(async () => ['job_1']);
@@ -1116,7 +1554,14 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
     contactsFetch.mockClear();
     jobsFetch.mockClear();
 
-    await store.putRecord({ app: 'contacts', entityType: 'contact', id: 'c1', tier: 'detail', data: { id: 'c1' }, seq: 40n });
+    await store.putRecord({
+      app: 'contacts',
+      entityType: 'contact',
+      id: 'c1',
+      tier: 'detail',
+      data: { id: 'c1' },
+      seq: 40n,
+    });
     await store.setSyncSeq(40n);
     const genBefore = store.getGeneration();
 
@@ -1204,7 +1649,12 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
       } as unknown as typeof import('./dispatcher');
     });
 
-    const proxy = createLazyWorkspaceEventDispatcher('usr_retry', qc, { current: undefined }, loader);
+    const proxy = createLazyWorkspaceEventDispatcher(
+      'usr_retry',
+      qc,
+      { current: undefined },
+      loader,
+    );
     cleanups.push(() => proxy.stop());
 
     proxy.start();
@@ -1239,7 +1689,10 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
       defaultQueryStaleTime({ queryKey: ['settings', 'preferences', userID], state: {} as never }),
     ).toBe(DELTA_SYNCED_STALE_TIME_MS);
     expect(
-      defaultQueryStaleTime({ queryKey: [...mailIdentitiesKey(userID), 'acc_1'], state: {} as never }),
+      defaultQueryStaleTime({
+        queryKey: [...mailIdentitiesKey(userID), 'acc_1'],
+        state: {} as never,
+      }),
     ).toBe(DELTA_SYNCED_STALE_TIME_MS);
 
     // 2. Live mail_identity change invalidates the real ['mail-identities', userID, ...] query key.
@@ -1281,7 +1734,9 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
       [{ seq: 11n, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_new', op: 'upsert' }],
       { userID, queryClient: qc, store: null, isLeader: true },
     );
-    expect(qc.getQueryCache().find({ queryKey: listKey, exact: true })?.state.isInvalidated).toBe(true);
+    expect(qc.getQueryCache().find({ queryKey: listKey, exact: true })?.state.isInvalidated).toBe(
+      true,
+    );
 
     // Subsequent live delete patches tsk_a out in place without clearing isInvalidated.
     await applySurgicalChangesBatch(
@@ -1299,7 +1754,10 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
     const qc = createWebQueryClient();
     const store = createUserCacheStore({ userID, indexedDB: createFakeIndexedDB().factory });
     await store.open();
-    cleanups.push(() => qc.clear(), () => store.close());
+    cleanups.push(
+      () => qc.clear(),
+      () => store.close(),
+    );
 
     const listKey = ['tasks', userID, 'list'] as const;
     const listHash = JSON.stringify(listKey);
@@ -1346,13 +1804,24 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
     expect(scratchFetch).toHaveBeenCalledTimes(1);
 
     const res = await applySurgicalChangesBatch(
-      [{ seq: 20n, pillar: 'notes', resource_type: 'scratchpad', resource_id: 'scratchpad', op: 'upsert' }],
+      [
+        {
+          seq: 20n,
+          pillar: 'notes',
+          resource_type: 'scratchpad',
+          resource_id: 'scratchpad',
+          op: 'upsert',
+        },
+      ],
       { userID, queryClient: qc, store: null, isLeader: true },
     );
     await flushMicrotasks();
 
     expect(scratchFetch).toHaveBeenCalledTimes(2);
-    expect(res.sideEffects.noteRefreshSignals).toContainEqual({ itemID: 'scratchpad', reconnect: false });
+    expect(res.sideEffects.noteRefreshSignals).toContainEqual({
+      itemID: 'scratchpad',
+      reconnect: false,
+    });
   });
 
   it('evicts stale Mail View list snapshots from IndexedDB on live mail_view upserts while /mail is unmounted', async () => {
@@ -1361,9 +1830,22 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
     const store = createUserCacheStore({ userID, indexedDB: createFakeIndexedDB().factory });
     await store.open();
     const transport = createFakeStreamTransport();
-    cleanups.push(() => qc.clear(), () => store.close());
+    cleanups.push(
+      () => qc.clear(),
+      () => store.close(),
+    );
 
-    const purchasesKey = ['mail', userID, 'views', 'conversations', 'purchases', '', '', '', ''] as const;
+    const purchasesKey = [
+      'mail',
+      userID,
+      'views',
+      'conversations',
+      'purchases',
+      '',
+      '',
+      '',
+      '',
+    ] as const;
     const purchasesHash = hashKey(purchasesKey);
     await store.putSnapshot({
       queryHash: purchasesHash,
@@ -1392,13 +1874,17 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
     await flushMicrotasks();
 
     // Live mail_view upsert arrives while /mail is unmounted (e.g. Reset Purchases learning in Settings).
-    conn.emit('item.changed', {
-      pillar: 'mail',
-      resource_type: 'mail_view',
-      resource_id: 'purchases',
-      op: 'upsert',
-      seq: 11,
-    }, '11');
+    conn.emit(
+      'item.changed',
+      {
+        pillar: 'mail',
+        resource_type: 'mail_view',
+        resource_id: 'purchases',
+        op: 'upsert',
+        seq: 11,
+      },
+      '11',
+    );
     await flushMicrotasks(20);
 
     const remaining = await store.listSnapshots('mail');
@@ -1411,7 +1897,10 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
     const qc = createWebQueryClient();
     const store = createUserCacheStore({ userID, indexedDB: createFakeIndexedDB().factory });
     await store.open();
-    cleanups.push(() => qc.clear(), () => store.close());
+    cleanups.push(
+      () => qc.clear(),
+      () => store.close(),
+    );
 
     const calendarsKey = ['calendar', userID, 'calendars'] as const;
     const calendarsHash = hashKey(calendarsKey);
@@ -1426,7 +1915,15 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
     });
 
     await applySurgicalChangesBatch(
-      [{ seq: 12n, pillar: 'calendar', resource_type: 'calendar', resource_id: 'cal_1', op: 'upsert' }],
+      [
+        {
+          seq: 12n,
+          pillar: 'calendar',
+          resource_type: 'calendar',
+          resource_id: 'cal_1',
+          op: 'upsert',
+        },
+      ],
       { userID, queryClient: qc, store, isLeader: true },
       { syncSeq: 12n, advanceSyncSeq: true },
     );
@@ -1436,4 +1933,3 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
     expect(await store.getSyncSeq()).toBe(12n);
   });
 });
-

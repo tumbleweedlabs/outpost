@@ -7,7 +7,8 @@ const dayMinutes = 1440;
 const slotMinutes = 15;
 const clamp = (minutes: number, min: number, max: number) => Math.max(min, Math.min(max, minutes));
 const snap = (minutes: number) => Math.round(minutes / slotMinutes) * slotMinutes;
-const floorSlot = (minutes: number) => clamp(Math.floor(minutes / slotMinutes) * slotMinutes, 0, dayMinutes - slotMinutes);
+const floorSlot = (minutes: number) =>
+  clamp(Math.floor(minutes / slotMinutes) * slotMinutes, 0, dayMinutes - slotMinutes);
 // On a touch screen a tap on an empty slot does nothing, so scrolling and
 // stray taps never create; holding a finger still on it does.
 const longPressDelay = 500;
@@ -43,12 +44,18 @@ function gridPosition(target: Element, clientY: number): Position | undefined {
   const day = column?.dataset.calendarDay;
   if (!column || !day) return;
   const { top, height } = column.getBoundingClientRect();
-  return { day, minute: clamp((clientY - top) / height * dayMinutes, 0, dayMinutes) };
+  return { day, minute: clamp(((clientY - top) / height) * dayMinutes, 0, dayMinutes) };
 }
 
-function headerDayAtPointer(container: Element, target: Element, clientX: number): string | undefined {
+function headerDayAtPointer(
+  container: Element,
+  target: Element,
+  clientX: number,
+): string | undefined {
   if (!target.closest('.calendar-time-header')) return;
-  const columns = Array.from(container.querySelectorAll<HTMLElement>('.calendar-time-column[data-calendar-day]'));
+  const columns = Array.from(
+    container.querySelectorAll<HTMLElement>('.calendar-time-column[data-calendar-day]'),
+  );
   for (let index = 0; index < columns.length; index++) {
     const column = columns[index]!;
     const rect = column.getBoundingClientRect();
@@ -88,9 +95,14 @@ export function proposedTaskSnooze(
       changed,
     };
   }
-  const nextMinute = origin.kind === 'timed' && !item.allDay
-    ? clamp(snap(wallMinutes(item.start) + (target.minute - origin.minute)), 0, dayMinutes - slotMinutes)
-    : clamp(snap(target.minute), 0, dayMinutes - slotMinutes);
+  const nextMinute =
+    origin.kind === 'timed' && !item.allDay
+      ? clamp(
+          snap(wallMinutes(item.start) + (target.minute - origin.minute)),
+          0,
+          dayMinutes - slotMinutes,
+        )
+      : clamp(snap(target.minute), 0, dayMinutes - slotMinutes);
   const dueTime = formatHHMM(nextMinute);
   const changed = target.day !== item.task.due_date || dueTime !== (item.task.due_time ?? '');
   return {
@@ -108,12 +120,21 @@ export function proposedTaskSnooze(
   };
 }
 
-function proposedEventTime(action: ItemDrag | { kind: 'create' }, origin: Position, position: Position): TimeGridPreview {
+function proposedEventTime(
+  action: ItemDrag | { kind: 'create' },
+  origin: Position,
+  position: Position,
+): TimeGridPreview {
   if (action.kind === 'create') {
     // An empty-slot selection belongs to its starting day.
     const from = floorSlot(origin.minute);
     const to = floorSlot(position.minute);
-    return { kind: 'timed', day: origin.day, start: Math.min(from, to), end: Math.max(from, to) + slotMinutes };
+    return {
+      kind: 'timed',
+      day: origin.day,
+      start: Math.min(from, to),
+      end: Math.max(from, to) + slotMinutes,
+    };
   }
   const { item } = action;
   const start = wallMinutes(item.start);
@@ -122,13 +143,31 @@ function proposedEventTime(action: ItemDrag | { kind: 'create' }, origin: Positi
   const color = item.calendar.color;
   if (action.kind === 'resize') {
     const minimum = Math.min(dayMinutes, (Math.floor(start / slotMinutes) + 1) * slotMinutes);
-    return { kind: 'timed', day: origin.day, start, end: clamp(snap(end + offset), minimum, dayMinutes), color };
+    return {
+      kind: 'timed',
+      day: origin.day,
+      start,
+      end: clamp(snap(end + offset), minimum, dayMinutes),
+      color,
+    };
   }
   const next = clamp(snap(start + offset), 0, dayMinutes - slotMinutes);
-  return { kind: 'timed', day: position.day, start: next, end: Math.min(dayMinutes, next + Math.max(slotMinutes, end - start)), color };
+  return {
+    kind: 'timed',
+    day: position.day,
+    start: next,
+    end: Math.min(dayMinutes, next + Math.max(slotMinutes, end - start)),
+    color,
+  };
 }
 
-export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange, onSnoozeTask }: {
+export function useTimeGridDrag({
+  enabled,
+  canCreate,
+  onCreate,
+  onChange,
+  onSnoozeTask,
+}: {
   enabled: boolean;
   canCreate: boolean;
   onCreate: (timing: GridCreateTime) => void;
@@ -176,7 +215,8 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange, onSnoo
   }, []);
 
   function start(event: PointerEvent<HTMLElement>, action: Drag['action']) {
-    if (!enabled || active.current || !event.isPrimary || event.button !== 0 || event.ctrlKey) return;
+    if (!enabled || active.current || !event.isPrimary || event.button !== 0 || event.ctrlKey)
+      return;
     if (event.pointerType === 'touch') {
       if (action.kind !== 'create' || !canCreate || event.target !== event.currentTarget) return;
       const slot = gridPosition(event.currentTarget, event.clientY);
@@ -206,7 +246,14 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange, onSnoo
       if (slot) origin = { kind: 'timed', day: slot.day, minute: slot.minute };
     }
     if (!origin) return;
-    active.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, origin, action, moved: false };
+    active.current = {
+      pointer: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      origin,
+      action,
+      moved: false,
+    };
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
@@ -220,7 +267,10 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange, onSnoo
     }
     const timed = gridPosition(target, event.clientY);
     if (timed) {
-      return { drag, position: { kind: 'timed', day: timed.day, minute: timed.minute } as DragPosition };
+      return {
+        drag,
+        position: { kind: 'timed', day: timed.day, minute: timed.minute } as DragPosition,
+      };
     }
     if (drag.action.kind === 'snooze') {
       const day = headerDayAtPointer(event.currentTarget, target, event.clientX);
@@ -232,7 +282,8 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange, onSnoo
   }
 
   return {
-    preview, start,
+    preview,
+    start,
     handlers: {
       onPointerDownCapture(event: PointerEvent<HTMLElement>) {
         if (event.isPrimary && event.button === 0 && !active.current) {
@@ -242,7 +293,11 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange, onSnoo
       },
       onPointerMove(event: PointerEvent<HTMLElement>) {
         const held = press.current;
-        if (held?.pointer === event.pointerId && Math.hypot(event.clientX - held.x, event.clientY - held.y) > longPressSlop) endPress();
+        if (
+          held?.pointer === event.pointerId &&
+          Math.hypot(event.clientX - held.x, event.clientY - held.y) > longPressSlop
+        )
+          endPress();
         const current = update(event);
         if (!current?.drag.moved) return;
         const { drag, position } = current;
@@ -267,12 +322,14 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange, onSnoo
         finish(drag.moved || !position || action.kind === 'create');
         if (!position) return;
         if (!drag.moved) {
-          if (action.kind === 'create' && canCreate) onCreate({ start: wallTime(drag.origin.day, floorSlot(drag.origin.minute)) });
+          if (action.kind === 'create' && canCreate)
+            onCreate({ start: wallTime(drag.origin.day, floorSlot(drag.origin.minute)) });
           return;
         }
         if (action.kind === 'snooze') {
           const proposal = proposedTaskSnooze(action.item, drag.origin, position);
-          if (proposal.changed) onSnoozeTask?.(action.item.task, proposal.dueDate, proposal.dueTime);
+          if (proposal.changed)
+            onSnoozeTask?.(action.item.task, proposal.dueDate, proposal.dueTime);
           return;
         }
         if (position.kind !== 'timed') return;
@@ -283,7 +340,12 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange, onSnoo
           if (canCreate) onCreate({ start: wallTime(day, nextStart), end: wallTime(day, nextEnd) });
         } else if (action.kind === 'move') {
           const target = wallTime(day, nextStart);
-          if (target !== action.item.start) onChange(action.item, { kind: 'move', start: target, newDay: day !== action.item.firstDay });
+          if (target !== action.item.start)
+            onChange(action.item, {
+              kind: 'move',
+              start: target,
+              newDay: day !== action.item.firstDay,
+            });
         } else {
           const target = wallTime(day, nextEnd);
           if (target !== action.item.end) onChange(action.item, { kind: 'resize', end: target });
@@ -331,7 +393,10 @@ type MonthTaskDrag = {
  * Resolves the Month day cell underneath a hit stack (from `document.elementsFromPoint`),
  * looking through spanning overlay bars to find the `.calendar-month-day[data-calendar-day]` target.
  */
-export function findMonthDropDay(container: Element, elements: readonly Element[]): string | undefined {
+export function findMonthDropDay(
+  container: Element,
+  elements: readonly Element[],
+): string | undefined {
   for (const target of elements) {
     if (!container.contains(target)) continue;
     const cell = target.closest<HTMLElement>('.calendar-month-day[data-calendar-day]');
@@ -341,7 +406,10 @@ export function findMonthDropDay(container: Element, elements: readonly Element[
 }
 
 /** Pointer drag controller for snoozing Task chips between day cells in Month view. */
-export function useMonthTaskDrag({ enabled, onSnoozeTask }: {
+export function useMonthTaskDrag({
+  enabled,
+  onSnoozeTask,
+}: {
   enabled: boolean;
   onSnoozeTask?: (task: CalendarTask, dueDate: string, dueTime?: string) => void;
 }) {
@@ -374,8 +442,22 @@ export function useMonthTaskDrag({ enabled, onSnoozeTask }: {
   }, []);
 
   function start(event: PointerEvent<HTMLElement>, item: ScheduledTask) {
-    if (!enabled || active.current || !event.isPrimary || event.button !== 0 || event.ctrlKey || event.pointerType === 'touch') return;
-    active.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, item, moved: false };
+    if (
+      !enabled ||
+      active.current ||
+      !event.isPrimary ||
+      event.button !== 0 ||
+      event.ctrlKey ||
+      event.pointerType === 'touch'
+    )
+      return;
+    active.current = {
+      pointer: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      item,
+      moved: false,
+    };
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
@@ -384,9 +466,12 @@ export function useMonthTaskDrag({ enabled, onSnoozeTask }: {
     if (!drag || event.pointerId !== drag.pointer) return;
     drag.moved ||= Math.hypot(event.clientX - drag.x, event.clientY - drag.y) >= 4;
     if (!enabled) return { drag, day: undefined };
-    const hitElements = typeof document.elementsFromPoint === 'function'
-      ? document.elementsFromPoint(event.clientX, event.clientY)
-      : [document.elementFromPoint(event.clientX, event.clientY)].filter((el): el is Element => el !== null);
+    const hitElements =
+      typeof document.elementsFromPoint === 'function'
+        ? document.elementsFromPoint(event.clientX, event.clientY)
+        : [document.elementFromPoint(event.clientX, event.clientY)].filter(
+            (el): el is Element => el !== null,
+          );
     return { drag, day: findMonthDropDay(event.currentTarget, hitElements) };
   }
 
@@ -402,7 +487,9 @@ export function useMonthTaskDrag({ enabled, onSnoozeTask }: {
       onPointerMove(event: PointerEvent<HTMLElement>) {
         const current = resolveDay(event);
         if (!current?.drag.moved) return;
-        setDropDay(current.day && current.day !== current.drag.item.task.due_date ? current.day : undefined);
+        setDropDay(
+          current.day && current.day !== current.drag.item.task.due_date ? current.day : undefined,
+        );
       },
       onPointerUp(event: PointerEvent<HTMLElement>) {
         const current = resolveDay(event);

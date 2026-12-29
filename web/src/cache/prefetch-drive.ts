@@ -22,33 +22,59 @@ const DRIVE_RECURSIVE_MAX_PAGES = 100;
 
 export const driveRootListingQueryKey = (userID: string, showHidden: boolean) =>
   ['drive', userID, null, false, { sort: 'name', order: 'asc', show_hidden: showHidden }] as const;
-export const driveFolderTreeBranchQueryKey = (userID: string, folderID: string, showHidden: boolean) =>
-  ['drive', userID, folderID, true, { sort: 'name', order: 'asc', show_hidden: showHidden }] as const;
+export const driveFolderTreeBranchQueryKey = (
+  userID: string,
+  folderID: string,
+  showHidden: boolean,
+) =>
+  [
+    'drive',
+    userID,
+    folderID,
+    true,
+    { sort: 'name', order: 'asc', show_hidden: showHidden },
+  ] as const;
 export const driveRecursiveMarkerQueryKey = (userID: string, showHidden: boolean) =>
   ['drive', userID, 'list', 'recursive-tree', showHidden] as const;
 export const driveRecentListingQueryKey = (userID: string, showHidden: boolean) =>
-  ['drive', userID, null, false, { view: 'recent', sort: 'modified', order: 'desc', show_hidden: showHidden }] as const;
+  [
+    'drive',
+    userID,
+    null,
+    false,
+    { view: 'recent', sort: 'modified', order: 'desc', show_hidden: showHidden },
+  ] as const;
 export const driveStarredListingQueryKey = (userID: string, showHidden: boolean) =>
-  ['drive', userID, null, false, { view: 'starred', sort: 'name', order: 'asc', show_hidden: showHidden }] as const;
+  [
+    'drive',
+    userID,
+    null,
+    false,
+    { view: 'starred', sort: 'name', order: 'asc', show_hidden: showHidden },
+  ] as const;
 export const driveTagsCountQueryKey = (userID: string) =>
   ['drive', userID, 'tags', 'count', null] as const;
 export const driveThumbnailQueryKey = (
   userID: string,
   item: Pick<DriveItem, 'id' | 'hidden' | 'modified_at' | 'size_bytes'>,
-) => ['drive', 'thumbnail', userID, item.id, item.hidden, item.modified_at, item.size_bytes] as const;
+) =>
+  ['drive', 'thumbnail', userID, item.id, item.hidden, item.modified_at, item.size_bytes] as const;
 
 function driveItemSearchText(item: DriveItem): string {
   return [item.name, item.path, ...(item.tags ?? [])].filter(Boolean).join(' ').trim();
 }
 
-const THUMBNAIL_EXT_RE = /\.(?:jpe?g|png|gif|webp|avif|bmp|heic|heif|tiff?|pdf|mp4|m4v|mov|webm|mkv)$/i;
+const THUMBNAIL_EXT_RE =
+  /\.(?:jpe?g|png|gif|webp|avif|bmp|heic|heif|tiff?|pdf|mp4|m4v|mov|webm|mkv)$/i;
 
 /**
  * Returns true for file items likely to have a lightweight generated thumbnail
  * (raster images, video posters, PDF covers), skipping plain text/Markdown/code
  * and never requesting full file bytes.
  */
-export function isThumbnailEligibleDriveItem(item: Pick<DriveItem, 'kind' | 'mime_type' | 'name'>): boolean {
+export function isThumbnailEligibleDriveItem(
+  item: Pick<DriveItem, 'kind' | 'mime_type' | 'name'>,
+): boolean {
   if (item.kind !== 'file') return false;
   const mime = item.mime_type?.toLowerCase() ?? '';
   if (mime) {
@@ -134,8 +160,8 @@ export function createDriveWarmupTasks(): WarmupTask[] {
         }
 
         while (
-          (!recursiveProgress.started || recursiveProgress.cursor)
-          && recursiveProgress.pageCount < DRIVE_RECURSIVE_MAX_PAGES
+          (!recursiveProgress.started || recursiveProgress.cursor) &&
+          recursiveProgress.pageCount < DRIVE_RECURSIVE_MAX_PAGES
         ) {
           throwIfAborted(ctx.signal);
           const pageCursor = recursiveProgress.cursor;
@@ -153,7 +179,10 @@ export function createDriveWarmupTasks(): WarmupTask[] {
             });
             const data = requireData(res);
             const seq = parseLatestSeq(res.response.headers.get('X-Outpost-Latest-Seq'));
-            if (seq !== undefined && (recursiveProgress.maxSeq === undefined || seq > recursiveProgress.maxSeq)) {
+            if (
+              seq !== undefined &&
+              (recursiveProgress.maxSeq === undefined || seq > recursiveProgress.maxSeq)
+            ) {
               recursiveProgress.maxSeq = seq;
             }
             return data;

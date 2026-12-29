@@ -5,7 +5,12 @@ import { expect, openUserMenu, post, test } from './instance';
 test.describe('over HTTPS', () => {
   test.use({ httpsProxy: true, ignoreHTTPSErrors: true });
 
-  test('Admin verifies to download the key and confirms backup separately', async ({ page, context, origin, dataDir }) => {
+  test('Admin verifies to download the key and confirms backup separately', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     const password = 'outpost smoke admin password';
     await post(context, origin, '/auth/setup', { email: 'admin@example.test', password });
     await page.goto('/admin');
@@ -18,14 +23,19 @@ test.describe('over HTTPS', () => {
     await downloadButton.click();
 
     const prompt = page.getByRole('dialog', { name: 'Verify your identity' });
-    await expect(prompt.getByText('Verify your identity to download the Master Key.')).toBeVisible();
+    await expect(
+      prompt.getByText('Verify your identity to download the Master Key.'),
+    ).toBeVisible();
     await prompt.getByLabel('Current password').fill(password);
     const downloading = page.waitForEvent('download');
     await prompt.getByRole('button', { name: 'Verify and continue' }).click();
     const download = await downloading;
     expect(download.suggestedFilename()).toBe('master.key');
     const key = await readFile(join(dataDir, 'master.key'));
-    expect((await readFile((await download.path())!)).equals(key), 'download matches the generated key file').toBe(true);
+    expect(
+      (await readFile((await download.path())!)).equals(key),
+      'download matches the generated key file',
+    ).toBe(true);
     await expect(details).toBeVisible();
     await expect(notice).toBeVisible();
 
@@ -38,7 +48,12 @@ test.describe('over HTTPS', () => {
   });
 });
 
-test('the Master Key reminder is one short line on phone, with the details one tap away', async ({ page, context, origin, dataDir }) => {
+test('the Master Key reminder is one short line on phone, with the details one tap away', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const password = 'outpost smoke admin password';
   await page.setViewportSize({ width: 390, height: 844 });
   await post(context, origin, '/auth/setup', { email: 'admin@example.test', password });
@@ -56,7 +71,9 @@ test('the Master Key reminder is one short line on phone, with the details one t
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
   await details.getByRole('button', { name: 'Copy key file path' }).click();
   await expect(details.getByRole('status')).toHaveText('Copied.');
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(join(dataDir, 'master.key'));
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    join(dataDir, 'master.key'),
+  );
   await page.keyboard.press('Escape');
   await expect(details).toHaveCount(0);
   await expect(open).toBeFocused();

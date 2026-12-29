@@ -33,7 +33,12 @@ export function AppearanceSettings({ userID }: { userID: string }) {
   const surfacePhoneNoteID = useId();
 
   return (
-    <section id="appearance" className="settings-group appearance-settings" data-testid="appearance-settings" aria-labelledby="appearance-title">
+    <section
+      id="appearance"
+      className="settings-group appearance-settings"
+      data-testid="appearance-settings"
+      aria-labelledby="appearance-title"
+    >
       <h2 id="appearance-title">Appearance</h2>
 
       <div id="appearance-sync" data-testid="appearance-sync">
@@ -58,9 +63,15 @@ export function AppearanceSettings({ userID }: { userID: string }) {
         <div className="segmented">
           {modes.map(({ value, label, icon: Icon }) => (
             <label key={value}>
-              <input type="radio" name="appearance-mode" value={value} checked={chosen.mode === value}
-                onChange={() => pick({ mode: value })} />
-              <Icon size={15} aria-hidden="true" />{label}
+              <input
+                type="radio"
+                name="appearance-mode"
+                value={value}
+                checked={chosen.mode === value}
+                onChange={() => pick({ mode: value })}
+              />
+              <Icon size={15} aria-hidden="true" />
+              {label}
             </label>
           ))}
         </div>
@@ -71,10 +82,17 @@ export function AppearanceSettings({ userID }: { userID: string }) {
         <div className="swatch-grid">
           {Object.entries(themeNames).map(([value, label]) => (
             <label key={value} className="swatch">
-              <input type="radio" name="appearance-theme" value={value} checked={chosen.theme === value}
-                onChange={() => pick({ theme: value as Appearance['theme'] })} />
+              <input
+                type="radio"
+                name="appearance-theme"
+                value={value}
+                checked={chosen.theme === value}
+                onChange={() => pick({ theme: value as Appearance['theme'] })}
+              />
               <span className="palette-preview" data-palette-preview={value} aria-hidden="true">
-                <span /><span /><span />
+                <span />
+                <span />
+                <span />
               </span>
               <span className="swatch-label">{label}</span>
             </label>
@@ -91,22 +109,41 @@ export function AppearanceSettings({ userID }: { userID: string }) {
         <div className="swatch-grid swatch-grid-wide">
           {surfaces.map(({ value, label, hint }) => (
             <label key={value} className="swatch">
-              <input type="radio" name="appearance-surface" value={value} checked={chosen.surface === value}
-                onChange={() => pick({ surface: value })} />
+              <input
+                type="radio"
+                name="appearance-surface"
+                value={value}
+                checked={chosen.surface === value}
+                onChange={() => pick({ surface: value })}
+              />
               <span className="surface-preview" data-surface-preview={value} aria-hidden="true">
-                <span className="surface-rail" /><span className="surface-main"><span /></span>
+                <span className="surface-rail" />
+                <span className="surface-main">
+                  <span />
+                </span>
               </span>
-              <span className="swatch-label">{label}<small className="muted">{hint}</small></span>
+              <span className="swatch-label">
+                {label}
+                <small className="muted">{hint}</small>
+              </span>
             </label>
           ))}
         </div>
         {isPhone && (
-          <p id={surfacePhoneNoteID} className="appearance-surface-note" data-testid="appearance-surface-phone-note">
+          <p
+            id={surfacePhoneNoteID}
+            className="appearance-surface-note"
+            data-testid="appearance-surface-phone-note"
+          >
             Applies to web app viewed on tablet and desktop.
           </p>
         )}
       </fieldset>
-      {failed && <p role="alert" className="inline-error">{failed}</p>}
+      {failed && (
+        <p role="alert" className="inline-error">
+          {failed}
+        </p>
+      )}
     </section>
   );
 }

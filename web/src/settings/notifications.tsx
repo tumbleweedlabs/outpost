@@ -87,9 +87,15 @@ function usePreferencePatch(userID: string, onSaved: (key: string) => void) {
     mutationFn: async (body: PreferencesPatch) => {
       const current = client.getQueryData(preferencesQuery(userID).queryKey) ?? prefs;
       if (!current) return;
-      await savePreferences(client, userID, await apiClient.PATCH('/api/v1/me/preferences', {
-        body, params: { header: { 'If-Match': current.etag } },
-      }), 'Preferences changed in another session. Try again.');
+      await savePreferences(
+        client,
+        userID,
+        await apiClient.PATCH('/api/v1/me/preferences', {
+          body,
+          params: { header: { 'If-Match': current.etag } },
+        }),
+        'Preferences changed in another session. Try again.',
+      );
     },
   });
 }
@@ -181,7 +187,7 @@ export function NotificationSettings({ userID }: { userID: string }) {
   const { data: capabilities } = useCapabilities(userID);
   const pushDevices = useQuery(pushDevicesQuery(userID));
   const webPushEnabled =
-    pushDevices.data?.web_push_enabled ?? (capabilities?.features.web_push !== false);
+    pushDevices.data?.web_push_enabled ?? capabilities?.features.web_push !== false;
   const mobilePushEnabled =
     pushDevices.data?.mobile_push_enabled ?? capabilities?.features.mobile_push === true;
   const mobilePushRevoked = pushDevices.data?.mobile_push_revoked ?? false;
@@ -209,7 +215,11 @@ export function NotificationSettings({ userID }: { userID: string }) {
   return (
     <>
       {showWebPushDisabledNotice && (
-        <p className="muted notification-push-off-note" role="status" data-testid="web-push-disabled-notice">
+        <p
+          className="muted notification-push-off-note"
+          role="status"
+          data-testid="web-push-disabled-notice"
+        >
           {mobilePushEnabled
             ? 'Background browser notifications are turned off by your administrator. Browser notifications arrive only while an Outpost tab is open; mobile push notifications stay active on phones and tablets.'
             : 'Background browser notifications are turned off by your administrator. Browser notifications arrive only while an Outpost tab is open.'}
@@ -288,9 +298,13 @@ function DesktopNotificationSwitch({
         ? hasMobileCoverage
           ? 'On for your account (including phones and tablets), but this browser hasn’t allowed notifications yet.'
           : 'On for your account, but this browser hasn’t allowed it yet. Turn it on to allow it here.'
-        : enabled && permission === 'granted' && webPushEnabled && pushSupported && !currentBrowserSignedUp
+        : enabled &&
+            permission === 'granted' &&
+            webPushEnabled &&
+            pushSupported &&
+            !currentBrowserSignedUp
           ? 'On for your account while a tab is open, but this browser isn’t signed up for background notifications yet. Click “Sign up this browser” below.'
-          : pushError ?? undefined;
+          : (pushError ?? undefined);
   return (
     <SwitchRow
       label={label}
@@ -352,7 +366,10 @@ function CalendarNotificationSettings({
           saved={marks.count('calendar_desktop_notifications')}
           save={(on) => {
             setDraft(on);
-            change.mutate({ calendar_desktop_notifications: on }, { onSettled: () => setDraft(null) });
+            change.mutate(
+              { calendar_desktop_notifications: on },
+              { onSettled: () => setDraft(null) },
+            );
           }}
         />
       )}
@@ -387,7 +404,11 @@ function BadgeSettings({ userID }: { userID: string }) {
       <h2 id="badge-settings-title">Badges</h2>
       {isError && <p role="alert">Could not load badge settings.</p>}
       {prefs && (
-        <fieldset className="badge-style-choices" disabled={change.isPending} aria-describedby={badgeHelp}>
+        <fieldset
+          className="badge-style-choices"
+          disabled={change.isPending}
+          aria-describedby={badgeHelp}
+        >
           <legend>Badge style</legend>
           {/* Beside the legend, not in it, so the group's name stays the same. */}
           <SavedMark count={marks.count('badge_mode')} />
@@ -401,7 +422,10 @@ function BadgeSettings({ userID }: { userID: string }) {
                   checked={badgeMode === choice.value}
                   onChange={() => {
                     setDraft(choice.value);
-                    change.mutate({ badge_mode: choice.value }, { onSettled: () => setDraft(null) });
+                    change.mutate(
+                      { badge_mode: choice.value },
+                      { onSettled: () => setDraft(null) },
+                    );
                   }}
                 />
                 <span>{choice.label}</span>
@@ -409,7 +433,8 @@ function BadgeSettings({ userID }: { userID: string }) {
             ))}
           </div>
           <p id={badgeHelp} className="muted">
-            Applies to Mail and Tasks in the navigation rail, Mail Views and Follow-ups, and the Workbench button.
+            Applies to Mail and Tasks in the navigation rail, Mail Views and Follow-ups, and the
+            Workbench button.
           </p>
         </fieldset>
       )}

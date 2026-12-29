@@ -71,8 +71,8 @@ export function createTitleLocationController(options?: {
   };
 
   const isDismissed = (title: string, place: string): boolean =>
-    isTitleLocationDismissed(localDismissed, title, place)
-    || isTitleLocationDismissed(externalDismissed, title, place);
+    isTitleLocationDismissed(localDismissed, title, place) ||
+    isTitleLocationDismissed(externalDismissed, title, place);
 
   const cancelInFlight = () => {
     if (timer !== null) {
@@ -148,8 +148,9 @@ export function createTitleLocationController(options?: {
         abortController = controller;
         void extract({ title: trimmedTitle, calendarId: input.calendarId }, controller.signal)
           .then((res) => {
-            if (seq !== requestSeq || controller.signal.aborted || trimmedTitle !== currentTitle) return;
-            const place = res.matched ? res.location?.trim() ?? '' : '';
+            if (seq !== requestSeq || controller.signal.aborted || trimmedTitle !== currentTitle)
+              return;
+            const place = res.matched ? (res.location?.trim() ?? '') : '';
             if (place === '' || isDismissed(trimmedTitle, place)) {
               setSuggestion(null);
               return;

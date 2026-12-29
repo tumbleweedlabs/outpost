@@ -48,10 +48,26 @@ describe('Calendar reminder unit math and formatting', () => {
     expect(changeAlarmUnit(base, 'hours')).toEqual({ key: 1, value: '15', unit: 'hours' });
     expect(changeAlarmUnit(base, 'days')).toEqual({ key: 1, value: '15', unit: 'days' });
     expect(changeAlarmUnit(base, 'weeks')).toEqual({ key: 1, value: '4', unit: 'weeks' });
-    expect(changeAlarmUnit({ key: 1, value: '2', unit: 'days' }, 'weeks')).toEqual({ key: 1, value: '2', unit: 'weeks' });
-    expect(changeAlarmUnit({ key: 1, value: '60', unit: 'hours' }, 'days')).toEqual({ key: 1, value: '30', unit: 'days' });
-    expect(changeAlarmUnit({ key: 1, value: '1000', unit: 'minutes' }, 'hours')).toEqual({ key: 1, value: '720', unit: 'hours' });
-    expect(changeAlarmUnit({ key: 1, value: '', unit: 'minutes' }, 'weeks')).toEqual({ key: 1, value: '', unit: 'weeks' });
+    expect(changeAlarmUnit({ key: 1, value: '2', unit: 'days' }, 'weeks')).toEqual({
+      key: 1,
+      value: '2',
+      unit: 'weeks',
+    });
+    expect(changeAlarmUnit({ key: 1, value: '60', unit: 'hours' }, 'days')).toEqual({
+      key: 1,
+      value: '30',
+      unit: 'days',
+    });
+    expect(changeAlarmUnit({ key: 1, value: '1000', unit: 'minutes' }, 'hours')).toEqual({
+      key: 1,
+      value: '720',
+      unit: 'hours',
+    });
+    expect(changeAlarmUnit({ key: 1, value: '', unit: 'minutes' }, 'weeks')).toEqual({
+      key: 1,
+      value: '',
+      unit: 'weeks',
+    });
   });
 
   it('formats read-only reminder offsets in the cleanest unit', () => {

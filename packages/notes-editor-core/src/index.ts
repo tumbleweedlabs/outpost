@@ -75,11 +75,7 @@ export {
   type ScrollAnchor,
   type ScrollOffsets,
 } from './editor-position';
-export {
-  EDITOR_OVERLAY_SELECTOR,
-  editorProfile,
-  type EditorProfile,
-} from './editor-profile';
+export { EDITOR_OVERLAY_SELECTOR, editorProfile, type EditorProfile } from './editor-profile';
 export {
   appendLabelNodes,
   buildLabelNodes,
@@ -118,16 +114,8 @@ export {
   type BlockStyle,
   type InlineFormat,
 } from './format-commands';
-export {
-  frontmatterRange,
-  leadingHeading,
-  leadingHeadingRange,
-} from './frontmatter';
-export {
-  idleSourceDecorations,
-  revealSource,
-  selectionTouches,
-} from './idle-source';
+export { frontmatterRange, leadingHeading, leadingHeadingRange } from './frontmatter';
+export { idleSourceDecorations, revealSource, selectionTouches } from './idle-source';
 export {
   matchInlineTagAt,
   MAX_TAG_BYTES,
@@ -194,11 +182,7 @@ export {
   keepTriggerCompletionAlive,
   mobileSentenceCapitalization,
 } from './mobile-input';
-export {
-  concealedLineMarkers,
-  lineQuoteDepth,
-  type LineMarkerKind,
-} from './line-markers';
+export { concealedLineMarkers, lineQuoteDepth, type LineMarkerKind } from './line-markers';
 export { formatLinkUpdates, type LinkUpdateSummary } from './link-updates';
 export {
   indentListItem,
@@ -207,16 +191,8 @@ export {
   markdownReturnKeymap,
   outdentListItem,
 } from './list-editing';
-export {
-  handleListPaste,
-  listPaste,
-  transformListPaste,
-} from './list-paste';
-export {
-  decodeHtmlEntities,
-  parseLinkTitle,
-  unescapeMarkdown,
-} from './markdown-text';
+export { handleListPaste, listPaste, transformListPaste } from './list-paste';
+export { decodeHtmlEntities, parseLinkTitle, unescapeMarkdown } from './markdown-text';
 export {
   createNoteSession,
   type CreateNoteParams,
@@ -241,11 +217,7 @@ export {
   type RecoveryAction,
   type RecoveryAttempt,
 } from './note-session';
-export {
-  frontmatterEnd,
-  isWikiImageTarget,
-  obsidianSyntax,
-} from './obsidian-syntax';
+export { frontmatterEnd, isWikiImageTarget, obsidianSyntax } from './obsidian-syntax';
 export {
   clampEditorSelection,
   clampSelectionOffset,
@@ -260,20 +232,13 @@ export {
   type ResolvedInitialPosition,
   type ResolveInitialPositionOptions,
 } from './position-store';
-export {
-  notePreviewText,
-  notePreviewTokens,
-  previewTokensToText,
-} from './preview-text';
+export { notePreviewText, notePreviewTokens, previewTokensToText } from './preview-text';
 export {
   createEditorRevisionSync,
   type EditorRevisionSync,
   type ExternalRevisionPayload,
 } from './revision-sync';
-export {
-  searchHighlight,
-  searchTerms,
-} from './search-highlight';
+export { searchHighlight, searchTerms } from './search-highlight';
 export {
   formattingKeys,
   installToolbarNavigation,
@@ -304,10 +269,7 @@ export {
   TableWidget,
   TaskWidget,
 } from './styled-widgets';
-export {
-  TableCellItemLinkPicker,
-  type TableCellItemLinkHost,
-} from './table-cell-item-link';
+export { TableCellItemLinkPicker, type TableCellItemLinkHost } from './table-cell-item-link';
 export {
   hasFormattedInlinePreview,
   parseTableCellInline,

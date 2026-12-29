@@ -57,7 +57,9 @@
   .calendar-title-location-dismiss {
     @apply grid size-6 shrink-0 place-items-center rounded-full;
     color: var(--text-secondary);
-    transition: background-color 120ms ease, color 120ms ease;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
   }
 
   :root:is([data-surface="hybrid"], [data-surface="flat"]) .calendar-title-location-dismiss {

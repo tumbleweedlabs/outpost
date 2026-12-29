@@ -15,7 +15,13 @@ interface DraftsViewResponse {
   total_count: number;
 }
 
-async function createLocalDraft(page: Page, origin: string, accountID: string, subject: string, body = '<p>Draft body</p>') {
+async function createLocalDraft(
+  page: Page,
+  origin: string,
+  accountID: string,
+  subject: string,
+  body = '<p>Draft body</p>',
+) {
   const response = await page.request.post(`${origin}/api/v1/mail/drafts`, {
     headers: { Origin: origin },
     data: { account_id: accountID, subject, body_html: body },
@@ -203,7 +209,11 @@ test('closes open composer without saving when its draft is discarded or Drafts 
   // Track any unexpected 404 PUT /api/v1/mail/drafts/* from stale autosave after discard.
   const staleSaves: number[] = [];
   page.on('response', (res) => {
-    if (res.request().method() === 'PUT' && res.url().includes('/api/v1/mail/drafts/') && res.status() === 404) {
+    if (
+      res.request().method() === 'PUT' &&
+      res.url().includes('/api/v1/mail/drafts/') &&
+      res.status() === 404
+    ) {
       staleSaves.push(res.status());
     }
   });
@@ -253,7 +263,9 @@ test('closes open composer without saving when its draft is discarded or Drafts 
 
   // Empty Drafts in sidebar context menu is now disabled.
   await draftsFolderBtn.click({ button: 'right' });
-  await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Empty Drafts' })).toHaveAttribute('aria-disabled', 'true');
+  await expect(
+    page.getByRole('menu').getByRole('menuitem', { name: 'Empty Drafts' }),
+  ).toHaveAttribute('aria-disabled', 'true');
   await page.keyboard.press('Escape');
 
   expect(staleSaves).toEqual([]);
@@ -275,7 +287,11 @@ test.describe('touch multi-select on phone', () => {
 
     await page.goto('/mail');
     await page.getByTestId('mail-list-pane').getByRole('button', { name: 'Mailboxes' }).tap();
-    await page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' }).getByRole('button', { name: /^Drafts\b/u }).tap();
+    await page
+      .getByTestId('mail-sidebar')
+      .getByRole('navigation', { name: 'Unified views' })
+      .getByRole('button', { name: /^Drafts\b/u })
+      .tap();
 
     const draftsView = page.getByTestId('mail-drafts-view');
     const rows = draftsView.getByTestId('mail-draft-row');
@@ -290,7 +306,10 @@ test.describe('touch multi-select on phone', () => {
     const oneBox = (await rowOf('Touch draft one').getByRole('button').boundingBox())!;
     const onePoint = { x: oneBox.x + oneBox.width / 2, y: oneBox.y + oneBox.height / 2 };
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [onePoint] });
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: onePoint.x, y: onePoint.y - 40 }] });
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ x: onePoint.x, y: onePoint.y - 40 }],
+    });
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await expect(bulkBar).toHaveCount(0);
     await expect(rowOf('Touch draft one')).not.toHaveAttribute('data-selected', 'true');
@@ -394,7 +413,9 @@ test('renders halftone/italic draft row and top-of-reader draft card with Resume
   await expect(bumpedRow).toHaveAttribute('data-has-draft', 'true');
   await expect(listPane.locator('[data-has-draft="true"]')).toHaveCount(1);
   await expect(bumpedRow.locator('.mail-row-draft-indicator')).toContainText('Draft');
-  await expect(bumpedRow.locator('.mail-row-snippet')).toContainText('Flat mode phone draft reply.');
+  await expect(bumpedRow.locator('.mail-row-snippet')).toContainText(
+    'Flat mode phone draft reply.',
+  );
   await expect(async () => {
     const a = await bumpedRow.boundingBox();
     const b = await newerRow.boundingBox();
@@ -419,7 +440,9 @@ test('renders halftone/italic draft row and top-of-reader draft card with Resume
   await card.getByRole('button', { name: 'Resume editing', exact: true }).click();
   const inlineSheet = readingPane.getByTestId('compose-sheet');
   await expect(inlineSheet).toBeVisible();
-  await expect(inlineSheet.getByTestId('compose-body')).toContainText('Flat mode phone draft reply.');
+  await expect(inlineSheet.getByTestId('compose-body')).toContainText(
+    'Flat mode phone draft reply.',
+  );
   await expect(draftCards).toHaveCount(0);
 
   // Editing and closing updates both the card and the flat Inbox row snippet live.
@@ -488,7 +511,9 @@ test('auto-loads older drafts on scroll without a Show more button, and recovers
   await page.route(
     (url) => url.pathname === '/api/v1/mail/drafts/view' && url.searchParams.has('cursor'),
     async (route) => {
-      const cursor = route.request().url() ? new URL(route.request().url()).searchParams.get('cursor') : null;
+      const cursor = route.request().url()
+        ? new URL(route.request().url()).searchParams.get('cursor')
+        : null;
       if (page3Cursor === null) {
         const response = await route.fetch();
         const json = (await response.json()) as { next_cursor?: string | null };
@@ -558,7 +583,9 @@ test('Delete and Backspace in Mail Drafts discard once without double-firing or 
 
   await page.goto('/mail');
   const listPane = page.getByTestId('mail-list-pane');
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Inbox message stays safe' })).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Inbox message stays safe' }),
+  ).toBeVisible();
   await listPane.locator('.mail-message-row', { hasText: 'Inbox message stays safe' }).click();
 
   const unifiedNav = page.getByRole('navigation', { name: 'Unified views' });
@@ -599,7 +626,15 @@ test('Delete and Backspace in Mail Drafts discard once without double-firing or 
   // Held/repeated Delete and Backspace key events are ignored.
   await page.evaluate(() => {
     for (const key of ['Delete', 'Backspace']) {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, repeat: true, bubbles: true, cancelable: true }));
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key,
+          code: key,
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
     }
   });
   await expect(rows).toHaveCount(1);
@@ -608,7 +643,9 @@ test('Delete and Backspace in Mail Drafts discard once without double-firing or 
 
   // Inbox message remains completely untouched.
   await unifiedNav.getByRole('button', { name: /^All Inboxes\b/u }).click();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Inbox message stays safe' })).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Inbox message stays safe' }),
+  ).toBeVisible();
 });
 
 test.describe('phone full-screen Compose with auto-save draft on Back', () => {
@@ -641,7 +678,9 @@ test.describe('phone full-screen Compose with auto-save draft on Back', () => {
     });
     expect(styles.boxShadow).toBe('none');
     expect(styles.borderRadius).toBe('0px');
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
 
     // Top bar holds Back arrow, title, and primary Send; desktop window controls are omitted; Discard stays available.
     const header = sheet.locator('.compose-header');
@@ -718,14 +757,18 @@ test.describe('phone full-screen Compose with auto-save draft on Back', () => {
 
     await expect(sheet).toHaveCount(0);
     await expect(page).toHaveURL(/\/mail/);
-    const savedToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Draft saved' });
+    const savedToast = page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Draft saved' });
     await expect(savedToast).toBeVisible();
     await expect(savedToast.getByRole('button', { name: 'Open', exact: true })).toBeVisible();
 
     // Tapping Open reopens that exact saved draft.
     await savedToast.getByRole('button', { name: 'Open', exact: true }).click();
     await expect(sheet).toBeVisible();
-    await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Phone back-arrow draft');
+    await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue(
+      'Phone back-arrow draft',
+    );
     await expect(sheet.getByTestId('compose-body')).toContainText('First phone draft line.');
 
     // Edit and leave an uncommitted recipient in To, then trigger browser/Android Back (page.goBack()).
@@ -735,12 +778,16 @@ test.describe('phone full-screen Compose with auto-save draft on Back', () => {
 
     await expect(sheet).toHaveCount(0);
     await expect(page).toHaveURL(/\/mail/);
-    const historyToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Draft saved' });
+    const historyToast = page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Draft saved' });
     await expect(historyToast).toBeVisible();
     await historyToast.getByRole('button', { name: 'Open', exact: true }).click();
 
     await expect(sheet).toBeVisible();
-    await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Phone history-back draft');
+    await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue(
+      'Phone history-back draft',
+    );
     await expect(sheet.locator('.compose-chip')).toContainText('samira@studio.example');
   });
 
@@ -751,8 +798,20 @@ test.describe('phone full-screen Compose with auto-save draft on Back', () => {
     fakeMail,
   }) => {
     const account = await connectSendingAccount(context, origin, fakeMail);
-    const directDraft = await createLocalDraft(page, origin, account.id, 'Direct phone draft', '<p>Started elsewhere</p>');
-    const directDraft2 = await createLocalDraft(page, origin, account.id, 'Direct back-arrow draft', '<p>Second draft</p>');
+    const directDraft = await createLocalDraft(
+      page,
+      origin,
+      account.id,
+      'Direct phone draft',
+      '<p>Started elsewhere</p>',
+    );
+    const directDraft2 = await createLocalDraft(
+      page,
+      origin,
+      account.id,
+      'Direct back-arrow draft',
+      '<p>Second draft</p>',
+    );
 
     // 1a. Visit /drive first, then direct /compose/$draftId on phone: Back saves & replaces /compose/$draftId with /mail,
     // and pressing Back a second time returns to /drive instead of looping back into /compose/$draftId.
@@ -772,7 +831,9 @@ test.describe('phone full-screen Compose with auto-save draft on Back', () => {
 
     await expect(page).toHaveURL(/\/mail/);
     await expect(sheet).toHaveCount(0);
-    const directToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Draft saved' });
+    const directToast = page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Draft saved' });
     await expect(directToast).toBeVisible();
 
     // Pressing Back again must leave /mail to /drive and NEVER reopen /compose/$draftId.
@@ -789,11 +850,15 @@ test.describe('phone full-screen Compose with auto-save draft on Back', () => {
 
     await expect(page).toHaveURL(/\/mail/);
     await expect(sheet).toHaveCount(0);
-    const arrowToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Draft saved' });
+    const arrowToast = page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Draft saved' });
     await expect(arrowToast).toBeVisible();
     await arrowToast.getByRole('button', { name: 'Open', exact: true }).click();
     await expect(sheet).toBeVisible();
-    await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Direct back-arrow updated');
+    await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue(
+      'Direct back-arrow updated',
+    );
     await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
     await expect(sheet).toHaveCount(0);
 
@@ -812,7 +877,9 @@ test.describe('phone full-screen Compose with auto-save draft on Back', () => {
     await page.goBack();
     await expect(sheet).toHaveCount(0);
     await expect(page).toHaveURL(/\/mail$/);
-    const mailtoToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Draft saved' });
+    const mailtoToast = page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Draft saved' });
     await expect(mailtoToast).toBeVisible();
     await mailtoToast.getByRole('button', { name: 'Open', exact: true }).click();
     await expect(sheet).toBeVisible();
@@ -855,10 +922,14 @@ test.describe('landscape touch phone full-screen Compose', () => {
 
     await page.goBack();
     await expect(sheet).toHaveCount(0);
-    const toast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Draft saved' });
+    const toast = page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Draft saved' });
     await expect(toast).toBeVisible();
     await toast.getByRole('button', { name: 'Open', exact: true }).click();
     await expect(sheet).toBeVisible();
-    await expect(sheet.getByTestId('compose-body')).toContainText('Written comfortably on a sideways phone.');
+    await expect(sheet.getByTestId('compose-body')).toContainText(
+      'Written comfortably on a sideways phone.',
+    );
   });
 });

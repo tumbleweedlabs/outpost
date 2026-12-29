@@ -67,8 +67,12 @@ export function buildMailCalendarSeed(
   const timezone = start && !allDay ? suggestion?.timezone?.trim() || undefined : undefined;
   const url = suggestion?.url?.trim() || undefined;
   const location = suggestion?.location?.trim() || undefined;
-  const locationSuggestion = !location ? suggestion?.location_suggestion?.trim() || undefined : undefined;
-  const inferred = Boolean(suggestion?.inferred && (start || url || location || locationSuggestion));
+  const locationSuggestion = !location
+    ? suggestion?.location_suggestion?.trim() || undefined
+    : undefined;
+  const inferred = Boolean(
+    suggestion?.inferred && (start || url || location || locationSuggestion),
+  );
 
   const suggestionFields: Partial<CreateActionSeed> = {
     ...(start ? { start } : {}),
@@ -119,12 +123,15 @@ export function runAddMailToCalendar(
   const messageID = message.id?.trim();
   if (!messageID) {
     activeRequestController = null;
-    useCreateRegistry.getState().queuePendingCreate('calendar.newEvent', buildMailCalendarSeed(message));
+    useCreateRegistry
+      .getState()
+      .queuePendingCreate('calendar.newEvent', buildMailCalendarSeed(message));
     void navigate({ to: '/calendar' });
     return;
   }
 
-  const startedInMail = window.location.pathname === '/mail' || window.location.pathname.startsWith('/mail/');
+  const startedInMail =
+    window.location.pathname === '/mail' || window.location.pathname.startsWith('/mail/');
   const controller = new AbortController();
   activeRequestController = controller;
   let timedOut = false;
@@ -184,7 +191,10 @@ export function runAddMailToCalendar(
       return;
     }
     // If the user already navigated away from Mail while waiting, do not hijack them back to Calendar.
-    if (startedInMail && !(window.location.pathname === '/mail' || window.location.pathname.startsWith('/mail/'))) {
+    if (
+      startedInMail &&
+      !(window.location.pathname === '/mail' || window.location.pathname.startsWith('/mail/'))
+    ) {
       return;
     }
 

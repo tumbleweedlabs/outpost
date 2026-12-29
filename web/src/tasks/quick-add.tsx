@@ -81,9 +81,12 @@ export function TaskQuickAdd({
   const submitAbortRef = useRef<AbortController | null>(null);
   const listboxID = useId();
 
-  useEffect(() => () => {
-    submitAbortRef.current?.abort();
-  }, []);
+  useEffect(
+    () => () => {
+      submitAbortRef.current?.abort();
+    },
+    [],
+  );
 
   const [value, setValue] = useState(effectiveInitialValue);
   const [caret, setCaret] = useState(effectiveInitialValue.length);
@@ -102,12 +105,12 @@ export function TaskQuickAdd({
   const [prefilledWaitingOn, setPrefilledWaitingOn] = useState<TaskQuickAddPrefillWaitingOn[]>(() =>
     prefill?.waitingOn ? [...prefill.waitingOn] : [],
   );
-  const [prefilledDue, setPrefilledDue] = useState<{ dueDate: string; dueTime?: string } | null>(() =>
-    prefill?.dueDate ? { dueDate: prefill.dueDate, dueTime: prefill.dueTime } : null,
+  const [prefilledDue, setPrefilledDue] = useState<{ dueDate: string; dueTime?: string } | null>(
+    () => (prefill?.dueDate ? { dueDate: prefill.dueDate, dueTime: prefill.dueTime } : null),
   );
   const [dismissedExtraChipIDs, setDismissedExtraChipIDs] = useState<string[]>([]);
-  const [selectedExtraChipOptions, setSelectedExtraChipOptions] = useState<Record<string, string>>(() =>
-    initialSelectedExtraChipOptions(prefill),
+  const [selectedExtraChipOptions, setSelectedExtraChipOptions] = useState<Record<string, string>>(
+    () => initialSelectedExtraChipOptions(prefill),
   );
 
   useEffect(() => {
@@ -121,7 +124,9 @@ export function TaskQuickAdd({
     setPickedLinks([]);
     setPrefilledLinks(prefill?.links ? [...prefill.links] : []);
     setPrefilledWaitingOn(prefill?.waitingOn ? [...prefill.waitingOn] : []);
-    setPrefilledDue(prefill?.dueDate ? { dueDate: prefill.dueDate, dueTime: prefill.dueTime } : null);
+    setPrefilledDue(
+      prefill?.dueDate ? { dueDate: prefill.dueDate, dueTime: prefill.dueTime } : null,
+    );
     setDismissedExtraChipIDs([]);
     setSelectedExtraChipOptions(initialSelectedExtraChipOptions(prefill));
   }, [initialValue, prefill]);
@@ -135,10 +140,7 @@ export function TaskQuickAdd({
   }, [pickedLinks]);
 
   const effectiveExtensions = useMemo<QuickAddParserExtension>(() => {
-    const mergedKnownContacts = [
-      ...(extensions?.knownContacts ?? []),
-      ...pickedContacts,
-    ];
+    const mergedKnownContacts = [...(extensions?.knownContacts ?? []), ...pickedContacts];
     return {
       knownContacts: mergedKnownContacts,
       parseContact: extensions?.parseContact,
@@ -184,13 +186,17 @@ export function TaskQuickAdd({
       next = applyHashSuggestion(value, activeTrigger.trigger, option.path);
     } else if (option.kind === 'contact' && activeTrigger.mode === 'contact') {
       setPickedContacts((prev) =>
-        prev.some((c) => c.id === option.id) ? prev : [...prev, { id: option.id, label: option.name }],
+        prev.some((c) => c.id === option.id)
+          ? prev
+          : [...prev, { id: option.id, label: option.name }],
       );
       next = applyMentionSuggestion(value, activeTrigger.trigger, option.name);
     } else if (option.kind === 'link' && activeTrigger.mode === 'link') {
       const displayTitle = option.displayTitle;
       setPickedLinks((prev) =>
-        prev.some((l) => l.kind === option.candidate.kind && l.targetId === option.candidate.targetID)
+        prev.some(
+          (l) => l.kind === option.candidate.kind && l.targetId === option.candidate.targetID,
+        )
           ? prev
           : [
               ...prev,
@@ -232,7 +238,12 @@ export function TaskQuickAdd({
     const el = effectiveRef.current;
     if (!el || !el.isConnected || el.disabled) return;
     const active = document.activeElement;
-    if (!active || active === document.body || active === document.documentElement || active === el) {
+    if (
+      !active ||
+      active === document.body ||
+      active === document.documentElement ||
+      active === el
+    ) {
       el.focus();
     }
   }, [effectiveRef, focusAfterSubmitTick, submitting]);
@@ -353,7 +364,9 @@ export function TaskQuickAdd({
     }
   };
 
-  const activeOption = popupOpen ? suggestions[Math.min(activeIndex, suggestions.length - 1)] : undefined;
+  const activeOption = popupOpen
+    ? suggestions[Math.min(activeIndex, suggestions.length - 1)]
+    : undefined;
 
   return (
     <form

@@ -5,7 +5,12 @@ import { expect, post, test } from './instance';
 const account = { email: 'admin@example.test', password: 'outpost smoke admin password' };
 test.use({ driveSeed: account });
 
-test('completes, follows and creates wikilinks, then opens indexed backlinks', async ({ page, context, origin, dataDir }) => {
+test('completes, follows and creates wikilinks, then opens indexed backlinks', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const notes = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
   const projects = join(notes, 'Projects');
   const other = join(notes, 'Other');
@@ -14,9 +19,15 @@ test('completes, follows and creates wikilinks, then opens indexed backlinks', a
   const sourcePath = join(notes, 'Plan.md');
   const source = 'Overview\n\nRead [[Projects/Leaf#Growth|Read more]] or [[Future Note]].\n';
   await writeFile(sourcePath, source);
-  await writeFile(join(projects, 'Leaf.md'), '---\naliases: [Green]\n---\n\n# Growth\n\nA plant.\n');
+  await writeFile(
+    join(projects, 'Leaf.md'),
+    '---\naliases: [Green]\n---\n\n# Growth\n\nA plant.\n',
+  );
   await writeFile(join(other, 'Leaf.md'), '# Other leaf\n');
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await post(context, origin, '/drive/rescan');
   await page.goto('/notes?in=all');
   await page.getByRole('link', { name: 'Plan', exact: true }).click();
@@ -44,7 +55,9 @@ test('completes, follows and creates wikilinks, then opens indexed backlinks', a
   await editor.pressSequentially('[[Projects/Leaf#Gro');
   await expect(page.getByRole('option', { name: /Growth/ })).toBeVisible();
   await editor.press('Enter');
-  await expect.poll(() => readFile(sourcePath, 'utf8')).toBe(source + '[[Projects/Leaf|Green]]\n[[Projects/Leaf#Growth]]');
+  await expect
+    .poll(() => readFile(sourcePath, 'utf8'))
+    .toBe(source + '[[Projects/Leaf|Green]]\n[[Projects/Leaf#Growth]]');
   await editor.press('ControlOrMeta+e');
 
   await editor.press('ControlOrMeta+Home');
@@ -64,14 +77,22 @@ test('completes, follows and creates wikilinks, then opens indexed backlinks', a
   await expect(outgoing.getByRole('link', { name: 'Future Note' })).toBeVisible();
 });
 
-test('updates incoming links on rename and move and honors the Notes preference', async ({ page, context, origin, dataDir }) => {
+test('updates incoming links on rename and move and honors the Notes preference', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const notes = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
   const sourcePath = join(notes, 'Plan.md');
   const body = '[[Target#Heading|Keep this label]] and [Read](Target.md#Heading).\r\n';
   await mkdir(join(notes, 'Archive'));
   await writeFile(sourcePath, body);
   await writeFile(join(notes, 'Target.md'), '# Heading\n');
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await post(context, origin, '/drive/rescan');
 
   await page.goto('/notes');

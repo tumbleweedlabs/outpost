@@ -41,28 +41,74 @@ describe('Universal Create actions', () => {
     });
     expect(notes.active.map((a) => a.label)).toEqual(['New note', 'New folder']);
     expect(notes.active.some((a) => /note folder/i.test(a.label))).toBe(false);
-    expect(notes.other.map((a) => a.pillar)).toEqual(['mail', 'calendar', 'contacts', 'tasks', 'drive']);
-    expect(notes.other.map((a) => a.label)).toEqual(['Compose', 'New event', 'New contact', 'New task', 'Upload files']);
+    expect(notes.other.map((a) => a.pillar)).toEqual([
+      'mail',
+      'calendar',
+      'contacts',
+      'tasks',
+      'drive',
+    ]);
+    expect(notes.other.map((a) => a.label)).toEqual([
+      'Compose',
+      'New event',
+      'New contact',
+      'New task',
+      'Upload files',
+    ]);
 
     const drive = getCreateMenuSections('drive');
-    expect(drive.active.map((a) => a.label)).toEqual(['Upload files', 'Upload folder', 'New folder']);
-    expect(drive.other.map((a) => a.pillar)).toEqual(['mail', 'calendar', 'contacts', 'tasks', 'notes']);
+    expect(drive.active.map((a) => a.label)).toEqual([
+      'Upload files',
+      'Upload folder',
+      'New folder',
+    ]);
+    expect(drive.other.map((a) => a.pillar)).toEqual([
+      'mail',
+      'calendar',
+      'contacts',
+      'tasks',
+      'notes',
+    ]);
 
     const calendar = getCreateMenuSections('calendar');
     expect(calendar.active.map((a) => a.label)).toEqual(['New event', 'New calendar']);
-    expect(calendar.other.map((a) => a.pillar)).toEqual(['mail', 'contacts', 'tasks', 'drive', 'notes']);
+    expect(calendar.other.map((a) => a.pillar)).toEqual([
+      'mail',
+      'contacts',
+      'tasks',
+      'drive',
+      'notes',
+    ]);
 
     const contacts = getCreateMenuSections('contacts');
     expect(contacts.active.map((a) => a.label)).toEqual(['New contact', 'New address book']);
-    expect(contacts.other.map((a) => a.pillar)).toEqual(['mail', 'calendar', 'tasks', 'drive', 'notes']);
+    expect(contacts.other.map((a) => a.pillar)).toEqual([
+      'mail',
+      'calendar',
+      'tasks',
+      'drive',
+      'notes',
+    ]);
 
     const tasks = getCreateMenuSections('tasks');
     expect(tasks.active.map((a) => a.label)).toEqual(['New task']);
-    expect(tasks.other.map((a) => a.pillar)).toEqual(['mail', 'calendar', 'contacts', 'drive', 'notes']);
+    expect(tasks.other.map((a) => a.pillar)).toEqual([
+      'mail',
+      'calendar',
+      'contacts',
+      'drive',
+      'notes',
+    ]);
 
     const mail = getCreateMenuSections('mail');
     expect(mail.active.map((a) => a.label)).toEqual(['Compose', 'Meeting invite']);
-    expect(mail.other.map((a) => a.pillar)).toEqual(['calendar', 'contacts', 'tasks', 'drive', 'notes']);
+    expect(mail.other.map((a) => a.pillar)).toEqual([
+      'calendar',
+      'contacts',
+      'tasks',
+      'drive',
+      'notes',
+    ]);
   });
 
   it('lists all six primary create actions in Navigation Rail order outside any Pillar', () => {
@@ -110,7 +156,11 @@ describe('Universal Create actions', () => {
     it('extracts action token and trailing title text including multi-word, quoted, and colon-containing titles', () => {
       expect(parseCreateQuery('create:')).toEqual({ rest: '', actionQuery: '', title: '' });
       expect(parseCreateQuery('create:   ')).toEqual({ rest: '', actionQuery: '', title: '' });
-      expect(parseCreateQuery('create:note')).toEqual({ rest: 'note', actionQuery: 'note', title: '' });
+      expect(parseCreateQuery('create:note')).toEqual({
+        rest: 'note',
+        actionQuery: 'note',
+        title: '',
+      });
       expect(parseCreateQuery('create:note Q3 roadmap')).toEqual({
         rest: 'note Q3 roadmap',
         actionQuery: 'note',
@@ -149,8 +199,16 @@ describe('Universal Create actions', () => {
         title: '"Alpha" and "Beta"',
       });
       // Multi-word action labels and partial label prefixes.
-      expect(parseCreateQuery('create:new')).toEqual({ rest: 'new', actionQuery: 'new', title: '' });
-      expect(parseCreateQuery('create:new f')).toEqual({ rest: 'new f', actionQuery: 'new f', title: '' });
+      expect(parseCreateQuery('create:new')).toEqual({
+        rest: 'new',
+        actionQuery: 'new',
+        title: '',
+      });
+      expect(parseCreateQuery('create:new f')).toEqual({
+        rest: 'new f',
+        actionQuery: 'new f',
+        title: '',
+      });
       expect(parseCreateQuery('create:new note Q3 roadmap')).toEqual({
         rest: 'new note Q3 roadmap',
         actionQuery: 'new note',
@@ -224,14 +282,26 @@ describe('Universal Create actions', () => {
       expect(notesFolder.actions[0]?.id).toBe('notes.newFolder');
 
       // Cross-Pillar shortcuts from Drive.
-      expect(matchCreateActions('create:email Weekly update', 'drive')?.actions[0]?.id).toBe('mail.compose');
-      expect(matchCreateActions('create:event Design review', 'drive')?.actions[0]?.id).toBe('calendar.newEvent');
-      expect(matchCreateActions('create:contact Ada Lovelace', 'drive')?.actions[0]?.id).toBe('contacts.newContact');
-      expect(matchCreateActions('create:task Call plumber', 'drive')?.actions[0]?.id).toBe('tasks.newTask');
-      expect(matchCreateActions('create:note Q3 roadmap', 'drive')?.actions[0]?.id).toBe('notes.newNote');
+      expect(matchCreateActions('create:email Weekly update', 'drive')?.actions[0]?.id).toBe(
+        'mail.compose',
+      );
+      expect(matchCreateActions('create:event Design review', 'drive')?.actions[0]?.id).toBe(
+        'calendar.newEvent',
+      );
+      expect(matchCreateActions('create:contact Ada Lovelace', 'drive')?.actions[0]?.id).toBe(
+        'contacts.newContact',
+      );
+      expect(matchCreateActions('create:task Call plumber', 'drive')?.actions[0]?.id).toBe(
+        'tasks.newTask',
+      );
+      expect(matchCreateActions('create:note Q3 roadmap', 'drive')?.actions[0]?.id).toBe(
+        'notes.newNote',
+      );
 
       // Contacts address book aliases.
-      expect(matchCreateActions('create:addressbook Clients', 'contacts')?.actions[0]?.id).toBe('contacts.newAddressBook');
+      expect(matchCreateActions('create:addressbook Clients', 'contacts')?.actions[0]?.id).toBe(
+        'contacts.newAddressBook',
+      );
 
       // Mail meeting invite aliases on Mail.
       const mailInvite = matchCreateActions('create:invite Weekly sync', 'mail')!;

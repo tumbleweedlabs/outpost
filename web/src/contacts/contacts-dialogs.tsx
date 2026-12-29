@@ -61,7 +61,15 @@ export function ContactsDialogs({
   onCloseLists,
 }: ContactsDialogsProps) {
   const { activeBook, addressBooks, destinations, sourceBook, syncedSource, writableSource } = data;
-  const { busy, bulk, merge, followingDeleteChoice, setFollowingDeleteChoice, deleteContacts, finishDeleteContacts } = mutations;
+  const {
+    busy,
+    bulk,
+    merge,
+    followingDeleteChoice,
+    setFollowingDeleteChoice,
+    deleteContacts,
+    finishDeleteContacts,
+  } = mutations;
   const groupScope = { userID, bookID: activeBook };
   const cancelFollowingDeleteRef = useRef<HTMLButtonElement | null>(null);
 
@@ -161,14 +169,23 @@ export function ContactsDialogs({
           close={() => onCloseBulkDialog(bulkDialog.fromMoreMenu)}
           confirm={(destination) => {
             if (bulkDialog.action === 'delete') deleteContacts(bulkDialog.contacts);
-            else bulk.mutate({ action: bulkDialog.action, destination, contacts: bulkDialog.contacts });
+            else
+              bulk.mutate({
+                action: bulkDialog.action,
+                destination,
+                contacts: bulkDialog.contacts,
+              });
           }}
         />
       )}
       {drag.dropTransfer && (
         <DropTransferDialog
           count={drag.dropTransfer.contacts.length}
-          singleName={drag.dropTransfer.contacts.length === 1 ? drag.dropTransfer.contacts[0]!.name : undefined}
+          singleName={
+            drag.dropTransfer.contacts.length === 1
+              ? drag.dropTransfer.contacts[0]!.name
+              : undefined
+          }
           sourceBook={addressBooks.find(({ id }) => id === drag.dropTransfer!.sourceBookID)}
           destination={drag.dropTransfer.destination}
           loading={drag.dropTransfer.loading}

@@ -102,12 +102,21 @@ export function WaitingLine({
       className={variant === 'row' ? 'tasks-row-waiting' : 'task-waiting'}
       data-testid={variant === 'row' ? `tasks-row-waiting-${task.ref}` : `task-waiting-${task.ref}`}
     >
-      <Hourglass size={variant === 'row' ? 11 : 12} aria-hidden="true" className="task-waiting-icon" />
+      <Hourglass
+        size={variant === 'row' ? 11 : 12}
+        aria-hidden="true"
+        className="task-waiting-icon"
+      />
       <span className="task-waiting-body">
         <span className="task-waiting-prefix">Waiting on </span>
         {visible.map((blocker, idx) => (
           <Fragment key={`${blocker.kind}:${blocker.target_id}`}>
-            {idx > 0 && <span className="task-waiting-sep" aria-hidden="true"> · </span>}
+            {idx > 0 && (
+              <span className="task-waiting-sep" aria-hidden="true">
+                {' '}
+                ·{' '}
+              </span>
+            )}
             {blocker.kind === 'task' && blocker.status === 'deleted' ? (
               <span
                 className="task-waiting-inline-deleted"
@@ -228,10 +237,12 @@ export function TaskWaitingOnEditor({
   const timezone = useTasksTimezone(userID);
   const { data: capabilities } = useCapabilities(userID);
   const emailAllowed = capabilities
-    ? capabilities.features.mail !== false && (capabilities.capabilities?.includes('task_waiting_on_email') ?? true)
+    ? capabilities.features.mail !== false &&
+      (capabilities.capabilities?.includes('task_waiting_on_email') ?? true)
     : true;
   const visibleTabs = useMemo(
-    () => (emailAllowed ? WAITING_KIND_TABS : WAITING_KIND_TABS.filter((item) => item.value !== 'email')),
+    () =>
+      emailAllowed ? WAITING_KIND_TABS : WAITING_KIND_TABS.filter((item) => item.value !== 'email'),
     [emailAllowed],
   );
   const listboxID = useId();
@@ -280,8 +291,10 @@ export function TaskWaitingOnEditor({
   }, [debouncedQuery, effectiveMode]);
 
   const wantsTasks = open && !disabled && (effectiveMode === 'all' || effectiveMode === 'task');
-  const wantsContacts = open && !disabled && (effectiveMode === 'all' || effectiveMode === 'contact');
-  const wantsEmails = open && !disabled && emailAllowed && (effectiveMode === 'all' || effectiveMode === 'email');
+  const wantsContacts =
+    open && !disabled && (effectiveMode === 'all' || effectiveMode === 'contact');
+  const wantsEmails =
+    open && !disabled && emailAllowed && (effectiveMode === 'all' || effectiveMode === 'email');
   const wantsTags = open && !disabled && (effectiveMode === 'all' || effectiveMode === 'tag');
 
   // Browse active Board tasks when input is empty; search Tasks when typing.
@@ -319,7 +332,8 @@ export function TaskWaitingOnEditor({
     staleTime: 15_000,
     queryFn: async ({ signal }) => {
       const books = requireData(await apiClient.GET('/api/v1/address-books', { signal }));
-      const collected: Array<{ id: string; name: string; subtitle?: string; photoURL?: string }> = [];
+      const collected: Array<{ id: string; name: string; subtitle?: string; photoURL?: string }> =
+        [];
       for (const book of (books.items ?? []).slice(0, 3)) {
         const page = requireData(
           await apiClient.GET('/api/v1/address-books/{id}/contacts', {
@@ -329,7 +343,8 @@ export function TaskWaitingOnEditor({
         );
         for (const c of page.items ?? []) {
           const fullName = [c.first_name, c.last_name].filter(Boolean).join(' ').trim();
-          const name = c.display_name?.trim() || fullName || c.organization || c.email || 'Unnamed contact';
+          const name =
+            c.display_name?.trim() || fullName || c.organization || c.email || 'Unnamed contact';
           collected.push({
             id: c.id,
             name,
@@ -347,8 +362,7 @@ export function TaskWaitingOnEditor({
     queryKey: ['tasks', userID, 'waiting-picker-contacts-search', strippedQuery],
     enabled: wantsContacts && strippedQuery.length > 0,
     staleTime: 10_000,
-    queryFn: async ({ signal }) =>
-      searchContactsRequest({ q: strippedQuery, limit: 8 }, signal),
+    queryFn: async ({ signal }) => searchContactsRequest({ q: strippedQuery, limit: 8 }, signal),
   });
 
   const browseEmailsQuery = useQuery({
@@ -435,7 +449,10 @@ export function TaskWaitingOnEditor({
             kind: 'contact',
             targetID: hit.id,
             label: name,
-            subtitle: hit.emails?.[0] && hit.emails[0] !== name ? hit.emails[0] : hit.organization || undefined,
+            subtitle:
+              hit.emails?.[0] && hit.emails[0] !== name
+                ? hit.emails[0]
+                : hit.organization || undefined,
             photoURL: hit.photo_url,
           });
         }
@@ -630,7 +647,8 @@ export function TaskWaitingOnEditor({
             const isDeletedTask = blocker.kind === 'task' && blocker.status === 'deleted';
             const isDeletedContact = blocker.kind === 'contact' && blocker.status === 'deleted';
             const isDeletedEmail = blocker.kind === 'email' && blocker.status === 'deleted';
-            const canOpenEmail = blocker.kind === 'email' && blocker.status !== 'deleted' && Boolean(onOpenBlocker);
+            const canOpenEmail =
+              blocker.kind === 'email' && blocker.status !== 'deleted' && Boolean(onOpenBlocker);
             const chipText = isDeletedTask
               ? 'Blocker deleted'
               : blocker.kind === 'task'
@@ -742,7 +760,11 @@ export function TaskWaitingOnEditor({
               onFocus={() => setOpen(true)}
               onBlur={(event) => {
                 // Keep open when focus moves to kind tabs inside the picker.
-                if (event.currentTarget.closest('.task-waiting-picker')?.contains(event.relatedTarget as Node | null)) {
+                if (
+                  event.currentTarget
+                    .closest('.task-waiting-picker')
+                    ?.contains(event.relatedTarget as Node | null)
+                ) {
                   return;
                 }
                 if (!autoOpen) setOpen(false);
@@ -857,7 +879,9 @@ export function TaskWaitingOnEditor({
                               ? `Wait on “${opt.label}”`
                               : opt.label}
                         </span>
-                        {opt.subtitle && <span className="task-waiting-opt-meta">{opt.subtitle}</span>}
+                        {opt.subtitle && (
+                          <span className="task-waiting-opt-meta">{opt.subtitle}</span>
+                        )}
                       </div>
                     ))
                   )}
@@ -909,10 +933,16 @@ export function WaitingOnDialog({
 
   const handleSaveWaitingOn = useCallback(
     async (next: TaskWaitingOnInput[]) => {
-      const updated = await patchTaskRequest(activeTask.id, activeTask.etag, { waiting_on: next }, timezone);
-      queryClient.setQueriesData<Task>(
-        { queryKey: ['tasks', userID, 'detail'] },
-        (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
+      const updated = await patchTaskRequest(
+        activeTask.id,
+        activeTask.etag,
+        { waiting_on: next },
+        timezone,
+      );
+      queryClient.setQueriesData<Task>({ queryKey: ['tasks', userID, 'detail'] }, (prev) =>
+        prev && prev.id === updated.id
+          ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks }
+          : prev,
       );
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
     },

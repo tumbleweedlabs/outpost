@@ -12,7 +12,9 @@ import {
 
 test.use({ preSeedAdmin: true });
 
-async function centerOf(locator: Locator): Promise<{ x: number; y: number; box: { x: number; y: number; width: number; height: number } }> {
+async function centerOf(
+  locator: Locator,
+): Promise<{ x: number; y: number; box: { x: number; y: number; width: number; height: number } }> {
   const box = await locator.boundingBox();
   if (!box) throw new Error('Expected element to have a visible bounding box');
   return { x: box.x + box.width / 2, y: box.y + box.height / 2, box };
@@ -28,7 +30,9 @@ async function dragElementTo(page: Page, source: Locator, targetX: number, targe
     ({ x, y }) => {
       const target = document.elementFromPoint(x, y);
       if (!target) return;
-      target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      target.dispatchEvent(
+        new DragEvent('dragover', { bubbles: true, cancelable: true, clientX: x, clientY: y }),
+      );
     },
     { x: targetX, y: targetY },
   );
@@ -54,7 +58,8 @@ test('Workbench toggle, Ctrl+] shortcut, non-modal layout, Escape close, Mini Ca
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
   await expect(colsRes).toBeOK();
-  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const todoCol = cols.find((c) => c.name === 'To Do')!;
 
   await post(context, origin, '/tasks', {
@@ -99,7 +104,11 @@ test('Workbench toggle, Ctrl+] shortcut, non-modal layout, Escape close, Mini Ca
   expect(Math.round(drawerBox.x + drawerBox.width)).toBe(1440);
   expect(Math.round(drawerBox.width)).toBe(360);
   expect(mainAfter.width).toBe(mainBefore.width);
-  expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset').trim())).toBe('360px');
+  expect(
+    await page.evaluate(() =>
+      getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset').trim(),
+    ),
+  ).toBe('360px');
 
   // Mini Calendar mounts with week numbers, today highlight, month navigation, and day click -> /calendar?date=...
   // While already on /calendar?view=month, clicking a day preserves the active Calendar view.
@@ -109,8 +118,12 @@ test('Workbench toggle, Ctrl+] shortcut, non-modal layout, Escape close, Mini Ca
   await expect(miniCal.locator('button[aria-current="date"]')).toHaveCount(1);
   const initialHeading = await miniCal.locator('.calendar-mini-heading strong').textContent();
   await miniCal.getByRole('button', { name: 'Next month in date picker' }).click();
-  await expect(miniCal.locator('.calendar-mini-heading strong')).not.toHaveText(initialHeading ?? '');
-  const targetDayButton = miniCal.locator('button.calendar-date-button:not([data-outside])').nth(10);
+  await expect(miniCal.locator('.calendar-mini-heading strong')).not.toHaveText(
+    initialHeading ?? '',
+  );
+  const targetDayButton = miniCal
+    .locator('button.calendar-date-button:not([data-outside])')
+    .nth(10);
   const targetDate = await targetDayButton.getAttribute('data-date');
   expect(targetDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   await targetDayButton.click();
@@ -121,7 +134,10 @@ test('Workbench toggle, Ctrl+] shortcut, non-modal layout, Escape close, Mini Ca
   await expect(page.getByTestId('workbench-tab-tasks')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('workbench-panel-tasks')).toBeVisible();
   await page.getByTestId('workbench-tab-scratchpad').click();
-  await expect(page.getByTestId('workbench-tab-scratchpad')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('workbench-tab-scratchpad')).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
   await expect(page.getByTestId('workbench-panel-scratchpad')).toBeVisible();
   await page.getByTestId('workbench-tab-tasks').click();
   await expect(page.getByTestId('workbench-tab-tasks')).toHaveAttribute('aria-selected', 'true');
@@ -150,7 +166,11 @@ test('Workbench toggle, Ctrl+] shortcut, non-modal layout, Escape close, Mini Ca
   await page.keyboard.press('Escape');
   await expect(drawer).toHaveCount(0);
   await expect(toggle).toBeFocused();
-  expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset').trim())).toBe('');
+  expect(
+    await page.evaluate(() =>
+      getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset').trim(),
+    ),
+  ).toBe('');
 
   // Ctrl+] toggles Workbench open and closed and restores focus when closing from inside Workbench.
   await page.keyboard.press('Control+BracketRight');
@@ -202,7 +222,11 @@ test('Workbench resizes via left-edge drag and keyboard, persists across reload,
   await page.mouse.up();
 
   await expect.poll(async () => Math.round((await drawer.boundingBox())!.width)).toBe(460);
-  expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset').trim())).toBe('460px');
+  expect(
+    await page.evaluate(() =>
+      getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset').trim(),
+    ),
+  ).toBe('460px');
 
   // Reload and re-open: persisted width restores from localStorage.
   await page.reload();
@@ -313,8 +337,14 @@ test('keyboard isolation blocks j/k/e/#/Delete on background Mail and Tasks whil
   await expect(colsRes).toBeOK();
   const cols = ((await colsRes.json()) as { items: { id: string; name: string }[] }).items;
   const todoCol = cols.find((c) => c.name === 'To Do')!;
-  const taskOne = (await post(context, origin, '/tasks', { title: 'Keep task alpha', column_id: todoCol.id })) as { ref: string };
-  const taskTwo = (await post(context, origin, '/tasks', { title: 'Keep task beta', column_id: todoCol.id })) as { ref: string };
+  const taskOne = (await post(context, origin, '/tasks', {
+    title: 'Keep task alpha',
+    column_id: todoCol.id,
+  })) as { ref: string };
+  const taskTwo = (await post(context, origin, '/tasks', {
+    title: 'Keep task beta',
+    column_id: todoCol.id,
+  })) as { ref: string };
 
   // Mail isolation: focus inside Workbench blocks j/k/e/# from acting on Inbox messages.
   await page.goto('/mail');
@@ -378,7 +408,10 @@ test('mobile (<768px) hides Workbench toggle and drawer and shows grouped list v
   await expect(colsRes).toBeOK();
   const cols = ((await colsRes.json()) as { items: { id: string; name: string }[] }).items;
   const todoCol = cols.find((c) => c.name === 'To Do')!;
-  const task = (await post(context, origin, '/tasks', { title: 'Mobile list item', column_id: todoCol.id })) as { ref: string };
+  const task = (await post(context, origin, '/tasks', {
+    title: 'Mobile list item',
+    column_id: todoCol.id,
+  })) as { ref: string };
 
   await page.goto('/calendar');
   await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
@@ -439,13 +472,17 @@ test('Workbench lazy-loads TaskDialogHost without opening drawer and supports ba
   const eventPopover = page.getByTestId('calendar-event-popover');
   await expect(eventPopover).toBeVisible();
   const eventLinked = eventPopover.getByTestId('calendar-event-linked-tasks');
-  await expect(eventLinked.getByTestId(`linked-task-row-${linkedTask.ref}`)).toContainText('Draft ADR outline');
+  await expect(eventLinked.getByTestId(`linked-task-row-${linkedTask.ref}`)).toContainText(
+    'Draft ADR outline',
+  );
 
   await eventLinked.getByTestId(`linked-task-open-${linkedTask.ref}`).click();
   const dialog = page.getByTestId('task-dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Draft ADR outline');
-  await expect(dialog.getByTestId(`task-link-event-${event.id}`)).toContainText('Architecture Sync');
+  await expect(dialog.getByTestId(`task-link-event-${event.id}`)).toContainText(
+    'Architecture Sync',
+  );
   await expect(page).toHaveURL(/\/calendar/);
   await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
 
@@ -481,7 +518,8 @@ test('Workbench Tasks panel: grouped Columns (Done excluded), collapsible sectio
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
   await expect(colsRes).toBeOK();
-  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
   const todoCol = cols.find((c) => c.name === 'To Do')!;
   const doneCol = cols.find((c) => c.role === 'done')!;
@@ -584,7 +622,8 @@ test('Workbench Tasks filter popover: Column multi-select, Today/Upcoming scopes
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
   await expect(colsRes).toBeOK();
-  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
   const todoCol = cols.find((c) => c.name === 'To Do')!;
   const inProgressCol = cols.find((c) => c.name === 'In Progress')!;
@@ -630,7 +669,9 @@ test('Workbench Tasks filter popover: Column multi-select, Today/Upcoming scopes
   const popover = page.getByTestId('workbench-tasks-filter-popover');
   await expect(popover).toBeVisible();
   await expect(popover.getByTestId('workbench-filter-scope-columns')).toHaveText('All');
-  await expect(popover.locator('[data-testid="workbench-filter-columns"] legend')).toHaveText('Stages');
+  await expect(popover.locator('[data-testid="workbench-filter-columns"] legend')).toHaveText(
+    'Stages',
+  );
   await expect(popover.getByTestId('workbench-tasks-filter-reset')).toBeDisabled();
 
   // Uncheck In Progress and select #work + #home OR pills.
@@ -693,7 +734,10 @@ test('Workbench Tasks filter popover: Column multi-select, Today/Upcoming scopes
   // External + New -> New task while in Today scope opens & focuses Inbox quick-add without clobbering Today scope.
   await page.keyboard.press('Escape');
   await page.getByTestId('header-new-chevron').click();
-  await page.getByTestId('header-new-menu').getByRole('menuitem', { name: 'New task', exact: true }).click();
+  await page
+    .getByTestId('header-new-menu')
+    .getByRole('menuitem', { name: 'New task', exact: true })
+    .click();
   const bannerQuickAdd = page.getByTestId('workbench-quick-add');
   await expect(bannerQuickAdd).toBeVisible();
   await expect(bannerQuickAdd).toBeFocused();
@@ -743,7 +787,8 @@ test('Workbench Tasks drag-and-drop moves tasks across Columns (including collap
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
   await expect(colsRes).toBeOK();
-  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
   const todoCol = cols.find((c) => c.name === 'To Do')!;
 
@@ -776,9 +821,17 @@ test('Workbench Tasks drag-and-drop moves tasks across Columns (including collap
   const bottomRow = inboxSection.getByTestId(`workbench-task-row-${inboxBottom.ref}`);
   const bottomBox = (await centerOf(bottomRow)).box;
   const reorderResp = page.waitForResponse(
-    (r) => r.url().includes(`/api/v1/tasks/${inboxTop.id}/move`) && r.request().method() === 'POST' && r.ok(),
+    (r) =>
+      r.url().includes(`/api/v1/tasks/${inboxTop.id}/move`) &&
+      r.request().method() === 'POST' &&
+      r.ok(),
   );
-  await dragElementTo(page, topRow, bottomBox.x + bottomBox.width / 2, bottomBox.y + bottomBox.height - 2);
+  await dragElementTo(
+    page,
+    topRow,
+    bottomBox.x + bottomBox.width / 2,
+    bottomBox.y + bottomBox.height - 2,
+  );
   await reorderResp;
 
   await expect(inboxSection.locator('.workbench-task-row')).toHaveCount(2);
@@ -794,7 +847,10 @@ test('Workbench Tasks drag-and-drop moves tasks across Columns (including collap
   const todoRow = todoSection.getByTestId(`workbench-task-row-${todoExisting.ref}`);
   const todoBox = (await centerOf(todoRow)).box;
   const crossColResp = page.waitForResponse(
-    (r) => r.url().includes(`/api/v1/tasks/${inboxBottom.id}/move`) && r.request().method() === 'POST' && r.ok(),
+    (r) =>
+      r.url().includes(`/api/v1/tasks/${inboxBottom.id}/move`) &&
+      r.request().method() === 'POST' &&
+      r.ok(),
   );
   await dragElementTo(
     page,
@@ -818,7 +874,10 @@ test('Workbench Tasks drag-and-drop moves tasks across Columns (including collap
   await expect(inProgressToggle).toHaveAttribute('aria-expanded', 'false');
   const inProgressHeaderCenter = await centerOf(inProgressToggle);
   const collapsedMoveResp = page.waitForResponse(
-    (r) => r.url().includes(`/api/v1/tasks/${inboxTop.id}/move`) && r.request().method() === 'POST' && r.ok(),
+    (r) =>
+      r.url().includes(`/api/v1/tasks/${inboxTop.id}/move`) &&
+      r.request().method() === 'POST' &&
+      r.ok(),
   );
   await dragElementTo(
     page,
@@ -836,7 +895,9 @@ test('Workbench Tasks drag-and-drop moves tasks across Columns (including collap
   await page.reload();
   await page.getByTestId('workbench-toggle').click();
   await expect(page.getByTestId('workbench-section-in-progress')).toContainText('Inbox first');
-  await expect(page.getByTestId('workbench-section-inbox').locator('.workbench-task-row')).toHaveCount(0);
+  await expect(
+    page.getByTestId('workbench-section-inbox').locator('.workbench-task-row'),
+  ).toHaveCount(0);
   await expect
     .poll(async () =>
       page
@@ -889,7 +950,9 @@ test.describe('Workbench cross-pillar Task hosts on phones (< 768px)', () => {
 
     await page.getByRole('button', { name: 'Mobile Kickoff', exact: true }).click();
     const eventLinked = page.getByTestId('calendar-event-linked-tasks');
-    await expect(eventLinked.getByTestId(`linked-task-row-${linkedTask.ref}`)).toContainText('Confirm launch checklist');
+    await expect(eventLinked.getByTestId(`linked-task-row-${linkedTask.ref}`)).toContainText(
+      'Confirm launch checklist',
+    );
 
     await eventLinked.getByTestId(`linked-task-open-${linkedTask.ref}`).click();
     const dialog = page.getByTestId('task-dialog');
@@ -934,7 +997,10 @@ test.describe('Workbench cross-pillar Task hosts on phones (< 768px)', () => {
     // Quick-add capture also works from the header + menu over Calendar.
     await expect(page.getByTestId('workbench-toggle')).toBeHidden();
     await page.getByTestId('header-new-chevron').tap();
-    await page.getByTestId('header-new-menu').getByRole('menuitem', { name: 'New task', exact: true }).click();
+    await page
+      .getByTestId('header-new-menu')
+      .getByRole('menuitem', { name: 'New task', exact: true })
+      .click();
     const phoneQuickAdd = page.getByTestId('task-phone-quick-add');
     await expect(phoneQuickAdd).toBeVisible();
     await page.getByTestId('task-phone-quick-add-input').fill('Pick up groceries tomorrow');
@@ -946,7 +1012,9 @@ test.describe('Workbench cross-pillar Task hosts on phones (< 768px)', () => {
     const tasksData = (await tasksRes.json()) as { items: { title: string; due_date?: string }[] };
     const utcTomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
     expect(tasksData.items).toEqual(
-      expect.arrayContaining([expect.objectContaining({ title: 'Pick up groceries', due_date: utcTomorrow })]),
+      expect.arrayContaining([
+        expect.objectContaining({ title: 'Pick up groceries', due_date: utcTomorrow }),
+      ]),
     );
   });
 });
@@ -972,13 +1040,25 @@ test.describe('Workbench landscape touch phone guard (844×390)', () => {
 
     await page.goto('/calendar');
     await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
-    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.surface)).toBe('phone');
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.surface))
+      .toBe('phone');
 
     // Workbench toggle is hidden and drawer never renders, even with persisted pinned-open state.
     await expect(page.getByTestId('workbench-toggle')).toBeHidden();
     await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
-    expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset').trim())).toBe('');
-    expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--workbench-docked-offset').trim())).toBe('');
+    expect(
+      await page.evaluate(() =>
+        getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset').trim(),
+      ),
+    ).toBe('');
+    expect(
+      await page.evaluate(() =>
+        getComputedStyle(document.documentElement)
+          .getPropertyValue('--workbench-docked-offset')
+          .trim(),
+      ),
+    ).toBe('');
 
     // Keyboard toggle shortcut is a no-op on landscape touch phones.
     await page.keyboard.press('Control+BracketRight');
@@ -1012,7 +1092,11 @@ test('Workbench Scratchpad uses private on-disk storage, exposes rich-text toolb
     if (res.url().includes('/api/v1/notes/') && res.status() === 412) {
       conflicts.push(`${res.request().method()} ${res.url()}`);
     }
-    if (res.url().endsWith('/api/v1/notes/scratchpad') && res.request().method() === 'GET' && res.ok()) {
+    if (
+      res.url().endsWith('/api/v1/notes/scratchpad') &&
+      res.request().method() === 'GET' &&
+      res.ok()
+    ) {
       sawScratchpadGet = true;
     }
   });
@@ -1046,7 +1130,11 @@ test('Workbench Scratchpad uses private on-disk storage, exposes rich-text toolb
   let putsBeforeClose = 0;
   let closedClicked = false;
   page.on('request', (req) => {
-    if (req.url().endsWith('/api/v1/notes/scratchpad') && req.method() === 'PUT' && !closedClicked) {
+    if (
+      req.url().endsWith('/api/v1/notes/scratchpad') &&
+      req.method() === 'PUT' &&
+      !closedClicked
+    ) {
       putsBeforeClose += 1;
     }
   });
@@ -1126,7 +1214,10 @@ test('Workbench Scratchpad uses private on-disk storage, exposes rich-text toolb
   const secondPage = await context.newPage();
   await secondPage.setViewportSize({ width: 1440, height: 900 });
   await secondPage.goto(`${origin}/notes?view=scratchpad`);
-  const secondNotesEditor = secondPage.getByTestId('notes-scratchpad-pane').getByTestId('notes-scratchpad-editor').locator('.cm-content');
+  const secondNotesEditor = secondPage
+    .getByTestId('notes-scratchpad-pane')
+    .getByTestId('notes-scratchpad-editor')
+    .locator('.cm-content');
   await expect(secondNotesEditor).toContainText('Edited in Notes');
 
   // Tab 1 (Workbench) -> Tab 2 (Notes -> Scratchpad).
@@ -1173,7 +1264,11 @@ test('Workbench Scratchpad Save as Note flushes first, sends Idempotency-Key, pr
 
   let sawScratchpadGet = false;
   page.on('response', (res) => {
-    if (res.url().endsWith('/api/v1/notes/scratchpad') && res.request().method() === 'GET' && res.ok()) {
+    if (
+      res.url().endsWith('/api/v1/notes/scratchpad') &&
+      res.request().method() === 'GET' &&
+      res.ok()
+    ) {
       sawScratchpadGet = true;
     }
   });
@@ -1226,12 +1321,19 @@ test('Workbench Scratchpad Save as Note flushes first, sends Idempotency-Key, pr
     await route.fulfill({
       status: 503,
       contentType: 'application/problem+json',
-      body: JSON.stringify({ status: 503, code: 'unavailable', title: 'Service Unavailable', detail: 'Temporary storage error.' }),
+      body: JSON.stringify({
+        status: 503,
+        code: 'unavailable',
+        title: 'Service Unavailable',
+        detail: 'Temporary storage error.',
+      }),
     });
   });
 
   await saveAsNoteBtn.click();
-  await expect(page.getByTestId('workbench-scratchpad-error')).toContainText('Temporary storage error.');
+  await expect(page.getByTestId('workbench-scratchpad-error')).toContainText(
+    'Temporary storage error.',
+  );
   await expect(wbEditor).toContainText('Sprint Retro');
   await expect(wbEditor).toContainText('Keep pairing');
   expect(firstIdempotencyKey).toMatch(/^[0-9a-f-]{36}$/i);
@@ -1273,8 +1375,12 @@ test('Workbench Scratchpad Save as Note flushes first, sends Idempotency-Key, pr
 
   await expect(page).toHaveURL(new RegExp(`/notes/${created.id}`));
   const notePane = page.getByTestId('note-editor-pane');
-  await expect(notePane.getByTestId('markdown-editor').locator('.cm-content')).toContainText('Sprint Retro');
-  await expect(notePane.getByTestId('markdown-editor').locator('.cm-content')).toContainText('Keep pairing');
+  await expect(notePane.getByTestId('markdown-editor').locator('.cm-content')).toContainText(
+    'Sprint Retro',
+  );
+  await expect(notePane.getByTestId('markdown-editor').locator('.cm-content')).toContainText(
+    'Keep pairing',
+  );
 
   // Verify Scratchpad is persisted empty on the server.
   const scratchRes = await context.request.get(`${origin}/api/v1/notes/scratchpad`);
@@ -1324,7 +1430,9 @@ test('Scratchpad remains editable on read-only Drive Workspaces while Save as No
   await page.getByTestId('workbench-scratchpad-open-notes').click();
   await expect(page).toHaveURL(/\/notes\?.*view=scratchpad/);
   const notesPane = page.getByTestId('notes-scratchpad-pane');
-  await expect(notesPane.getByTestId('notes-scratchpad-editor').locator('.cm-content')).toContainText('Works on read-only Drive');
+  await expect(
+    notesPane.getByTestId('notes-scratchpad-editor').locator('.cm-content'),
+  ).toContainText('Works on read-only Drive');
   await expect(notesPane.getByTestId('notes-scratchpad-save-as-note')).toBeDisabled();
 });
 
@@ -1355,7 +1463,11 @@ test('Workbench pin-to-dock pushes #workspace-main, resizes live, persists acros
   await expect(pinBtn).toHaveAttribute('aria-pressed', 'true');
   await expect(drawer).toHaveAttribute('data-docked', 'true');
   expect(
-    await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--workbench-docked-offset').trim()),
+    await page.evaluate(() =>
+      getComputedStyle(document.documentElement)
+        .getPropertyValue('--workbench-docked-offset')
+        .trim(),
+    ),
   ).toBe('360px');
 
   await expect
@@ -1394,8 +1506,12 @@ test('Workbench pin-to-dock pushes #workspace-main, resizes live, persists acros
     .toBe(Math.round(mainBefore.width - 440));
   expect(
     await page.evaluate(() => ({
-      offset: getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset').trim(),
-      dockedOffset: getComputedStyle(document.documentElement).getPropertyValue('--workbench-docked-offset').trim(),
+      offset: getComputedStyle(document.documentElement)
+        .getPropertyValue('--workbench-offset')
+        .trim(),
+      dockedOffset: getComputedStyle(document.documentElement)
+        .getPropertyValue('--workbench-docked-offset')
+        .trim(),
     })),
   ).toEqual({ offset: '440px', dockedOffset: '440px' });
 
@@ -1447,7 +1563,10 @@ test('Workbench pin-to-dock pushes #workspace-main, resizes live, persists acros
   await expect(editor).toContainText('Keep this unsaved scratchpad draft');
 
   await page.evaluate(() => {
-    const win = window as unknown as { __wbDrawerNode?: Element | null; __wbEditorNode?: Element | null };
+    const win = window as unknown as {
+      __wbDrawerNode?: Element | null;
+      __wbEditorNode?: Element | null;
+    };
     win.__wbDrawerNode = document.querySelector('[data-testid="workbench-drawer"]');
     win.__wbEditorNode = document.querySelector('[data-testid="workbench-scratchpad-editor"]');
   });
@@ -1458,15 +1577,25 @@ test('Workbench pin-to-dock pushes #workspace-main, resizes live, persists acros
   await expect(editor).toContainText('Keep this unsaved scratchpad draft');
   expect(
     await page.evaluate(() => {
-      const win = window as unknown as { __wbDrawerNode?: Element | null; __wbEditorNode?: Element | null };
+      const win = window as unknown as {
+        __wbDrawerNode?: Element | null;
+        __wbEditorNode?: Element | null;
+      };
       return {
-        sameDrawer: win.__wbDrawerNode === document.querySelector('[data-testid="workbench-drawer"]'),
-        sameEditor: win.__wbEditorNode === document.querySelector('[data-testid="workbench-scratchpad-editor"]'),
+        sameDrawer:
+          win.__wbDrawerNode === document.querySelector('[data-testid="workbench-drawer"]'),
+        sameEditor:
+          win.__wbEditorNode ===
+          document.querySelector('[data-testid="workbench-scratchpad-editor"]'),
       };
     }),
   ).toEqual({ sameDrawer: true, sameEditor: true });
   expect(
-    await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--workbench-docked-offset').trim()),
+    await page.evaluate(() =>
+      getComputedStyle(document.documentElement)
+        .getPropertyValue('--workbench-docked-offset')
+        .trim(),
+    ),
   ).toBe('');
   await expect
     .poll(async () => Math.round((await page.locator('#workspace-main').boundingBox())!.width))
@@ -1526,7 +1655,9 @@ test('Workbench pin-to-dock pushes #workspace-main, resizes live, persists acros
     });
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.addStyleTag({ content: '*, *::before, *::after { transition: none !important; animation: none !important; }' });
+  await page.addStyleTag({
+    content: '*, *::before, *::after { transition: none !important; animation: none !important; }',
+  });
 
   for (const mode of ['light', 'dark'] as const) {
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
@@ -1543,8 +1674,12 @@ test('Workbench pin-to-dock pushes #workspace-main, resizes live, persists acros
       await expect(drawer).toHaveAttribute('data-docked', 'true');
 
       const tokens = await resolveTokens();
-      expect(tokens.shadowOverlay, `${mode}/${surface} overlay vs sheet shadow`).not.toBe(tokens.shadowSheet);
-      expect(tokens.strong, `${mode}/${surface} strong vs hairline border`).not.toBe(tokens.hairline);
+      expect(tokens.shadowOverlay, `${mode}/${surface} overlay vs sheet shadow`).not.toBe(
+        tokens.shadowSheet,
+      );
+      expect(tokens.strong, `${mode}/${surface} strong vs hairline border`).not.toBe(
+        tokens.hairline,
+      );
 
       const docked = await readDrawerSurface();
       if (surface === 'flat') {
@@ -1653,7 +1788,11 @@ test('Workbench pin-to-dock falls back to floating below 1440px, moves Pin focus
   await expect(closeBtn).toBeFocused();
   await expect(drawer).not.toHaveAttribute('data-docked', 'true');
   expect(
-    await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--workbench-docked-offset').trim()),
+    await page.evaluate(() =>
+      getComputedStyle(document.documentElement)
+        .getPropertyValue('--workbench-docked-offset')
+        .trim(),
+    ),
   ).toBe('');
   const railWidthNarrow = Math.round((await page.locator('.rail').boundingBox())!.width);
   await expect
@@ -1684,8 +1823,12 @@ test('Workbench pin-to-dock falls back to floating below 1440px, moves Pin focus
   await expect(drawer).toHaveCount(0);
   expect(
     await page.evaluate(() => ({
-      offset: getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset').trim(),
-      dockedOffset: getComputedStyle(document.documentElement).getPropertyValue('--workbench-docked-offset').trim(),
+      offset: getComputedStyle(document.documentElement)
+        .getPropertyValue('--workbench-offset')
+        .trim(),
+      dockedOffset: getComputedStyle(document.documentElement)
+        .getPropertyValue('--workbench-docked-offset')
+        .trim(),
     })),
   ).toEqual({ offset: '', dockedOffset: '' });
 
@@ -1828,7 +1971,10 @@ test('docked Workbench folds Notes folder sidebar via #workspace-main container 
   // Create a note so "open the last note" has a note it would resume on wide screens.
   await page.getByTestId('header-new-primary').click();
   await expect(page).toHaveURL(/\/notes\/[^/?]+/);
-  const noteEditor = page.getByTestId('note-editor-pane').getByTestId('markdown-editor').locator('.cm-content');
+  const noteEditor = page
+    .getByTestId('note-editor-pane')
+    .getByTestId('markdown-editor')
+    .locator('.cm-content');
   await expect(noteEditor).toBeVisible();
   await noteEditor.click();
   await page.keyboard.insertText('# Resume guard\n\nBody text');
@@ -1951,7 +2097,9 @@ test('Workbench Escape closes immediately from toggle and floating Scratchpad, b
 
   const taskDialog = page.getByTestId('task-dialog');
   await expect(taskDialog).toBeVisible();
-  const taskDesc = taskDialog.getByTestId('task-dialog-description').getByRole('textbox', { name: 'Description' });
+  const taskDesc = taskDialog
+    .getByTestId('task-dialog-description')
+    .getByRole('textbox', { name: 'Description' });
   await taskDesc.click();
   await page.keyboard.type(' description from workbench');
   await page.keyboard.press('Escape');
@@ -2016,12 +2164,16 @@ test('renders inline #tag pills in Workbench Scratchpad, unifies Workbench filte
   await page.getByTestId(`workbench-task-open-${task.ref}`).click();
   const taskDialog = page.getByTestId('task-dialog');
   await expect(taskDialog).toBeVisible();
-  const taskDesc = taskDialog.getByTestId('task-dialog-description').getByRole('textbox', { name: 'Description' });
+  const taskDesc = taskDialog
+    .getByTestId('task-dialog-description')
+    .getByRole('textbox', { name: 'Description' });
   await taskDesc.click();
   await page.keyboard.type('Literal #work/q2 text');
   await page.keyboard.press('Enter');
   await expect(taskDesc).toContainText('Literal #work/q2 text');
-  await expect(taskDialog.getByTestId('task-dialog-description').locator('.cm-styled-tag')).toHaveCount(0);
+  await expect(
+    taskDialog.getByTestId('task-dialog-description').locator('.cm-styled-tag'),
+  ).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(taskDialog).toHaveCount(0);
 

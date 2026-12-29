@@ -7,7 +7,13 @@ import { removeRecentItem } from '../../shell/recent-items';
 import { dismissDeletedBlockerRequest, toTaskLinkInputs, useResolveTaskLink } from '../api/links';
 import { patchTaskRequest } from '../api/mutations';
 import { getTaskRequest } from '../api/queries';
-import type { Task, TaskDialogSlots, TaskLink, TaskWaitingOn, TaskWaitingOnInput } from '../api/types';
+import type {
+  Task,
+  TaskDialogSlots,
+  TaskLink,
+  TaskWaitingOn,
+  TaskWaitingOnInput,
+} from '../api/types';
 import { linkKey, TaskLinksSection, type LinkCandidate } from '../link-picker';
 import { TaskWaitingOnEditor } from '../waiting-picker';
 import type { TaskDialogAutosave } from './use-task-dialog-autosave';
@@ -52,7 +58,7 @@ export function TaskDialogLinksSection({
     settleTitleAndFlush,
   } = autosave;
 
-  const effectiveLinks = linksDraft ?? (task.links ?? []);
+  const effectiveLinks = linksDraft ?? task.links ?? [];
 
   // Prune any links already known to be deleted from localStorage Recently opened.
   useEffect(() => {
@@ -65,7 +71,7 @@ export function TaskDialogLinksSection({
 
   const handleAddLink = useCallback(
     (candidate: LinkCandidate) => {
-      const base = linksDraftRef.current ?? (latestTaskRef.current.links ?? []);
+      const base = linksDraftRef.current ?? latestTaskRef.current.links ?? [];
       const key = linkKey(candidate.kind, candidate.targetID);
       if (base.some((l) => linkKey(l.kind, l.target_id) === key)) return;
       const optimistic: TaskLink = {
@@ -86,7 +92,7 @@ export function TaskDialogLinksSection({
 
   const handleRemoveLink = useCallback(
     (target: TaskLink) => {
-      const base = linksDraftRef.current ?? (latestTaskRef.current.links ?? []);
+      const base = linksDraftRef.current ?? latestTaskRef.current.links ?? [];
       const nextDraft = base.filter(
         (l) => !(l.kind === target.kind && l.target_id === target.target_id),
       );
@@ -133,7 +139,8 @@ export function TaskDialogLinksSection({
             return;
           }
           const currentPathname = activity?.pathname ?? router.state.location.pathname;
-          const onTasksRoute = currentPathname === '/tasks' || currentPathname.startsWith('/tasks/');
+          const onTasksRoute =
+            currentPathname === '/tasks' || currentPathname.startsWith('/tasks/');
           if (!onTasksRoute) {
             onClose(null);
           }
@@ -148,7 +155,11 @@ export function TaskDialogLinksSection({
               if (resolved.status === 'in_trash') {
                 void navigate({ to: '/notes', search: { in: 'deleted' } });
               } else {
-                void navigate({ to: '/notes/$noteId', params: { noteId: resolved.target_id }, search: {} });
+                void navigate({
+                  to: '/notes/$noteId',
+                  params: { noteId: resolved.target_id },
+                  search: {},
+                });
               }
               break;
             case 'file':
@@ -159,7 +170,10 @@ export function TaskDialogLinksSection({
               }
               break;
             case 'contact':
-              void navigate({ to: '/contacts', search: { contact: resolved.target_id, reveal: '1' } });
+              void navigate({
+                to: '/contacts',
+                search: { contact: resolved.target_id, reveal: '1' },
+              });
               break;
           }
         } catch (err) {
@@ -296,7 +310,11 @@ export function TaskDialogWaitingSection({
       const run = inFlightRef.current.then(async () => {
         if (conflictRef.current || deletedRef.current) return;
         try {
-          const updated = await dismissDeletedBlockerRequest(taskID, latestEtagRef.current, targetID);
+          const updated = await dismissDeletedBlockerRequest(
+            taskID,
+            latestEtagRef.current,
+            targetID,
+          );
           latestEtagRef.current = updated.etag;
           updateCaches(updated);
         } catch (err) {
@@ -340,12 +358,23 @@ export function TaskDialogWaitingSection({
       inFlightRef.current = run;
       return run;
     },
-    [activity?.pathname, conflictRef, deletedRef, inFlightRef, navigate, onClose, router, settleTitleAndFlush],
+    [
+      activity?.pathname,
+      conflictRef,
+      deletedRef,
+      inFlightRef,
+      navigate,
+      onClose,
+      router,
+      settleTitleAndFlush,
+    ],
   );
 
   return (
     <div className="task-field" role="group" aria-labelledby={waitingLabelID}>
-      <span id={waitingLabelID} className="task-field-label">Waiting on</span>
+      <span id={waitingLabelID} className="task-field-label">
+        Waiting on
+      </span>
       <div data-testid="task-dialog-waiting-slot">
         {slots?.waitingOn ? (
           slots.waitingOn(task)

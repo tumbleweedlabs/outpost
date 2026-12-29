@@ -52,15 +52,21 @@ export function AdminBackups({ userID }: { userID: string }) {
   const query = useInfiniteQuery({
     queryKey,
     initialPageParam: undefined as string | undefined,
-    queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/admin/backups', {
-      signal,
-      params: { query: { cursor: pageParam } },
-    })),
-    getNextPageParam: (page) => (page.has_more ? page.next_cursor ?? undefined : undefined),
+    queryFn: async ({ pageParam, signal }) =>
+      requireData(
+        await apiClient.GET('/api/v1/admin/backups', {
+          signal,
+          params: { query: { cursor: pageParam } },
+        }),
+      ),
+    getNextPageParam: (page) => (page.has_more ? (page.next_cursor ?? undefined) : undefined),
     refetchInterval: pendingJobID ? 3000 : false,
   });
 
-  const items = useMemo(() => query.data?.pages.flatMap((page) => page.items ?? []) ?? [], [query.data]);
+  const items = useMemo(
+    () => query.data?.pages.flatMap((page) => page.items ?? []) ?? [],
+    [query.data],
+  );
   const list = { ...query, items };
   const schedule = query.data?.pages[0]?.schedule;
   const lastScheduled = schedule?.last_scheduled_run;
@@ -92,7 +98,9 @@ export function AdminBackups({ userID }: { userID: string }) {
             );
           } else if (payload.status === 'failed') {
             setStatusMessage('');
-            setJobFailure(new Error(payload.error || 'Manual backup failed. Check the Outpost logs.'));
+            setJobFailure(
+              new Error(payload.error || 'Manual backup failed. Check the Outpost logs.'),
+            );
           }
         }
         void queryClient.invalidateQueries({ queryKey });
@@ -120,9 +128,11 @@ export function AdminBackups({ userID }: { userID: string }) {
     setJobFailure(null);
     void triggerAction.run(async () => {
       const key = (retryKey.current ??= newIdempotencyKey());
-      const accepted = requireData(await apiClient.POST('/api/v1/admin/backups', {
-        params: { header: { 'Idempotency-Key': key } },
-      }));
+      const accepted = requireData(
+        await apiClient.POST('/api/v1/admin/backups', {
+          params: { header: { 'Idempotency-Key': key } },
+        }),
+      );
       retryKey.current = null;
       setPendingJobID(accepted.job_id);
       setStatusMessage('Manual backup queued…');
@@ -154,9 +164,9 @@ export function AdminBackups({ userID }: { userID: string }) {
           <div className="admin-backups-alert" role="alert" data-testid="backups-failure-alert">
             <AlertTriangle size={16} aria-hidden="true" />
             <div>
-              <strong>Last scheduled backup failed</strong>{' '}
-              (<DateTime value={lastScheduled.finished_at} />).{' '}
-              {lastScheduled.error || 'Check the Outpost logs for details.'}
+              <strong>Last scheduled backup failed</strong> (
+              <DateTime value={lastScheduled.finished_at} />
+              ). {lastScheduled.error || 'Check the Outpost logs for details.'}
             </div>
           </div>
         )}
@@ -166,9 +176,10 @@ export function AdminBackups({ userID }: { userID: string }) {
         <p className="admin-backups-note" role="note">
           <Info size={16} aria-hidden="true" />
           <span>
-            Archives contain a verified snapshot of the SQLite database and manifest on the Instance's disk. They leave out
-            the Master Key and Storage Backend files, and cannot be downloaded through the browser. Restore from the
-            command line with <code>outpost restore &lt;archive&gt;</code>.
+            Archives contain a verified snapshot of the SQLite database and manifest on the
+            Instance's disk. They leave out the Master Key and Storage Backend files, and cannot be
+            downloaded through the browser. Restore from the command line with{' '}
+            <code>outpost restore &lt;archive&gt;</code>.
           </span>
         </p>
 
@@ -180,7 +191,10 @@ export function AdminBackups({ userID }: { userID: string }) {
                 <span>
                   {formatScheduleCadence(schedule)}
                   {schedule.enabled && schedule.next_run_at && (
-                    <> · Next run <DateTime value={schedule.next_run_at} /></>
+                    <>
+                      {' '}
+                      · Next run <DateTime value={schedule.next_run_at} />
+                    </>
                   )}
                 </span>
                 <small className="config-lock">Managed by config</small>
@@ -189,7 +203,8 @@ export function AdminBackups({ userID }: { userID: string }) {
             <div>
               <dt>Retention</dt>
               <dd>
-                Keep newest {schedule.keep_scheduled} scheduled · Keep newest {schedule.keep_pre_migration} pre-migration
+                Keep newest {schedule.keep_scheduled} scheduled · Keep newest{' '}
+                {schedule.keep_pre_migration} pre-migration
                 <small className="config-lock">Managed by config</small>
               </dd>
             </div>
@@ -206,9 +221,15 @@ export function AdminBackups({ userID }: { userID: string }) {
                 {lastScheduled ? (
                   <div className="admin-backups-last-run">
                     <span className="admin-backups-badge" data-status={lastScheduled.status}>
-                      {lastScheduled.status === 'succeeded'
-                        ? <><CheckCircle2 size={13} aria-hidden="true" /> Succeeded</>
-                        : <><XCircle size={13} aria-hidden="true" /> Failed</>}
+                      {lastScheduled.status === 'succeeded' ? (
+                        <>
+                          <CheckCircle2 size={13} aria-hidden="true" /> Succeeded
+                        </>
+                      ) : (
+                        <>
+                          <XCircle size={13} aria-hidden="true" /> Failed
+                        </>
+                      )}
                     </span>
                     <DateTime value={lastScheduled.finished_at} />
                     {lastScheduled.status === 'failed' && lastScheduled.error && (
@@ -225,10 +246,16 @@ export function AdminBackups({ userID }: { userID: string }) {
           </dl>
         )}
 
-        <p role="status" className={statusMessage ? 'muted' : 'sr-only'}>{statusMessage}</p>
+        <p role="status" className={statusMessage ? 'muted' : 'sr-only'}>
+          {statusMessage}
+        </p>
       </section>
 
-      <section className="admin-backups-panel" aria-labelledby="backups-list-title" data-testid="backups-archive-list">
+      <section
+        className="admin-backups-panel"
+        aria-labelledby="backups-list-title"
+        data-testid="backups-archive-list"
+      >
         <div className="admin-backups-header">
           <h2 id="backups-list-title">Backup archives</h2>
           <span className="muted">Stored on the Instance's disk only</span>
@@ -258,16 +285,26 @@ export function AdminBackups({ userID }: { userID: string }) {
                       <div>{backup.archive}</div>
                       {backup.detail && <div className="admin-backups-detail">{backup.detail}</div>}
                     </th>
-                    <td data-label="Created"><DateTime value={backup.created_at} /></td>
+                    <td data-label="Created">
+                      <DateTime value={backup.created_at} />
+                    </td>
                     <td data-label="Kind">{KIND_LABELS[backup.kind]}</td>
                     <td data-label="Size">
-                      {backup.on_disk || backup.size_bytes > 0 ? formatSize(backup.size_bytes) : '—'}
+                      {backup.on_disk || backup.size_bytes > 0
+                        ? formatSize(backup.size_bytes)
+                        : '—'}
                     </td>
                     <td data-label="Status">
                       <span className="admin-backups-badge" data-status={backup.status}>
-                        {backup.status === 'succeeded'
-                          ? <><CheckCircle2 size={13} aria-hidden="true" /> Succeeded</>
-                          : <><XCircle size={13} aria-hidden="true" /> Failed</>}
+                        {backup.status === 'succeeded' ? (
+                          <>
+                            <CheckCircle2 size={13} aria-hidden="true" /> Succeeded
+                          </>
+                        ) : (
+                          <>
+                            <XCircle size={13} aria-hidden="true" /> Failed
+                          </>
+                        )}
                       </span>
                     </td>
                   </tr>

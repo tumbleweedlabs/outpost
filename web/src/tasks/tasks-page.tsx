@@ -1,5 +1,13 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { MenuItem, MenuSeparator } from '../components/ui/menu';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { useOverlayHistory } from '../lib/overlay-history';
@@ -151,9 +159,21 @@ export function TasksPage({
       for (const t of tasks) byID.set(t.id, t);
     }
     if (byID.size > 0) {
-      publishTaskNotifications(userID, 'event-deleted', buildEventDeletedTaskNotices([...byID.values()]));
+      publishTaskNotifications(
+        userID,
+        'event-deleted',
+        buildEventDeletedTaskNotices([...byID.values()]),
+      );
     }
-  }, [activeTags.length, effectiveView, isArchiveOrTrash, queryClient, tasks, tasksQuery.isSuccess, userID]);
+  }, [
+    activeTags.length,
+    effectiveView,
+    isArchiveOrTrash,
+    queryClient,
+    tasks,
+    tasksQuery.isSuccess,
+    userID,
+  ]);
   const archiveQuery = usePagedTasksList(userID, 'archive', {
     enabled: effectiveView === 'archive',
   });
@@ -184,8 +204,14 @@ export function TasksPage({
 
   const [addingColumnID, setAddingColumnID] = useState<string | null>(null);
   const [quickAddSeed, setQuickAddSeed] = useState('');
-  const [deletingColumn, setDeletingColumn] = useState<{ column: TaskColumn; cardCount: number } | null>(null);
-  const [snoozeDialog, setSnoozeDialog] = useState<{ task: Task; mode: 'presets' | 'custom' } | null>(null);
+  const [deletingColumn, setDeletingColumn] = useState<{
+    column: TaskColumn;
+    cardCount: number;
+  } | null>(null);
+  const [snoozeDialog, setSnoozeDialog] = useState<{
+    task: Task;
+    mode: 'presets' | 'custom';
+  } | null>(null);
   const [tagDialog, setTagDialog] = useState<{ targets: readonly Task[] } | null>(null);
   const [nestDialogTask, setNestDialogTask] = useState<Task | null>(null);
   const [waitingDialogTask, setWaitingDialogTask] = useState<Task | null>(null);
@@ -214,7 +240,8 @@ export function TasksPage({
     (columnID: string, options?: { seed?: string; trigger?: HTMLElement | null }) => {
       pendingQuickAddFocusReturnRef.current = null;
       if (addingColumnIDRef.current !== columnID || !quickAddReturnFocusRef.current) {
-        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const active =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
         const captured = captureQuickAddReturnTarget(active, options?.trigger ?? null);
         quickAddReturnFocusRef.current = { element: captured, columnID };
       }
@@ -477,19 +504,20 @@ export function TasksPage({
     />
   );
 
-  const selectionBar = !isPhone && selection.bulkActive ? (
-    <TasksBulkBar
-      columns={columns}
-      today={today}
-      selectedTasks={selection.selectedItems}
-      busy={mutations.pending.bulkTasks}
-      onMove={(col) => mutations.handleMoveTasks(selection.selectedItems, col)}
-      onSetPriority={(priority) => mutations.handleSetPriority(selection.selectedItems, priority)}
-      onSetDueDate={(dueDate) => mutations.handleSetDueDate(selection.selectedItems, dueDate)}
-      onClear={selection.clear}
-      actionExtensions={actionExtensions}
-    />
-  ) : null;
+  const selectionBar =
+    !isPhone && selection.bulkActive ? (
+      <TasksBulkBar
+        columns={columns}
+        today={today}
+        selectedTasks={selection.selectedItems}
+        busy={mutations.pending.bulkTasks}
+        onMove={(col) => mutations.handleMoveTasks(selection.selectedItems, col)}
+        onSetPriority={(priority) => mutations.handleSetPriority(selection.selectedItems, priority)}
+        onSetDueDate={(dueDate) => mutations.handleSetDueDate(selection.selectedItems, dueDate)}
+        onClear={selection.clear}
+        actionExtensions={actionExtensions}
+      />
+    ) : null;
 
   const effectiveAddingColumnID =
     addingColumnID === 'inbox' ? (inboxColumn?.id ?? null) : addingColumnID;
@@ -501,7 +529,8 @@ export function TasksPage({
     const pending = pendingQuickAddFocusReturnRef.current;
     if (!pending) return;
     pendingQuickAddFocusReturnRef.current = null;
-    const resolvedColumnID = pending.columnID === 'inbox' ? (inboxColumn?.id ?? 'inbox') : pending.columnID;
+    const resolvedColumnID =
+      pending.columnID === 'inbox' ? (inboxColumn?.id ?? 'inbox') : pending.columnID;
     const target = resolveQuickAddReturnTarget(
       { element: pending.element, columnID: resolvedColumnID },
       surfaceRef.current,
@@ -509,8 +538,7 @@ export function TasksPage({
     target?.focus({ preventScroll: true });
   }, [effectiveAddingColumnID, inboxColumn?.id]);
   const pendingToggle =
-    mutations.pending.dismissDeletedBlocker ||
-    mutations.pending.keepAfterEventDeleted;
+    mutations.pending.dismissDeletedBlocker || mutations.pending.keepAfterEventDeleted;
 
   return (
     <PillarLayout
@@ -622,7 +650,12 @@ export function TasksPage({
               : tasks
         }
         pendingToggle={mutations.pending.toggleDone}
-        paused={Boolean(snoozeDialog) || Boolean(tagDialog) || Boolean(nestDialogTask) || Boolean(waitingDialogTask)}
+        paused={
+          Boolean(snoozeDialog) ||
+          Boolean(tagDialog) ||
+          Boolean(nestDialogTask) ||
+          Boolean(waitingDialogTask)
+        }
         onNavigateTask={openTask}
         onClose={closeDialog}
         onToggleDone={(task, nextDone) => mutations.handleToggleDone(task, nextDone)}

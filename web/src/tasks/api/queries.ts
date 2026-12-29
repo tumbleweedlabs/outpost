@@ -19,12 +19,7 @@ import {
   taskTagsKey,
 } from './cache';
 import { useTasksTimezone } from './counts';
-import type {
-  Task,
-  TaskReminderItem,
-  TaskSearchResults,
-  TasksPageResult,
-} from './types';
+import type { Task, TaskReminderItem, TaskSearchResults, TasksPageResult } from './types';
 
 export function useTasksCalendarPrefs(userID: string): {
   timezone: string;

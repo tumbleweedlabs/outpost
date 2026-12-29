@@ -2,18 +2,33 @@ import { admin, connectLocalBridgeMailAccount, expect, post, test } from './inst
 
 test.use({ preSeedAdmin: true });
 
-test('shows the account folder tree with unread counts and lets the User override a folder role in Settings', async ({ page, context, origin, fakeMail }) => {
+test('shows the account folder tree with unread counts and lets the User override a folder role in Settings', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
 
   // The seeded account already has Sent, Drafts, Archive and Trash marked with SPECIAL-USE.
   await fakeMail.createMailbox('Junk Mail', { specialUse: ['\\Junk'] });
   await fakeMail.createMailbox('Projects');
   await fakeMail.createMailbox('Projects/Outpost');
-  await fakeMail.deliverMessage({ mailbox: 'Projects/Outpost', subject: 'Project kickoff', body: 'Agenda attached.' });
-  await fakeMail.deliverMessage({ mailbox: 'Projects/Outpost', subject: 'Design notes', body: 'Second pass.' });
+  await fakeMail.deliverMessage({
+    mailbox: 'Projects/Outpost',
+    subject: 'Project kickoff',
+    body: 'Agenda attached.',
+  });
+  await fakeMail.deliverMessage({
+    mailbox: 'Projects/Outpost',
+    subject: 'Design notes',
+    body: 'Second pass.',
+  });
   await fakeMail.deliverMessage({ subject: 'Hello inbox', body: 'Welcome.' });
 
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
 
   await page.goto('/mail');
   const sidebar = page.getByTestId('mail-sidebar');
@@ -48,18 +63,27 @@ test('shows the account folder tree with unread counts and lets the User overrid
   const archive = card.getByRole('combobox', { name: 'Archive' });
   await expect(archive).toHaveValue('__automatic__');
   await expect(archive.locator('option:checked')).toHaveText('Automatic (Archive)');
-  const saved = page.waitForResponse((r) => r.url().includes('/folder-roles') && r.request().method() === 'PUT');
+  const saved = page.waitForResponse(
+    (r) => r.url().includes('/folder-roles') && r.request().method() === 'PUT',
+  );
   await archive.selectOption({ label: 'Projects' });
   expect((await saved).ok()).toBe(true);
 
   await page.reload();
-  await page.getByTestId(`mail-account-${account.id}`).getByText('Folder roles', { exact: true }).click();
-  const archiveAfter = page.getByTestId(`mail-account-${account.id}`).getByRole('combobox', { name: 'Archive' });
+  await page
+    .getByTestId(`mail-account-${account.id}`)
+    .getByText('Folder roles', { exact: true })
+    .click();
+  const archiveAfter = page
+    .getByTestId(`mail-account-${account.id}`)
+    .getByRole('combobox', { name: 'Archive' });
   await expect(archiveAfter.locator('option:checked')).toHaveText('Projects');
 
   // The sidebar now shows Projects as the Archive folder, lifted to the top level.
   await page.goto('/mail');
-  await expect(accountNav.locator('button.mail-nav-item[title="Projects"]')).toHaveAccessibleName(/^Archive\b/);
+  await expect(accountNav.locator('button.mail-nav-item[title="Projects"]')).toHaveAccessibleName(
+    /^Archive\b/,
+  );
   await expect(accountNav.getByRole('button', { name: 'Expand Projects' })).toHaveCount(0);
 });
 
@@ -82,9 +106,24 @@ test('clicking lifted role folders or custom folders beneath them never expands 
   await fakeMail.createMailbox('INBOX/Junk', { username: user, specialUse: ['\\Junk'] });
   await fakeMail.createMailbox('INBOX/Trash', { username: user, specialUse: ['\\Trash'] });
 
-  await fakeMail.deliverMessage({ username: user, mailbox: 'INBOX', subject: 'Inbox welcome', body: 'Main inbox.' });
-  await fakeMail.deliverMessage({ username: user, mailbox: 'INBOX/VIP', subject: 'VIP memo', body: 'Inside VIP.' });
-  await fakeMail.deliverMessage({ username: user, mailbox: 'INBOX/Sent', subject: 'Sent note', body: 'Outbound.' });
+  await fakeMail.deliverMessage({
+    username: user,
+    mailbox: 'INBOX',
+    subject: 'Inbox welcome',
+    body: 'Main inbox.',
+  });
+  await fakeMail.deliverMessage({
+    username: user,
+    mailbox: 'INBOX/VIP',
+    subject: 'VIP memo',
+    body: 'Inside VIP.',
+  });
+  await fakeMail.deliverMessage({
+    username: user,
+    mailbox: 'INBOX/Sent',
+    subject: 'Sent note',
+    body: 'Outbound.',
+  });
   await fakeMail.deliverMessage({
     username: user,
     mailbox: 'INBOX/Archive/2025',
@@ -100,7 +139,9 @@ test('clicking lifted role folders or custom folders beneath them never expands 
   });
 
   await page.goto('/mail');
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
   const listPane = page.getByTestId('mail-list-pane');
 
   const inboxDisclosure = accountNav.getByRole('button', { name: 'Expand Inbox' });
@@ -123,7 +164,10 @@ test('clicking lifted role folders or custom folders beneath them never expands 
   await expect(folder2025).toBeVisible();
   await folder2025.click();
   await expect(listPane.getByRole('button', { name: /Archived 2025 receipt/ })).toBeVisible();
-  await expect(accountNav.getByRole('button', { name: 'Collapse Archive' })).toHaveAttribute('aria-expanded', 'true');
+  await expect(accountNav.getByRole('button', { name: 'Collapse Archive' })).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
   await expect(inboxDisclosure).toHaveAttribute('aria-expanded', 'false');
   await expect(accountNav.getByRole('button', { name: /^VIP\b/ })).toBeHidden();
 
@@ -133,5 +177,8 @@ test('clicking lifted role folders or custom folders beneath them never expands 
   await expect(vip).toBeVisible();
   await vip.click();
   await expect(listPane.getByRole('button', { name: /VIP memo/ })).toBeVisible();
-  await expect(accountNav.getByRole('button', { name: 'Collapse Inbox' })).toHaveAttribute('aria-expanded', 'true');
+  await expect(accountNav.getByRole('button', { name: 'Collapse Inbox' })).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
 });

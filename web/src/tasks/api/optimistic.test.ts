@@ -1,9 +1,6 @@
 import { QueryClient, type InfiniteData } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  bindActiveUserCacheStore,
-  clearActiveUserCacheStore,
-} from '../../cache/active-store';
+import { bindActiveUserCacheStore, clearActiveUserCacheStore } from '../../cache/active-store';
 import { createUserCacheStore } from '../../cache/idb-store';
 import { attachQueryPersistence } from '../../cache/query-persistence';
 import { createFakeIndexedDB } from '../../cache/test-idb';
@@ -98,7 +95,12 @@ async function setupEnv() {
   const detach = attachQueryPersistence(queryClient, store);
 
   const inbox = makeColumn({ id: 'col_inbox', name: 'Inbox', role: 'inbox', position: 'a0' });
-  const doing = makeColumn({ id: 'col_doing', name: 'In Progress', role: undefined, position: 'a1' });
+  const doing = makeColumn({
+    id: 'col_doing',
+    name: 'In Progress',
+    role: undefined,
+    position: 'a1',
+  });
   const done = makeColumn({ id: 'col_done', name: 'Done', role: 'done', position: 'a2' });
   queryClient.setQueryData(taskColumnsKey(USER_ID, TZ), [inbox, doing, done]);
 
@@ -162,7 +164,13 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     queryClient.setQueryData(calKey, [task]);
     queryClient.setQueryData(linkedKey, [task]);
     queryClient.setQueryData(countsKey, makeCounts({ due_today_count: 1, today_count: 1 }));
-    await store.putRecord({ app: 'tasks', entityType: 'task', id: task.id, tier: 'core_metadata', data: task });
+    await store.putRecord({
+      app: 'tasks',
+      entityType: 'task',
+      id: task.id,
+      tier: 'core_metadata',
+      data: task,
+    });
     await store.flush();
 
     const tx = applyOptimisticTaskToggle(queryClient, USER_ID, TZ, { task, done: true });
@@ -226,7 +234,11 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     });
 
     expect(isOptimisticTaskID(tx.tempID)).toBe(true);
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.some((t) => t.id === tx.tempID && t.title === 'Buy milk')).toBe(true);
+    expect(
+      queryClient
+        .getQueryData<Task[]>(boardKey)
+        ?.some((t) => t.id === tx.tempID && t.title === 'Buy milk'),
+    ).toBe(true);
     expect(queryClient.getQueryData<Task[]>(listKey)?.some((t) => t.id === tx.tempID)).toBe(true);
     expect(queryClient.getQueryData<Task[]>(todayKey)?.some((t) => t.id === tx.tempID)).toBe(true);
     expect(queryClient.getQueryData<TaskCounts>(countsKey)).toMatchObject({
@@ -273,8 +285,12 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     tx2.rollback();
     await store.flush();
 
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.some((t) => t.id === tx2.tempID)).toBe(false);
-    expect(queryClient.getQueryData<Task[]>(todayKey)?.some((t) => t.id === tx2.tempID)).toBe(false);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.some((t) => t.id === tx2.tempID)).toBe(
+      false,
+    );
+    expect(queryClient.getQueryData<Task[]>(todayKey)?.some((t) => t.id === tx2.tempID)).toBe(
+      false,
+    );
     expect(queryClient.getQueryData<TaskCounts>(countsKey)?.today_count).toBe(1);
     expect(await store.getRecord<Task>('tasks', 'task', tx2.tempID)).toBeUndefined();
   });
@@ -285,7 +301,13 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     const detailKey = taskDetailKey(USER_ID, task.ref);
     queryClient.setQueryData(boardKey, [task]);
     queryClient.setQueryData(detailKey, task);
-    await store.putRecord({ app: 'tasks', entityType: 'task', id: task.id, tier: 'core_metadata', data: task });
+    await store.putRecord({
+      app: 'tasks',
+      entityType: 'task',
+      id: task.id,
+      tier: 'core_metadata',
+      data: task,
+    });
     await store.flush();
 
     const tx = applyOptimisticTaskPatch(queryClient, USER_ID, TZ, task.id, {
@@ -305,7 +327,9 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     });
 
     await store.flush();
-    expect((await store.getRecord<Task>('tasks', 'task', task.id))?.data.title).toBe('Renamed inline');
+    expect((await store.getRecord<Task>('tasks', 'task', task.id))?.data.title).toBe(
+      'Renamed inline',
+    );
 
     tx.rollback();
     await store.flush();
@@ -316,7 +340,9 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
       tags: ['work'],
     });
     expect(queryClient.getQueryData<Task>(detailKey)?.title).toBe('Original title');
-    expect((await store.getRecord<Task>('tasks', 'task', task.id))?.data.title).toBe('Original title');
+    expect((await store.getRecord<Task>('tasks', 'task', task.id))?.data.title).toBe(
+      'Original title',
+    );
   });
 
   it('optimistically snoozes a task out of Today view and rolls back to original position on failure', async () => {
@@ -329,7 +355,13 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     queryClient.setQueryData(boardKey, [task, other]);
     queryClient.setQueryData(todayKey, [task, other]);
     queryClient.setQueryData(countsKey, makeCounts({ due_today_count: 2, today_count: 2 }));
-    await store.putRecord({ app: 'tasks', entityType: 'task', id: task.id, tier: 'core_metadata', data: task });
+    await store.putRecord({
+      app: 'tasks',
+      entityType: 'task',
+      id: task.id,
+      tier: 'core_metadata',
+      data: task,
+    });
 
     const tx = applyOptimisticTaskSnooze(queryClient, USER_ID, TZ, {
       task,
@@ -354,7 +386,10 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
       due_date: TODAY,
       due_time: '09:00',
     });
-    expect(queryClient.getQueryData<Task[]>(todayKey)?.map((t) => t.id)).toEqual(['tsk_001', 'tsk_002']);
+    expect(queryClient.getQueryData<Task[]>(todayKey)?.map((t) => t.id)).toEqual([
+      'tsk_001',
+      'tsk_002',
+    ]);
     expect(queryClient.getQueryData<TaskCounts>(countsKey)).toMatchObject({
       due_today_count: 2,
       today_count: 2,
@@ -380,7 +415,10 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
 
     // Archive t1
     const archTx = applyOptimisticTaskArchive(queryClient, USER_ID, TZ, t1);
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual(['tsk_2', 'tsk_3']);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual([
+      'tsk_2',
+      'tsk_3',
+    ]);
     expect(queryClient.getQueryData<Task[]>(noticesKey)).toEqual([]);
     expect(queryClient.getQueryData<TaskCounts>(countsKey)?.today_count).toBe(0);
     await store.flush();
@@ -388,20 +426,31 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
 
     archTx.rollback();
     await store.flush();
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual(['tsk_1', 'tsk_2', 'tsk_3']);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual([
+      'tsk_1',
+      'tsk_2',
+      'tsk_3',
+    ]);
     expect(queryClient.getQueryData<Task[]>(noticesKey)?.map((t) => t.id)).toEqual(['tsk_1']);
     expect(queryClient.getQueryData<TaskCounts>(countsKey)?.today_count).toBe(1);
     expect((await store.getRecord<Task>('tasks', 'task', t1.id))?.data.id).toBe('tsk_1');
 
     // Move t2 to Trash
     const delTx = applyOptimisticTaskDelete(queryClient, USER_ID, TZ, t2);
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual(['tsk_1', 'tsk_3']);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual([
+      'tsk_1',
+      'tsk_3',
+    ]);
     await store.flush();
     expect(await store.getRecord('tasks', 'task', t2.id)).toBeUndefined();
 
     delTx.rollback();
     await store.flush();
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual(['tsk_1', 'tsk_2', 'tsk_3']);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual([
+      'tsk_1',
+      'tsk_2',
+      'tsk_3',
+    ]);
     expect((await store.getRecord<Task>('tasks', 'task', t2.id))?.data.id).toBe('tsk_2');
   });
 
@@ -432,18 +481,30 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
       task_ids: ['tsk_1', 'tsk_2'],
       priority: 'high',
     });
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.priority)).toEqual(['high', 'high']);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.priority)).toEqual([
+      'high',
+      'high',
+    ]);
     prioTx.rollback();
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.priority)).toEqual(['none', 'low']);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.priority)).toEqual([
+      'none',
+      'low',
+    ]);
 
     const dueTx = applyOptimisticTaskBulk(queryClient, USER_ID, TZ, {
       action: 'due_date',
       task_ids: ['tsk_1', 'tsk_2'],
       due_date: '2026-12-29',
     });
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.due_date)).toEqual(['2026-12-29', '2026-12-29']);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.due_date)).toEqual([
+      '2026-12-29',
+      '2026-12-29',
+    ]);
     dueTx.rollback();
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.due_date)).toEqual([TODAY, undefined]);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.due_date)).toEqual([
+      TODAY,
+      undefined,
+    ]);
 
     const tagTx = applyOptimisticTaskBulk(queryClient, USER_ID, TZ, {
       action: 'tag',
@@ -456,7 +517,10 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
       ['b', 'urgent'],
     ]);
     tagTx.rollback();
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.tags)).toEqual([['a'], ['a', 'b']]);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.tags)).toEqual([
+      ['a'],
+      ['a', 'b'],
+    ]);
 
     const moveTx = applyOptimisticTaskBulk(queryClient, USER_ID, TZ, {
       action: 'move',
@@ -479,7 +543,10 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     });
     expect(queryClient.getQueryData<Task[]>(boardKey)).toEqual([]);
     archTx.rollback();
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual(['tsk_1', 'tsk_2']);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual([
+      'tsk_1',
+      'tsk_2',
+    ]);
 
     // Bulk delete selecting both parent and its embedded subtask must not double-count counts delta (L5).
     const bulkDelTx = applyOptimisticTaskBulk(queryClient, USER_ID, TZ, {
@@ -489,7 +556,10 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     expect(queryClient.getQueryData<Task[]>(boardKey)).toEqual([]);
     expect(queryClient.getQueryData<TaskCounts>(countsKey)?.today_count).toBe(0);
     bulkDelTx.rollback();
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual(['tsk_1', 'tsk_2']);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual([
+      'tsk_1',
+      'tsk_2',
+    ]);
     expect(queryClient.getQueryData<TaskCounts>(countsKey)?.today_count).toBe(2);
   });
 
@@ -515,19 +585,27 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     expect(afterM1Fail.map((t) => t.id)).toEqual(['tsk_1', 'tsk_2']);
     expect(afterM1Fail.find((t) => t.id === 'tsk_2')?.completed_at).toBeTruthy();
     expect(queryClient.getQueryData<TaskCounts>(countsKey)?.today_count).toBe(1);
-    m2.commit(makeTask({ ...t2, column_id: columns.done.id, completed_at: '2026-12-24T12:00:00Z' }));
+    m2.commit(
+      makeTask({ ...t2, column_id: columns.done.id, completed_at: '2026-12-24T12:00:00Z' }),
+    );
 
     // 2. Overlapping same item: M3 sets t1 priority=medium, M4 sets t1 priority=high.
     // M3 fails AFTER M4 started -> M3 must NOT roll back t1 to priority='none'!
     const m3 = applyOptimisticTaskPatch(queryClient, USER_ID, TZ, 'tsk_1', { priority: 'medium' });
     const m4 = applyOptimisticTaskPatch(queryClient, USER_ID, TZ, 'tsk_1', { priority: 'high' });
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.find((t) => t.id === 'tsk_1')?.priority).toBe('high');
+    expect(
+      queryClient.getQueryData<Task[]>(boardKey)?.find((t) => t.id === 'tsk_1')?.priority,
+    ).toBe('high');
 
     m3.rollback();
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.find((t) => t.id === 'tsk_1')?.priority).toBe('high');
+    expect(
+      queryClient.getQueryData<Task[]>(boardKey)?.find((t) => t.id === 'tsk_1')?.priority,
+    ).toBe('high');
 
     m4.commit(makeTask({ ...t1, priority: 'high', etag: 'W/"3"' }));
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.find((t) => t.id === 'tsk_1')?.priority).toBe('high');
+    expect(
+      queryClient.getQueryData<Task[]>(boardKey)?.find((t) => t.id === 'tsk_1')?.priority,
+    ).toBe('high');
   });
 
   it('optimistically moves tasks across columns and archives all done in a column with rollback', () => {
@@ -545,18 +623,21 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
       task: t1,
       column_id: columns.doing.id,
     });
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.find((t) => t.id === 'tsk_1')?.column_id).toBe(
-      columns.doing.id,
-    );
+    expect(
+      queryClient.getQueryData<Task[]>(boardKey)?.find((t) => t.id === 'tsk_1')?.column_id,
+    ).toBe(columns.doing.id);
     moveTx.rollback();
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.find((t) => t.id === 'tsk_1')?.column_id).toBe(
-      columns.inbox.id,
-    );
+    expect(
+      queryClient.getQueryData<Task[]>(boardKey)?.find((t) => t.id === 'tsk_1')?.column_id,
+    ).toBe(columns.inbox.id);
 
     const archDoneTx = applyOptimisticArchiveColumnDone(queryClient, USER_ID, TZ, columns.done.id);
     expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual(['tsk_1']);
     archDoneTx.rollback();
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual(['tsk_1', 'tsk_2']);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual([
+      'tsk_1',
+      'tsk_2',
+    ]);
   });
 
   it('preserves archived paged list snapshot during non-destructive delete rollback', () => {
@@ -573,11 +654,15 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     queryClient.setQueryData(archivePagedKey, initial);
 
     const tx = applyOptimisticTaskDelete(queryClient, USER_ID, TZ, archivedTask);
-    expect(queryClient.getQueryData<InfiniteData<TasksPageResult>>(archivePagedKey)?.pages[0]?.items).toEqual([]);
+    expect(
+      queryClient.getQueryData<InfiniteData<TasksPageResult>>(archivePagedKey)?.pages[0]?.items,
+    ).toEqual([]);
 
     tx.rollback();
     expect(
-      queryClient.getQueryData<InfiniteData<TasksPageResult>>(archivePagedKey)?.pages[0]?.items?.map((t) => t.id),
+      queryClient
+        .getQueryData<InfiniteData<TasksPageResult>>(archivePagedKey)
+        ?.pages[0]?.items?.map((t) => t.id),
     ).toEqual(['tsk_arch']);
   });
 
@@ -585,7 +670,13 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     const task = makeTask({ id: 'tsk_1', ref: 'T-01', priority: 'none', title: 'Server baseline' });
     const boardKey = taskListKey(USER_ID, 'board', TZ);
     queryClient.setQueryData(boardKey, [task]);
-    await store.putRecord({ app: 'tasks', entityType: 'task', id: task.id, tier: 'core_metadata', data: task });
+    await store.putRecord({
+      app: 'tasks',
+      entityType: 'task',
+      id: task.id,
+      tier: 'core_metadata',
+      data: task,
+    });
     await store.flush();
 
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
@@ -630,8 +721,13 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     queryClient.setQueryData(calKey, [sub]);
 
     // Toggle parent done -> both embedded subtask and standalone calendar chip mark done immediately (L4).
-    const toggleTx = applyOptimisticTaskToggle(queryClient, USER_ID, TZ, { task: parent, done: true });
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.[0]?.subtasks?.[0]?.completed_at).toBeTruthy();
+    const toggleTx = applyOptimisticTaskToggle(queryClient, USER_ID, TZ, {
+      task: parent,
+      done: true,
+    });
+    expect(
+      queryClient.getQueryData<Task[]>(boardKey)?.[0]?.subtasks?.[0]?.completed_at,
+    ).toBeTruthy();
     expect(queryClient.getQueryData<Task[]>(calKey)?.[0]?.completed_at).toBeTruthy();
 
     // While parent toggle is in flight, a newer edit updates the subtask's title and priority.
@@ -659,7 +755,9 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
       priority: 'high',
     });
 
-    subPatchTx.commit(makeTask({ ...sub, title: 'Edited subtask', priority: 'high', etag: 'W/"2"' }));
+    subPatchTx.commit(
+      makeTask({ ...sub, title: 'Edited subtask', priority: 'high', etag: 'W/"2"' }),
+    );
   });
 
   it('clears return_date immediately when checking off a returned recurring task (M5)', () => {
@@ -771,15 +869,26 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     const countsKey = taskCountsKey(USER_ID, TZ);
     queryClient.setQueryData(boardKey, [activeRecurring]);
     queryClient.setQueryData(upcomingKey, [upcomingRecurring]);
-    queryClient.setQueryData(countsKey, makeCounts({ due_today_count: 1, today_count: 1, upcoming_count: 1 }));
+    queryClient.setQueryData(
+      countsKey,
+      makeCounts({ due_today_count: 1, today_count: 1, upcoming_count: 1 }),
+    );
 
-    const boardTx = applyOptimisticTaskToggle(queryClient, USER_ID, TZ, { task: activeRecurring, done: true });
+    const boardTx = applyOptimisticTaskToggle(queryClient, USER_ID, TZ, {
+      task: activeRecurring,
+      done: true,
+    });
     expect(queryClient.getQueryData<Task[]>(boardKey)?.[0]?.column_id).toBe(columns.done.id);
     boardTx.rollback();
     expect(queryClient.getQueryData<Task[]>(boardKey)?.[0]?.column_id).toBe(columns.inbox.id);
 
-    const upcomingTx = applyOptimisticTaskToggle(queryClient, USER_ID, TZ, { task: upcomingRecurring, done: true });
-    expect(queryClient.getQueryData<Task[]>(upcomingKey)?.map((t) => t.id)).toEqual(['tsk_rec_upcoming']);
+    const upcomingTx = applyOptimisticTaskToggle(queryClient, USER_ID, TZ, {
+      task: upcomingRecurring,
+      done: true,
+    });
+    expect(queryClient.getQueryData<Task[]>(upcomingKey)?.map((t) => t.id)).toEqual([
+      'tsk_rec_upcoming',
+    ]);
     expect(queryClient.getQueryData<TaskCounts>(countsKey)).toMatchObject({ upcoming_count: 1 });
 
     // Server commits with the next occurrence's return_date -> stays in Upcoming.

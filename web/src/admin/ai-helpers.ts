@@ -46,7 +46,10 @@ export function createDraftFromSettings(
   };
 }
 
-export function isFieldLocked(settings: AIEmbeddingsSettingsView, field: AIEmbeddingsFieldName): boolean {
+export function isFieldLocked(
+  settings: AIEmbeddingsSettingsView,
+  field: AIEmbeddingsFieldName,
+): boolean {
   return Boolean(settings.sources[field]?.locked || settings.managed_fields?.includes(field));
 }
 
@@ -57,14 +60,19 @@ export function isFieldLocked(settings: AIEmbeddingsSettingsView, field: AIEmbed
  * a config-managed URL).
  */
 export function isAPIKeyManaged(settings: AIEmbeddingsSettingsView): boolean {
-  return isFieldLocked(settings, 'api_key') || (isFieldLocked(settings, 'url') && settings.url !== '');
+  return (
+    isFieldLocked(settings, 'api_key') || (isFieldLocked(settings, 'url') && settings.url !== '')
+  );
 }
 
 /**
  * Reports whether switching to `targetMode` is blocked by an environment variable
  * or `outpost.toml` override on `url` or `model_file`.
  */
-export function isModeOptionLocked(settings: AIEmbeddingsSettingsView, targetMode: AIEmbeddingsMode): boolean {
+export function isModeOptionLocked(
+  settings: AIEmbeddingsSettingsView,
+  targetMode: AIEmbeddingsMode,
+): boolean {
   const urlLocked = isFieldLocked(settings, 'url');
   const modelFileLocked = isFieldLocked(settings, 'model_file');
 
@@ -148,7 +156,12 @@ function isPrivateOrLocalIPv6(host: string): boolean {
   const lower = host.toLowerCase();
   if (lower === '::1' || lower === '::') return true;
   if (lower.startsWith('fc') || lower.startsWith('fd')) return true;
-  if (lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb')) {
+  if (
+    lower.startsWith('fe8') ||
+    lower.startsWith('fe9') ||
+    lower.startsWith('fea') ||
+    lower.startsWith('feb')
+  ) {
     return true;
   }
   if (lower.startsWith('::ffff:')) {
@@ -173,7 +186,10 @@ export function detectPublicRemoteHost(rawURL: string): string | null {
     return null;
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-  const rawHost = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  const rawHost = parsed.hostname
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '')
+    .toLowerCase();
   if (!rawHost) return null;
 
   if (
@@ -227,7 +243,10 @@ export function modelStem(modelFile: string): string {
   return base;
 }
 
-export function effectiveModelForDraft(draft: AIEmbeddingsDraft, settings: AIEmbeddingsSettingsView): string {
+export function effectiveModelForDraft(
+  draft: AIEmbeddingsDraft,
+  settings: AIEmbeddingsSettingsView,
+): string {
   if (draft.mode === 'disabled') return '';
   if (draft.mode === 'external') {
     return isFieldLocked(settings, 'model') ? settings.model.trim() : draft.model.trim();
@@ -250,7 +269,10 @@ export function hasStoredVectors(status: StatusSnapshot): boolean {
   );
 }
 
-export function needsModelSwitchConfirmation(resource: AIEmbeddingsResource, draft: AIEmbeddingsDraft): boolean {
+export function needsModelSwitchConfirmation(
+  resource: AIEmbeddingsResource,
+  draft: AIEmbeddingsDraft,
+): boolean {
   const active = resource.status.active_index;
   if (!active) return false;
   if (draft.mode === 'disabled') return false;
@@ -261,11 +283,21 @@ export function needsModelSwitchConfirmation(resource: AIEmbeddingsResource, dra
   return Boolean(targetModel && targetModel !== active.model);
 }
 
-export function needsTurnOffConfirmation(resource: AIEmbeddingsResource, draft: AIEmbeddingsDraft): boolean {
-  return draft.mode === 'disabled' && resource.settings.mode !== 'disabled' && hasStoredVectors(resource.status);
+export function needsTurnOffConfirmation(
+  resource: AIEmbeddingsResource,
+  draft: AIEmbeddingsDraft,
+): boolean {
+  return (
+    draft.mode === 'disabled' &&
+    resource.settings.mode !== 'disabled' &&
+    hasStoredVectors(resource.status)
+  );
 }
 
-export function isURLChangedWithSavedDBKey(settings: AIEmbeddingsSettingsView, draft: AIEmbeddingsDraft): boolean {
+export function isURLChangedWithSavedDBKey(
+  settings: AIEmbeddingsSettingsView,
+  draft: AIEmbeddingsDraft,
+): boolean {
   if (draft.mode !== 'external') return false;
   if (!settings.api_key_set || settings.sources.api_key.source !== 'db') return false;
   const nextURL = draft.url.trim().replace(/\/+$/, '');
@@ -274,10 +306,14 @@ export function isURLChangedWithSavedDBKey(settings: AIEmbeddingsSettingsView, d
   return draft.apiKey === '' && !draft.clearApiKey;
 }
 
-export function hasDraftChanges(settings: AIEmbeddingsSettingsView, draft: AIEmbeddingsDraft): boolean {
+export function hasDraftChanges(
+  settings: AIEmbeddingsSettingsView,
+  draft: AIEmbeddingsDraft,
+): boolean {
   if (draft.mode !== settings.mode) return true;
   if (draft.mode === 'built_in') {
-    if (!isFieldLocked(settings, 'model_file') && draft.modelFile.trim() !== settings.model_file) return true;
+    if (!isFieldLocked(settings, 'model_file') && draft.modelFile.trim() !== settings.model_file)
+      return true;
     if (!isFieldLocked(settings, 'threads') && draft.threads !== settings.threads) return true;
     return false;
   }
@@ -363,7 +399,11 @@ export function buildExternalTestRequest(draft: AIEmbeddingsDraft): AIEmbeddings
 
 export function isDownloadInFlight(download?: DownloadStatus | null): boolean {
   if (!download) return false;
-  return download.stage === 'queued' || download.stage === 'downloading' || download.stage === 'verifying';
+  return (
+    download.stage === 'queued' ||
+    download.stage === 'downloading' ||
+    download.stage === 'verifying'
+  );
 }
 
 export function isBackfillInFlight(backfill?: BackfillStatus | null): boolean {
@@ -524,7 +564,8 @@ export function applyAIStatusEventToResource(
       nextStatus.building_index = indexSummaryToStats(event.building_index, prev.building_index);
     } else if (
       event.reason === 'reconfigure' ||
-      (event.reason === 'backfill' && (event.backfill?.status === 'completed' || event.backfill?.status === 'cancelled'))
+      (event.reason === 'backfill' &&
+        (event.backfill?.status === 'completed' || event.backfill?.status === 'cancelled'))
     ) {
       nextStatus.building_index = undefined;
     }
@@ -553,7 +594,12 @@ export function shouldRefetchAfterAIStatusEvent(event: AdminAIStatusEvent): bool
     return status === 'completed' || status === 'cancelled';
   }
   if (event.reason === 'helper') {
-    return event.state === 'running' || event.state === 'error' || event.state === 'missing_binary' || event.state === 'off';
+    return (
+      event.state === 'running' ||
+      event.state === 'error' ||
+      event.state === 'missing_binary' ||
+      event.state === 'off'
+    );
   }
   return false;
 }

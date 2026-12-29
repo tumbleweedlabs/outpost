@@ -4,7 +4,11 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { checkWebLicenses, collectFirstPartyPackages, isFirstPartyPackage } from './check-licenses.mjs';
+import {
+  checkWebLicenses,
+  collectFirstPartyPackages,
+  isFirstPartyPackage,
+} from './check-licenses.mjs';
 import { exportWebLicenses } from './export-licenses.mjs';
 import {
   PREBUILT_LICENSE_INVENTORY_REL_PATH,
@@ -54,8 +58,12 @@ describe('first-party local file: package detection for license checks', () => {
     );
 
     const firstParty = collectFirstPartyPackages(join(repo, 'web'));
-    expect(isFirstPartyPackage({ name: '@outpost/api-client', version: '0.0.0' }, firstParty)).toBe(true);
-    expect(isFirstPartyPackage({ name: '@outpost/api-client', version: '1.0.0' }, firstParty)).toBe(false);
+    expect(isFirstPartyPackage({ name: '@outpost/api-client', version: '0.0.0' }, firstParty)).toBe(
+      true,
+    );
+    expect(isFirstPartyPackage({ name: '@outpost/api-client', version: '1.0.0' }, firstParty)).toBe(
+      false,
+    );
     expect(isFirstPartyPackage({ name: 'vendored-lib', version: '1.2.3' }, firstParty)).toBe(false);
     expect(isFirstPartyPackage({ name: 'react', version: '19.3.1' }, firstParty)).toBe(false);
   });
@@ -71,7 +79,12 @@ function makeViteFixture() {
 
   writeFileSync(
     join(root, 'node_modules', 'alpha-lib', 'package.json'),
-    JSON.stringify({ name: 'alpha-lib', version: '1.2.3', license: 'MIT', main: './subpath/index.js' }),
+    JSON.stringify({
+      name: 'alpha-lib',
+      version: '1.2.3',
+      license: 'MIT',
+      main: './subpath/index.js',
+    }),
   );
   // Subpath package.json without name (e.g. dual-package {"type":"module"}) must resolve to parent package root.
   writeFileSync(
@@ -89,7 +102,12 @@ function makeViteFixture() {
 
   writeFileSync(
     join(root, 'node_modules', '@scope', 'beta-lib', 'package.json'),
-    JSON.stringify({ name: '@scope/beta-lib', version: '2.0.0', license: 'Apache-2.0', main: './index.js' }),
+    JSON.stringify({
+      name: '@scope/beta-lib',
+      version: '2.0.0',
+      license: 'Apache-2.0',
+      main: './index.js',
+    }),
   );
   writeFileSync(
     join(root, 'node_modules', '@scope', 'beta-lib', 'index.js'),
@@ -112,7 +130,9 @@ function makeViteFixture() {
 }
 
 function getEmittedAsset(output, fileName) {
-  const asset = [output].flat().flatMap((item) => item.output)
+  const asset = [output]
+    .flat()
+    .flatMap((item) => item.output)
     .find((file) => file.type === 'asset' && file.fileName === fileName);
   return asset ? String(asset.source) : null;
 }
@@ -146,8 +166,12 @@ describe('Vite production build license inventory plugin', () => {
     expect(combinedMd).toBeTruthy();
     expect(combinedMd).toBe(baselineMd);
 
-    const baselineJson = JSON.parse(getEmittedAsset(baselineJsonOutput, 'third-party-licenses.json') ?? 'null');
-    const emittedJson = JSON.parse(getEmittedAsset(combinedOutput, VITE_LICENSE_INVENTORY_ASSET) ?? 'null');
+    const baselineJson = JSON.parse(
+      getEmittedAsset(baselineJsonOutput, 'third-party-licenses.json') ?? 'null',
+    );
+    const emittedJson = JSON.parse(
+      getEmittedAsset(combinedOutput, VITE_LICENSE_INVENTORY_ASSET) ?? 'null',
+    );
     expect(emittedJson).toEqual(baselineJson);
     expect(emittedJson).toHaveLength(2);
     expect(emittedJson.map((entry) => `${entry.name}@${entry.version}`)).toEqual([
@@ -226,7 +250,12 @@ function makeWebLicenseWorkspace({ withPrebuilt = false, prebuiltEntries = null 
   if (withPrebuilt) {
     const entries = prebuiltEntries ?? [
       { name: '@outpost/api-client', version: '0.0.0' },
-      { name: 'alpha-lib', version: '1.2.3', identifier: 'MIT', text: 'MIT License\nCopyright Alpha' },
+      {
+        name: 'alpha-lib',
+        version: '1.2.3',
+        identifier: 'MIT',
+        text: 'MIT License\nCopyright Alpha',
+      },
     ];
     mkdirSync(join(webRoot, 'build', '.vite'), { recursive: true });
     writeFileSync(
@@ -317,15 +346,27 @@ describe('export-licenses.mjs prebuilt JSON consumption and standalone fallback'
     const outPath = join(webRoot, 'export.json');
     const buildFn = fakeViteBuild([]);
 
-    const result = await exportWebLicenses({ webRoot, outPath, env: { OUTPOST_PREBUILT: '1' }, buildFn });
+    const result = await exportWebLicenses({
+      webRoot,
+      outPath,
+      env: { OUTPOST_PREBUILT: '1' },
+      buildFn,
+    });
     expect(buildFn).not.toHaveBeenCalled();
     expect(result.source).toBe('prebuilt');
 
     const exported = JSON.parse(readFileSync(outPath, 'utf8'));
     expect(exported.dependencies.map((d) => d.name)).toEqual(['alpha-lib', 'tailwindcss']);
-    expect(exported.dependencies[0].notices).toEqual([{ file_name: 'NOTICE', text: 'Alpha Notice Text\n' }]);
+    expect(exported.dependencies[0].notices).toEqual([
+      { file_name: 'NOTICE', text: 'Alpha Notice Text\n' },
+    ]);
     expect(exported.resources).toEqual([
-      { package: 'pdfjs-dist', version: '6.5.438', path: 'cmaps/LICENSE', text: 'Adobe CMap License\n' },
+      {
+        package: 'pdfjs-dist',
+        version: '6.5.438',
+        path: 'cmaps/LICENSE',
+        text: 'Adobe CMap License\n',
+      },
     ]);
   });
 
@@ -372,6 +413,8 @@ describe('Docker build context includes web/scripts/license-inventory.mjs for vi
 
     expect(dockerignore).toMatch(/^!web\/scripts\/$/m);
     expect(dockerignore).toMatch(/^!web\/scripts\/license-inventory\.mjs$/m);
-    expect(dockerfile).toMatch(/COPY\s+web\/scripts\/license-inventory\.mjs\s+\.\/scripts\/license-inventory\.mjs/);
+    expect(dockerfile).toMatch(
+      /COPY\s+web\/scripts\/license-inventory\.mjs\s+\.\/scripts\/license-inventory\.mjs/,
+    );
   });
 });

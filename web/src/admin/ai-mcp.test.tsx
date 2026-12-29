@@ -23,7 +23,9 @@ import {
 } from './ai-mcp';
 
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ to, children }: { to: string; children: React.ReactNode }) => <a href={to}>{children}</a>,
+  Link: ({ to, children }: { to: string; children: React.ReactNode }) => (
+    <a href={to}>{children}</a>
+  ),
   useLocation: () => '/admin/ai',
 }));
 
@@ -134,7 +136,12 @@ describe('Admin AI MCP card states', () => {
 
     const lockedOffWithCreds = makeMCPResource({
       ...lockedOffNoCreds,
-      counts: { active_connections: 2, active_access_tokens: 1, enabled_users: 2, affected_users: 2 },
+      counts: {
+        active_connections: 2,
+        active_access_tokens: 1,
+        enabled_users: 2,
+        affected_users: 2,
+      },
     });
     const htmlWithCreds = renderMCPCard(lockedOffWithCreds);
     expect(htmlWithCreds).toContain('data-testid="admin-mcp-purge-btn"');
@@ -147,7 +154,12 @@ describe('Admin AI MCP card states', () => {
       db_enabled: true,
       ceiling: emptyMCPPermissions(),
       ceiling_empty: true,
-      counts: { active_connections: 3, active_access_tokens: 2, enabled_users: 4, affected_users: 4 },
+      counts: {
+        active_connections: 3,
+        active_access_tokens: 2,
+        enabled_users: 4,
+        affected_users: 4,
+      },
     });
     const html = renderMCPCard(resource);
 
@@ -184,7 +196,9 @@ describe('Admin AI MCP card states', () => {
     expect(html).toContain('http://127.0.0.1');
     expect(html).toContain('data-testid="admin-mcp-cimd-allowlist"');
     expect(html).toContain('data-testid="admin-mcp-redirect-allowlist"');
-    expect(html).toContain('https://nousresearch.github.io/hermes-agent/docs/oauth/client-metadata.json');
+    expect(html).toContain(
+      'https://nousresearch.github.io/hermes-agent/docs/oauth/client-metadata.json',
+    );
     expect(html).toContain('antigravity.google.com');
   });
 
@@ -247,7 +261,12 @@ describe('Native <dialog> confirmation modals (modern-web-guidance)', () => {
   it('renders Instance MCP turn-off confirmation with live connection, token, and affected User counts and no redundant ARIA', () => {
     const html = renderToStaticMarkup(
       <DisableMCPConfirmDialog
-        counts={{ active_connections: 5, active_access_tokens: 3, enabled_users: 4, affected_users: 4 }}
+        counts={{
+          active_connections: 5,
+          active_access_tokens: 3,
+          enabled_users: 4,
+          affected_users: 4,
+        }}
         onConfirm={() => {}}
         close={() => {}}
       />,
@@ -266,7 +285,12 @@ describe('Native <dialog> confirmation modals (modern-web-guidance)', () => {
   it('renders stale-counts warning when live count refresh fails before opening confirmation dialog', () => {
     const disableHtml = renderToStaticMarkup(
       <DisableMCPConfirmDialog
-        counts={{ active_connections: 1, active_access_tokens: 0, enabled_users: 1, affected_users: 1 }}
+        counts={{
+          active_connections: 1,
+          active_access_tokens: 0,
+          enabled_users: 1,
+          affected_users: 1,
+        }}
         countsStale
         onConfirm={() => {}}
         close={() => {}}
@@ -287,7 +311,11 @@ describe('Native <dialog> confirmation modals (modern-web-guidance)', () => {
 
   it('renders MCP Access Tokens turn-off confirmation with live active token count and no redundant ARIA', () => {
     const html = renderToStaticMarkup(
-      <DisableAccessTokensConfirmDialog activeAccessTokens={7} onConfirm={() => {}} close={() => {}} />,
+      <DisableAccessTokensConfirmDialog
+        activeAccessTokens={7}
+        onConfirm={() => {}}
+        close={() => {}}
+      />,
     );
     expect(html).toContain('<dialog class="admin-ai-dialog"');
     expect(html).toContain('data-testid="admin-mcp-disable-tokens-dialog"');
@@ -299,7 +327,12 @@ describe('Native <dialog> confirmation modals (modern-web-guidance)', () => {
   it('renders Purge stored credentials confirmation dialog with stored counts', () => {
     const html = renderToStaticMarkup(
       <PurgeMCPConfirmDialog
-        counts={{ active_connections: 2, active_access_tokens: 1, enabled_users: 1, affected_users: 2 }}
+        counts={{
+          active_connections: 2,
+          active_access_tokens: 1,
+          enabled_users: 1,
+          affected_users: 2,
+        }}
         onConfirm={() => {}}
         close={() => {}}
       />,
@@ -324,7 +357,10 @@ describe('Admin MCP registration patch builder and helpers', () => {
     expect(buildMCPRegistrationPatch(resource, dcrDraft)).toEqual({ dcr_mode: 'allowlisted' });
 
     // Editing CIMD allowlist emits cimd_allowlist without restore flag.
-    const addedCIMD = { ...baseDraft, cimdAllowlist: [...DEFAULT_CIMD_ALLOWLIST, 'agent.example.com'] };
+    const addedCIMD = {
+      ...baseDraft,
+      cimdAllowlist: [...DEFAULT_CIMD_ALLOWLIST, 'agent.example.com'],
+    };
     expect(buildMCPRegistrationPatch(resource, addedCIMD)).toEqual({
       cimd_allowlist: [...DEFAULT_CIMD_ALLOWLIST, 'agent.example.com'],
     });
@@ -345,10 +381,20 @@ describe('Admin MCP registration patch builder and helpers', () => {
 
   it('formats counts with singular/plural grammar and detects config locks from provenance and managed_fields', () => {
     expect(
-      formatMCPCountsSummary({ active_connections: 1, active_access_tokens: 1, enabled_users: 1, affected_users: 1 }),
+      formatMCPCountsSummary({
+        active_connections: 1,
+        active_access_tokens: 1,
+        enabled_users: 1,
+        affected_users: 1,
+      }),
     ).toBe('1 active connection · 1 access token · 1 User enabled');
     expect(
-      formatMCPCountsSummary({ active_connections: 0, active_access_tokens: 2, enabled_users: 3, affected_users: 3 }),
+      formatMCPCountsSummary({
+        active_connections: 0,
+        active_access_tokens: 2,
+        enabled_users: 3,
+        affected_users: 3,
+      }),
     ).toBe('0 active connections · 2 access tokens · 3 Users enabled');
 
     const lockedResource = makeMCPResource({

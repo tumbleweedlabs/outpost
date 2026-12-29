@@ -23,16 +23,32 @@ export function userPhotoURL(photoETag: string): string {
  * for, so a User with no photo costs no failed request. `label` names the
  * photo for a screen reader; leave it out where the avatar is decoration.
  */
-export function UserAvatar({ name, photoETag, label }: { name: string; photoETag?: string; label?: string }) {
+export function UserAvatar({
+  name,
+  photoETag,
+  label,
+}: {
+  name: string;
+  photoETag?: string;
+  label?: string;
+}) {
   const src = photoETag ? userPhotoURL(photoETag) : undefined;
   // A photo that will not load (removed in another tab, say) falls back to initials.
   const [failed, setFailed] = useState('');
   const photo = src && failed !== src;
   return (
     <span className="user-avatar" aria-hidden={label ? undefined : true}>
-      {photo
-        ? <img key={src} src={src} alt={label ?? ''} draggable={false} onError={() => setFailed(src)} />
-        : <span aria-hidden="true">{userInitials(name)}</span>}
+      {photo ? (
+        <img
+          key={src}
+          src={src}
+          alt={label ?? ''}
+          draggable={false}
+          onError={() => setFailed(src)}
+        />
+      ) : (
+        <span aria-hidden="true">{userInitials(name)}</span>
+      )}
     </span>
   );
 }

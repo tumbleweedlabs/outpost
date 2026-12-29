@@ -23,7 +23,8 @@ describe('quick create times', () => {
     expect(parseClockTime('0930')).toBe(570);
     expect(parseClockTime('9')).toBe(540);
     expect(parseClockTime('24:00')).toBe(1440);
-    for (const bad of ['', 'noon', '25:00', '13pm', '9:75', '0 am']) expect(parseClockTime(bad)).toBeUndefined();
+    for (const bad of ['', 'noon', '25:00', '13pm', '9:75', '0 am'])
+      expect(parseClockTime(bad)).toBeUndefined();
   });
 
   it('labels end suggestions with the length', () => {
@@ -82,13 +83,25 @@ describe('quick create times', () => {
   it('tracks desired duration separately from midnight clamping across late-night Start moves', () => {
     const desiredDuration = 60;
     // 10:00 PM -> 11:00 PM (1 hr)
-    expect(applyQuickStartChange(22 * 60, desiredDuration)).toEqual({ start: 22 * 60, end: 23 * 60 });
+    expect(applyQuickStartChange(22 * 60, desiredDuration)).toEqual({
+      start: 22 * 60,
+      end: 23 * 60,
+    });
     // 11:30 PM -> clamped to 24:00 (30 min visible, desiredDuration stays 60)
-    expect(applyQuickStartChange(23 * 60 + 30, desiredDuration)).toEqual({ start: 23 * 60 + 30, end: 1440 });
+    expect(applyQuickStartChange(23 * 60 + 30, desiredDuration)).toEqual({
+      start: 23 * 60 + 30,
+      end: 1440,
+    });
     // 11:45 PM -> clamped to 24:00 (15 min visible, desiredDuration stays 60)
-    expect(applyQuickStartChange(23 * 60 + 45, desiredDuration)).toEqual({ start: 23 * 60 + 45, end: 1440 });
+    expect(applyQuickStartChange(23 * 60 + 45, desiredDuration)).toEqual({
+      start: 23 * 60 + 45,
+      end: 1440,
+    });
     // Moving back to 8:00 PM restores the full 1-hour duration (8:00 PM -> 9:00 PM)
-    expect(applyQuickStartChange(20 * 60, desiredDuration)).toEqual({ start: 20 * 60, end: 21 * 60 });
+    expect(applyQuickStartChange(20 * 60, desiredDuration)).toEqual({
+      start: 20 * 60,
+      end: 21 * 60,
+    });
     // Custom 90-minute duration also survives midnight clamping
     expect(applyQuickStartChange(23 * 60, 90)).toEqual({ start: 23 * 60, end: 1440 });
     expect(applyQuickStartChange(19 * 60, 90)).toEqual({ start: 19 * 60, end: 20 * 60 + 30 });
@@ -104,7 +117,9 @@ describe('quick create times', () => {
     expect(parseClockTime('24:00', { allowMidnightEnd: true })).toBe(1440);
     expect(formatNextDayMidnight('12h')).toBe('12:00 AM (+1 day)');
     expect(formatNextDayMidnight('24h')).toBe('00:00 (+1 day)');
-    expect(formatClockTimeValue('24:00', '12h', { allowMidnightEnd: true })).toBe('12:00 AM (+1 day)');
+    expect(formatClockTimeValue('24:00', '12h', { allowMidnightEnd: true })).toBe(
+      '12:00 AM (+1 day)',
+    );
     expect(formatClockTimeValue('24:00', '24h', { allowMidnightEnd: true })).toBe('00:00 (+1 day)');
   });
 

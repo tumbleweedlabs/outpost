@@ -49,18 +49,12 @@ export function useTasksLifecycleMutations({
       const { parents, subtasks } = partitionUndoTargets(targets);
       const total = parents.length + subtasks.length;
       if (total === 0) return;
-      const parentRes = await runBatchedRequests(
-        parents,
-        async (taskID) => {
-          await undoUnarchiveTask(queryClient, userID, taskID, { skipIfMatch: true });
-        },
-      );
-      const subRes = await runBatchedRequests(
-        subtasks,
-        async (taskID) => {
-          await undoUnarchiveTask(queryClient, userID, taskID, { skipIfMatch: true });
-        },
-      );
+      const parentRes = await runBatchedRequests(parents, async (taskID) => {
+        await undoUnarchiveTask(queryClient, userID, taskID, { skipIfMatch: true });
+      });
+      const subRes = await runBatchedRequests(subtasks, async (taskID) => {
+        await undoUnarchiveTask(queryClient, userID, taskID, { skipIfMatch: true });
+      });
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
       const failed = parentRes.failed + subRes.failed;
       if (failed > 0) {
@@ -83,18 +77,12 @@ export function useTasksLifecycleMutations({
       const { parents, subtasks } = partitionUndoTargets(targets);
       const total = parents.length + subtasks.length;
       if (total === 0) return;
-      const parentRes = await runBatchedRequests(
-        parents,
-        async (taskID) => {
-          await undoRestoreTask(queryClient, userID, taskID, { skipIfMatch: true });
-        },
-      );
-      const subRes = await runBatchedRequests(
-        subtasks,
-        async (taskID) => {
-          await undoRestoreTask(queryClient, userID, taskID, { skipIfMatch: true });
-        },
-      );
+      const parentRes = await runBatchedRequests(parents, async (taskID) => {
+        await undoRestoreTask(queryClient, userID, taskID, { skipIfMatch: true });
+      });
+      const subRes = await runBatchedRequests(subtasks, async (taskID) => {
+        await undoRestoreTask(queryClient, userID, taskID, { skipIfMatch: true });
+      });
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
       if (targets.some((t) => t.follow_event_deleted)) {
         void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
@@ -117,7 +105,9 @@ export function useTasksLifecycleMutations({
 
   const handleArchiveTasks = useCallback(
     async (targets: readonly Task[]): Promise<boolean> => {
-      const eligible = targets.filter((t) => !isOptimisticTaskID(t.id) && !t.archived_at && !t.deleted_at);
+      const eligible = targets.filter(
+        (t) => !isOptimisticTaskID(t.id) && !t.archived_at && !t.deleted_at,
+      );
       if (eligible.length === 0) return false;
       if (eligible.length > 100) {
         showToast({ message: 'Select up to 100 tasks to archive', tone: 'error' });

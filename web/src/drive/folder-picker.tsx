@@ -1,6 +1,19 @@
-import { useInfiniteQuery, useQueryClient, type InfiniteData, type QueryKey } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useQueryClient,
+  type InfiniteData,
+  type QueryKey,
+} from '@tanstack/react-query';
 import { ArrowLeft, ChevronRight, Folder, FolderPlus, HardDrive } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
@@ -15,7 +28,9 @@ import { folderPath } from './views';
 import './drive.css';
 
 function errorMessage(reason: unknown) {
-  return reason instanceof APIError || reason instanceof Error ? reason.message : 'That did not work. Try again.';
+  return reason instanceof APIError || reason instanceof Error
+    ? reason.message
+    : 'That did not work. Try again.';
 }
 
 /**
@@ -25,14 +40,32 @@ function errorMessage(reason: unknown) {
  * Drive when that folder is gone), and allowCreate adds a New folder action
  * that creates a folder where the picker is and opens it.
  */
-export function DriveFolderPicker({ userID, pending, error, confirmLabel, invalidMessage,
-  initialFolder, allowCreate = false, canBrowse, canSelect, firstControl, close, submit }: {
-  userID: string; pending: boolean; error: string; confirmLabel: string; invalidMessage: string;
-  initialFolder?: string; allowCreate?: boolean;
+export function DriveFolderPicker({
+  userID,
+  pending,
+  error,
+  confirmLabel,
+  invalidMessage,
+  initialFolder,
+  allowCreate = false,
+  canBrowse,
+  canSelect,
+  firstControl,
+  close,
+  submit,
+}: {
+  userID: string;
+  pending: boolean;
+  error: string;
+  confirmLabel: string;
+  invalidMessage: string;
+  initialFolder?: string;
+  allowCreate?: boolean;
   canBrowse?: (folder: Item) => boolean;
   canSelect: (folder: string | undefined, crumbs: Breadcrumb[]) => boolean;
   firstControl: React.RefObject<HTMLButtonElement | null>;
-  close: () => void; submit: (folder?: string) => Promise<void>;
+  close: () => void;
+  submit: (folder?: string) => Promise<void>;
 }) {
   const [folder, setFolder] = useState(initialFolder);
   const query = useListing(userID, folder, true);
@@ -50,8 +83,11 @@ export function DriveFolderPicker({ userID, pending, error, confirmLabel, invali
 
   // A remembered folder that was deleted or moved to Trash falls back to
   // the top of Drive.
-  const missing = folder !== undefined && folder === initialFolder &&
-    query.error instanceof APIError && query.error.status === 404;
+  const missing =
+    folder !== undefined &&
+    folder === initialFolder &&
+    query.error instanceof APIError &&
+    query.error.status === 404;
   useEffect(() => {
     if (missing) setFolder(undefined);
   }, [missing]);
@@ -70,7 +106,9 @@ export function DriveFolderPicker({ userID, pending, error, confirmLabel, invali
     setCreatePending(true);
     setCreateError('');
     try {
-      const item = requireData(await apiClient.POST('/api/v1/drive/items/folders', { body: { name, parent_id: folder } }));
+      const item = requireData(
+        await apiClient.POST('/api/v1/drive/items/folders', { body: { name, parent_id: folder } }),
+      );
       await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
       navigate(item.id);
     } catch (reason) {
@@ -83,17 +121,35 @@ export function DriveFolderPicker({ userID, pending, error, confirmLabel, invali
   return (
     <>
       <h3 ref={heading} tabIndex={-1} className="drive-picker-path">
-        {crumbs.length ? ['Drive', ...crumbs.map((crumb) => crumb.name)].join(' / ') : folder ? 'Destination folder' : 'Drive'}
+        {crumbs.length
+          ? ['Drive', ...crumbs.map((crumb) => crumb.name)].join(' / ')
+          : folder
+            ? 'Destination folder'
+            : 'Drive'}
       </h3>
-      {(folder || allowCreate && !creating) && (
+      {(folder || (allowCreate && !creating)) && (
         <div className="drive-picker-tools">
           {folder && (
-            <button type="button" className="secondary-button" disabled={busy}
-              onClick={() => navigate(crumbs.at(-2)?.id)}><ArrowLeft size={16} aria-hidden="true" />Up one folder</button>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={busy}
+              onClick={() => navigate(crumbs.at(-2)?.id)}
+            >
+              <ArrowLeft size={16} aria-hidden="true" />
+              Up one folder
+            </button>
           )}
           {allowCreate && !creating && (
-            <button type="button" className="secondary-button" disabled={busy || !query.data}
-              onClick={() => setCreating(true)}><FolderPlus size={16} aria-hidden="true" />New folder</button>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={busy || !query.data}
+              onClick={() => setCreating(true)}
+            >
+              <FolderPlus size={16} aria-hidden="true" />
+              New folder
+            </button>
           )}
         </div>
       )}
@@ -101,26 +157,61 @@ export function DriveFolderPicker({ userID, pending, error, confirmLabel, invali
         <form className="drive-picker-new" onSubmit={(event) => void createFolder(event)}>
           <div className="account-field">
             <label htmlFor={nameID}>New folder name</label>
-            <input ref={newFolderInputRef} id={nameID} name="name" required autoComplete="off" disabled={createPending} />
+            <input
+              ref={newFolderInputRef}
+              id={nameID}
+              name="name"
+              required
+              autoComplete="off"
+              disabled={createPending}
+            />
           </div>
-          {createError && <p className="drive-error" role="alert">{createError}</p>}
+          {createError && (
+            <p className="drive-error" role="alert">
+              {createError}
+            </p>
+          )}
           <div className="account-actions">
-            <button type="submit" className="primary-button" disabled={createPending}>Create folder</button>
-            <button type="button" className="secondary-button" aria-label="Cancel new folder" disabled={createPending}
-              onClick={() => { setCreating(false); setCreateError(''); }}>Cancel</button>
+            <button type="submit" className="primary-button" disabled={createPending}>
+              Create folder
+            </button>
+            <button
+              type="button"
+              className="secondary-button"
+              aria-label="Cancel new folder"
+              disabled={createPending}
+              onClick={() => {
+                setCreating(false);
+                setCreateError('');
+              }}
+            >
+              Cancel
+            </button>
           </div>
         </form>
       )}
       {query.isPending && <p>Loading folders…</p>}
-      {query.isError && !query.data && <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Reload folders</button>}
-      {query.isSuccess && folders.length === 0 && !query.hasNextPage && <p className="muted">No subfolders</p>}
+      {query.isError && !query.data && (
+        <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
+          Reload folders
+        </button>
+      )}
+      {query.isSuccess && folders.length === 0 && !query.hasNextPage && (
+        <p className="muted">No subfolders</p>
+      )}
       {folders.length > 0 && (
         <ul className="drive-picker-folders" aria-label="Subfolders">
           {folders.map((item) => (
             <li key={item.id}>
-              <button type="button" className="drive-picker-folder" disabled={busy || canBrowse?.(item) === false}
-                onClick={() => navigate(item.id)}>
-                <Folder size={16} aria-hidden="true" /><bdi>{item.name}</bdi><ChevronRight size={14} aria-hidden="true" />
+              <button
+                type="button"
+                className="drive-picker-folder"
+                disabled={busy || canBrowse?.(item) === false}
+                onClick={() => navigate(item.id)}
+              >
+                <Folder size={16} aria-hidden="true" />
+                <bdi>{item.name}</bdi>
+                <ChevronRight size={14} aria-hidden="true" />
               </button>
             </li>
           ))}
@@ -143,10 +234,29 @@ export function DriveFolderPicker({ userID, pending, error, confirmLabel, invali
         />
       )}
       {query.data && !allowed && <p className="muted">{invalidMessage}</p>}
-      {error && <p className="drive-error" role="alert">{error}</p>}
+      {error && (
+        <p className="drive-error" role="alert">
+          {error}
+        </p>
+      )}
       <div className="account-actions">
-        <button ref={firstControl} type="button" className="secondary-button" disabled={busy} onClick={close}>Cancel</button>
-        <button type="button" className="primary-button" disabled={busy || creating || !allowed} onClick={() => void submit(folder)}>{confirmLabel}</button>
+        <button
+          ref={firstControl}
+          type="button"
+          className="secondary-button"
+          disabled={busy}
+          onClick={close}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="primary-button"
+          disabled={busy || creating || !allowed}
+          onClick={() => void submit(folder)}
+        >
+          {confirmLabel}
+        </button>
       </div>
     </>
   );
@@ -182,7 +292,15 @@ function storeLastFolder(rememberAs: string, userID: string, folder?: string) {
  * rememberAs, it opens at the folder last confirmed under that name, in
  * this browser.
  */
-export function DriveFolderDialog({ userID, title, confirmLabel, testID = 'drive-folder-dialog', rememberAs, close, submit }: {
+export function DriveFolderDialog({
+  userID,
+  title,
+  confirmLabel,
+  testID = 'drive-folder-dialog',
+  rememberAs,
+  close,
+  submit,
+}: {
   userID: string;
   title: string;
   confirmLabel: string;
@@ -193,7 +311,9 @@ export function DriveFolderDialog({ userID, title, confirmLabel, testID = 'drive
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const [initialFolder] = useState(() => rememberAs ? readLastFolder(rememberAs, userID) : undefined);
+  const [initialFolder] = useState(() =>
+    rememberAs ? readLastFolder(rememberAs, userID) : undefined,
+  );
   const firstControl = useRef<HTMLButtonElement>(null);
 
   async function run(folder?: string) {
@@ -211,20 +331,41 @@ export function DriveFolderDialog({ userID, title, confirmLabel, testID = 'drive
   }
 
   return (
-    <Dialog title={title} testID={testID} variant="account" initialFocus={firstControl}
+    <Dialog
+      title={title}
+      testID={testID}
+      variant="account"
+      initialFocus={firstControl}
       dirty={pending ? true : undefined}
       close={() => {
         if (pending) return false;
         close();
-      }}>
-      <DriveFolderPicker userID={userID} pending={pending} error={error} confirmLabel={confirmLabel}
-        invalidMessage="Choose a folder." initialFolder={initialFolder} allowCreate canSelect={() => true}
-        firstControl={firstControl} close={close} submit={run} />
+      }}
+    >
+      <DriveFolderPicker
+        userID={userID}
+        pending={pending}
+        error={error}
+        confirmLabel={confirmLabel}
+        invalidMessage="Choose a folder."
+        initialFolder={initialFolder}
+        allowCreate
+        canSelect={() => true}
+        firstControl={firstControl}
+        close={close}
+        submit={run}
+      />
     </Dialog>
   );
 }
 
-export type MoveDestinationReason = 'protected' | 'hidden' | 'self' | 'descendant' | 'current' | 'invalid';
+export type MoveDestinationReason =
+  | 'protected'
+  | 'hidden'
+  | 'self'
+  | 'descendant'
+  | 'current'
+  | 'invalid';
 
 /**
  * Checks whether `items` can be moved into `destination` using `canTransferTo`
@@ -232,7 +373,8 @@ export type MoveDestinationReason = 'protected' | 'hidden' | 'self' | 'descendan
  * the destination is valid, or the reason it is refused.
  */
 export function moveDestinationReason(
-  items: readonly (Pick<Item, 'id' | 'parent_id'> & Partial<Pick<Item, 'kind' | 'path' | 'hidden'>>)[],
+  items: readonly (Pick<Item, 'id' | 'parent_id'> &
+    Partial<Pick<Item, 'kind' | 'path' | 'hidden'>>)[],
   destination: { id?: string; path: string; hidden?: boolean },
 ): MoveDestinationReason | null {
   if (destination.hidden || items.some((item) => item.hidden)) return 'hidden';
@@ -321,24 +463,34 @@ export function DriveMoveFilterDialog({
     return () => window.clearTimeout(timer);
   }, [rawQ, settledQ]);
 
-  const searchParams = useMemo(() => ({
-    type: 'folder',
-    q: settledQ,
-    sort: settledQ ? ('relevance' as const) : ('name' as const),
-    limit: 200,
-  }), [settledQ]);
+  const searchParams = useMemo(
+    () => ({
+      type: 'folder',
+      q: settledQ,
+      sort: settledQ ? ('relevance' as const) : ('name' as const),
+      limit: 200,
+    }),
+    [settledQ],
+  );
 
-  const query = useInfiniteQuery<SearchResults, Error, InfiniteData<SearchResults>, QueryKey, string | undefined>({
+  const query = useInfiniteQuery<
+    SearchResults,
+    Error,
+    InfiniteData<SearchResults>,
+    QueryKey,
+    string | undefined
+  >({
     queryKey: ['drive', userID, 'folder-picker-search', searchParams],
     initialPageParam: undefined,
     retry: (failureCount, err) => !isIndexing(err) && failureCount < 1,
-    refetchInterval: (q) => isIndexing(q.state.error) ? 1000 : false,
+    refetchInterval: (q) => (isIndexing(q.state.error) ? 1000 : false),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: ({ client, queryKey, signal, pageParam }) => searchDriveRequest(
-      { ...searchParams, cursor: pageParam },
-      signal,
-      { client, queryKey, isNextPage: pageParam !== undefined },
-    ),
+    queryFn: ({ client, queryKey, signal, pageParam }) =>
+      searchDriveRequest({ ...searchParams, cursor: pageParam }, signal, {
+        client,
+        queryKey,
+        isNextPage: pageParam !== undefined,
+      }),
   });
 
   const indexing = isIndexing(query.error);
@@ -379,7 +531,10 @@ export function DriveMoveFilterDialog({
     return list;
   }, [items, query.data, settledQ, waitingForFilter]);
 
-  const enabledOptions = useMemo(() => options.filter((option) => option.reason === null), [options]);
+  const enabledOptions = useMemo(
+    () => options.filter((option) => option.reason === null),
+    [options],
+  );
   const activeIndex = useMemo(() => {
     if (enabledOptions.length === 0) return -1;
     const found = activeKey ? enabledOptions.findIndex((option) => option.key === activeKey) : -1;
@@ -453,14 +608,21 @@ export function DriveMoveFilterDialog({
   const title = items.length === 1 ? 'Move to folder' : `Move ${items.length} items to folder`;
 
   return (
-    <Dialog title={title} testID="drive-move-picker" variant="account" initialFocus={inputRef}
+    <Dialog
+      title={title}
+      testID="drive-move-picker"
+      variant="account"
+      initialFocus={inputRef}
       dirty={pending}
       close={() => {
         if (pending) return false;
         close();
-      }}>
+      }}
+    >
       <div className="drive-move-filter">
-        <label htmlFor={inputID} className="sr-only">Filter folders</label>
+        <label htmlFor={inputID} className="sr-only">
+          Filter folders
+        </label>
         <input
           ref={inputRef}
           id={inputID}
@@ -484,11 +646,19 @@ export function DriveMoveFilterDialog({
           }}
           onKeyDown={onKeyDown}
         />
-        {indexing && <p className="drive-move-filter-status" role="status">Indexing folders…</p>}
+        {indexing && (
+          <p className="drive-move-filter-status" role="status">
+            Indexing folders…
+          </p>
+        )}
         {!indexing && hasInitialError && (
           <div className="drive-move-filter-error">
-            <p className="drive-error" role="alert">Could not load folders.</p>
-            <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Reload folders</button>
+            <p className="drive-error" role="alert">
+              Could not load folders.
+            </p>
+            <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
+              Reload folders
+            </button>
           </div>
         )}
         {!hasInitialError && waitingForFilter && (
@@ -499,76 +669,105 @@ export function DriveMoveFilterDialog({
             {settledQ ? 'No matching folders.' : 'No folders yet.'}
           </p>
         )}
-        {!hasInitialError && !waitingForFilter && (options.length > 0 || query.hasNextPage || query.isFetchNextPageError) && (
-          <div className="drive-move-filter-scroll">
-            {options.length > 0 && (
-              <div id={listID} role="listbox" aria-label="Folders" className="drive-move-filter-list">
-                {options.map((option) => {
-                  const disabled = option.reason !== null;
-                  const selected = !disabled && option.key === activeOption?.key;
-                  const activateOption = () => {
-                    if (pending) return;
-                    if (disabled) {
-                      setRefusalNotice(reasonMessage[option.reason!]);
-                    } else {
-                      void choose(option);
-                    }
-                  };
-                  return (
-                    <div
-                      key={option.key}
-                      id={optionID(option)}
-                      role="option"
-                      tabIndex={-1}
-                      className="drive-move-filter-option"
-                      aria-selected={selected}
-                      aria-disabled={disabled || undefined}
-                      onMouseMove={() => { if (!disabled) setActiveKey(option.key); }}
-                      onClick={activateOption}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault();
-                          activateOption();
-                        }
-                      }}
-                    >
-                      {option.isRoot
-                        ? <HardDrive size={15} strokeWidth={1.5} aria-hidden="true" />
-                        : <Folder size={15} strokeWidth={1.5} aria-hidden="true" />}
-                      <span className="drive-move-filter-text">
-                        <span className="drive-move-filter-name">
-                          <bdi>{option.nameHighlight ? <HighlightedTextView value={option.nameHighlight} /> : option.name}</bdi>
-                        </span>
-                        {option.parentPath && (
-                          <span className="drive-move-filter-path"><bdi>{option.parentPath}</bdi></span>
+        {!hasInitialError &&
+          !waitingForFilter &&
+          (options.length > 0 || query.hasNextPage || query.isFetchNextPageError) && (
+            <div className="drive-move-filter-scroll">
+              {options.length > 0 && (
+                <div
+                  id={listID}
+                  role="listbox"
+                  aria-label="Folders"
+                  className="drive-move-filter-list"
+                >
+                  {options.map((option) => {
+                    const disabled = option.reason !== null;
+                    const selected = !disabled && option.key === activeOption?.key;
+                    const activateOption = () => {
+                      if (pending) return;
+                      if (disabled) {
+                        setRefusalNotice(reasonMessage[option.reason!]);
+                      } else {
+                        void choose(option);
+                      }
+                    };
+                    return (
+                      <div
+                        key={option.key}
+                        id={optionID(option)}
+                        role="option"
+                        tabIndex={-1}
+                        className="drive-move-filter-option"
+                        aria-selected={selected}
+                        aria-disabled={disabled || undefined}
+                        onMouseMove={() => {
+                          if (!disabled) setActiveKey(option.key);
+                        }}
+                        onClick={activateOption}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            activateOption();
+                          }
+                        }}
+                      >
+                        {option.isRoot ? (
+                          <HardDrive size={15} strokeWidth={1.5} aria-hidden="true" />
+                        ) : (
+                          <Folder size={15} strokeWidth={1.5} aria-hidden="true" />
                         )}
-                      </span>
-                      {disabled && option.reason && (
-                        <span className="drive-move-filter-reason">{reasonBadge[option.reason]}</span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            <ListEnd
-              list={{
-                hasNextPage: query.hasNextPage,
-                isFetching: pending || query.isFetching,
-                isFetchingNextPage: query.isFetchingNextPage,
-                isFetchNextPageError: query.isFetchNextPageError,
-                fetchNextPage: query.fetchNextPage,
-              }}
-              loading="Loading more folders…"
-              error="Could not load more folders."
-              compact
-              scrollMargin="160px"
-              testID="drive-move-filter-list-end"
-            />
-          </div>
+                        <span className="drive-move-filter-text">
+                          <span className="drive-move-filter-name">
+                            <bdi>
+                              {option.nameHighlight ? (
+                                <HighlightedTextView value={option.nameHighlight} />
+                              ) : (
+                                option.name
+                              )}
+                            </bdi>
+                          </span>
+                          {option.parentPath && (
+                            <span className="drive-move-filter-path">
+                              <bdi>{option.parentPath}</bdi>
+                            </span>
+                          )}
+                        </span>
+                        {disabled && option.reason && (
+                          <span className="drive-move-filter-reason">
+                            {reasonBadge[option.reason]}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <ListEnd
+                list={{
+                  hasNextPage: query.hasNextPage,
+                  isFetching: pending || query.isFetching,
+                  isFetchingNextPage: query.isFetchingNextPage,
+                  isFetchNextPageError: query.isFetchNextPageError,
+                  fetchNextPage: query.fetchNextPage,
+                }}
+                loading="Loading more folders…"
+                error="Could not load more folders."
+                compact
+                scrollMargin="160px"
+                testID="drive-move-filter-list-end"
+              />
+            </div>
+          )}
+        {refusalNotice && (
+          <p className="drive-move-filter-status" role="status">
+            {refusalNotice}
+          </p>
         )}
-        {refusalNotice && <p className="drive-move-filter-status" role="status">{refusalNotice}</p>}
-        {error && <p className="drive-error" role="alert">{error}</p>}
+        {error && (
+          <p className="drive-error" role="alert">
+            {error}
+          </p>
+        )}
       </div>
     </Dialog>
   );

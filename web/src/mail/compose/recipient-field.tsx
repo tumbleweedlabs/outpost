@@ -1,8 +1,21 @@
 import { X } from 'lucide-react';
 import { flushSync } from 'react-dom';
-import { useEffect, useId, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import {
-  formatRecipient, RecipientSuggestions, suggestionMatchesQuery, suggestionOptionID, useRecipientSuggestions,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type Ref,
+} from 'react';
+import {
+  formatRecipient,
+  RecipientSuggestions,
+  suggestionMatchesQuery,
+  suggestionOptionID,
+  useRecipientSuggestions,
   type RecipientSuggestion,
 } from './recipient-suggestions';
 
@@ -87,9 +100,10 @@ export function RecipientField({
     new Set(values.map((value) => addressOf(value).toLowerCase())),
   );
   const open = !dismissed && suggestions.length > 0;
-  const activeIndex = activeAddress !== null
-    ? suggestions.findIndex(({ address }) => address.toLowerCase() === activeAddress)
-    : -1;
+  const activeIndex =
+    activeAddress !== null
+      ? suggestions.findIndex(({ address }) => address.toLowerCase() === activeAddress)
+      : -1;
   const activeMissing = activeAddress !== null && activeIndex === -1;
   if (activeMissing) {
     setActiveAddress(null);
@@ -101,11 +115,7 @@ export function RecipientField({
     : isFresh
       ? 0
       : suggestions.findIndex((item) => suggestionMatchesQuery(item, q));
-  const highlighted = !open
-    ? -1
-    : activeIndex >= 0
-      ? activeIndex
-      : defaultHighlight;
+  const highlighted = !open ? -1 : activeIndex >= 0 ? activeIndex : defaultHighlight;
 
   // Debounce only the screen-reader count announcement so assistive technology
   // is not spammed on every keystroke while visual results update immediately.
@@ -117,7 +127,9 @@ export function RecipientField({
     }
     if (!isFresh) return;
     const timer = window.setTimeout(() => {
-      setAnnouncedStatus(`${suggestions.length} ${suggestions.length === 1 ? 'suggestion' : 'suggestions'}`);
+      setAnnouncedStatus(
+        `${suggestions.length} ${suggestions.length === 1 ? 'suggestion' : 'suggestions'}`,
+      );
     }, 250);
     return () => window.clearTimeout(timer);
   }, [open, isFresh, suggestions.length]);
@@ -152,9 +164,13 @@ export function RecipientField({
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
       event.preventDefault();
-      const nextIndex = highlighted < 0
-        ? (event.key === 'ArrowDown' ? 0 : suggestions.length - 1)
-        : (highlighted + (event.key === 'ArrowDown' ? 1 : -1) + suggestions.length) % suggestions.length;
+      const nextIndex =
+        highlighted < 0
+          ? event.key === 'ArrowDown'
+            ? 0
+            : suggestions.length - 1
+          : (highlighted + (event.key === 'ArrowDown' ? 1 : -1) + suggestions.length) %
+            suggestions.length;
       const nextItem = suggestions[nextIndex];
       if (nextItem) {
         setActiveAddress(nextItem.address.toLowerCase());
@@ -186,12 +202,13 @@ export function RecipientField({
       // An explicitly highlighted suggestion wins; otherwise a complete typed
       // address stays as typed unless it matches a suggestion verbatim, and
       // carried-over suggestions only auto-pick if they match the current text.
-      const canAutoPick = highlightedItem !== undefined
-        && !isValidRecipient(q)
-        && (isFresh || suggestionMatchesQuery(highlightedItem, q));
+      const canAutoPick =
+        highlightedItem !== undefined &&
+        !isValidRecipient(q) &&
+        (isFresh || suggestionMatchesQuery(highlightedItem, q));
       const item = isNavigated
         ? highlightedItem
-        : exact ?? (canAutoPick ? highlightedItem : undefined);
+        : (exact ?? (canAutoPick ? highlightedItem : undefined));
       if (item) {
         event.preventDefault();
         pick(item);
@@ -204,7 +221,11 @@ export function RecipientField({
       if (text.trim()) flushSync(() => commit(text));
       return;
     }
-    if ((event.key === 'Enter' && !event.metaKey && !event.ctrlKey) || event.key === ',' || event.key === ';') {
+    if (
+      (event.key === 'Enter' && !event.metaKey && !event.ctrlKey) ||
+      event.key === ',' ||
+      event.key === ';'
+    ) {
       if (text.trim()) {
         event.preventDefault();
         commit(text);
@@ -229,16 +250,26 @@ export function RecipientField({
 
   return (
     <div className="compose-field compose-recipients">
-      <label htmlFor={inputID} className="compose-field-label">{label}</label>
+      <label htmlFor={inputID} className="compose-field-label">
+        {label}
+      </label>
       <ul className="compose-chips" aria-label={`${label} recipients`}>
         {values.map((value, index) => {
           const valid = isValidRecipient(value);
           return (
-            <li key={`${value}-${index}`} className="compose-chip" data-invalid={valid ? undefined : 'true'}
-              title={valid ? value : `${value} is not an email address`}>
+            <li
+              key={`${value}-${index}`}
+              className="compose-chip"
+              data-invalid={valid ? undefined : 'true'}
+              title={valid ? value : `${value} is not an email address`}
+            >
               <span className="compose-chip-text">{value}</span>
-              <button type="button" className="compose-chip-remove" aria-label={`Remove ${value}`}
-                onClick={() => onChange(values.filter((_, i) => i !== index))}>
+              <button
+                type="button"
+                className="compose-chip-remove"
+                aria-label={`Remove ${value}`}
+                onClick={() => onChange(values.filter((_, i) => i !== index))}
+              >
                 <X size={12} aria-hidden="true" />
               </button>
             </li>
@@ -257,7 +288,9 @@ export function RecipientField({
             aria-autocomplete="list"
             aria-expanded={open}
             aria-controls={listID}
-            aria-activedescendant={open && highlighted >= 0 ? suggestionOptionID(listID, highlighted) : undefined}
+            aria-activedescendant={
+              open && highlighted >= 0 ? suggestionOptionID(listID, highlighted) : undefined
+            }
             value={text}
             onChange={(event) => {
               setText(event.target.value);
@@ -273,8 +306,14 @@ export function RecipientField({
           />
         </li>
       </ul>
-      <RecipientSuggestions listID={listID} label={label} items={open ? suggestions : []} active={highlighted}
-        onHover={hover} onPick={pick} />
+      <RecipientSuggestions
+        listID={listID}
+        label={label}
+        items={open ? suggestions : []}
+        active={highlighted}
+        onHover={hover}
+        onPick={pick}
+      />
       <span className="sr-only" role="status" aria-live="polite">
         {announcedStatus}
       </span>

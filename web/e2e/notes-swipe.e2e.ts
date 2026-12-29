@@ -1,24 +1,42 @@
 import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { admin, expect, expectOpaqueBackground, post, searchIn, setPreferences, test, touchSwipe, waitForBox } from './instance';
+import {
+  admin,
+  expect,
+  expectOpaqueBackground,
+  post,
+  searchIn,
+  setPreferences,
+  test,
+  touchSwipe,
+  waitForBox,
+} from './instance';
 import { expectAppearanceInPage, setAppearanceInPage } from './surface-helpers';
 import type { components } from '../src/api/schema';
 
 test.describe.configure({ mode: 'parallel' });
 test.use({ driveSeed: admin });
 
-async function seedNotes(
-  context: Parameters<typeof post>[0],
-  origin: string,
-  dataDir: string,
-) {
+async function seedNotes(context: Parameters<typeof post>[0], origin: string, dataDir: string) {
   const notesRoot = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
   await mkdir(join(notesRoot, 'Work'), { recursive: true });
   await mkdir(join(notesRoot, 'Personal'), { recursive: true });
-  await writeFile(join(notesRoot, 'Work', 'Alpha Plan.md'), '# Alpha Plan\n\nLaunch checklist #roadmap\n');
-  await writeFile(join(notesRoot, 'Work', 'Beta Memo.md'), '# Beta Memo\n\nQuarterly notes #roadmap\n');
-  await writeFile(join(notesRoot, 'Work', 'Shared Note.md'), '# Shared Note\n\nPublic roadmap summary.\n');
-  await writeFile(join(notesRoot, 'Personal', 'Pinned Elsewhere.md'), '# Pinned Elsewhere\n\nCross-folder pinned note.\n');
+  await writeFile(
+    join(notesRoot, 'Work', 'Alpha Plan.md'),
+    '# Alpha Plan\n\nLaunch checklist #roadmap\n',
+  );
+  await writeFile(
+    join(notesRoot, 'Work', 'Beta Memo.md'),
+    '# Beta Memo\n\nQuarterly notes #roadmap\n',
+  );
+  await writeFile(
+    join(notesRoot, 'Work', 'Shared Note.md'),
+    '# Shared Note\n\nPublic roadmap summary.\n',
+  );
+  await writeFile(
+    join(notesRoot, 'Personal', 'Pinned Elsewhere.md'),
+    '# Pinned Elsewhere\n\nCross-folder pinned note.\n',
+  );
   const older = new Date('2025-01-01T00:00:00Z');
   for (let i = 1; i <= 10; i += 1) {
     const fillerPath = join(notesRoot, 'Work', `Z-Note-${String(i).padStart(2, '0')}.md`);
@@ -36,16 +54,24 @@ async function seedNotes(
       if (!listRes.ok()) return false;
       const listBody = (await listRes.json()) as components['schemas']['NoteList'];
       items = listBody.items ?? [];
-      return items.some((n) => n.title === 'Shared Note') && items.some((n) => n.title === 'Pinned Elsewhere');
+      return (
+        items.some((n) => n.title === 'Shared Note') &&
+        items.some((n) => n.title === 'Pinned Elsewhere')
+      );
     })
     .toBe(true);
   const shared = items.find((n) => n.title === 'Shared Note')!;
-  await post<components['schemas']['ShareLink']>(context, origin, '/shares', { item_id: shared.id });
-  const pinnedElsewhere = items.find((n) => n.title === 'Pinned Elsewhere')!;
-  const pinRes = await context.request.put(`${origin}/api/v1/notes/${encodeURIComponent(pinnedElsewhere.id)}/pin`, {
-    headers: { Origin: origin },
-    data: { pinned: true },
+  await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
+    item_id: shared.id,
   });
+  const pinnedElsewhere = items.find((n) => n.title === 'Pinned Elsewhere')!;
+  const pinRes = await context.request.put(
+    `${origin}/api/v1/notes/${encodeURIComponent(pinnedElsewhere.id)}/pin`,
+    {
+      headers: { Origin: origin },
+      data: { pinned: true },
+    },
+  );
   expect(pinRes.ok()).toBe(true);
   return { shared, pinnedElsewhere };
 }
@@ -63,14 +89,18 @@ test.describe('Notes phone upright (390x844)', () => {
 
     await page.goto('/notes?in=all');
     const listNav = page.getByRole('navigation', { name: 'Notes list' });
-    const rowItem = (title: string) => listNav.locator('li.notes-list-row').filter({ hasText: title });
+    const rowItem = (title: string) =>
+      listNav.locator('li.notes-list-row').filter({ hasText: title });
     const swipeRow = (title: string) => rowItem(title).locator('.swipeable-row');
     await expect(rowItem('Alpha Plan')).toBeVisible();
     await expect(rowItem('Beta Memo')).toBeVisible();
     await expect(rowItem('Shared Note')).toBeVisible();
 
     // HTML5 draggable is disabled on Notes rows in Phone look.
-    await expect(rowItem('Alpha Plan').locator('.notes-list-link')).toHaveAttribute('draggable', 'false');
+    await expect(rowItem('Alpha Plan').locator('.notes-list-link')).toHaveAttribute(
+      'draggable',
+      'false',
+    );
 
     // 1. Symmetric 24px viewport-edge bezel exclusion.
     await touchSwipe(page, rowItem('Alpha Plan'), { startX: 12, dx: 150 });
@@ -81,7 +111,9 @@ test.describe('Notes phone upright (390x844)', () => {
     // 2. Single-open-row coordination & tapping open foreground closes without opening note.
     await touchSwipe(page, rowItem('Alpha Plan'), { startX: 310, dx: -100 });
     await expect(swipeRow('Alpha Plan')).toHaveAttribute('data-swipe-open', 'left');
-    await expect(swipeRow('Alpha Plan').getByRole('button', { name: 'Move Alpha Plan to Trash' })).toBeVisible();
+    await expect(
+      swipeRow('Alpha Plan').getByRole('button', { name: 'Move Alpha Plan to Trash' }),
+    ).toBeVisible();
 
     const alphaBox = await waitForBox(rowItem('Alpha Plan'));
     await page.touchscreen.tap(alphaBox.x + 40, alphaBox.y + alphaBox.height / 2);
@@ -136,12 +168,16 @@ test.describe('Notes phone upright (390x844)', () => {
     await warning.getByRole('button', { name: 'Move to Trash' }).click();
     await expect(warning).toBeHidden();
     await expect(rowItem('Shared Note')).toHaveCount(0);
-    await expect(page.getByTestId('toast').filter({ hasText: 'Shared Note' })).toContainText('Trash');
+    await expect(page.getByTestId('toast').filter({ hasText: 'Shared Note' })).toContainText(
+      'Trash',
+    );
 
     // 5. Left-swipe Trash on a normal Note + 8s Undo restores it!
     await touchSwipe(page, rowItem('Beta Memo'), { startX: 330, dx: -290 });
     await expect(rowItem('Beta Memo')).toHaveCount(0);
-    const trashToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Beta Memo' });
+    const trashToast = page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Beta Memo' });
     await expect(trashToast).toBeVisible();
     await trashToast.getByRole('button', { name: 'Undo' }).click();
     await expect(rowItem('Beta Memo')).toBeVisible();
@@ -152,16 +188,22 @@ test.describe('Notes phone upright (390x844)', () => {
     await page.getByRole('button', { name: 'Work', exact: true }).click();
     await expect(rowItem('Alpha Plan')).toBeVisible();
     await searchIn(page, 'notes', 'Pinned Elsewhere');
-    const pinnedSearchHit = page.locator('#notes-search-hits .notes-search-hit').filter({ hasText: 'Pinned Elsewhere' });
+    const pinnedSearchHit = page
+      .locator('#notes-search-hits .notes-search-hit')
+      .filter({ hasText: 'Pinned Elsewhere' });
     await expect(pinnedSearchHit).toBeVisible();
     await expect(pinnedSearchHit).toHaveAttribute('data-pinned', 'true');
     await touchSwipe(page, pinnedSearchHit, { startX: 80, dx: 110 });
     await expect(pinnedSearchHit).toHaveAttribute('data-swipe-open', 'right');
-    await expect(pinnedSearchHit.getByRole('button', { name: 'Unpin Pinned Elsewhere' })).toBeVisible();
+    await expect(
+      pinnedSearchHit.getByRole('button', { name: 'Unpin Pinned Elsewhere' }),
+    ).toBeVisible();
     await page.getByTestId('header-search-close').click();
 
     await searchIn(page, 'notes', 'Beta Memo');
-    const searchHit = page.locator('#notes-search-hits .notes-search-hit').filter({ hasText: 'Beta Memo' });
+    const searchHit = page
+      .locator('#notes-search-hits .notes-search-hit')
+      .filter({ hasText: 'Beta Memo' });
     await expect(searchHit).toBeVisible();
     await touchSwipe(page, searchHit, { startX: 80, dx: 110 });
     await expect(searchHit).toHaveAttribute('data-swipe-open', 'right');
@@ -177,7 +219,9 @@ test.describe('Notes phone upright (390x844)', () => {
     // Left-swipe Trash inside Notes Search + Undo restores the hit.
     await touchSwipe(page, searchHit, { startX: 330, dx: -290 });
     await expect(searchHit).toHaveCount(0);
-    const searchTrashToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Beta Memo' });
+    const searchTrashToast = page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Beta Memo' });
     await expect(searchTrashToast).toBeVisible();
     await searchTrashToast.getByRole('button', { name: 'Undo' }).click();
     await expect(searchHit).toBeVisible();
@@ -185,7 +229,9 @@ test.describe('Notes phone upright (390x844)', () => {
 
     // Tagged view (`?tags=roadmap`) supports swipes too.
     await page.goto('/notes?tags=roadmap');
-    const taggedHit = page.locator('#notes-search-hits .notes-search-hit').filter({ hasText: 'Alpha Plan' });
+    const taggedHit = page
+      .locator('#notes-search-hits .notes-search-hit')
+      .filter({ hasText: 'Alpha Plan' });
     await expect(taggedHit).toBeVisible();
     await touchSwipe(page, taggedHit, { startX: 310, dx: -100 });
     await expect(taggedHit).toHaveAttribute('data-swipe-open', 'left');
@@ -196,7 +242,11 @@ test.describe('Notes phone upright (390x844)', () => {
     await expect(rowItem('Alpha Plan')).toBeVisible();
     await touchSwipe(page, rowItem('Alpha Plan'), { startX: 80, dx: 110 });
     await expect(swipeRow('Alpha Plan')).toHaveAttribute('data-swipe-open', 'right');
-    await expect(swipeRow('Alpha Plan').locator('.swipeable-row-tray').getByRole('button', { name: 'Pin Alpha Plan' })).toBeVisible();
+    await expect(
+      swipeRow('Alpha Plan')
+        .locator('.swipeable-row-tray')
+        .getByRole('button', { name: 'Pin Alpha Plan' }),
+    ).toBeVisible();
 
     // 7. Scratchpad row (in Folders screen) and Notes Trash remain swipe-free.
     await page.goto('/notes?view=folders');
@@ -248,11 +298,21 @@ test.describe('Notes phone upright (390x844)', () => {
 test.describe('Notes phone sideways (844x390)', () => {
   test.use({ viewport: { width: 844, height: 390 }, hasTouch: true });
 
-  test('supports Notes swipes in landscape Phone look with draggable disabled', async ({ page, context, origin, dataDir }) => {
+  test('supports Notes swipes in landscape Phone look with draggable disabled', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     await seedNotes(context, origin, dataDir);
     await page.goto('/notes?in=all');
-    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.surface)).toBe('phone');
-    const betaRow = page.getByRole('navigation', { name: 'Notes list' }).locator('li.notes-list-row').filter({ hasText: 'Beta Memo' });
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.surface))
+      .toBe('phone');
+    const betaRow = page
+      .getByRole('navigation', { name: 'Notes list' })
+      .locator('li.notes-list-row')
+      .filter({ hasText: 'Beta Memo' });
     await expect(betaRow).toBeVisible();
     await betaRow.scrollIntoViewIfNeeded();
     await expect(betaRow.locator('.notes-list-link')).toHaveAttribute('draggable', 'false');
@@ -291,7 +351,10 @@ test.describe('Notes touch tablet (1024x768) across Surface styles and themes', 
     await page.mouse.up();
     await expect(alphaRow.locator('.swipeable-row')).not.toHaveAttribute('data-swipe-open', /.*/);
 
-    const combinations: readonly { surface: 'inset' | 'hybrid' | 'flat'; mode: 'light' | 'dark' }[] = [
+    const combinations: readonly {
+      surface: 'inset' | 'hybrid' | 'flat';
+      mode: 'light' | 'dark';
+    }[] = [
       { surface: 'inset', mode: 'light' },
       { surface: 'inset', mode: 'dark' },
       { surface: 'hybrid', mode: 'light' },
@@ -306,9 +369,13 @@ test.describe('Notes touch tablet (1024x768) across Surface styles and themes', 
       const rowBox = await waitForBox(alphaRow);
       await touchSwipe(page, alphaRow, { startX: rowBox.x + rowBox.width - 40, dx: -100 });
       await expect(alphaRow.locator('.swipeable-row')).toHaveAttribute('data-swipe-open', 'left');
-      await expect(alphaRow.getByRole('button', { name: 'Move Alpha Plan to Trash' })).toBeVisible();
+      await expect(
+        alphaRow.getByRole('button', { name: 'Move Alpha Plan to Trash' }),
+      ).toBeVisible();
       await expectOpaqueBackground(alphaRow.locator('.swipeable-row-foreground'));
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      ).toBe(true);
 
       // Tap outside closes cleanly.
       const betaBox = await waitForBox(betaRow);

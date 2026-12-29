@@ -85,7 +85,11 @@ export function PrivacySettings({ userID }: { userID: string }) {
           change.mutate(next);
         }}
       />
-      {change.error && <p role="alert" className="inline-error">{change.error.message}</p>}
+      {change.error && (
+        <p role="alert" className="inline-error">
+          {change.error.message}
+        </p>
+      )}
     </section>
   );
 }
@@ -187,12 +191,17 @@ export function BrowserCacheSettings({
           }}
         />
       </div>
-      {change.error && <p role="alert" className="inline-error">{change.error.message}</p>}
+      {change.error && (
+        <p role="alert" className="inline-error">
+          {change.error.message}
+        </p>
+      )}
       <div className="account-row security-cache-clear-row" data-testid="clear-browser-cache-row">
         <div>
           <strong>Clear browser cache on this device</strong>
           <p className="muted">
-            Removes cached Workspace data, local recovery drafts, and recent-item hints stored in this browser without signing you out.
+            Removes cached Workspace data, local recovery drafts, and recent-item hints stored in
+            this browser without signing you out.
           </p>
         </div>
         <button

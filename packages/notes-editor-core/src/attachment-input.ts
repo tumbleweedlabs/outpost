@@ -32,9 +32,12 @@ export function trackAttachmentRange(view: EditorView, from: number, to = from) 
   ranges.add(range);
   return {
     current() {
-      return ranges.has(range) && range.from <= range.to
-        && view.state.sliceDoc(range.from, range.to) === source
-        && range.from >= frontmatterEnd(view.state) ? range : undefined;
+      return ranges.has(range) &&
+        range.from <= range.to &&
+        view.state.sliceDoc(range.from, range.to) === source &&
+        range.from >= frontmatterEnd(view.state)
+        ? range
+        : undefined;
     },
     release() {
       ranges.delete(range);
@@ -42,7 +45,12 @@ export function trackAttachmentRange(view: EditorView, from: number, to = from) 
   };
 }
 
-export function insertAttachment(view: EditorView, range: AttachmentRange, source: string, leadingBreak = false) {
+export function insertAttachment(
+  view: EditorView,
+  range: AttachmentRange,
+  source: string,
+  leadingBreak = false,
+) {
   const position = range.current();
   if (!position || view.state.readOnly) return false;
   const { from, to } = position;
@@ -63,27 +71,41 @@ function namePastedFile(file: File) {
   if (file.type !== 'image/png' || file.name.toLowerCase() !== 'image.png') return file;
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const suffix = crypto.getRandomValues(new Uint32Array(1))[0]!.toString(16);
-  return new File([file], `Pasted image ${timestamp}-${suffix}.png`, { type: file.type, lastModified: file.lastModified });
+  return new File([file], `Pasted image ${timestamp}-${suffix}.png`, {
+    type: file.type,
+    lastModified: file.lastModified,
+  });
 }
 
-export function attachmentInput(upload: (view: EditorView, files: File[], position: number) => void) {
-  return [attachmentRanges, Prec.highest(EditorView.domEventHandlers({
-    paste(event, view) {
-      const clipboard = event.clipboardData;
-      if (!clipboard?.files.length || clipboard.getData('text/plain')) return false;
-      upload(view, Array.from(clipboard.files, namePastedFile), view.state.selection.main.head);
-      return true;
-    },
-    dragover(event) {
-      if (!event.dataTransfer?.types.includes('Files')) return false;
-      event.dataTransfer.dropEffect = 'copy';
-      return true;
-    },
-    drop(event, view) {
-      if (!event.dataTransfer?.files.length) return false;
-      const position = view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
-      upload(view, Array.from(event.dataTransfer.files), position ?? view.state.selection.main.head);
-      return true;
-    },
-  }))];
+export function attachmentInput(
+  upload: (view: EditorView, files: File[], position: number) => void,
+) {
+  return [
+    attachmentRanges,
+    Prec.highest(
+      EditorView.domEventHandlers({
+        paste(event, view) {
+          const clipboard = event.clipboardData;
+          if (!clipboard?.files.length || clipboard.getData('text/plain')) return false;
+          upload(view, Array.from(clipboard.files, namePastedFile), view.state.selection.main.head);
+          return true;
+        },
+        dragover(event) {
+          if (!event.dataTransfer?.types.includes('Files')) return false;
+          event.dataTransfer.dropEffect = 'copy';
+          return true;
+        },
+        drop(event, view) {
+          if (!event.dataTransfer?.files.length) return false;
+          const position = view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
+          upload(
+            view,
+            Array.from(event.dataTransfer.files),
+            position ?? view.state.selection.main.head,
+          );
+          return true;
+        },
+      }),
+    ),
+  ];
 }

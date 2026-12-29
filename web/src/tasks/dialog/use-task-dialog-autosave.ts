@@ -94,37 +94,32 @@ export function useTaskDialogAutosave({
 
   const updateCaches = useCallback(
     (updated: Task) => {
-      queryClient.setQueriesData<Task>(
-        { queryKey: ['tasks', userID, 'detail'] },
-        (existing) => {
-          if (!existing) return existing;
-          if (existing.id === updated.id) {
-            return { ...updated, subtasks: updated.subtasks ?? existing.subtasks };
+      queryClient.setQueriesData<Task>({ queryKey: ['tasks', userID, 'detail'] }, (existing) => {
+        if (!existing) return existing;
+        if (existing.id === updated.id) {
+          return { ...updated, subtasks: updated.subtasks ?? existing.subtasks };
+        }
+        if (updated.parent_id && existing.id === updated.parent_id && existing.subtasks?.length) {
+          return {
+            ...existing,
+            subtasks: existing.subtasks.map((sub) => (sub.id === updated.id ? updated : sub)),
+          };
+        }
+        return existing;
+      });
+      queryClient.setQueriesData<Task[]>({ queryKey: ['tasks', userID, 'list'] }, (list) =>
+        list?.map((item) => {
+          if (item.id === updated.id) {
+            return { ...updated, subtasks: updated.subtasks ?? item.subtasks };
           }
-          if (updated.parent_id && existing.id === updated.parent_id && existing.subtasks?.length) {
+          if (updated.parent_id && item.id === updated.parent_id && item.subtasks?.length) {
             return {
-              ...existing,
-              subtasks: existing.subtasks.map((sub) => (sub.id === updated.id ? updated : sub)),
+              ...item,
+              subtasks: item.subtasks.map((sub) => (sub.id === updated.id ? updated : sub)),
             };
           }
-          return existing;
-        },
-      );
-      queryClient.setQueriesData<Task[]>(
-        { queryKey: ['tasks', userID, 'list'] },
-        (list) =>
-          list?.map((item) => {
-            if (item.id === updated.id) {
-              return { ...updated, subtasks: updated.subtasks ?? item.subtasks };
-            }
-            if (updated.parent_id && item.id === updated.parent_id && item.subtasks?.length) {
-              return {
-                ...item,
-                subtasks: item.subtasks.map((sub) => (sub.id === updated.id ? updated : sub)),
-              };
-            }
-            return item;
-          }),
+          return item;
+        }),
       );
       // Narrow invalidation avoids refetching wikilink-ref widgets on every edit pause.
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID, 'list'] });
@@ -168,7 +163,12 @@ export function useTaskDialogAutosave({
           latestTaskRef.current,
         );
         try {
-          const updated = await patchTaskRequest(taskID, latestEtagRef.current, currentBatch, timezone);
+          const updated = await patchTaskRequest(
+            taskID,
+            latestEtagRef.current,
+            currentBatch,
+            timezone,
+          );
           latestEtagRef.current = updated.etag;
           savedTitleRef.current = updated.title;
           if (inFlightTitleRef.current === currentBatch.title) {
@@ -199,7 +199,11 @@ export function useTaskDialogAutosave({
             (err.status === 404 || err.status === 422) &&
             lastAddedLinkRef.current
           ) {
-            removeRecentItem(userID, lastAddedLinkRef.current.kind, lastAddedLinkRef.current.targetID);
+            removeRecentItem(
+              userID,
+              lastAddedLinkRef.current.kind,
+              lastAddedLinkRef.current.targetID,
+            );
           }
           setScheduleDraft(null);
           linksDraftRef.current = null;

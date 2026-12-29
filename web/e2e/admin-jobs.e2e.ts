@@ -2,22 +2,33 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { BrowserContext } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  post,
+  test,
+  type FakeMailServer,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
 async function readIOQueue(context: BrowserContext, origin: string) {
   const res = await context.request.get(`${origin}/api/v1/admin/jobs/queues`);
   if (!res.ok()) return null;
-  const body = await res.json() as { queues: { queue: string; queued: number; running: number; failed: number }[] };
+  const body = (await res.json()) as {
+    queues: { queue: string; queued: number; running: number; failed: number }[];
+  };
   return body.queues.find((q) => q.queue === 'io') ?? null;
 }
 
 async function waitForIOQueueIdle(context: BrowserContext, origin: string) {
-  await expect.poll(async () => {
-    const io = await readIOQueue(context, origin);
-    return io ? io.queued + io.running : -1;
-  }).toBe(0);
+  await expect
+    .poll(async () => {
+      const io = await readIOQueue(context, origin);
+      return io ? io.queued + io.running : -1;
+    })
+    .toBe(0);
 }
 
 /**
@@ -27,28 +38,44 @@ async function waitForIOQueueIdle(context: BrowserContext, origin: string) {
  * that already created a failed sync job, stop; otherwise reconnect with the
  * good password, wait for the reconnect sync to finish, and try again.
  */
-async function failMailSync(context: BrowserContext, origin: string, fakeMail: FakeMailServer, accountID: string, badPassword: string) {
+async function failMailSync(
+  context: BrowserContext,
+  origin: string,
+  fakeMail: FakeMailServer,
+  accountID: string,
+  badPassword: string,
+) {
   const beforeFailed = (await readIOQueue(context, origin))?.failed ?? 0;
   await expect(async () => {
     await fakeMail.setPassword(fakeMail.username, badPassword);
-    const response = await context.request.post(`${origin}/api/v1/mail/accounts/${accountID}/sync`, {
-      data: {},
-      headers: { Origin: origin },
-    });
+    const response = await context.request.post(
+      `${origin}/api/v1/mail/accounts/${accountID}/sync`,
+      {
+        data: {},
+        headers: { Origin: origin },
+      },
+    );
     if (response.status() === 422) {
       await waitForIOQueueIdle(context, origin);
       if (((await readIOQueue(context, origin))?.failed ?? 0) > beforeFailed) {
         return;
       }
       await fakeMail.setPassword(fakeMail.username, fakeMail.password);
-      await post(context, origin, `/mail/accounts/${accountID}/reconnect`, { imap_password: fakeMail.password });
+      await post(context, origin, `/mail/accounts/${accountID}/reconnect`, {
+        imap_password: fakeMail.password,
+      });
       await waitForIOQueueIdle(context, origin);
     }
     expect(response.status()).toBe(202);
   }).toPass();
 }
 
-test('Jobs screen shows live queue counts, retries a failed job via keyboard, offers no Cancel on recurring jobs, and fits narrow screens', async ({ page, context, origin, fakeMail }) => {
+test('Jobs screen shows live queue counts, retries a failed job via keyboard, offers no Cancel on recurring jobs, and fits narrow screens', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'Personal',
@@ -56,13 +83,17 @@ test('Jobs screen shows live queue counts, retries a failed job via keyboard, of
   });
 
   // Wait for the initial healthy mail.sync job to finish before breaking auth.
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/admin/jobs/queues`);
-    if (!res.ok()) return -1;
-    const body = await res.json() as { queues: { queue: string; queued: number; running: number; failed: number }[] };
-    const io = body.queues.find((q) => q.queue === 'io');
-    return io ? io.queued + io.running : -1;
-  }).toBe(0);
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/admin/jobs/queues`);
+      if (!res.ok()) return -1;
+      const body = (await res.json()) as {
+        queues: { queue: string; queued: number; running: number; failed: number }[];
+      };
+      const io = body.queues.find((q) => q.queue === 'io');
+      return io ? io.queued + io.running : -1;
+    })
+    .toBe(0);
 
   await page.goto('/admin');
   const nav = page.getByRole('navigation', { name: 'Admin sections' });
@@ -88,7 +119,9 @@ test('Jobs screen shows live queue counts, retries a failed job via keyboard, of
   // The list opens on what needs attention, so the failed job is already there,
   // under a plain name with its code as small text.
   await expect(list.getByLabel('State', { exact: true })).toHaveValue('failed');
-  await expect(list.getByRole('row', { name: /^Sync .* mail\.sync\S* File work failed/ })).toBeVisible();
+  await expect(
+    list.getByRole('row', { name: /^Sync .* mail\.sync\S* File work failed/ }),
+  ).toBeVisible();
   await expect(list.locator('tbody')).toContainText('File work');
   // Workspace address and password must never appear in the Admin Jobs screen.
   await expect(list).not.toContainText(fakeMail.username);
@@ -123,19 +156,25 @@ test('Jobs screen shows live queue counts, retries a failed job via keyboard, of
   await expect(ioFailed).toHaveAttribute('aria-pressed', 'false');
   await expect(list.getByLabel('State', { exact: true })).toHaveValue('queued');
   await expect(list.getByLabel('Queue', { exact: true })).toHaveValue('maintenance');
-  await expect.poll(async () => {
-    const queuedCount = Number((await maintenanceQueued.textContent())?.match(/\d+/)?.[0]);
-    const rowCount = await list.getByRole('rowheader').count();
-    return queuedCount > 0 && rowCount === queuedCount;
-  }).toBe(true);
-  await expect(list.getByRole('rowheader').first()).toHaveAccessibleName(/^[A-Z][a-z].* (?:maintenance|webpush)\.\S+$/);
+  await expect
+    .poll(async () => {
+      const queuedCount = Number((await maintenanceQueued.textContent())?.match(/\d+/)?.[0]);
+      const rowCount = await list.getByRole('rowheader').count();
+      return queuedCount > 0 && rowCount === queuedCount;
+    })
+    .toBe(true);
+  await expect(list.getByRole('rowheader').first()).toHaveAccessibleName(
+    /^[A-Z][a-z].* (?:maintenance|webpush)\.\S+$/,
+  );
   await expect(list.getByRole('button', { name: /^Cancel / })).toHaveCount(0);
 
   // Narrow viewport (< 768px) stays free of horizontal overflow.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
   await expect(jobs.getByRole('heading', { name: 'Background jobs' })).toBeVisible();
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
   expect(overflow).toBeLessThanOrEqual(1);
 
   // Choosing the same count again shows every job.
@@ -144,18 +183,24 @@ test('Jobs screen shows live queue counts, retries a failed job via keyboard, of
   await expect(list.getByLabel('State', { exact: true })).toHaveValue('all');
 });
 
-test('Rebuild search queues a maintenance job for the chosen app, updates live, writes an audit entry, and fits narrow screens', async ({ page, context, origin }) => {
+test('Rebuild search queues a maintenance job for the chosen app, updates live, writes an audit entry, and fits narrow screens', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
-  const calendar = await post(context, origin, '/calendars', { name: 'Reindex E2E' }) as { id: string };
-  const event = await post(context, origin, '/calendar/events', {
+  const calendar = (await post(context, origin, '/calendars', { name: 'Reindex E2E' })) as {
+    id: string;
+  };
+  const event = (await post(context, origin, '/calendar/events', {
     calendar_id: calendar.id,
     summary: 'ChromiumReindexEvent4201',
     start: '2027-06-01',
-  }) as { id: string };
-  const task = await post(context, origin, '/tasks', {
+  })) as { id: string };
+  const task = (await post(context, origin, '/tasks', {
     title: 'ChromiumReindexTask4201',
     tags: ['e2e/reindex'],
-  }) as { id: string };
+  })) as { id: string };
 
   await page.goto('/admin/jobs');
   const jobs = page.getByTestId('admin-jobs');
@@ -167,12 +212,23 @@ test('Rebuild search queues a maintenance job for the chosen app, updates live, 
   await expect(reindexPanel.getByRole('heading', { name: 'Search' })).toBeVisible();
 
   const app = reindexPanel.getByLabel('App', { exact: true });
-  await expect(app.locator('option')).toHaveText(['All apps', 'Mail', 'Calendar', 'Contacts', 'Drive', 'Notes', 'Tasks']);
+  await expect(app.locator('option')).toHaveText([
+    'All apps',
+    'Mail',
+    'Calendar',
+    'Contacts',
+    'Drive',
+    'Notes',
+    'Tasks',
+  ]);
   await app.selectOption({ label: 'Calendar' });
   await reindexPanel.getByRole('button', { name: 'Rebuild search' }).click();
 
   await expect(list.getByRole('status')).toContainText('Queued a search rebuild for Calendar.');
-  const row = list.locator('tbody tr').filter({ has: page.getByRole('rowheader', { name: 'search.reindex' }) }).first();
+  const row = list
+    .locator('tbody tr')
+    .filter({ has: page.getByRole('rowheader', { name: 'search.reindex' }) })
+    .first();
   await expect(row).toBeVisible();
   await expect(row).toContainText('Maintenance');
   await expect(row).toContainText('succeeded');
@@ -181,15 +237,23 @@ test('Rebuild search queues a maintenance job for the chosen app, updates live, 
   await app.selectOption({ label: 'Tasks' });
   await reindexPanel.getByRole('button', { name: 'Rebuild search' }).click();
   await expect(list.getByRole('status')).toContainText('Queued a search rebuild for Tasks.');
-  const reindexRows = list.locator('tbody tr').filter({ has: page.getByRole('rowheader', { name: 'search.reindex' }) });
+  const reindexRows = list
+    .locator('tbody tr')
+    .filter({ has: page.getByRole('rowheader', { name: 'search.reindex' }) });
   await expect(reindexRows).toHaveCount(2);
   await expect(reindexRows.first()).toContainText('succeeded');
 
   // Verify the audit entries were written for both queued search reindex jobs (newest first).
-  const auditRes = await context.request.get(`${origin}/api/v1/admin/audit-log?action=admin.search_reindex_queued`);
+  const auditRes = await context.request.get(
+    `${origin}/api/v1/admin/audit-log?action=admin.search_reindex_queued`,
+  );
   expect(auditRes.ok()).toBe(true);
-  const auditPage = await auditRes.json() as {
-    items: { action: string; target_type?: string; metadata?: { pillar?: string; kind?: string } }[];
+  const auditPage = (await auditRes.json()) as {
+    items: {
+      action: string;
+      target_type?: string;
+      metadata?: { pillar?: string; kind?: string };
+    }[];
   };
   expect(auditPage.items.length).toBeGreaterThanOrEqual(2);
   expect(auditPage.items[0]?.target_type).toBe('job');
@@ -200,27 +264,44 @@ test('Rebuild search queues a maintenance job for the chosen app, updates live, 
   // Search still finds both the seeded Calendar event and Task after the live rebuilds.
   const searchRes = await context.request.get(`${origin}/api/v1/search?q=ChromiumReindexEvent4201`);
   expect(searchRes.ok()).toBe(true);
-  const searchBody = await searchRes.json() as {
+  const searchBody = (await searchRes.json()) as {
     calendar: { id: string; summary_highlight: { text: string } }[];
   };
-  expect(searchBody.calendar.some((hit) => hit.id === event.id && hit.summary_highlight.text === 'ChromiumReindexEvent4201')).toBe(true);
+  expect(
+    searchBody.calendar.some(
+      (hit) => hit.id === event.id && hit.summary_highlight.text === 'ChromiumReindexEvent4201',
+    ),
+  ).toBe(true);
 
-  const taskSearchRes = await context.request.get(`${origin}/api/v1/search?q=ChromiumReindexTask4201`);
+  const taskSearchRes = await context.request.get(
+    `${origin}/api/v1/search?q=ChromiumReindexTask4201`,
+  );
   expect(taskSearchRes.ok()).toBe(true);
-  const taskSearchBody = await taskSearchRes.json() as {
+  const taskSearchBody = (await taskSearchRes.json()) as {
     tasks: { id: string; title_highlight: { text: string } }[];
   };
-  expect(taskSearchBody.tasks.some((hit) => hit.id === task.id && hit.title_highlight.text === 'ChromiumReindexTask4201')).toBe(true);
+  expect(
+    taskSearchBody.tasks.some(
+      (hit) => hit.id === task.id && hit.title_highlight.text === 'ChromiumReindexTask4201',
+    ),
+  ).toBe(true);
 
   // Verify narrow screen has no horizontal overflow with the Search controls.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
   await expect(reindexPanel.getByRole('button', { name: 'Rebuild search' })).toBeVisible();
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
   expect(overflow).toBeLessThanOrEqual(1);
 });
 
-test('Clear and Clear all failed update every open Admin page live, block retry, and fit narrow screens', async ({ page, context, origin, fakeMail }) => {
+test('Clear and Clear all failed update every open Admin page live, block retry, and fit narrow screens', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'ClearTest',
@@ -275,9 +356,12 @@ test('Clear and Clear all failed update every open Admin page live, block retry,
   await expect(list2.locator('tbody tr')).toHaveCount(2);
 
   // A cleared job cannot be retried via API and shows as cleared without Retry/Clear in All states.
-  const retryClearedRes = await context.request.post(`${origin}/api/v1/admin/jobs/${clearedJobID}/retry`, {
-    headers: { Origin: origin },
-  });
+  const retryClearedRes = await context.request.post(
+    `${origin}/api/v1/admin/jobs/${clearedJobID}/retry`,
+    {
+      headers: { Origin: origin },
+    },
+  );
   expect(retryClearedRes.status()).toBe(409);
 
   await list1.getByLabel('State', { exact: true }).selectOption('all');
@@ -292,7 +376,9 @@ test('Clear and Clear all failed update every open Admin page live, block retry,
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
   await expect(list1.getByRole('button', { name: 'Clear all failed' })).toBeVisible();
-  const narrowOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  const narrowOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
   expect(narrowOverflow).toBeLessThanOrEqual(1);
 
   // 2. Clear all remaining failed jobs from page 1 and verify both pages update live.
@@ -312,7 +398,12 @@ test('Clear and Clear all failed update every open Admin page live, block retry,
   await page2.close();
 });
 
-test('Export failed jobs downloads every uncleared failed job as JSON or CSV with redacted fields, works via keyboard, and fits narrow screens', async ({ page, context, origin, fakeMail }) => {
+test('Export failed jobs downloads every uncleared failed job as JSON or CSV with redacted fields, works via keyboard, and fits narrow screens', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'ExportTest',
@@ -339,7 +430,9 @@ test('Export failed jobs downloads every uncleared failed job as JSON or CSV wit
 
   // Clear one of the three failed jobs so we verify export excludes cleared jobs.
   const firstClearBtn = list.getByRole('button', { name: /^Clear Sync / }).first();
-  const clearedJobID = ((await firstClearBtn.getAttribute('aria-label')) ?? '').match(/job_[0-9a-f-]+$/)?.[0];
+  const clearedJobID = ((await firstClearBtn.getAttribute('aria-label')) ?? '').match(
+    /job_[0-9a-f-]+$/,
+  )?.[0];
   expect(clearedJobID).toBeTruthy();
   await firstClearBtn.click();
   await expect(ioFailed).toHaveAccessibleName('2 failed in File work');
@@ -348,17 +441,19 @@ test('Export failed jobs downloads every uncleared failed job as JSON or CSV wit
   // Query the API list to verify export matches the exact redacted job list.
   const listRes = await context.request.get(`${origin}/api/v1/admin/jobs?status=failed`);
   expect(listRes.ok()).toBe(true);
-  const listedFailed = (await listRes.json() as {
-    items: Array<{
-      id: string;
-      kind: string;
-      queue: string;
-      status: string;
-      attempts: number;
-      max_attempts: number;
-      error_summary?: string;
-    }>;
-  }).items;
+  const listedFailed = (
+    (await listRes.json()) as {
+      items: Array<{
+        id: string;
+        kind: string;
+        queue: string;
+        status: string;
+        attempts: number;
+        max_attempts: number;
+        error_summary?: string;
+      }>;
+    }
+  ).items;
   expect(listedFailed).toHaveLength(2);
 
   // Filter the table to Maintenance (0 visible rows) to prove Export still exports
@@ -379,7 +474,13 @@ test('Export failed jobs downloads every uncleared failed job as JSON or CSV wit
   await expect(list.getByRole('status')).toContainText('as JSON');
 
   const rawJSON = await readFile((await jsonDownload.path())!, 'utf8');
-  for (const secret of [fakeMail.username, ...badPasswords, '"workspace_id"', '"payload"', clearedJobID!]) {
+  for (const secret of [
+    fakeMail.username,
+    ...badPasswords,
+    '"workspace_id"',
+    '"payload"',
+    clearedJobID!,
+  ]) {
     expect(rawJSON).not.toContain(secret);
   }
   const exportedJSON = JSON.parse(rawJSON) as Array<{
@@ -420,7 +521,9 @@ test('Export failed jobs downloads every uncleared failed job as JSON or CSV wit
     expect(rawCSV).not.toContain(secret);
   }
   const csvLines = rawCSV.trim().split(/\r?\n/);
-  expect(csvLines[0]).toBe('id,kind,queue,status,attempts,max_attempts,error_summary,run_at,created_at,updated_at');
+  expect(csvLines[0]).toBe(
+    'id,kind,queue,status,attempts,max_attempts,error_summary,run_at,created_at,updated_at',
+  );
   expect(csvLines).toHaveLength(3);
   expect(csvLines[1]).toContain(listedFailed[0]!.id);
   expect(csvLines[2]).toContain(listedFailed[1]!.id);
@@ -430,7 +533,9 @@ test('Export failed jobs downloads every uncleared failed job as JSON or CSV wit
   await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
   await expect(exportTrigger).toBeVisible();
   await expect(list.getByRole('button', { name: 'Clear all failed' })).toBeVisible();
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
   expect(overflow).toBeLessThanOrEqual(1);
 
   // 4. Clearing all remaining failed jobs removes Export failed once zero failed jobs remain.

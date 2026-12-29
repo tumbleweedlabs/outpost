@@ -77,7 +77,9 @@ export function createLocationAutocompleteController(options?: {
   const limit = options?.limit ?? DEFAULT_SUGGEST_LIMIT;
   const suggestFn = options?.suggest ?? fetchCalendarLocationSuggestions;
   const retrieveFn = options?.retrieve ?? retrieveCalendarLocation;
-  const session = createLocationSessionTracker(options?.generateToken ?? generateLocationSessionToken);
+  const session = createLocationSessionTracker(
+    options?.generateToken ?? generateLocationSessionToken,
+  );
 
   let state: LocationAutocompleteState = {
     open: false,
@@ -156,9 +158,7 @@ export function createLocationAutocompleteController(options?: {
         );
         const outsideEnabled = Boolean(res.outside_enabled);
         const providerAttribution =
-          outsideEnabled && res.provider_attribution?.label
-            ? res.provider_attribution
-            : null;
+          outsideEnabled && res.provider_attribution?.label ? res.provider_attribution : null;
         patchState({
           loading: false,
           items: nextItems,
@@ -310,7 +310,8 @@ export function createLocationAutocompleteController(options?: {
       // while intentionally allowing an in-flight two-step retrieve to finish
       // upgrading the already-selected place in the background.
       cancelSuggest();
-      if (!state.open && !state.loading && state.items.length === 0 && state.activeIndex === -1) return;
+      if (!state.open && !state.loading && state.items.length === 0 && state.activeIndex === -1)
+        return;
       patchState({
         open: false,
         loading: false,
@@ -328,12 +329,33 @@ export function createLocationAutocompleteController(options?: {
 
 function SuggestionIcon({ source }: { source: CalendarLocationSuggestion['source'] }) {
   if (source === 'contact') {
-    return <Contact size={14} strokeWidth={1.75} className="calendar-location-option-icon" aria-hidden="true" />;
+    return (
+      <Contact
+        size={14}
+        strokeWidth={1.75}
+        className="calendar-location-option-icon"
+        aria-hidden="true"
+      />
+    );
   }
   if (source === 'past_event') {
-    return <Clock size={14} strokeWidth={1.75} className="calendar-location-option-icon" aria-hidden="true" />;
+    return (
+      <Clock
+        size={14}
+        strokeWidth={1.75}
+        className="calendar-location-option-icon"
+        aria-hidden="true"
+      />
+    );
   }
-  return <MapPin size={14} strokeWidth={1.75} className="calendar-location-option-icon" aria-hidden="true" />;
+  return (
+    <MapPin
+      size={14}
+      strokeWidth={1.75}
+      className="calendar-location-option-icon"
+      aria-hidden="true"
+    />
+  );
 }
 
 export function LocationAutocompleteDropdown({
@@ -363,7 +385,11 @@ export function LocationAutocompleteDropdown({
       aria-busy={retrieving || undefined}
     >
       {retrieving ? (
-        <div className="calendar-location-status" role="status" data-testid="calendar-location-retrieving">
+        <div
+          className="calendar-location-status"
+          role="status"
+          data-testid="calendar-location-retrieving"
+        >
           Looking up address…
         </div>
       ) : (
@@ -549,8 +575,14 @@ export function LocationAutocomplete({
     const spaceBelow = window.innerHeight - rect.bottom - gap - pad;
     const spaceAbove = rect.top - gap - pad;
     const flipAbove = spaceBelow < 160 && spaceAbove > spaceBelow;
-    const availableHeight = Math.max(96, Math.min(maxHeight, Math.floor(flipAbove ? spaceAbove : spaceBelow)));
-    const width = Math.min(Math.max(Math.round(rect.width), 220), Math.max(180, window.innerWidth - pad * 2));
+    const availableHeight = Math.max(
+      96,
+      Math.min(maxHeight, Math.floor(flipAbove ? spaceAbove : spaceBelow)),
+    );
+    const width = Math.min(
+      Math.max(Math.round(rect.width), 220),
+      Math.max(180, window.innerWidth - pad * 2),
+    );
     const left = Math.max(pad, Math.min(Math.round(rect.left), window.innerWidth - pad - width));
     popup.style.setProperty('--location-popover-max-height', `${availableHeight}px`);
     popup.style.left = `${left}px`;
@@ -626,7 +658,10 @@ export function LocationAutocomplete({
       onBlur={(event) => {
         if (pointerInPopoverRef.current) return;
         const nextFocus = event.relatedTarget instanceof Node ? event.relatedTarget : null;
-        if (nextFocus && (fieldRef.current?.contains(nextFocus) || popoverRef.current?.contains(nextFocus))) {
+        if (
+          nextFocus &&
+          (fieldRef.current?.contains(nextFocus) || popoverRef.current?.contains(nextFocus))
+        ) {
           return;
         }
         controller.close();

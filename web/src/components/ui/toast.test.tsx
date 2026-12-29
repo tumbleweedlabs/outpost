@@ -97,7 +97,10 @@ describe('shared global toast primitive', () => {
 
     let rejectAccept!: (err: Error) => void;
     const failingAccept = vi.fn(
-      () => new Promise<void>((_resolve, reject) => { rejectAccept = reject; }),
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectAccept = reject;
+        }),
     );
     const onMaybe = vi.fn(async () => {});
     const onClose = vi.fn();

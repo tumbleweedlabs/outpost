@@ -19,9 +19,17 @@ import { frontmatterEnd } from './obsidian-syntax';
  * Markdown block prefix the editor inserted for the user: an empty line,
  * a bullet, an ordered marker, a checklist marker, or a blockquote marker.
  */
-const PREFIX_ONLY_RE = /^[ \t]*(?:(?:>[ \t]?)+[ \t]*)?(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?$/;
+const PREFIX_ONLY_RE =
+  /^[ \t]*(?:(?:>[ \t]?)+[ \t]*)?(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?$/;
 const LOWERCASE_LETTER_RE = /^\p{Ll}$/u;
-const NO_CAPITALIZE_NODES = new Set(['FencedCode', 'CodeBlock', 'InlineCode', 'Frontmatter', 'ObsidianComment', 'HTMLBlock']);
+const NO_CAPITALIZE_NODES = new Set([
+  'FencedCode',
+  'CodeBlock',
+  'InlineCode',
+  'Frontmatter',
+  'ObsidianComment',
+  'HTMLBlock',
+]);
 
 /**
  * True when `before` (the text between line start and caret) is only an
@@ -64,25 +72,31 @@ const pendingSentenceCapital = StateField.define<number | null>({
   update(value, tr) {
     if (tr.effects.some((effect) => effect.is(clearPendingCapital))) return null;
     if (
-      tr.isUserEvent('input.type')
-      || tr.isUserEvent('input.paste')
-      || tr.isUserEvent('input.drop')
-      || tr.isUserEvent('input.complete')
-      || tr.isUserEvent('delete')
-      || tr.isUserEvent('undo')
-      || tr.isUserEvent('redo')
+      tr.isUserEvent('input.type') ||
+      tr.isUserEvent('input.paste') ||
+      tr.isUserEvent('input.drop') ||
+      tr.isUserEvent('input.complete') ||
+      tr.isUserEvent('delete') ||
+      tr.isUserEvent('undo') ||
+      tr.isUserEvent('redo')
     ) {
       return null;
     }
     const { state } = tr;
     const main = state.selection.main;
-    if (tr.docChanged && tr.isUserEvent('input') && state.selection.ranges.length === 1 && main.empty) {
+    if (
+      tr.docChanged &&
+      tr.isUserEvent('input') &&
+      state.selection.ranges.length === 1 &&
+      main.empty
+    ) {
       const line = state.doc.lineAt(main.head);
       const before = state.sliceDoc(line.from, main.head);
       const after = state.sliceDoc(main.head, line.to);
-      const startsSentence = before.trim() !== ''
-        ? isSentenceStartPrefix(before)
-        : before === '' && insertedLineBreak(tr);
+      const startsSentence =
+        before.trim() !== ''
+          ? isSentenceStartPrefix(before)
+          : before === '' && insertedLineBreak(tr);
       if (startsSentence && after.trim() === '' && !insideNoCapitalizeNode(state, main.head)) {
         return main.head;
       }
@@ -98,33 +112,38 @@ const pendingSentenceCapital = StateField.define<number | null>({
   },
 });
 
-const capitalizeFirstTypedLetter = EditorState.transactionFilter.of((tr): Transaction | readonly TransactionSpec[] => {
-  if (!tr.docChanged || !tr.isUserEvent('input.type') || tr.isUserEvent('input.type.compose')) return tr;
-  const pending = tr.startState.field(pendingSentenceCapital, false);
-  if (pending === null || pending === undefined) return tr;
-  const start = tr.startState.selection.main;
-  if (!start.empty || start.head !== pending) return tr;
+const capitalizeFirstTypedLetter = EditorState.transactionFilter.of(
+  (tr): Transaction | readonly TransactionSpec[] => {
+    if (!tr.docChanged || !tr.isUserEvent('input.type') || tr.isUserEvent('input.type.compose'))
+      return tr;
+    const pending = tr.startState.field(pendingSentenceCapital, false);
+    if (pending === null || pending === undefined) return tr;
+    const start = tr.startState.selection.main;
+    if (!start.empty || start.head !== pending) return tr;
 
-  let insertion: { from: number; to: number; text: string } | null = null;
-  let changeCount = 0;
-  tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-    changeCount += 1;
-    insertion = { from: fromA, to: toA, text: inserted.toString() };
-  });
-  const single = insertion as { from: number; to: number; text: string } | null;
-  if (changeCount !== 1 || !single || single.from !== pending || single.to !== pending) return tr;
-  if (!LOWERCASE_LETTER_RE.test(single.text)) return tr;
+    let insertion: { from: number; to: number; text: string } | null = null;
+    let changeCount = 0;
+    tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+      changeCount += 1;
+      insertion = { from: fromA, to: toA, text: inserted.toString() };
+    });
+    const single = insertion as { from: number; to: number; text: string } | null;
+    if (changeCount !== 1 || !single || single.from !== pending || single.to !== pending) return tr;
+    if (!LOWERCASE_LETTER_RE.test(single.text)) return tr;
 
-  const upper = single.text.toLocaleUpperCase();
-  if (upper === single.text) return tr;
-  return [{
-    changes: { from: pending, to: pending, insert: upper },
-    selection: EditorSelection.cursor(pending + upper.length),
-    userEvent: 'input.type',
-    scrollIntoView: true,
-    effects: clearPendingCapital.of(null),
-  }];
-});
+    const upper = single.text.toLocaleUpperCase();
+    if (upper === single.text) return tr;
+    return [
+      {
+        changes: { from: pending, to: pending, insert: upper },
+        selection: EditorSelection.cursor(pending + upper.length),
+        userEvent: 'input.type',
+        scrollIntoView: true,
+        effects: clearPendingCapital.of(null),
+      },
+    ];
+  },
+);
 
 /**
  * Phone and tablet keyboards decide capitalization from the text before the
@@ -157,7 +176,11 @@ export function caretInsideCompletionTrigger(state: EditorState): boolean {
 }
 
 function isPlainTyping(tr: Transaction): boolean {
-  return tr.isUserEvent('input.type') || tr.isUserEvent('delete.backward') || tr.isUserEvent('input.complete');
+  return (
+    tr.isUserEvent('input.type') ||
+    tr.isUserEvent('delete.backward') ||
+    tr.isUserEvent('input.complete')
+  );
 }
 
 /**
@@ -179,23 +202,29 @@ function isWritingInput(tr: Transaction): boolean {
  * caret inside an unfinished trigger, this plugin restarts the query so the
  * live search picks up where the keyboard left off.
  */
-export const keepTriggerCompletionAlive: Extension = ViewPlugin.fromClass(class {
-  private scheduled = false;
+export const keepTriggerCompletionAlive: Extension = ViewPlugin.fromClass(
+  class {
+    private scheduled = false;
 
-  constructor(private readonly view: EditorView) {}
+    constructor(private readonly view: EditorView) {}
 
-  update(update: ViewUpdate) {
-    if (!update.docChanged || this.scheduled) return;
-    const edits = update.transactions.filter((tr) => tr.docChanged);
-    if (edits.every(isPlainTyping) || !edits.every(isWritingInput)) return;
-    if (update.state.readOnly || !caretInsideCompletionTrigger(update.state)) return;
-    if (completionStatus(update.state) !== null) return;
-    this.scheduled = true;
-    queueMicrotask(() => {
-      this.scheduled = false;
-      if (!this.view.dom.isConnected) return;
-      if (completionStatus(this.view.state) !== null || !caretInsideCompletionTrigger(this.view.state)) return;
-      startCompletion(this.view);
-    });
-  }
-});
+    update(update: ViewUpdate) {
+      if (!update.docChanged || this.scheduled) return;
+      const edits = update.transactions.filter((tr) => tr.docChanged);
+      if (edits.every(isPlainTyping) || !edits.every(isWritingInput)) return;
+      if (update.state.readOnly || !caretInsideCompletionTrigger(update.state)) return;
+      if (completionStatus(update.state) !== null) return;
+      this.scheduled = true;
+      queueMicrotask(() => {
+        this.scheduled = false;
+        if (!this.view.dom.isConnected) return;
+        if (
+          completionStatus(this.view.state) !== null ||
+          !caretInsideCompletionTrigger(this.view.state)
+        )
+          return;
+        startCompletion(this.view);
+      });
+    }
+  },
+);

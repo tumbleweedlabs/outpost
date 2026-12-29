@@ -38,7 +38,12 @@ export function useTasksMoveMutations({
       const prevColID = task.column_id;
       const wasCompleted = Boolean(task.completed_at);
       const sameColCards = tasks.filter(
-        (t) => !isOptimisticTaskID(t.id) && !t.parent_id && !t.deleted_at && !t.archived_at && t.column_id === prevColID,
+        (t) =>
+          !isOptimisticTaskID(t.id) &&
+          !t.parent_id &&
+          !t.deleted_at &&
+          !t.archived_at &&
+          t.column_id === prevColID,
       );
       const prevIndex = sameColCards.findIndex((t) => t.id === task.id);
       const prevBeforeID = prevIndex >= 0 ? sameColCards[prevIndex + 1]?.id : undefined;
@@ -51,8 +56,12 @@ export function useTasksMoveMutations({
         .mutateAsync({
           task,
           column_id: destColumn.id,
-          ...(neighbor.before_id && !isOptimisticTaskID(neighbor.before_id) ? { before_id: neighbor.before_id } : {}),
-          ...(neighbor.after_id && !isOptimisticTaskID(neighbor.after_id) ? { after_id: neighbor.after_id } : {}),
+          ...(neighbor.before_id && !isOptimisticTaskID(neighbor.before_id)
+            ? { before_id: neighbor.before_id }
+            : {}),
+          ...(neighbor.after_id && !isOptimisticTaskID(neighbor.after_id)
+            ? { after_id: neighbor.after_id }
+            : {}),
         })
         .then(
           (updated) => {
@@ -137,7 +146,11 @@ export function useTasksMoveMutations({
                     try {
                       const fresh = await getTaskRequest(task.id, timezone);
                       try {
-                        await moveTask.mutateAsync({ task: fresh, column_id: prevColID, ...undoNeighbor });
+                        await moveTask.mutateAsync({
+                          task: fresh,
+                          column_id: prevColID,
+                          ...undoNeighbor,
+                        });
                       } catch {
                         await moveTask.mutateAsync({ task: fresh, column_id: prevColID });
                       }
@@ -176,12 +189,12 @@ export function useTasksMoveMutations({
   const handleMakeSubtask = useCallback(
     (source: Task, targetParent: Task) => {
       if (
-        isOptimisticTaskID(source.id)
-        || isOptimisticTaskID(targetParent.id)
-        || source.parent_id
-        || source.has_recurrence
-        || targetParent.parent_id
-        || source.id === targetParent.id
+        isOptimisticTaskID(source.id) ||
+        isOptimisticTaskID(targetParent.id) ||
+        source.parent_id ||
+        source.has_recurrence ||
+        targetParent.parent_id ||
+        source.id === targetParent.id
       ) {
         return;
       }

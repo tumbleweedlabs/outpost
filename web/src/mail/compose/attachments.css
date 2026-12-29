@@ -23,10 +23,17 @@
     border-radius: 0.25rem;
   }
 
-  .compose-attachment > svg { flex-shrink: 0; color: var(--text-muted); }
+  .compose-attachment > svg {
+    flex-shrink: 0;
+    color: var(--text-muted);
+  }
 
-  .compose-attachment[data-pending] { color: var(--text-secondary); }
-  .compose-attachment[data-error] { border-color: var(--status-err); }
+  .compose-attachment[data-pending] {
+    color: var(--text-secondary);
+  }
+  .compose-attachment[data-error] {
+    border-color: var(--status-err);
+  }
 
   /* The name shrinks first and keeps its extension in view. */
   .compose-attachment-name {
@@ -53,7 +60,9 @@
     accent-color: var(--accent);
   }
 
-  .compose-attachment-error { color: var(--status-err); }
+  .compose-attachment-error {
+    color: var(--status-err);
+  }
 
   .compose-attachment-remove {
     @apply shrink-0;
@@ -67,9 +76,17 @@
     border-block-start: 1px solid var(--border-hairline);
   }
 
-  .compose-size-warning > svg { flex-shrink: 0; margin-block-start: 0.1rem; color: var(--status-warn); }
-  .compose-size-warning[data-over] { color: var(--status-err); }
-  .compose-size-warning[data-over] > svg { color: var(--status-err); }
+  .compose-size-warning > svg {
+    flex-shrink: 0;
+    margin-block-start: 0.1rem;
+    color: var(--status-warn);
+  }
+  .compose-size-warning[data-over] {
+    color: var(--status-err);
+  }
+  .compose-size-warning[data-over] > svg {
+    color: var(--status-err);
+  }
 
   /* Files dragged over the message. */
   .compose-sheet[data-dropping] .compose-form {
@@ -266,7 +283,9 @@
     .compose-inline-image-bar:popover-open {
       opacity: 1;
       translate: 0 0;
-      transition: opacity 0.08s, translate 0.08s;
+      transition:
+        opacity 0.08s,
+        translate 0.08s;
 
       @starting-style {
         opacity: 0;
@@ -318,8 +337,12 @@
     border-inline-start: 3px solid var(--status-warn);
   }
 
-  .compose-plain-warning p { @apply m-0 min-w-0 flex-1; }
-  .compose-plain-warning .secondary-button { @apply min-h-8 py-1; }
+  .compose-plain-warning p {
+    @apply m-0 min-w-0 flex-1;
+  }
+  .compose-plain-warning .secondary-button {
+    @apply min-h-8 py-1;
+  }
 
   :root[data-surface="phone"] .compose-attachments,
   :root[data-surface="phone"] .compose-size-warning,

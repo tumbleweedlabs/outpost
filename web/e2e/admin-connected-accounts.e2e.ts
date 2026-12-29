@@ -1,20 +1,40 @@
-import { admin, expect, newTestContext, openProviderCard, post, regularUser, test } from './instance';
+import {
+  admin,
+  expect,
+  newTestContext,
+  openProviderCard,
+  post,
+  regularUser,
+  test,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
-type SyncSettings = { feed_poll_minutes: number; active_poll_minutes: number; idle_poll_minutes: number; private_origins: string[] | null };
+type SyncSettings = {
+  feed_poll_minutes: number;
+  active_poll_minutes: number;
+  idle_poll_minutes: number;
+  private_origins: string[] | null;
+};
 
 test.describe('Connected accounts at desktop size', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test('sets up, edits and turns off a calendar server, and changes how often Outpost checks', async ({ page, context, origin }) => {
+  test('sets up, edits and turns off a calendar server, and changes how often Outpost checks', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
 
     // User Settings only points admins to Admin; the controls live there now.
     await page.goto('/settings/calendar-contacts');
     await expect(page.getByText('Instance settings')).toHaveCount(0);
     await expect(page.getByText('Provider sign-in (OAuth)')).toHaveCount(0);
-    await page.getByTestId('sync-admin-link').getByRole('link', { name: 'Admin → Connected accounts' }).click();
+    await page
+      .getByTestId('sync-admin-link')
+      .getByRole('link', { name: 'Admin → Connected accounts' })
+      .click();
     await expect(page).toHaveURL(origin + '/admin/connected-accounts');
     await expect(page.getByRole('heading', { level: 1, name: 'Connected accounts' })).toBeVisible();
 
@@ -23,14 +43,18 @@ test.describe('Connected accounts at desktop size', () => {
       await expect(section.getByRole('article', { name: title, exact: true })).toBeVisible();
     }
     // Google's instant updates wait until Google sign-in is on.
-    await expect(section.getByRole('article', { name: 'Google', exact: true })
-      .getByRole('switch', { name: 'Instant updates from Google Calendar' })).toHaveCount(0);
+    await expect(
+      section
+        .getByRole('article', { name: 'Google', exact: true })
+        .getByRole('switch', { name: 'Instant updates from Google Calendar' }),
+    ).toHaveCount(0);
 
     // Microsoft's permissions are a list to copy, beside the redirect URL's own Copy.
     await section.getByRole('button', { name: 'Set up Microsoft 365' }).click();
     const microsoft = page.getByTestId('provider-setup-dialog');
-    await expect(microsoft.getByRole('list', { name: 'API permissions to add' }).getByRole('listitem'))
-      .toHaveText(['IMAP.AccessAsUser.All', 'SMTP.Send', 'offline_access']);
+    await expect(
+      microsoft.getByRole('list', { name: 'API permissions to add' }).getByRole('listitem'),
+    ).toHaveText(['IMAP.AccessAsUser.All', 'SMTP.Send', 'offline_access']);
     await expect(microsoft.getByRole('button', { name: 'Copy permissions' })).toBeVisible();
     await microsoft.getByRole('button', { name: 'Close dialog' }).click();
     await expect(microsoft).toHaveCount(0);
@@ -67,7 +91,9 @@ test.describe('Connected accounts at desktop size', () => {
 
     // People see it as a way to sign in.
     const choices = await context.request.get(`${origin}/api/v1/sync/oauth-applications`);
-    expect((await choices.json()).items).toEqual([expect.objectContaining({ name: 'Family server', provider: 'generic' })]);
+    expect((await choices.json()).items).toEqual([
+      expect.objectContaining({ name: 'Family server', provider: 'generic' }),
+    ]);
 
     await status.getByRole('button', { name: 'Turn off Family server' }).click();
     const confirm = page.getByTestId('confirm-dialog');
@@ -97,7 +123,9 @@ test.describe('Connected accounts at desktop size', () => {
     await expect(originsDialog).toHaveCount(0);
     await expect(origins).toContainText('https://dav.home.example:5232');
 
-    const saved = await (await context.request.get(`${origin}/api/v1/admin/settings/sync`)).json() as SyncSettings;
+    const saved = (await (
+      await context.request.get(`${origin}/api/v1/admin/settings/sync`)
+    ).json()) as SyncSettings;
     expect(saved.feed_poll_minutes).toBe(45);
     expect(saved.private_origins).toEqual(['https://dav.home.example:5232']);
   });
@@ -105,12 +133,21 @@ test.describe('Connected accounts at desktop size', () => {
   test('a user who is not an admin sees none of it', async ({ page, browser, context, origin }) => {
     await post(context, origin, '/auth/setup', admin);
     await post(context, origin, '/admin/users', regularUser);
-    const userContext = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block', viewport: { width: 1440, height: 900 } });
+    const userContext = await newTestContext(browser, {
+      baseURL: origin,
+      serviceWorkers: 'block',
+      viewport: { width: 1440, height: 900 },
+    });
     try {
-      await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
+      await post(userContext, origin, '/auth/login', {
+        identifier: regularUser.email,
+        password: regularUser.password,
+      });
       const userPage = await userContext.newPage();
       await userPage.goto('/settings/calendar-contacts');
-      await expect(userPage.getByRole('heading', { name: 'Accounts & subscriptions' })).toBeVisible();
+      await expect(
+        userPage.getByRole('heading', { name: 'Accounts & subscriptions' }),
+      ).toBeVisible();
       await expect(userPage.getByTestId('sync-admin-link')).toHaveCount(0);
       await expect(userPage.getByText('Connected accounts')).toHaveCount(0);
       await expect(userPage.getByText('Instant updates')).toHaveCount(0);

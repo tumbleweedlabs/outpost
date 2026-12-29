@@ -2,7 +2,15 @@ import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Dialog } from '../components/ui/dialog';
 
-export function ConfirmButton({ children, title, description, confirm, disabled, tone, triggerTone }: {
+export function ConfirmButton({
+  children,
+  title,
+  description,
+  confirm,
+  disabled,
+  tone,
+  triggerTone,
+}: {
   children: ReactNode;
   title: string;
   description: ReactNode;
@@ -26,17 +34,40 @@ export function ConfirmButton({ children, title, description, confirm, disabled,
       >
         {children}
       </button>
-      {open && <Dialog title={title} variant="account" phoneForm="sheet" testID="account-confirmation" close={() => setOpen(false)}
-        initialFocus={cancel} finalFocus={trigger}>
-        <p>{description}</p>
-        <div className="account-actions">
-          <button ref={cancel} type="button" className="secondary-button" onClick={() => setOpen(false)}>Cancel</button>
-          <button type="button" className="primary-button" data-tone={tone} onClick={() => {
-            setOpen(false);
-            confirm();
-          }}>{children}</button>
-        </div>
-      </Dialog>}
+      {open && (
+        <Dialog
+          title={title}
+          variant="account"
+          phoneForm="sheet"
+          testID="account-confirmation"
+          close={() => setOpen(false)}
+          initialFocus={cancel}
+          finalFocus={trigger}
+        >
+          <p>{description}</p>
+          <div className="account-actions">
+            <button
+              ref={cancel}
+              type="button"
+              className="secondary-button"
+              onClick={() => setOpen(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="primary-button"
+              data-tone={tone}
+              onClick={() => {
+                setOpen(false);
+                confirm();
+              }}
+            >
+              {children}
+            </button>
+          </div>
+        </Dialog>
+      )}
     </>
   );
 }

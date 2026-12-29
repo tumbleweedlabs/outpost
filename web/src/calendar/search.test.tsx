@@ -3,7 +3,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { PagedList } from '../components/ui/list-end';
 import type { CalendarResource } from './dates';
-import { CalendarTrashView, shouldExitCalendarTrashOnEscape, type TrashedCalendarEventItem } from './calendar-trash-view';
+import {
+  CalendarTrashView,
+  shouldExitCalendarTrashOnEscape,
+  type TrashedCalendarEventItem,
+} from './calendar-trash-view';
 import { CalendarSearchPanel, type CalendarSearchHit } from './search';
 
 const calendar: CalendarResource = {
@@ -115,7 +119,12 @@ describe('CalendarSearchPanel pagination with ListEnd', () => {
       queryFn: async () => {
         call += 1;
         if (call === 1) {
-          return { items: [makeHit(1), makeHit(2)], next_cursor: 'cursor-2', has_more: true, incomplete: false };
+          return {
+            items: [makeHit(1), makeHit(2)],
+            next_cursor: 'cursor-2',
+            has_more: true,
+            incomplete: false,
+          };
         }
         throw new Error('page 2 failed');
       },
@@ -194,13 +203,23 @@ describe('CalendarTrashView pagination with ListEnd', () => {
     const states = [
       { label: 'non-empty', props: { ...baseProps, list: makePagedList() } },
       { label: 'empty', props: { ...baseProps, items: [], list: makePagedList() } },
-      { label: 'loading', props: { ...baseProps, items: [], loading: true, list: makePagedList() } },
-      { label: 'error', props: { ...baseProps, items: [], error: new Error('boom'), list: makePagedList() } },
+      {
+        label: 'loading',
+        props: { ...baseProps, items: [], loading: true, list: makePagedList() },
+      },
+      {
+        label: 'error',
+        props: { ...baseProps, items: [], error: new Error('boom'), list: makePagedList() },
+      },
     ];
     for (const { label, props } of states) {
       const html = renderToStaticMarkup(<CalendarTrashView {...props} />);
-      expect(html, `${label} should render Back to Calendar button`).toContain('data-testid="calendar-trash-back"');
-      expect(textOf(html), `${label} should show Back to Calendar text`).toContain('Back to Calendar');
+      expect(html, `${label} should render Back to Calendar button`).toContain(
+        'data-testid="calendar-trash-back"',
+      );
+      expect(textOf(html), `${label} should show Back to Calendar text`).toContain(
+        'Back to Calendar',
+      );
     }
   });
 
@@ -242,16 +261,18 @@ describe('shouldExitCalendarTrashOnEscape', () => {
     activeElement: null,
   };
 
-  const escapeEvent = (overrides: Partial<{
-    key: string;
-    defaultPrevented: boolean;
-    isComposing: boolean;
-    altKey: boolean;
-    ctrlKey: boolean;
-    metaKey: boolean;
-    target: EventTarget | null;
-    composedPath: () => EventTarget[];
-  }> = {}) => ({
+  const escapeEvent = (
+    overrides: Partial<{
+      key: string;
+      defaultPrevented: boolean;
+      isComposing: boolean;
+      altKey: boolean;
+      ctrlKey: boolean;
+      metaKey: boolean;
+      target: EventTarget | null;
+      composedPath: () => EventTarget[];
+    }> = {},
+  ) => ({
     key: 'Escape',
     defaultPrevented: false,
     isComposing: false,
@@ -269,25 +290,57 @@ describe('shouldExitCalendarTrashOnEscape', () => {
   });
 
   it('skips when not in Trash, defaultPrevented, composing, modified, or non-Escape key', () => {
-    expect(shouldExitCalendarTrashOnEscape(escapeEvent(), { ...inTrashState, inTrash: false }, cleanDoc)).toBe(false);
-    expect(shouldExitCalendarTrashOnEscape(escapeEvent({ defaultPrevented: true }), inTrashState, cleanDoc)).toBe(false);
-    expect(shouldExitCalendarTrashOnEscape(escapeEvent({ isComposing: true }), inTrashState, cleanDoc)).toBe(false);
-    expect(shouldExitCalendarTrashOnEscape(escapeEvent({ key: 'Enter' }), inTrashState, cleanDoc)).toBe(false);
-    expect(shouldExitCalendarTrashOnEscape(escapeEvent({ ctrlKey: true }), inTrashState, cleanDoc)).toBe(false);
+    expect(
+      shouldExitCalendarTrashOnEscape(escapeEvent(), { ...inTrashState, inTrash: false }, cleanDoc),
+    ).toBe(false);
+    expect(
+      shouldExitCalendarTrashOnEscape(
+        escapeEvent({ defaultPrevented: true }),
+        inTrashState,
+        cleanDoc,
+      ),
+    ).toBe(false);
+    expect(
+      shouldExitCalendarTrashOnEscape(escapeEvent({ isComposing: true }), inTrashState, cleanDoc),
+    ).toBe(false);
+    expect(
+      shouldExitCalendarTrashOnEscape(escapeEvent({ key: 'Enter' }), inTrashState, cleanDoc),
+    ).toBe(false);
+    expect(
+      shouldExitCalendarTrashOnEscape(escapeEvent({ ctrlKey: true }), inTrashState, cleanDoc),
+    ).toBe(false);
   });
 
   it('skips when shortcut card or local calendar overlays are open', () => {
-    expect(shouldExitCalendarTrashOnEscape(escapeEvent(), { ...inTrashState, shortcutCardOpen: true }, cleanDoc)).toBe(false);
-    expect(shouldExitCalendarTrashOnEscape(escapeEvent(), { ...inTrashState, hasLocalOverlay: true }, cleanDoc)).toBe(false);
+    expect(
+      shouldExitCalendarTrashOnEscape(
+        escapeEvent(),
+        { ...inTrashState, shortcutCardOpen: true },
+        cleanDoc,
+      ),
+    ).toBe(false);
+    expect(
+      shouldExitCalendarTrashOnEscape(
+        escapeEvent(),
+        { ...inTrashState, hasLocalOverlay: true },
+        cleanDoc,
+      ),
+    ).toBe(false);
   });
 
   it('skips when focus or event target is in a text input', () => {
-    const textInput = { closest: (sel: string) => (sel.includes('textarea') ? {} : null) } as unknown as EventTarget;
-    expect(shouldExitCalendarTrashOnEscape(escapeEvent({ target: textInput }), inTrashState, cleanDoc)).toBe(false);
-    expect(shouldExitCalendarTrashOnEscape(escapeEvent(), inTrashState, {
-      querySelector: () => null,
-      activeElement: textInput as unknown as Element,
-    })).toBe(false);
+    const textInput = {
+      closest: (sel: string) => (sel.includes('textarea') ? {} : null),
+    } as unknown as EventTarget;
+    expect(
+      shouldExitCalendarTrashOnEscape(escapeEvent({ target: textInput }), inTrashState, cleanDoc),
+    ).toBe(false);
+    expect(
+      shouldExitCalendarTrashOnEscape(escapeEvent(), inTrashState, {
+        querySelector: () => null,
+        activeElement: textInput as unknown as Element,
+      }),
+    ).toBe(false);
   });
 
   it('skips when any confirmation dialog, menu, popover, modal, or search overlay is open in the DOM', () => {

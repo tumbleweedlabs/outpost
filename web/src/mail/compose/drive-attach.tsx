@@ -1,11 +1,23 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Check, Copy, File as FileIcon, Folder, FolderOpen, Link2, TriangleAlert, X } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  File as FileIcon,
+  Folder,
+  FolderOpen,
+  Link2,
+  TriangleAlert,
+  X,
+} from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { value } from '../../account/controls';
 import { apiClient } from '../../api/client';
 import { APIError, requireData } from '../../api/result';
 import { LazyBoundary, lazyComponent } from '../../components/ui/lazy-boundary';
-import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../../components/ui/use-phone-native-dialog';
+import {
+  PHONE_OVERLAY_CLASSES,
+  usePhoneNativeDialog,
+} from '../../components/ui/use-phone-native-dialog';
 import type { Item } from '../../drive/listing';
 import {
   EMPTY_CUSTOM_EXPIRY,
@@ -38,7 +50,9 @@ type DialogMode =
   | { kind: 'share-options'; item: Item; fromOverLimit: boolean };
 
 function errorMessage(reason: unknown) {
-  return reason instanceof APIError || reason instanceof Error ? reason.message : 'That did not work. Try again.';
+  return reason instanceof APIError || reason instanceof Error
+    ? reason.message
+    : 'That did not work. Try again.';
 }
 
 /**
@@ -110,7 +124,11 @@ export function ComposeDriveActions({
     if (maxFileBytes > 0 && item.size_bytes > maxFileBytes) return 'Over limit';
     const fileEncoded = encodedSize(item.size_bytes);
     if (limitBytes > 0 && messageBytes + fileEncoded > limitBytes) return 'Over limit';
-    if (limitBytes > 0 && inlineRawBytes > 0 && regularEncodedBytes + fileEncoded + inlineRawBytes > limitBytes * 2) {
+    if (
+      limitBytes > 0 &&
+      inlineRawBytes > 0 &&
+      regularEncodedBytes + fileEncoded + inlineRawBytes > limitBytes * 2
+    ) {
       return 'Over limit';
     }
     return undefined;
@@ -176,7 +194,9 @@ export function ComposeDriveActions({
       </button>
       <dialog
         {...modal.dialogProps}
-        className={isPhone ? `compose-drive-dialog ${PHONE_OVERLAY_CLASSES.sheet}` : 'compose-drive-dialog'}
+        className={
+          isPhone ? `compose-drive-dialog ${PHONE_OVERLAY_CLASSES.sheet}` : 'compose-drive-dialog'
+        }
         data-testid="compose-drive-dialog"
         aria-labelledby={titleID}
         // Keys typed here belong to the dialog: Cmd/Ctrl+Enter must not
@@ -185,7 +205,13 @@ export function ComposeDriveActions({
       >
         {mode && (
           <>
-            {isPhone && <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" data-testid="compose-drive-dialog-handle" />}
+            {isPhone && (
+              <div
+                className={PHONE_OVERLAY_CLASSES.handle}
+                aria-hidden="true"
+                data-testid="compose-drive-dialog-handle"
+              />
+            )}
             <div className="dialog-heading">
               <h2 id={titleID}>{title}</h2>
               <button
@@ -202,7 +228,11 @@ export function ComposeDriveActions({
               {mode.kind === 'attach' && (
                 <LazyBoundary
                   label="Drive picker"
-                  fallback={<p className="muted" role="status">Loading Drive…</p>}
+                  fallback={
+                    <p className="muted" role="status">
+                      Loading Drive…
+                    </p>
+                  }
                   resetKey={mode}
                   onError={close}
                 >
@@ -224,7 +254,9 @@ export function ComposeDriveActions({
                   item={mode.item}
                   reason={mode.reason}
                   shareAvailable={mode.shareAvailable}
-                  onSendAsShareLink={() => openMode({ kind: 'share-options', item: mode.item, fromOverLimit: true })}
+                  onSendAsShareLink={() =>
+                    openMode({ kind: 'share-options', item: mode.item, fromOverLimit: true })
+                  }
                   onPickAnother={() => openMode({ kind: 'attach' })}
                   onCancel={close}
                 />
@@ -232,7 +264,11 @@ export function ComposeDriveActions({
               {mode.kind === 'share-pick' && (
                 <LazyBoundary
                   label="Drive picker"
-                  fallback={<p className="muted" role="status">Loading Drive…</p>}
+                  fallback={
+                    <p className="muted" role="status">
+                      Loading Drive…
+                    </p>
+                  }
                   resetKey={mode}
                   onError={close}
                 >
@@ -244,7 +280,9 @@ export function ComposeDriveActions({
                     confirmLabel="Continue"
                     rememberAs="mail-share-link"
                     close={close}
-                    submit={(item) => openMode({ kind: 'share-options', item, fromOverLimit: false })}
+                    submit={(item) =>
+                      openMode({ kind: 'share-options', item, fromOverLimit: false })
+                    }
                   />
                 </LazyBoundary>
               )}
@@ -256,7 +294,9 @@ export function ComposeDriveActions({
                   maxHours={maxHours}
                   pending={pending}
                   setPending={setPending}
-                  onChangeItem={() => openMode({ kind: mode.fromOverLimit ? 'attach' : 'share-pick' })}
+                  onChangeItem={() =>
+                    openMode({ kind: mode.fromOverLimit ? 'attach' : 'share-pick' })
+                  }
                   onCancel={close}
                   onCreated={(link) => {
                     modal.closeDialog();
@@ -297,10 +337,14 @@ function OverLimitOffer({
       </div>
       <p>{reason}</p>
       {shareAvailable ? (
-        <p>You can create a read-only Share Link for this file and insert it into your message instead.</p>
+        <p>
+          You can create a read-only Share Link for this file and insert it into your message
+          instead.
+        </p>
       ) : (
         <p role="status">
-          Share Links are currently paused by an Admin, so this file cannot be sent as a Share Link right now.
+          Share Links are currently paused by an Admin, so this file cannot be sent as a Share Link
+          right now.
         </p>
       )}
       <div className="account-actions">
@@ -356,7 +400,9 @@ function ShareLinkOptionsStep({
   // returns the link already made instead of a second one. The expiry is
   // resolved once per key: a relative choice ("7 days") resolved again on
   // retry would differ and the server would refuse the retry.
-  const retryKey = useRef<{ key: string; snapshot: string; expiresAt: string | undefined } | null>(null);
+  const retryKey = useRef<{ key: string; snapshot: string; expiresAt: string | undefined } | null>(
+    null,
+  );
 
   const labelID = useId();
   const presetID = useId();
@@ -396,7 +442,13 @@ function ShareLinkOptionsStep({
     }
 
     const password = value(new FormData(event.currentTarget), passwordName);
-    const snapshot = JSON.stringify({ item_id: item.id, label: label.trim(), preset, customExpiry, password });
+    const snapshot = JSON.stringify({
+      item_id: item.id,
+      label: label.trim(),
+      preset,
+      customExpiry,
+      password,
+    });
     if (retryKey.current?.snapshot !== snapshot) {
       retryKey.current = { key: crypto.randomUUID(), snapshot, expiresAt: resolved.iso };
     }
@@ -425,12 +477,23 @@ function ShareLinkOptionsStep({
   }
 
   return (
-    <form className="compose-drive-share-form" method="post" onSubmit={(event) => void handleSubmit(event)} data-testid="compose-share-link-form">
+    <form
+      className="compose-drive-share-form"
+      method="post"
+      onSubmit={(event) => void handleSubmit(event)}
+      data-testid="compose-share-link-form"
+    >
       <div className="compose-drive-selected">
         <span className="compose-drive-selected-info">
-          {item.kind === 'folder' ? <Folder size={16} aria-hidden="true" /> : <FileIcon size={16} aria-hidden="true" />}
+          {item.kind === 'folder' ? (
+            <Folder size={16} aria-hidden="true" />
+          ) : (
+            <FileIcon size={16} aria-hidden="true" />
+          )}
           <bdi>{item.name}</bdi>
-          {item.kind === 'file' && <span className="compose-drive-selected-size">{formatSize(item.size_bytes)}</span>}
+          {item.kind === 'file' && (
+            <span className="compose-drive-selected-size">{formatSize(item.size_bytes)}</span>
+          )}
         </span>
         <button type="button" className="text-button" disabled={pending} onClick={onChangeItem}>
           Change
@@ -443,7 +506,8 @@ function ShareLinkOptionsStep({
       </p>
       {!sharingEnabled && (
         <p className="share-paused-notice" role="status">
-          Sharing is paused Instance-wide by an Admin. Existing links cannot be opened and new links cannot be created.
+          Sharing is paused Instance-wide by an Admin. Existing links cannot be opened and new links
+          cannot be created.
         </p>
       )}
       <div className="account-field">
@@ -461,7 +525,9 @@ function ShareLinkOptionsStep({
       </div>
       <div className="account-field">
         <label htmlFor={presetID}>Expiration</label>
-        {maxHours > 0 && <small id={`${presetID}-policy`}>Links expire within {shareLifetime(maxHours)}.</small>}
+        {maxHours > 0 && (
+          <small id={`${presetID}-policy`}>Links expire within {shareLifetime(maxHours)}.</small>
+        )}
         <select
           id={presetID}
           name="expiration_preset"
@@ -475,7 +541,9 @@ function ShareLinkOptionsStep({
             timeValidRef.current = true;
           }}
         >
-          <option value="never">{maxHours ? maximumLifetimeLabel(maxHours) : 'Never expires'}</option>
+          <option value="never">
+            {maxHours ? maximumLifetimeLabel(maxHours) : 'Never expires'}
+          </option>
           <option value="1h">1 hour</option>
           <option value="24h">24 hours</option>
           <option value="7d">7 days</option>
@@ -526,14 +594,27 @@ function ShareLinkOptionsStep({
             disabled={pending}
           />
           {passwordInput && (
-            <button type="button" className="secondary-button" disabled={pending} onClick={() => void copyPassword()}>
-              {copiedPassword ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={pending}
+              onClick={() => void copyPassword()}
+            >
+              {copiedPassword ? (
+                <Check size={14} aria-hidden="true" />
+              ) : (
+                <Copy size={14} aria-hidden="true" />
+              )}
               {copiedPassword ? 'Copied password' : 'Copy password'}
             </button>
           )}
         </div>
       )}
-      {formError && <p className="drive-error" role="alert">{formError}</p>}
+      {formError && (
+        <p className="drive-error" role="alert">
+          {formError}
+        </p>
+      )}
       <div className="account-actions">
         <button type="button" className="secondary-button" disabled={pending} onClick={onCancel}>
           Cancel

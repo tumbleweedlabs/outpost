@@ -117,7 +117,9 @@ export function TaskRow({
           {task.priority === 'high' ? '!!' : '!'}
         </span>
       )}
-      {task.has_recurrence && <Repeat size={12} aria-label="Repeats" data-testid={`task-repeat-${task.ref}`} />}
+      {task.has_recurrence && (
+        <Repeat size={12} aria-label="Repeats" data-testid={`task-repeat-${task.ref}`} />
+      )}
       {task.return_date && done && (
         <span className="task-back" data-testid={`task-back-${task.ref}`}>
           Back {formatDueDate(task.return_date, today)}
@@ -146,11 +148,7 @@ export function TaskRow({
 
   if (!swipeActions) {
     return (
-      <li
-        className="tasks-row"
-        data-testid={`tasks-row-${task.ref}`}
-        {...sharedRowProps}
-      >
+      <li className="tasks-row" data-testid={`tasks-row-${task.ref}`} {...sharedRowProps}>
         {rowChildren}
       </li>
     );
@@ -211,17 +209,24 @@ export function TodayView({
   onSnoozeTask?: (task: Task) => void;
   onDeleteTask?: (task: Task) => void | boolean | Promise<void | boolean>;
 }) {
-  if (loading) return <p className="tasks-empty" role="status">Loading Today…</p>;
+  if (loading)
+    return (
+      <p className="tasks-empty" role="status">
+        Loading Today…
+      </p>
+    );
 
   const overdue = tasks.filter(
     (t) => !isTaskEffectivelyDone(t, today) && t.due_date && t.due_date < today,
   );
-  const dueToday = tasks.filter(
-    (t) => isTaskEffectivelyDone(t, today) || t.due_date === today,
-  );
+  const dueToday = tasks.filter((t) => isTaskEffectivelyDone(t, today) || t.due_date === today);
 
   if (overdue.length === 0 && dueToday.length === 0) {
-    return <p className="tasks-empty" data-testid="tasks-today-empty">Nothing due today.</p>;
+    return (
+      <p className="tasks-empty" data-testid="tasks-today-empty">
+        Nothing due today.
+      </p>
+    );
   }
 
   const firstID = overdue[0]?.id ?? dueToday[0]?.id ?? null;
@@ -348,9 +353,18 @@ export function UpcomingView({
     return [...map.entries()].sort(([a], [b]) => a.localeCompare(b));
   }, [tasks]);
 
-  if (loading) return <p className="tasks-empty" role="status">Loading Upcoming…</p>;
+  if (loading)
+    return (
+      <p className="tasks-empty" role="status">
+        Loading Upcoming…
+      </p>
+    );
   if (groups.length === 0) {
-    return <p className="tasks-empty" data-testid="tasks-upcoming-empty">No upcoming tasks.</p>;
+    return (
+      <p className="tasks-empty" data-testid="tasks-upcoming-empty">
+        No upcoming tasks.
+      </p>
+    );
   }
 
   const firstID = groups[0]?.[1]?.[0]?.id ?? null;
@@ -368,7 +382,9 @@ export function UpcomingView({
           >
             <h2 className="tasks-group-heading">
               <CalendarDays size={13} aria-hidden="true" />
-              <span>Shows {formatDueDate(date, today)} · {list.length}</span>
+              <span>
+                Shows {formatDueDate(date, today)} · {list.length}
+              </span>
             </h2>
             <ul>
               {list.map((task) => (

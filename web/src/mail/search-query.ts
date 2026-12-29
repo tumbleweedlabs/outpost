@@ -31,7 +31,14 @@ export type MailRouteView = MailPhoneScreen | 'outbox' | 'follow_ups';
  * open (?folder=), a Mail View to open (?mail_view=), and the view (?view=)
  * from the address bar.
  */
-export function validateMailSearch({ q, message, folder, mail_view, view, sort }: Record<string, unknown>): {
+export function validateMailSearch({
+  q,
+  message,
+  folder,
+  mail_view,
+  view,
+  sort,
+}: Record<string, unknown>): {
   q?: string;
   message?: string;
   folder?: string;
@@ -89,7 +96,8 @@ export function splitMailQuery(query: string): { text: string; filters: string[]
   for (const match of query.matchAll(/"[^"]*"|\S+/g)) {
     const canonical = filterOperatorCanonical.get(match[0].toLowerCase());
     if (!canonical) continue;
-    const start = match.index > last && /\s/.test(query[match.index - 1] ?? '') ? match.index - 1 : match.index;
+    const start =
+      match.index > last && /\s/.test(query[match.index - 1] ?? '') ? match.index - 1 : match.index;
     text += query.slice(last, start);
     last = match.index + match[0].length;
     if (!filters.includes(canonical)) filters.push(canonical);

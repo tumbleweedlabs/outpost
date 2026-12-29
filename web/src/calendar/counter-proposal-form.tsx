@@ -121,13 +121,18 @@ export function CounterProposalForm({
   }, [draft.allDay]);
 
   useEffect(() => {
-    startDateWrapRef.current?.querySelector<HTMLButtonElement>('button.date-picker-trigger')?.focus();
+    startDateWrapRef.current
+      ?.querySelector<HTMLButtonElement>('button.date-picker-trigger')
+      ?.focus();
   }, []);
 
   const startParts = splitWallDateTime(draft.start);
   const endParts = splitWallDateTime(draft.end);
-  const startMinutes = !draft.allDay && startParts.time ? clockTimeToMinutes(startParts.time) : undefined;
-  const sameTimedDay = !draft.allDay && Boolean(startParts.date && (!endParts.date || endParts.date === startParts.date));
+  const startMinutes =
+    !draft.allDay && startParts.time ? clockTimeToMinutes(startParts.time) : undefined;
+  const sameTimedDay =
+    !draft.allDay &&
+    Boolean(startParts.date && (!endParts.date || endParts.date === startParts.date));
 
   function commitDraft(next: CounterProposalDraft) {
     setDraft(next);
@@ -141,7 +146,9 @@ export function CounterProposalForm({
     const currentDuration = validEventDuration(draft.start, draft.end, draft.allDay);
     const preserved =
       currentDuration ??
-      (lastValidDurationRef.current?.allDay === draft.allDay ? lastValidDurationRef.current.duration : undefined);
+      (lastValidDurationRef.current?.allDay === draft.allDay
+        ? lastValidDurationRef.current.duration
+        : undefined);
     commitDraft(updateCounterDraftStart(draft, value, preserved));
   }
 
@@ -165,7 +172,8 @@ export function CounterProposalForm({
     const targetSource = scope === 'series' && seriesSource ? seriesSource : source;
     const next = switchCounterDraftScope(draft, scope, targetSource, timezone);
     const nextDuration = validEventDuration(next.start, next.end, next.allDay);
-    lastValidDurationRef.current = nextDuration !== undefined ? { allDay: next.allDay, duration: nextDuration } : undefined;
+    lastValidDurationRef.current =
+      nextDuration !== undefined ? { allDay: next.allDay, duration: nextDuration } : undefined;
     setStartTimeValid(true);
     setEndTimeValid(true);
     commitDraft(next);
@@ -175,7 +183,9 @@ export function CounterProposalForm({
     event.preventDefault();
     if (pending) return;
     if (!draft.allDay && !startTimeValid) {
-      startTimeWrapRef.current?.querySelector<HTMLInputElement>('input.time-combobox-input')?.focus();
+      startTimeWrapRef.current
+        ?.querySelector<HTMLInputElement>('input.time-combobox-input')
+        ?.focus();
       return;
     }
     if (!draft.allDay && !endTimeValid) {
@@ -186,11 +196,17 @@ export function CounterProposalForm({
     if (issue) {
       setValidation(issue);
       if (issue.field === 'start') {
-        startDateWrapRef.current?.querySelector<HTMLButtonElement>('button.date-picker-trigger')?.focus();
+        startDateWrapRef.current
+          ?.querySelector<HTMLButtonElement>('button.date-picker-trigger')
+          ?.focus();
       } else if (sameTimedDay) {
-        endTimeWrapRef.current?.querySelector<HTMLInputElement>('input.time-combobox-input')?.focus();
+        endTimeWrapRef.current
+          ?.querySelector<HTMLInputElement>('input.time-combobox-input')
+          ?.focus();
       } else {
-        endDateWrapRef.current?.querySelector<HTMLButtonElement>('button.date-picker-trigger')?.focus();
+        endDateWrapRef.current
+          ?.querySelector<HTMLButtonElement>('button.date-picker-trigger')
+          ?.focus();
       }
       return;
     }
@@ -271,7 +287,9 @@ export function CounterProposalForm({
       {draft.allDay ? (
         <div className="counter-proposal-times">
           <div ref={startDateWrapRef} className="counter-proposal-field">
-            <label id={startDateLabelID} htmlFor={startDateID}>Start date</label>
+            <label id={startDateLabelID} htmlFor={startDateID}>
+              Start date
+            </label>
             <DatePicker
               id={startDateID}
               labelledBy={startDateLabelID}
@@ -288,7 +306,9 @@ export function CounterProposalForm({
             />
           </div>
           <div ref={endDateWrapRef} className="counter-proposal-field">
-            <label id={endDateLabelID} htmlFor={endDateID}>End date</label>
+            <label id={endDateLabelID} htmlFor={endDateID}>
+              End date
+            </label>
             <DatePicker
               id={endDateID}
               labelledBy={endDateLabelID}
@@ -309,7 +329,9 @@ export function CounterProposalForm({
         <div className="counter-proposal-datetime-stack">
           <div className="counter-proposal-datetime-row">
             <div ref={startDateWrapRef} className="counter-proposal-field">
-              <label id={startDateLabelID} htmlFor={startDateID}>Start date</label>
+              <label id={startDateLabelID} htmlFor={startDateID}>
+                Start date
+              </label>
               <DatePicker
                 id={startDateID}
                 labelledBy={startDateLabelID}
@@ -340,14 +362,17 @@ export function CounterProposalForm({
                 testID="counter-proposal-start-time"
                 onValidityChange={(valid) => setStartTimeValid(valid)}
                 onChange={(nextTime) => {
-                  if (nextTime) handleStartChange(updateTimedStartTime(nextTime, draft.start, startParts.date));
+                  if (nextTime)
+                    handleStartChange(updateTimedStartTime(nextTime, draft.start, startParts.date));
                 }}
               />
             </div>
           </div>
           <div className="counter-proposal-datetime-row">
             <div ref={endDateWrapRef} className="counter-proposal-field">
-              <label id={endDateLabelID} htmlFor={endDateID}>End date</label>
+              <label id={endDateLabelID} htmlFor={endDateID}>
+                End date
+              </label>
               <DatePicker
                 id={endDateID}
                 labelledBy={endDateLabelID}
@@ -359,7 +384,8 @@ export function CounterProposalForm({
                 size="compact"
                 testID="counter-proposal-end-date"
                 onChange={(nextDate) => {
-                  if (nextDate) handleEndChange(updateTimedEndDate(nextDate, draft.end, draft.start));
+                  if (nextDate)
+                    handleEndChange(updateTimedEndDate(nextDate, draft.end, draft.start));
                 }}
               />
             </div>
@@ -381,7 +407,10 @@ export function CounterProposalForm({
                 testID="counter-proposal-end-time"
                 onValidityChange={(valid) => setEndTimeValid(valid)}
                 onChange={(nextTime) => {
-                  if (nextTime) handleEndChange(updateTimedEndTime(nextTime, draft.end, draft.start, startParts.date));
+                  if (nextTime)
+                    handleEndChange(
+                      updateTimedEndTime(nextTime, draft.end, draft.start, startParts.date),
+                    );
                 }}
               />
             </div>

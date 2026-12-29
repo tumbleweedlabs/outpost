@@ -12,7 +12,9 @@ function localISO(offsetDays = 0): string {
   return `${y}-${m}-${day}`;
 }
 
-async function centerOf(locator: Locator): Promise<{ x: number; y: number; box: { x: number; y: number; width: number; height: number } }> {
+async function centerOf(
+  locator: Locator,
+): Promise<{ x: number; y: number; box: { x: number; y: number; width: number; height: number } }> {
   const box = await locator.boundingBox();
   if (!box) throw new Error('Expected element to have a visible bounding box');
   return { x: box.x + box.width / 2, y: box.y + box.height / 2, box };
@@ -30,11 +32,16 @@ async function centerOf(locator: Locator): Promise<{ x: number; y: number; box: 
  */
 async function moveDragTo(page: Page, x: number, y: number) {
   await page.mouse.move(x, y, { steps: 4 });
-  await page.evaluate(({ x, y }) => {
-    const target = document.elementFromPoint(x, y);
-    if (!target) return;
-    target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-  }, { x, y });
+  await page.evaluate(
+    ({ x, y }) => {
+      const target = document.elementFromPoint(x, y);
+      if (!target) return;
+      target.dispatchEvent(
+        new DragEvent('dragover', { bubbles: true, cancelable: true, clientX: x, clientY: y }),
+      );
+    },
+    { x, y },
+  );
 }
 
 async function beginDragTo(page: Page, source: Locator, targetX: number, targetY: number) {
@@ -46,13 +53,18 @@ async function beginDragTo(page: Page, source: Locator, targetX: number, targetY
   await page.mouse.move(targetX, targetY, { steps: 10 });
 }
 
-test('Board Card drag-and-drop, flicker-free overlay drop line, no-op suppression, and Column header drag reorder (Stories 10, 23)', async ({ page, context, origin }) => {
+test('Board Card drag-and-drop, flicker-free overlay drop line, no-op suppression, and Column header drag reorder (Stories 10, 23)', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
   await expect(colsRes).toBeOK();
-  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
   const todoCol = cols.find((c) => c.name === 'To Do')!;
 
@@ -98,7 +110,12 @@ test('Board Card drag-and-drop, flicker-free overlay drop line, no-op suppressio
 
   // Drag T-02 across Columns into To Do above T-04.
   const todoBox = (await centerOf(todoCard)).box;
-  await beginDragTo(page, inbox.getByTestId('task-card-T-02'), todoBox.x + todoBox.width / 2, todoBox.y + 4);
+  await beginDragTo(
+    page,
+    inbox.getByTestId('task-card-T-02'),
+    todoBox.x + todoBox.width / 2,
+    todoBox.y + 4,
+  );
   await expect(todo.locator('.task-card-wrap[data-drop-line="before"]')).toHaveCount(1);
   await page.mouse.up();
 
@@ -157,23 +174,33 @@ test('Board Card drag-and-drop, flicker-free overlay drop line, no-op suppressio
     'To Do',
     'Done',
   ]);
-  await expect(page.getByTestId('tasks-column-inbox').locator('.task-card .task-number')).toHaveText([
-    'T-01',
-    'T-03',
-  ]);
+  await expect(
+    page.getByTestId('tasks-column-inbox').locator('.task-card .task-number'),
+  ).toHaveText(['T-01', 'T-03']);
 });
 
-test('Half-second hover-to-nest with growing slot, reduced motion, Undo with Subtasks, and Subtask drag-out promote (Stories 24, 25)', async ({ page, context, origin }) => {
+test('Half-second hover-to-nest with growing slot, reduced motion, Undo with Subtasks, and Subtask drag-out promote (Stories 24, 25)', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
-  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
 
   // New tasks prepend to the top of Inbox, so initial order is [T-04, T-02, T-01].
-  const parentA = (await post(context, origin, '/tasks', { title: 'Plan offsite', column_id: inboxCol.id })) as { id: string; ref: string };
-  const cardB = (await post(context, origin, '/tasks', { title: 'Book travel', column_id: inboxCol.id })) as { id: string; ref: string };
+  const parentA = (await post(context, origin, '/tasks', {
+    title: 'Plan offsite',
+    column_id: inboxCol.id,
+  })) as { id: string; ref: string };
+  const cardB = (await post(context, origin, '/tasks', {
+    title: 'Book travel',
+    column_id: inboxCol.id,
+  })) as { id: string; ref: string };
   await post(context, origin, '/tasks', { title: 'Compare flights', parent_id: cardB.id });
   await post(context, origin, '/tasks', { title: 'Order snacks', column_id: inboxCol.id });
 
@@ -240,7 +267,12 @@ test('Half-second hover-to-nest with growing slot, reduced motion, Undo with Sub
 
   // Story 25: An accidental tiny Subtask drag dropped back inside its own parent Card does not promote it.
   const parentBox = (await centerOf(cardT1)).box;
-  await beginDragTo(page, cardT1.getByTestId('task-subtask-T-02'), parentBox.x + parentBox.width / 2, parentBox.y + 12);
+  await beginDragTo(
+    page,
+    cardT1.getByTestId('task-subtask-T-02'),
+    parentBox.x + parentBox.width / 2,
+    parentBox.y + 12,
+  );
   await expect(inbox.locator('.task-card-wrap[data-drop-line]')).toHaveCount(0);
   await page.mouse.up();
   await expect(cardT1.getByTestId('task-subtask-T-02')).toBeVisible();
@@ -256,12 +288,17 @@ test('Half-second hover-to-nest with growing slot, reduced motion, Undo with Sub
   await expect(cardT1.getByTestId('task-subtask-T-02')).toHaveCount(0);
 });
 
-test('Keyboard Shift+Arrow moves, Make subtask of… / Make task menus, and polite aria-live announcements (Stories 25, 27)', async ({ page, context, origin }) => {
+test('Keyboard Shift+Arrow moves, Make subtask of… / Make task menus, and polite aria-live announcements (Stories 25, 27)', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
-  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
 
   // New tasks prepend to the top of Inbox -> [T-03, T-02, T-01].
@@ -283,8 +320,12 @@ test('Keyboard Shift+Arrow moves, Make subtask of… / Make task menus, and poli
 
   await page.evaluate(() => {
     const target = document.activeElement ?? window;
-    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true }));
-    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true }));
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true }),
+    );
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true }),
+    );
   });
   await expect(inbox.locator('.task-card .task-number')).toHaveText(['T-02', 'T-03', 'T-01']);
   await expect(inbox.getByTestId('task-card-T-03')).toHaveAttribute('data-selected', 'true');
@@ -323,18 +364,26 @@ test('Keyboard Shift+Arrow moves, Make subtask of… / Make task menus, and poli
   await expect(liveRegion).toContainText('Made T-01 a subtask of T-02');
 
   // Story 25: Right-click inline Subtask T-01 -> "Make task" promotes it below T-02 in Inbox.
-  await inbox.getByTestId('task-card-T-02').getByTestId('task-subtask-T-01').click({ button: 'right' });
+  await inbox
+    .getByTestId('task-card-T-02')
+    .getByTestId('task-subtask-T-01')
+    .click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Make task' }).click();
   await expect(inbox.locator('.task-card .task-number')).toHaveText(['T-02', 'T-01']);
   await expect(liveRegion).toContainText('Promoted T-01 to a task');
 });
 
-test('Keyboard Shift+Arrow suppresses overlapping moves while a move request is still in flight', async ({ page, context, origin }) => {
+test('Keyboard Shift+Arrow suppresses overlapping moves while a move request is still in flight', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
-  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
 
   await post(context, origin, '/tasks', { title: 'In-flight guard task', column_id: inboxCol.id });
@@ -388,7 +437,9 @@ test('Keyboard Shift+Arrow suppresses overlapping moves while a move request is 
     await expect(todo.getByTestId('task-card-T-01')).toBeVisible();
     await expect(todo.getByTestId('task-card-T-01')).toHaveAttribute('data-selected', 'true');
     await expect(inProgress.getByTestId('task-card-T-01')).toHaveCount(0);
-    await expect(page.getByTestId('toast').filter({ hasText: 'Could not move task' })).toHaveCount(0);
+    await expect(page.getByTestId('toast').filter({ hasText: 'Could not move task' })).toHaveCount(
+      0,
+    );
     expect(moveCount).toBe(1);
   } finally {
     releaseFirstMove();
@@ -396,12 +447,17 @@ test('Keyboard Shift+Arrow suppresses overlapping moves while a move request is 
   }
 });
 
-test('List view grouping/sorting persistence, row drag into collapsed Done, and phone <768px List-only view (Stories 26, 30, 89)', async ({ page, context, origin }) => {
+test('List view grouping/sorting persistence, row drag into collapsed Done, and phone <768px List-only view (Stories 26, 30, 89)', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
-  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
   const todoCol = cols.find((c) => c.name === 'To Do')!;
 
@@ -449,7 +505,12 @@ test('List view grouping/sorting persistence, row drag into collapsed Done, and 
   const inboxGroup = list.getByTestId('tasks-list-group-inbox');
   await expect(inboxGroup.locator('.tasks-row .task-number')).toHaveText(['T-02', 'T-01']);
   const row1Box = (await centerOf(inboxGroup.getByTestId('tasks-row-T-01'))).box;
-  await beginDragTo(page, inboxGroup.getByTestId('tasks-row-T-02'), row1Box.x + row1Box.width / 2, row1Box.y + row1Box.height - 2);
+  await beginDragTo(
+    page,
+    inboxGroup.getByTestId('tasks-row-T-02'),
+    row1Box.x + row1Box.width / 2,
+    row1Box.y + row1Box.height - 2,
+  );
   await expect(inboxGroup.getByTestId('tasks-row-T-01')).toHaveAttribute('data-drop-line', 'after');
   await page.mouse.up();
   await expect(inboxGroup.locator('.tasks-row .task-number')).toHaveText(['T-01', 'T-02']);
@@ -466,7 +527,12 @@ test('List view grouping/sorting persistence, row drag into collapsed Done, and 
   await sortSelect.selectOption('due');
   const todoGroup = list.getByTestId('tasks-list-group-to-do');
   const todoGroupCenter = await centerOf(todoGroup);
-  await beginDragTo(page, inboxGroup.getByTestId('tasks-row-T-02'), todoGroupCenter.x, todoGroupCenter.y);
+  await beginDragTo(
+    page,
+    inboxGroup.getByTestId('tasks-row-T-02'),
+    todoGroupCenter.x,
+    todoGroupCenter.y,
+  );
   await page.mouse.up();
   await expect(todoGroup.getByTestId('tasks-row-T-02')).toBeVisible();
   await expect(inboxGroup.getByTestId('tasks-row-T-02')).toHaveCount(0);

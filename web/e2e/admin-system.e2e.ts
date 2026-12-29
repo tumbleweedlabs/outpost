@@ -2,11 +2,24 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { admin, blockExternalRequests, expect, newTestContext, post, regularUser, test } from './instance';
+import {
+  admin,
+  blockExternalRequests,
+  expect,
+  newTestContext,
+  post,
+  regularUser,
+  test,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
-test('System screen renders live overview, degraded backends, missing tools, a link to storage per user, and narrow layout', async ({ page, context, browser, origin }) => {
+test('System screen renders live overview, degraded backends, missing tools, a link to storage per user, and narrow layout', async ({
+  page,
+  context,
+  browser,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const createdUser = await post<{ id: string; username: string; display_name: string }>(
     context,
@@ -17,10 +30,13 @@ test('System screen renders live overview, degraded backends, missing tools, a l
 
   // Upload a real file for Admin so storage totals are non-zero while
   // verifying private file names never appear on the System screen.
-  const filesFolder = await post<{ id: string }>(context, origin, '/drive/items/folders', { name: 'Files' });
+  const filesFolder = await post<{ id: string }>(context, origin, '/drive/items/folders', {
+    name: 'Files',
+  });
   const uploadPayload = Buffer.alloc(2048, 'a');
   const uploadResp = await context.request.post(
-    origin + `/api/v1/drive/items/upload?parent_id=${encodeURIComponent(filesFolder.id)}&name=${encodeURIComponent('private-budget-e2e.txt')}`,
+    origin +
+      `/api/v1/drive/items/upload?parent_id=${encodeURIComponent(filesFolder.id)}&name=${encodeURIComponent('private-budget-e2e.txt')}`,
     {
       headers: {
         Origin: origin,
@@ -33,8 +49,10 @@ test('System screen renders live overview, degraded backends, missing tools, a l
 
   const metaResp = await context.request.get(origin + '/api/v1/meta');
   await expect(metaResp).toBeOK();
-  const meta = await metaResp.json() as { server_version: string };
-  const expectedVersion = meta.server_version.startsWith('v') ? meta.server_version : `v${meta.server_version}`;
+  const meta = (await metaResp.json()) as { server_version: string };
+  const expectedVersion = meta.server_version.startsWith('v')
+    ? meta.server_version
+    : `v${meta.server_version}`;
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/admin');
@@ -71,10 +89,20 @@ test('System screen renders live overview, degraded backends, missing tools, a l
   await expect(defaultBackend).toContainText('Reachable');
 
   const charts = page.getByTestId('admin-system-charts');
-  const chartIDs = ['cpu', 'memory', 'requests', 'errors', 'bandwidth-in', 'bandwidth-out', 'sync-throughput'] as const;
+  const chartIDs = [
+    'cpu',
+    'memory',
+    'requests',
+    'errors',
+    'bandwidth-in',
+    'bandwidth-out',
+    'sync-throughput',
+  ] as const;
   await expect(charts.getByRole('img')).toHaveCount(7);
   await expect(charts).not.toContainText('Placeholder data');
-  await expect(charts.getByTestId('system-charts-badge')).toContainText(/Start-up reading|\d+ readings/);
+  await expect(charts.getByTestId('system-charts-badge')).toContainText(
+    /Start-up reading|\d+ readings/,
+  );
   await expect(charts.getByTestId('system-charts-notice')).toContainText('in memory only');
   await expect(charts.getByTestId('system-chart-value-cpu')).toContainText('%');
   await expect(charts.getByTestId('system-chart-value-memory')).toContainText(/[KMGT]?B/);
@@ -84,7 +112,11 @@ test('System screen renders live overview, degraded backends, missing tools, a l
   await expect(charts.getByTestId('system-chart-value-bandwidth-out')).toContainText('/min');
   await expect(charts.getByTestId('system-chart-value-sync-throughput')).toContainText('items/min');
   await expect(charts.locator('svg[role="img"] circle')).toHaveCount(7);
-  await expect(charts.getByTestId('system-chart-yaxis-cpu').locator('span')).toHaveText(['100%', '50%', '0%']);
+  await expect(charts.getByTestId('system-chart-yaxis-cpu').locator('span')).toHaveText([
+    '100%',
+    '50%',
+    '0%',
+  ]);
   for (const id of chartIDs) {
     await expect(charts.getByTestId(`system-chart-yaxis-${id}`).locator('span')).toHaveCount(3);
     const avgLine = charts.getByTestId(`system-chart-avg-${id}`);
@@ -95,7 +127,10 @@ test('System screen renders live overview, degraded backends, missing tools, a l
   // Verify the dashed average line reflects the mean across multiple readings (e.g., 20% and 60% CPU -> 40% avg).
   await page.route(origin + '/api/v1/admin/system/readings', async (route) => {
     const upstream = await route.fetch();
-    const json = await upstream.json() as { readings: Record<string, unknown>[]; [key: string]: unknown };
+    const json = (await upstream.json()) as {
+      readings: Record<string, unknown>[];
+      [key: string]: unknown;
+    };
     const sample = json.readings[0] ?? {};
     const t0 = '2026-12-05T12:00:00Z';
     const t1 = '2026-12-05T12:01:00Z';
@@ -105,8 +140,22 @@ test('System screen renders live overview, degraded backends, missing tools, a l
         ...json,
         latest_seq: 2,
         readings: [
-          { ...sample, seq: 1, recorded_at: t0, interval_seconds: 60, cpu_percent: 20, requests_5xx: 2 },
-          { ...sample, seq: 2, recorded_at: t1, interval_seconds: 60, cpu_percent: 60, requests_5xx: 4 },
+          {
+            ...sample,
+            seq: 1,
+            recorded_at: t0,
+            interval_seconds: 60,
+            cpu_percent: 20,
+            requests_5xx: 2,
+          },
+          {
+            ...sample,
+            seq: 2,
+            recorded_at: t1,
+            interval_seconds: 60,
+            cpu_percent: 60,
+            requests_5xx: 4,
+          },
         ],
       },
     });
@@ -120,7 +169,7 @@ test('System screen renders live overview, degraded backends, missing tools, a l
   // Verify the empty-after-restart state renders cleanly when the buffer is empty.
   await page.route(origin + '/api/v1/admin/system/readings', async (route) => {
     const upstream = await route.fetch();
-    const json = await upstream.json() as Record<string, unknown>;
+    const json = (await upstream.json()) as Record<string, unknown>;
     await route.fulfill({
       response: upstream,
       json: { ...json, readings: [], latest_seq: 0 },
@@ -143,8 +192,13 @@ test('System screen renders live overview, degraded backends, missing tools, a l
   await expect(system).not.toContainText('private-budget-e2e.txt');
 
   // The seven single-metric charts sit in a two-column grid on desktop.
-  const chartBoxes = await charts.locator('figure').evaluateAll((figures) =>
-    figures.map((figure) => figure.getBoundingClientRect()).map((box) => ({ x: Math.round(box.x), y: Math.round(box.y) })));
+  const chartBoxes = await charts
+    .locator('figure')
+    .evaluateAll((figures) =>
+      figures
+        .map((figure) => figure.getBoundingClientRect())
+        .map((box) => ({ x: Math.round(box.x), y: Math.round(box.y) })),
+    );
   expect(chartBoxes).toHaveLength(7);
   expect(new Set(chartBoxes.map((box) => box.x)).size).toBe(2);
   expect(new Set(chartBoxes.map((box) => box.y)).size).toBe(4);
@@ -154,10 +208,13 @@ test('System screen renders live overview, degraded backends, missing tools, a l
   await post(context, origin, '/auth/step-up', { password: admin.password });
   const overrideDir = await mkdtemp(join(tmpdir(), 'outpost-system-override-'));
   try {
-    const attachResp = await context.request.put(origin + `/api/v1/admin/users/${createdUser.id}/storage`, {
-      headers: { Origin: origin },
-      data: { backend: 'local', local_root: overrideDir },
-    });
+    const attachResp = await context.request.put(
+      origin + `/api/v1/admin/users/${createdUser.id}/storage`,
+      {
+        headers: { Origin: origin },
+        data: { backend: 'local', local_root: overrideDir },
+      },
+    );
     await expect(attachResp).toBeOK();
 
     await system.getByRole('button', { name: 'Refresh' }).click();
@@ -171,10 +228,13 @@ test('System screen renders live overview, degraded backends, missing tools, a l
     await expect(overrideRow).toContainText('Unreachable');
 
     // Reset override back to Instance default and confirm health recovers.
-    const resetResp = await context.request.put(origin + `/api/v1/admin/users/${createdUser.id}/storage`, {
-      headers: { Origin: origin },
-      data: { backend: 'default' },
-    });
+    const resetResp = await context.request.put(
+      origin + `/api/v1/admin/users/${createdUser.id}/storage`,
+      {
+        headers: { Origin: origin },
+        data: { backend: 'default' },
+      },
+    );
     await expect(resetResp).toBeOK();
     await system.getByRole('button', { name: 'Refresh' }).click();
     await expect(system.getByTestId('system-health-badge')).toHaveText('Healthy');
@@ -186,18 +246,27 @@ test('System screen renders live overview, degraded backends, missing tools, a l
   const overviewRoute = async (route: import('@playwright/test').Route) => {
     try {
       const upstream = await route.fetch();
-      const json = await upstream.json() as {
+      const json = (await upstream.json()) as {
         media_tools: { name: string; found: boolean; active: boolean; detail: string }[];
       };
       json.media_tools = json.media_tools.map((tool) =>
         tool.name === 'poppler'
-          ? { ...tool, found: false, active: false, detail: 'Not found on PATH — PDF cover thumbnails and PDF text search unavailable' }
+          ? {
+              ...tool,
+              found: false,
+              active: false,
+              detail: 'Not found on PATH — PDF cover thumbnails and PDF text search unavailable',
+            }
           : tool,
       );
       await route.fulfill({ response: upstream, json });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (/Target page, context or browser has been closed|Route is already handled|net::ERR_ABORTED|Request context disposed/i.test(msg)) {
+      if (
+        /Target page, context or browser has been closed|Route is already handled|net::ERR_ABORTED|Request context disposed/i.test(
+          msg,
+        )
+      ) {
         return;
       }
       throw err;
@@ -223,14 +292,19 @@ test('System screen renders live overview, degraded backends, missing tools, a l
   await page.goto('/admin/system');
   await expect(system.getByRole('heading', { name: 'System overview' })).toBeVisible();
   await expect(charts.getByRole('img')).toHaveCount(7);
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
   expect(overflow).toBeLessThanOrEqual(1);
 
   // Non-Admin Users are redirected away from Admin routes and cannot open Admin APIs or stream.
   const userContext = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block' });
   try {
     await blockExternalRequests(userContext, origin);
-    await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
+    await post(userContext, origin, '/auth/login', {
+      identifier: regularUser.email,
+      password: regularUser.password,
+    });
     const streamDenied = await userContext.request.get(origin + '/api/v1/admin/events');
     expect(streamDenied.status()).toBe(403);
     const logsDenied = await userContext.request.get(origin + '/api/v1/admin/system/logs');
@@ -248,7 +322,11 @@ test('System screen renders live overview, degraded backends, missing tools, a l
   }
 });
 
-test('System screen shows failed scheduled backup warning, links to Backups, and clears live when a backup succeeds', async ({ page, context, origin }) => {
+test('System screen shows failed scheduled backup warning, links to Backups, and clears live when a backup succeeds', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
 
   type ScheduledBackupStatus = {
@@ -261,7 +339,7 @@ test('System screen shows failed scheduled backup warning, links to Backups, and
 
   await page.route(origin + '/api/v1/admin/system/overview', async (route) => {
     const upstream = await route.fetch();
-    const json = await upstream.json() as Record<string, unknown>;
+    const json = (await upstream.json()) as Record<string, unknown>;
     if (simulatedLastBackup) {
       json.last_scheduled_backup = simulatedLastBackup;
     } else {
@@ -319,7 +397,10 @@ test('System screen shows failed scheduled backup warning, links to Backups, and
 
     // Return to System, wait for the live Admin stream and initial overview fetch to settle,
     // then trigger another real backup after switching to succeeded; the warning clears without a reload.
-    await page.getByRole('navigation', { name: 'Admin sections' }).getByRole('link', { name: 'Overview', exact: true }).click();
+    await page
+      .getByRole('navigation', { name: 'Admin sections' })
+      .getByRole('link', { name: 'Overview', exact: true })
+      .click();
     await expect(page).toHaveURL(origin + '/admin/system');
     await expect(alert).toBeVisible();
     await expect(system).toHaveAttribute('data-stream', 'connected');
@@ -341,7 +422,12 @@ test('System screen shows failed scheduled backup warning, links to Backups, and
   }
 });
 
-test('shows persistent non-dismissible Insecure HTTP banner across /admin/* for Admins only', async ({ page, context, browser, origin }) => {
+test('shows persistent non-dismissible Insecure HTTP banner across /admin/* for Admins only', async ({
+  page,
+  context,
+  browser,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await post(context, origin, '/admin/users', { ...regularUser, display_name: 'Samira Patel' });
 
@@ -356,7 +442,7 @@ test('shows persistent non-dismissible Insecure HTTP banner across /admin/* for 
   // When GET /api/v1/meta reports insecure_http_warning: true, Admins see the permanent banner across /admin/*.
   await page.route(origin + '/api/v1/meta', async (route) => {
     const upstream = await route.fetch();
-    const json = await upstream.json() as Record<string, unknown>;
+    const json = (await upstream.json()) as Record<string, unknown>;
     await route.fulfill({ response: upstream, json: { ...json, insecure_http_warning: true } });
   });
 
@@ -392,7 +478,10 @@ test('shows persistent non-dismissible Insecure HTTP banner across /admin/* for 
     expect(metrics.overflow).toBeLessThanOrEqual(1);
 
     // Persists across other /admin/* routes.
-    await page.getByRole('navigation', { name: 'Admin sections' }).getByRole('link', { name: 'Users & invites' }).click();
+    await page
+      .getByRole('navigation', { name: 'Admin sections' })
+      .getByRole('link', { name: 'Users & invites' })
+      .click();
     await expect(page).toHaveURL(origin + '/admin/users');
     await expect(banner).toBeVisible();
 
@@ -400,10 +489,14 @@ test('shows persistent non-dismissible Insecure HTTP banner across /admin/* for 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/admin');
     await expect(banner).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+    ).toBeLessThanOrEqual(1);
     await page.goto('/admin/system');
     await expect(banner).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+    ).toBeLessThanOrEqual(1);
 
     // Outside /admin/*, the inline banner does not appear.
     await page.goto('/drive');
@@ -416,11 +509,14 @@ test('shows persistent non-dismissible Insecure HTTP banner across /admin/* for 
   const userContext = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block' });
   try {
     await blockExternalRequests(userContext, origin);
-    await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
+    await post(userContext, origin, '/auth/login', {
+      identifier: regularUser.email,
+      password: regularUser.password,
+    });
     const userPage = await userContext.newPage();
     await userPage.route(origin + '/api/v1/meta', async (route) => {
       const upstream = await route.fetch();
-      const json = await upstream.json() as Record<string, unknown>;
+      const json = (await upstream.json()) as Record<string, unknown>;
       await route.fulfill({ response: upstream, json: { ...json, insecure_http_warning: true } });
     });
 

@@ -35,7 +35,9 @@
     background: var(--bg-elevated);
     color: var(--text-primary);
     border: 1px solid var(--border-hairline);
-    transition: border-color 0.12s, background-color 0.12s;
+    transition:
+      border-color 0.12s,
+      background-color 0.12s;
   }
 
   :where(.time-combobox[data-size="compact"]) .time-combobox-field {
@@ -45,12 +47,16 @@
     padding-inline-end: 0.1875rem;
   }
 
-  .time-combobox-field:hover:not([data-disabled="true"]):not([data-readonly="true"]):not([data-invalid="true"]) {
+  .time-combobox-field:hover:not([data-disabled="true"]):not([data-readonly="true"]):not(
+      [data-invalid="true"]
+    ) {
     border-color: var(--border-strong);
     background: var(--bg-hover);
   }
 
-  .time-combobox-field[data-invalid="true"]:hover:not([data-disabled="true"]):not([data-readonly="true"]) {
+  .time-combobox-field[data-invalid="true"]:hover:not([data-disabled="true"]):not(
+      [data-readonly="true"]
+    ) {
     background: var(--bg-hover);
   }
 
@@ -84,7 +90,10 @@
     border-color: var(--border-hairline);
   }
 
-  :where(:root[data-surface="hybrid"]) .time-combobox-field:hover:not([data-disabled="true"]):not([data-readonly="true"]):not([data-invalid="true"]) {
+  :where(:root[data-surface="hybrid"])
+    .time-combobox-field:hover:not([data-disabled="true"]):not([data-readonly="true"]):not(
+      [data-invalid="true"]
+    ) {
     border-color: var(--border-strong);
   }
 
@@ -150,7 +159,9 @@
     block-size: 1.75rem;
     border-radius: 0.3rem;
     color: var(--text-muted);
-    transition: background-color 0.12s, color 0.12s;
+    transition:
+      background-color 0.12s,
+      color 0.12s;
   }
 
   .time-combobox-trigger:hover:not(:disabled) {
@@ -212,7 +223,9 @@
     border: 1px solid var(--overlay-border);
     box-shadow: var(--overlay-shadow);
     transform-origin: var(--transform-origin);
-    transition: opacity 0.12s, scale 0.12s;
+    transition:
+      opacity 0.12s,
+      scale 0.12s;
   }
 
   .time-combobox-popup[data-starting-style],

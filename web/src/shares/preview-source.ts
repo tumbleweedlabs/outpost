@@ -63,7 +63,8 @@ export function createFolderShareSource(
       return requireData(result);
     },
     contentURL: (item) => shareAPIURL(token, 'content', relativePath(item)),
-    mediaURL: (item, etag) => withShareVersion(shareAPIURL(token, 'content', relativePath(item)), etag),
+    mediaURL: (item, etag) =>
+      withShareVersion(shareAPIURL(token, 'content', relativePath(item)), etag),
     downloadURL: (item) => shareAPIURL(token, 'download', relativePath(item)),
     derivedImageURL: (item, variant, etag) =>
       withShareVersion(shareAPIURL(token, variant, relativePath(item)), etag),

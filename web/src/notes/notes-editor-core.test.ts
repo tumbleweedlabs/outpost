@@ -228,7 +228,9 @@ describe('@outpost/notes-editor-core: editorProfile', () => {
     });
     expect(webState.facet(editorProfile)).toBe('web');
     const webAttrs = webState.facet(EditorView.editorAttributes);
-    expect(webAttrs.some((a) => typeof a === 'object' && a?.['data-editor-profile'] === 'web')).toBe(true);
+    expect(
+      webAttrs.some((a) => typeof a === 'object' && a?.['data-editor-profile'] === 'web'),
+    ).toBe(true);
     // Desktop web profile shows the floating selection toolbar when text is selected.
     expect(webState.facet(showTooltip).filter(Boolean).length).toBeGreaterThan(0);
 
@@ -241,11 +243,16 @@ describe('@outpost/notes-editor-core: editorProfile', () => {
     });
     expect(mobileState.facet(editorProfile)).toBe('mobile');
     const mobileAttrs = mobileState.facet(EditorView.editorAttributes);
-    expect(mobileAttrs.some((a) => typeof a === 'object' && a?.['data-editor-profile'] === 'mobile')).toBe(true);
+    expect(
+      mobileAttrs.some((a) => typeof a === 'object' && a?.['data-editor-profile'] === 'mobile'),
+    ).toBe(true);
     // Mobile profile suppresses the desktop floating selection toolbar so native OS callouts and keyboard bar never collide.
     expect(mobileState.facet(showTooltip).filter(Boolean)).toEqual([]);
 
-    const mobileCss = mobileState.facet(EditorView.styleModule).map((m) => m.getRules()).join('\n');
+    const mobileCss = mobileState
+      .facet(EditorView.styleModule)
+      .map((m) => m.getRules())
+      .join('\n');
     expect(mobileCss).toContain('font-size: 16px');
     expect(mobileCss).toContain('min-height: 44px');
   });
@@ -260,7 +267,10 @@ describe('@outpost/notes-editor-core: editorProfile', () => {
       modeCompartment,
     });
     expect(state.facet(editorProfile)).toBe('mobile');
-    const css = state.facet(EditorView.styleModule).map((m) => m.getRules()).join('\n');
+    const css = state
+      .facet(EditorView.styleModule)
+      .map((m) => m.getRules())
+      .join('\n');
     expect(css).toContain('font-size: 16px');
     expect(css).toContain('min-height: 44px');
     expect(getTooltip).toBeTypeOf('function');
@@ -274,12 +284,17 @@ describe('@outpost/notes-editor-core: pure host-adapter Facets', () => {
     const createdTargets: string[] = [];
 
     const adapter: WikilinkHostAdapter = {
-      suggestNotes: async (q) => [{ target: 'Alpha', label: 'Alpha', path: 'Notes/Alpha.md' }].filter(
-        (n) => !q || n.label.toLowerCase().includes(q.toLowerCase()),
-      ),
+      suggestNotes: async (q) =>
+        [{ target: 'Alpha', label: 'Alpha', path: 'Notes/Alpha.md' }].filter(
+          (n) => !q || n.label.toLowerCase().includes(q.toLowerCase()),
+        ),
       resolveNote: async (target) =>
         target === 'Alpha'
-          ? { status: 'resolved', target: { id: 'note_1', name: 'Alpha.md', in_note_folder: true }, heading_line: 4 }
+          ? {
+              status: 'resolved',
+              target: { id: 'note_1', name: 'Alpha.md', in_note_folder: true },
+              heading_line: 4,
+            }
           : { status: 'missing', creatable: true },
       createNote: async (target) => {
         createdTargets.push(target);
@@ -294,32 +309,44 @@ describe('@outpost/notes-editor-core: pure host-adapter Facets', () => {
     };
 
     // 1. Autocomplete orders [[T- task links ahead of note links.
-    const state = finishParse(createStandaloneMarkdownState({
-      doc: 'See [[T-7',
-      surface: 'task',
-      wikilinks: adapter,
-    }));
+    const state = finishParse(
+      createStandaloneMarkdownState({
+        doc: 'See [[T-7',
+        surface: 'task',
+        wikilinks: adapter,
+      }),
+    );
     const taskRes = await completeWikilink(new CompletionContext(state, state.doc.length, true));
     expect(taskRes?.options[0]?.label).toBe('T-07');
 
     // 2. Widget resolves a note link via Promise fallback and routes plain click to adapter.openNote.
-    const widgetState = finishParse(EditorState.create({
-      doc: 'Open [[Alpha]] and [[NewNote]] and [[T-07]]',
-      selection: EditorSelection.cursor(0),
-      extensions: [
-        createMarkdownEditorState({ doc: 'x', mode: 'styled', modeCompartment: new Compartment() }).facet(EditorView.decorations) ? [] : [],
-        wikilinkHostAdapter.of(adapter),
-        wikilinkWidgets,
-      ],
-    }));
+    const widgetState = finishParse(
+      EditorState.create({
+        doc: 'Open [[Alpha]] and [[NewNote]] and [[T-07]]',
+        selection: EditorSelection.cursor(0),
+        extensions: [
+          createMarkdownEditorState({
+            doc: 'x',
+            mode: 'styled',
+            modeCompartment: new Compartment(),
+          }).facet(EditorView.decorations)
+            ? []
+            : [],
+          wikilinkHostAdapter.of(adapter),
+          wikilinkWidgets,
+        ],
+      }),
+    );
     // Use createMarkdownEditorState so ObsidianWikilink syntax is parsed.
-    const parsedState = finishParse(createMarkdownEditorState({
-      doc: 'Open [[Alpha]] and [[NewNote]] and [[T-07]]',
-      mode: 'styled',
-      modeCompartment: new Compartment(),
-      initialSelection: { anchor: 0, head: 0 },
-      resourceExtensions: wikilinkHostAdapter.of(adapter),
-    }));
+    const parsedState = finishParse(
+      createMarkdownEditorState({
+        doc: 'Open [[Alpha]] and [[NewNote]] and [[T-07]]',
+        mode: 'styled',
+        modeCompartment: new Compartment(),
+        initialSelection: { anchor: 0, head: 0 },
+        resourceExtensions: wikilinkHostAdapter.of(adapter),
+      }),
+    );
     expect(parsedState.facet(wikilinkHostAdapter)).toBe(adapter);
 
     const fakeDoc = createFakeDocument();
@@ -350,7 +377,9 @@ describe('@outpost/notes-editor-core: pure host-adapter Facets', () => {
     alphaDom.children[0].trigger('click', {
       button: 0,
       defaultPrevented: false,
-      preventDefault: () => { prevented = true; },
+      preventDefault: () => {
+        prevented = true;
+      },
     });
     expect(prevented).toBe(true);
     expect(openedNotes).toEqual([{ id: 'note_1', line: 4 }]);
@@ -373,16 +402,20 @@ describe('@outpost/notes-editor-core: pure host-adapter Facets', () => {
   it('routes ExternalLinkHostAdapter plain clicks to host.open while preserving default anchor behavior when omitted', () => {
     const opened: Array<{ href: string; kind: string }> = [];
     const adapter: ExternalLinkHostAdapter = {
-      open: (href, kind) => { opened.push({ href, kind }); },
+      open: (href, kind) => {
+        opened.push({ href, kind });
+      },
     };
 
-    const state = finishParse(createMarkdownEditorState({
-      doc: 'Visit [Outpost](https://example.test/docs) today.',
-      mode: 'styled',
-      modeCompartment: new Compartment(),
-      initialSelection: { anchor: 0, head: 0 },
-      resourceExtensions: [externalLinkHostAdapter.of(adapter), externalLinkWidgets],
-    }));
+    const state = finishParse(
+      createMarkdownEditorState({
+        doc: 'Visit [Outpost](https://example.test/docs) today.',
+        mode: 'styled',
+        modeCompartment: new Compartment(),
+        initialSelection: { anchor: 0, head: 0 },
+        resourceExtensions: [externalLinkHostAdapter.of(adapter), externalLinkWidgets],
+      }),
+    );
 
     const fakeDoc = createFakeDocument();
     const fakeView = {
@@ -402,7 +435,9 @@ describe('@outpost/notes-editor-core: pure host-adapter Facets', () => {
     anchor.trigger('click', {
       button: 0,
       defaultPrevented: false,
-      preventDefault: () => { prevented = true; },
+      preventDefault: () => {
+        prevented = true;
+      },
       stopPropagation: () => {},
     });
     expect(prevented).toBe(true);
@@ -414,7 +449,9 @@ describe('@outpost/notes-editor-core: pure host-adapter Facets', () => {
       button: 0,
       metaKey: true,
       defaultPrevented: false,
-      preventDefault: () => { modPrevented = true; },
+      preventDefault: () => {
+        modPrevented = true;
+      },
       stopPropagation: () => {},
     });
     expect(modPrevented).toBe(false);
@@ -426,28 +463,39 @@ describe('@outpost/notes-editor-core: pure host-adapter Facets', () => {
     const adapter: AttachmentHostAdapter = {
       openPicker: vi.fn(),
       selectImage: (_view, _from, _to, id) => selected.push(id),
-      searchImages: async () => [{ id: 'img_42', name: 'diagram.png', path: 'Notes/attachments/diagram.png' }],
-      resolve: async () => ({ id: 'img_42', name: 'diagram.png', modified_at: '2026-12-20T00:00:00Z', size_bytes: 1234 }),
+      searchImages: async () => [
+        { id: 'img_42', name: 'diagram.png', path: 'Notes/attachments/diagram.png' },
+      ],
+      resolve: async () => ({
+        id: 'img_42',
+        name: 'diagram.png',
+        modified_at: '2026-12-20T00:00:00Z',
+        size_bytes: 1234,
+      }),
       contentURL: (att, versionKey) => `https://cdn.local/items/${att.id}?v=${versionKey}`,
     };
 
-    const state = finishParse(createMarkdownEditorState({
-      doc: '![[diag',
-      mode: 'styled',
-      modeCompartment: new Compartment(),
-      initialSelection: { anchor: 7, head: 7 },
-      resourceExtensions: [attachmentHostAdapter.of(adapter)],
-    }));
+    const state = finishParse(
+      createMarkdownEditorState({
+        doc: '![[diag',
+        mode: 'styled',
+        modeCompartment: new Compartment(),
+        initialSelection: { anchor: 7, head: 7 },
+        resourceExtensions: [attachmentHostAdapter.of(adapter)],
+      }),
+    );
     const res = await completeAttachment(new CompletionContext(state, 7, true));
     expect(res?.options.map((o) => o.label)).toEqual(['Embed Drive image', 'diagram.png']);
 
-    const widgetState = finishParse(createMarkdownEditorState({
-      doc: 'See ![[diagram.png]] here',
-      mode: 'styled',
-      modeCompartment: new Compartment(),
-      initialSelection: { anchor: 0, head: 0 },
-      resourceExtensions: [attachmentHostAdapter.of(adapter), attachmentWidgets],
-    }));
+    const widgetState = finishParse(
+      createMarkdownEditorState({
+        doc: 'See ![[diagram.png]] here',
+        mode: 'styled',
+        modeCompartment: new Compartment(),
+        initialSelection: { anchor: 0, head: 0 },
+        resourceExtensions: [attachmentHostAdapter.of(adapter), attachmentWidgets],
+      }),
+    );
     const fakeDoc = createFakeDocument();
     const fakeView = {
       dom: { ownerDocument: fakeDoc },
@@ -471,11 +519,20 @@ describe('@outpost/notes-editor-core: pure host-adapter Facets', () => {
   it('routes ItemLinkHostAdapter, ItemLinkAutocompleteAdapter, TagAutocompleteAdapter, and PositionStoreAdapter cleanly', async () => {
     const openedItems: string[] = [];
     const itemAdapter: ItemLinkHostAdapter = {
-      open: (parsed) => { openedItems.push(`${parsed.kind}:${parsed.targetID}`); },
+      open: (parsed) => {
+        openedItems.push(`${parsed.kind}:${parsed.targetID}`);
+      },
     };
     const itemAutocomplete: ItemLinkAutocompleteAdapter = {
-      getRecentItems: () => [{ kind: 'contact', targetID: 'cnt_1', title: 'Maya Lin', subtitle: 'maya@example.test' }],
-      searchItems: async () => [{ kind: 'task', items: [{ kind: 'task', targetID: 'tsk_9', taskRef: 'T-09', title: 'Ship Wave 2' }] }],
+      getRecentItems: () => [
+        { kind: 'contact', targetID: 'cnt_1', title: 'Maya Lin', subtitle: 'maya@example.test' },
+      ],
+      searchItems: async () => [
+        {
+          kind: 'task',
+          items: [{ kind: 'task', targetID: 'tsk_9', taskRef: 'T-09', title: 'Ship Wave 2' }],
+        },
+      ],
       resolveCanonicalURI: async () => ({ canonical_uri: 'outpost-item://email/msg_1' }),
     };
     const tagAdapter: TagAutocompleteAdapter = {
@@ -484,49 +541,59 @@ describe('@outpost/notes-editor-core: pure host-adapter Facets', () => {
     const savedPositions = new Map<string, EditorPosition>();
     const positionAdapter: PositionStoreAdapter = {
       read: (userID, itemKey) => savedPositions.get(`${userID}:${itemKey}`),
-      save: (userID, itemKey, pos) => { savedPositions.set(`${userID}:${itemKey}`, pos); },
+      save: (userID, itemKey, pos) => {
+        savedPositions.set(`${userID}:${itemKey}`, pos);
+      },
     };
 
     // 1. Tag autocomplete
-    const tagState = finishParse(createMarkdownEditorState({
-      doc: 'Hello #wor',
-      mode: 'styled',
-      modeCompartment: new Compartment(),
-      initialSelection: { anchor: 10, head: 10 },
-      resourceExtensions: [tagAutocompleteAdapter.of(tagAdapter)],
-    }));
+    const tagState = finishParse(
+      createMarkdownEditorState({
+        doc: 'Hello #wor',
+        mode: 'styled',
+        modeCompartment: new Compartment(),
+        initialSelection: { anchor: 10, head: 10 },
+        resourceExtensions: [tagAutocompleteAdapter.of(tagAdapter)],
+      }),
+    );
     const tagRes = await completeNoteTag(new CompletionContext(tagState, 10, true));
     expect(tagRes?.options.map((o) => o.label)).toEqual(['#work/mobile', 'Create #wor']);
 
     // 2. Item link autocomplete (recent on bare @ + grouped search on @ship)
-    const recentState = finishParse(createMarkdownEditorState({
-      doc: 'Ask @',
-      mode: 'styled',
-      modeCompartment: new Compartment(),
-      initialSelection: { anchor: 5, head: 5 },
-      resourceExtensions: [itemLinkAutocompleteAdapter.of(itemAutocomplete)],
-    }));
+    const recentState = finishParse(
+      createMarkdownEditorState({
+        doc: 'Ask @',
+        mode: 'styled',
+        modeCompartment: new Compartment(),
+        initialSelection: { anchor: 5, head: 5 },
+        resourceExtensions: [itemLinkAutocompleteAdapter.of(itemAutocomplete)],
+      }),
+    );
     const recentRes = await completeItemLink(new CompletionContext(recentState, 5, true));
     expect(recentRes?.options.map((o) => o.label)).toEqual(['Maya Lin']);
 
-    const searchState = finishParse(createMarkdownEditorState({
-      doc: 'See @ship',
-      mode: 'styled',
-      modeCompartment: new Compartment(),
-      initialSelection: { anchor: 9, head: 9 },
-      resourceExtensions: [itemLinkAutocompleteAdapter.of(itemAutocomplete)],
-    }));
+    const searchState = finishParse(
+      createMarkdownEditorState({
+        doc: 'See @ship',
+        mode: 'styled',
+        modeCompartment: new Compartment(),
+        initialSelection: { anchor: 9, head: 9 },
+        resourceExtensions: [itemLinkAutocompleteAdapter.of(itemAutocomplete)],
+      }),
+    );
     const searchRes = await completeItemLink(new CompletionContext(searchState, 9, true));
     expect(searchRes?.options.map((o) => o.label)).toEqual(['Ship Wave 2']);
 
     // 3. Item link widget click
-    const linkState = finishParse(createMarkdownEditorState({
-      doc: 'See [Maya](outpost-item://contact/cnt_1) now',
-      mode: 'styled',
-      modeCompartment: new Compartment(),
-      initialSelection: { anchor: 0, head: 0 },
-      resourceExtensions: [itemLinkHostAdapter.of(itemAdapter), itemLinkWidgets],
-    }));
+    const linkState = finishParse(
+      createMarkdownEditorState({
+        doc: 'See [Maya](outpost-item://contact/cnt_1) now',
+        mode: 'styled',
+        modeCompartment: new Compartment(),
+        initialSelection: { anchor: 0, head: 0 },
+        resourceExtensions: [itemLinkHostAdapter.of(itemAdapter), itemLinkWidgets],
+      }),
+    );
     const fakeDoc = createFakeDocument();
     const fakeView = {
       dom: { ownerDocument: fakeDoc },
@@ -680,7 +747,9 @@ describe('@outpost/notes-editor-core: IME-safe revision sync', () => {
     expect(sync.isComposing()).toBe(true);
     expect(sync.receiveExternal({ docKey: 'task:1', revision: 4, doc: 'external-4' })).toBeNull();
     expect(sync.receiveExternal({ docKey: 'task:1', revision: 5, doc: 'external-5' })).toBeNull();
-    expect(sync.receiveExternal({ docKey: 'task:1', revision: 4, doc: 'out-of-order-4' })).toBeNull();
+    expect(
+      sync.receiveExternal({ docKey: 'task:1', revision: 4, doc: 'out-of-order-4' }),
+    ).toBeNull();
     expect(sync.hasPending()).toBe(true);
 
     // Ending composition flushes the newest pending update.
@@ -712,21 +781,30 @@ describe('@outpost/notes-editor-core: IME-safe revision sync', () => {
 
     // Echo of our local edit must not overwrite local state.
     expect(
-      handle.loadDocument({ docKey: 'task:99', revision: 2, doc: 'initial', echoOfLocalRevision: 1 }),
+      handle.loadDocument({
+        docKey: 'task:99',
+        revision: 2,
+        doc: 'initial',
+        echoOfLocalRevision: 1,
+      }),
     ).toBe(false);
     expect(serializeEditorDoc(view.state)).toBe(' editinitial');
 
     // Direct syncEditorDoc respects deferIfComposing when view.composing is true.
     view.setComposing(true);
     expect(
-      syncEditorDoc(view, 'should-not-apply', (doc) => EditorState.create({ doc }), { deferIfComposing: true }),
+      syncEditorDoc(view, 'should-not-apply', (doc) => EditorState.create({ doc }), {
+        deferIfComposing: true,
+      }),
     ).toBe(false);
     expect(serializeEditorDoc(view.state)).toBe(' editinitial');
 
     // External revision 3 arriving while composing is deferred.
     view.contentDOM.dispatchEvent('compositionstart');
     expect(handle.isComposing()).toBe(true);
-    expect(handle.loadDocument({ docKey: 'task:99', revision: 3, doc: 'synced after IME' })).toBe(false);
+    expect(handle.loadDocument({ docKey: 'task:99', revision: 3, doc: 'synced after IME' })).toBe(
+      false,
+    );
     expect(serializeEditorDoc(view.state)).toBe(' editinitial');
 
     // Firing compositionend while CM6 still has view.composing=true MUST NOT synchronously
@@ -747,8 +825,11 @@ describe('@outpost/notes-editor-core: IME-safe revision sync', () => {
     const multiDoc = 'Line 1\nLine 2\nMiddle caret here\nLine 4\nLine 5\n';
     const caretWord = 'caret';
     const caretOffset = multiDoc.indexOf(caretWord) + caretWord.length;
-    view.setState(EditorState.create({ doc: multiDoc, selection: { anchor: caretOffset, head: caretOffset } }));
-    const mergedDoc = 'Line 1 (longer remote prefix)\nLine 2\nMiddle caret here\nLine 4\nLine 5 (remote suffix)\n';
+    view.setState(
+      EditorState.create({ doc: multiDoc, selection: { anchor: caretOffset, head: caretOffset } }),
+    );
+    const mergedDoc =
+      'Line 1 (longer remote prefix)\nLine 2\nMiddle caret here\nLine 4\nLine 5 (remote suffix)\n';
     expect(syncEditorDoc(view, mergedDoc, (doc) => EditorState.create({ doc }))).toBe(true);
     expect(serializeEditorDoc(view.state)).toBe(mergedDoc);
     expect(view.state.selection.main.head).toBe(mergedDoc.indexOf(caretWord) + caretWord.length);
@@ -773,7 +854,8 @@ describe('@outpost/notes-editor-core: IME-safe revision sync', () => {
       annotations: [Transaction.time.of(1000)],
     });
 
-    const mergedDoc = 'Top section (long external prefix edit)\n\nMiddle anchor\n\nBottom section (browser)\n';
+    const mergedDoc =
+      'Top section (long external prefix edit)\n\nMiddle anchor\n\nBottom section (browser)\n';
     expect(
       syncEditorDoc(view, mergedDoc, (doc) => EditorState.create({ doc, extensions: [history()] })),
     ).toBe(true);
@@ -820,7 +902,9 @@ describe('@outpost/notes-editor-core: CodeMirror-free emoji and session entry po
     const store = new Map<string, string>();
     const memoryStorage: EmojiStorage = {
       getItem: (key) => store.get(key) ?? null,
-      setItem: (key, value) => { store.set(key, value); },
+      setItem: (key, value) => {
+        store.set(key, value);
+      },
     };
 
     expect(loadSkinTone(null)).toBe(0);
@@ -853,12 +937,18 @@ describe('@outpost/notes-editor-core: CodeMirror-free emoji and session entry po
         saveNote: async () => {
           throw { status: 412, code: 'version_conflict', message: 'Conflict from mobile client' };
         },
-        renameNote: async () => { throw new Error('unused'); },
-        createNote: async () => { throw new Error('unused'); },
+        renameNote: async () => {
+          throw new Error('unused');
+        },
+        createNote: async () => {
+          throw new Error('unused');
+        },
       },
       recovery: {
         readDraft: async () => draft,
-        writeDraft: async (next) => { draft = next; },
+        writeDraft: async (next) => {
+          draft = next;
+        },
       },
       timers: {
         setTimeout: (cb) => {
@@ -866,7 +956,9 @@ describe('@outpost/notes-editor-core: CodeMirror-free emoji and session entry po
           timers.set(id, cb);
           return id;
         },
-        clearTimeout: (handle) => { timers.delete(handle as number); },
+        clearTimeout: (handle) => {
+          timers.delete(handle as number);
+        },
       },
       newIdempotencyKey: () => 'key-1',
     });
@@ -889,29 +981,44 @@ describe('@outpost/notes-editor-core: CodeMirror-free emoji and session entry po
 
 describe('@outpost/notes-editor-core: mobile keyboard input', () => {
   function mobileNoteState(doc: string, anchor: number) {
-    return finishParse(createMarkdownEditorState({
-      doc,
-      mode: 'styled',
-      profile: 'mobile',
-      modeCompartment: new Compartment(),
-      initialSelection: { anchor, head: anchor },
-    }));
+    return finishParse(
+      createMarkdownEditorState({
+        doc,
+        mode: 'styled',
+        profile: 'mobile',
+        modeCompartment: new Compartment(),
+        initialSelection: { anchor, head: anchor },
+      }),
+    );
   }
 
-  function runStateCommand(state: EditorState, command: (target: { state: EditorState; dispatch: (tr: import('@codemirror/state').Transaction) => void }) => boolean) {
+  function runStateCommand(
+    state: EditorState,
+    command: (target: {
+      state: EditorState;
+      dispatch: (tr: import('@codemirror/state').Transaction) => void;
+    }) => boolean,
+  ) {
     let next = state;
-    const handled = command({ state, dispatch: (tr) => { next = tr.state; } });
+    const handled = command({
+      state,
+      dispatch: (tr) => {
+        next = tr.state;
+      },
+    });
     expect(handled).toBe(true);
     return finishParse(next);
   }
 
   function typeChar(state: EditorState, text: string, userEvent = 'input.type') {
     const head = state.selection.main.head;
-    return finishParse(state.update({
-      changes: { from: head, insert: text },
-      selection: { anchor: head + text.length },
-      userEvent,
-    }).state);
+    return finishParse(
+      state.update({
+        changes: { from: head, insert: text },
+        selection: { anchor: head + text.length },
+        userEvent,
+      }).state,
+    );
   }
 
   function contentAttribute(state: EditorState, name: string): string | undefined {
@@ -926,9 +1033,17 @@ describe('@outpost/notes-editor-core: mobile keyboard input', () => {
   it('asks phone keyboards for sentence capitalization on every mobile surface but leaves web untouched', () => {
     const note = mobileNoteState('Hello', 5);
     expect(contentAttribute(note, 'autocapitalize')).toBe('sentences');
-    const scratchpad = createStandaloneMarkdownState({ doc: '', surface: 'scratchpad', profile: 'mobile' });
+    const scratchpad = createStandaloneMarkdownState({
+      doc: '',
+      surface: 'scratchpad',
+      profile: 'mobile',
+    });
     expect(contentAttribute(scratchpad, 'autocapitalize')).toBe('sentences');
-    const web = createMarkdownEditorState({ doc: 'Hello', mode: 'styled', modeCompartment: new Compartment() });
+    const web = createMarkdownEditorState({
+      doc: 'Hello',
+      mode: 'styled',
+      modeCompartment: new Compartment(),
+    });
     expect(contentAttribute(web, 'autocapitalize')).toBeUndefined();
   });
 
@@ -951,7 +1066,9 @@ describe('@outpost/notes-editor-core: mobile keyboard input', () => {
 
     // Deleting the capital and retyping keeps the user's lowercase choice.
     const typed = typeChar(toolbar, 'c');
-    const deleted = finishParse(typed.update({ changes: { from: 6, to: 7 }, userEvent: 'delete.backward' }).state);
+    const deleted = finishParse(
+      typed.update({ changes: { from: 6, to: 7 }, userEvent: 'delete.backward' }).state,
+    );
     expect(typeChar(deleted, 'c').doc.toString()).toBe('- [ ] c');
 
     // IME composition text is left to the keyboard.
@@ -978,42 +1095,52 @@ describe('@outpost/notes-editor-core: mobile keyboard input', () => {
       openNote: () => {},
     };
     const wikiDoc = 'See [[Meeting no';
-    const mobileWiki = finishParse(createMarkdownEditorState({
-      doc: wikiDoc,
-      mode: 'styled',
-      profile: 'mobile',
-      modeCompartment: new Compartment(),
-      initialSelection: { anchor: wikiDoc.length, head: wikiDoc.length },
-      resourceExtensions: [wikilinkHostAdapter.of(emptyNotes)],
-    }));
-    const wikiHint = await completeWikilink(new CompletionContext(mobileWiki, wikiDoc.length, false));
+    const mobileWiki = finishParse(
+      createMarkdownEditorState({
+        doc: wikiDoc,
+        mode: 'styled',
+        profile: 'mobile',
+        modeCompartment: new Compartment(),
+        initialSelection: { anchor: wikiDoc.length, head: wikiDoc.length },
+        resourceExtensions: [wikilinkHostAdapter.of(emptyNotes)],
+      }),
+    );
+    const wikiHint = await completeWikilink(
+      new CompletionContext(mobileWiki, wikiDoc.length, false),
+    );
     expect(wikiHint?.options.map((o) => o.label)).toEqual(['No matches yet — keep typing']);
     const validFor = wikiHint?.validFor as (text: string) => boolean;
     expect(validFor('[[Meeting no]]')).toBe(true);
     expect(validFor('[[Meeting not')).toBe(false);
 
-    const webWiki = finishParse(createMarkdownEditorState({
-      doc: wikiDoc,
-      mode: 'styled',
-      modeCompartment: new Compartment(),
-      initialSelection: { anchor: wikiDoc.length, head: wikiDoc.length },
-      resourceExtensions: [wikilinkHostAdapter.of(emptyNotes)],
-    }));
-    expect(await completeWikilink(new CompletionContext(webWiki, wikiDoc.length, false))).toBeNull();
+    const webWiki = finishParse(
+      createMarkdownEditorState({
+        doc: wikiDoc,
+        mode: 'styled',
+        modeCompartment: new Compartment(),
+        initialSelection: { anchor: wikiDoc.length, head: wikiDoc.length },
+        resourceExtensions: [wikilinkHostAdapter.of(emptyNotes)],
+      }),
+    );
+    expect(
+      await completeWikilink(new CompletionContext(webWiki, wikiDoc.length, false)),
+    ).toBeNull();
 
     const emptySearch: ItemLinkAutocompleteAdapter = {
       searchItems: async () => [],
       resolveCanonicalURI: async () => null,
     };
     const atDoc = 'Ask @maya l';
-    const mobileAt = finishParse(createMarkdownEditorState({
-      doc: atDoc,
-      mode: 'styled',
-      profile: 'mobile',
-      modeCompartment: new Compartment(),
-      initialSelection: { anchor: atDoc.length, head: atDoc.length },
-      resourceExtensions: [itemLinkAutocompleteAdapter.of(emptySearch)],
-    }));
+    const mobileAt = finishParse(
+      createMarkdownEditorState({
+        doc: atDoc,
+        mode: 'styled',
+        profile: 'mobile',
+        modeCompartment: new Compartment(),
+        initialSelection: { anchor: atDoc.length, head: atDoc.length },
+        resourceExtensions: [itemLinkAutocompleteAdapter.of(emptySearch)],
+      }),
+    );
     const atHint = await completeItemLink(new CompletionContext(mobileAt, atDoc.length, true));
     expect(atHint?.options.map((o) => o.label)).toEqual(['No matches yet — keep typing']);
     expect(typeof atHint?.validFor).toBe('function');
@@ -1075,18 +1202,22 @@ describe('@outpost/notes-editor-core: unified formatting bar surface capabilitie
     expect(TASK_MARKER_WIDTH_EM).toBe(1.6);
     expect(MOBILE_TASK_MARKER_WIDTH_EM).toBe(2.5);
 
-    const mobileState = finishParse(createMarkdownEditorState({
-      doc: '- [ ] Parent task\n  - [ ] Nested task',
-      mode: 'styled',
-      profile: 'mobile',
-      modeCompartment: new Compartment(),
-    }));
-    const webState = finishParse(createMarkdownEditorState({
-      doc: '- [ ] Parent task\n  - [ ] Nested task',
-      mode: 'styled',
-      profile: 'web',
-      modeCompartment: new Compartment(),
-    }));
+    const mobileState = finishParse(
+      createMarkdownEditorState({
+        doc: '- [ ] Parent task\n  - [ ] Nested task',
+        mode: 'styled',
+        profile: 'mobile',
+        modeCompartment: new Compartment(),
+      }),
+    );
+    const webState = finishParse(
+      createMarkdownEditorState({
+        doc: '- [ ] Parent task\n  - [ ] Nested task',
+        mode: 'styled',
+        profile: 'web',
+        modeCompartment: new Compartment(),
+      }),
+    );
 
     const nestedIndent = (state: EditorState) => {
       const line2 = state.doc.line(2);

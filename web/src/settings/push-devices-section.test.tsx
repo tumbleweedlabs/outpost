@@ -16,7 +16,9 @@ vi.mock('../components/ui/relative-time', () => ({
   ),
 }));
 
-function makeDevice(overrides: Partial<PushDeviceItem> & Pick<PushDeviceItem, 'id' | 'kind' | 'device_label'>): PushDeviceItem {
+function makeDevice(
+  overrides: Partial<PushDeviceItem> & Pick<PushDeviceItem, 'id' | 'kind' | 'device_label'>,
+): PushDeviceItem {
   const defaultActivity = overrides.last_push_at ?? '2026-12-20T10:00:00.000Z';
   return {
     current: false,
@@ -47,9 +49,27 @@ function renderDevicesSection(props: Partial<PushDevicesSectionProps>): string {
 describe('PushDevicesSection sorting, partitioning, and formatting', () => {
   it('pins This device first and orders remaining devices by the latest of last_push_at, last_seen_at, and created_at', () => {
     const items: PushDeviceItem[] = [
-      makeDevice({ id: 'old', kind: 'android', device_label: 'Old Pixel', last_push_at: '2026-12-10T00:00:00.000Z', last_seen_at: '2026-12-10T00:00:00.000Z' }),
-      makeDevice({ id: 'pushed-yesterday', kind: 'ios', device_label: 'iPhone 16', last_push_at: '2026-12-19T18:00:00.000Z', last_seen_at: '2026-12-19T18:00:00.000Z' }),
-      makeDevice({ id: 'opened-today', kind: 'android', device_label: 'Pixel 9', last_push_at: '2026-12-12T00:00:00.000Z', last_seen_at: '2026-12-20T18:00:00.000Z' }),
+      makeDevice({
+        id: 'old',
+        kind: 'android',
+        device_label: 'Old Pixel',
+        last_push_at: '2026-12-10T00:00:00.000Z',
+        last_seen_at: '2026-12-10T00:00:00.000Z',
+      }),
+      makeDevice({
+        id: 'pushed-yesterday',
+        kind: 'ios',
+        device_label: 'iPhone 16',
+        last_push_at: '2026-12-19T18:00:00.000Z',
+        last_seen_at: '2026-12-19T18:00:00.000Z',
+      }),
+      makeDevice({
+        id: 'opened-today',
+        kind: 'android',
+        device_label: 'Pixel 9',
+        last_push_at: '2026-12-12T00:00:00.000Z',
+        last_seen_at: '2026-12-20T18:00:00.000Z',
+      }),
       makeDevice({
         id: 'current-browser',
         kind: 'browser',
@@ -58,7 +78,13 @@ describe('PushDevicesSection sorting, partitioning, and formatting', () => {
         last_push_at: '2026-12-01T00:00:00.000Z',
         last_seen_at: '2026-12-01T00:00:00.000Z',
       }),
-      makeDevice({ id: 'mid', kind: 'ios', device_label: 'iPad Air', last_push_at: null, last_seen_at: '2026-12-18T00:00:00.000Z' }),
+      makeDevice({
+        id: 'mid',
+        kind: 'ios',
+        device_label: 'iPad Air',
+        last_push_at: null,
+        last_seen_at: '2026-12-18T00:00:00.000Z',
+      }),
     ];
 
     expect(sortPushDevices(items).map((d) => d.id)).toEqual([
@@ -72,7 +98,13 @@ describe('PushDevicesSection sorting, partitioning, and formatting', () => {
 
   it('shows This device plus 5 most recently active other devices before Show all', () => {
     const items: PushDeviceItem[] = [
-      makeDevice({ id: 'curr', kind: 'browser', device_label: 'This Chrome', current: true, last_push_at: '2026-12-01T00:00:00.000Z' }),
+      makeDevice({
+        id: 'curr',
+        kind: 'browser',
+        device_label: 'This Chrome',
+        current: true,
+        last_push_at: '2026-12-01T00:00:00.000Z',
+      }),
       ...Array.from({ length: 7 }, (_, i) =>
         makeDevice({
           id: `dev-${i + 1}`,
@@ -96,8 +128,12 @@ describe('PushDevicesSection sorting, partitioning, and formatting', () => {
   });
 
   it('formats platform labels for browsers, iPhones, iPads, generic iOS, and Android', () => {
-    expect(formatPushDevicePlatform({ kind: 'browser', device_label: 'Chrome on Linux' })).toBe('Browser');
-    expect(formatPushDevicePlatform({ kind: 'ios', device_label: 'Maya’s iPhone 16 Pro' })).toBe('iPhone');
+    expect(formatPushDevicePlatform({ kind: 'browser', device_label: 'Chrome on Linux' })).toBe(
+      'Browser',
+    );
+    expect(formatPushDevicePlatform({ kind: 'ios', device_label: 'Maya’s iPhone 16 Pro' })).toBe(
+      'iPhone',
+    );
     expect(formatPushDevicePlatform({ kind: 'ios', device_label: 'iPad Air' })).toBe('iPad');
     expect(formatPushDevicePlatform({ kind: 'ios', device_label: 'Work Mobile' })).toBe('iOS');
     expect(formatPushDevicePlatform({ kind: 'android', device_label: 'Pixel 9' })).toBe('Android');
@@ -345,7 +381,11 @@ describe('PushDevicesSection rendering', () => {
   });
 
   it('renders empty state cleanly when no devices are signed up', () => {
-    const html = renderDevicesSection({ devices: [], canSignUpCurrentBrowser: true, onSignUpCurrentBrowser: async () => {} });
+    const html = renderDevicesSection({
+      devices: [],
+      canSignUpCurrentBrowser: true,
+      onSignUpCurrentBrowser: async () => {},
+    });
     expect(html).toContain('data-testid="push-devices-empty"');
     expect(html).toContain('No devices are signed up yet');
     expect(html).toContain('Sign up this browser');

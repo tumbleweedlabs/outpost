@@ -1,11 +1,26 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { useId, useMemo, useState } from 'react';
-import { ActionError, Field, SelectField, submit, SubmitButton, useAction, value } from '../account/controls';
+import {
+  ActionError,
+  Field,
+  SelectField,
+  submit,
+  SubmitButton,
+  useAction,
+  value,
+} from '../account/controls';
 import { useMailSignatures, type MailAccount, type MailSignature } from '../mail/api';
 import {
-  cannotSendReason, createIdentity, deleteIdentity, mailIdentitiesKey, updateIdentity, useMailIdentities, useOwnName,
-  type IdentityFields, type MailIdentity,
+  cannotSendReason,
+  createIdentity,
+  deleteIdentity,
+  mailIdentitiesKey,
+  updateIdentity,
+  useMailIdentities,
+  useOwnName,
+  type IdentityFields,
+  type MailIdentity,
 } from '../mail/identities';
 import './mail-identities.css';
 
@@ -14,10 +29,15 @@ import './mail-identities.css';
 // address is always there and cannot be removed.
 export function MailIdentities({ userID, account }: { userID: string; account: MailAccount }) {
   const headingID = useId();
-  const identities = (useMailIdentities(userID).data ?? []).filter(({ account_id }) => account_id === account.id);
+  const identities = (useMailIdentities(userID).data ?? []).filter(
+    ({ account_id }) => account_id === account.id,
+  );
   const signaturesData = useMailSignatures(userID).data;
   const signatures = useMemo(() => signaturesData ?? [], [signaturesData]);
-  const signatureNames = useMemo(() => new Map(signatures.map((sig) => [sig.id, sig.name])), [signatures]);
+  const signatureNames = useMemo(
+    () => new Map(signatures.map((sig) => [sig.id, sig.name])),
+    [signatures],
+  );
   const ownName = useOwnName();
   // The identity being edited, 'new' while adding one, or null.
   const [editing, setEditing] = useState<string | 'new' | null>(null);
@@ -28,29 +48,51 @@ export function MailIdentities({ userID, account }: { userID: string; account: M
       <summary id={headingID}>Addresses and signatures</summary>
       <div className="mail-identities-body">
         <p className="muted">
-          Send from other addresses this account&apos;s mail server lets you use, each with its own name, Reply-To and
-          default signatures. You pick one in From when you write a message.
+          Send from other addresses this account&apos;s mail server lets you use, each with its own
+          name, Reply-To and default signatures. You pick one in From when you write a message.
         </p>
-        {reason && <p className="mail-identities-note">{reason}, so these addresses can&apos;t send yet.</p>}
+        {reason && (
+          <p className="mail-identities-note">{reason}, so these addresses can&apos;t send yet.</p>
+        )}
         <ul className="mail-identities-list" aria-labelledby={headingID}>
           {identities.map((identity) => (
             <li key={identity.id} className="mail-identity" data-testid="mail-identity">
               {editing === identity.id ? (
-                <IdentityForm userID={userID} account={account} identity={identity} ownName={ownName}
-                  signatures={signatures} onDone={() => setEditing(null)} />
+                <IdentityForm
+                  userID={userID}
+                  account={account}
+                  identity={identity}
+                  ownName={ownName}
+                  signatures={signatures}
+                  onDone={() => setEditing(null)}
+                />
               ) : (
-                <IdentityRow identity={identity} ownName={ownName} signatureNames={signatureNames}
-                  disabled={editing !== null} onEdit={() => setEditing(identity.id)} />
+                <IdentityRow
+                  identity={identity}
+                  ownName={ownName}
+                  signatureNames={signatureNames}
+                  disabled={editing !== null}
+                  onEdit={() => setEditing(identity.id)}
+                />
               )}
             </li>
           ))}
         </ul>
         {editing === 'new' ? (
-          <IdentityForm userID={userID} account={account} ownName={ownName} signatures={signatures}
-            onDone={() => setEditing(null)} />
+          <IdentityForm
+            userID={userID}
+            account={account}
+            ownName={ownName}
+            signatures={signatures}
+            onDone={() => setEditing(null)}
+          />
         ) : (
-          <button type="button" className="secondary-button mail-identities-add" disabled={editing !== null}
-            onClick={() => setEditing('new')}>
+          <button
+            type="button"
+            className="secondary-button mail-identities-add"
+            disabled={editing !== null}
+            onClick={() => setEditing('new')}
+          >
             <Plus size={14} aria-hidden="true" /> Add an address
           </button>
         )}
@@ -59,9 +101,16 @@ export function MailIdentities({ userID, account }: { userID: string; account: M
   );
 }
 
-function signatureSummary(identity: MailIdentity, signatureNames: ReadonlyMap<string, string>): string {
-  const newName = identity.new_signature_id ? (signatureNames.get(identity.new_signature_id) ?? 'Signature') : '';
-  const replyName = identity.reply_signature_id ? (signatureNames.get(identity.reply_signature_id) ?? 'Signature') : '';
+function signatureSummary(
+  identity: MailIdentity,
+  signatureNames: ReadonlyMap<string, string>,
+): string {
+  const newName = identity.new_signature_id
+    ? (signatureNames.get(identity.new_signature_id) ?? 'Signature')
+    : '';
+  const replyName = identity.reply_signature_id
+    ? (signatureNames.get(identity.reply_signature_id) ?? 'Signature')
+    : '';
   if (newName && replyName) {
     return identity.new_signature_id === identity.reply_signature_id
       ? `Signature: ${newName}`
@@ -72,7 +121,13 @@ function signatureSummary(identity: MailIdentity, signatureNames: ReadonlyMap<st
   return 'No default signature';
 }
 
-function IdentityRow({ identity, ownName, signatureNames, disabled, onEdit }: {
+function IdentityRow({
+  identity,
+  ownName,
+  signatureNames,
+  disabled,
+  onEdit,
+}: {
   identity: MailIdentity;
   ownName: string;
   signatureNames: ReadonlyMap<string, string>;
@@ -91,15 +146,27 @@ function IdentityRow({ identity, ownName, signatureNames, disabled, onEdit }: {
         <span className="mail-identity-email">{identity.email}</span>
         <span className="muted mail-identity-details">{details.join(' · ')}</span>
       </div>
-      <button type="button" className="secondary-button" disabled={disabled} onClick={onEdit}
-        aria-label={`Edit ${identity.email}`}>
+      <button
+        type="button"
+        className="secondary-button"
+        disabled={disabled}
+        onClick={onEdit}
+        aria-label={`Edit ${identity.email}`}
+      >
         Edit
       </button>
     </div>
   );
 }
 
-function IdentityForm({ userID, account, identity, ownName, signatures, onDone }: {
+function IdentityForm({
+  userID,
+  account,
+  identity,
+  ownName,
+  signatures,
+  onDone,
+}: {
   userID: string;
   account: MailAccount;
   identity?: MailIdentity;
@@ -125,7 +192,10 @@ function IdentityForm({ userID, account, identity, ownName, signatures, onDone }
       };
       // The account's own address can't change here.
       if (identity) {
-        await updateIdentity(identity, primary ? fields : { ...fields, email: value(data, 'email').trim() });
+        await updateIdentity(
+          identity,
+          primary ? fields : { ...fields, email: value(data, 'email').trim() },
+        );
       } else {
         await createIdentity(account.id, { ...fields, email: value(data, 'email').trim() });
       }
@@ -134,28 +204,57 @@ function IdentityForm({ userID, account, identity, ownName, signatures, onDone }
     });
   });
 
-  const emptyHint = signatures.length === 0
-    ? 'Create signatures in Settings → Mail → Signatures to choose a default here.'
-    : undefined;
+  const emptyHint =
+    signatures.length === 0
+      ? 'Create signatures in Settings → Mail → Signatures to choose a default here.'
+      : undefined;
 
   return (
-    <form className="mail-identity-form" aria-labelledby={`${formID}-title`}
-      onSubmit={saveIdentity}>
+    <form
+      className="mail-identity-form"
+      aria-labelledby={`${formID}-title`}
+      onSubmit={saveIdentity}
+    >
       <h4 id={`${formID}-title`} className="mail-identity-form-title">
         {identity ? `Edit ${identity.email}` : 'Add an address'}
       </h4>
-      <Field label="Email address" name="email" type="email" autoComplete="off" autoCapitalize="none"
-        spellCheck={false} maxLength={254} required={!primary} disabled={primary}
+      <Field
+        label="Email address"
+        name="email"
+        type="email"
+        autoComplete="off"
+        autoCapitalize="none"
+        spellCheck={false}
+        maxLength={254}
+        required={!primary}
+        disabled={primary}
         defaultValue={identity?.email ?? ''}
-        hint={primary
-          ? 'The account’s own address. It changes only if you connect the account again.'
-          : 'Your mail server must let this account send as this address.'} />
-      <Field label="Name (optional)" name="display_name" autoComplete="off" maxLength={128}
-        defaultValue={identity?.display_name ?? ''} placeholder={ownName}
-        hint={ownName ? `Leave it empty to send as ${ownName}.` : undefined} />
-      <Field label="Reply-To (optional)" name="reply_to" type="email" autoComplete="off" autoCapitalize="none"
-        spellCheck={false} maxLength={254} defaultValue={identity?.reply_to ?? ''}
-        hint="Replies to your messages go to this address instead." />
+        hint={
+          primary
+            ? 'The account’s own address. It changes only if you connect the account again.'
+            : 'Your mail server must let this account send as this address.'
+        }
+      />
+      <Field
+        label="Name (optional)"
+        name="display_name"
+        autoComplete="off"
+        maxLength={128}
+        defaultValue={identity?.display_name ?? ''}
+        placeholder={ownName}
+        hint={ownName ? `Leave it empty to send as ${ownName}.` : undefined}
+      />
+      <Field
+        label="Reply-To (optional)"
+        name="reply_to"
+        type="email"
+        autoComplete="off"
+        autoCapitalize="none"
+        spellCheck={false}
+        maxLength={254}
+        defaultValue={identity?.reply_to ?? ''}
+        hint="Replies to your messages go to this address instead."
+      />
       <SelectField
         label="Default for new messages"
         name="new_signature_id"
@@ -165,7 +264,9 @@ function IdentityForm({ userID, account, identity, ownName, signatures, onDone }
       >
         <option value="">None</option>
         {signatures.map((sig) => (
-          <option key={sig.id} value={sig.id}>{sig.name}</option>
+          <option key={sig.id} value={sig.id}>
+            {sig.name}
+          </option>
         ))}
       </SelectField>
       <SelectField
@@ -176,20 +277,31 @@ function IdentityForm({ userID, account, identity, ownName, signatures, onDone }
       >
         <option value="">None</option>
         {signatures.map((sig) => (
-          <option key={sig.id} value={sig.id}>{sig.name}</option>
+          <option key={sig.id} value={sig.id}>
+            {sig.name}
+          </option>
         ))}
       </SelectField>
       <div className="mail-identity-actions">
-        <SubmitButton pending={action.pending}>{identity ? 'Save changes' : 'Add address'}</SubmitButton>
-        <button type="button" className="secondary-button" onClick={onDone}>Cancel</button>
+        <SubmitButton pending={action.pending}>
+          {identity ? 'Save changes' : 'Add address'}
+        </SubmitButton>
+        <button type="button" className="secondary-button" onClick={onDone}>
+          Cancel
+        </button>
         {identity && !primary && (
-          <button type="button" className="secondary-button mail-identity-remove"
+          <button
+            type="button"
+            className="secondary-button mail-identity-remove"
             disabled={removing.pending}
-            onClick={() => void removing.run(async () => {
-              await deleteIdentity(identity);
-              await client.invalidateQueries({ queryKey: mailIdentitiesKey(userID) });
-              onDone();
-            })}>
+            onClick={() =>
+              void removing.run(async () => {
+                await deleteIdentity(identity);
+                await client.invalidateQueries({ queryKey: mailIdentitiesKey(userID) });
+                onDone();
+              })
+            }
+          >
             Remove address
           </button>
         )}

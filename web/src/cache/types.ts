@@ -6,14 +6,7 @@ export const SIGN_OUT_WIPE_TIMEOUT_MS = 500;
 export const RAM_MIRROR_MAX_BYTES = 16 * 1024 * 1024; // 16 MiB RAM mirror cap in IDB mode
 export const CACHE_DB_PREFIX = 'outpost-cache-v1-';
 
-export type CacheApp =
-  | 'mail'
-  | 'calendar'
-  | 'contacts'
-  | 'tasks'
-  | 'notes'
-  | 'drive'
-  | 'shared';
+export type CacheApp = 'mail' | 'calendar' | 'contacts' | 'tasks' | 'notes' | 'drive' | 'shared';
 
 export type EvictionTier =
   | 'mail_html'
@@ -208,14 +201,29 @@ export interface UserCacheStore {
   getSyncSeq(): Promise<bigint | undefined>;
   setSyncSeq(seq: bigint | undefined, expectedGeneration?: number): Promise<void>;
 
-  getRecord<T = unknown>(app: CacheApp, entityType: string, id: string): Promise<CacheRecord<T> | undefined>;
+  getRecord<T = unknown>(
+    app: CacheApp,
+    entityType: string,
+    id: string,
+  ): Promise<CacheRecord<T> | undefined>;
   putRecord<T = unknown>(input: CacheRecordInput<T>, expectedGeneration?: number): Promise<boolean>;
   putRecords(inputs: readonly CacheRecordInput[], expectedGeneration?: number): Promise<boolean>;
-  deleteRecord(app: CacheApp, entityType: string, id: string, expectedGeneration?: number): Promise<void>;
+  deleteRecord(
+    app: CacheApp,
+    entityType: string,
+    id: string,
+    expectedGeneration?: number,
+  ): Promise<void>;
   listRecords<T = unknown>(app: CacheApp, entityType?: string): Promise<CacheRecord<T>[]>;
 
-  getSnapshot<T = unknown>(queryHash: string, options?: { readonly bypassRam?: boolean }): Promise<QuerySnapshot<T> | undefined>;
-  putSnapshot<T = unknown>(input: QuerySnapshotInput<T>, expectedGeneration?: number): Promise<boolean>;
+  getSnapshot<T = unknown>(
+    queryHash: string,
+    options?: { readonly bypassRam?: boolean },
+  ): Promise<QuerySnapshot<T> | undefined>;
+  putSnapshot<T = unknown>(
+    input: QuerySnapshotInput<T>,
+    expectedGeneration?: number,
+  ): Promise<boolean>;
   deleteSnapshot(queryHash: string, expectedGeneration?: number): Promise<void>;
   listSnapshots(app?: CacheApp): Promise<QuerySnapshot[]>;
 

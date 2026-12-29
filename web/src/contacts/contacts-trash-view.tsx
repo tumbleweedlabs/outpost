@@ -125,8 +125,18 @@ export function ContactsTrashListPane({
 
   const entries = useMemo<MergedTrashEntry[]>(() => {
     const combined: MergedTrashEntry[] = [
-      ...books.map((book): MergedTrashEntry => ({ kind: 'book', deletedAt: book.deleted_at, id: book.id, book })),
-      ...items.map((contact): MergedTrashEntry => ({ kind: 'contact', deletedAt: contact.deleted_at, id: contact.id, contact })),
+      ...books.map((book): MergedTrashEntry => ({
+        kind: 'book',
+        deletedAt: book.deleted_at,
+        id: book.id,
+        book,
+      })),
+      ...items.map((contact): MergedTrashEntry => ({
+        kind: 'contact',
+        deletedAt: contact.deleted_at,
+        id: contact.id,
+        contact,
+      })),
     ];
     combined.sort((a, b) => {
       if (a.deletedAt !== b.deletedAt) return a.deletedAt > b.deletedAt ? -1 : 1;
@@ -150,9 +160,7 @@ export function ContactsTrashListPane({
   return (
     <section className="contacts-list contacts-trash-list-pane" aria-label="Contacts Trash">
       <PillarBar className="contacts-list-bar">
-        {phone && (
-          <IconButton icon={BookUser} label="Address Books" onClick={onOpenLists} />
-        )}
+        {phone && <IconButton icon={BookUser} label="Address Books" onClick={onOpenLists} />}
         <h2 className="contacts-bar-title">Trash</h2>
         {hasEntries && (
           <button
@@ -174,7 +182,11 @@ export function ContactsTrashListPane({
           Items in Trash are permanently deleted after {retentionDays} days.
         </p>
 
-        {loading && <p className="contacts-trash-empty" role="status">Loading Trash…</p>}
+        {loading && (
+          <p className="contacts-trash-empty" role="status">
+            Loading Trash…
+          </p>
+        )}
         {error && (
           <div className="contacts-trash-empty" role="alert">
             <p>Could not load Trash.</p>
@@ -201,7 +213,9 @@ export function ContactsTrashListPane({
                     contactCountLabel(book.contact_count),
                     book.group_count > 0 ? groupCountLabel(book.group_count) : '',
                     deletedLabel ? `Deleted ${deletedLabel}` : '',
-                  ].filter(Boolean).join(' · ');
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
                   return (
                     <li key={`book:${book.id}`} data-testid={`contacts-trash-book-row-${book.id}`}>
                       <button
@@ -216,7 +230,12 @@ export function ContactsTrashListPane({
                             style={{ backgroundColor: book.color }}
                             aria-hidden="true"
                           />
-                          <BookUser size={14} strokeWidth={1.75} aria-hidden="true" className="contacts-trash-book-icon" />
+                          <BookUser
+                            size={14}
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                            className="contacts-trash-book-icon"
+                          />
                           <span className="contacts-trash-item-name">{book.name}</span>
                           <span className="contacts-trash-bundle-badge">Address Book</span>
                         </span>
@@ -231,9 +250,15 @@ export function ContactsTrashListPane({
                 const selected = item.id === selectedID;
                 const deletedLabel = formatDeletedDate(item.deleted_at);
                 const bookLabel = item.address_book_name
-                  ? (item.address_book_id ? item.address_book_name : `Formerly in ${item.address_book_name}`)
+                  ? item.address_book_id
+                    ? item.address_book_name
+                    : `Formerly in ${item.address_book_name}`
                   : '';
-                const subtitle = [item.organization, bookLabel, deletedLabel ? `Deleted ${deletedLabel}` : '']
+                const subtitle = [
+                  item.organization,
+                  bookLabel,
+                  deletedLabel ? `Deleted ${deletedLabel}` : '',
+                ]
                   .filter(Boolean)
                   .join(' · ');
                 return (
@@ -271,9 +296,11 @@ export function ContactsTrashListPane({
       {confirmEmpty && (
         <ConfirmDialog
           title="Empty Contacts Trash?"
-          message={books.length > 0
-            ? 'Every contact and address book in Contacts Trash will be permanently deleted. This cannot be undone.'
-            : 'Every contact in Contacts Trash will be permanently deleted. This cannot be undone.'}
+          message={
+            books.length > 0
+              ? 'Every contact and address book in Contacts Trash will be permanently deleted. This cannot be undone.'
+              : 'Every contact in Contacts Trash will be permanently deleted. This cannot be undone.'
+          }
           confirmLabel="Empty Trash"
           destructive
           pending={pendingEmptyTrash}
@@ -327,10 +354,16 @@ export function ContactsTrashDetailPane({
   const contactTitle = detail?.display_name.trim() || '(No name)';
   const deletedLabel = bookDetail
     ? formatDeletedDate(bookDetail.deleted_at)
-    : detail ? formatDeletedDate(detail.deleted_at) : '';
+    : detail
+      ? formatDeletedDate(detail.deleted_at)
+      : '';
 
   return (
-    <section className="contacts-detail" aria-label="Trashed item details" data-testid="contacts-trash-detail">
+    <section
+      className="contacts-detail"
+      aria-label="Trashed item details"
+      data-testid="contacts-trash-detail"
+    >
       <PillarBar className="contacts-detail-bar">
         {phone && hasSelection && (
           <IconButton icon={ArrowLeft} label="Back to Trash" onClick={onBack} />
@@ -366,12 +399,23 @@ export function ContactsTrashDetailPane({
       </PillarBar>
 
       <div className="contacts-detail-body">
-        {loading && <p className="contacts-trash-empty" role="status">Loading…</p>}
-        {error && <p className="contacts-trash-empty" role="alert">Could not load this trashed item.</p>}
+        {loading && (
+          <p className="contacts-trash-empty" role="status">
+            Loading…
+          </p>
+        )}
+        {error && (
+          <p className="contacts-trash-empty" role="alert">
+            Could not load this trashed item.
+          </p>
+        )}
         {!loading && !error && !hasSelection && (
           <div className="contacts-empty">
             <UserRound size={32} strokeWidth={1.5} aria-hidden="true" />
-            <p>Select a trashed contact or address book to preview it before restoring or deleting permanently.</p>
+            <p>
+              Select a trashed contact or address book to preview it before restoring or deleting
+              permanently.
+            </p>
           </div>
         )}
         {!loading && !error && bookDetail && (
@@ -389,11 +433,14 @@ export function ContactsTrashDetailPane({
               <p className="contacts-trash-card-status">
                 <span>Address Book in Trash</span>
                 <span>· {contactCountLabel(bookDetail.contact_count)}</span>
-                {bookDetail.group_count > 0 && <span>· {groupCountLabel(bookDetail.group_count)}</span>}
+                {bookDetail.group_count > 0 && (
+                  <span>· {groupCountLabel(bookDetail.group_count)}</span>
+                )}
                 {deletedLabel && <span>· Deleted {deletedLabel}</span>}
               </p>
               <p className="contacts-trash-bundle-note">
-                Restoring brings back this address book, its groups, memberships, and contacts together.
+                Restoring brings back this address book, its groups, memberships, and contacts
+                together.
               </p>
             </header>
 
@@ -416,17 +463,24 @@ export function ContactsTrashDetailPane({
             <div className="contacts-trash-bundle-section">
               <h2>Contacts in this Address Book</h2>
               {bookDetail.contacts.length === 0 ? (
-                <p className="contacts-trash-bundle-empty">No contacts were in this address book.</p>
+                <p className="contacts-trash-bundle-empty">
+                  No contacts were in this address book.
+                </p>
               ) : (
                 <>
-                  <ul className="contacts-trash-bundle-contacts" data-testid="contacts-trash-book-contacts">
+                  <ul
+                    className="contacts-trash-bundle-contacts"
+                    data-testid="contacts-trash-book-contacts"
+                  >
                     {bookDetail.contacts.map((c) => {
                       const cName = c.display_name.trim() || '(No name)';
                       return (
                         <li key={c.id} className="contacts-trash-bundle-contact-row">
                           <span className="contacts-trash-bundle-contact-name">{cName}</span>
                           {c.organization && (
-                            <span className="contacts-trash-bundle-contact-org">{c.organization}</span>
+                            <span className="contacts-trash-bundle-contact-org">
+                              {c.organization}
+                            </span>
                           )}
                         </li>
                       );
@@ -455,7 +509,8 @@ export function ContactsTrashDetailPane({
                 <span>In Trash</span>
                 {detail.address_book_name && (
                   <span>
-                    · {detail.address_book_id
+                    ·{' '}
+                    {detail.address_book_id
                       ? `From ${detail.address_book_name}`
                       : `Formerly in ${detail.address_book_name} (deleted)`}
                   </span>
@@ -464,7 +519,8 @@ export function ContactsTrashDetailPane({
               </p>
               {!detail.address_book_id && (
                 <p className="contacts-trash-bundle-note">
-                  Its original address book was deleted. Restoring places this contact in your active address book.
+                  Its original address book was deleted. Restoring places this contact in your
+                  active address book.
                 </p>
               )}
             </header>
@@ -477,7 +533,9 @@ export function ContactsTrashDetailPane({
                 </span>
                 <ul>
                   {detail.groups.map((group) => (
-                    <li key={group.id} className="contacts-trash-group-pill">{group.name}</li>
+                    <li key={group.id} className="contacts-trash-group-pill">
+                      {group.name}
+                    </li>
                   ))}
                 </ul>
               </div>
@@ -497,7 +555,13 @@ export function ContactsTrashDetailPane({
                 </div>
               ))}
               {detail.addresses?.map((addr, idx) => {
-                const formatted = [addr.street, addr.city, addr.region, addr.postal_code, addr.country]
+                const formatted = [
+                  addr.street,
+                  addr.city,
+                  addr.region,
+                  addr.postal_code,
+                  addr.country,
+                ]
                   .filter(Boolean)
                   .join(', ');
                 if (!formatted) return null;

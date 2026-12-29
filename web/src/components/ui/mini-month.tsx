@@ -1,6 +1,20 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { addDays, addMonths, formatDate, isoWeekNumber, isValidCivilDate, monthDays } from '../../lib/civil-date';
+import {
+  addDays,
+  addMonths,
+  formatDate,
+  isoWeekNumber,
+  isValidCivilDate,
+  monthDays,
+} from '../../lib/civil-date';
 import type { DateFormat, WeekStart } from '../../lib/date-time';
 import { IconButton } from './icon-button';
 import './mini-month.css';
@@ -14,7 +28,10 @@ const arrows: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: 
  * to `today`'s month: clears browsing when `date` is already in today's month,
  * or pins browsing to `today` when `date` belongs to a different month.
  */
-export function browsingForTodayMonth(date: string, today: string): { anchor: string; month: string } | undefined {
+export function browsingForTodayMonth(
+  date: string,
+  today: string,
+): { anchor: string; month: string } | undefined {
   return date.slice(0, 7) === today.slice(0, 7) ? undefined : { anchor: date, month: today };
 }
 
@@ -75,12 +92,14 @@ export function resolveMiniMonthTabbable(input: {
   const { days, monthPrefix, first, focused, selected, today, min, max } = input;
   const enabled = (day: string) => !isMiniMonthDayDisabled(day, min, max);
   return (
-    (focused && days.includes(focused) && enabled(focused) ? focused : undefined)
-    ?? (selected && days.includes(selected) && enabled(selected) ? selected : undefined)
-    ?? (days.includes(today) && today.slice(0, 7) === monthPrefix && enabled(today) ? today : undefined)
-    ?? days.find((day) => day.slice(0, 7) === monthPrefix && enabled(day))
-    ?? days.find((day) => enabled(day))
-    ?? first
+    (focused && days.includes(focused) && enabled(focused) ? focused : undefined) ??
+    (selected && days.includes(selected) && enabled(selected) ? selected : undefined) ??
+    (days.includes(today) && today.slice(0, 7) === monthPrefix && enabled(today)
+      ? today
+      : undefined) ??
+    days.find((day) => day.slice(0, 7) === monthPrefix && enabled(day)) ??
+    days.find((day) => enabled(day)) ??
+    first
   );
 }
 
@@ -137,7 +156,9 @@ export function MiniMonth({
   const baseMonth = selected || defaultEmptyMonth;
   const month = browsing?.anchor === date ? browsing.month : baseMonth;
   const days = monthDays(month, weekStart);
-  const rows = Array.from({ length: Math.ceil(days.length / 7) }, (_, index) => days.slice(index * 7, index * 7 + 7));
+  const rows = Array.from({ length: Math.ceil(days.length / 7) }, (_, index) =>
+    days.slice(index * 7, index * 7 + 7),
+  );
   const title = formatDate(month, { month: 'long', year: 'numeric' }, dateFormat);
   const first = month.slice(0, 8) + '01';
   const monthPrefix = first.slice(0, 7);
@@ -182,7 +203,9 @@ export function MiniMonth({
     // Keep focus navigation inside the picker. Selecting a date changes the view.
     event.stopPropagation();
     event.preventDefault();
-    const cell = grid.current?.querySelector<HTMLButtonElement>(`[data-date="${next}"]:not(:disabled)`);
+    const cell = grid.current?.querySelector<HTMLButtonElement>(
+      `[data-date="${next}"]:not(:disabled)`,
+    );
     if (cell) {
       cell.focus();
     } else {
@@ -199,7 +222,9 @@ export function MiniMonth({
       data-week-numbers={showWeekNumbers || undefined}
     >
       <div className="calendar-mini-heading">
-        <strong id={headingId} aria-live="polite">{title}</strong>
+        <strong id={headingId} aria-live="polite">
+          {title}
+        </strong>
         <div className="calendar-mini-nav">
           <IconButton
             icon={ChevronLeft}
@@ -236,10 +261,16 @@ export function MiniMonth({
         <thead>
           <tr>
             {showWeekNumbers && (
-              <th scope="col" className="calendar-mini-week-head" aria-label="Week">W</th>
+              <th scope="col" className="calendar-mini-week-head" aria-label="Week">
+                W
+              </th>
             )}
             {days.slice(0, 7).map((day) => (
-              <th scope="col" key={day} aria-label={formatDate(day, { weekday: 'long' }, dateFormat)}>
+              <th
+                scope="col"
+                key={day}
+                aria-label={formatDate(day, { weekday: 'long' }, dateFormat)}
+              >
                 {formatDate(day, { weekday: 'narrow' }, dateFormat)}
               </th>
             ))}

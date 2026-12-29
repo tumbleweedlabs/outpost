@@ -2,7 +2,12 @@ import type { SurfaceRow } from './index';
 
 const frame = { selector: '[data-testid="settings-layout"] > .section-layout-content' };
 const container = { selector: '.settings-group' };
-const row = (route: string, seed?: SurfaceRow['seed']): SurfaceRow => ({ route, seed, frame, container });
+const row = (route: string, seed?: SurfaceRow['seed']): SurfaceRow => ({
+  route,
+  seed,
+  frame,
+  container,
+});
 
 export const settingsRows: SurfaceRow[] = [
   // The list route shows Profile & Appearance beside the list on desktop, and the section list on phone.

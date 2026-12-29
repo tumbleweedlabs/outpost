@@ -47,7 +47,12 @@ describe('mail list date section collapse/expand all', () => {
     row('yesterday_1', '2026-12-23T15:00:00Z'),
     row('oct_1', '2026-10-12T10:00:00Z'),
   ];
-  const sections = groupMailListRows(rows, { pinnedFirst: true, zone: 'UTC', weekStart: 'sunday', now });
+  const sections = groupMailListRows(rows, {
+    pinnedFirst: true,
+    zone: 'UTC',
+    weekStart: 'sunday',
+    now,
+  });
 
   it('counts only chronological date sections and ignores pinned or ungrouped views', () => {
     expect(summarizeDateSections(sections, new Set())).toEqual({
@@ -57,7 +62,10 @@ describe('mail list date section collapse/expand all', () => {
 
     // One pinned section + one date section still has dateSectionCount === 1 (< 2).
     const singleDateSections = groupMailListRows(
-      [row('pin_1', '2026-10-05T10:00:00Z', { isPinned: true }), row('today_1', '2026-12-24T12:00:00Z')],
+      [
+        row('pin_1', '2026-10-05T10:00:00Z', { isPinned: true }),
+        row('today_1', '2026-12-24T12:00:00Z'),
+      ],
       { pinnedFirst: true, zone: 'UTC', weekStart: 'sunday', now },
     );
     expect(summarizeDateSections(singleDateSections, new Set())).toEqual({
@@ -70,10 +78,34 @@ describe('mail list date section collapse/expand all', () => {
       dateSectionCount: 0,
       allDateSectionsCollapsed: false,
     });
-    expect(shouldGroupMailList({ searchActive: true, outboxOpen: false, selection: { kind: 'unified', id: 'all_inboxes' } })).toBe(false);
-    expect(shouldGroupMailList({ searchActive: false, outboxOpen: true, selection: { kind: 'unified', id: 'all_inboxes' } })).toBe(false);
-    expect(shouldGroupMailList({ searchActive: false, outboxOpen: false, selection: { kind: 'scheduled' } })).toBe(false);
-    expect(shouldGroupMailList({ searchActive: false, outboxOpen: false, selection: { kind: 'unified', id: 'drafts' } })).toBe(false);
+    expect(
+      shouldGroupMailList({
+        searchActive: true,
+        outboxOpen: false,
+        selection: { kind: 'unified', id: 'all_inboxes' },
+      }),
+    ).toBe(false);
+    expect(
+      shouldGroupMailList({
+        searchActive: false,
+        outboxOpen: true,
+        selection: { kind: 'unified', id: 'all_inboxes' },
+      }),
+    ).toBe(false);
+    expect(
+      shouldGroupMailList({
+        searchActive: false,
+        outboxOpen: false,
+        selection: { kind: 'scheduled' },
+      }),
+    ).toBe(false);
+    expect(
+      shouldGroupMailList({
+        searchActive: false,
+        outboxOpen: false,
+        selection: { kind: 'unified', id: 'drafts' },
+      }),
+    ).toBe(false);
   });
 
   it('collapses all date sections while keeping Pinned open and returns only date row IDs', () => {
@@ -104,15 +136,25 @@ describe('mail list date section collapse/expand all', () => {
   });
 
   it('keeps newly loaded older date sections collapsed in collapse-all mode and supports single-section toggles', () => {
-    const { state: collapsedAll } = collapseAllDateSectionsState(sections, INITIAL_DATE_COLLAPSE_STATE);
+    const { state: collapsedAll } = collapseAllDateSectionsState(
+      sections,
+      INITIAL_DATE_COLLAPSE_STATE,
+    );
 
     // A later page arrives with an older month section while in collapse-all mode: it starts collapsed.
-    const withOlderPage = groupMailListRows(
-      [...rows, row('aug_1', '2026-08-10T10:00:00Z')],
-      { pinnedFirst: true, zone: 'UTC', weekStart: 'sunday', now },
-    );
+    const withOlderPage = groupMailListRows([...rows, row('aug_1', '2026-08-10T10:00:00Z')], {
+      pinnedFirst: true,
+      zone: 'UTC',
+      weekStart: 'sunday',
+      now,
+    });
     const resolvedAfterPage = resolveCollapsedSectionKeys(withOlderPage, collapsedAll);
-    expect([...resolvedAfterPage].sort()).toEqual(['month:2026-08', 'month:2026-10', 'today', 'yesterday']);
+    expect([...resolvedAfterPage].sort()).toEqual([
+      'month:2026-08',
+      'month:2026-10',
+      'today',
+      'yesterday',
+    ]);
     expect(summarizeDateSections(withOlderPage, resolvedAfterPage)).toEqual({
       dateSectionCount: 4,
       allDateSectionsCollapsed: true,
@@ -125,24 +167,38 @@ describe('mail list date section collapse/expand all', () => {
     const keysAfterOpenToday = resolveCollapsedSectionKeys(withOlderPage, openedToday.state);
     expect(keysAfterOpenToday.has('today')).toBe(false);
     expect(keysAfterOpenToday.has('month:2026-08')).toBe(true);
-    expect(summarizeDateSections(withOlderPage, keysAfterOpenToday).allDateSectionsCollapsed).toBe(false);
+    expect(summarizeDateSections(withOlderPage, keysAfterOpenToday).allDateSectionsCollapsed).toBe(
+      false,
+    );
 
     // Re-collapsing Today returns its row IDs and restores allDateSectionsCollapsed to true.
     const recollapsedToday = toggleSectionState(withOlderPage, openedToday.state, 'today');
     expect(recollapsedToday.nowCollapsed).toBe(true);
     expect(recollapsedToday.rowIDs).toEqual(['today_1', 'today_2']);
     expect(
-      summarizeDateSections(withOlderPage, resolveCollapsedSectionKeys(withOlderPage, recollapsedToday.state))
-        .allDateSectionsCollapsed,
+      summarizeDateSections(
+        withOlderPage,
+        resolveCollapsedSectionKeys(withOlderPage, recollapsedToday.state),
+      ).allDateSectionsCollapsed,
     ).toBe(true);
 
     // expandSectionState (e.g. unpinning an open row into a collapsed date section) opens that section.
-    const expandedYesterday = expandSectionState(withOlderPage, recollapsedToday.state, 'yesterday');
-    expect(resolveCollapsedSectionKeys(withOlderPage, expandedYesterday).has('yesterday')).toBe(false);
+    const expandedYesterday = expandSectionState(
+      withOlderPage,
+      recollapsedToday.state,
+      'yesterday',
+    );
+    expect(resolveCollapsedSectionKeys(withOlderPage, expandedYesterday).has('yesterday')).toBe(
+      false,
+    );
   });
 
   it('expands all date sections while leaving a manually collapsed Pinned section untouched', () => {
-    const collapsedPinned = toggleSectionState(sections, INITIAL_DATE_COLLAPSE_STATE, 'pinned').state;
+    const collapsedPinned = toggleSectionState(
+      sections,
+      INITIAL_DATE_COLLAPSE_STATE,
+      'pinned',
+    ).state;
     const afterCollapseAll = collapseAllDateSectionsState(sections, collapsedPinned).state;
     const resolvedCollapsed = resolveCollapsedSectionKeys(sections, afterCollapseAll);
     expect(resolvedCollapsed.has('pinned')).toBe(true);

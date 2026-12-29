@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { shouldAutoFocusNoteTitle, type FocusContainerLike, type FocusTargetLike } from './note-editor-pane';
+import {
+  shouldAutoFocusNoteTitle,
+  type FocusContainerLike,
+  type FocusTargetLike,
+} from './note-editor-pane';
 
 function makeTarget(matchedSelectors: readonly string[]): FocusTargetLike {
   return {

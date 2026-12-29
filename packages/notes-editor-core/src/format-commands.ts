@@ -8,7 +8,14 @@
  */
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { isolateHistory } from '@codemirror/commands';
-import { EditorSelection, Text, type ChangeSpec, type EditorState, type SelectionRange, type StateCommand } from '@codemirror/state';
+import {
+  EditorSelection,
+  Text,
+  type ChangeSpec,
+  type EditorState,
+  type SelectionRange,
+  type StateCommand,
+} from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
 import {
   focusTableCellEffect,
@@ -18,12 +25,54 @@ import {
 } from './table-editor';
 
 export const inlineFormats = {
-  bold: { label: 'Bold', glyph: 'B', open: '**', close: '**', node: 'StrongEmphasis', shortcut: 'mod+b' },
-  italic: { label: 'Italic', glyph: 'I', open: '*', close: '*', node: 'Emphasis', shortcut: 'mod+i' },
-  strike: { label: 'Strikethrough', glyph: 'S', open: '~~', close: '~~', node: 'Strikethrough', shortcut: '' },
-  highlight: { label: 'Highlight', glyph: 'H', open: '==', close: '==', node: 'ObsidianHighlight', shortcut: '' },
-  code: { label: 'Inline code', glyph: '</>', open: '`', close: '`', node: 'InlineCode', shortcut: '' },
-  wikilink: { label: 'Link to note', glyph: '[[ ]]', open: '[[', close: ']]', node: 'ObsidianWikilink', shortcut: '' },
+  bold: {
+    label: 'Bold',
+    glyph: 'B',
+    open: '**',
+    close: '**',
+    node: 'StrongEmphasis',
+    shortcut: 'mod+b',
+  },
+  italic: {
+    label: 'Italic',
+    glyph: 'I',
+    open: '*',
+    close: '*',
+    node: 'Emphasis',
+    shortcut: 'mod+i',
+  },
+  strike: {
+    label: 'Strikethrough',
+    glyph: 'S',
+    open: '~~',
+    close: '~~',
+    node: 'Strikethrough',
+    shortcut: '',
+  },
+  highlight: {
+    label: 'Highlight',
+    glyph: 'H',
+    open: '==',
+    close: '==',
+    node: 'ObsidianHighlight',
+    shortcut: '',
+  },
+  code: {
+    label: 'Inline code',
+    glyph: '</>',
+    open: '`',
+    close: '`',
+    node: 'InlineCode',
+    shortcut: '',
+  },
+  wikilink: {
+    label: 'Link to note',
+    glyph: '[[ ]]',
+    open: '[[',
+    close: ']]',
+    node: 'ObsidianWikilink',
+    shortcut: '',
+  },
 } as const;
 
 export type InlineFormat = keyof typeof inlineFormats;
@@ -35,10 +84,19 @@ function tree(state: EditorState) {
 /** The innermost node named `name` that holds the whole range. */
 function enclosing(state: EditorState, range: SelectionRange, name: string): SyntaxNode | null {
   for (const side of [-1, 1] as const) {
-    for (let node: SyntaxNode | null = tree(state).resolveInner(range.from, side); node; node = node.parent) {
+    for (
+      let node: SyntaxNode | null = tree(state).resolveInner(range.from, side);
+      node;
+      node = node.parent
+    ) {
       if (node.name !== name) continue;
       // A bare caret just outside the marks is not inside the style.
-      if (range.empty ? node.from < range.from && range.from < node.to : node.from <= range.from && node.to >= range.to) return node;
+      if (
+        range.empty
+          ? node.from < range.from && range.from < node.to
+          : node.from <= range.from && node.to >= range.to
+      )
+        return node;
     }
   }
   return null;
@@ -48,7 +106,8 @@ function enclosing(state: EditorState, range: SelectionRange, name: string): Syn
 function marks(node: SyntaxNode) {
   const first = node.firstChild;
   const last = node.lastChild;
-  if (!first || !last || first === last && first.from === node.from && first.to === node.to) return null;
+  if (!first || !last || (first === last && first.from === node.from && first.to === node.to))
+    return null;
   return { openEnd: first.to, closeStart: last.from };
 }
 
@@ -56,7 +115,12 @@ function marks(node: SyntaxNode) {
  * Marks turned on with the caret between them, `**|**` or `**word |**`, that
  * Markdown does not read as a style yet. Returns where the typed text starts.
  */
-export function pendingStart(state: EditorState, range: SelectionRange, open: string, close: string) {
+export function pendingStart(
+  state: EditorState,
+  range: SelectionRange,
+  open: string,
+  close: string,
+) {
   if (!range.empty) return -1;
   const line = state.doc.lineAt(range.head);
   const before = state.sliceDoc(line.from, range.head);
@@ -72,15 +136,20 @@ export function pendingStart(state: EditorState, range: SelectionRange, open: st
 export function inlineActive(state: EditorState, format: InlineFormat) {
   const { node, open, close } = inlineFormats[format];
   const range = state.selection.main;
-  return enclosing(state, range, node) !== null || (format !== 'wikilink' && pendingStart(state, range, open, close) >= 0);
+  return (
+    enclosing(state, range, node) !== null ||
+    (format !== 'wikilink' && pendingStart(state, range, open, close) >= 0)
+  );
 }
 
 function codeDelimiters(text: string) {
   let longest = 0;
   for (const [run] of text.matchAll(/`+/g)) longest = Math.max(run.length, longest);
   const delimiter = '`'.repeat(longest + 1);
-  const needsPadding = text.startsWith('`') || text.endsWith('`')
-    || (text.startsWith(' ') && text.endsWith(' ') && /[^ ]/.test(text));
+  const needsPadding =
+    text.startsWith('`') ||
+    text.endsWith('`') ||
+    (text.startsWith(' ') && text.endsWith(' ') && /[^ ]/.test(text));
   const padding = needsPadding ? ' ' : '';
   return { open: delimiter + padding, close: padding + delimiter };
 }
@@ -98,11 +167,15 @@ export function formatSelection(format: InlineFormat): StateCommand {
           return { range: EditorSelection.cursor(node.to) };
         }
         // Otherwise turn the style off for the whole run.
-        const changes: ChangeSpec[] = [{ from: node.from, to: ends.openEnd }, { from: ends.closeStart, to: node.to }];
+        const changes: ChangeSpec[] = [
+          { from: node.from, to: ends.openEnd },
+          { from: ends.closeStart, to: node.to },
+        ];
         const openLength = ends.openEnd - node.from;
-        const map = (position: number) => position <= ends.openEnd
-          ? Math.max(node.from, position - openLength)
-          : Math.min(position, ends.closeStart) - openLength;
+        const map = (position: number) =>
+          position <= ends.openEnd
+            ? Math.max(node.from, position - openLength)
+            : Math.min(position, ends.closeStart) - openLength;
         return { changes, range: EditorSelection.range(map(range.anchor), map(range.head)) };
       }
 
@@ -115,8 +188,12 @@ export function formatSelection(format: InlineFormat): StateCommand {
         const before = state.sliceDoc(line.from, range.head);
         const after = state.sliceDoc(range.head, line.to);
         // Turned on and straight off again with nothing typed: remove the empty marks.
-        if (format !== 'wikilink' && before.endsWith(open) && after.startsWith(close)
-          && !(open.length === 1 && (before.endsWith(open + open) || after.startsWith(close + close)))) {
+        if (
+          format !== 'wikilink' &&
+          before.endsWith(open) &&
+          after.startsWith(close) &&
+          !(open.length === 1 && (before.endsWith(open + open) || after.startsWith(close + close)))
+        ) {
           return {
             changes: { from: range.head - open.length, to: range.head + close.length },
             range: EditorSelection.cursor(range.head - open.length),
@@ -128,10 +205,14 @@ export function formatSelection(format: InlineFormat): StateCommand {
         if (start >= 0) {
           const typed = state.sliceDoc(start, range.head);
           const trimmed = typed.trimEnd();
-          if (trimmed.length === typed.length) return { range: EditorSelection.cursor(range.head + close.length) };
+          if (trimmed.length === typed.length)
+            return { range: EditorSelection.cursor(range.head + close.length) };
           const spaces = typed.slice(trimmed.length);
           return {
-            changes: [{ from: start + trimmed.length, to: range.head }, { from: range.head + close.length, insert: spaces }],
+            changes: [
+              { from: start + trimmed.length, to: range.head },
+              { from: range.head + close.length, insert: spaces },
+            ],
             range: EditorSelection.cursor(range.head + close.length),
           };
         }
@@ -149,11 +230,21 @@ export function formatSelection(format: InlineFormat): StateCommand {
         };
       }
       return {
-        changes: [{ from: range.from, insert: open }, { from: range.to, insert: close }],
+        changes: [
+          { from: range.from, insert: open },
+          { from: range.to, insert: close },
+        ],
         range: EditorSelection.range(range.anchor + open.length, range.head + open.length),
       };
     });
-    dispatch(state.update({ ...transaction, userEvent: 'input', annotations: isolateHistory.of('full'), scrollIntoView: true }));
+    dispatch(
+      state.update({
+        ...transaction,
+        userEvent: 'input',
+        annotations: isolateHistory.of('full'),
+        scrollIntoView: true,
+      }),
+    );
     return true;
   };
 }
@@ -190,7 +281,14 @@ export const insertLink: StateCommand = ({ state, dispatch }) => {
       range: EditorSelection.range(start, start + address.length),
     };
   });
-  dispatch(state.update({ ...transaction, userEvent: 'input', annotations: isolateHistory.of('full'), scrollIntoView: true }));
+  dispatch(
+    state.update({
+      ...transaction,
+      userEvent: 'input',
+      annotations: isolateHistory.of('full'),
+      scrollIntoView: true,
+    }),
+  );
   return true;
 };
 
@@ -257,13 +355,15 @@ export const insertHorizontalRule: StateCommand = ({ state, dispatch }) => {
     const hrEnd = replaceFrom + linesBefore.length + 3;
     const caret = hrEnd + caretAdvanceAfterHR;
 
-    dispatch(state.update({
-      changes: { from: replaceFrom, to: replaceTo, insert },
-      selection: EditorSelection.cursor(caret),
-      userEvent: 'input',
-      annotations: isolateHistory.of('full'),
-      scrollIntoView: true,
-    }));
+    dispatch(
+      state.update({
+        changes: { from: replaceFrom, to: replaceTo, insert },
+        selection: EditorSelection.cursor(caret),
+        userEvent: 'input',
+        annotations: isolateHistory.of('full'),
+        scrollIntoView: true,
+      }),
+    );
     return true;
   }
 
@@ -278,8 +378,8 @@ export const insertHorizontalRule: StateCommand = ({ state, dispatch }) => {
   // Clear whitespace-only edges and horizontal spaces touching a mid-line cut
   // so `---` starts at column 0 and remaining text never gets trailing spaces
   // or 4-space indented code block formatting.
-  const trailingBeforeSpaces = hasBeforeOnLine ? /[ \t]+$/.exec(beforeSlice)?.[0].length ?? 0 : 0;
-  const leadingAfterSpaces = hasAfterOnLine ? /^[ \t]+/.exec(afterSlice)?.[0].length ?? 0 : 0;
+  const trailingBeforeSpaces = hasBeforeOnLine ? (/[ \t]+$/.exec(beforeSlice)?.[0].length ?? 0) : 0;
+  const leadingAfterSpaces = hasAfterOnLine ? (/^[ \t]+/.exec(afterSlice)?.[0].length ?? 0) : 0;
   const replaceFrom = hasBeforeOnLine ? from - trailingBeforeSpaces : startLine.from;
   const replaceTo = hasAfterOnLine ? to + leadingAfterSpaces : endLine.to;
 
@@ -326,13 +426,15 @@ export const insertHorizontalRule: StateCommand = ({ state, dispatch }) => {
   const hrEnd = replaceFrom + linesBefore.length + 3;
   const caret = hrEnd + caretAdvanceAfterHR;
 
-  dispatch(state.update({
-    changes: { from: replaceFrom, to: replaceTo, insert },
-    selection: EditorSelection.cursor(caret),
-    userEvent: 'input',
-    annotations: isolateHistory.of('full'),
-    scrollIntoView: true,
-  }));
+  dispatch(
+    state.update({
+      changes: { from: replaceFrom, to: replaceTo, insert },
+      selection: EditorSelection.cursor(caret),
+      userEvent: 'input',
+      annotations: isolateHistory.of('full'),
+      scrollIntoView: true,
+    }),
+  );
   return true;
 };
 
@@ -343,7 +445,11 @@ const DEFAULT_TABLE_LINES = [
   '|  |  |',
 ] as const;
 
-function findEnclosingTableBlock(state: EditorState, from: number, to: number): { from: number; to: number } | null {
+function findEnclosingTableBlock(
+  state: EditorState,
+  from: number,
+  to: number,
+): { from: number; to: number } | null {
   const syntax = tree(state);
   let found: SyntaxNode | null = null;
   syntax.iterate({
@@ -359,7 +465,11 @@ function findEnclosingTableBlock(state: EditorState, from: number, to: number): 
   if (!found) {
     for (const pos of [from, to]) {
       for (const side of [-1, 1] as const) {
-        for (let node: SyntaxNode | null = syntax.resolveInner(pos, side); node; node = node.parent) {
+        for (
+          let node: SyntaxNode | null = syntax.resolveInner(pos, side);
+          node;
+          node = node.parent
+        ) {
           if (node.name === 'Table') {
             found = node;
             break;
@@ -409,12 +519,14 @@ export const insertTable: StateCommand = ({ state, dispatch }) => {
       replaceFrom = blankLine.to;
       replaceTo = blankLine.to;
       linesBefore = [''];
-      linesAfter = blankLine.number < doc.lines && !isBlank(doc.line(blankLine.number + 1).text) ? [''] : [];
+      linesAfter =
+        blankLine.number < doc.lines && !isBlank(doc.line(blankLine.number + 1).text) ? [''] : [];
     } else {
       replaceFrom = hitTable.to;
       replaceTo = hitTable.to;
       linesBefore = ['', ''];
-      linesAfter = endLine.number < doc.lines && !isBlank(doc.line(endLine.number + 1).text) ? [''] : [];
+      linesAfter =
+        endLine.number < doc.lines && !isBlank(doc.line(endLine.number + 1).text) ? [''] : [];
     }
   } else {
     const startLine = doc.lineAt(from);
@@ -424,8 +536,10 @@ export const insertTable: StateCommand = ({ state, dispatch }) => {
     const hasBeforeOnLine = !isBlank(beforeSlice);
     const hasAfterOnLine = !isBlank(afterSlice);
 
-    const trailingBeforeSpaces = hasBeforeOnLine ? /[ \t]+$/.exec(beforeSlice)?.[0].length ?? 0 : 0;
-    const leadingAfterSpaces = hasAfterOnLine ? /^[ \t]+/.exec(afterSlice)?.[0].length ?? 0 : 0;
+    const trailingBeforeSpaces = hasBeforeOnLine
+      ? (/[ \t]+$/.exec(beforeSlice)?.[0].length ?? 0)
+      : 0;
+    const leadingAfterSpaces = hasAfterOnLine ? (/^[ \t]+/.exec(afterSlice)?.[0].length ?? 0) : 0;
     replaceFrom = hasBeforeOnLine ? from - trailingBeforeSpaces : startLine.from;
     replaceTo = hasAfterOnLine ? to + leadingAfterSpaces : endLine.to;
 
@@ -450,16 +564,25 @@ export const insertTable: StateCommand = ({ state, dispatch }) => {
   const headerCellTo = headerCellFrom + DEFAULT_TABLE_HEADER_A.length;
   const interactive = state.facet(interactiveTableEditorEnabled);
 
-  dispatch(state.update({
-    changes: { from: replaceFrom, to: replaceTo, insert },
-    selection: EditorSelection.range(headerCellFrom, headerCellTo),
-    ...(interactive
-      ? { effects: focusTableCellEffect.of({ tablePos: tableStart, row: 0, col: 0, caret: 'all' }) }
-      : {}),
-    userEvent: 'input',
-    annotations: isolateHistory.of('full'),
-    scrollIntoView: true,
-  }));
+  dispatch(
+    state.update({
+      changes: { from: replaceFrom, to: replaceTo, insert },
+      selection: EditorSelection.range(headerCellFrom, headerCellTo),
+      ...(interactive
+        ? {
+            effects: focusTableCellEffect.of({
+              tablePos: tableStart,
+              row: 0,
+              col: 0,
+              caret: 'all',
+            }),
+          }
+        : {}),
+      userEvent: 'input',
+      annotations: isolateHistory.of('full'),
+      scrollIntoView: true,
+    }),
+  );
   return true;
 };
 
@@ -477,7 +600,8 @@ export const blockStyles = {
 
 export type BlockStyle = keyof typeof blockStyles;
 
-const linePrefix = /^( {0,3})(#{1,6}[ \t]+|[-*+][ \t]+\[[ xX]\][ \t]+|[-*+][ \t]+|\d{1,9}[.)][ \t]+|>[ \t]?)?/;
+const linePrefix =
+  /^( {0,3})(#{1,6}[ \t]+|[-*+][ \t]+\[[ xX]\][ \t]+|[-*+][ \t]+|\d{1,9}[.)][ \t]+|>[ \t]?)?/;
 
 function lineStyle(text: string): BlockStyle {
   const marker = linePrefix.exec(text)?.[2] ?? '';
@@ -492,7 +616,11 @@ function lineStyle(text: string): BlockStyle {
 }
 
 function inCodeBlock(state: EditorState, position: number) {
-  for (let node: SyntaxNode | null = tree(state).resolveInner(position, 1); node; node = node.parent) {
+  for (
+    let node: SyntaxNode | null = tree(state).resolveInner(position, 1);
+    node;
+    node = node.parent
+  ) {
     if (node.name === 'FencedCode') return node;
   }
   return null;
@@ -531,29 +659,46 @@ export function setBlockStyle(style: BlockStyle): StateCommand {
         // Leave the code block: drop its fence lines and keep the code.
         const open = state.doc.lineAt(fence.from);
         const close = state.doc.lineAt(fence.to);
-        const changes: ChangeSpec[] = [{ from: open.from, to: Math.min(open.to + 1, state.doc.length) }];
+        const changes: ChangeSpec[] = [
+          { from: open.from, to: Math.min(open.to + 1, state.doc.length) },
+        ];
         // Only a real closing fence goes; an unclosed block keeps its last line.
         const closing = fence.lastChild;
-        if (close.number !== open.number && closing?.name === 'CodeMark' && closing.from >= close.from) {
+        if (
+          close.number !== open.number &&
+          closing?.name === 'CodeMark' &&
+          closing.from >= close.from
+        ) {
           changes.push({ from: Math.max(close.from - 1, open.to), to: close.to });
         }
-        dispatch(state.update({ changes, userEvent: 'input', annotations: isolateHistory.of('full') }));
+        dispatch(
+          state.update({ changes, userEvent: 'input', annotations: isolateHistory.of('full') }),
+        );
         return true;
       }
       const first = lines[0]!;
       const last = lines[lines.length - 1]!;
       const lineBreak = state.lineBreak;
-      const set = state.changes([{ from: first.from, insert: '```' + lineBreak }, { from: last.to, insert: lineBreak + '```' }]);
-      dispatch(state.update({
-        changes: set,
-        // The caret stays at the end of the code, before the closing fence.
-        selection: EditorSelection.cursor(set.mapPos(last.to, -1)),
-        userEvent: 'input', annotations: isolateHistory.of('full'), scrollIntoView: true,
-      }));
+      const set = state.changes([
+        { from: first.from, insert: '```' + lineBreak },
+        { from: last.to, insert: lineBreak + '```' },
+      ]);
+      dispatch(
+        state.update({
+          changes: set,
+          // The caret stays at the end of the code, before the closing fence.
+          selection: EditorSelection.cursor(set.mapPos(last.to, -1)),
+          userEvent: 'input',
+          annotations: isolateHistory.of('full'),
+          scrollIntoView: true,
+        }),
+      );
       return true;
     }
     // Lines of a code block or interactive Styled table are never converted into headings/lists/checklists.
-    const styled = lines.filter((line) => !inCodeBlock(state, line.from) && !isPosInInteractiveTable(state, line.from));
+    const styled = lines.filter(
+      (line) => !inCodeBlock(state, line.from) && !isPosInInteractiveTable(state, line.from),
+    );
     if (!styled.length) {
       return lines.some((line) => isPosInInteractiveTable(state, line.from)) ? false : true;
     }
@@ -567,15 +712,30 @@ export function setBlockStyle(style: BlockStyle): StateCommand {
       const marker = match[2] ?? '';
       const prefix = target === 'numbers' ? `${index + 1}. ` : blockStyles[target].prefix;
       if (marker === prefix) return;
-      changes.push({ from: line.from + indent, to: line.from + indent + marker.length, insert: prefix });
+      changes.push({
+        from: line.from + indent,
+        to: line.from + indent + marker.length,
+        insert: prefix,
+      });
     });
     if (!changes.length) return true;
     const set = state.changes(changes);
     // A bare caret at the start of the line ends up after the new marker.
-    const selection = EditorSelection.create(state.selection.ranges.map((range) => EditorSelection.range(
-      set.mapPos(range.anchor, 1), set.mapPos(range.head, 1),
-    )), state.selection.mainIndex);
-    dispatch(state.update({ changes: set, selection, userEvent: 'input', annotations: isolateHistory.of('full'), scrollIntoView: true }));
+    const selection = EditorSelection.create(
+      state.selection.ranges.map((range) =>
+        EditorSelection.range(set.mapPos(range.anchor, 1), set.mapPos(range.head, 1)),
+      ),
+      state.selection.mainIndex,
+    );
+    dispatch(
+      state.update({
+        changes: set,
+        selection,
+        userEvent: 'input',
+        annotations: isolateHistory.of('full'),
+        scrollIntoView: true,
+      }),
+    );
     return true;
   };
 }

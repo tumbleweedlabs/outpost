@@ -6,8 +6,19 @@ import { editorProfile } from './editor-profile';
 import { completeItemLink, notesAutocompletion } from './item-link-autocomplete';
 import { completeWikilink } from './wikilink-editor';
 import { completeNoteTag } from './tag-autocomplete';
-import { formatSelection, insertLink, setBlockStyle, inlineFormats as formats, type InlineFormat as Format } from './format-commands';
-import { attachmentHostAdapter, canCompleteInMarkdown, completeAttachment, openAttachmentPicker } from './attachment-actions';
+import {
+  formatSelection,
+  insertLink,
+  setBlockStyle,
+  inlineFormats as formats,
+  type InlineFormat as Format,
+} from './format-commands';
+import {
+  attachmentHostAdapter,
+  canCompleteInMarkdown,
+  completeAttachment,
+  openAttachmentPicker,
+} from './attachment-actions';
 import { focusTableCellEffect, interactiveTableEditorEnabled } from './table-editor';
 
 export { formatSelection };
@@ -89,9 +100,10 @@ function createToolbar(view: EditorView) {
 
 export function syncToolbarTabStops(toolbar: HTMLElement) {
   const buttons = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('button:not([hidden])'));
-  const active = buttons.find((button) => !button.disabled && button.tabIndex === 0)
-    ?? buttons.find((button) => !button.disabled)
-    ?? buttons[0];
+  const active =
+    buttons.find((button) => !button.disabled && button.tabIndex === 0) ??
+    buttons.find((button) => !button.disabled) ??
+    buttons[0];
   for (const button of buttons) {
     button.tabIndex = button === active ? 0 : -1;
   }
@@ -99,8 +111,9 @@ export function syncToolbarTabStops(toolbar: HTMLElement) {
 
 export function installToolbarNavigation(toolbar: HTMLElement): () => void {
   const getButtons = () =>
-    Array.from(toolbar.querySelectorAll<HTMLButtonElement>('button:not([hidden])'))
-      .filter((button) => !button.disabled);
+    Array.from(toolbar.querySelectorAll<HTMLButtonElement>('button:not([hidden])')).filter(
+      (button) => !button.disabled,
+    );
 
   syncToolbarTabStops(toolbar);
 
@@ -120,11 +133,20 @@ export function installToolbarNavigation(toolbar: HTMLElement): () => void {
     const rtl = getComputedStyle(toolbar).direction === 'rtl';
     let next: number;
     switch (event.key) {
-      case 'Home': next = 0; break;
-      case 'End': next = buttons.length - 1; break;
-      case 'ArrowRight': next = current + (rtl ? -1 : 1); break;
-      case 'ArrowLeft': next = current + (rtl ? 1 : -1); break;
-      default: return;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = buttons.length - 1;
+        break;
+      case 'ArrowRight':
+        next = current + (rtl ? -1 : 1);
+        break;
+      case 'ArrowLeft':
+        next = current + (rtl ? 1 : -1);
+        break;
+      default:
+        return;
     }
     event.preventDefault();
     buttons[(next + buttons.length) % buttons.length]?.focus();
@@ -141,14 +163,19 @@ export function installToolbarNavigation(toolbar: HTMLElement): () => void {
 function formattingTooltip(state: EditorState): Tooltip | null {
   if (state.facet(editorProfile) === 'mobile') return null;
   const { empty, from, to } = state.selection.main;
-  return empty || state.readOnly ? null : { pos: from, end: to, above: true, create: createToolbar };
+  return empty || state.readOnly
+    ? null
+    : { pos: from, end: to, above: true, create: createToolbar };
 }
 
 const formatting = StateField.define<Tooltip | null>({
   create: formattingTooltip,
   update(tooltip, transaction) {
     if (transaction.effects.some((effect) => effect.is(dismissFormatting))) return null;
-    if (transaction.docChanged || !transaction.startState.selection.eq(transaction.state.selection)) {
+    if (
+      transaction.docChanged ||
+      !transaction.startState.selection.eq(transaction.state.selection)
+    ) {
       return formattingTooltip(transaction.state);
     }
     return tooltip;
@@ -172,19 +199,25 @@ function slashCommand(
       // Keep the inserted block separate from adjoining prose, quotes, and tables.
       const blankBefore = line.number > 1 && doc.line(line.number - 1).text.trim() !== '';
       const blankAfter = line.number < doc.lines && doc.line(line.number + 1).text.trim() !== '';
-      const lines = template.split('\n').map((text, index) => index || blankBefore ? padding + text : text);
+      const lines = template
+        .split('\n')
+        .map((text, index) => (index || blankBefore ? padding + text : text));
       if (blankBefore) lines.unshift('');
       if (blankAfter) lines.push('');
       const insert = Text.of(lines);
       const start = from + (blankBefore ? 1 + indent : 0);
-      const position = (offset: number) => start + offset + (template.slice(0, offset).match(/\n/g)?.length ?? 0) * indent;
+      const position = (offset: number) =>
+        start + offset + (template.slice(0, offset).match(/\n/g)?.length ?? 0) * indent;
       const anchor = position(selection?.from ?? template.length);
       const head = selection?.to === undefined ? anchor : position(selection.to);
-      const focusTable = options?.focusFirstTableCell && view.state.facet(interactiveTableEditorEnabled);
+      const focusTable =
+        options?.focusFirstTableCell && view.state.facet(interactiveTableEditorEnabled);
       view.dispatch({
         changes: { from, to, insert },
         selection: { anchor, head },
-        ...(focusTable ? { effects: focusTableCellEffect.of({ tablePos: start, row: 0, col: 0, caret: 'all' }) } : {}),
+        ...(focusTable
+          ? { effects: focusTableCellEffect.of({ tablePos: start, row: 0, col: 0, caret: 'all' }) }
+          : {}),
         annotations: [pickedCompletion.of(completion), isolateHistory.of('full')],
         userEvent: 'input.complete',
         scrollIntoView: true,
@@ -204,7 +237,12 @@ const slashCommands = [
   slashCommand('Note callout', '> [!note] Note\n> '),
   slashCommand('Danger callout', '> [!danger] Danger\n> '),
   slashCommand('Code block', '```\n\n```', { from: 4 }),
-  slashCommand('Table', '| Column A | Column B |\n| --- | --- |\n|  |  |', { from: 2, to: 10 }, { focusFirstTableCell: true }),
+  slashCommand(
+    'Table',
+    '| Column A | Column B |\n| --- | --- |\n|  |  |',
+    { from: 2, to: 10 },
+    { focusFirstTableCell: true },
+  ),
   slashCommand('Divider', '---'),
 ];
 
@@ -232,33 +270,41 @@ function templateCommand(open: OpenTemplatePicker): Completion {
   };
 }
 
-const completeSlash = (openTemplate?: OpenTemplatePicker): CompletionSource => ({ state, pos }) => {
-  if (!canCompleteInMarkdown(state, pos)) return null;
-  const line = state.doc.lineAt(pos);
-  const text = line.text.replace(/\r$/, '');
-  const match = /^( {0,3})\/[a-z0-9 -]*$/i.exec(text);
-  if (!match || pos !== line.from + text.length) return null;
-  const indent = match[1]!.length;
-  const query = text.slice(indent + 1).toLowerCase();
-  const commands = [...slashCommands];
-  if (openTemplate) commands.push(templateCommand(openTemplate));
-  if (state.facet(attachmentHostAdapter)?.openPicker) commands.push(openAttachmentPicker);
-  const options = commands.filter(({ label }) => label.toLowerCase().includes(query));
-  if (!options.length) return null;
-  return {
-    from: line.from + indent,
-    options,
-    filter: false,
-    getMatch(completion) {
-      const start = completion.label.toLowerCase().indexOf(query);
-      return query ? [start, start + query.length] : [];
-    },
+const completeSlash =
+  (openTemplate?: OpenTemplatePicker): CompletionSource =>
+  ({ state, pos }) => {
+    if (!canCompleteInMarkdown(state, pos)) return null;
+    const line = state.doc.lineAt(pos);
+    const text = line.text.replace(/\r$/, '');
+    const match = /^( {0,3})\/[a-z0-9 -]*$/i.exec(text);
+    if (!match || pos !== line.from + text.length) return null;
+    const indent = match[1]!.length;
+    const query = text.slice(indent + 1).toLowerCase();
+    const commands = [...slashCommands];
+    if (openTemplate) commands.push(templateCommand(openTemplate));
+    if (state.facet(attachmentHostAdapter)?.openPicker) commands.push(openAttachmentPicker);
+    const options = commands.filter(({ label }) => label.toLowerCase().includes(query));
+    if (!options.length) return null;
+    return {
+      from: line.from + indent,
+      options,
+      filter: false,
+      getMatch(completion) {
+        const start = completion.label.toLowerCase().indexOf(query);
+        return query ? [start, start + query.length] : [];
+      },
+    };
   };
-};
 
 export const styledActions = (openTemplate?: OpenTemplatePicker) => [
   formatting,
-  notesAutocompletion([completeSlash(openTemplate), completeAttachment, completeWikilink, completeNoteTag, completeItemLink]),
+  notesAutocompletion([
+    completeSlash(openTemplate),
+    completeAttachment,
+    completeWikilink,
+    completeNoteTag,
+    completeItemLink,
+  ]),
   EditorView.contentAttributes.of({ 'aria-keyshortcuts': 'Alt+F10' }),
   keymap.of([
     {

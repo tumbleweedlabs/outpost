@@ -55,14 +55,17 @@ function lazyPage<T extends Record<string, unknown>, TKey extends keyof T>(
   exportName: TKey,
 ) {
   return lazyRouteComponent(
-    () => importer().then((mod) => {
-      if (!mod) {
-        throw new ChunkLoadError('Reloading after stale chunk');
-      }
-      return mod;
-    }).catch((error) => {
-      throw wrapChunkLoadError(error);
-    }),
+    () =>
+      importer()
+        .then((mod) => {
+          if (!mod) {
+            throw new ChunkLoadError('Reloading after stale chunk');
+          }
+          return mod;
+        })
+        .catch((error) => {
+          throw wrapChunkLoadError(error);
+        }),
     exportName,
   );
 }
@@ -99,17 +102,32 @@ const HostedNotesRoute = hostedAppRoute(() => import('../notes/notes-page'));
 const HostedDriveRoute = hostedAppRoute(() => import('../drive/browser'));
 
 const LazySettingsLayout = lazyPage(() => import('../settings/layout'), 'SettingsLayout');
-const LazyProfileAndAppearance = lazyPage(() => import('../settings/layout'), 'ProfileAndAppearance');
-const LazyUserStorageSettings = lazyPage(() => import('../settings/storage'), 'UserStorageSettings');
+const LazyProfileAndAppearance = lazyPage(
+  () => import('../settings/layout'),
+  'ProfileAndAppearance',
+);
+const LazyUserStorageSettings = lazyPage(
+  () => import('../settings/storage'),
+  'UserStorageSettings',
+);
 const LazyMailSettings = lazyPage(() => import('../settings/mail'), 'MailSettings');
-const LazyMailAccountDetails = lazyPage(() => import('../settings/mail-account-details'), 'MailAccountDetails');
-const LazyNotificationSettings = lazyPage(() => import('../settings/notifications'), 'NotificationSettings');
+const LazyMailAccountDetails = lazyPage(
+  () => import('../settings/mail-account-details'),
+  'MailAccountDetails',
+);
+const LazyNotificationSettings = lazyPage(
+  () => import('../settings/notifications'),
+  'NotificationSettings',
+);
 const LazyDateTimeSettings = lazyPage(() => import('../settings/date-time'), 'DateTimeSettings');
 const LazyNotesSettings = lazyPage(() => import('../settings/notes'), 'NotesSettings');
 const LazyCalendarSettings = lazyPage(() => import('../settings/calendar'), 'CalendarSettings');
 const LazyTasksSettings = lazyPage(() => import('../settings/tasks'), 'TasksSettings');
 const LazySyncDAVSettings = lazyPage(() => import('../settings/sync-dav'), 'SyncDAVSettings');
-const LazySyncConnectionDetails = lazyPage(() => import('../settings/sync-dav'), 'SyncConnectionDetails');
+const LazySyncConnectionDetails = lazyPage(
+  () => import('../settings/sync-dav'),
+  'SyncConnectionDetails',
+);
 const LazySecurity = lazyPage(() => import('../settings/security'), 'Security');
 const LazySecurityActivity = lazyPage(() => import('../settings/activity'), 'SecurityActivity');
 const LazyConnectedApps = lazyPage(() => import('../settings/connected-apps'), 'ConnectedApps');
@@ -122,7 +140,10 @@ const LazySignInSettings = lazyPage(() => import('../admin/general'), 'SignInSet
 const LazyAdminStorageUsage = lazyPage(() => import('../admin/storage-usage'), 'AdminStorageUsage');
 const LazyStorageSettings = lazyPage(() => import('../admin/storage'), 'StorageSettings');
 const LazyOIDC = lazyPage(() => import('../admin/oidc'), 'OIDC');
-const LazyConnectedAccounts = lazyPage(() => import('../admin/connected-accounts'), 'ConnectedAccounts');
+const LazyConnectedAccounts = lazyPage(
+  () => import('../admin/connected-accounts'),
+  'ConnectedAccounts',
+);
 const LazyAdminSystem = lazyPage(() => import('../admin/system'), 'AdminSystem');
 const LazyAdminJobs = lazyPage(() => import('../admin/jobs'), 'AdminJobs');
 const LazyAdminLogs = lazyPage(() => import('../admin/logs'), 'AdminLogs');
@@ -140,7 +161,10 @@ const LazyReset = lazyPage(() => import('../account/auth'), 'Reset');
 const LazyComposeWindow = lazyPage(() => import('../mail/compose/compose-window'), 'ComposeWindow');
 
 const LazyPublicSharePage = lazyPage(() => import('../shares/public'), 'PublicSharePage');
-const LazyPublicShareUnavailable = lazyPage(() => import('../shares/public'), 'PublicShareUnavailable');
+const LazyPublicShareUnavailable = lazyPage(
+  () => import('../shares/public'),
+  'PublicShareUnavailable',
+);
 const LazyOAuthConsent = lazyPage(() => import('../oauth/consent'), 'OAuthConsentPage');
 const LazyUIKit = lazyPage(() => import('../components/ui/kit'), 'UIKit');
 
@@ -161,14 +185,22 @@ function WorkspacePending() {
 }
 
 function SettingsPending() {
-  return <p role="status" className="muted">Loading settings…</p>;
+  return (
+    <p role="status" className="muted">
+      Loading settings…
+    </p>
+  );
 }
 
 const root = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   component: Root,
   pendingComponent: OpeningPending,
   errorComponent: RouteError,
-  notFoundComponent: () => <Standalone title="Page not found"><Link to="/mail">Back to the workspace</Link></Standalone>,
+  notFoundComponent: () => (
+    <Standalone title="Page not found">
+      <Link to="/mail">Back to the workspace</Link>
+    </Standalone>
+  ),
 });
 
 function Root() {
@@ -179,7 +211,11 @@ function Root() {
 function RouteError({ error, reset }: ErrorComponentProps) {
   const router = useRouter();
   const chunkError = isChunkLoadError(error);
-  const reloadInFlight = useSyncExternalStore(subscribeChunkReloadInFlight, isChunkReloadInFlight, () => false);
+  const reloadInFlight = useSyncExternalStore(
+    subscribeChunkReloadInFlight,
+    isChunkReloadInFlight,
+    () => false,
+  );
 
   useEffect(() => {
     if (!chunkError) return;
@@ -213,12 +249,22 @@ function RouteError({ error, reset }: ErrorComponentProps) {
   );
 }
 
-async function requireUser({ context, location }: { context: { queryClient: QueryClient }; location: { href: string } }) {
+async function requireUser({
+  context,
+  location,
+}: {
+  context: { queryClient: QueryClient };
+  location: { href: string };
+}) {
   const user = await context.queryClient.ensureQueryData(profileQuery);
   if (user) return { user };
   const instance = await context.queryClient.ensureQueryData(instanceQuery);
   const next = validateNext(location.href);
-  throw redirect({ to: instance.initialized ? '/login' : '/setup', search: { next }, replace: true });
+  throw redirect({
+    to: instance.initialized ? '/login' : '/setup',
+    search: { next },
+    replace: true,
+  });
 }
 
 const workspace = createRoute({
@@ -232,7 +278,9 @@ const workspace = createRoute({
 const home = createRoute({
   getParentRoute: () => workspace,
   path: '/',
-  beforeLoad: () => { throw redirect({ to: '/mail', replace: true }); },
+  beforeLoad: () => {
+    throw redirect({ to: '/mail', replace: true });
+  },
 });
 
 const mail = createRoute({
@@ -275,7 +323,9 @@ const mailCompose = createRoute({
               }
               const opened = await mod.openMailtoCompose(parsed);
               if (!opened) {
-                showToast({ message: 'Save or close the current draft before opening this email link.' });
+                showToast({
+                  message: 'Save or close the current draft before opening this email link.',
+                });
               }
             } catch (error) {
               if (isChunkLoadError(error) && (isChunkReloadInFlight() || tryChunkReload())) return;
@@ -292,7 +342,9 @@ const mailCompose = createRoute({
         }
       };
       void handle();
-      return () => { cancelled = true; };
+      return () => {
+        cancelled = true;
+      };
     }, [mailto, navigate, searchStr]);
 
     return null;
@@ -347,7 +399,9 @@ const calendarSubscribe = createRoute({
         }
       };
       void handle();
-      return () => { cancelled = true; };
+      return () => {
+        cancelled = true;
+      };
     }, [navigate, searchStr, url]);
 
     return null;
@@ -430,7 +484,11 @@ const appearance = createRoute({
   path: '/',
   pendingComponent: SettingsPending,
   component: withPreload(function AppearanceRoute() {
-    return <LoadingSettings><LazyProfileAndAppearance user={appearance.useRouteContext().user} /></LoadingSettings>;
+    return (
+      <LoadingSettings>
+        <LazyProfileAndAppearance user={appearance.useRouteContext().user} />
+      </LoadingSettings>
+    );
   }, LazyProfileAndAppearance),
 });
 
@@ -439,7 +497,11 @@ const profileSettings = createRoute({
   path: '/profile',
   pendingComponent: SettingsPending,
   component: withPreload(function ProfileSettingsRoute() {
-    return <LoadingSettings><LazyProfileAndAppearance user={profileSettings.useRouteContext().user} /></LoadingSettings>;
+    return (
+      <LoadingSettings>
+        <LazyProfileAndAppearance user={profileSettings.useRouteContext().user} />
+      </LoadingSettings>
+    );
   }, LazyProfileAndAppearance),
 });
 
@@ -467,7 +529,10 @@ const mailAccountSettings = createRoute({
   pendingComponent: SettingsPending,
   component: withPreload(function MailAccountSettingsRoute() {
     return (
-      <LazyMailAccountDetails userID={mailAccountSettings.useRouteContext().user.id} accountID={mailAccountSettings.useParams().accountId} />
+      <LazyMailAccountDetails
+        userID={mailAccountSettings.useRouteContext().user.id}
+        accountID={mailAccountSettings.useParams().accountId}
+      />
     );
   }, LazyMailAccountDetails),
 });
@@ -513,7 +578,12 @@ const calendarSettings = createRoute({
     const hash = location.hash.replace(/^#/, '');
     const targetHash = calendarDateTimeAnchorRedirects[hash];
     if (targetHash) {
-      throw redirect({ to: '/settings/date-time', search: location.search, hash: targetHash, replace: true });
+      throw redirect({
+        to: '/settings/date-time',
+        search: location.search,
+        hash: targetHash,
+        replace: true,
+      });
     }
   },
   pendingComponent: SettingsPending,
@@ -545,7 +615,12 @@ const syncDAVRedirect = createRoute({
   getParentRoute: () => settings,
   path: '/sync-dav',
   beforeLoad: ({ location }) => {
-    throw redirect({ to: '/settings/calendar-contacts', search: location.search, hash: location.hash, replace: true });
+    throw redirect({
+      to: '/settings/calendar-contacts',
+      search: location.search,
+      hash: location.hash,
+      replace: true,
+    });
   },
 });
 
@@ -565,7 +640,10 @@ const syncConnection = createRoute({
   pendingComponent: SettingsPending,
   component: withPreload(function SyncConnectionRoute() {
     return (
-      <LazySyncConnectionDetails userID={syncConnection.useRouteContext().user.id} connectionID={syncConnection.useParams().connectionId} />
+      <LazySyncConnectionDetails
+        userID={syncConnection.useRouteContext().user.id}
+        connectionID={syncConnection.useParams().connectionId}
+      />
     );
   }, LazySyncConnectionDetails),
 });
@@ -575,7 +653,12 @@ const security = createRoute({
   path: '/security',
   beforeLoad: ({ location }) => {
     if (location.hash.replace(/^#/, '') === 'app-passwords') {
-      throw redirect({ to: '/settings/connected-apps', search: location.search, hash: 'app-passwords', replace: true });
+      throw redirect({
+        to: '/settings/connected-apps',
+        search: location.search,
+        hash: 'app-passwords',
+        replace: true,
+      });
     }
   },
   pendingComponent: SettingsPending,
@@ -617,7 +700,11 @@ const shortcutSettings = createRoute({
   path: '/shortcuts',
   pendingComponent: SettingsPending,
   component: withPreload(function ShortcutSettingsRoute() {
-    return <LoadingSettings><LazyShortcutSettings userID={shortcutSettings.useRouteContext().user.id} /></LoadingSettings>;
+    return (
+      <LoadingSettings>
+        <LazyShortcutSettings userID={shortcutSettings.useRouteContext().user.id} />
+      </LoadingSettings>
+    );
   }, LazyShortcutSettings),
 });
 
@@ -656,25 +743,36 @@ const adminUser = createRoute({
   path: '/users/$userId',
   pendingComponent: SettingsPending,
   component: withPreload(function AdminUserRoute() {
-    return <LazyUsers userID={adminUser.useRouteContext().user.id} openUserID={adminUser.useParams().userId} />;
+    return (
+      <LazyUsers
+        userID={adminUser.useRouteContext().user.id}
+        openUserID={adminUser.useParams().userId}
+      />
+    );
   }, LazyUsers),
 });
 
 // Addresses from before Admin had grouped sections.
-const adminRedirectRoutes = Object.entries(adminRedirects).map(([from, to]) => createRoute({
-  getParentRoute: () => admin,
-  path: from.slice('/admin'.length),
-  beforeLoad: ({ location }) => {
-    throw redirect({ to, search: location.search, hash: location.hash, replace: true });
-  },
-}));
+const adminRedirectRoutes = Object.entries(adminRedirects).map(([from, to]) =>
+  createRoute({
+    getParentRoute: () => admin,
+    path: from.slice('/admin'.length),
+    beforeLoad: ({ location }) => {
+      throw redirect({ to, search: location.search, hash: location.hash, replace: true });
+    },
+  }),
+);
 
 const adminGeneral = createRoute({
   getParentRoute: () => admin,
   path: '/general',
   pendingComponent: SettingsPending,
   component: withPreload(function AdminGeneralRoute() {
-    return <LoadingSettings><LazyGeneral userID={adminGeneral.useRouteContext().user.id} /></LoadingSettings>;
+    return (
+      <LoadingSettings>
+        <LazyGeneral userID={adminGeneral.useRouteContext().user.id} />
+      </LoadingSettings>
+    );
   }, LazyGeneral),
 });
 
@@ -682,30 +780,40 @@ const adminStorage = createRoute({
   getParentRoute: () => admin,
   path: '/storage',
   pendingComponent: SettingsPending,
-  component: withPreload(function AdminStorageRoute() {
-    const { user } = adminStorage.useRouteContext();
-    return (
-      <>
-        <LazyAdminStorageUsage userID={user.id} />
-        <LoadingSettings><LazyStorageSettings userID={user.id} /></LoadingSettings>
-      </>
-    );
-  }, LazyAdminStorageUsage, LazyStorageSettings),
+  component: withPreload(
+    function AdminStorageRoute() {
+      const { user } = adminStorage.useRouteContext();
+      return (
+        <>
+          <LazyAdminStorageUsage userID={user.id} />
+          <LoadingSettings>
+            <LazyStorageSettings userID={user.id} />
+          </LoadingSettings>
+        </>
+      );
+    },
+    LazyAdminStorageUsage,
+    LazyStorageSettings,
+  ),
 });
 
 const adminSignIn = createRoute({
   getParentRoute: () => admin,
   path: '/sign-in',
   pendingComponent: SettingsPending,
-  component: withPreload(function AdminSignInRoute() {
-    const { user } = adminSignIn.useRouteContext();
-    return (
-      <LoadingSettings>
-        <LazySignInSettings userID={user.id} />
-        <LazyOIDC userID={user.id} />
-      </LoadingSettings>
-    );
-  }, LazySignInSettings, LazyOIDC),
+  component: withPreload(
+    function AdminSignInRoute() {
+      const { user } = adminSignIn.useRouteContext();
+      return (
+        <LoadingSettings>
+          <LazySignInSettings userID={user.id} />
+          <LazyOIDC userID={user.id} />
+        </LoadingSettings>
+      );
+    },
+    LazySignInSettings,
+    LazyOIDC,
+  ),
 });
 
 const adminConnectedAccounts = createRoute({
@@ -713,7 +821,11 @@ const adminConnectedAccounts = createRoute({
   path: '/connected-accounts',
   pendingComponent: SettingsPending,
   component: withPreload(function AdminConnectedAccountsRoute() {
-    return <LoadingSettings><LazyConnectedAccounts userID={adminConnectedAccounts.useRouteContext().user.id} /></LoadingSettings>;
+    return (
+      <LoadingSettings>
+        <LazyConnectedAccounts userID={adminConnectedAccounts.useRouteContext().user.id} />
+      </LoadingSettings>
+    );
   }, LazyConnectedAccounts),
 });
 
@@ -766,7 +878,11 @@ const adminEmail = createRoute({
   pendingComponent: SettingsPending,
   component: withPreload(function AdminEmailRoute() {
     const { user } = adminEmail.useRouteContext();
-    return <LoadingSettings><LazyAdminSMTP userID={user.id} adminEmail={user.email} /></LoadingSettings>;
+    return (
+      <LoadingSettings>
+        <LazyAdminSMTP userID={user.id} adminEmail={user.email} />
+      </LoadingSettings>
+    );
   }, LazyAdminSMTP),
 });
 
@@ -775,11 +891,17 @@ const adminAI = createRoute({
   path: '/ai',
   pendingComponent: SettingsPending,
   component: withPreload(function AdminAIRoute() {
-    return <LoadingSettings><LazyAdminAI userID={adminAI.useRouteContext().user.id} /></LoadingSettings>;
+    return (
+      <LoadingSettings>
+        <LazyAdminAI userID={adminAI.useRouteContext().user.id} />
+      </LoadingSettings>
+    );
   }, LazyAdminAI),
 });
 
-const validateAuthSearch = (search: Record<string, unknown>) => ({ next: validateNext(search.next) });
+const validateAuthSearch = (search: Record<string, unknown>) => ({
+  next: validateNext(search.next),
+});
 
 async function loadFreshInstanceMeta({ context }: { context: { queryClient: QueryClient } }) {
   return context.queryClient.fetchQuery({ ...instanceQuery, staleTime: 0 });
@@ -841,7 +963,10 @@ const composeWindow = createRoute({
   pendingComponent: OpeningDraftPending,
   component: withPreload(function ComposeWindowRoute() {
     return (
-      <LazyComposeWindow userID={composeWindow.useRouteContext().user.id} draftID={composeWindow.useParams().draftId} />
+      <LazyComposeWindow
+        userID={composeWindow.useRouteContext().user.id}
+        draftID={composeWindow.useParams().draftId}
+      />
     );
   }, LazyComposeWindow),
 });
@@ -868,22 +993,27 @@ const invite = createRoute({
   }, LazyRegister),
 });
 
-const resetRoutes = (['password', 'totp'] as const).map((kind) => createRoute({
-  getParentRoute: () => root,
-  path: kind === 'password' ? '/reset/password' : '/reset/totp',
-  beforeLoad: loadFreshInstanceMeta,
-  pendingComponent: OpeningPending,
-  component: withPreload(function ResetRoute() {
-    const token = accountLinkToken(useLocation({ select: (location) => location.hash }));
-    return <LazyReset key={kind + token} kind={kind} token={token} />;
-  }, LazyReset),
-}));
+const resetRoutes = (['password', 'totp'] as const).map((kind) =>
+  createRoute({
+    getParentRoute: () => root,
+    path: kind === 'password' ? '/reset/password' : '/reset/totp',
+    beforeLoad: loadFreshInstanceMeta,
+    pendingComponent: OpeningPending,
+    component: withPreload(function ResetRoute() {
+      const token = accountLinkToken(useLocation({ select: (location) => location.hash }));
+      return <LazyReset key={kind + token} kind={kind} token={token} />;
+    }, LazyReset),
+  }),
+);
 
 const oauthConsent = createRoute({
   getParentRoute: () => root,
   path: '/oauth/consent',
   validateSearch: (search: Record<string, unknown>): { approval?: string } => ({
-    approval: typeof search.approval === 'string' && search.approval.trim() !== '' ? search.approval : undefined,
+    approval:
+      typeof search.approval === 'string' && search.approval.trim() !== ''
+        ? search.approval
+        : undefined,
   }),
   beforeLoad: requireUser,
   pendingComponent: OpeningPending,
@@ -934,12 +1064,64 @@ const uiKitSection = createRoute({
 
 const routeTree = root.addChildren([
   workspace.addChildren([
-    home, mail, mailCompose, drive, calendar, calendarSubscribe, contacts, tasks.addChildren([tasksIndex, taskDetail]), notes.addChildren([notesIndex, noteDetail]),
-    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, dateTimeSettings, calendarSettings, tasksSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, connectedApps, shortcutSettings]),
+    home,
+    mail,
+    mailCompose,
+    drive,
+    calendar,
+    calendarSubscribe,
+    contacts,
+    tasks.addChildren([tasksIndex, taskDetail]),
+    notes.addChildren([notesIndex, noteDetail]),
+    settings.addChildren([
+      appearance,
+      profileSettings,
+      storageSettings,
+      mailSettings,
+      mailAccountSettings,
+      dateTimeSettings,
+      calendarSettings,
+      tasksSettings,
+      notesSettings,
+      notificationSettings,
+      syncDAVRedirect,
+      syncDAV,
+      syncConnection,
+      security,
+      securityActivity,
+      connectedApps,
+      shortcutSettings,
+    ]),
     uiKit.addChildren([uiKitSection]),
-    admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminConnectedAccounts, adminStorage, adminEmail, adminAI]),
+    admin.addChildren([
+      adminIndex,
+      adminUsers,
+      adminUser,
+      ...adminRedirectRoutes,
+      adminSystem,
+      adminJobs,
+      adminLogs,
+      adminAudit,
+      adminBackups,
+      adminGeneral,
+      adminSignIn,
+      adminConnectedAccounts,
+      adminStorage,
+      adminEmail,
+      adminAI,
+    ]),
   ]),
-  composeWindow, oauthConsent, login, setup, forgotPassword, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
+  composeWindow,
+  oauthConsent,
+  login,
+  setup,
+  forgotPassword,
+  registration,
+  invite,
+  ...resetRoutes,
+  publicShareIndex,
+  publicShare,
+  publicShareCatchAll,
 ]);
 
 export const router = createRouter({

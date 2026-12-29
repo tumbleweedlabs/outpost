@@ -13,7 +13,13 @@ import './mail-plain-text.css';
  * the account start in plain text; each message can still switch. It saves
  * as soon as it changes.
  */
-export function MailPlainTextDefault({ userID, account }: { userID: string; account: MailAccount }) {
+export function MailPlainTextDefault({
+  userID,
+  account,
+}: {
+  userID: string;
+  account: MailAccount;
+}) {
   const client = useQueryClient();
   const action = useAction();
   // The switch shows the new position while it saves, then the saved one.
@@ -41,10 +47,12 @@ export function MailPlainTextDefault({ userID, account }: { userID: string; acco
     <div className="mail-plain-text-default">
       <SwitchRow
         label="Write new messages in plain text"
-        description={<>
-          Messages from this account start without formatting or images and are sent as plain text. You can still switch
-          each message in the composer.
-        </>}
+        description={
+          <>
+            Messages from this account start without formatting or images and are sent as plain
+            text. You can still switch each message in the composer.
+          </>
+        }
         checked={saving ?? account.plain_text_default}
         busy={action.pending}
         onChange={save}

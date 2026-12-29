@@ -174,12 +174,12 @@ export function createNoteSessionRegistry(
       preservedHidden.delete(entry.key);
     }
     if (
-      !snap.doc
-      || snap.loading !== 'ready'
-      || snap.problem
-      || entry.session.dirty()
-      || entry.session.pending()
-      || snap.draftContent.length > MAX_WARM_DOC_CHARS
+      !snap.doc ||
+      snap.loading !== 'ready' ||
+      snap.problem ||
+      entry.session.dirty() ||
+      entry.session.pending() ||
+      snap.draftContent.length > MAX_WARM_DOC_CHARS
     ) {
       warm.delete(entry.key);
       return;
@@ -287,7 +287,10 @@ export function createNoteSessionRegistry(
     return warm.get(key);
   }
 
-  function retain(entry: SharedNoteSessionEntry, consumer: NoteSessionConsumer = {}): NoteSessionLease {
+  function retain(
+    entry: SharedNoteSessionEntry,
+    consumer: NoteSessionConsumer = {},
+  ): NoteSessionLease {
     const internal = entry as InternalEntry;
     if (staging.get(internal.key) === internal) {
       staging.delete(internal.key);
@@ -364,7 +367,8 @@ export function createNoteSessionRegistry(
 
         if (canFlush) {
           const myDrainToken = ++internal.drainToken;
-          void internal.session.flushSave()
+          void internal.session
+            .flushSave()
             .catch(() => undefined)
             .finally(() => {
               if (internal.refCount === 0 && internal.drainToken === myDrainToken) {
@@ -387,7 +391,11 @@ export function createNoteSessionRegistry(
     };
   }
 
-  function acquire(userID: string, itemID: string, consumer?: NoteSessionConsumer): NoteSessionLease {
+  function acquire(
+    userID: string,
+    itemID: string,
+    consumer?: NoteSessionConsumer,
+  ): NoteSessionLease {
     return retain(getOrCreate(userID, itemID), consumer);
   }
 

@@ -36,10 +36,20 @@ function resolveSearch<TSearch extends object>(
 describe('Pillar search adapter registry & focus-first-result', () => {
   it('exposes all six Pillars with single-source validators, Rail chip order, and Tasks last in default results', () => {
     expect(pillarSearchAdapters.map((a) => a.pillar)).toEqual([
-      'mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes',
+      'mail',
+      'calendar',
+      'contacts',
+      'tasks',
+      'drive',
+      'notes',
     ]);
     expect(pillarResultGroupOrder).toEqual([
-      'mail', 'notes', 'drive', 'contacts', 'calendar', 'tasks',
+      'mail',
+      'notes',
+      'drive',
+      'contacts',
+      'calendar',
+      'tasks',
     ]);
     expect(getPillarSearchAdapter('mail').validateSearch).toBe(validateMailSearch);
     expect(getPillarSearchAdapter('drive').validateSearch).toBe(validateDriveSearch);
@@ -49,11 +59,17 @@ describe('Pillar search adapter registry & focus-first-result', () => {
     expect(getPillarSearchAdapter('tasks')).toBe(tasksSearchAdapter);
 
     expect(enabledSearchPillars(undefined)).toEqual(['tasks']);
-    expect(enabledSearchPillars({ features: { calendar: false, contacts: false } })).toEqual(['tasks']);
-    expect(enabledSearchPillars({ features: { drive: true, calendar: false, contacts: false } })).toEqual(['tasks', 'drive', 'notes']);
-    expect(enabledSearchPillars({
-      features: { mail: true, drive: true, contacts: true, calendar: true },
-    })).toEqual(['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes']);
+    expect(enabledSearchPillars({ features: { calendar: false, contacts: false } })).toEqual([
+      'tasks',
+    ]);
+    expect(
+      enabledSearchPillars({ features: { drive: true, calendar: false, contacts: false } }),
+    ).toEqual(['tasks', 'drive', 'notes']);
+    expect(
+      enabledSearchPillars({
+        features: { mail: true, drive: true, contacts: true, calendar: true },
+      }),
+    ).toEqual(['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes']);
   });
 
   it('registers and invokes focusFirstResult callbacks with identity-guarded cleanup', () => {
@@ -91,11 +107,13 @@ describe('mailSearchAdapter', () => {
   it('validates search params, exposes full query text, and detects filter-only results', () => {
     expect(mailSearchAdapter.label).toBe('Mail');
     expect(mailSearchAdapter.formatError(new Error('boom'))).toBe('Could not search Mail.');
-    expect(mailSearchAdapter.validateSearch({
-      q: 'permit is:unread',
-      message: 'msg_12345678-1234-1234-1234-1234567890ab',
-      view: 'message',
-    })).toEqual({
+    expect(
+      mailSearchAdapter.validateSearch({
+        q: 'permit is:unread',
+        message: 'msg_12345678-1234-1234-1234-1234567890ab',
+        view: 'message',
+      }),
+    ).toEqual({
       q: 'permit is:unread',
       message: 'msg_12345678-1234-1234-1234-1234567890ab',
       view: 'message',
@@ -107,8 +125,12 @@ describe('mailSearchAdapter', () => {
     });
 
     expect(mailSearchAdapter.extractQuery({ q: 'permit is:unread' })).toBe('permit is:unread');
-    expect(mailSearchAdapter.extractQuery({ q: 'is:unread has:attachment' })).toBe('is:unread has:attachment');
-    expect(mailSearchAdapter.extractQuery({ q: 'is:unread has:attachments' })).toBe('is:unread has:attachments');
+    expect(mailSearchAdapter.extractQuery({ q: 'is:unread has:attachment' })).toBe(
+      'is:unread has:attachment',
+    );
+    expect(mailSearchAdapter.extractQuery({ q: 'is:unread has:attachments' })).toBe(
+      'is:unread has:attachments',
+    );
     expect(mailSearchAdapter.isResultsOpen({ q: 'is:unread' })).toBe(true);
     expect(mailSearchAdapter.isResultsOpen({ q: '   ' })).toBe(false);
     expect(mailSearchAdapter.isResultsOpen({})).toBe(false);
@@ -154,7 +176,9 @@ describe('mailSearchAdapter', () => {
     const clearNav = mailSearchAdapter.buildClearNavigation({
       currentSearch: { q: 'invoice is:flagged in:anywhere' },
     });
-    expect(resolveSearch(clearNav, { q: 'invoice is:flagged in:anywhere', view: 'mailboxes' })).toEqual({
+    expect(
+      resolveSearch(clearNav, { q: 'invoice is:flagged in:anywhere', view: 'mailboxes' }),
+    ).toEqual({
       q: undefined,
       message: undefined,
       view: 'mailboxes',
@@ -166,68 +190,74 @@ describe('mailSearchAdapter', () => {
     const navigate = vi.fn();
     const adapter = createMailSearchAdapter({ openDraft });
 
-    const entries = adapter.mapHits([
+    const entries = adapter.mapHits(
+      [
+        {
+          id: 'msg_1',
+          account_id: 'acc_1',
+          etag: 'e1',
+          folder_id: 'fld_1',
+          folder_name: 'Inbox',
+          folder_role: 'inbox',
+          from: { name: 'Samira Chen', address: 'samira@example.test' },
+          has_attachments: false,
+          has_html: false,
+          is_answered: false,
+          is_draft: false,
+          is_flagged: false,
+          is_pinned: false,
+          is_read: false,
+          received_at: '2026-12-01T10:00:00Z',
+          size_bytes: 512,
+          snippet: '',
+          sort_at: '2026-12-01T10:00:00Z',
+          subject: 'Beacon invoice',
+          subject_highlight: { text: 'Beacon invoice', spans: [{ start: 0, end: 6 }] },
+          thread_id: 'thr_1',
+          to: null,
+          uid: 1,
+        },
+        {
+          id: 'drf_42',
+          account_id: 'acc_1',
+          etag: 'e2',
+          folder_id: 'fld_2',
+          folder_name: 'Drafts',
+          folder_role: 'drafts',
+          has_attachments: false,
+          has_html: false,
+          is_answered: false,
+          is_draft: true,
+          is_flagged: false,
+          is_pinned: false,
+          is_read: true,
+          received_at: '2026-12-01T11:00:00Z',
+          size_bytes: 256,
+          snippet: '',
+          sort_at: '2026-12-01T11:00:00Z',
+          subject: '',
+          subject_highlight: { text: '', spans: [] },
+          thread_id: 'thr_2',
+          to: null,
+          uid: 2,
+        },
+      ],
       {
-        id: 'msg_1',
-        account_id: 'acc_1',
-        etag: 'e1',
-        folder_id: 'fld_1',
-        folder_name: 'Inbox',
-        folder_role: 'inbox',
-        from: { name: 'Samira Chen', address: 'samira@example.test' },
-        has_attachments: false,
-        has_html: false,
-        is_answered: false,
-        is_draft: false,
-        is_flagged: false,
-        is_pinned: false,
-        is_read: false,
-        received_at: '2026-12-01T10:00:00Z',
-        size_bytes: 512,
-        snippet: '',
-        sort_at: '2026-12-01T10:00:00Z',
-        subject: 'Beacon invoice',
-        subject_highlight: { text: 'Beacon invoice', spans: [{ start: 0, end: 6 }] },
-        thread_id: 'thr_1',
-        to: null,
-        uid: 1,
+        query: 'beacon',
+        limit: 5,
+        browserTimezone: 'UTC',
+        navigate,
       },
-      {
-        id: 'drf_42',
-        account_id: 'acc_1',
-        etag: 'e2',
-        folder_id: 'fld_2',
-        folder_name: 'Drafts',
-        folder_role: 'drafts',
-        has_attachments: false,
-        has_html: false,
-        is_answered: false,
-        is_draft: true,
-        is_flagged: false,
-        is_pinned: false,
-        is_read: true,
-        received_at: '2026-12-01T11:00:00Z',
-        size_bytes: 256,
-        snippet: '',
-        sort_at: '2026-12-01T11:00:00Z',
-        subject: '',
-        subject_highlight: { text: '', spans: [] },
-        thread_id: 'thr_2',
-        to: null,
-        uid: 2,
-      },
-    ], {
-      query: 'beacon',
-      limit: 5,
-      browserTimezone: 'UTC',
-      navigate,
-    });
+    );
 
     expect(entries).toHaveLength(2);
     expect(entries[0]!.label).toBe('Beacon invoice');
     expect(entries[0]!.path).toBe('Samira Chen · Inbox');
     entries[0]!.run();
-    expect(navigate).toHaveBeenLastCalledWith({ to: '/mail', search: { q: 'beacon', message: 'msg_1' } });
+    expect(navigate).toHaveBeenLastCalledWith({
+      to: '/mail',
+      search: { q: 'beacon', message: 'msg_1' },
+    });
 
     expect(entries[1]!.label).toBe('(No subject)');
     entries[1]!.run();
@@ -238,16 +268,18 @@ describe('mailSearchAdapter', () => {
 
 describe('driveSearchAdapter', () => {
   it('validates Drive URL params as single source of truth and ignores file/preview overlays', () => {
-    expect(validateDriveSearch({
-      folder: 'fld_1',
-      view: 'recent',
-      select: 'itm_1',
-      q: 'beacon',
-      type: 'pdf',
-      scope: 'folder',
-      hidden: 'true',
-      sort: 'newest',
-    })).toEqual({
+    expect(
+      validateDriveSearch({
+        folder: 'fld_1',
+        view: 'recent',
+        select: 'itm_1',
+        q: 'beacon',
+        type: 'pdf',
+        scope: 'folder',
+        hidden: 'true',
+        sort: 'newest',
+      }),
+    ).toEqual({
       folder: 'fld_1',
       select: 'itm_1',
       q: 'beacon',
@@ -258,12 +290,16 @@ describe('driveSearchAdapter', () => {
     });
 
     // `file` short-circuits and drops search/view/hidden params.
-    expect(validateDriveSearch({ folder: 'fld_1', file: 'itm_1', q: 'beacon', hidden: true })).toEqual({
+    expect(
+      validateDriveSearch({ folder: 'fld_1', file: 'itm_1', q: 'beacon', hidden: true }),
+    ).toEqual({
       folder: 'fld_1',
       file: 'itm_1',
     });
     // `preview` keeps `folder` and `hidden`, drops `q` and `view`.
-    expect(validateDriveSearch({ folder: 'fld_1', preview: 'itm_2', hidden: true, q: 'beacon' })).toEqual({
+    expect(
+      validateDriveSearch({ folder: 'fld_1', preview: 'itm_2', hidden: true, q: 'beacon' }),
+    ).toEqual({
       folder: 'fld_1',
       hidden: true,
       preview: 'itm_2',
@@ -291,9 +327,16 @@ describe('driveSearchAdapter', () => {
       replace: true,
       currentSearch: {},
     });
-    expect(resolveSearch(samePlan.navigation, {
-      folder: 'fld_1', tags: ['project'], type: 'pdf', scope: 'folder', hidden: true, sort: 'name',
-    })).toEqual({
+    expect(
+      resolveSearch(samePlan.navigation, {
+        folder: 'fld_1',
+        tags: ['project'],
+        type: 'pdf',
+        scope: 'folder',
+        hidden: true,
+        sort: 'name',
+      }),
+    ).toEqual({
       folder: 'fld_1',
       view: undefined,
       tags: ['project'],
@@ -304,9 +347,13 @@ describe('driveSearchAdapter', () => {
       q: 'beacon',
     });
     // Hidden flag belonging to a preview overlay is not carried into search.
-    expect(resolveSearch(samePlan.navigation, {
-      folder: 'fld_1', preview: 'itm_1', hidden: true,
-    })).toEqual({
+    expect(
+      resolveSearch(samePlan.navigation, {
+        folder: 'fld_1',
+        preview: 'itm_1',
+        hidden: true,
+      }),
+    ).toEqual({
       folder: 'fld_1',
       view: undefined,
       type: undefined,
@@ -317,9 +364,15 @@ describe('driveSearchAdapter', () => {
     });
 
     const clearNav = driveSearchAdapter.buildClearNavigation({ currentSearch: {} });
-    expect(resolveSearch(clearNav, {
-      folder: 'fld_1', q: 'beacon', type: 'pdf', hidden: true, sort: 'name',
-    })).toEqual({ folder: 'fld_1', view: undefined });
+    expect(
+      resolveSearch(clearNav, {
+        folder: 'fld_1',
+        q: 'beacon',
+        type: 'pdf',
+        hidden: true,
+        sort: 'name',
+      }),
+    ).toEqual({ folder: 'fld_1', view: undefined });
   });
 
   it('doubles limit with Notes, deduplicates Note IDs, detects noteFolders supplemental query, and routes hits', () => {
@@ -345,16 +398,70 @@ describe('driveSearchAdapter', () => {
       starred: false,
     };
     const hits = [
-      { ...baseHit, id: 'note_dup', kind: 'file' as const, name: 'Dup.md', path: 'Notes/Dup.md', name_highlight: { text: 'Dup.md', spans: [] } },
-      { ...baseHit, id: 'md_in_notes', kind: 'file' as const, name: 'Guide.md', path: 'Notes/Guide.md', name_highlight: { text: 'Guide.md', spans: [] }, tags: ['project', 'docs'] },
-      { ...baseHit, id: 'md_outside', kind: 'file' as const, name: 'Readme.md', path: 'Docs/Readme.md', parent_id: 'fld_docs', name_highlight: { text: 'Readme.md', spans: [] }, tags: [] },
-      { ...baseHit, id: 'fld_sub', kind: 'folder' as const, name: 'Reports', path: 'Files/Reports', name_highlight: { text: 'Reports', spans: [] } },
-      { ...baseHit, id: 'trashed_1', kind: 'file' as const, in_trash: true, name: 'Old.pdf', path: 'Old.pdf', name_highlight: { text: 'Old.pdf', spans: [] } },
-      { ...baseHit, id: 'hidden_1', kind: 'file' as const, hidden: true, name: '.env', path: 'Files/.env', parent_id: 'fld_files', name_highlight: { text: '.env', spans: [] } },
+      {
+        ...baseHit,
+        id: 'note_dup',
+        kind: 'file' as const,
+        name: 'Dup.md',
+        path: 'Notes/Dup.md',
+        name_highlight: { text: 'Dup.md', spans: [] },
+      },
+      {
+        ...baseHit,
+        id: 'md_in_notes',
+        kind: 'file' as const,
+        name: 'Guide.md',
+        path: 'Notes/Guide.md',
+        name_highlight: { text: 'Guide.md', spans: [] },
+        tags: ['project', 'docs'],
+      },
+      {
+        ...baseHit,
+        id: 'md_outside',
+        kind: 'file' as const,
+        name: 'Readme.md',
+        path: 'Docs/Readme.md',
+        parent_id: 'fld_docs',
+        name_highlight: { text: 'Readme.md', spans: [] },
+        tags: [],
+      },
+      {
+        ...baseHit,
+        id: 'fld_sub',
+        kind: 'folder' as const,
+        name: 'Reports',
+        path: 'Files/Reports',
+        name_highlight: { text: 'Reports', spans: [] },
+      },
+      {
+        ...baseHit,
+        id: 'trashed_1',
+        kind: 'file' as const,
+        in_trash: true,
+        name: 'Old.pdf',
+        path: 'Old.pdf',
+        name_highlight: { text: 'Old.pdf', spans: [] },
+      },
+      {
+        ...baseHit,
+        id: 'hidden_1',
+        kind: 'file' as const,
+        hidden: true,
+        name: '.env',
+        path: 'Files/.env',
+        parent_id: 'fld_files',
+        name_highlight: { text: '.env', spans: [] },
+      },
     ];
 
-    expect(adapter.supplementalQuery?.({ userID: 'usr_1', hits: [hits[3]!, hits[4]!, hits[5]!] })).toBeNull();
-    expect(adapter.supplementalQuery?.({ userID: 'usr_1', hits })?.queryKey).toEqual(['notes', 'usr_1', 'folders']);
+    expect(
+      adapter.supplementalQuery?.({ userID: 'usr_1', hits: [hits[3]!, hits[4]!, hits[5]!] }),
+    ).toBeNull();
+    expect(adapter.supplementalQuery?.({ userID: 'usr_1', hits })?.queryKey).toEqual([
+      'notes',
+      'usr_1',
+      'folders',
+    ]);
 
     const navigate = vi.fn();
     const entries = adapter.mapHits(hits, {
@@ -381,15 +488,28 @@ describe('driveSearchAdapter', () => {
     expect(entries[1]!.tags).toBeUndefined();
 
     entries[0]!.run();
-    expect(navigate).toHaveBeenLastCalledWith({ to: '/notes/$noteId', params: { noteId: 'md_in_notes' }, search: {} });
+    expect(navigate).toHaveBeenLastCalledWith({
+      to: '/notes/$noteId',
+      params: { noteId: 'md_in_notes' },
+      search: {},
+    });
     entries[1]!.run();
-    expect(navigate).toHaveBeenLastCalledWith({ to: '/drive', search: { folder: 'fld_docs', file: 'md_outside' } });
+    expect(navigate).toHaveBeenLastCalledWith({
+      to: '/drive',
+      search: { folder: 'fld_docs', file: 'md_outside' },
+    });
     entries[2]!.run();
     expect(navigate).toHaveBeenLastCalledWith({ to: '/drive', search: { folder: 'fld_sub' } });
     entries[3]!.run();
-    expect(navigate).toHaveBeenLastCalledWith({ to: '/drive', search: { view: 'trash', q: 'guide' } });
+    expect(navigate).toHaveBeenLastCalledWith({
+      to: '/drive',
+      search: { view: 'trash', q: 'guide' },
+    });
     entries[4]!.run();
-    expect(navigate).toHaveBeenLastCalledWith({ to: '/drive', search: { folder: 'fld_files', preview: 'hidden_1', hidden: true } });
+    expect(navigate).toHaveBeenLastCalledWith({
+      to: '/drive',
+      search: { folder: 'fld_files', preview: 'hidden_1', hidden: true },
+    });
 
     // Even when every raw hit was deduped into Notes, Drive keeps See all available.
     expect(adapter.hasMatchesForSeeAll?.([hits[0]!], [])).toBe(true);
@@ -441,7 +561,9 @@ describe('notesSearchAdapter', () => {
       routeParams: { noteId: 'itm_9' },
     });
     expect(clearNav.to).toBe('/notes/$noteId');
-    expect(resolveSearch(clearNav, { q: 'zebra', tag: 'alpha', in: 'fld_1' })).toEqual({ in: 'fld_1' });
+    expect(resolveSearch(clearNav, { q: 'zebra', tag: 'alpha', in: 'fld_1' })).toEqual({
+      in: 'fld_1',
+    });
   });
 
   it('maps hits, formats indexing errors, and delegates focusFirstResult', () => {
@@ -449,29 +571,42 @@ describe('notesSearchAdapter', () => {
     const adapter = createNotesSearchAdapter({ focusFirstResult: focus });
     const navigate = vi.fn();
 
-    const entries = adapter.mapHits([{
-      id: 'itm_note_1',
-      note_folder_id: 'fld_1',
-      path: 'Notes/Roadmap.md',
-      path_highlight: { text: 'Notes/Roadmap.md', spans: [] },
-      title: 'Roadmap',
-      title_highlight: { text: 'Roadmap', spans: [{ start: 0, end: 4 }] },
-      tags: ['project', 'work/q2'],
-    }], { query: 'road', limit: 5, browserTimezone: 'UTC', navigate });
+    const entries = adapter.mapHits(
+      [
+        {
+          id: 'itm_note_1',
+          note_folder_id: 'fld_1',
+          path: 'Notes/Roadmap.md',
+          path_highlight: { text: 'Notes/Roadmap.md', spans: [] },
+          title: 'Roadmap',
+          title_highlight: { text: 'Roadmap', spans: [{ start: 0, end: 4 }] },
+          tags: ['project', 'work/q2'],
+        },
+      ],
+      { query: 'road', limit: 5, browserTimezone: 'UTC', navigate },
+    );
 
-    expect(adapter.getHitId?.({
-      id: 'itm_note_1',
-      note_folder_id: 'fld_1',
-      path: 'Notes/Roadmap.md',
-      path_highlight: { text: 'Notes/Roadmap.md', spans: [] },
-      title: 'Roadmap',
-      title_highlight: { text: 'Roadmap', spans: [] },
-    })).toBe('itm_note_1');
+    expect(
+      adapter.getHitId?.({
+        id: 'itm_note_1',
+        note_folder_id: 'fld_1',
+        path: 'Notes/Roadmap.md',
+        path_highlight: { text: 'Notes/Roadmap.md', spans: [] },
+        title: 'Roadmap',
+        title_highlight: { text: 'Roadmap', spans: [] },
+      }),
+    ).toBe('itm_note_1');
     expect(entries[0]!.id).toBe('note-itm_note_1');
     expect(entries[0]!.tags).toEqual(['project', 'work/q2']);
     entries[0]!.run();
-    expect(navigate).toHaveBeenCalledWith({ to: '/notes/$noteId', params: { noteId: 'itm_note_1' }, search: {} });
-    expect(adapter.formatError(new APIError(503, 'drive_indexing', 'Indexing'))).toBe('Indexing Notes…');
+    expect(navigate).toHaveBeenCalledWith({
+      to: '/notes/$noteId',
+      params: { noteId: 'itm_note_1' },
+      search: {},
+    });
+    expect(adapter.formatError(new APIError(503, 'drive_indexing', 'Indexing'))).toBe(
+      'Indexing Notes…',
+    );
     expect(adapter.focusFirstResult?.()).toBe(true);
     expect(focus).toHaveBeenCalledTimes(1);
   });
@@ -484,14 +619,16 @@ describe('calendarSearchAdapter', () => {
     expect(calendarSearchAdapter.isResultsOpen({ view: 'week' })).toBe(false);
 
     const clearNav = calendarSearchAdapter.buildClearNavigation({ currentSearch: {} });
-    expect(resolveSearch(clearNav, {
-      q: 'standup',
-      view: 'week',
-      date: '2026-12-10',
-      event: 'evt_1',
-      occurrence: '20261210T100000Z',
-      occurrenceDate: '2026-12-10',
-    })).toEqual({
+    expect(
+      resolveSearch(clearNav, {
+        q: 'standup',
+        view: 'week',
+        date: '2026-12-10',
+        event: 'evt_1',
+        occurrence: '20261210T100000Z',
+        occurrenceDate: '2026-12-10',
+      }),
+    ).toEqual({
       view: 'week',
       date: '2026-12-10',
       event: 'evt_1',
@@ -501,20 +638,25 @@ describe('calendarSearchAdapter', () => {
 
     const navigate = vi.fn();
     const adapter = createCalendarSearchAdapter();
-    const entries = adapter.mapHits([{
-      id: 'evt_1',
-      calendar_id: 'cal_1',
-      calendar: 'Work',
-      start: '2026-12-10T02:00:00Z',
-      recurrence_id: '20261210T020000Z',
-      summary_highlight: { text: '', spans: [] },
-    }], {
-      query: 'sync',
-      limit: 5,
-      calendarTimezone: 'America/Los_Angeles',
-      browserTimezone: 'UTC',
-      navigate,
-    });
+    const entries = adapter.mapHits(
+      [
+        {
+          id: 'evt_1',
+          calendar_id: 'cal_1',
+          calendar: 'Work',
+          start: '2026-12-10T02:00:00Z',
+          recurrence_id: '20261210T020000Z',
+          summary_highlight: { text: '', spans: [] },
+        },
+      ],
+      {
+        query: 'sync',
+        limit: 5,
+        calendarTimezone: 'America/Los_Angeles',
+        browserTimezone: 'UTC',
+        navigate,
+      },
+    );
 
     expect(entries[0]!.id).toBe('calendar-evt_1/20261210T020000Z');
     expect(entries[0]!.label).toBe('Untitled event');
@@ -546,9 +688,11 @@ describe('contactsSearchAdapter', () => {
       replace: false,
       currentSearch: {},
     });
-    expect(resolveSearch(enterPlan.navigation, {
-      contact: 'cnt_12345678-1234-1234-1234-1234567890ab',
-    })).toEqual({
+    expect(
+      resolveSearch(enterPlan.navigation, {
+        contact: 'cnt_12345678-1234-1234-1234-1234567890ab',
+      }),
+    ).toEqual({
       contact: 'cnt_12345678-1234-1234-1234-1234567890ab',
       q: 'ada',
       books: 'all',
@@ -560,23 +704,30 @@ describe('contactsSearchAdapter', () => {
       replace: true,
       currentSearch: {},
     });
-    expect(resolveSearch(livePlan.navigation, {
-      contact: 'cnt_12345678-1234-1234-1234-1234567890ab',
-      reveal: '1',
-    })).toEqual({
+    expect(
+      resolveSearch(livePlan.navigation, {
+        contact: 'cnt_12345678-1234-1234-1234-1234567890ab',
+        reveal: '1',
+      }),
+    ).toEqual({
       contact: 'cnt_12345678-1234-1234-1234-1234567890ab',
       q: 'ada l',
       books: undefined,
     });
-    expect(validateContactSearch({ contact: 'cnt_12345678-1234-1234-1234-1234567890ab', reveal: '1' }).reveal).toBe('1');
+    expect(
+      validateContactSearch({ contact: 'cnt_12345678-1234-1234-1234-1234567890ab', reveal: '1' })
+        .reveal,
+    ).toBe('1');
     expect(validateContactSearch({ reveal: 'yes' }).reveal).toBeUndefined();
 
     const clearNav = contactsSearchAdapter.buildClearNavigation({ currentSearch: {} });
-    expect(resolveSearch(clearNav, {
-      contact: 'cnt_12345678-1234-1234-1234-1234567890ab',
-      q: 'ada',
-      books: 'all',
-    })).toEqual({
+    expect(
+      resolveSearch(clearNav, {
+        contact: 'cnt_12345678-1234-1234-1234-1234567890ab',
+        q: 'ada',
+        books: 'all',
+      }),
+    ).toEqual({
       contact: 'cnt_12345678-1234-1234-1234-1234567890ab',
     });
 
@@ -584,35 +735,41 @@ describe('contactsSearchAdapter', () => {
     const adapter = createContactsSearchAdapter({
       getHeldDeletes: () => new Set(['cnt_held']),
     });
-    const entries = adapter.mapHits([
+    const entries = adapter.mapHits(
+      [
+        {
+          id: 'cnt_held',
+          address_book_id: 'ab_1',
+          address_book: 'Personal',
+          emails: ['gone@example.test'],
+          name_highlight: { text: 'Deleted Person', spans: [] },
+          organization: '',
+        },
+        {
+          id: 'cnt_live',
+          address_book_id: 'ab_2',
+          address_book: 'Work',
+          emails: ['ada@example.test'],
+          name_highlight: { text: 'Ada Lovelace', spans: [{ start: 0, end: 3 }] },
+          organization: 'Analytical Engines',
+        },
+      ],
       {
-        id: 'cnt_held',
-        address_book_id: 'ab_1',
-        address_book: 'Personal',
-        emails: ['gone@example.test'],
-        name_highlight: { text: 'Deleted Person', spans: [] },
-        organization: '',
+        query: 'ada',
+        limit: 5,
+        browserTimezone: 'UTC',
+        navigate,
       },
-      {
-        id: 'cnt_live',
-        address_book_id: 'ab_2',
-        address_book: 'Work',
-        emails: ['ada@example.test'],
-        name_highlight: { text: 'Ada Lovelace', spans: [{ start: 0, end: 3 }] },
-        organization: 'Analytical Engines',
-      },
-    ], {
-      query: 'ada',
-      limit: 5,
-      browserTimezone: 'UTC',
-      navigate,
-    });
+    );
 
     expect(entries).toHaveLength(1);
     expect(entries[0]!.id).toBe('contact-cnt_live');
     expect(entries[0]!.path).toBe('Work');
     entries[0]!.run();
-    expect(navigate).toHaveBeenCalledWith({ to: '/contacts', search: { contact: 'cnt_live', reveal: '1' } });
+    expect(navigate).toHaveBeenCalledWith({
+      to: '/contacts',
+      search: { contact: 'cnt_live', reveal: '1' },
+    });
   });
 });
 
@@ -645,70 +802,73 @@ describe('tasksSearchAdapter', () => {
     const navigate = vi.fn();
     const adapter = createTasksSearchAdapter();
 
-    const entries = adapter.mapHits([
+    const entries = adapter.mapHits(
+      [
+        {
+          id: 'tsk_parent',
+          task_number: 12,
+          ref: 'T-12',
+          column_id: 'col_todo',
+          column_name: 'To Do',
+          title: 'Plan trip',
+          priority: 'high',
+          has_recurrence: false,
+          is_done: false,
+          pinned: true,
+          tags: ['project', 'urgent'],
+          title_highlight: { text: 'Plan trip', spans: [{ start: 0, end: 4 }] },
+        },
+        {
+          id: 'tsk_sub',
+          task_number: 15,
+          ref: 'T-15',
+          parent_id: 'tsk_parent',
+          parent_ref: 'T-12',
+          parent_title: 'Plan trip',
+          column_id: 'col_todo',
+          column_name: 'To Do',
+          title: 'Book flights',
+          priority: 'none',
+          has_recurrence: false,
+          is_done: false,
+          title_highlight: { text: 'Book flights', spans: [{ start: 5, end: 12 }] },
+        },
+        {
+          id: 'tsk_arch',
+          task_number: 16,
+          ref: 'T-16',
+          column_id: 'col_done',
+          column_name: 'Done',
+          column_role: 'done',
+          title: 'Old receipt',
+          priority: 'none',
+          has_recurrence: false,
+          is_done: true,
+          archived_at: '2026-12-01T10:00:00Z',
+          title_highlight: { text: 'Old receipt', spans: [] },
+        },
+        {
+          id: 'tsk_trash',
+          task_number: 17,
+          ref: 'T-17',
+          column_id: 'col_inbox',
+          column_name: 'Inbox',
+          column_role: 'inbox',
+          title: 'Trashed draft',
+          priority: 'none',
+          has_recurrence: false,
+          is_done: false,
+          deleted_at: '2026-12-02T10:00:00Z',
+          title_highlight: { text: 'Trashed draft', spans: [] },
+        },
+      ],
       {
-        id: 'tsk_parent',
-        task_number: 12,
-        ref: 'T-12',
-        column_id: 'col_todo',
-        column_name: 'To Do',
-        title: 'Plan trip',
-        priority: 'high',
-        has_recurrence: false,
-        is_done: false,
-        pinned: true,
-        tags: ['project', 'urgent'],
-        title_highlight: { text: 'Plan trip', spans: [{ start: 0, end: 4 }] },
+        query: 'trip',
+        limit: 5,
+        browserTimezone: 'UTC',
+        navigate,
       },
-      {
-        id: 'tsk_sub',
-        task_number: 15,
-        ref: 'T-15',
-        parent_id: 'tsk_parent',
-        parent_ref: 'T-12',
-        parent_title: 'Plan trip',
-        column_id: 'col_todo',
-        column_name: 'To Do',
-        title: 'Book flights',
-        priority: 'none',
-        has_recurrence: false,
-        is_done: false,
-        title_highlight: { text: 'Book flights', spans: [{ start: 5, end: 12 }] },
-      },
-      {
-        id: 'tsk_arch',
-        task_number: 16,
-        ref: 'T-16',
-        column_id: 'col_done',
-        column_name: 'Done',
-        column_role: 'done',
-        title: 'Old receipt',
-        priority: 'none',
-        has_recurrence: false,
-        is_done: true,
-        archived_at: '2026-12-01T10:00:00Z',
-        title_highlight: { text: 'Old receipt', spans: [] },
-      },
-      {
-        id: 'tsk_trash',
-        task_number: 17,
-        ref: 'T-17',
-        column_id: 'col_inbox',
-        column_name: 'Inbox',
-        column_role: 'inbox',
-        title: 'Trashed draft',
-        priority: 'none',
-        has_recurrence: false,
-        is_done: false,
-        deleted_at: '2026-12-02T10:00:00Z',
-        title_highlight: { text: 'Trashed draft', spans: [] },
-      },
-    ], {
-      query: 'trip',
-      limit: 5,
-      browserTimezone: 'UTC',
-      navigate,
-    });
+    );
 
     expect(entries).toHaveLength(4);
     expect(entries[0]).toMatchObject({
@@ -761,7 +921,8 @@ describe('tasksSearchAdapter', () => {
   });
 
   it('formats due date and time in search hits using dateFormat and timeFormat preferences', async () => {
-    const { resetDateTimePreferencesForTests, setDateTimePreferences } = await import('../lib/date-time');
+    const { resetDateTimePreferencesForTests, setDateTimePreferences } =
+      await import('../lib/date-time');
     try {
       const navigate = vi.fn();
       const adapter = createTasksSearchAdapter();
@@ -781,11 +942,21 @@ describe('tasksSearchAdapter', () => {
       };
 
       setDateTimePreferences({ dateFormat: 'dmy', timeFormat: '24h' });
-      const dmyEntries = adapter.mapHits([hit], { query: 'taxes', limit: 5, browserTimezone: 'UTC', navigate });
+      const dmyEntries = adapter.mapHits([hit], {
+        query: 'taxes',
+        limit: 5,
+        browserTimezone: 'UTC',
+        navigate,
+      });
       expect(dmyEntries[0]!.path).toBe('T-20 · To Do · Due 18 Dec 14:30');
 
       setDateTimePreferences({ dateFormat: 'ymd', timeFormat: '12h' });
-      const ymdEntries = adapter.mapHits([hit], { query: 'taxes', limit: 5, browserTimezone: 'UTC', navigate });
+      const ymdEntries = adapter.mapHits([hit], {
+        query: 'taxes',
+        limit: 5,
+        browserTimezone: 'UTC',
+        navigate,
+      });
       expect(ymdEntries[0]!.path).toBe('T-20 · To Do · Due 2026-12-18 2:30 PM');
     } finally {
       resetDateTimePreferencesForTests();

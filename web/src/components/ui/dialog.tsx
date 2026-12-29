@@ -47,7 +47,15 @@ export function Dialog({
   children,
 }: DialogProps) {
   const { popupRef, finalFocus: resolvedFinalFocus } = useOverlayFinalFocus(finalFocus);
-  const { isPhone, isPhoneSheet, setPopupEl, portalRef, portalContainer, effectiveDirty, onPopupKeyDown } = usePhoneOverlay({
+  const {
+    isPhone,
+    isPhoneSheet,
+    setPopupEl,
+    portalRef,
+    portalContainer,
+    effectiveDirty,
+    onPopupKeyDown,
+  } = usePhoneOverlay({
     open: true,
     onBack: () => close('back'),
     onSwipeDismiss: () => close('swipe-down'),
@@ -73,10 +81,10 @@ export function Dialog({
 
   const headerLeading = isPhonePage
     ? (leading ?? (
-      <BaseDialog.Close className="icon-button phone-page-back" aria-label="Back">
-        <ArrowLeft aria-hidden="true" size={18} />
-      </BaseDialog.Close>
-    ))
+        <BaseDialog.Close className="icon-button phone-page-back" aria-label="Back">
+          <ArrowLeft aria-hidden="true" size={18} />
+        </BaseDialog.Close>
+      ))
     : leading;
 
   const headerTrailing = isPhonePage
@@ -92,7 +100,13 @@ export function Dialog({
       disablePointerDismissal={isPhonePage || (isPhoneSheet && effectiveDirty)}
       onOpenChange={(open, details) => {
         if (!open) {
-          if (shouldBlockOverlayDismiss({ dirty: effectiveDirty, reason: details?.reason, isPhoneSheet })) {
+          if (
+            shouldBlockOverlayDismiss({
+              dirty: effectiveDirty,
+              reason: details?.reason,
+              isPhoneSheet,
+            })
+          ) {
             details?.cancel();
             return;
           }
@@ -114,14 +128,22 @@ export function Dialog({
             onKeyDown={onPopupKeyDown}
           >
             {phoneForm === 'sheet' && (
-              <div className="phone-sheet-handle" aria-hidden="true" data-testid={`${testID}-handle`} />
+              <div
+                className="phone-sheet-handle"
+                aria-hidden="true"
+                data-testid={`${testID}-handle`}
+              />
             )}
             <div className="dialog-heading">
               {headerLeading}
               <BaseDialog.Title>{title}</BaseDialog.Title>
               {headerTrailing}
             </div>
-            {variant === 'account' ? <div className="account-dialog-content">{children}</div> : children}
+            {variant === 'account' ? (
+              <div className="account-dialog-content">{children}</div>
+            ) : (
+              children
+            )}
           </BaseDialog.Popup>
         </BaseDialog.Portal>
       )}

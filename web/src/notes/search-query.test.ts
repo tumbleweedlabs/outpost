@@ -9,7 +9,9 @@ import {
 
 describe('validateNoteSearch', () => {
   it('normalizes and deduplicates multi-select tags arrays', () => {
-    expect(validateNoteSearch({ tags: ['#Work/Alpha', 'personal', 'work/alpha', '1234', 'bad tag!'] })).toEqual({
+    expect(
+      validateNoteSearch({ tags: ['#Work/Alpha', 'personal', 'work/alpha', '1234', 'bad tag!'] }),
+    ).toEqual({
       tags: ['work/alpha', 'personal'],
     });
   });

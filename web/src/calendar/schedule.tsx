@@ -1,22 +1,63 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { Repeat } from 'lucide-react';
-import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefObject } from 'react';
-import { ContextMenu, ContextMenuActionList, resolveContextMenuEntries } from '../components/ui/context-menu';
+import {
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
+import {
+  ContextMenu,
+  ContextMenuActionList,
+  resolveContextMenuEntries,
+} from '../components/ui/context-menu';
 import { MenuItem, MenuLinkItem, MenuSeparator } from '../components/ui/menu';
 import { Popover } from '../components/ui/popover';
-import { AddToTasksMenu, useAddToTasksController, type AddToTasksQuickAddExtra } from '../tasks/add-to-tasks';
+import {
+  AddToTasksMenu,
+  useAddToTasksController,
+  type AddToTasksQuickAddExtra,
+} from '../tasks/add-to-tasks';
 import { buildBirthdayFollowQuickAddExtra, buildEventFollowQuickAddExtra } from '../tasks/follow';
 import { LinkedTasksList } from '../tasks/linked-tasks';
 import { openTaskDialog } from '../workbench/workbench-store';
 import { calendarColor } from './color';
 import {
-  addDays, compactTimeRange, eventCardTime, eventRange, eventDayLabel, eventTimeLabel, formatDate, formatMinutes,
-  isScheduledEvent, isScheduledTask, wallMinutes,
-  type CalendarEvent, type CalendarResource, type CalendarTask, type ScheduledEvent, type ScheduleItem, type TimeFormat,
+  addDays,
+  compactTimeRange,
+  eventCardTime,
+  eventRange,
+  eventDayLabel,
+  eventTimeLabel,
+  formatDate,
+  formatMinutes,
+  isScheduledEvent,
+  isScheduledTask,
+  wallMinutes,
+  type CalendarEvent,
+  type CalendarResource,
+  type CalendarTask,
+  type ScheduledEvent,
+  type ScheduleItem,
+  type TimeFormat,
 } from './dates';
-import { layoutDayStrips, layoutMonthWeeks, layoutTimedEvents, scheduleItemKey } from './span-layout';
-import { calendarEventContextActions, calendarSlotContextActions, getCalendarEventActionRules } from './event-actions';
+import {
+  layoutDayStrips,
+  layoutMonthWeeks,
+  layoutTimedEvents,
+  scheduleItemKey,
+} from './span-layout';
+import {
+  calendarEventContextActions,
+  calendarSlotContextActions,
+  getCalendarEventActionRules,
+} from './event-actions';
 import { getCalendarEvent } from './event-mutation';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
 import { isOptimisticCalendarEventID } from './optimistic';
@@ -25,7 +66,14 @@ import { timeSlotAtPointer, useMonthTaskDrag, useTimeGridDrag } from './time-gri
 import { viewerWall } from './time-zones';
 
 /** A new event on the grid: minutes after midnight on its day, and its calendar's colour. */
-export type GridDraft = { day: string; start: number; end: number; allDay: boolean; summary: string; color?: string };
+export type GridDraft = {
+  day: string;
+  start: number;
+  end: number;
+  allDay: boolean;
+  summary: string;
+  color?: string;
+};
 
 export type ScheduleEventActionOptions = {
   edit?: boolean;
@@ -105,63 +153,94 @@ function BirthdayPopoverButton({
         className="calendar-event-popover"
         testID="calendar-birthday-popover"
         trigger={
-          <button {...buttonProps} type="button" disabled={busy} aria-label={name} aria-describedby={description ? descID : undefined}>
+          <button
+            {...buttonProps}
+            type="button"
+            disabled={busy}
+            aria-label={name}
+            aria-describedby={description ? descID : undefined}
+          >
             {content}
           </button>
         }
       >
-      <p className="calendar-event-when">
-        <span>{eventRange(item.firstDay, addDays(item.lastDay, 1), format).day}</span>
-      </p>
-      <p className="calendar-event-line">
-        <span className="calendar-swatch" style={calendarColor(item.calendar.color)} aria-hidden="true" />
-        <span>{item.calendar.name} · Read only</span>
-      </p>
-      {userID && (
-        <LinkedTasksList
-          userID={userID}
-          kind="contact"
-          targetID={item.contactID}
-          contactName={name}
-          compact
-          testID="calendar-birthday-linked-tasks"
-          onOpenTask={(task) => {
-            setOpen(false);
-            openTaskDialog(task.ref);
-          }}
-        />
-      )}
-      <div className="calendar-event-actions">
-        <Link className="primary-button" to="/contacts" search={{ contact: item.contactID }}>
-          View contact
-        </Link>
+        <p className="calendar-event-when">
+          <span>{eventRange(item.firstDay, addDays(item.lastDay, 1), format).day}</span>
+        </p>
+        <p className="calendar-event-line">
+          <span
+            className="calendar-swatch"
+            style={calendarColor(item.calendar.color)}
+            aria-hidden="true"
+          />
+          <span>{item.calendar.name} · Read only</span>
+        </p>
         {userID && (
-          <AddToTasksMenu
+          <LinkedTasksList
             userID={userID}
-            target={{ kind: 'contact', id: item.contactID, title: name, isBirthday: true }}
-            variant="button"
-            testID="calendar-birthday-add-to-tasks"
-            extraQuickAdd={
-              birthdayAddToTasksExtra
-                ? () => birthdayAddToTasksExtra(item.contactID, item.firstDay)
-                : () =>
-                    buildBirthdayFollowQuickAddExtra({
-                      contactID: item.contactID,
-                      dueDate: item.firstDay,
-                    })
-            }
-            onBeforeNewTask={() => setOpen(false)}
-            onBeforeExistingPicker={() => setOpen(false)}
+            kind="contact"
+            targetID={item.contactID}
+            contactName={name}
+            compact
+            testID="calendar-birthday-linked-tasks"
+            onOpenTask={(task) => {
+              setOpen(false);
+              openTaskDialog(task.ref);
+            }}
           />
         )}
-      </div>
+        <div className="calendar-event-actions">
+          <Link className="primary-button" to="/contacts" search={{ contact: item.contactID }}>
+            View contact
+          </Link>
+          {userID && (
+            <AddToTasksMenu
+              userID={userID}
+              target={{ kind: 'contact', id: item.contactID, title: name, isBirthday: true }}
+              variant="button"
+              testID="calendar-birthday-add-to-tasks"
+              extraQuickAdd={
+                birthdayAddToTasksExtra
+                  ? () => birthdayAddToTasksExtra(item.contactID, item.firstDay)
+                  : () =>
+                      buildBirthdayFollowQuickAddExtra({
+                        contactID: item.contactID,
+                        dueDate: item.firstDay,
+                      })
+              }
+              onBeforeNewTask={() => setOpen(false)}
+              onBeforeExistingPicker={() => setOpen(false)}
+            />
+          )}
+        </div>
       </Popover>
-      {description && <span id={descID} className="sr-only">{description}</span>}
+      {description && (
+        <span id={descID} className="sr-only">
+          {description}
+        </span>
+      )}
     </>
   );
 }
 
-function EventButton({ userID, birthdayAddToTasksExtra, item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected, style, showTime = false, showRepeats = true, nested = false, short = false, onDrag }: {
+function EventButton({
+  userID,
+  birthdayAddToTasksExtra,
+  item,
+  format,
+  busy,
+  onEvent,
+  onTask,
+  onToggleTask,
+  pendingTaskIDs,
+  selected,
+  style,
+  showTime = false,
+  showRepeats = true,
+  nested = false,
+  short = false,
+  onDrag,
+}: {
   userID?: string;
   birthdayAddToTasksExtra?: ScheduleProps['birthdayAddToTasksExtra'];
   item: ScheduleItem;
@@ -195,7 +274,9 @@ function EventButton({ userID, birthdayAddToTasksExtra, item, format, busy, onEv
       done && 'Done',
       task.has_recurrence && 'Repeats',
       'Read only',
-    ].filter(Boolean).join(', ');
+    ]
+      .filter(Boolean)
+      .join(', ');
     const color = overdue ? 'var(--status-err)' : item.calendar.color;
     return (
       <div
@@ -231,10 +312,18 @@ function EventButton({ userID, birthdayAddToTasksExtra, item, format, busy, onEv
           onClick={() => onTask?.(task)}
         >
           <span className="calendar-event-title">{name}</span>
-          {showTime && !item.allDay && <span className="calendar-event-time">{eventCardTime(item, format)}</span>}
-          {task.has_recurrence && <Repeat size={11} className="calendar-task-repeat" aria-hidden="true" />}
+          {showTime && !item.allDay && (
+            <span className="calendar-event-time">{eventCardTime(item, format)}</span>
+          )}
+          {task.has_recurrence && (
+            <Repeat size={11} className="calendar-task-repeat" aria-hidden="true" />
+          )}
         </button>
-        {description && <span id={descID} className="sr-only">{description}</span>}
+        {description && (
+          <span id={descID} className="sr-only">
+            {description}
+          </span>
+        )}
       </div>
     );
   }
@@ -243,50 +332,83 @@ function EventButton({ userID, birthdayAddToTasksExtra, item, format, busy, onEv
   const sourceZone = item.event.start_zone || item.event.end_zone;
   const recurring = !('contactID' in item) && item.event.recurring;
   const readOnly = 'contactID' in item || item.calendar.read_only;
-  const description = [item.calendar.name, eventDayLabel(item), time, sourceZone, recurring && 'Repeats', readOnly && 'Read only'].filter(Boolean).join(', ');
-  const content = <><span className="calendar-event-title">{name}</span>
-    {showTime && <span className="calendar-event-time">{eventCardTime(item, format)}</span>}
-    {recurring && showRepeats && <span className="calendar-event-time">Repeats</span>}</>;
+  const description = [
+    item.calendar.name,
+    eventDayLabel(item),
+    time,
+    sourceZone,
+    recurring && 'Repeats',
+    readOnly && 'Read only',
+  ]
+    .filter(Boolean)
+    .join(', ');
+  const content = (
+    <>
+      <span className="calendar-event-title">{name}</span>
+      {showTime && <span className="calendar-event-time">{eventCardTime(item, format)}</span>}
+      {recurring && showRepeats && <span className="calendar-event-time">Repeats</span>}
+    </>
+  );
   const props = {
     className: 'calendar-event',
     'data-nested': nested || undefined,
     'data-short': short || undefined,
-    'data-selected': !('contactID' in item) && (item.event.id === selected || occurrenceKey(item) === selected) || undefined,
-    'data-occurrence': !('contactID' in item) && item.event.recurrence_id || undefined,
+    'data-selected':
+      (!('contactID' in item) &&
+        (item.event.id === selected || occurrenceKey(item) === selected)) ||
+      undefined,
+    'data-occurrence': (!('contactID' in item) && item.event.recurrence_id) || undefined,
     style: { ...calendarColor(item.calendar.color), ...style },
     title: [name, description].join(' · '),
   };
-  if ('contactID' in item) return (
-    <BirthdayPopoverButton
-      userID={userID}
-      birthdayAddToTasksExtra={birthdayAddToTasksExtra}
-      item={item}
-      name={name}
-      description={description}
-      format={format}
-      busy={busy}
-      buttonProps={props}
-      content={content}
-    />
-  );
+  if ('contactID' in item)
+    return (
+      <BirthdayPopoverButton
+        userID={userID}
+        birthdayAddToTasksExtra={birthdayAddToTasksExtra}
+        item={item}
+        name={name}
+        description={description}
+        format={format}
+        busy={busy}
+        buttonProps={props}
+        content={content}
+      />
+    );
   const isOptimistic = isOptimisticCalendarEventID(item.event.id);
   return (
     <>
-      <button {...props} type="button" disabled={busy || isOptimistic} aria-label={name} aria-describedby={description ? descID : undefined}
+      <button
+        {...props}
+        type="button"
+        disabled={busy || isOptimistic}
+        aria-label={name}
+        aria-describedby={description ? descID : undefined}
         data-event-key={occurrenceKey(item)}
-        data-draggable={(!isOptimistic && !!onDrag) || undefined} onPointerDown={isOptimistic ? undefined : onDrag}
+        data-draggable={(!isOptimistic && !!onDrag) || undefined}
+        onPointerDown={isOptimistic ? undefined : onDrag}
         onClick={isOptimistic ? undefined : () => onEvent(item.event)}
-        onDoubleClick={readOnly || isOptimistic ? undefined : () => onEvent(item.event, { edit: true })}>{content}
+        onDoubleClick={
+          readOnly || isOptimistic ? undefined : () => onEvent(item.event, { edit: true })
+        }
+      >
+        {content}
         {!isOptimistic && onDrag && <span className="calendar-resize-handle" aria-hidden="true" />}
       </button>
-      {description && <span id={descID} className="sr-only">{description}</span>}
+      {description && (
+        <span id={descID} className="sr-only">
+          {description}
+        </span>
+      )}
     </>
   );
 }
 
 // "9 AM" on a 12-hour clock, "09:00" on a 24-hour one.
 function hourLabel(hour: number, format: TimeFormat) {
-  return format === '12h' ? compactTimeRange(hour * 60, hour * 60, format) : formatMinutes(hour * 60, format);
+  return format === '12h'
+    ? compactTimeRange(hour * 60, hour * 60, format)
+    : formatMinutes(hour * 60, format);
 }
 
 // The grid opens an hour before now, kept between 7 AM and 6 PM.
@@ -294,7 +416,28 @@ function openingHour(now: string) {
   return Math.min(18, Math.max(7, Math.floor(wallMinutes(now) / 60) - 1));
 }
 
-export function TimeGrid({ userID, birthdayAddToTasksExtra, days, events, today, format, busy, onEvent, onTask, onToggleTask, onSnoozeTask, pendingTaskIDs, selected, now, scroll, onDay, canCreate, onCreate, onChange, draft }: ScheduleProps & {
+export function TimeGrid({
+  userID,
+  birthdayAddToTasksExtra,
+  days,
+  events,
+  today,
+  format,
+  busy,
+  onEvent,
+  onTask,
+  onToggleTask,
+  onSnoozeTask,
+  pendingTaskIDs,
+  selected,
+  now,
+  scroll,
+  onDay,
+  canCreate,
+  onCreate,
+  onChange,
+  draft,
+}: ScheduleProps & {
   now: string;
   /** Where the grid was scrolled, kept by the page so paging keeps the visible hours. */
   scroll: RefObject<number | undefined>;
@@ -322,7 +465,8 @@ export function TimeGrid({ userID, birthdayAddToTasksExtra, days, events, today,
   const initialNowRef = useRef(now);
   useLayoutEffect(() => {
     if (!scroller.current || !grid.current) return;
-    scroller.current.scrollTop = scroll.current ?? grid.current.offsetHeight * openingHour(initialNowRef.current) / 24;
+    scroller.current.scrollTop =
+      scroll.current ?? (grid.current.offsetHeight * openingHour(initialNowRef.current)) / 24;
     // Only the first layout picks the opening hour; later ones keep the user's place.
   }, [scroll]);
   // Enable native horizontal touch panning only while the time grid actually
@@ -352,7 +496,16 @@ export function TimeGrid({ userID, birthdayAddToTasksExtra, days, events, today,
   const draftEnd = draft?.end;
   const draftAllDay = draft?.allDay;
   useLayoutEffect(() => {
-    if (draftDay === undefined || draftStart === undefined || draftEnd === undefined || draftAllDay || !days.includes(draftDay) || !scroller.current || !grid.current) return;
+    if (
+      draftDay === undefined ||
+      draftStart === undefined ||
+      draftEnd === undefined ||
+      draftAllDay ||
+      !days.includes(draftDay) ||
+      !scroller.current ||
+      !grid.current
+    )
+      return;
     const container = scroller.current;
     const headerHeight = header.current?.offsetHeight ?? 0;
     const gridTop = grid.current.offsetTop;
@@ -375,7 +528,11 @@ export function TimeGrid({ userID, birthdayAddToTasksExtra, days, events, today,
 
   const strips = layoutDayStrips(events, days);
   const maxStripRow = strips.reduce((max, { row }) => Math.max(max, row), -1);
-  const { handlers, start: startDrag, preview } = useTimeGridDrag({ enabled: !busy, canCreate, onCreate, onChange, onSnoozeTask });
+  const {
+    handlers,
+    start: startDrag,
+    preview,
+  } = useTimeGridDrag({ enabled: !busy, canCreate, onCreate, onChange, onSnoozeTask });
   function handleFor(item: ScheduleItem) {
     if (isScheduledTask(item)) {
       if (item.done || !onSnoozeTask || pendingTaskIDs?.has(item.task.id)) return;
@@ -383,94 +540,214 @@ export function TimeGrid({ userID, birthdayAddToTasksExtra, days, events, today,
         startDrag(event, { kind: 'snooze', item });
       };
     }
-    if ('contactID' in item || isOptimisticCalendarEventID(item.event.id) || item.calendar.read_only || item.event.start_zone || item.event.end_zone ||
-      (item.event.recurring && !item.event.recurrence_id)) return;
+    if (
+      'contactID' in item ||
+      isOptimisticCalendarEventID(item.event.id) ||
+      item.calendar.read_only ||
+      item.event.start_zone ||
+      item.event.end_zone ||
+      (item.event.recurring && !item.event.recurrence_id)
+    )
+      return;
     return (event: PointerEvent<HTMLButtonElement>) => {
-      const resize = event.target instanceof Element && event.target.closest('.calendar-resize-handle');
+      const resize =
+        event.target instanceof Element && event.target.closest('.calendar-resize-handle');
       startDrag(event, { kind: resize ? 'resize' : 'move', item });
     };
   }
   return (
-    <div className="calendar-time-scroll" ref={scroller} style={{ '--day-count': dayCount } as CSSProperties}
-      onScroll={(event) => { scroll.current = event.currentTarget.scrollTop; }} {...handlers}>
+    <div
+      className="calendar-time-scroll"
+      ref={scroller}
+      style={{ '--day-count': dayCount } as CSSProperties}
+      onScroll={(event) => {
+        scroll.current = event.currentTarget.scrollTop;
+      }}
+      {...handlers}
+    >
       <div className="calendar-time-header" ref={header}>
         <div className="calendar-grid-tracks calendar-day-headings">
-          {days.map((day, index) => <button key={day} type="button" style={{ gridColumn: index + 2 }}
-            aria-label={formatDate(day, { dateStyle: 'full' })} aria-current={day === today ? 'date' : undefined}
-            onClick={() => onDay(day)}>
-            <span className="calendar-day-weekday">{formatDate(day, { weekday: 'short' })}</span>
-            <span className="calendar-day-number">{formatDate(day, { day: 'numeric' })}</span>
-          </button>)}
+          {days.map((day, index) => (
+            <button
+              key={day}
+              type="button"
+              style={{ gridColumn: index + 2 }}
+              aria-label={formatDate(day, { dateStyle: 'full' })}
+              aria-current={day === today ? 'date' : undefined}
+              onClick={() => onDay(day)}
+            >
+              <span className="calendar-day-weekday">{formatDate(day, { weekday: 'short' })}</span>
+              <span className="calendar-day-number">{formatDate(day, { day: 'numeric' })}</span>
+            </button>
+          ))}
         </div>
-        <section className="calendar-grid-tracks calendar-day-strips" aria-label="All-day and multi-day events">
-          <span className="calendar-hour-label" style={{ gridArea: '1 / 1' }}>All day</span>
-          {strips.map(({ item, row, start, end }) => <EventButton key={occurrenceKey(item)}
-            {...{ userID, birthdayAddToTasksExtra, item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }}
-            onDrag={isScheduledTask(item) ? handleFor(item) : undefined}
-            style={{ gridColumn: `${start + 2} / ${end + 3}`, gridRow: row + 1 }} />)}
-          {preview?.kind === 'allDay' && days.includes(preview.day) && <div className="calendar-drag-preview calendar-task-drag-preview" aria-hidden="true" style={{
-            ...(preview.color ? calendarColor(preview.color) : {}),
-            gridColumn: days.indexOf(preview.day) + 2, gridRow: maxStripRow + 2,
-          }}>All day</div>}
-          {draft?.allDay && days.includes(draft.day) && <div className="calendar-draft" style={{
-            ...calendarColor(draft.color ?? 'var(--accent)'),
-            gridColumn: days.indexOf(draft.day) + 2, gridRow: Math.max(0, maxStripRow) + 2,
-          }}><span className="calendar-event-title">{draft.summary || 'New event'}</span></div>}
+        <section
+          className="calendar-grid-tracks calendar-day-strips"
+          aria-label="All-day and multi-day events"
+        >
+          <span className="calendar-hour-label" style={{ gridArea: '1 / 1' }}>
+            All day
+          </span>
+          {strips.map(({ item, row, start, end }) => (
+            <EventButton
+              key={occurrenceKey(item)}
+              {...{
+                userID,
+                birthdayAddToTasksExtra,
+                item,
+                format,
+                busy,
+                onEvent,
+                onTask,
+                onToggleTask,
+                pendingTaskIDs,
+                selected,
+              }}
+              onDrag={isScheduledTask(item) ? handleFor(item) : undefined}
+              style={{ gridColumn: `${start + 2} / ${end + 3}`, gridRow: row + 1 }}
+            />
+          ))}
+          {preview?.kind === 'allDay' && days.includes(preview.day) && (
+            <div
+              className="calendar-drag-preview calendar-task-drag-preview"
+              aria-hidden="true"
+              style={{
+                ...(preview.color ? calendarColor(preview.color) : {}),
+                gridColumn: days.indexOf(preview.day) + 2,
+                gridRow: maxStripRow + 2,
+              }}
+            >
+              All day
+            </div>
+          )}
+          {draft?.allDay && days.includes(draft.day) && (
+            <div
+              className="calendar-draft"
+              style={{
+                ...calendarColor(draft.color ?? 'var(--accent)'),
+                gridColumn: days.indexOf(draft.day) + 2,
+                gridRow: Math.max(0, maxStripRow) + 2,
+              }}
+            >
+              <span className="calendar-event-title">{draft.summary || 'New event'}</span>
+            </div>
+          )}
         </section>
       </div>
       <section className="calendar-grid-tracks calendar-timed" aria-label="Timed events" ref={grid}>
         <div aria-hidden="true" className="calendar-hours">
-          {Array.from({ length: 24 }, (_, hour) => <div key={hour} className="calendar-hour-label">{hourLabel(hour, format)}</div>)}
+          {Array.from({ length: 24 }, (_, hour) => (
+            <div key={hour} className="calendar-hour-label">
+              {hourLabel(hour, format)}
+            </div>
+          ))}
         </div>
         {days.map((day) => {
-          const blocks = layoutTimedEvents(events.filter((item) => item.firstDay === day && item.lastDay === day && !item.allDay));
+          const blocks = layoutTimedEvents(
+            events.filter((item) => item.firstDay === day && item.lastDay === day && !item.allDay),
+          );
           return (
-            <div key={day} className="calendar-time-column" role="group" aria-label={formatDate(day, { dateStyle: 'full' })}
-              data-calendar-day={day} data-can-create={canCreate && !busy || undefined} data-today={day === today || undefined}
+            <div
+              key={day}
+              className="calendar-time-column"
+              role="group"
+              aria-label={formatDate(day, { dateStyle: 'full' })}
+              data-calendar-day={day}
+              data-can-create={(canCreate && !busy) || undefined}
+              data-today={day === today || undefined}
               onPointerDown={(event) => {
-                if (canCreate && event.target === event.currentTarget) startDrag(event, { kind: 'create' });
-              }}>
+                if (canCreate && event.target === event.currentTarget)
+                  startDrag(event, { kind: 'create' });
+              }}
+            >
               {blocks.map(({ item, start, end, column, columns, indent }) => {
                 const isTask = isScheduledTask(item);
-                return <EventButton key={occurrenceKey(item)}
-                  {...{ userID, birthdayAddToTasksExtra, item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }} onDrag={handleFor(item)}
-                  showTime={isTask ? true : end - start >= 45}
-                  short={!isTask && end - start < 45} showRepeats={!isTask && end - start >= 75} style={{
-                    '--indent': indent,
-                    insetBlockStart: isTask
-                      ? `min(${start / 14.4}%, calc(100% - var(--calendar-task-chip-height)))`
-                      : `${start / 14.4}%`,
-                    ...(isTask ? {} : { blockSize: `${(end - start) / 14.4}%` }),
-                    insetInlineStart: `calc(var(--indent) * 0.75rem + (100% - var(--indent) * 0.75rem) * ${column / columns} + 2px)`,
-                    inlineSize: `calc((100% - var(--indent) * 0.75rem) / ${columns} - 4px)`,
-                    zIndex: indent || undefined,
-                  } as CSSProperties} nested={indent > 0} />;
+                return (
+                  <EventButton
+                    key={occurrenceKey(item)}
+                    {...{
+                      userID,
+                      birthdayAddToTasksExtra,
+                      item,
+                      format,
+                      busy,
+                      onEvent,
+                      onTask,
+                      onToggleTask,
+                      pendingTaskIDs,
+                      selected,
+                    }}
+                    onDrag={handleFor(item)}
+                    showTime={isTask ? true : end - start >= 45}
+                    short={!isTask && end - start < 45}
+                    showRepeats={!isTask && end - start >= 75}
+                    style={
+                      {
+                        '--indent': indent,
+                        insetBlockStart: isTask
+                          ? `min(${start / 14.4}%, calc(100% - var(--calendar-task-chip-height)))`
+                          : `${start / 14.4}%`,
+                        ...(isTask ? {} : { blockSize: `${(end - start) / 14.4}%` }),
+                        insetInlineStart: `calc(var(--indent) * 0.75rem + (100% - var(--indent) * 0.75rem) * ${column / columns} + 2px)`,
+                        inlineSize: `calc((100% - var(--indent) * 0.75rem) / ${columns} - 4px)`,
+                        zIndex: indent || undefined,
+                      } as CSSProperties
+                    }
+                    nested={indent > 0}
+                  />
+                );
               })}
-              {draft && !draft.allDay && draft.day === day && <div className="calendar-draft" style={{
-                ...calendarColor(draft.color ?? 'var(--accent)'),
-                insetBlockStart: `${draft.start / 14.4}%`,
-                blockSize: `${Math.max(15, draft.end - draft.start) / 14.4}%`,
-              }}>
-                <span className="calendar-event-title">{draft.summary || 'New event'}</span>
-                <span className="calendar-event-time">
-                  {formatMinutes(draft.start, format)} – {draft.end === 1440 ? formatNextDayMidnight(format) : formatMinutes(draft.end % 1440, format)}
-                </span>
-              </div>}
-              {preview?.kind === 'timed' && preview.day === day && <div
-                className={preview.isTask ? 'calendar-drag-preview calendar-task-drag-preview' : 'calendar-drag-preview'}
-                aria-hidden="true" style={{
-                  ...(preview.color ? calendarColor(preview.color) : {}),
-                  insetBlockStart: preview.isTask
-                    ? `min(${preview.start / 14.4}%, calc(100% - var(--calendar-task-chip-height)))`
-                    : `${preview.start / 14.4}%`,
-                  ...(preview.isTask ? {} : { blockSize: `${Math.max(15, preview.end - preview.start) / 14.4}%` }),
-                }}>
-                {preview.isTask ? formatMinutes(preview.start, format) : `${formatMinutes(preview.start, format)} – ${formatMinutes(preview.end, format)}`}
-              </div>}
-              {day === today && <time className="calendar-now" dateTime={now}
-                style={{ insetBlockStart: `${wallMinutes(now) / 14.4}%` }} title={formatMinutes(wallMinutes(now), format)}>
-                <span className="sr-only">Current time</span>
-              </time>}
+              {draft && !draft.allDay && draft.day === day && (
+                <div
+                  className="calendar-draft"
+                  style={{
+                    ...calendarColor(draft.color ?? 'var(--accent)'),
+                    insetBlockStart: `${draft.start / 14.4}%`,
+                    blockSize: `${Math.max(15, draft.end - draft.start) / 14.4}%`,
+                  }}
+                >
+                  <span className="calendar-event-title">{draft.summary || 'New event'}</span>
+                  <span className="calendar-event-time">
+                    {formatMinutes(draft.start, format)} –{' '}
+                    {draft.end === 1440
+                      ? formatNextDayMidnight(format)
+                      : formatMinutes(draft.end % 1440, format)}
+                  </span>
+                </div>
+              )}
+              {preview?.kind === 'timed' && preview.day === day && (
+                <div
+                  className={
+                    preview.isTask
+                      ? 'calendar-drag-preview calendar-task-drag-preview'
+                      : 'calendar-drag-preview'
+                  }
+                  aria-hidden="true"
+                  style={{
+                    ...(preview.color ? calendarColor(preview.color) : {}),
+                    insetBlockStart: preview.isTask
+                      ? `min(${preview.start / 14.4}%, calc(100% - var(--calendar-task-chip-height)))`
+                      : `${preview.start / 14.4}%`,
+                    ...(preview.isTask
+                      ? {}
+                      : { blockSize: `${Math.max(15, preview.end - preview.start) / 14.4}%` }),
+                  }}
+                >
+                  {preview.isTask
+                    ? formatMinutes(preview.start, format)
+                    : `${formatMinutes(preview.start, format)} – ${formatMinutes(preview.end, format)}`}
+                </div>
+              )}
+              {day === today && (
+                <time
+                  className="calendar-now"
+                  dateTime={now}
+                  style={{ insetBlockStart: `${wallMinutes(now) / 14.4}%` }}
+                  title={formatMinutes(wallMinutes(now), format)}
+                >
+                  <span className="sr-only">Current time</span>
+                </time>
+              )}
             </div>
           );
         })}
@@ -494,7 +771,9 @@ function DayMarks({ items }: { items: ScheduleItem[] }) {
         <span
           key={occurrenceKey(item)}
           className="calendar-month-mark"
-          style={calendarColor(isScheduledTask(item) && item.overdue ? 'var(--status-err)' : item.calendar.color)}
+          style={calendarColor(
+            isScheduledTask(item) && item.overdue ? 'var(--status-err)' : item.calendar.color,
+          )}
         />
       ))}
       {items.length > shown && <span className="calendar-month-more">+{items.length - shown}</span>}
@@ -569,10 +848,14 @@ function DayOverflowPopover({
               setOpen(false);
               onEvent(event, { ...options, anchor: options?.anchor ?? triggerRef.current });
             }}
-            onTask={onTask ? (task) => {
-              setOpen(false);
-              onTask(task);
-            } : undefined}
+            onTask={
+              onTask
+                ? (task) => {
+                    setOpen(false);
+                    onTask(task);
+                  }
+                : undefined
+            }
             onToggleTask={onToggleTask}
             pendingTaskIDs={pendingTaskIDs}
             selected={selected}
@@ -595,13 +878,34 @@ function DayOverflowPopover({
   );
 }
 
-export function MonthGrid({ userID, birthdayAddToTasksExtra, days, events, today, format, busy, onEvent, onTask, onToggleTask, onSnoozeTask, pendingTaskIDs, selected, date, onDay, picked }: ScheduleProps & {
+export function MonthGrid({
+  userID,
+  birthdayAddToTasksExtra,
+  days,
+  events,
+  today,
+  format,
+  busy,
+  onEvent,
+  onTask,
+  onToggleTask,
+  onSnoozeTask,
+  pendingTaskIDs,
+  selected,
+  date,
+  onDay,
+  picked,
+}: ScheduleProps & {
   date: string;
   onDay: (date: string) => void;
   /** On a phone, the day whose events show under the month. */
   picked?: string;
 }) {
-  const { dropDay, start: startMonthDrag, handlers: monthDragHandlers } = useMonthTaskDrag({
+  const {
+    dropDay,
+    start: startMonthDrag,
+    handlers: monthDragHandlers,
+  } = useMonthTaskDrag({
     enabled: !busy && picked === undefined && !!onSnoozeTask,
     onSnoozeTask,
   });
@@ -611,7 +915,9 @@ export function MonthGrid({ userID, birthdayAddToTasksExtra, days, events, today
     <div className="calendar-month-grid" {...monthDragHandlers}>
       <div className="calendar-month-weekdays" role="presentation">
         {days.slice(0, 7).map((day) => (
-          <div key={day} className="calendar-month-weekday">{formatDate(day, { weekday: 'short' })}</div>
+          <div key={day} className="calendar-month-weekday">
+            {formatDate(day, { weekday: 'short' })}
+          </div>
         ))}
       </div>
       {weeks.map((week) => {
@@ -621,7 +927,8 @@ export function MonthGrid({ userID, birthdayAddToTasksExtra, days, events, today
             <div className="calendar-month-week-days">
               {week.dayCells.map((cell) => {
                 const { day, reservedLanes, visibleSingleDay, overflowCount, allItems } = cell;
-                const dayCountID = picked === undefined ? undefined : `calendar-month-day-count-${day}`;
+                const dayCountID =
+                  picked === undefined ? undefined : `calendar-month-day-count-${day}`;
                 return (
                   <div
                     className="calendar-month-day"
@@ -645,7 +952,11 @@ export function MonthGrid({ userID, birthdayAddToTasksExtra, days, events, today
                     >
                       {Number(day.slice(-2))}
                     </button>
-                    {dayCountID && <span id={dayCountID} className="sr-only">{eventCount(allItems.length)}</span>}
+                    {dayCountID && (
+                      <span id={dayCountID} className="sr-only">
+                        {eventCount(allItems.length)}
+                      </span>
+                    )}
                     {picked === undefined ? (
                       <>
                         {reservedLanes > 0 && (
@@ -658,12 +969,28 @@ export function MonthGrid({ userID, birthdayAddToTasksExtra, days, events, today
                         {visibleSingleDay.map((item) => (
                           <EventButton
                             key={occurrenceKey(item)}
-                            {...{ userID, birthdayAddToTasksExtra, item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }}
+                            {...{
+                              userID,
+                              birthdayAddToTasksExtra,
+                              item,
+                              format,
+                              busy,
+                              onEvent,
+                              onTask,
+                              onToggleTask,
+                              pendingTaskIDs,
+                              selected,
+                            }}
                             showTime={isScheduledTask(item)}
                             showRepeats={false}
-                            onDrag={isScheduledTask(item) && !item.done && onSnoozeTask && !pendingTaskIDs?.has(item.task.id)
-                              ? (event) => startMonthDrag(event, item)
-                              : undefined}
+                            onDrag={
+                              isScheduledTask(item) &&
+                              !item.done &&
+                              onSnoozeTask &&
+                              !pendingTaskIDs?.has(item.task.id)
+                                ? (event) => startMonthDrag(event, item)
+                                : undefined
+                            }
                           />
                         ))}
                         {overflowCount > 0 && (
@@ -705,7 +1032,18 @@ export function MonthGrid({ userID, birthdayAddToTasksExtra, days, events, today
                     }}
                   >
                     <EventButton
-                      {...{ userID, birthdayAddToTasksExtra, item: seg.item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }}
+                      {...{
+                        userID,
+                        birthdayAddToTasksExtra,
+                        item: seg.item,
+                        format,
+                        busy,
+                        onEvent,
+                        onTask,
+                        onToggleTask,
+                        pendingTaskIDs,
+                        selected,
+                      }}
                       showTime={false}
                       showRepeats={false}
                     />
@@ -723,10 +1061,30 @@ export function MonthGrid({ userID, birthdayAddToTasksExtra, days, events, today
 // An agenda day heading: "Thursday, December 3", with the year only when it
 // is not this year's.
 function agendaDay(day: string, today: string) {
-  return formatDate(day, { weekday: 'long', month: 'long', day: 'numeric', ...(day.slice(0, 4) !== today.slice(0, 4) && { year: 'numeric' }) });
+  return formatDate(day, {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    ...(day.slice(0, 4) !== today.slice(0, 4) && { year: 'numeric' }),
+  });
 }
 
-export function AgendaList({ userID, birthdayAddToTasksExtra, days, events, today, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected, loading, empty = 'No events in this period.' }: ScheduleProps & {
+export function AgendaList({
+  userID,
+  birthdayAddToTasksExtra,
+  days,
+  events,
+  today,
+  format,
+  busy,
+  onEvent,
+  onTask,
+  onToggleTask,
+  pendingTaskIDs,
+  selected,
+  loading,
+  empty = 'No events in this period.',
+}: ScheduleProps & {
   loading?: boolean;
   /** What shows when the period has no events. */
   empty?: string;
@@ -755,17 +1113,40 @@ export function AgendaList({ userID, birthdayAddToTasksExtra, days, events, toda
               <li
                 key={occurrenceKey(item)}
                 data-event-key={isScheduledEvent(item) ? occurrenceKey(item) : undefined}
-                style={calendarColor(isScheduledTask(item) && item.overdue ? 'var(--status-err)' : item.calendar.color)}
+                style={calendarColor(
+                  isScheduledTask(item) && item.overdue ? 'var(--status-err)' : item.calendar.color,
+                )}
               >
-                {!item.allDay && <time dateTime={item.event.start}>{eventCardTime(item, format)}</time>}
-                <EventButton {...{ userID, birthdayAddToTasksExtra, item, format, busy, onEvent, onTask, onToggleTask, pendingTaskIDs, selected }} />
+                {!item.allDay && (
+                  <time dateTime={item.event.start}>{eventCardTime(item, format)}</time>
+                )}
+                <EventButton
+                  {...{
+                    userID,
+                    birthdayAddToTasksExtra,
+                    item,
+                    format,
+                    busy,
+                    onEvent,
+                    onTask,
+                    onToggleTask,
+                    pendingTaskIDs,
+                    selected,
+                  }}
+                />
                 <span>
                   {item.allDay ? 'All day · ' : ''}
                   {item.calendar.name}
-                  {isScheduledTask(item) && item.task.parent_title ? ` · ${item.task.parent_title}` : ''}
+                  {isScheduledTask(item) && item.task.parent_title
+                    ? ` · ${item.task.parent_title}`
+                    : ''}
                 </span>
-                {(item.event.start_zone || item.event.end_zone) && <span>{item.event.start_zone || item.event.end_zone}</span>}
-                {item.allDay && item.firstDay !== item.lastDay && <span>{eventDayLabel(item)}</span>}
+                {(item.event.start_zone || item.event.end_zone) && (
+                  <span>{item.event.start_zone || item.event.end_zone}</span>
+                )}
+                {item.allDay && item.firstDay !== item.lastDay && (
+                  <span>{eventDayLabel(item)}</span>
+                )}
               </li>
             ))}
           </ul>
@@ -869,33 +1250,43 @@ function EventContextMenuContent({
       {rules.exportLabel}
     </MenuLinkItem>
   );
-  const moveSection = rules.canMove && rules.moveTargets.length > 0 ? (
-    <>
-      <MenuSeparator key="sep-move" className="menu-separator" />
-      {rules.moveTargets.map((dest) => (
-        <MenuItem
-          key={`move-${dest.id}`}
-          className="menu-item"
-          disabled={busy}
-          onClick={() => onMove(details.data ?? item.event, dest.id)}
-        >
-          <span className="calendar-swatch" style={calendarColor(dest.color)} aria-hidden="true" />
-          Move to {dest.name}{rules.recurring && ' (series)'}
-        </MenuItem>
-      ))}
-    </>
-  ) : null;
+  const moveSection =
+    rules.canMove && rules.moveTargets.length > 0 ? (
+      <>
+        <MenuSeparator key="sep-move" className="menu-separator" />
+        {rules.moveTargets.map((dest) => (
+          <MenuItem
+            key={`move-${dest.id}`}
+            className="menu-item"
+            disabled={busy}
+            onClick={() => onMove(details.data ?? item.event, dest.id)}
+          >
+            <span
+              className="calendar-swatch"
+              style={calendarColor(dest.color)}
+              aria-hidden="true"
+            />
+            Move to {dest.name}
+            {rules.recurring && ' (series)'}
+          </MenuItem>
+        ))}
+      </>
+    ) : null;
 
   const firstSep = resolved.findIndex((entry) => entry.kind === 'separator');
   const deleteIndex = resolved.findIndex((entry) => entry.kind === 'item' && entry.id === 'delete');
-  const deleteSep = deleteIndex > 0 && resolved[deleteIndex - 1]?.kind === 'separator' ? deleteIndex - 1 : deleteIndex;
+  const deleteSep =
+    deleteIndex > 0 && resolved[deleteIndex - 1]?.kind === 'separator'
+      ? deleteIndex - 1
+      : deleteIndex;
 
   const primaryEntries = firstSep === -1 ? resolved : resolved.slice(0, firstSep);
-  const middleEntries = firstSep === -1
-    ? []
-    : deleteSep === -1
-      ? resolved.slice(firstSep)
-      : resolved.slice(firstSep, deleteSep);
+  const middleEntries =
+    firstSep === -1
+      ? []
+      : deleteSep === -1
+        ? resolved.slice(firstSep)
+        : resolved.slice(firstSep, deleteSep);
   const trailingEntries = deleteSep === -1 ? [] : resolved.slice(deleteSep);
 
   const renderEntry = (entry: (typeof resolved)[number]) =>
@@ -986,11 +1377,12 @@ export function CalendarScheduleContextMenu({
           : `Actions for ${dayLabel}`;
       }}
       resolveTarget={(event) => {
-        const el = event.target instanceof Element
-          ? event.target
-          : event.target instanceof Node
-            ? event.target.parentElement
-            : null;
+        const el =
+          event.target instanceof Element
+            ? event.target
+            : event.target instanceof Node
+              ? event.target.parentElement
+              : null;
         if (!el) return null;
 
         const eventButton = el.closest<HTMLElement>('.calendar-event');
@@ -1063,22 +1455,28 @@ export function CalendarScheduleContextMenu({
           );
         }
         const slot = state.target;
-        const heading = slot.minute !== undefined
-          ? `${formatDate(slot.day, { weekday: 'short', month: 'short', day: 'numeric' })} · ${formatMinutes(slot.minute, format)}`
-          : formatDate(slot.day, { weekday: 'short', month: 'short', day: 'numeric' });
+        const heading =
+          slot.minute !== undefined
+            ? `${formatDate(slot.day, { weekday: 'short', month: 'short', day: 'numeric' })} · ${formatMinutes(slot.minute, format)}`
+            : formatDate(slot.day, { weekday: 'short', month: 'short', day: 'numeric' });
         return (
           <>
-            <div className="calendar-menu-heading" aria-hidden="true">{heading}</div>
+            <div className="calendar-menu-heading" aria-hidden="true">
+              {heading}
+            </div>
             <ContextMenuActionList
               entries={calendarSlotContextActions}
               context={{
                 target: {
                   canCreate,
                   busy,
-                  onCreate: () => opensForm(() => onCreate(
-                    { start: slot.start },
-                    slot.minute === undefined ? state.element : undefined,
-                  )),
+                  onCreate: () =>
+                    opensForm(() =>
+                      onCreate(
+                        { start: slot.start },
+                        slot.minute === undefined ? state.element : undefined,
+                      ),
+                    ),
                 },
                 count: 1,
               }}

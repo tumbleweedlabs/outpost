@@ -20,7 +20,11 @@ export {
   type AlarmUnit,
 } from './alarm-units';
 
-export function AlarmEditor({ alarms, otherAlarms, onChange }: {
+export function AlarmEditor({
+  alarms,
+  otherAlarms,
+  onChange,
+}: {
   alarms: AlarmDraft[];
   otherAlarms: number;
   onChange: (alarms: AlarmDraft[]) => void;
@@ -39,7 +43,9 @@ export function AlarmEditor({ alarms, otherAlarms, onChange }: {
         return (
           <div className="calendar-alarm-row" key={alarm.key}>
             <label htmlFor={valueID} className="calendar-alarm-amount">
-              <span>Before start<span className="sr-only"> (reminder {index + 1})</span></span>
+              <span>
+                Before start<span className="sr-only"> (reminder {index + 1})</span>
+              </span>
               <input
                 id={valueID}
                 type="number"
@@ -52,23 +58,29 @@ export function AlarmEditor({ alarms, otherAlarms, onChange }: {
                 value={alarm.value}
                 onChange={(event) => {
                   const value = event.currentTarget.value;
-                  onChange(alarms.map((row) => row.key === alarm.key ? { ...row, value } : row));
+                  onChange(alarms.map((row) => (row.key === alarm.key ? { ...row, value } : row)));
                 }}
               />
             </label>
             <label htmlFor={unitID} className="calendar-alarm-unit">
-              <span>Unit<span className="sr-only"> (reminder {index + 1})</span></span>
+              <span>
+                Unit<span className="sr-only"> (reminder {index + 1})</span>
+              </span>
               <select
                 id={unitID}
                 name="alarm_unit"
                 value={alarm.unit}
                 onChange={(event) => {
                   const unit = event.currentTarget.value as AlarmUnit;
-                  onChange(alarms.map((row) => row.key === alarm.key ? changeAlarmUnit(row, unit) : row));
+                  onChange(
+                    alarms.map((row) => (row.key === alarm.key ? changeAlarmUnit(row, unit) : row)),
+                  );
                 }}
               >
                 {ALARM_UNITS.map((unit) => (
-                  <option key={unit} value={unit}>{alarmUnitWord(unit, amount)}</option>
+                  <option key={unit} value={unit}>
+                    {alarmUnitWord(unit, amount)}
+                  </option>
                 ))}
               </select>
             </label>
@@ -83,11 +95,20 @@ export function AlarmEditor({ alarms, otherAlarms, onChange }: {
           </div>
         );
       })}
-      {otherAlarms > 0 && <small>{otherAlarms === 1 ? '1 additional native reminder is' : otherAlarms + ' additional native reminders are'} preserved in this event.</small>}
+      {otherAlarms > 0 && (
+        <small>
+          {otherAlarms === 1
+            ? '1 additional native reminder is'
+            : otherAlarms + ' additional native reminders are'}{' '}
+          preserved in this event.
+        </small>
+      )}
       <button
         type="button"
         className="secondary-button"
-        onClick={() => onChange([...alarms, { key: nextKey.current--, value: '15', unit: 'minutes' }])}
+        onClick={() =>
+          onChange([...alarms, { key: nextKey.current--, value: '15', unit: 'minutes' }])
+        }
       >
         Add reminder
       </button>

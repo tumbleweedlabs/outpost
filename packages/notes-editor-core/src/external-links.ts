@@ -27,7 +27,10 @@ export const externalLinkHostAdapter = Facet.define<
 
 export type ExternalLinkLabelNode =
   | { kind: 'text'; text: string }
-  | { kind: 'bold' | 'italic' | 'strike' | 'code' | 'highlight'; children: readonly ExternalLinkLabelNode[] };
+  | {
+      kind: 'bold' | 'italic' | 'strike' | 'code' | 'highlight';
+      children: readonly ExternalLinkLabelNode[];
+    };
 
 export interface ExternalLinkCandidate {
   from: number;
@@ -103,7 +106,12 @@ export function parseSafeExternalURL(
   if (options.unescapeMarkdown && candidate.startsWith('<') && candidate.endsWith('>')) {
     candidate = candidate.slice(1, -1).trim();
   }
-  if (!candidate || candidate.includes('<') || candidate.includes('>') || hasAsciiControlChar(candidate)) {
+  if (
+    !candidate ||
+    candidate.includes('<') ||
+    candidate.includes('>') ||
+    hasAsciiControlChar(candidate)
+  ) {
     return null;
   }
 
@@ -120,7 +128,11 @@ export function parseSafeExternalURL(
   if (options.unescapeMarkdown && candidate.includes('&')) {
     candidate = decodeHtmlEntities(candidate);
     if (!candidate || hasAsciiControlChar(candidate)) return null;
-    if (!(HTTP_SCHEME_RE.test(candidate) || WEBCAL_SCHEME_RE.test(candidate) || MAILTO_SCHEME_RE.test(candidate))) {
+    if (!(
+      HTTP_SCHEME_RE.test(candidate) ||
+      WEBCAL_SCHEME_RE.test(candidate) ||
+      MAILTO_SCHEME_RE.test(candidate)
+    )) {
       return null;
     }
   }
@@ -251,18 +263,20 @@ export function buildLabelNodes(
       case 'Emphasis':
       case 'Strikethrough':
       case 'ObsidianHighlight': {
-        const markName = child.name === 'Strikethrough'
-          ? 'StrikethroughMark'
-          : child.name === 'ObsidianHighlight'
-            ? 'ObsidianHighlightMark'
-            : 'EmphasisMark';
-        const kind = child.name === 'StrongEmphasis'
-          ? 'bold'
-          : child.name === 'Emphasis'
-            ? 'italic'
-            : child.name === 'Strikethrough'
-              ? 'strike'
-              : 'highlight';
+        const markName =
+          child.name === 'Strikethrough'
+            ? 'StrikethroughMark'
+            : child.name === 'ObsidianHighlight'
+              ? 'ObsidianHighlightMark'
+              : 'EmphasisMark';
+        const kind =
+          child.name === 'StrongEmphasis'
+            ? 'bold'
+            : child.name === 'Emphasis'
+              ? 'italic'
+              : child.name === 'Strikethrough'
+                ? 'strike'
+                : 'highlight';
         const marks = child.getChildren(markName);
         const innerFrom = marks[0]?.to ?? childFrom;
         const innerTo = marks.at(-1)?.from ?? childTo;
@@ -278,7 +292,9 @@ export function buildLabelNodes(
         if (innerFrom < innerTo) {
           nodes.push({
             kind: 'code',
-            children: [{ kind: 'text', text: normalizeInlineText(state.sliceDoc(innerFrom, innerTo)) }],
+            children: [
+              { kind: 'text', text: normalizeInlineText(state.sliceDoc(innerFrom, innerTo)) },
+            ],
           });
         }
         break;
@@ -323,7 +339,11 @@ export function flattenLabelText(nodes: readonly ExternalLinkLabelNode[]): strin
   return out;
 }
 
-export function appendLabelNodes(doc: Document, parent: HTMLElement, nodes: readonly ExternalLinkLabelNode[]) {
+export function appendLabelNodes(
+  doc: Document,
+  parent: HTMLElement,
+  nodes: readonly ExternalLinkLabelNode[],
+) {
   for (const node of nodes) {
     if (node.kind === 'text') {
       parent.append(doc.createTextNode(node.text));
@@ -378,7 +398,9 @@ const SMALL_DOC_PARSE_TIMEOUT_MS = 500;
 
 function readMarkdownSyntaxTree(state: EditorState) {
   if (state.doc.length <= SMALL_DOC_PARSE_LIMIT && !syntaxTreeAvailable(state, state.doc.length)) {
-    return ensureSyntaxTree(state, state.doc.length, SMALL_DOC_PARSE_TIMEOUT_MS) ?? syntaxTree(state);
+    return (
+      ensureSyntaxTree(state, state.doc.length, SMALL_DOC_PARSE_TIMEOUT_MS) ?? syntaxTree(state)
+    );
   }
   return syntaxTree(state);
 }
@@ -416,7 +438,9 @@ export function collectExternalLinkCandidates(state: EditorState): ExternalLinkC
         if (!href) return false;
 
         const marks = node.getChildren('LinkMark');
-        const openBracket = marks.find((mark) => mark.from === from && state.sliceDoc(mark.from, mark.to) === '[');
+        const openBracket = marks.find(
+          (mark) => mark.from === from && state.sliceDoc(mark.from, mark.to) === '[',
+        );
         let closeBracket: SyntaxNode | undefined;
         for (const mark of marks) {
           if (mark.to <= urlNode.from && state.sliceDoc(mark.from, mark.to) === ']') {
@@ -427,7 +451,10 @@ export function collectExternalLinkCandidates(state: EditorState): ExternalLinkC
 
         const labelNodes = buildLabelNodes(state, node, openBracket.to, closeBracket.from);
         const plainLabel = flattenLabelText(labelNodes).trim();
-        const fallbackText = rawUrl.startsWith('<') && rawUrl.endsWith('>') ? rawUrl.slice(1, -1).trim() : rawUrl.trim();
+        const fallbackText =
+          rawUrl.startsWith('<') && rawUrl.endsWith('>')
+            ? rawUrl.slice(1, -1).trim()
+            : rawUrl.trim();
         const effectiveNodes: readonly ExternalLinkLabelNode[] = plainLabel
           ? labelNodes
           : [{ kind: 'text', text: fallbackText || href }];
@@ -509,12 +536,14 @@ export class ExternalLinkWidget extends WidgetType {
   }
 
   eq(other: ExternalLinkWidget): boolean {
-    return this.href === other.href
-      && this.labelKey === other.labelKey
-      && this.kind === other.kind
-      && this.readOnly === other.readOnly
-      && this.tooltip === other.tooltip
-      && this.host === other.host;
+    return (
+      this.href === other.href &&
+      this.labelKey === other.labelKey &&
+      this.kind === other.kind &&
+      this.readOnly === other.readOnly &&
+      this.tooltip === other.tooltip &&
+      this.host === other.host
+    );
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -534,7 +563,14 @@ export class ExternalLinkWidget extends WidgetType {
     if (this.host) {
       const host = this.host;
       anchor.addEventListener('click', (event) => {
-        if (!event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+        if (
+          !event.defaultPrevented &&
+          event.button === 0 &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !event.shiftKey
+        ) {
           event.preventDefault();
           event.stopPropagation();
           void host.open(this.href, this.kind);
@@ -543,7 +579,11 @@ export class ExternalLinkWidget extends WidgetType {
     }
 
     wrapper.addEventListener('mousedown', (event) => {
-      if (event.button === 0 && event.target instanceof HTMLElement && event.target.closest('button, a')) {
+      if (
+        event.button === 0 &&
+        event.target instanceof HTMLElement &&
+        event.target.closest('button, a')
+      ) {
         event.preventDefault();
       }
     });
@@ -590,8 +630,8 @@ function collectExternalLinkDecorations(state: EditorState): Range<Decoration>[]
 export const externalLinkWidgets = idleSourceDecorations(
   collectExternalLinkDecorations,
   (before, after) =>
-    before.readOnly !== after.readOnly
-    || before.facet(externalLinkHostAdapter) !== after.facet(externalLinkHostAdapter),
+    before.readOnly !== after.readOnly ||
+    before.facet(externalLinkHostAdapter) !== after.facet(externalLinkHostAdapter),
 );
 
 const URI_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
@@ -613,7 +653,12 @@ export function parseSafeRelativeLinkDestination(
   if (options.unescapeMarkdown && candidate.startsWith('<') && candidate.endsWith('>')) {
     candidate = candidate.slice(1, -1).trim();
   }
-  if (!candidate || candidate.includes('<') || candidate.includes('>') || hasAsciiControlChar(candidate)) {
+  if (
+    !candidate ||
+    candidate.includes('<') ||
+    candidate.includes('>') ||
+    hasAsciiControlChar(candidate)
+  ) {
     return null;
   }
 
@@ -662,7 +707,9 @@ export function collectRelativeLinkCandidates(state: EditorState): RelativeLinkC
       if (!destination) return false;
 
       const marks = node.getChildren('LinkMark');
-      const openBracket = marks.find((mark) => mark.from === from && state.sliceDoc(mark.from, mark.to) === '[');
+      const openBracket = marks.find(
+        (mark) => mark.from === from && state.sliceDoc(mark.from, mark.to) === '[',
+      );
       let closeBracket: SyntaxNode | undefined;
       for (const mark of marks) {
         if (mark.to <= urlNode.from && state.sliceDoc(mark.from, mark.to) === ']') {
@@ -690,7 +737,10 @@ export function collectRelativeLinkCandidates(state: EditorState): RelativeLinkC
 
 const hiddenRelativeLinkMark = Decoration.replace({});
 
-function buildRelativeLinkDecorations(state: EditorState, candidates: readonly RelativeLinkCandidate[]): DecorationSet {
+function buildRelativeLinkDecorations(
+  state: EditorState,
+  candidates: readonly RelativeLinkCandidate[],
+): DecorationSet {
   const ranges: Range<Decoration>[] = [];
   for (const candidate of candidates) {
     if (selectionTouches(state, candidate.from, candidate.to)) continue;
@@ -721,7 +771,10 @@ export const relativeLinkDecorations = StateField.define<{
       return { candidates, visible: buildRelativeLinkDecorations(state, candidates) };
     }
     if (!startState.selection.eq(state.selection)) {
-      return { candidates: value.candidates, visible: buildRelativeLinkDecorations(state, value.candidates) };
+      return {
+        candidates: value.candidates,
+        visible: buildRelativeLinkDecorations(state, value.candidates),
+      };
     }
     return value;
   },

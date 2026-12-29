@@ -73,16 +73,32 @@ describe('recent-items', () => {
 
   it('keeps distinct items that share an id across different kinds', () => {
     let items: RecentItem[] = [];
-    items = addRecentItemEntry(items, { kind: 'note', id: 'itm_shared', title: 'Shared Note', openedAt: 100 });
-    items = addRecentItemEntry(items, { kind: 'file', id: 'itm_shared', title: 'Shared File', openedAt: 200 });
+    items = addRecentItemEntry(items, {
+      kind: 'note',
+      id: 'itm_shared',
+      title: 'Shared Note',
+      openedAt: 100,
+    });
+    items = addRecentItemEntry(items, {
+      kind: 'file',
+      id: 'itm_shared',
+      title: 'Shared File',
+      openedAt: 200,
+    });
     expect(items).toHaveLength(2);
     expect(items.map((i) => i.kind)).toEqual(['file', 'note']);
   });
 
   it('ignores blank id or title', () => {
-    const existing: RecentItem[] = [{ kind: 'email', id: 'msg_1', title: 'Invoice', openedAt: 100 }];
-    expect(addRecentItemEntry(existing, { kind: 'email', id: '  ', title: 'Invoice', openedAt: 200 })).toEqual(existing);
-    expect(addRecentItemEntry(existing, { kind: 'email', id: 'msg_2', title: '   ', openedAt: 200 })).toEqual(existing);
+    const existing: RecentItem[] = [
+      { kind: 'email', id: 'msg_1', title: 'Invoice', openedAt: 100 },
+    ];
+    expect(
+      addRecentItemEntry(existing, { kind: 'email', id: '  ', title: 'Invoice', openedAt: 200 }),
+    ).toEqual(existing);
+    expect(
+      addRecentItemEntry(existing, { kind: 'email', id: 'msg_2', title: '   ', openedAt: 200 }),
+    ).toEqual(existing);
   });
 
   it('caps the MRU list at MAX_RECENT_ITEMS (15)', () => {
@@ -131,7 +147,13 @@ describe('recent-items', () => {
     expect(normalizeRecentItems('bad')).toEqual([]);
     expect(
       normalizeRecentItems([
-        { kind: 'contact', id: 'cnt_1', title: ' Dana Whitfield ', subtitle: 'dana@example.com', openedAt: 500 },
+        {
+          kind: 'contact',
+          id: 'cnt_1',
+          title: ' Dana Whitfield ',
+          subtitle: 'dana@example.com',
+          openedAt: 500,
+        },
         { kind: 'invalid', id: 'x', title: 'Nope', openedAt: 400 },
         { kind: 'note', id: '', title: 'Missing ID', openedAt: 300 },
         { kind: 'note', id: 'itm_1', title: '   ', openedAt: 200 },
@@ -140,7 +162,13 @@ describe('recent-items', () => {
         42,
       ]),
     ).toEqual([
-      { kind: 'contact', id: 'cnt_1', title: 'Dana Whitfield', subtitle: 'dana@example.com', openedAt: 500 },
+      {
+        kind: 'contact',
+        id: 'cnt_1',
+        title: 'Dana Whitfield',
+        subtitle: 'dana@example.com',
+        openedAt: 500,
+      },
       { kind: 'task', id: 'tsk_2', title: 'Fix bug', taskRef: 'T-02', openedAt: 0 },
     ]);
   });
@@ -171,10 +199,18 @@ describe('recent-items', () => {
 
     it('isolates recent items per user and supports record, remove, and clear', () => {
       recordRecentItem('usr_alice', { kind: 'note', id: 'itm_1', title: 'Alice Note' });
-      recordRecentItem('usr_alice', { kind: 'event', id: 'evt_1', title: 'Standup', subtitle: '2026-12-07' });
+      recordRecentItem('usr_alice', {
+        kind: 'event',
+        id: 'evt_1',
+        title: 'Standup',
+        subtitle: '2026-12-07',
+      });
       recordRecentItem('usr_bob', { kind: 'contact', id: 'cnt_1', title: 'Bob Contact' });
 
-      expect(readRecentItems('usr_alice').map((i) => `${i.kind}:${i.id}`)).toEqual(['event:evt_1', 'note:itm_1']);
+      expect(readRecentItems('usr_alice').map((i) => `${i.kind}:${i.id}`)).toEqual([
+        'event:evt_1',
+        'note:itm_1',
+      ]);
       expect(readRecentItems('usr_bob').map((i) => `${i.kind}:${i.id}`)).toEqual(['contact:cnt_1']);
 
       removeRecentItem('usr_alice', 'event', 'evt_1');

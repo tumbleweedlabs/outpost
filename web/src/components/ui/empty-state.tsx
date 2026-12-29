@@ -13,7 +13,13 @@
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 
-export function EmptyState({ icon: Icon, message, detail, action, testID }: {
+export function EmptyState({
+  icon: Icon,
+  message,
+  detail,
+  action,
+  testID,
+}: {
   icon: LucideIcon;
   message: string;
   detail?: string;
@@ -22,7 +28,9 @@ export function EmptyState({ icon: Icon, message, detail, action, testID }: {
 }) {
   return (
     <div className="empty-state" data-testid={testID}>
-      <span className="empty-icon"><Icon size={22} aria-hidden="true" /></span>
+      <span className="empty-icon">
+        <Icon size={22} aria-hidden="true" />
+      </span>
       <h2>{message}</h2>
       {detail && <p>{detail}</p>}
       {action}

@@ -42,15 +42,15 @@ export function MakeSubtaskDialog({
       if (!q) return true;
       const colName = (columnNameByID.get(t.column_id) ?? '').toLowerCase();
       return (
-        t.title.toLowerCase().includes(q) ||
-        t.ref.toLowerCase().includes(q) ||
-        colName.includes(q)
+        t.title.toLowerCase().includes(q) || t.ref.toLowerCase().includes(q) || colName.includes(q)
       );
     });
   }, [columnNameByID, columns, query, task.id, tasks]);
 
   const clampedIdx = candidates.length > 0 ? Math.min(activeIdx, candidates.length - 1) : 0;
-  const activeOptionID = candidates[clampedIdx] ? `${optionPrefix}-${candidates[clampedIdx]!.id}` : undefined;
+  const activeOptionID = candidates[clampedIdx]
+    ? `${optionPrefix}-${candidates[clampedIdx]!.id}`
+    : undefined;
   const subCount = (task.subtasks ?? []).filter((s) => !s.deleted_at && !s.archived_at).length;
 
   return (
@@ -65,7 +65,8 @@ export function MakeSubtaskDialog({
       <div className="tasks-nest-dialog">
         {subCount > 0 && (
           <p className="tasks-nest-note">
-            Its {subCount} {subCount === 1 ? 'subtask' : 'subtasks'} will move alongside it under the new parent.
+            Its {subCount} {subCount === 1 ? 'subtask' : 'subtasks'} will move alongside it under
+            the new parent.
           </p>
         )}
         <input
@@ -307,11 +308,7 @@ export function TasksPageDialogs({
   return (
     <>
       {waitingDialogTask && (
-        <WaitingOnDialog
-          userID={userID}
-          task={waitingDialogTask}
-          close={onCloseWaiting}
-        />
+        <WaitingOnDialog userID={userID} task={waitingDialogTask} close={onCloseWaiting} />
       )}
       {nestDialogTask && (
         <MakeSubtaskDialog

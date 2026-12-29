@@ -12,7 +12,12 @@ async function openKit(page: Page, section: string) {
   await expect(page.getByRole('heading', { name: 'Interface kit' })).toBeVisible();
 }
 
-test('shared UI primitives: toasts, popovers, responsive sheet, coarse touch targets, confirm dialog, and phone section layout', async ({ page, browser, context, origin }) => {
+test('shared UI primitives: toasts, popovers, responsive sheet, coarse touch targets, confirm dialog, and phone section layout', async ({
+  page,
+  browser,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
 
   // Toasts: Undo by button and Z key, and dismissible notice.
@@ -55,10 +60,16 @@ test('shared UI primitives: toasts, popovers, responsive sheet, coarse touch tar
   const sheet = page.getByTestId('kit-sheet');
   await expect(sheet).toBeVisible();
   const viewport = page.viewportSize()!;
-  await expect.poll(async () => {
-    const box = await sheet.boundingBox();
-    return box && Math.round(box.x + box.width) === viewport.width && Math.round(box.height) === viewport.height;
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      const box = await sheet.boundingBox();
+      return (
+        box &&
+        Math.round(box.x + box.width) === viewport.width &&
+        Math.round(box.height) === viewport.height
+      );
+    })
+    .toBe(true);
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
   await expect(openSheet).toBeFocused();
@@ -89,10 +100,16 @@ test('shared UI primitives: toasts, popovers, responsive sheet, coarse touch tar
     hasTouch: true,
   });
   try {
-    await post(touchContext, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(touchContext, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     const touchPage = await touchContext.newPage();
     await openKit(touchPage, 'buttons');
-    const touchPrimary = (await touchPage.getByTestId('kit-compact-buttons').getByRole('button', { name: 'Primary', exact: true }).boundingBox())!;
+    const touchPrimary = (await touchPage
+      .getByTestId('kit-compact-buttons')
+      .getByRole('button', { name: 'Primary', exact: true })
+      .boundingBox())!;
     expect(touchPrimary.height).toBeGreaterThanOrEqual(44);
   } finally {
     await touchContext.close();
@@ -108,7 +125,11 @@ test('shared UI primitives: toasts, popovers, responsive sheet, coarse touch tar
   await expect(page).toHaveURL(/\/ui-kit$/);
 });
 
-test('date & time kit: DatePicker, TimeCombobox, pickDate, pickTime, Light/Dark modes, and Surface styles', async ({ page, context, origin }) => {
+test('date & time kit: DatePicker, TimeCombobox, pickDate, pickTime, Light/Dark modes, and Surface styles', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await openKit(page, 'date-time');
 
@@ -127,9 +148,11 @@ test('date & time kit: DatePicker, TimeCombobox, pickDate, pickTime, Light/Dark 
   const startPopup = page.getByTestId('kit-time-start-popup');
   await expect(startPopup).toBeVisible();
   await expect(startPopup.getByRole('option')).toHaveCount(48);
-  await expect.poll(async () => {
-    return startPopup.locator('.time-combobox-list').evaluate((el) => el.scrollTop);
-  }).toBeGreaterThan(0);
+  await expect
+    .poll(async () => {
+      return startPopup.locator('.time-combobox-list').evaluate((el) => el.scrollTop);
+    })
+    .toBeGreaterThan(0);
 
   // Keyboard ArrowDown + Enter selects the next option (14:30) from the open list and closes the popup.
   await startInput.press('ArrowDown');
@@ -176,17 +199,19 @@ test('date & time kit: DatePicker, TimeCombobox, pickDate, pickTime, Light/Dark 
   const describedBy = await startInput.getAttribute('aria-describedby');
   const errorId = await startError.getAttribute('id');
   expect(describedBy).toContain(errorId ?? '');
-  await expect.poll(async () => {
-    return startInput.evaluate((el) => {
-      const field = el.closest('.time-combobox-field') as HTMLElement;
-      const probe = document.createElement('span');
-      probe.style.color = 'var(--status-err)';
-      document.body.append(probe);
-      const errColor = getComputedStyle(probe).color;
-      probe.remove();
-      return getComputedStyle(field).borderTopColor === errColor;
-    });
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      return startInput.evaluate((el) => {
+        const field = el.closest('.time-combobox-field') as HTMLElement;
+        const probe = document.createElement('span');
+        probe.style.color = 'var(--status-err)';
+        document.body.append(probe);
+        const errColor = getComputedStyle(probe).color;
+        probe.remove();
+        return getComputedStyle(field).borderTopColor === errColor;
+      });
+    })
+    .toBe(true);
 
   // Escape reverts the invalid in-progress edit without closing parent overlays.
   await page.keyboard.press('Escape');
@@ -261,37 +286,51 @@ test('date & time kit: DatePicker, TimeCombobox, pickDate, pickTime, Light/Dark 
 
   // Move pointer away from the input so resting surface styles are measured (not :hover).
   await page.mouse.move(0, 0);
-  const surfaceStyles: Record<'inset' | 'hybrid' | 'flat', { dateRadius: string; timeRadius: string }> = {
+  const surfaceStyles: Record<
+    'inset' | 'hybrid' | 'flat',
+    { dateRadius: string; timeRadius: string }
+  > = {
     inset: { dateRadius: '', timeRadius: '' },
     hybrid: { dateRadius: '', timeRadius: '' },
     flat: { dateRadius: '', timeRadius: '' },
   };
-  const expectedSurfaceTokens: Record<'inset' | 'hybrid' | 'flat', { border: string; bg: string }> = {
-    inset: { border: 'var(--border-strong)', bg: 'var(--bg-elevated)' },
-    hybrid: { border: 'var(--border-hairline)', bg: 'var(--bg-canvas)' },
-    flat: { border: 'var(--border-strong)', bg: 'var(--bg-canvas)' },
-  };
+  const expectedSurfaceTokens: Record<'inset' | 'hybrid' | 'flat', { border: string; bg: string }> =
+    {
+      inset: { border: 'var(--border-strong)', bg: 'var(--bg-elevated)' },
+      hybrid: { border: 'var(--border-hairline)', bg: 'var(--bg-canvas)' },
+      flat: { border: 'var(--border-strong)', bg: 'var(--bg-canvas)' },
+    };
   for (const surface of ['inset', 'hybrid', 'flat'] as const) {
     await page.evaluate((s) => document.documentElement.setAttribute('data-surface', s), surface);
     const expected = expectedSurfaceTokens[surface];
-    await expect.poll(async () => {
-      return page.evaluate(({ borderVar, bgVar }) => {
-        const timeField = document.querySelector('[data-testid="kit-time-start"]')?.closest('.time-combobox-field') as HTMLElement;
-        const probe = document.createElement('span');
-        probe.style.borderTop = `1px solid ${borderVar}`;
-        probe.style.backgroundColor = bgVar;
-        document.body.append(probe);
-        const probeStyle = getComputedStyle(probe);
-        const fieldStyle = getComputedStyle(timeField);
-        const matches = fieldStyle.borderTopColor === probeStyle.borderTopColor
-          && fieldStyle.backgroundColor === probeStyle.backgroundColor;
-        probe.remove();
-        return matches;
-      }, { borderVar: expected.border, bgVar: expected.bg });
-    }).toBe(true);
+    await expect
+      .poll(async () => {
+        return page.evaluate(
+          ({ borderVar, bgVar }) => {
+            const timeField = document
+              .querySelector('[data-testid="kit-time-start"]')
+              ?.closest('.time-combobox-field') as HTMLElement;
+            const probe = document.createElement('span');
+            probe.style.borderTop = `1px solid ${borderVar}`;
+            probe.style.backgroundColor = bgVar;
+            document.body.append(probe);
+            const probeStyle = getComputedStyle(probe);
+            const fieldStyle = getComputedStyle(timeField);
+            const matches =
+              fieldStyle.borderTopColor === probeStyle.borderTopColor &&
+              fieldStyle.backgroundColor === probeStyle.backgroundColor;
+            probe.remove();
+            return matches;
+          },
+          { borderVar: expected.border, bgVar: expected.bg },
+        );
+      })
+      .toBe(true);
     surfaceStyles[surface] = await page.evaluate(() => {
       const dateTrigger = document.querySelector('[data-testid="kit-date-picker"]') as HTMLElement;
-      const timeField = document.querySelector('[data-testid="kit-time-start"]')?.closest('.time-combobox-field') as HTMLElement;
+      const timeField = document
+        .querySelector('[data-testid="kit-time-start"]')
+        ?.closest('.time-combobox-field') as HTMLElement;
       return {
         dateRadius: getComputedStyle(dateTrigger).borderTopLeftRadius,
         timeRadius: getComputedStyle(timeField).borderTopLeftRadius,
@@ -302,7 +341,11 @@ test('date & time kit: DatePicker, TimeCombobox, pickDate, pickTime, Light/Dark 
   expect(surfaceStyles.flat.dateRadius).not.toBe(surfaceStyles.inset.dateRadius);
 });
 
-test('phone overlays: Back closes sheet and page without leaving screen, dirty sheet survives outside tap and swipe, and nested sheet promotes to native dialog top layer', async ({ browser, context, origin }) => {
+test('phone overlays: Back closes sheet and page without leaving screen, dirty sheet survives outside tap and swipe, and nested sheet promotes to native dialog top layer', async ({
+  browser,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
 
   const phoneContext = await newTestContext(browser, {
@@ -312,15 +355,23 @@ test('phone overlays: Back closes sheet and page without leaving screen, dirty s
     hasTouch: true,
   });
   try {
-    await post(phoneContext, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(phoneContext, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     const page = await phoneContext.newPage();
 
     // Visit /ui-kit first so there is a real previous route in history, then navigate to /ui-kit/sheet.
     await page.goto('/ui-kit');
     await expect(page.getByRole('heading', { name: 'Interface kit' })).toBeVisible();
-    await page.getByRole('navigation', { name: 'Interface kit sections' }).getByRole('link', { name: 'Sheet' }).click();
+    await page
+      .getByRole('navigation', { name: 'Interface kit sections' })
+      .getByRole('link', { name: 'Sheet' })
+      .click();
     await expect(page).toHaveURL(/\/ui-kit\/sheet$/);
-    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.surface)).toBe('phone');
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.surface))
+      .toBe('phone');
 
     // Place a spacer above and below the demo content so the "Edit details" button
     // stays inside the viewport while scrolled down, letting us verify opening and
@@ -347,20 +398,24 @@ test('phone overlays: Back closes sheet and page without leaving screen, dirty s
     const sheet = page.getByTestId('kit-sheet');
     await expect(sheet).toBeVisible();
     await expect(page.getByTestId('kit-sheet-handle')).toBeVisible();
-    await expect.poll(async () => {
-      const box = await sheet.boundingBox();
-      return Boolean(
-        box &&
-        Math.round(box.x) === 0 &&
-        Math.round(box.width) === phone.width &&
-        Math.abs(Math.round(box.y + box.height) - phone.height) <= 2,
-      );
-    }).toBe(true);
+    await expect
+      .poll(async () => {
+        const box = await sheet.boundingBox();
+        return Boolean(
+          box &&
+          Math.round(box.x) === 0 &&
+          Math.round(box.width) === phone.width &&
+          Math.abs(Math.round(box.y + box.height) - phone.height) <= 2,
+        );
+      })
+      .toBe(true);
 
     await page.goBack();
     await expect(sheet).toBeHidden();
     await expect(page).toHaveURL(/\/ui-kit\/sheet$/);
-    expect(Math.abs((await page.evaluate(() => window.scrollY)) - scrollBefore)).toBeLessThanOrEqual(2);
+    expect(
+      Math.abs((await page.evaluate(() => window.scrollY)) - scrollBefore),
+    ).toBeLessThanOrEqual(2);
 
     // 2. Clean sheet closes on outside backdrop tap and on downward swipe.
     await openSheet.click();
@@ -438,22 +493,24 @@ test('phone overlays: Back closes sheet and page without leaving screen, dirty s
     await expect(phonePage).toBeVisible();
     await expect(phonePage.getByRole('button', { name: 'Back' })).toBeVisible();
     await expect(phonePage.getByRole('button', { name: 'Save' })).toBeVisible();
-    await expect.poll(async () => {
-      const box = await phonePage.boundingBox();
-      const styles = await phonePage.evaluate((el) => {
-        const s = getComputedStyle(el);
-        return { radius: s.borderTopLeftRadius, shadow: s.boxShadow };
-      });
-      return Boolean(
-        box &&
-        Math.round(box.x) === 0 &&
-        Math.round(box.y) === 0 &&
-        Math.round(box.width) === phone.width &&
-        Math.round(box.height) === phone.height &&
-        styles.radius === '0px' &&
-        styles.shadow === 'none',
-      );
-    }).toBe(true);
+    await expect
+      .poll(async () => {
+        const box = await phonePage.boundingBox();
+        const styles = await phonePage.evaluate((el) => {
+          const s = getComputedStyle(el);
+          return { radius: s.borderTopLeftRadius, shadow: s.boxShadow };
+        });
+        return Boolean(
+          box &&
+          Math.round(box.x) === 0 &&
+          Math.round(box.y) === 0 &&
+          Math.round(box.width) === phone.width &&
+          Math.round(box.height) === phone.height &&
+          styles.radius === '0px' &&
+          styles.shadow === 'none',
+        );
+      })
+      .toBe(true);
 
     await page.goBack();
     await expect(phonePage).toBeHidden();
@@ -492,7 +549,12 @@ test('phone overlays: Back closes sheet and page without leaving screen, dirty s
   }
 });
 
-test('phone menus, popovers, context menus, and confirmations render as bottom sheets with Back and dirty-guard protection', async ({ page, browser, context, origin }) => {
+test('phone menus, popovers, context menus, and confirmations render as bottom sheets with Back and dirty-guard protection', async ({
+  page,
+  browser,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
 
   // Desktop non-regression: controlled Menu stays a compact floating menu, not a full-width bottom sheet.
@@ -514,26 +576,37 @@ test('phone menus, popovers, context menus, and confirmations render as bottom s
     hasTouch: true,
   });
   try {
-    await post(phoneContext, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(phoneContext, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     const phonePage = await phoneContext.newPage();
     const cdp = await phoneContext.newCDPSession(phonePage);
 
     const expectBottomSheetBox = async (locator: ReturnType<Page['getByTestId']>) => {
-      await expect.poll(async () => {
-        const box = await locator.boundingBox();
-        return Boolean(
-          box &&
-          Math.round(box.x) === 0 &&
-          Math.round(box.width) === phone.width &&
-          Math.abs(Math.round(box.y + box.height) - phone.height) <= 2,
-        );
-      }).toBe(true);
+      await expect
+        .poll(async () => {
+          const box = await locator.boundingBox();
+          return Boolean(
+            box &&
+            Math.round(box.x) === 0 &&
+            Math.round(box.width) === phone.width &&
+            Math.abs(Math.round(box.y + box.height) - phone.height) <= 2,
+          );
+        })
+        .toBe(true);
     };
 
-    const touchSwipeDown = async (box: { x: number; y: number; width: number; height: number }, steps = 8) => {
+    const touchSwipeDown = async (
+      box: { x: number; y: number; width: number; height: number },
+      steps = 8,
+    ) => {
       const x = Math.round(box.x + box.width / 2);
       const startY = Math.round(box.y + box.height / 2);
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: startY }] });
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x, y: startY }],
+      });
       for (let step = 1; step <= steps; step += 1) {
         await cdp.send('Input.dispatchTouchEvent', {
           type: 'touchMove',
@@ -546,16 +619,23 @@ test('phone menus, popovers, context menus, and confirmations render as bottom s
     // 1. Menu on phone: full-width bottom sheet, grab handle, 44px items, Cancel, swipe, and Back-to-close.
     await phonePage.goto('/ui-kit');
     await expect(phonePage.getByRole('heading', { name: 'Interface kit' })).toBeVisible();
-    await phonePage.getByRole('navigation', { name: 'Interface kit sections' }).getByRole('link', { name: 'Menu' }).click();
+    await phonePage
+      .getByRole('navigation', { name: 'Interface kit sections' })
+      .getByRole('link', { name: 'Menu' })
+      .click();
     await expect(phonePage).toHaveURL(/\/ui-kit\/menu$/);
-    await expect.poll(() => phonePage.evaluate(() => document.documentElement.dataset.surface)).toBe('phone');
+    await expect
+      .poll(() => phonePage.evaluate(() => document.documentElement.dataset.surface))
+      .toBe('phone');
 
     await phonePage.getByRole('button', { name: 'Open menu' }).click();
     const phoneMenu = phonePage.getByTestId('kit-menu');
     await expect(phoneMenu).toBeVisible();
     await expect(phonePage.getByTestId('kit-menu-handle')).toBeVisible();
     await expectBottomSheetBox(phoneMenu);
-    const renameItem = phonePage.getByRole('menu', { name: 'Item actions' }).getByRole('menuitem', { name: 'Rename' });
+    const renameItem = phonePage
+      .getByRole('menu', { name: 'Item actions' })
+      .getByRole('menuitem', { name: 'Rename' });
     await expect(renameItem).toBeVisible();
     expect((await renameItem.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 
@@ -575,7 +655,9 @@ test('phone menus, popovers, context menus, and confirmations render as bottom s
     const controlledPhoneMenu = phonePage.getByTestId('kit-controlled-menu');
     await expect(controlledPhoneMenu).toBeVisible();
     await expectBottomSheetBox(controlledPhoneMenu);
-    await touchSwipeDown((await phonePage.getByTestId('kit-controlled-menu-handle').boundingBox())!);
+    await touchSwipeDown(
+      (await phonePage.getByTestId('kit-controlled-menu-handle').boundingBox())!,
+    );
     await expect(controlledPhoneMenu).toBeHidden();
 
     // ContextMenu on phone opens as a full-width bottom sheet and closes on Back.
@@ -592,7 +674,10 @@ test('phone menus, popovers, context menus, and confirmations render as bottom s
     await expect(phonePage).toHaveURL(/\/ui-kit$/);
 
     // 2. Popover on phone: bottom sheet, Back-to-close, and dirty-guard protection after typing.
-    await phonePage.getByRole('navigation', { name: 'Interface kit sections' }).getByRole('link', { name: 'Popover' }).click();
+    await phonePage
+      .getByRole('navigation', { name: 'Interface kit sections' })
+      .getByRole('link', { name: 'Popover' })
+      .click();
     await expect(phonePage).toHaveURL(/\/ui-kit\/popover$/);
 
     await phonePage.getByRole('button', { name: 'Snooze' }).click();
@@ -619,7 +704,10 @@ test('phone menus, popovers, context menus, and confirmations render as bottom s
     await titleInput.fill('Team standup');
     await phonePage.mouse.click(phone.width / 2, 24);
     await expect(slotPopover).toBeVisible();
-    await touchSwipeDown((await phonePage.getByTestId('kit-slot-popover-handle').boundingBox())!, 10);
+    await touchSwipeDown(
+      (await phonePage.getByTestId('kit-slot-popover-handle').boundingBox())!,
+      10,
+    );
     await expect(slotPopover).toBeVisible();
     await expect(titleInput).toHaveValue('Team standup');
     await phonePage.goBack();
@@ -631,7 +719,10 @@ test('phone menus, popovers, context menus, and confirmations render as bottom s
     await expect(phonePage).toHaveURL(/\/ui-kit$/);
 
     // 3. ConfirmDialog on phone: bottom sheet, Back-to-close, typeToConfirm dirty guard, and busy Back refusal + re-arm.
-    await phonePage.getByRole('navigation', { name: 'Interface kit sections' }).getByRole('link', { name: 'Confirm dialog' }).click();
+    await phonePage
+      .getByRole('navigation', { name: 'Interface kit sections' })
+      .getByRole('link', { name: 'Confirm dialog' })
+      .click();
     await expect(phonePage).toHaveURL(/\/ui-kit\/confirm$/);
 
     // Plain confirm opens as bottom sheet and closes on Back without leaving /ui-kit/confirm.

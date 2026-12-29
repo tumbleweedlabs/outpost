@@ -39,7 +39,10 @@ export function useMailOAuthApplications(userID: string) {
  * A new account's details, kept in this tab while the User signs in at the
  * provider. The token never reaches the browser: only the grant ID comes back.
  */
-export type MailOAuthDraft = Omit<CreateBody, 'imap_password' | 'smtp_password' | 'oauth_grant_id'> & {
+export type MailOAuthDraft = Omit<
+  CreateBody,
+  'imap_password' | 'smtp_password' | 'oauth_grant_id'
+> & {
   idempotency_key: string;
 };
 
@@ -70,7 +73,12 @@ function clearDraft() {
 
 /** Starts a provider sign-in and leaves for the provider's page. */
 export async function startMailOAuth(
-  body: { provider?: MailOAuthProvider; application_id?: string; account_id?: string; login_hint?: string },
+  body: {
+    provider?: MailOAuthProvider;
+    application_id?: string;
+    account_id?: string;
+    login_hint?: string;
+  },
   draft?: Omit<MailOAuthDraft, 'idempotency_key'>,
 ) {
   const started = requireData(await apiClient.POST('/api/v1/mail/oauth/authorizations', { body }));
@@ -102,8 +110,9 @@ export function MailSignInMethod({
       <p className="mail-oauth-note" role="note" data-testid="mail-oauth-unavailable">
         <Info size={16} aria-hidden="true" />
         <span>
-          Sign in with {company} is not set up on this Instance yet. Ask an admin to set it up under Admin → Connected
-          accounts &amp; sync{provider === 'gmail' ? ', or use an app password below.' : '.'}
+          Sign in with {company} is not set up on this Instance yet. Ask an admin to set it up under
+          Admin → Connected accounts &amp; sync
+          {provider === 'gmail' ? ', or use an app password below.' : '.'}
         </span>
       </p>
     );
@@ -112,7 +121,13 @@ export function MailSignInMethod({
     <fieldset className="mail-fieldset mail-oauth-method" disabled={disabled}>
       <legend>Sign-in method</legend>
       <label className="check-field">
-        <input type="radio" name="sign_in_method" value="oauth" checked={method === 'oauth'} onChange={() => onChange('oauth')} />
+        <input
+          type="radio"
+          name="sign_in_method"
+          value="oauth"
+          checked={method === 'oauth'}
+          onChange={() => onChange('oauth')}
+        />
         <span>Sign in with {company}</span>
       </label>
       {provider === 'gmail' && (
@@ -129,8 +144,8 @@ export function MailSignInMethod({
       )}
       {method === 'oauth' && (
         <p className="muted mail-oauth-hint">
-          You sign in on {company}&apos;s own page. Outpost never sees your password, and it checks the mail server
-          accepts the sign-in before it adds the account.
+          You sign in on {company}&apos;s own page. Outpost never sees your password, and it checks
+          the mail server accepts the sign-in before it adds the account.
         </p>
       )}
     </fieldset>
@@ -140,10 +155,13 @@ export function MailSignInMethod({
 const returnErrors: Record<string, string> = {
   denied: 'Sign-in was cancelled, so nothing changed.',
   expired: 'That sign-in expired or was already used. Try again.',
-  exchange: 'The provider did not finish the sign-in. Try again, or ask an Admin to check the OAuth application.',
+  exchange:
+    'The provider did not finish the sign-in. Try again, or ask an Admin to check the OAuth application.',
   unavailable: 'Sign-in is not available right now. Ask an Admin to check the OAuth application.',
-  refused: 'The mail server refused the new sign-in. Check that you signed in with the same account.',
-  connection: 'Outpost could not reach the mail server to check the new sign-in. Try again in a moment.',
+  refused:
+    'The mail server refused the new sign-in. Check that you signed in with the same account.',
+  connection:
+    'Outpost could not reach the mail server to check the new sign-in. Try again in a moment.',
 };
 
 /**
@@ -173,7 +191,11 @@ export function MailOAuthReturn({
     if (!grant && !error && !reconnected) return;
     handled.current = true;
     // The result is read once; a reload must not repeat it.
-    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.hash);
+    window.history.replaceState(
+      window.history.state,
+      '',
+      window.location.pathname + window.location.hash,
+    );
 
     if (error) {
       if (!params.get('account')) clearDraft();
@@ -190,7 +212,9 @@ export function MailOAuthReturn({
     const draft = takeDraft();
     void action.run(async () => {
       if (!draft || draft.provider !== provider) {
-        throw new Error('Sign-in finished, but this tab lost the account details. Add the account again.');
+        throw new Error(
+          'Sign-in finished, but this tab lost the account details. Add the account again.',
+        );
       }
       const { idempotency_key: key, ...details } = draft;
       const created = requireData(
@@ -236,8 +260,8 @@ export function MailOAuthReconnect({ account }: { account: MailAccount }) {
         <div>
           <h4 id={headingID}>Reconnect required</h4>
           <p>
-            {company} no longer accepts Outpost&apos;s access to this account. Sync is paused until you sign in again.
-            Mail already in Outpost stays here.
+            {company} no longer accepts Outpost&apos;s access to this account. Sync is paused until
+            you sign in again. Mail already in Outpost stays here.
           </p>
         </div>
         <button
@@ -245,7 +269,9 @@ export function MailOAuthReconnect({ account }: { account: MailAccount }) {
           className="primary-button"
           disabled={action.pending}
           onClick={() =>
-            void action.run(() => startMailOAuth({ account_id: account.id, login_hint: account.email }))
+            void action.run(() =>
+              startMailOAuth({ account_id: account.id, login_hint: account.email }),
+            )
           }
         >
           Sign in with {company}

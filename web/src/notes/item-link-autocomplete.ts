@@ -80,7 +80,9 @@ export function toItemLinkAutocompleteAdapter(
       : {}),
     getCapabilities: scope.getCapabilities,
     getRecentItems: (): readonly ItemLinkCandidate[] => {
-      const rawRecent = scope.getRecentItems ? scope.getRecentItems() : readRecentItems(scope.userID);
+      const rawRecent = scope.getRecentItems
+        ? scope.getRecentItems()
+        : readRecentItems(scope.userID);
       return mapRecentItemsToLinkCandidates(rawRecent);
     },
     searchItems: async (params, signal) => {

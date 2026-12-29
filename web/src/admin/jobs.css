@@ -355,11 +355,12 @@
     max-inline-size: none;
   }
 
-  :root[data-surface="phone"] :is(
-    .admin-jobs-bulk-actions > button,
-    .admin-jobs-reindex-button,
-    .admin-jobs-row-actions > button
-  ) {
+  :root[data-surface="phone"]
+    :is(
+      .admin-jobs-bulk-actions > button,
+      .admin-jobs-reindex-button,
+      .admin-jobs-row-actions > button
+    ) {
     min-block-size: var(--phone-row-min-height);
   }
 }

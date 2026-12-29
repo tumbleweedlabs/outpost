@@ -13,7 +13,10 @@ describe('Mail Invite Card idempotency key tracker', () => {
     let seq = 0;
     const tracker = createIdempotencyKeyTracker(() => `key-${++seq}`);
 
-    const payload = { messageID: 'msg_1', body: { status: 'declined', notify: true, comment: 'Busy' } };
+    const payload = {
+      messageID: 'msg_1',
+      body: { status: 'declined', notify: true, comment: 'Busy' },
+    };
     const first = tracker.getKey(payload);
     expect(first).toBe('key-1');
     // Retry with identical payload reuses the exact same key.

@@ -6,15 +6,27 @@ import type { SearchPillar } from './search-entries';
 const guardedShellStorage: StateStorage = {
   getItem: (name) => {
     if (!isPersistentBrowserStorageAllowed()) return null;
-    try { return typeof localStorage !== 'undefined' ? localStorage.getItem(name) : null; } catch { return null; }
+    try {
+      return typeof localStorage !== 'undefined' ? localStorage.getItem(name) : null;
+    } catch {
+      return null;
+    }
   },
   setItem: (name, value) => {
     if (!isPersistentBrowserStorageAllowed()) return;
-    try { if (typeof localStorage !== 'undefined') localStorage.setItem(name, value); } catch { /* ignore */ }
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(name, value);
+    } catch {
+      /* ignore */
+    }
   },
   removeItem: (name) => {
     if (!isPersistentBrowserStorageAllowed()) return;
-    try { if (typeof localStorage !== 'undefined') localStorage.removeItem(name); } catch { /* ignore */ }
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(name);
+    } catch {
+      /* ignore */
+    }
   },
 };
 
@@ -46,31 +58,34 @@ interface ShellState {
   focusHeaderSearch: (scope?: SearchPillar | null, options?: { open?: boolean }) => void;
 }
 
-export const useShellState = create<ShellState>()(persist(
-  (set) => ({
-    sidebarOpen: true,
-    shortcutCardOpen: false,
-    searchFocusRequest: 0,
-    searchRequestedScope: null,
-    searchFocusOpen: true,
-    setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
-    setShortcutCardOpen: (shortcutCardOpen) => set({ shortcutCardOpen }),
-    toggleShortcutCard: () => set((state) => ({ shortcutCardOpen: !state.shortcutCardOpen })),
-    focusHeaderSearch: (scope = null, options) => set((state) => ({
-      searchFocusRequest: state.searchFocusRequest + 1,
-      searchRequestedScope: scope,
-      searchFocusOpen: options?.open ?? true,
+export const useShellState = create<ShellState>()(
+  persist(
+    (set) => ({
+      sidebarOpen: true,
       shortcutCardOpen: false,
-    })),
-  }),
-  {
-    name: 'outpost.shell',
-    storage: createJSONStorage(() => guardedShellStorage),
-    partialize: ({ sidebarOpen }) => ({ sidebarOpen }),
-    merge: (persisted, current) => {
-      if (!persisted || typeof persisted !== 'object') return current;
-      const { sidebarOpen } = persisted as Partial<Pick<ShellState, 'sidebarOpen'>>;
-      return typeof sidebarOpen === 'boolean' ? { ...current, sidebarOpen } : current;
+      searchFocusRequest: 0,
+      searchRequestedScope: null,
+      searchFocusOpen: true,
+      setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
+      setShortcutCardOpen: (shortcutCardOpen) => set({ shortcutCardOpen }),
+      toggleShortcutCard: () => set((state) => ({ shortcutCardOpen: !state.shortcutCardOpen })),
+      focusHeaderSearch: (scope = null, options) =>
+        set((state) => ({
+          searchFocusRequest: state.searchFocusRequest + 1,
+          searchRequestedScope: scope,
+          searchFocusOpen: options?.open ?? true,
+          shortcutCardOpen: false,
+        })),
+    }),
+    {
+      name: 'outpost.shell',
+      storage: createJSONStorage(() => guardedShellStorage),
+      partialize: ({ sidebarOpen }) => ({ sidebarOpen }),
+      merge: (persisted, current) => {
+        if (!persisted || typeof persisted !== 'object') return current;
+        const { sidebarOpen } = persisted as Partial<Pick<ShellState, 'sidebarOpen'>>;
+        return typeof sidebarOpen === 'boolean' ? { ...current, sidebarOpen } : current;
+      },
     },
-  },
-));
+  ),
+);

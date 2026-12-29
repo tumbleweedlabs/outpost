@@ -23,7 +23,9 @@ import {
 import { createStandaloneMarkdownState, type StandaloneEditorSurface } from './markdown-editor';
 import { finishParse } from './test-parse';
 
-function visibleItemWidgets(state: EditorState): Array<{ from: number; to: number; widget: ItemLinkWidget }> {
+function visibleItemWidgets(
+  state: EditorState,
+): Array<{ from: number; to: number; widget: ItemLinkWidget }> {
   const out: Array<{ from: number; to: number; widget: ItemLinkWidget }> = [];
   const field = state.field(itemLinkWidgets, false);
   if (!field) return out;
@@ -151,7 +153,9 @@ describe('item-link-uri helpers', () => {
   });
 
   it('ignores malformed calendar dates and oversized occurrence IDs while preserving valid event identity', () => {
-    const parsed = parseItemLinkURI(`outpost-item://event/evt_1?uid=abc&date=2026-02-30&occ=${'x'.repeat(36)}`);
+    const parsed = parseItemLinkURI(
+      `outpost-item://event/evt_1?uid=abc&date=2026-02-30&occ=${'x'.repeat(36)}`,
+    );
     expect(parsed).toEqual({
       kind: 'event',
       targetID: 'evt_1',
@@ -200,12 +204,14 @@ describe('ItemLinkWidget and Styled editor integration', () => {
       'Footer line',
     ].join('\n');
     const modeCompartment = new Compartment();
-    const state = finishParse(createMarkdownEditorState({
-      doc,
-      mode: 'styled',
-      modeCompartment,
-      initialSelection: { anchor: doc.length, head: doc.length },
-    }));
+    const state = finishParse(
+      createMarkdownEditorState({
+        doc,
+        mode: 'styled',
+        modeCompartment,
+        initialSelection: { anchor: doc.length, head: doc.length },
+      }),
+    );
 
     const widgets = visibleItemWidgets(state);
     expect(widgets).toHaveLength(2);
@@ -223,7 +229,9 @@ describe('ItemLinkWidget and Styled editor integration', () => {
     expect(remaining[0]!.widget.parsed.kind).toBe('email');
 
     // Switching to Raw mode removes all item link widgets.
-    const rawState = state.update({ effects: modeCompartment.reconfigure(createRawExtension()) }).state;
+    const rawState = state.update({
+      effects: modeCompartment.reconfigure(createRawExtension()),
+    }).state;
     expect(visibleItemWidgets(rawState)).toHaveLength(0);
   });
 
@@ -239,12 +247,14 @@ describe('ItemLinkWidget and Styled editor integration', () => {
       '[Fenced](outpost-item://task/T-04)',
       '```',
     ].join('\n');
-    const state = finishParse(createMarkdownEditorState({
-      doc,
-      mode: 'styled',
-      modeCompartment: new Compartment(),
-      initialSelection: { anchor: doc.length, head: doc.length },
-    }));
+    const state = finishParse(
+      createMarkdownEditorState({
+        doc,
+        mode: 'styled',
+        modeCompartment: new Compartment(),
+        initialSelection: { anchor: doc.length, head: doc.length },
+      }),
+    );
     const candidates = collectItemLinkCandidates(state);
     expect(candidates.map((c) => c.parsed.targetID)).toEqual(['T-03']);
   });
@@ -257,11 +267,13 @@ describe('ItemLinkWidget and Styled editor integration', () => {
       { surface: 'task', expected: 0 },
     ];
     for (const { surface, expected } of surfaces) {
-      const state = finishParse(createStandaloneMarkdownState({
-        doc,
-        surface,
-        initialSelection: { anchor: doc.length, head: doc.length },
-      }));
+      const state = finishParse(
+        createStandaloneMarkdownState({
+          doc,
+          surface,
+          initialSelection: { anchor: doc.length, head: doc.length },
+        }),
+      );
       expect(visibleItemWidgets(state), `surface=${surface}`).toHaveLength(expected);
     }
   });
@@ -269,13 +281,15 @@ describe('ItemLinkWidget and Styled editor integration', () => {
   it('renders kind icon, label, click handler, and omits Edit button in read-only mode', () => {
     const open = vi.fn();
     const doc = 'Open [Roadmap](outpost-item://email/msg_1?mid=r1%40ex.test)\nNext';
-    const state = finishParse(createMarkdownEditorState({
-      doc,
-      mode: 'styled',
-      modeCompartment: new Compartment(),
-      initialSelection: { anchor: doc.length, head: doc.length },
-      resourceExtensions: [itemLinkScope.of({ open })],
-    }));
+    const state = finishParse(
+      createMarkdownEditorState({
+        doc,
+        mode: 'styled',
+        modeCompartment: new Compartment(),
+        initialSelection: { anchor: doc.length, head: doc.length },
+        resourceExtensions: [itemLinkScope.of({ open })],
+      }),
+    );
     const widget = visibleItemWidgets(state)[0]!.widget;
 
     const fakeDoc = {
@@ -312,7 +326,9 @@ describe('ItemLinkWidget and Styled editor integration', () => {
     );
 
     // Read-only widget omits the Edit button.
-    const roWidget = new ItemLinkWidget(widget.parsed, widget.plainLabel, widget.labelNodes, true, { open });
+    const roWidget = new ItemLinkWidget(widget.parsed, widget.plainLabel, widget.labelNodes, true, {
+      open,
+    });
     const roWrapper = roWidget.toDOM(fakeView) as unknown as FakeNode;
     expect(roWrapper.children).toHaveLength(1);
   });
@@ -329,55 +345,79 @@ describe('planItemLinkNavigation and Pillar capabilities', () => {
   });
 
   it('routes every live Pillar kind accurately', () => {
-    expect(planItemLinkNavigation(base({ kind: 'contact', target_id: 'cnt_1' }), { kind: 'contact', targetID: 'cnt_1' })).toEqual({
+    expect(
+      planItemLinkNavigation(base({ kind: 'contact', target_id: 'cnt_1' }), {
+        kind: 'contact',
+        targetID: 'cnt_1',
+      }),
+    ).toEqual({
       action: 'navigate',
       to: '/contacts',
       search: { contact: 'cnt_1' },
     });
 
-    expect(planItemLinkNavigation(base({ kind: 'task', target_id: 'tsk_1', ref: 'T-07' }), { kind: 'task', targetID: 'T-07' })).toEqual({
+    expect(
+      planItemLinkNavigation(base({ kind: 'task', target_id: 'tsk_1', ref: 'T-07' }), {
+        kind: 'task',
+        targetID: 'T-07',
+      }),
+    ).toEqual({
       action: 'navigate',
       to: '/tasks/$taskRef',
       params: { taskRef: 'T-07' },
       search: {},
     });
 
-    expect(planItemLinkNavigation(
-      base({ kind: 'task', target_id: 'tsk_sub', ref: 'T-08', parent_ref: 'T-07', archived: true }),
-      { kind: 'task', targetID: 'T-08' },
-    )).toEqual({
+    expect(
+      planItemLinkNavigation(
+        base({
+          kind: 'task',
+          target_id: 'tsk_sub',
+          ref: 'T-08',
+          parent_ref: 'T-07',
+          archived: true,
+        }),
+        { kind: 'task', targetID: 'T-08' },
+      ),
+    ).toEqual({
       action: 'navigate',
       to: '/tasks/$taskRef',
       params: { taskRef: 'T-07' },
       search: { view: 'archive' },
     });
 
-    expect(planItemLinkNavigation(
-      base({ kind: 'email', target_id: 'msg_9', thread_id: 'thr_1' }),
-      { kind: 'email', targetID: 'msg_9' },
-    )).toEqual({
+    expect(
+      planItemLinkNavigation(base({ kind: 'email', target_id: 'msg_9', thread_id: 'thr_1' }), {
+        kind: 'email',
+        targetID: 'msg_9',
+      }),
+    ).toEqual({
       action: 'navigate',
       to: '/mail',
       search: { message: 'msg_9' },
     });
 
-    expect(planItemLinkNavigation(
-      base({ kind: 'email', target_id: 'drf_9', is_draft: true }),
-      { kind: 'email', targetID: 'drf_9' },
-    )).toEqual({
+    expect(
+      planItemLinkNavigation(base({ kind: 'email', target_id: 'drf_9', is_draft: true }), {
+        kind: 'email',
+        targetID: 'drf_9',
+      }),
+    ).toEqual({
       action: 'open-draft',
       draftID: 'drf_9',
     });
 
-    expect(planItemLinkNavigation(
-      base({
-        kind: 'event',
-        target_id: 'evt_5',
-        date: '2026-12-14',
-        recurrence_id: '2026-12-14T09:00:00Z',
-      }),
-      { kind: 'event', targetID: 'evt_5' },
-    )).toEqual({
+    expect(
+      planItemLinkNavigation(
+        base({
+          kind: 'event',
+          target_id: 'evt_5',
+          date: '2026-12-14',
+          recurrence_id: '2026-12-14T09:00:00Z',
+        }),
+        { kind: 'event', targetID: 'evt_5' },
+      ),
+    ).toEqual({
       action: 'navigate',
       to: '/calendar',
       search: {
@@ -389,38 +429,58 @@ describe('planItemLinkNavigation and Pillar capabilities', () => {
     });
 
     // Drive: folder vs Note in Notes/ vs standalone Markdown vs regular/hidden file
-    expect(planItemLinkNavigation(
-      base({ kind: 'file', target_id: 'itm_dir', is_folder: true, hidden: true }),
-      { kind: 'file', targetID: 'itm_dir' },
-    )).toEqual({
+    expect(
+      planItemLinkNavigation(
+        base({ kind: 'file', target_id: 'itm_dir', is_folder: true, hidden: true }),
+        { kind: 'file', targetID: 'itm_dir' },
+      ),
+    ).toEqual({
       action: 'navigate',
       to: '/drive',
       search: { folder: 'itm_dir', hidden: true },
     });
 
-    expect(planItemLinkNavigation(
-      base({ kind: 'note', target_id: 'itm_note', in_note_folder: true }),
-      { kind: 'note', targetID: 'itm_note' },
-    )).toEqual({
+    expect(
+      planItemLinkNavigation(base({ kind: 'note', target_id: 'itm_note', in_note_folder: true }), {
+        kind: 'note',
+        targetID: 'itm_note',
+      }),
+    ).toEqual({
       action: 'navigate',
       to: '/notes/$noteId',
       params: { noteId: 'itm_note' },
       search: {},
     });
 
-    expect(planItemLinkNavigation(
-      base({ kind: 'note', target_id: 'itm_md', parent_id: 'itm_proj', in_note_folder: false, rel_path: 'Projects/README.md' }),
-      { kind: 'note', targetID: 'itm_md' },
-    )).toEqual({
+    expect(
+      planItemLinkNavigation(
+        base({
+          kind: 'note',
+          target_id: 'itm_md',
+          parent_id: 'itm_proj',
+          in_note_folder: false,
+          rel_path: 'Projects/README.md',
+        }),
+        { kind: 'note', targetID: 'itm_md' },
+      ),
+    ).toEqual({
       action: 'navigate',
       to: '/drive',
       search: { folder: 'itm_proj', file: 'itm_md' },
     });
 
-    expect(planItemLinkNavigation(
-      base({ kind: 'file', target_id: 'itm_env', parent_id: 'itm_proj', hidden: true, rel_path: 'Projects/.env' }),
-      { kind: 'file', targetID: 'itm_env' },
-    )).toEqual({
+    expect(
+      planItemLinkNavigation(
+        base({
+          kind: 'file',
+          target_id: 'itm_env',
+          parent_id: 'itm_proj',
+          hidden: true,
+          rel_path: 'Projects/.env',
+        }),
+        { kind: 'file', targetID: 'itm_env' },
+      ),
+    ).toEqual({
       action: 'navigate',
       to: '/drive',
       search: { folder: 'itm_proj', preview: 'itm_env', hidden: true },
@@ -428,30 +488,36 @@ describe('planItemLinkNavigation and Pillar capabilities', () => {
   });
 
   it('routes trashed targets to Trash with a clear notice and reports deleted targets with non-destructive toast', () => {
-    expect(planItemLinkNavigation(
-      base({ status: 'trashed', kind: 'note', target_id: 'itm_1' }),
-      { kind: 'note', targetID: 'itm_1' },
-    )).toEqual({
+    expect(
+      planItemLinkNavigation(base({ status: 'trashed', kind: 'note', target_id: 'itm_1' }), {
+        kind: 'note',
+        targetID: 'itm_1',
+      }),
+    ).toEqual({
       action: 'navigate',
       to: '/notes',
       search: { in: 'deleted' },
       toast: 'This note is in Trash.',
     });
 
-    expect(planItemLinkNavigation(
-      base({ status: 'trashed', kind: 'file', target_id: 'itm_2', is_folder: false }),
-      { kind: 'file', targetID: 'itm_2' },
-    )).toEqual({
+    expect(
+      planItemLinkNavigation(
+        base({ status: 'trashed', kind: 'file', target_id: 'itm_2', is_folder: false }),
+        { kind: 'file', targetID: 'itm_2' },
+      ),
+    ).toEqual({
       action: 'navigate',
       to: '/drive',
       search: { view: 'trash' },
       toast: 'This file is in Trash.',
     });
 
-    expect(planItemLinkNavigation(
-      base({ status: 'trashed', kind: 'task', target_id: 'tsk_3', ref: 'T-03' }),
-      { kind: 'task', targetID: 'T-03' },
-    )).toEqual({
+    expect(
+      planItemLinkNavigation(
+        base({ status: 'trashed', kind: 'task', target_id: 'tsk_3', ref: 'T-03' }),
+        { kind: 'task', targetID: 'T-03' },
+      ),
+    ).toEqual({
       action: 'navigate',
       to: '/tasks/$taskRef',
       params: { taskRef: 'T-03' },
@@ -459,20 +525,24 @@ describe('planItemLinkNavigation and Pillar capabilities', () => {
       toast: 'This task is in Trash.',
     });
 
-    expect(planItemLinkNavigation(
-      base({ status: 'trashed', kind: 'email', target_id: 'msg_4' }),
-      { kind: 'email', targetID: 'msg_4' },
-    )).toEqual({
+    expect(
+      planItemLinkNavigation(base({ status: 'trashed', kind: 'email', target_id: 'msg_4' }), {
+        kind: 'email',
+        targetID: 'msg_4',
+      }),
+    ).toEqual({
       action: 'navigate',
       to: '/mail',
       search: { message: 'msg_4' },
       toast: 'This email is in Trash.',
     });
 
-    expect(planItemLinkNavigation(
-      base({ status: 'deleted', kind: 'event', target_id: 'evt_gone', title: '' }),
-      { kind: 'event', targetID: 'evt_gone' },
-    )).toEqual({
+    expect(
+      planItemLinkNavigation(
+        base({ status: 'deleted', kind: 'event', target_id: 'evt_gone', title: '' }),
+        { kind: 'event', targetID: 'evt_gone' },
+      ),
+    ).toEqual({
       action: 'toast',
       message: 'This calendar event was deleted.',
       pruneRecent: true,

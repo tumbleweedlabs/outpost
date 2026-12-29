@@ -66,7 +66,9 @@ export function conversationRow(c: MailConversationSummary): ListRow {
     id: c.id,
     messageID: c.latest_message_id,
     accountID: c.account_id,
-    senders: people.length ? people.map((p) => formatAddressDisplay(p)).join(', ') : formatAddressDisplay(null),
+    senders: people.length
+      ? people.map((p) => formatAddressDisplay(p)).join(', ')
+      : formatAddressDisplay(null),
     senderAddresses: people.map((p) => p.address ?? '').join(' '),
     senderEmails: [...emailSet],
     primarySender: c.from ?? people[0] ?? null,

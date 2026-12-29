@@ -104,11 +104,8 @@ export function createHeldDeleteCoordinator(deps?: {
   target?: HeldDeleteWindowTarget;
 }): HeldDeleteCoordinator {
   const toastHost = deps?.toasts ?? defaultToastHost;
-  const target: HeldDeleteWindowTarget | undefined = deps && 'target' in deps
-    ? deps.target
-    : typeof window !== 'undefined'
-      ? window
-      : undefined;
+  const target: HeldDeleteWindowTarget | undefined =
+    deps && 'target' in deps ? deps.target : typeof window !== 'undefined' ? window : undefined;
 
   const active = new Set<HeldDeleteOptions>();
   // Entries already dispatched (async or sync), so nothing sends one twice
@@ -127,7 +124,10 @@ export function createHeldDeleteCoordinator(deps?: {
   const inFlightCommits = new Set<Promise<unknown>>();
 
   function trackCommit(promise: Promise<unknown>): Promise<void> {
-    const settled = promise.then(() => undefined, () => undefined);
+    const settled = promise.then(
+      () => undefined,
+      () => undefined,
+    );
     inFlightCommits.add(settled);
     void settled.finally(() => {
       inFlightCommits.delete(settled);

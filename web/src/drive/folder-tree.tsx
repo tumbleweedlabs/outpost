@@ -1,6 +1,15 @@
 import { Link } from '@tanstack/react-router';
 import { ChevronRight, Folder } from 'lucide-react';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+} from 'react';
 import { ContextMenu, type ContextMenuEntry } from '../components/ui/context-menu';
 import { Tip } from '../components/ui/icon-button';
 import { hasVisibleElement } from '../lib/overlay-selectors';
@@ -147,7 +156,10 @@ export function DriveFolderTree({
 
   const treeNav = (
     <nav className="drive-folder-tree" aria-label="My files" data-testid="drive-folder-tree">
-      <div className="drive-tree-section-head" {...(readOnly ? undefined : dropTarget(undefined, [], 'tree'))}>
+      <div
+        className="drive-tree-section-head"
+        {...(readOnly ? undefined : dropTarget(undefined, [], 'tree'))}
+      >
         <button
           type="button"
           className="drive-tree-section-toggle"
@@ -162,9 +174,17 @@ export function DriveFolderTree({
       {sectionOpen && (
         <div id={treeID} className="drive-tree-body">
           {rootQuery.isPending && <p className="drive-tree-status">Loading folders…</p>}
-          {indexing && <p className="drive-tree-status" role="status">Indexing files…</p>}
+          {indexing && (
+            <p className="drive-tree-status" role="status">
+              Indexing files…
+            </p>
+          )}
           {rootQuery.isError && !indexing && !rootQuery.data && (
-            <button type="button" className="secondary-button drive-tree-reload" onClick={() => void rootQuery.refetch()}>
+            <button
+              type="button"
+              className="secondary-button drive-tree-reload"
+              onClick={() => void rootQuery.refetch()}
+            >
               Reload folders
             </button>
           )}
@@ -212,7 +232,8 @@ export function DriveFolderTree({
       }}
       resolveTarget={(event) => {
         const target = event.target;
-        const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+        const el =
+          target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
         const row = el?.closest<HTMLElement>('.drive-tree-row[data-folder-id]') ?? null;
         const id = row?.dataset.folderId;
         if (!row || !id) return null;
@@ -327,14 +348,23 @@ function DriveFolderBranch({
         <div className="drive-tree-branch">
           {query.isPending && <p className="drive-tree-status">Loading…</p>}
           {query.isError && !query.data && (
-            <button type="button" className="secondary-button drive-tree-reload" onClick={() => void query.refetch()}>
+            <button
+              type="button"
+              className="secondary-button drive-tree-reload"
+              onClick={() => void query.refetch()}
+            >
               Reload subfolders
             </button>
           )}
           {children.length > 0 && (
             <ul className="drive-tree-list">
               {children.map((child) => (
-                <DriveFolderBranch key={child.id} folder={child} ancestors={childAncestors} ctx={ctx} />
+                <DriveFolderBranch
+                  key={child.id}
+                  folder={child}
+                  ancestors={childAncestors}
+                  ctx={ctx}
+                />
               ))}
             </ul>
           )}

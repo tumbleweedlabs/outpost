@@ -8,7 +8,15 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { expect, test as base, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
+import {
+  expect,
+  test as base,
+  type Browser,
+  type BrowserContext,
+  type BrowserContextOptions,
+  type Locator,
+  type Page,
+} from '@playwright/test';
 import type { components } from '../src/api/schema';
 import { startFakeOIDC, type FakeOIDCProvider } from './fake-oidc';
 import { startHTTPSProxy } from './tls';
@@ -37,7 +45,10 @@ export type PushRelayServer = {
   fakePushControlURL: string;
   apnsURL: string;
   fcmURL: string;
-  publishNotice: (id: string, text: string) => Promise<{ id: string; text: string; published_at: string }>;
+  publishNotice: (
+    id: string,
+    text: string,
+  ) => Promise<{ id: string; text: string; published_at: string }>;
   retireNotice: (id: string) => Promise<void>;
   revokeInstance: (relayInstanceID: string, reason?: string) => Promise<void>;
   unrevokeInstance: (relayInstanceID: string) => Promise<void>;
@@ -79,9 +90,15 @@ export type FakeMailServer = {
     /** RFC 3339 time for the Date header and the IMAP arrival time. */
     date?: string;
   }) => Promise<{ uid: number }>;
-  messageFlags: (uid: number, options?: { username?: string; mailbox?: string }) => Promise<{ uid: number; flags: string[] }>;
+  messageFlags: (
+    uid: number,
+    options?: { username?: string; mailbox?: string },
+  ) => Promise<{ uid: number; flags: string[] }>;
   /** Creates a mailbox, with optional SPECIAL-USE attributes such as '\\Archive'. */
-  createMailbox: (name: string, options?: { username?: string; specialUse?: string[] }) => Promise<void>;
+  createMailbox: (
+    name: string,
+    options?: { username?: string; specialUse?: string[] },
+  ) => Promise<void>;
   /** Delivers a message to the account's POP3 maildrop, which is separate from its IMAP mailboxes. */
   deliverPOP3: (input: {
     username?: string;
@@ -100,22 +117,35 @@ export const admin = { email: 'admin@example.test', password: 'outpost smoke adm
 export const regularUser = { email: 'user@example.test', password: 'outpost smoke user password' };
 
 export const test = base.extend<{
-  origin: string; httpsProxy: boolean; dataDir: string; driveSeed: DriveSeed | null; preSeedAdmin: boolean;
+  origin: string;
+  httpsProxy: boolean;
+  dataDir: string;
+  driveSeed: DriveSeed | null;
+  preSeedAdmin: boolean;
   extraEnv: Record<string, string> | null;
   extraAllowedOrigins: string[] | null;
-  driveArchiveMaxEntries: number | null; managedStorageSlug: string | null;
-  driveMaxSimpleUploadBytes: number | null; driveTUSChunkBytes: number | null;
-  fakeMailSMTPMaxMessageBytes: number | null; fakeMailSMTPAllowNoAuth: boolean; fakeMail: FakeMailServer;
-  oidcProvider: boolean; idp: FakeOIDCProvider | null;
-  pushRelayEnabled: boolean; pushRelay: PushRelayServer | null;
+  driveArchiveMaxEntries: number | null;
+  managedStorageSlug: string | null;
+  driveMaxSimpleUploadBytes: number | null;
+  driveTUSChunkBytes: number | null;
+  fakeMailSMTPMaxMessageBytes: number | null;
+  fakeMailSMTPAllowNoAuth: boolean;
+  fakeMail: FakeMailServer;
+  oidcProvider: boolean;
+  idp: FakeOIDCProvider | null;
+  pushRelayEnabled: boolean;
+  pushRelay: PushRelayServer | null;
 }>({
-  launchOptions: [async ({ launchOptions }, use) => {
-    const spkiHash = process.env.OUTPOST_E2E_TLS_SPKI_HASH?.trim();
-    const args = spkiHash
-      ? [...(launchOptions.args ?? []), `--ignore-certificate-errors-spki-list=${spkiHash}`]
-      : launchOptions.args;
-    await use({ ...launchOptions, ...(args ? { args } : {}) });
-  }, { scope: 'worker' }],
+  launchOptions: [
+    async ({ launchOptions }, use) => {
+      const spkiHash = process.env.OUTPOST_E2E_TLS_SPKI_HASH?.trim();
+      const args = spkiHash
+        ? [...(launchOptions.args ?? []), `--ignore-certificate-errors-spki-list=${spkiHash}`]
+        : launchOptions.args;
+      await use({ ...launchOptions, ...(args ? { args } : {}) });
+    },
+    { scope: 'worker' },
+  ],
   /** Serves the test Instance behind a local HTTPS proxy. Set `false` only for plain-HTTP-specific tests. */
   httpsProxy: [true, { option: true }],
   /** Starts a fake OpenID provider, `idp`, that the Instance trusts. */
@@ -158,21 +188,27 @@ export const test = base.extend<{
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let fakePushLogs = '';
-    let fakePushReady: {
-      apns_url: string;
-      apns_sandbox_url: string;
-      fcm_url: string;
-      control_url: string;
-      ca_file: string;
-      apns_key_file: string;
-      apns_team_id: string;
-      apns_key_id: string;
-      fcm_credentials_file: string;
-      fcm_project_id: string;
-    } | undefined;
+    let fakePushReady:
+      | {
+          apns_url: string;
+          apns_sandbox_url: string;
+          fcm_url: string;
+          control_url: string;
+          ca_file: string;
+          apns_key_file: string;
+          apns_team_id: string;
+          apns_key_id: string;
+          fcm_credentials_file: string;
+          fcm_project_id: string;
+        }
+      | undefined;
     const fakePushClosed = new Promise<void>((resolve) => fakePush.once('close', () => resolve()));
-    fakePush.on('error', (error) => { fakePushLogs += error.message + '\n'; });
-    fakePush.stderr.on('data', (data) => { fakePushLogs += String(data); });
+    fakePush.on('error', (error) => {
+      fakePushLogs += error.message + '\n';
+    });
+    fakePush.stderr.on('data', (data) => {
+      fakePushLogs += String(data);
+    });
     const fakePushStdout = createInterface({ input: fakePush.stdout });
     fakePushStdout.on('line', (line) => {
       fakePushLogs += line + '\n';
@@ -187,51 +223,89 @@ export const test = base.extend<{
     let relayLogs = '';
 
     try {
-      await expect.poll(async () => {
-        if (fakePushReady) {
-          try {
-            const response = await fetch(fakePushReady.control_url + '/readyz', { signal: AbortSignal.timeout(1_000) });
-            if (response.ok) return 'ready';
-          } catch {
-            // Socket can bind briefly before serving requests.
-          }
-        }
-        return fakePush.exitCode === null && fakePush.signalCode === null ? 'starting' : 'exited';
-      }, { message: 'outpost-fakepush becomes ready (build it with make build-binary)', timeout: 10_000, intervals: [15, 25, 50, 100] })
+      await expect
+        .poll(
+          async () => {
+            if (fakePushReady) {
+              try {
+                const response = await fetch(fakePushReady.control_url + '/readyz', {
+                  signal: AbortSignal.timeout(1_000),
+                });
+                if (response.ok) return 'ready';
+              } catch {
+                // Socket can bind briefly before serving requests.
+              }
+            }
+            return fakePush.exitCode === null && fakePush.signalCode === null
+              ? 'starting'
+              : 'exited';
+          },
+          {
+            message: 'outpost-fakepush becomes ready (build it with make build-binary)',
+            timeout: 10_000,
+            intervals: [15, 25, 50, 100],
+          },
+        )
         .toBe('ready');
 
       const fp = fakePushReady!;
       const relayCAOut = join(relayDir, 'relay-ca.pem');
-      relayChild = spawn(pushRelayBinary, [
-        'serve',
-        '-listen', '127.0.0.1:0',
-        '-db', join(relayDir, 'push-relay.db'),
-        '-admin-listen', '127.0.0.1:0',
-        '-tls-self-signed',
-        '-tls-ca-out', relayCAOut,
-        '-prune-interval', '0',
-        '-upstream-ca-file', fp.ca_file,
-        '-apns-key-file', fp.apns_key_file,
-        '-apns-team-id', fp.apns_team_id,
-        '-apns-key-id', fp.apns_key_id,
-        '-apns-bundle-ids', 'com.tumbleweedlabs.outpost,com.tumbleweedlabs.outpost.dev',
-        '-apns-production-url', fp.apns_url,
-        '-apns-development-url', fp.apns_sandbox_url,
-        '-fcm-credentials-file', fp.fcm_credentials_file,
-        '-fcm-project-id', fp.fcm_project_id,
-        '-fcm-package-ids', 'com.tumbleweedlabs.outpost,com.tumbleweedlabs.outpost.dev',
-        '-fcm-endpoint', fp.fcm_url,
-      ], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      let relayReady: {
-        url: string;
-        ca_file: string;
-        admin_url: string;
-      } | undefined;
+      relayChild = spawn(
+        pushRelayBinary,
+        [
+          'serve',
+          '-listen',
+          '127.0.0.1:0',
+          '-db',
+          join(relayDir, 'push-relay.db'),
+          '-admin-listen',
+          '127.0.0.1:0',
+          '-tls-self-signed',
+          '-tls-ca-out',
+          relayCAOut,
+          '-prune-interval',
+          '0',
+          '-upstream-ca-file',
+          fp.ca_file,
+          '-apns-key-file',
+          fp.apns_key_file,
+          '-apns-team-id',
+          fp.apns_team_id,
+          '-apns-key-id',
+          fp.apns_key_id,
+          '-apns-bundle-ids',
+          'com.tumbleweedlabs.outpost,com.tumbleweedlabs.outpost.dev',
+          '-apns-production-url',
+          fp.apns_url,
+          '-apns-development-url',
+          fp.apns_sandbox_url,
+          '-fcm-credentials-file',
+          fp.fcm_credentials_file,
+          '-fcm-project-id',
+          fp.fcm_project_id,
+          '-fcm-package-ids',
+          'com.tumbleweedlabs.outpost,com.tumbleweedlabs.outpost.dev',
+          '-fcm-endpoint',
+          fp.fcm_url,
+        ],
+        {
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      let relayReady:
+        | {
+            url: string;
+            ca_file: string;
+            admin_url: string;
+          }
+        | undefined;
       relayClosed = new Promise<void>((resolve) => relayChild!.once('close', () => resolve()));
-      relayChild.on('error', (error) => { relayLogs += error.message + '\n'; });
-      relayChild.stderr?.on('data', (data) => { relayLogs += String(data); });
+      relayChild.on('error', (error) => {
+        relayLogs += error.message + '\n';
+      });
+      relayChild.stderr?.on('data', (data) => {
+        relayLogs += String(data);
+      });
       relayStdout = createInterface({ input: relayChild.stdout! });
       relayStdout.on('line', (line) => {
         relayLogs += line + '\n';
@@ -240,17 +314,29 @@ export const test = base.extend<{
         if (entry.msg === 'listening') relayReady = entry;
       });
 
-      await expect.poll(async () => {
-        if (relayReady?.admin_url) {
-          try {
-            const response = await fetch(relayReady.admin_url + '/readyz', { signal: AbortSignal.timeout(1_000) });
-            if (response.ok) return 'ready';
-          } catch {
-            // Socket can bind briefly before serving requests.
-          }
-        }
-        return relayChild!.exitCode === null && relayChild!.signalCode === null ? 'starting' : 'exited';
-      }, { message: 'outpost-push-relay becomes ready (build it with make build-binary)', timeout: 10_000, intervals: [15, 25, 50, 100] })
+      await expect
+        .poll(
+          async () => {
+            if (relayReady?.admin_url) {
+              try {
+                const response = await fetch(relayReady.admin_url + '/readyz', {
+                  signal: AbortSignal.timeout(1_000),
+                });
+                if (response.ok) return 'ready';
+              } catch {
+                // Socket can bind briefly before serving requests.
+              }
+            }
+            return relayChild!.exitCode === null && relayChild!.signalCode === null
+              ? 'starting'
+              : 'exited';
+          },
+          {
+            message: 'outpost-push-relay becomes ready (build it with make build-binary)',
+            timeout: 10_000,
+            intervals: [15, 25, 50, 100],
+          },
+        )
         .toBe('ready');
 
       const info = relayReady!;
@@ -268,51 +354,72 @@ export const test = base.extend<{
             body: JSON.stringify({ id, text }),
           });
           if (!response.ok) {
-            throw new Error(`pushRelay publishNotice failed (${response.status}): ${await response.text()}`);
+            throw new Error(
+              `pushRelay publishNotice failed (${response.status}): ${await response.text()}`,
+            );
           }
           return response.json() as Promise<{ id: string; text: string; published_at: string }>;
         },
         async retireNotice(id) {
-          const response = await fetch(`${info.admin_url}/admin/v1/notices/${encodeURIComponent(id)}/retire`, {
-            method: 'POST',
-          });
+          const response = await fetch(
+            `${info.admin_url}/admin/v1/notices/${encodeURIComponent(id)}/retire`,
+            {
+              method: 'POST',
+            },
+          );
           if (!response.ok) {
-            throw new Error(`pushRelay retireNotice failed (${response.status}): ${await response.text()}`);
+            throw new Error(
+              `pushRelay retireNotice failed (${response.status}): ${await response.text()}`,
+            );
           }
         },
         async revokeInstance(relayInstanceID, reason) {
-          const response = await fetch(`${info.admin_url}/admin/v1/instances/${encodeURIComponent(relayInstanceID)}/revoke`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(reason ? { reason } : {}),
-          });
+          const response = await fetch(
+            `${info.admin_url}/admin/v1/instances/${encodeURIComponent(relayInstanceID)}/revoke`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(reason ? { reason } : {}),
+            },
+          );
           if (!response.ok) {
-            throw new Error(`pushRelay revokeInstance failed (${response.status}): ${await response.text()}`);
+            throw new Error(
+              `pushRelay revokeInstance failed (${response.status}): ${await response.text()}`,
+            );
           }
         },
         async unrevokeInstance(relayInstanceID) {
-          const response = await fetch(`${info.admin_url}/admin/v1/instances/${encodeURIComponent(relayInstanceID)}/unrevoke`, {
-            method: 'POST',
-          });
+          const response = await fetch(
+            `${info.admin_url}/admin/v1/instances/${encodeURIComponent(relayInstanceID)}/unrevoke`,
+            {
+              method: 'POST',
+            },
+          );
           if (!response.ok) {
-            throw new Error(`pushRelay unrevokeInstance failed (${response.status}): ${await response.text()}`);
+            throw new Error(
+              `pushRelay unrevokeInstance failed (${response.status}): ${await response.text()}`,
+            );
           }
         },
         async listInstances() {
           const response = await fetch(info.admin_url + '/admin/v1/instances');
           if (!response.ok) {
-            throw new Error(`pushRelay listInstances failed (${response.status}): ${await response.text()}`);
+            throw new Error(
+              `pushRelay listInstances failed (${response.status}): ${await response.text()}`,
+            );
           }
-          const body = await response.json() as { instances?: PushRelayInstanceDiagnostic[] };
+          const body = (await response.json()) as { instances?: PushRelayInstanceDiagnostic[] };
           return body.instances ?? [];
         },
         async fakePushRequests(service) {
           const query = service ? '?' + new URLSearchParams({ service }).toString() : '';
           const response = await fetch(fp.control_url + '/requests' + query);
           if (!response.ok) {
-            throw new Error(`fakePush requests failed (${response.status}): ${await response.text()}`);
+            throw new Error(
+              `fakePush requests failed (${response.status}): ${await response.text()}`,
+            );
           }
-          const body = await response.json() as { requests?: unknown[] };
+          const body = (await response.json()) as { requests?: unknown[] };
           return body.requests ?? [];
         },
         async resetFakePush() {
@@ -324,7 +431,10 @@ export const test = base.extend<{
       };
       await use(server);
     } finally {
-      const stopProcess = async (proc: ReturnType<typeof spawn> | undefined, closed: Promise<void> | undefined) => {
+      const stopProcess = async (
+        proc: ReturnType<typeof spawn> | undefined,
+        closed: Promise<void> | undefined,
+      ) => {
         if (!proc || !closed) return;
         proc.kill('SIGTERM');
         const timeout = new AbortController();
@@ -357,10 +467,28 @@ export const test = base.extend<{
       }
     }
   },
-  origin: async ({ httpsProxy, dataDir, driveSeed, preSeedAdmin, extraEnv, driveArchiveMaxEntries, managedStorageSlug, driveMaxSimpleUploadBytes, driveTUSChunkBytes, idp, pushRelay }, use, testInfo) => {
+  origin: async (
+    {
+      httpsProxy,
+      dataDir,
+      driveSeed,
+      preSeedAdmin,
+      extraEnv,
+      driveArchiveMaxEntries,
+      managedStorageSlug,
+      driveMaxSimpleUploadBytes,
+      driveTUSChunkBytes,
+      idp,
+      pushRelay,
+    },
+    use,
+    testInfo,
+  ) => {
     const proxy = httpsProxy ? await startHTTPSProxy() : null;
     try {
-      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('OUTPOST_')));
+      const env = Object.fromEntries(
+        Object.entries(process.env).filter(([key]) => !key.startsWith('OUTPOST_')),
+      );
       const instanceEnv = {
         ...env,
         OUTPOST_DATA_DIR: dataDir,
@@ -374,26 +502,49 @@ export const test = base.extend<{
         seededSession = await copyOrBuildDriveSeed(dataDir, instanceEnv, driveSeed);
       } else if (process.env.OUTPOST_E2E_TEMPLATES_DIR) {
         if (preSeedAdmin && !idp && !managedStorageSlug) {
-          await cp(join(process.env.OUTPOST_E2E_TEMPLATES_DIR, 'admin'), dataDir, { recursive: true });
-          const raw = await readFile(join(process.env.OUTPOST_E2E_TEMPLATES_DIR, 'admin.session.json'), 'utf8');
+          await cp(join(process.env.OUTPOST_E2E_TEMPLATES_DIR, 'admin'), dataDir, {
+            recursive: true,
+          });
+          const raw = await readFile(
+            join(process.env.OUTPOST_E2E_TEMPLATES_DIR, 'admin.session.json'),
+            'utf8',
+          );
           const parsed = JSON.parse(raw) as { cookie: string; body: unknown };
-          seededSession = { kind: 'setup', email: admin.email, password: admin.password, cookie: parsed.cookie, body: parsed.body };
+          seededSession = {
+            kind: 'setup',
+            email: admin.email,
+            password: admin.password,
+            cookie: parsed.cookie,
+            body: parsed.body,
+          };
         } else {
-          await cp(join(process.env.OUTPOST_E2E_TEMPLATES_DIR, 'empty'), dataDir, { recursive: true });
+          await cp(join(process.env.OUTPOST_E2E_TEMPLATES_DIR, 'empty'), dataDir, {
+            recursive: true,
+          });
         }
       }
       const child = spawn(binary, ['serve'], {
         cwd: dataDir,
         env: {
           ...instanceEnv,
-          ...(driveArchiveMaxEntries === null ? {} : { OUTPOST_DRIVE_ARCHIVE_MAX_ENTRIES: String(driveArchiveMaxEntries) }),
-          ...(managedStorageSlug ? { OUTPOST_WORKSPACE_LOCAL_ROOTS: JSON.stringify({ [managedStorageSlug]: '' }) } : {}),
-          ...(driveMaxSimpleUploadBytes === null ? {} : { OUTPOST_DRIVE_MAX_SIMPLE_UPLOAD_BYTES: String(driveMaxSimpleUploadBytes) }),
-          ...(driveTUSChunkBytes === null ? {} : { OUTPOST_DRIVE_TUS_CHUNK_BYTES: String(driveTUSChunkBytes) }),
-          ...(pushRelay ? {
-            OUTPOST_MOBILE_PUSH_RELAY_URL: pushRelay.relayURL,
-            OUTPOST_MOBILE_PUSH_RELAY_CA_FILE: pushRelay.caFile,
-          } : {}),
+          ...(driveArchiveMaxEntries === null
+            ? {}
+            : { OUTPOST_DRIVE_ARCHIVE_MAX_ENTRIES: String(driveArchiveMaxEntries) }),
+          ...(managedStorageSlug
+            ? { OUTPOST_WORKSPACE_LOCAL_ROOTS: JSON.stringify({ [managedStorageSlug]: '' }) }
+            : {}),
+          ...(driveMaxSimpleUploadBytes === null
+            ? {}
+            : { OUTPOST_DRIVE_MAX_SIMPLE_UPLOAD_BYTES: String(driveMaxSimpleUploadBytes) }),
+          ...(driveTUSChunkBytes === null
+            ? {}
+            : { OUTPOST_DRIVE_TUS_CHUNK_BYTES: String(driveTUSChunkBytes) }),
+          ...(pushRelay
+            ? {
+                OUTPOST_MOBILE_PUSH_RELAY_URL: pushRelay.relayURL,
+                OUTPOST_MOBILE_PUSH_RELAY_CA_FILE: pushRelay.caFile,
+              }
+            : {}),
           ...(extraEnv ?? {}),
           // Go on Linux reads trusted roots from here, so the Instance trusts the fake provider.
           ...(idp ? { SSL_CERT_FILE: idp.certPath } : {}),
@@ -403,8 +554,12 @@ export const test = base.extend<{
       let logs = '';
       let origin: string | undefined;
       const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
-      child.on('error', (error) => { logs += error.message + '\n'; });
-      child.stderr.on('data', (data) => { logs += String(data); });
+      child.on('error', (error) => {
+        logs += error.message + '\n';
+      });
+      child.stderr.on('data', (data) => {
+        logs += String(data);
+      });
       const stdout = createInterface({ input: child.stdout });
       stdout.on('line', (line) => {
         logs += line + '\n';
@@ -417,17 +572,27 @@ export const test = base.extend<{
 
       let shutdownError: Error | undefined;
       try {
-        await expect.poll(async () => {
-          if (origin) {
-            try {
-              const response = await fetch(origin + '/readyz', { signal: AbortSignal.timeout(1_000) });
-              if (response.ok) return 'ready';
-            } catch {
-              // The socket can be bound before the server starts accepting.
-            }
-          }
-          return child.exitCode === null && child.signalCode === null ? 'starting' : 'exited';
-        }, { message: 'Compiled Outpost becomes ready (build it with make build)', timeout: 10_000, intervals: [15, 25, 50, 100] })
+        await expect
+          .poll(
+            async () => {
+              if (origin) {
+                try {
+                  const response = await fetch(origin + '/readyz', {
+                    signal: AbortSignal.timeout(1_000),
+                  });
+                  if (response.ok) return 'ready';
+                } catch {
+                  // The socket can be bound before the server starts accepting.
+                }
+              }
+              return child.exitCode === null && child.signalCode === null ? 'starting' : 'exited';
+            },
+            {
+              message: 'Compiled Outpost becomes ready (build it with make build)',
+              timeout: 10_000,
+              intervals: [15, 25, 50, 100],
+            },
+          )
           .toBe('ready');
         const exposedOrigin = proxy ? proxy.origin : origin!;
         if (proxy) proxy.setUpstream(origin!);
@@ -472,7 +637,11 @@ export const test = base.extend<{
   },
 
   context: async ({ context, origin, extraAllowedOrigins }, use) => {
-    const externalRequests = await blockExternalRequests(context, origin, extraAllowedOrigins ?? []);
+    const externalRequests = await blockExternalRequests(
+      context,
+      origin,
+      extraAllowedOrigins ?? [],
+    );
     await use(context);
     expect(externalRequests, 'Browser requests must stay on the Outpost origin').toEqual([]);
   },
@@ -480,19 +649,38 @@ export const test = base.extend<{
   fakeMail: async ({ fakeMailSMTPMaxMessageBytes, fakeMailSMTPAllowNoAuth }, use, testInfo) => {
     const defaultUsername = 'alice@example.test';
     const defaultPassword = 'test-app-password';
-    const sizeArgs = fakeMailSMTPMaxMessageBytes === null ? [] : ['-smtp-max-message-bytes', String(fakeMailSMTPMaxMessageBytes)];
+    const sizeArgs =
+      fakeMailSMTPMaxMessageBytes === null
+        ? []
+        : ['-smtp-max-message-bytes', String(fakeMailSMTPMaxMessageBytes)];
     const authArgs = fakeMailSMTPAllowNoAuth ? ['-smtp-allow-no-auth'] : [];
-    const child = spawn(fakeMailBinary, ['-user', defaultUsername, '-password', defaultPassword, ...sizeArgs, ...authArgs], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const child = spawn(
+      fakeMailBinary,
+      ['-user', defaultUsername, '-password', defaultPassword, ...sizeArgs, ...authArgs],
+      {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
     let logs = '';
-    let ready: {
-      imap_addr: string; imap_host: string; imap_port: number; smtp_host: string; smtp_port: number;
-      pop3_host: string; pop3_port: number; control_url: string;
-    } | undefined;
+    let ready:
+      | {
+          imap_addr: string;
+          imap_host: string;
+          imap_port: number;
+          smtp_host: string;
+          smtp_port: number;
+          pop3_host: string;
+          pop3_port: number;
+          control_url: string;
+        }
+      | undefined;
     const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
-    child.on('error', (error) => { logs += error.message + '\n'; });
-    child.stderr.on('data', (data) => { logs += String(data); });
+    child.on('error', (error) => {
+      logs += error.message + '\n';
+    });
+    child.stderr.on('data', (data) => {
+      logs += String(data);
+    });
     const stdout = createInterface({ input: child.stdout });
     stdout.on('line', (line) => {
       logs += line + '\n';
@@ -502,17 +690,27 @@ export const test = base.extend<{
     });
 
     try {
-      await expect.poll(async () => {
-        if (ready) {
-          try {
-            const response = await fetch(ready.control_url + '/readyz', { signal: AbortSignal.timeout(1_000) });
-            if (response.ok) return 'ready';
-          } catch {
-            // Socket can bind briefly before serving requests.
-          }
-        }
-        return child.exitCode === null && child.signalCode === null ? 'starting' : 'exited';
-      }, { message: 'outpost-fakemail becomes ready (build it with make build-binary)', timeout: 10_000, intervals: [15, 25, 50, 100] })
+      await expect
+        .poll(
+          async () => {
+            if (ready) {
+              try {
+                const response = await fetch(ready.control_url + '/readyz', {
+                  signal: AbortSignal.timeout(1_000),
+                });
+                if (response.ok) return 'ready';
+              } catch {
+                // Socket can bind briefly before serving requests.
+              }
+            }
+            return child.exitCode === null && child.signalCode === null ? 'starting' : 'exited';
+          },
+          {
+            message: 'outpost-fakemail becomes ready (build it with make build-binary)',
+            timeout: 10_000,
+            intervals: [15, 25, 50, 100],
+          },
+        )
         .toBe('ready');
 
       const info = ready!;
@@ -530,9 +728,13 @@ export const test = base.extend<{
         async smtpMessages() {
           const response = await fetch(info.control_url + '/smtp/messages');
           if (!response.ok) {
-            throw new Error(`fakemail smtpMessages failed (${response.status}): ${await response.text()}`);
+            throw new Error(
+              `fakemail smtpMessages failed (${response.status}): ${await response.text()}`,
+            );
           }
-          const body = await response.json() as { messages: { username: string; from: string; to: string[]; data: string }[] };
+          const body = (await response.json()) as {
+            messages: { username: string; from: string; to: string[]; data: string }[];
+          };
           return body.messages;
         },
         async addAccount(username, password, mailboxes = []) {
@@ -542,7 +744,9 @@ export const test = base.extend<{
             body: JSON.stringify({ username, password, mailboxes }),
           });
           if (!response.ok) {
-            throw new Error(`fakemail addAccount failed (${response.status}): ${await response.text()}`);
+            throw new Error(
+              `fakemail addAccount failed (${response.status}): ${await response.text()}`,
+            );
           }
         },
         async setPassword(username, password) {
@@ -552,7 +756,9 @@ export const test = base.extend<{
             body: JSON.stringify({ username, password }),
           });
           if (!response.ok) {
-            throw new Error(`fakemail setPassword failed (${response.status}): ${await response.text()}`);
+            throw new Error(
+              `fakemail setPassword failed (${response.status}): ${await response.text()}`,
+            );
           }
         },
         async deliverMessage(input) {
@@ -573,7 +779,9 @@ export const test = base.extend<{
             }),
           });
           if (!response.ok) {
-            throw new Error(`fakemail deliverMessage failed (${response.status}): ${await response.text()}`);
+            throw new Error(
+              `fakemail deliverMessage failed (${response.status}): ${await response.text()}`,
+            );
           }
           return response.json() as Promise<{ uid: number }>;
         },
@@ -585,7 +793,9 @@ export const test = base.extend<{
           });
           const response = await fetch(info.control_url + '/messages?' + params.toString());
           if (!response.ok) {
-            throw new Error(`fakemail messageFlags failed (${response.status}): ${await response.text()}`);
+            throw new Error(
+              `fakemail messageFlags failed (${response.status}): ${await response.text()}`,
+            );
           }
           return response.json() as Promise<{ uid: number; flags: string[] }>;
         },
@@ -600,7 +810,9 @@ export const test = base.extend<{
             }),
           });
           if (!response.ok) {
-            throw new Error(`fakemail createMailbox failed (${response.status}): ${await response.text()}`);
+            throw new Error(
+              `fakemail createMailbox failed (${response.status}): ${await response.text()}`,
+            );
           }
         },
         async deliverPOP3(input) {
@@ -610,16 +822,22 @@ export const test = base.extend<{
             body: JSON.stringify({ ...input, username: input.username ?? defaultUsername }),
           });
           if (!response.ok) {
-            throw new Error(`fakemail deliverPOP3 failed (${response.status}): ${await response.text()}`);
+            throw new Error(
+              `fakemail deliverPOP3 failed (${response.status}): ${await response.text()}`,
+            );
           }
           return response.json() as Promise<{ uidl: string }>;
         },
         async pop3Messages(username = defaultUsername) {
-          const response = await fetch(info.control_url + '/pop3/messages?' + new URLSearchParams({ username }).toString());
+          const response = await fetch(
+            info.control_url + '/pop3/messages?' + new URLSearchParams({ username }).toString(),
+          );
           if (!response.ok) {
-            throw new Error(`fakemail pop3Messages failed (${response.status}): ${await response.text()}`);
+            throw new Error(
+              `fakemail pop3Messages failed (${response.status}): ${await response.text()}`,
+            );
           }
-          const body = await response.json() as { messages: { uidl: string; subject: string }[] };
+          const body = (await response.json()) as { messages: { uidl: string; subject: string }[] };
           return body.messages;
         },
       };
@@ -654,13 +872,20 @@ export const test = base.extend<{
  * Creates a secondary browser context with `ignoreHTTPSErrors: true` enabled
  * for the shared local HTTPS test proxy.
  */
-export function newTestContext(browser: Browser, options: BrowserContextOptions = {}): Promise<BrowserContext> {
+export function newTestContext(
+  browser: Browser,
+  options: BrowserContextOptions = {},
+): Promise<BrowserContext> {
   return browser.newContext({ ignoreHTTPSErrors: true, ...options });
 }
 
 export { expect };
 
-async function populateDriveSeedFiles(dataDir: string, instanceEnv: Record<string, string>, driveSeed: DriveSeed) {
+async function populateDriveSeedFiles(
+  dataDir: string,
+  instanceEnv: Record<string, string>,
+  driveSeed: DriveSeed,
+) {
   await promisify(execFile)(binary, ['bootstrap', '--username', 'drive-smoke'], {
     cwd: dataDir,
     env: {
@@ -696,7 +921,11 @@ type PreSeededSession = {
 
 const preSeededSessions = new Map<string, PreSeededSession>();
 
-async function captureLoginSession(dir: string, instanceEnv: Record<string, string>, driveSeed: DriveSeed): Promise<{ cookie: string; body: unknown }> {
+async function captureLoginSession(
+  dir: string,
+  instanceEnv: Record<string, string>,
+  driveSeed: DriveSeed,
+): Promise<{ cookie: string; body: unknown }> {
   const warmupProxy = await startHTTPSProxy();
   const child = spawn(binary, ['serve'], {
     cwd: dir,
@@ -715,7 +944,9 @@ async function captureLoginSession(dir: string, instanceEnv: Record<string, stri
   const listeningPromise = new Promise<string>((resolve) => {
     resolveListening = resolve;
   });
-  child.stderr.on('data', (d) => { logs += String(d); });
+  child.stderr.on('data', (d) => {
+    logs += String(d);
+  });
   const stdout = createInterface({ input: child.stdout });
   stdout.on('line', (line) => {
     logs += line + '\n';
@@ -753,12 +984,17 @@ async function captureLoginSession(dir: string, instanceEnv: Record<string, stri
       headers: { 'Content-Type': 'application/json', Origin: warmupProxy.origin },
       body: JSON.stringify({ identifier: driveSeed.email, password: driveSeed.password }),
     });
-    if (!resp.ok) throw new Error(`driveSeed session login failed (${resp.status}): ${await resp.text()}`);
-    const cookies = typeof resp.headers.getSetCookie === 'function' ? resp.headers.getSetCookie() : [];
+    if (!resp.ok)
+      throw new Error(`driveSeed session login failed (${resp.status}): ${await resp.text()}`);
+    const cookies =
+      typeof resp.headers.getSetCookie === 'function' ? resp.headers.getSetCookie() : [];
     let cookie = '';
     for (const h of cookies) {
       const m = /^(?:__Host-)?outpost_session=([^;]+)/.exec(h);
-      if (m?.[1]) { cookie = m[1]; break; }
+      if (m?.[1]) {
+        cookie = m[1];
+        break;
+      }
     }
     if (!cookie) throw new Error('driveSeed session login returned no session cookie');
     return { cookie, body: await resp.json() };
@@ -777,19 +1013,35 @@ async function captureLoginSession(dir: string, instanceEnv: Record<string, stri
   }
 }
 
-async function copyOrBuildDriveSeed(dataDir: string, instanceEnv: Record<string, string>, driveSeed: DriveSeed): Promise<PreSeededSession | undefined> {
+async function copyOrBuildDriveSeed(
+  dataDir: string,
+  instanceEnv: Record<string, string>,
+  driveSeed: DriveSeed,
+): Promise<PreSeededSession | undefined> {
   const templatesDir = process.env.OUTPOST_E2E_TEMPLATES_DIR;
   if (!templatesDir) {
     await populateDriveSeedFiles(dataDir, instanceEnv, driveSeed);
     return undefined;
   }
-  const key = createHash('sha256').update(`${driveSeed.email}\0${driveSeed.password}`).digest('hex').slice(0, 16);
+  const key = createHash('sha256')
+    .update(`${driveSeed.email}\0${driveSeed.password}`)
+    .digest('hex')
+    .slice(0, 16);
   const cachedDir = join(templatesDir, `drive-seed-${key}`);
   const cachedSessionPath = join(templatesDir, `drive-seed-${key}.session.json`);
   const loadCached = async (): Promise<PreSeededSession> => {
     await cp(cachedDir, dataDir, { recursive: true });
-    const parsed = JSON.parse(await readFile(cachedSessionPath, 'utf8')) as { cookie: string; body: unknown };
-    return { kind: 'login', email: driveSeed.email, password: driveSeed.password, cookie: parsed.cookie, body: parsed.body };
+    const parsed = JSON.parse(await readFile(cachedSessionPath, 'utf8')) as {
+      cookie: string;
+      body: unknown;
+    };
+    return {
+      kind: 'login',
+      email: driveSeed.email,
+      password: driveSeed.password,
+      cookie: parsed.cookie,
+      body: parsed.body,
+    };
   };
   try {
     await stat(cachedSessionPath);
@@ -814,7 +1066,12 @@ async function copyOrBuildDriveSeed(dataDir: string, instanceEnv: Record<string,
       // Wait briefly if winner is still renaming the session file.
       const deadline = Date.now() + 5_000;
       while (Date.now() < deadline) {
-        try { await stat(cachedSessionPath); break; } catch { await setTimeout(15); }
+        try {
+          await stat(cachedSessionPath);
+          break;
+        } catch {
+          await setTimeout(15);
+        }
       }
     }
     return await loadCached();
@@ -824,7 +1081,11 @@ async function copyOrBuildDriveSeed(dataDir: string, instanceEnv: Record<string,
   }
 }
 
-export async function blockExternalRequests(context: BrowserContext, origin: string, allowedOrigins: readonly string[] = []) {
+export async function blockExternalRequests(
+  context: BrowserContext,
+  origin: string,
+  allowedOrigins: readonly string[] = [],
+) {
   const externalRequests: string[] = [];
   const parsedOrigin = new URL(origin);
   const allowed = new Set([origin, ...allowedOrigins]);
@@ -838,36 +1099,57 @@ export async function blockExternalRequests(context: BrowserContext, origin: str
   // Use a RegExp so Chromium's network service skips same-origin requests in
   // C++ instead of round-tripping every JS/CSS/API fetch into Node.js.
   const escapedOrigin = origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const externalPattern = new RegExp(`^https?://(?!${parsedOrigin.host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:/|$))`, 'i');
-  const wrongSchemeSameHost = new RegExp(`^(?!${escapedOrigin}(?:/|$))https?://${parsedOrigin.host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:/|$)`, 'i');
+  const externalPattern = new RegExp(
+    `^https?://(?!${parsedOrigin.host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:/|$))`,
+    'i',
+  );
+  const wrongSchemeSameHost = new RegExp(
+    `^(?!${escapedOrigin}(?:/|$))https?://${parsedOrigin.host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:/|$)`,
+    'i',
+  );
   await context.route(externalPattern, (route) => route.abort());
   await context.route(wrongSchemeSameHost, (route) => route.abort());
   return externalRequests;
 }
 
-export async function post<Result = unknown>(context: BrowserContext, origin: string, path: string, data?: object): Promise<Result> {
+export async function post<Result = unknown>(
+  context: BrowserContext,
+  origin: string,
+  path: string,
+  data?: object,
+): Promise<Result> {
   const seeded = preSeededSessions.get(origin);
   if (seeded && data) {
     const rec = data as Record<string, unknown>;
     const keys = Object.keys(rec);
-    const matchesSetup = seeded.kind === 'setup' && path === '/auth/setup'
-      && keys.length === 2 && rec.email === seeded.email && rec.password === seeded.password;
-    const matchesLogin = seeded.kind === 'login' && path === '/auth/login'
-      && keys.length === 2 && rec.identifier === seeded.email && rec.password === seeded.password;
+    const matchesSetup =
+      seeded.kind === 'setup' &&
+      path === '/auth/setup' &&
+      keys.length === 2 &&
+      rec.email === seeded.email &&
+      rec.password === seeded.password;
+    const matchesLogin =
+      seeded.kind === 'login' &&
+      path === '/auth/login' &&
+      keys.length === 2 &&
+      rec.identifier === seeded.email &&
+      rec.password === seeded.password;
     if (matchesSetup || matchesLogin) {
       const existing = await context.cookies(origin);
       const isHTTPS = origin.startsWith('https:');
       const cookieName = isHTTPS ? '__Host-outpost_session' : 'outpost_session';
       if (!existing.some((c) => c.name === cookieName || c.name === 'outpost_session')) {
         preSeededSessions.delete(origin);
-        await context.addCookies([{
-          name: cookieName,
-          value: seeded.cookie,
-          url: origin,
-          httpOnly: true,
-          sameSite: 'Lax',
-          secure: isHTTPS,
-        }]);
+        await context.addCookies([
+          {
+            name: cookieName,
+            value: seeded.cookie,
+            url: origin,
+            httpOnly: true,
+            sameSite: 'Lax',
+            secure: isHTTPS,
+          },
+        ]);
         return structuredClone(seeded.body) as Result;
       }
     }
@@ -918,7 +1200,11 @@ export async function connectLocalBridgeMailAccount(
 }
 
 /** Changes the signed-in User's preferences with a plain PATCH. */
-export async function setPreferences(context: BrowserContext, origin: string, prefs: Record<string, unknown>) {
+export async function setPreferences(
+  context: BrowserContext,
+  origin: string,
+  prefs: Record<string, unknown>,
+) {
   const response = await context.request.patch(origin + '/api/v1/me/preferences', {
     data: prefs,
     headers: { Origin: origin },
@@ -931,7 +1217,9 @@ export function expireStepUp(dataDir: string) {
   const database = new DatabaseSync(join(dataDir, 'outpost.db'));
   try {
     database.exec('PRAGMA busy_timeout = 5000');
-    database.prepare('UPDATE sessions SET step_up_at = ?').run(new Date(Date.now() - 16 * 60_000).toISOString());
+    database
+      .prepare('UPDATE sessions SET step_up_at = ?')
+      .run(new Date(Date.now() - 16 * 60_000).toISOString());
   } finally {
     database.close();
   }
@@ -962,37 +1250,52 @@ export async function connectSendingAccount(
   });
   if (undoSendSeconds !== null) {
     const prefs = await context.request.get(origin + '/api/v1/me/preferences');
-    await expect(await context.request.patch(origin + '/api/v1/me/preferences', {
-      headers: { Origin: origin, 'If-Match': prefs.headers().etag! },
-      data: { mail_undo_send_seconds: undoSendSeconds },
-    })).toBeOK();
+    await expect(
+      await context.request.patch(origin + '/api/v1/me/preferences', {
+        headers: { Origin: origin, 'If-Match': prefs.headers().etag! },
+        data: { mail_undo_send_seconds: undoSendSeconds },
+      }),
+    ).toBeOK();
   }
   return account;
 }
 
 /** The chips of a composer's To, Cc or Bcc field. */
 export function composeRecipients(page: Page, field: 'To' | 'Cc' | 'Bcc') {
-  return page.getByTestId('compose-sheet').getByRole('list', { name: `${field} recipients`, exact: true });
+  return page
+    .getByTestId('compose-sheet')
+    .getByRole('list', { name: `${field} recipients`, exact: true });
 }
 
 /** Types an address into a composer's recipient field and waits for its chip. */
-export async function addRecipient(sheet: Locator, address: string, field: 'To' | 'Cc' | 'Bcc' = 'To') {
+export async function addRecipient(
+  sheet: Locator,
+  address: string,
+  field: 'To' | 'Cc' | 'Bcc' = 'To',
+) {
   const input = sheet.getByLabel(field, { exact: true });
   await input.fill(address);
   await input.press('Enter');
-  await expect(sheet.getByRole('list', { name: `${field} recipients`, exact: true })).toContainText(address);
+  await expect(sheet.getByRole('list', { name: `${field} recipients`, exact: true })).toContainText(
+    address,
+  );
 }
 
 /** Samira's raw "Race kit" message, with each attachment as a base64 part. */
-export function raceKitMessage(attachments: { name: string; type: string; data: Buffer }[], messageID: string) {
-  const parts = attachments.map(({ name, type, data }) => [
-    '--mix',
-    `Content-Type: ${type}`,
-    `Content-Disposition: attachment; filename="${name}"`,
-    'Content-Transfer-Encoding: base64',
-    '',
-    data.toString('base64').replace(/.{76}/g, '$&\r\n'),
-  ].join('\r\n'));
+export function raceKitMessage(
+  attachments: { name: string; type: string; data: Buffer }[],
+  messageID: string,
+) {
+  const parts = attachments.map(({ name, type, data }) =>
+    [
+      '--mix',
+      `Content-Type: ${type}`,
+      `Content-Disposition: attachment; filename="${name}"`,
+      'Content-Transfer-Encoding: base64',
+      '',
+      data.toString('base64').replace(/.{76}/g, '$&\r\n'),
+    ].join('\r\n'),
+  );
   return [
     'From: Samira <samira@studio.example>',
     'To: alice@example.test',
@@ -1036,14 +1339,19 @@ export async function driveMenuItem(page: Page, menu: string, name: string) {
 }
 
 export function previewPDF(): Buffer {
-  const page = (contents: number) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 160 120] /Resources << /Font << /F1 8 0 R >> >> /Contents ${contents} 0 R >>`;
-  const stream = (commands: string) => `<< /Length ${commands.length} >>\nstream\n${commands}\nendstream`;
+  const page = (contents: number) =>
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 160 120] /Resources << /Font << /F1 8 0 R >> >> /Contents ${contents} 0 R >>`;
+  const stream = (commands: string) =>
+    `<< /Length ${commands.length} >>\nstream\n${commands}\nendstream`;
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>',
-    page(5), page(7),
+    page(5),
+    page(7),
     stream('0 0 1 rg 0 0 160 120 re f 1 1 1 rg BT /F1 14 Tf 40 40 Td (a) Tj ET'),
-    stream('% Padding keeps the cross-reference table outside the first byte range.\n'.repeat(7500)),
+    stream(
+      '% Padding keeps the cross-reference table outside the first byte range.\n'.repeat(7500),
+    ),
     stream('1 0 0 rg 0 0 160 120 re f'),
     '<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>',
   ];
@@ -1054,7 +1362,10 @@ export function previewPDF(): Buffer {
     return offset.toString().padStart(10, '0') + ' 00000 n \n';
   });
   const size = objects.length + 1;
-  return Buffer.from(pdf + `xref\n0 ${size}\n0000000000 65535 f \n${offsets.join('')}trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`);
+  return Buffer.from(
+    pdf +
+      `xref\n0 ${size}\n0000000000 65535 f \n${offsets.join('')}trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`,
+  );
 }
 
 export type SearchablePDFPageSpec =
@@ -1139,7 +1450,10 @@ export async function pickCalendarProvider(page: Page, name: string) {
   const dialog = page.getByRole('dialog', { name: 'Add account' });
   const change = dialog.getByRole('button', { name: 'Change provider' });
   if (await change.isVisible()) await change.click();
-  await dialog.getByTestId('sync-provider-picker').getByRole('button', { name: new RegExp('^' + name + ' ') }).click();
+  await dialog
+    .getByTestId('sync-provider-picker')
+    .getByRole('button', { name: new RegExp('^' + name + ' ') })
+    .click();
   await expect(dialog.getByRole('heading', { name, exact: true })).toBeVisible();
 }
 
@@ -1150,7 +1464,8 @@ export async function openSubscribeToCalendar(page: Page) {
 }
 
 async function openSyncAdd(page: Page, menuItem: string, emptyButton: string) {
-  if (!new URL(page.url()).pathname.endsWith('/settings/calendar-contacts')) await page.goto('/settings/calendar-contacts');
+  if (!new URL(page.url()).pathname.endsWith('/settings/calendar-contacts'))
+    await page.goto('/settings/calendar-contacts');
   const menu = page.getByTestId('sync-add');
   const empty = page.getByTestId('sync-empty').getByRole('button', { name: emptyButton });
   await expect(menu.or(empty)).toBeVisible();
@@ -1164,7 +1479,8 @@ async function openSyncAdd(page: Page, menuItem: string, emptyButton: string) {
 
 /** Opens one account or subscription's page under Settings -> Calendar & contacts. */
 export async function openCalendarConnection(page: Page, name: string) {
-  if (!new URL(page.url()).pathname.endsWith('/settings/calendar-contacts')) await page.goto('/settings/calendar-contacts');
+  if (!new URL(page.url()).pathname.endsWith('/settings/calendar-contacts'))
+    await page.goto('/settings/calendar-contacts');
   await page.getByRole('link', { name, exact: true }).click();
   const article = page.getByRole('article', { name, exact: true });
   await expect(article).toBeVisible();
@@ -1256,11 +1572,13 @@ export async function searchIn(
   }
 
   const currentUrl = new URL(page.url());
-  const alreadyOnPillar = currentUrl.pathname === '/' + pillar || currentUrl.pathname.startsWith('/' + pillar + '/');
-  const alreadyRefining = alreadyOnPillar
-    && Boolean(currentUrl.searchParams.get('q'))
-    && (await scopeChip.isVisible())
-    && ((await scopeChip.textContent())?.includes(expectedScope) ?? false);
+  const alreadyOnPillar =
+    currentUrl.pathname === '/' + pillar || currentUrl.pathname.startsWith('/' + pillar + '/');
+  const alreadyRefining =
+    alreadyOnPillar &&
+    Boolean(currentUrl.searchParams.get('q')) &&
+    (await scopeChip.isVisible()) &&
+    ((await scopeChip.textContent())?.includes(expectedScope) ?? false);
 
   if (alreadyRefining) {
     await input.fill(query);
@@ -1310,10 +1628,10 @@ function assertValidCivilDate(isoDate: string): [number, number] {
   const utc = new Date(0);
   utc.setUTCFullYear(year, month - 1, day);
   if (
-    year < 1
-    || utc.getUTCFullYear() !== year
-    || utc.getUTCMonth() !== month - 1
-    || utc.getUTCDate() !== day
+    year < 1 ||
+    utc.getUTCFullYear() !== year ||
+    utc.getUTCMonth() !== month - 1 ||
+    utc.getUTCDate() !== day
   ) {
     throw new Error(`pickDate: invalid calendar date ${JSON.stringify(isoDate)}`);
   }
@@ -1337,7 +1655,8 @@ export async function pickDate(locator: Locator, isoDate: string): Promise<void>
   const mode = await locator.evaluate((el) => {
     if (el.classList.contains('calendar-mini')) return 'mini-self';
     if (el.querySelector('.calendar-mini')) return 'mini-parent';
-    if (el.classList.contains('date-picker') && el.querySelector('button.date-picker-trigger')) return 'picker-wrapper';
+    if (el.classList.contains('date-picker') && el.querySelector('button.date-picker-trigger'))
+      return 'picker-wrapper';
     return 'trigger';
   });
 
@@ -1349,15 +1668,16 @@ export async function pickDate(locator: Locator, isoDate: string): Promise<void>
   } else if (mode === 'mini-parent') {
     miniMonth = locator.locator('.calendar-mini').first();
   } else {
-    const trigger = mode === 'picker-wrapper'
-      ? locator.locator('button.date-picker-trigger').first()
-      : locator;
+    const trigger =
+      mode === 'picker-wrapper' ? locator.locator('button.date-picker-trigger').first() : locator;
     const pickerId = await trigger.getAttribute('data-date-picker-id');
     if ((await trigger.getAttribute('aria-expanded')) !== 'true') {
       await trigger.click();
     }
     if (pickerId) {
-      popover = page.locator(`[data-date-picker-popover="true"][data-date-picker-id=${JSON.stringify(pickerId)}]`);
+      popover = page.locator(
+        `[data-date-picker-popover="true"][data-date-picker-id=${JSON.stringify(pickerId)}]`,
+      );
     } else {
       const controlsId = await trigger.getAttribute('aria-controls');
       popover = controlsId
@@ -1376,14 +1696,19 @@ export async function pickDate(locator: Locator, isoDate: string): Promise<void>
     for (let step = 0; step < maxSteps; step++) {
       const currentMonth = await miniMonth.getAttribute('data-month');
       if (!currentMonth || !/^\d{4}-\d{2}$/.test(currentMonth)) {
-        throw new Error(`pickDate: MiniMonth is missing valid data-month attribute (got ${JSON.stringify(currentMonth)})`);
+        throw new Error(
+          `pickDate: MiniMonth is missing valid data-month attribute (got ${JSON.stringify(currentMonth)})`,
+        );
       }
       if (currentMonth === targetMonth) break;
       const [curYear, curM] = currentMonth.split('-').map(Number) as [number, number];
       const diff = (targetYear - curYear) * 12 + (targetM - curM);
       if (diff === 0) break;
       const stepBtn = diff > 0 ? nextBtn : prevBtn;
-      await expect(stepBtn, `pickDate: cannot navigate from ${currentMonth} to ${targetMonth}`).toBeEnabled();
+      await expect(
+        stepBtn,
+        `pickDate: cannot navigate from ${currentMonth} to ${targetMonth}`,
+      ).toBeEnabled();
       await stepBtn.click();
       await expect(miniMonth).not.toHaveAttribute('data-month', currentMonth);
     }
@@ -1399,7 +1724,12 @@ export async function pickDate(locator: Locator, isoDate: string): Promise<void>
   }
 }
 
-function assertValidClockTime(hhmm: string): { canonical: string; hours: number; minutes: number; seconds: number } {
+function assertValidClockTime(hhmm: string): {
+  canonical: string;
+  hours: number;
+  minutes: number;
+  seconds: number;
+} {
   const match = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(hhmm.trim());
   if (!match) {
     throw new Error(`pickTime: expected HH:MM or HH:MM:SS clock time, got ${JSON.stringify(hhmm)}`);
@@ -1450,8 +1780,10 @@ export async function pickTime(locator: Locator, hhmm: string): Promise<void> {
   const page = locator.page();
 
   await expect(locator).toBeVisible();
-  const isWrapper = await locator.evaluate((el) =>
-    el.classList.contains('time-combobox') && Boolean(el.querySelector('input.time-combobox-input')),
+  const isWrapper = await locator.evaluate(
+    (el) =>
+      el.classList.contains('time-combobox') &&
+      Boolean(el.querySelector('input.time-combobox-input')),
   );
   const input = isWrapper ? locator.locator('input.time-combobox-input').first() : locator;
   await expect(input).toBeVisible();
@@ -1465,7 +1797,9 @@ export async function pickTime(locator: Locator, hhmm: string): Promise<void> {
   }
 
   const popup = comboboxId
-    ? page.locator(`[data-time-combobox-popup="true"][data-time-combobox-id=${JSON.stringify(comboboxId)}]`)
+    ? page.locator(
+        `[data-time-combobox-popup="true"][data-time-combobox-id=${JSON.stringify(comboboxId)}]`,
+      )
     : page.locator('[data-time-combobox-popup="true"]').last();
   await expect(popup).toBeVisible();
 
@@ -1518,15 +1852,22 @@ export function recordWorkspaceChangeInDB(
   },
 ) {
   const wsID =
-    change.workspaceID
-    ?? (database.prepare('SELECT id FROM workspaces LIMIT 1').get() as { id: string } | undefined)?.id;
+    change.workspaceID ??
+    (database.prepare('SELECT id FROM workspaces LIMIT 1').get() as { id: string } | undefined)?.id;
   if (!wsID) return;
   database
     .prepare(
       `INSERT INTO workspace_changes (workspace_id, pillar, resource_type, resource_id, op, changed_at)
        VALUES (?, ?, ?, ?, ?, ?)`,
     )
-    .run(wsID, change.pillar, change.resourceType, change.resourceID, change.op ?? 'upsert', new Date().toISOString());
+    .run(
+      wsID,
+      change.pillar,
+      change.resourceType,
+      change.resourceID,
+      change.op ?? 'upsert',
+      new Date().toISOString(),
+    );
 }
 
 /** Waits for a locator to have a non-zero bounding box and returns it. */

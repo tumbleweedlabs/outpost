@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+} from 'react';
 import { useBlocker } from '@tanstack/react-router';
 import {
   createContactDraftSession,
@@ -10,7 +18,10 @@ import {
 } from './contact-draft-store';
 import type { ContactOutput } from './contacts-types';
 
-export function readInitialContactDraft(userID: string, contactID: string): ContactDraftSession | undefined {
+export function readInitialContactDraft(
+  userID: string,
+  contactID: string,
+): ContactDraftSession | undefined {
   const saved = useContactDraft.getState().session;
   if (!hasContactDraftForUser(saved, userID)) return undefined;
   if (contactID && saved!.contactID !== contactID) return undefined;
@@ -62,10 +73,12 @@ export function useContactDraftGuard({
 }: UseContactDraftGuardOptions): ContactDraftGuard {
   const [formRevision, setFormRevision] = useState(0);
   const [mode, setModeState] = useState<'new' | 'edit' | undefined>(() => initialDraft?.mode);
-  const [editingContactID, setEditingContactID] = useState<string>(
-    () => (initialDraft?.mode === 'edit' ? initialDraft.contactID : ''),
+  const [editingContactID, setEditingContactID] = useState<string>(() =>
+    initialDraft?.mode === 'edit' ? initialDraft.contactID : '',
   );
-  const [restoredDraft, setRestoredDraft] = useState<ContactDraftSession | undefined>(() => initialDraft);
+  const [restoredDraft, setRestoredDraft] = useState<ContactDraftSession | undefined>(
+    () => initialDraft,
+  );
   const [seedInitial, setSeedInitial] = useState<ContactDraftInitial | undefined>(undefined);
   const [prevContactID, setPrevContactID] = useState(contactID);
 
@@ -86,10 +99,13 @@ export function useContactDraftGuard({
     }
   }
 
-  const setMode = useCallback((nextMode: 'new' | 'edit' | undefined, targetContactID?: string) => {
-    setModeState(nextMode);
-    setEditingContactID(nextMode === 'edit' ? (targetContactID ?? contactID) : '');
-  }, [contactID]);
+  const setMode = useCallback(
+    (nextMode: 'new' | 'edit' | undefined, targetContactID?: string) => {
+      setModeState(nextMode);
+      setEditingContactID(nextMode === 'edit' ? (targetContactID ?? contactID) : '');
+    },
+    [contactID],
+  );
 
   // Leaving a form for another Contact or cancelling asks first; switching to
   // another Pillar preserves the draft in `useContactDraft` without blocking.
@@ -115,9 +131,12 @@ export function useContactDraftGuard({
     useContactDraft.getState().clear(userID);
   }, [userID]);
 
-  useEffect(() => () => {
-    useContactDraft.getState().clearIfClean(userID);
-  }, [userID]);
+  useEffect(
+    () => () => {
+      useContactDraft.getState().clearIfClean(userID);
+    },
+    [userID],
+  );
 
   useEffect(() => {
     if (restoredDraft?.mode === 'edit' && restoredDraft.contactID && !contactID) {
@@ -202,37 +221,43 @@ export function useContactDraftGuard({
     navBlocker.reset();
   }
 
-  const effectiveMode = mode === 'edit' && editingContactID && contactID && contactID !== editingContactID
-    ? undefined
-    : mode;
+  const effectiveMode =
+    mode === 'edit' && editingContactID && contactID && contactID !== editingContactID
+      ? undefined
+      : mode;
 
-  const handleDraftChange = useCallback((fields: ContactDraftFields) => {
-    const targetMode = effectiveMode ?? restoredDraft?.mode;
-    if (!targetMode) return;
-    const targetOriginal = targetMode === 'edit' ? (restoredDraft?.original ?? card) : undefined;
-    const targetContactID = targetMode === 'edit' ? (restoredDraft?.contactID || contactID) : '';
-    const targetEtag = targetMode === 'edit' ? (restoredDraft?.ifMatch || etag) : '';
-    const targetBookID = restoredDraft?.bookID || activeBook;
-    const current = useContactDraft.getState().session;
-    if (
-      current &&
-      current.userID === userID &&
-      current.mode === targetMode &&
-      current.contactID === targetContactID
-    ) {
-      useContactDraft.getState().updateFields(userID, fields);
-    } else {
-      useContactDraft.getState().setSession(createContactDraftSession({
-        userID,
-        mode: targetMode,
-        bookID: targetBookID,
-        contactID: targetContactID,
-        ifMatch: targetEtag,
-        original: targetOriginal,
-        fields,
-      }));
-    }
-  }, [activeBook, card, contactID, effectiveMode, etag, restoredDraft, userID]);
+  const handleDraftChange = useCallback(
+    (fields: ContactDraftFields) => {
+      const targetMode = effectiveMode ?? restoredDraft?.mode;
+      if (!targetMode) return;
+      const targetOriginal = targetMode === 'edit' ? (restoredDraft?.original ?? card) : undefined;
+      const targetContactID = targetMode === 'edit' ? restoredDraft?.contactID || contactID : '';
+      const targetEtag = targetMode === 'edit' ? restoredDraft?.ifMatch || etag : '';
+      const targetBookID = restoredDraft?.bookID || activeBook;
+      const current = useContactDraft.getState().session;
+      if (
+        current &&
+        current.userID === userID &&
+        current.mode === targetMode &&
+        current.contactID === targetContactID
+      ) {
+        useContactDraft.getState().updateFields(userID, fields);
+      } else {
+        useContactDraft.getState().setSession(
+          createContactDraftSession({
+            userID,
+            mode: targetMode,
+            bookID: targetBookID,
+            contactID: targetContactID,
+            ifMatch: targetEtag,
+            original: targetOriginal,
+            fields,
+          }),
+        );
+      }
+    },
+    [activeBook, card, contactID, effectiveMode, etag, restoredDraft, userID],
+  );
 
   return {
     mode: effectiveMode,

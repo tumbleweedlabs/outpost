@@ -10,20 +10,20 @@
 
   .split-pane[data-orientation="vertical"] {
     grid-template-columns: clamp(
-      var(--split-min-primary, 15rem),
-      var(--split-size, var(--split-default-size, 20rem)),
-      calc(100% - var(--split-min-secondary, 22rem) - 1px - var(--split-gap, 0px) * 2)
-    ) 1px minmax(0, 1fr);
+        var(--split-min-primary, 15rem),
+        var(--split-size, var(--split-default-size, 20rem)),
+        calc(100% - var(--split-min-secondary, 22rem) - 1px - var(--split-gap, 0px) * 2)
+      ) 1px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
   }
 
   .split-pane[data-orientation="horizontal"] {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: clamp(
-      var(--split-min-primary, 8rem),
-      var(--split-size, var(--split-default-size, 40%)),
-      calc(100% - var(--split-min-secondary, 10rem) - 1px - var(--split-gap, 0px) * 2)
-    ) 1px minmax(0, 1fr);
+        var(--split-min-primary, 8rem),
+        var(--split-size, var(--split-default-size, 40%)),
+        calc(100% - var(--split-min-secondary, 10rem) - 1px - var(--split-gap, 0px) * 2)
+      ) 1px minmax(0, 1fr);
   }
 
   .split-pane[data-resizable="false"] {

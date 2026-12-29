@@ -46,7 +46,14 @@ export type EventDialogBackDecision =
   | { kind: 'return-from-invite'; rearmBack: true }
   | {
       kind: 'validation-error';
-      field: 'summary' | 'start-time' | 'end-time' | 'start' | 'end' | 'recurrence-until' | 'calendar';
+      field:
+        | 'summary'
+        | 'start-time'
+        | 'end-time'
+        | 'start'
+        | 'end'
+        | 'recurrence-until'
+        | 'calendar';
       message?: string;
       timingError?: EventTimingValidationError;
       rearmBack: true;

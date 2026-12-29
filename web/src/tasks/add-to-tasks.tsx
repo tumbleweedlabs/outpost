@@ -159,7 +159,11 @@ export const useAddToTaskPickerStore = create<AddToTaskPickerStoreState>((set) =
 // Keep picker state cleared when WorkbenchStub dismisses it on route change
 // before WorkbenchDrawer finishes lazy-loading.
 useWorkbenchStore.subscribe((state, prev) => {
-  if (!state.addToTaskPickerOpen && prev.addToTaskPickerOpen && useAddToTaskPickerStore.getState().target !== null) {
+  if (
+    !state.addToTaskPickerOpen &&
+    prev.addToTaskPickerOpen &&
+    useAddToTaskPickerStore.getState().target !== null
+  ) {
     useAddToTaskPickerStore.getState().close();
   }
 });
@@ -240,13 +244,17 @@ export function AddToTasksMenu({
   onNotice,
 }: AddToTasksMenuProps) {
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const { startNewTask, openExistingPicker, pickerDialog } = useAddToTasksController(userID, target, {
-    extraQuickAdd,
-    onBeforeNewTask,
-    onBeforeExistingPicker,
-    onLinked,
-    onNotice,
-  });
+  const { startNewTask, openExistingPicker, pickerDialog } = useAddToTasksController(
+    userID,
+    target,
+    {
+      extraQuickAdd,
+      onBeforeNewTask,
+      onBeforeExistingPicker,
+      onLinked,
+      onNotice,
+    },
+  );
 
   const triggerElement =
     variant === 'icon' ? (
@@ -263,7 +271,9 @@ export function AddToTasksMenu({
         ref={triggerRef}
         type="button"
         disabled={disabled}
-        className={className ? `add-to-tasks-trigger-compact ${className}` : 'add-to-tasks-trigger-compact'}
+        className={
+          className ? `add-to-tasks-trigger-compact ${className}` : 'add-to-tasks-trigger-compact'
+        }
         data-testid={testID}
       >
         <ListTodo size={13} strokeWidth={1.75} aria-hidden="true" />
@@ -285,7 +295,11 @@ export function AddToTasksMenu({
         ref={triggerRef}
         type="button"
         disabled={disabled}
-        className={className ? `secondary-button add-to-tasks-trigger-button ${className}` : 'secondary-button add-to-tasks-trigger-button'}
+        className={
+          className
+            ? `secondary-button add-to-tasks-trigger-button ${className}`
+            : 'secondary-button add-to-tasks-trigger-button'
+        }
         data-testid={testID}
       >
         <ListTodo size={15} strokeWidth={1.6} aria-hidden="true" />

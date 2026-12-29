@@ -22,7 +22,11 @@ export interface DiscardDraftsRequest {
 export const draftsViewKey = (userID: string, accountID?: string) =>
   ['mail', userID, 'drafts-view', accountID ?? 'all'] as const;
 
-async function fetchDraftsPage(accountID: string | undefined, cursor: string | undefined, signal: AbortSignal): Promise<DraftsViewPage> {
+async function fetchDraftsPage(
+  accountID: string | undefined,
+  cursor: string | undefined,
+  signal: AbortSignal,
+): Promise<DraftsViewPage> {
   return requireData(
     await apiClient.GET('/api/v1/mail/drafts/view', {
       signal,
@@ -55,7 +59,9 @@ export async function openRemoteDraft(messageID: string) {
 // discardMailDrafts discards one or more local/remote drafts (or every draft in
 // scope when `all` is true) and closes the open composer immediately if any
 // discarded draft or promoted remote message is currently open.
-export async function discardMailDrafts(req: DiscardDraftsRequest): Promise<DiscardMailDraftsResult> {
+export async function discardMailDrafts(
+  req: DiscardDraftsRequest,
+): Promise<DiscardMailDraftsResult> {
   const release = beginDiscardOpenDrafts(req);
   try {
     const result = requireData(

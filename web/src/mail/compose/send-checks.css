@@ -117,7 +117,10 @@
   @supports (position-area: block-start) {
     .compose-send-check-picker {
       position-area: block-start span-inline-start;
-      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+      position-try-fallbacks:
+        flip-block,
+        flip-inline,
+        flip-block flip-inline;
       inset: auto;
       margin: 0.25rem 0;
     }
@@ -237,20 +240,25 @@
     translate: 0 var(--sheet-drag-y, 0px);
   }
 
-  :root[data-surface="phone"] .compose-send-check-picker.phone-overlay-sheet:popover-open::backdrop {
+  :root[data-surface="phone"]
+    .compose-send-check-picker.phone-overlay-sheet:popover-open::backdrop {
     background: var(--overlay-scrim);
     overflow: hidden;
     overscroll-behavior: contain;
   }
 
-  :root[data-surface="phone"] .compose-send-check-picker.phone-overlay-sheet .compose-send-check-picker-heading {
+  :root[data-surface="phone"]
+    .compose-send-check-picker.phone-overlay-sheet
+    .compose-send-check-picker-heading {
     padding-inline: var(--phone-gutter);
     padding-block: 0.375rem 0.5rem;
     font-size: var(--phone-row-secondary-size);
     line-height: var(--phone-row-secondary-line-height);
   }
 
-  :root[data-surface="phone"] .compose-send-check-picker.phone-overlay-sheet .compose-send-check-picker-list {
+  :root[data-surface="phone"]
+    .compose-send-check-picker.phone-overlay-sheet
+    .compose-send-check-picker-list {
     min-block-size: 0;
     flex: 1 1 auto;
     overflow-y: auto;
@@ -259,7 +267,9 @@
     padding-block-end: 0.5rem;
   }
 
-  :root[data-surface="phone"] .compose-send-check-picker.phone-overlay-sheet .compose-send-check-picker-item {
+  :root[data-surface="phone"]
+    .compose-send-check-picker.phone-overlay-sheet
+    .compose-send-check-picker-item {
     min-block-size: var(--phone-row-min-height);
     padding-inline: 0.5rem;
     font-size: var(--phone-row-title-size);

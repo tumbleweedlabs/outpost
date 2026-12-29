@@ -96,83 +96,109 @@ describe('Tasks keyboard navigation (Story 42)', () => {
   });
 
   it('resolves arrow, Enter, and Escape commands while ignoring Shift+Arrow and typing targets', () => {
-    expect(resolveTaskKeyCommand(keyEvent({ key: 'ArrowDown' }), {
-      enableHorizontal: true,
-      hasActiveTask: false,
-      canClearSelection: false,
-    })).toEqual({ type: 'step-vertical', direction: 'next' });
+    expect(
+      resolveTaskKeyCommand(keyEvent({ key: 'ArrowDown' }), {
+        enableHorizontal: true,
+        hasActiveTask: false,
+        canClearSelection: false,
+      }),
+    ).toEqual({ type: 'step-vertical', direction: 'next' });
 
-    expect(resolveTaskKeyCommand(keyEvent({ key: 'ArrowUp' }), {
-      enableHorizontal: true,
-      hasActiveTask: true,
-      canClearSelection: false,
-    })).toEqual({ type: 'step-vertical', direction: 'previous' });
+    expect(
+      resolveTaskKeyCommand(keyEvent({ key: 'ArrowUp' }), {
+        enableHorizontal: true,
+        hasActiveTask: true,
+        canClearSelection: false,
+      }),
+    ).toEqual({ type: 'step-vertical', direction: 'previous' });
 
-    expect(resolveTaskKeyCommand(keyEvent({ key: 'ArrowRight' }), {
-      enableHorizontal: true,
-      hasActiveTask: true,
-      canClearSelection: false,
-    })).toEqual({ type: 'step-horizontal', direction: 'right' });
+    expect(
+      resolveTaskKeyCommand(keyEvent({ key: 'ArrowRight' }), {
+        enableHorizontal: true,
+        hasActiveTask: true,
+        canClearSelection: false,
+      }),
+    ).toEqual({ type: 'step-horizontal', direction: 'right' });
 
     // Horizontal arrows are ignored in single-column List/Today views.
-    expect(resolveTaskKeyCommand(keyEvent({ key: 'ArrowRight' }), {
-      enableHorizontal: false,
-      hasActiveTask: true,
-      canClearSelection: false,
-    })).toBeNull();
+    expect(
+      resolveTaskKeyCommand(keyEvent({ key: 'ArrowRight' }), {
+        enableHorizontal: false,
+        hasActiveTask: true,
+        canClearSelection: false,
+      }),
+    ).toBeNull();
 
     // Shift+Arrow is reserved for keyboard Card reordering/moving (Story 27).
-    expect(resolveTaskKeyCommand(keyEvent({ key: 'ArrowDown', shiftKey: true }), {
-      enableHorizontal: true,
-      hasActiveTask: true,
-      canClearSelection: false,
-    })).toBeNull();
-    expect(resolveTaskKeyCommand(keyEvent({ key: 'ArrowRight', shiftKey: true }), {
-      enableHorizontal: true,
-      hasActiveTask: true,
-      canClearSelection: false,
-    })).toBeNull();
+    expect(
+      resolveTaskKeyCommand(keyEvent({ key: 'ArrowDown', shiftKey: true }), {
+        enableHorizontal: true,
+        hasActiveTask: true,
+        canClearSelection: false,
+      }),
+    ).toBeNull();
+    expect(
+      resolveTaskKeyCommand(keyEvent({ key: 'ArrowRight', shiftKey: true }), {
+        enableHorizontal: true,
+        hasActiveTask: true,
+        canClearSelection: false,
+      }),
+    ).toBeNull();
 
     // Enter opens active task unless focused on a nested button or link.
-    expect(resolveTaskKeyCommand(keyEvent({ key: 'Enter' }), {
-      enableHorizontal: true,
-      hasActiveTask: true,
-      canClearSelection: false,
-    })).toEqual({ type: 'open' });
-    expect(resolveTaskKeyCommand(keyEvent({ key: 'Enter', isInteractiveTarget: true }), {
-      enableHorizontal: true,
-      hasActiveTask: true,
-      canClearSelection: false,
-    })).toBeNull();
-    expect(resolveTaskKeyCommand(keyEvent({ key: 'Enter' }), {
-      enableHorizontal: true,
-      hasActiveTask: false,
-      canClearSelection: false,
-    })).toBeNull();
+    expect(
+      resolveTaskKeyCommand(keyEvent({ key: 'Enter' }), {
+        enableHorizontal: true,
+        hasActiveTask: true,
+        canClearSelection: false,
+      }),
+    ).toEqual({ type: 'open' });
+    expect(
+      resolveTaskKeyCommand(keyEvent({ key: 'Enter', isInteractiveTarget: true }), {
+        enableHorizontal: true,
+        hasActiveTask: true,
+        canClearSelection: false,
+      }),
+    ).toBeNull();
+    expect(
+      resolveTaskKeyCommand(keyEvent({ key: 'Enter' }), {
+        enableHorizontal: true,
+        hasActiveTask: false,
+        canClearSelection: false,
+      }),
+    ).toBeNull();
 
     // Escape clears bulk multi-selection when active.
-    expect(resolveTaskKeyCommand(keyEvent({ key: 'Escape' }), {
-      enableHorizontal: true,
-      hasActiveTask: true,
-      canClearSelection: true,
-    })).toEqual({ type: 'clear-selection' });
-    expect(resolveTaskKeyCommand(keyEvent({ key: 'Escape' }), {
-      enableHorizontal: true,
-      hasActiveTask: true,
-      canClearSelection: false,
-    })).toBeNull();
+    expect(
+      resolveTaskKeyCommand(keyEvent({ key: 'Escape' }), {
+        enableHorizontal: true,
+        hasActiveTask: true,
+        canClearSelection: true,
+      }),
+    ).toEqual({ type: 'clear-selection' });
+    expect(
+      resolveTaskKeyCommand(keyEvent({ key: 'Escape' }), {
+        enableHorizontal: true,
+        hasActiveTask: true,
+        canClearSelection: false,
+      }),
+    ).toBeNull();
 
     // Blocked targets (inputs, dialogs, menus, floating list) and modifier combos are ignored.
-    expect(resolveTaskKeyCommand(keyEvent({ key: 'ArrowDown', isBlockedTarget: true }), {
-      enableHorizontal: true,
-      hasActiveTask: true,
-      canClearSelection: false,
-    })).toBeNull();
-    expect(resolveTaskKeyCommand(keyEvent({ key: 'ArrowDown', metaKey: true }), {
-      enableHorizontal: true,
-      hasActiveTask: true,
-      canClearSelection: false,
-    })).toBeNull();
+    expect(
+      resolveTaskKeyCommand(keyEvent({ key: 'ArrowDown', isBlockedTarget: true }), {
+        enableHorizontal: true,
+        hasActiveTask: true,
+        canClearSelection: false,
+      }),
+    ).toBeNull();
+    expect(
+      resolveTaskKeyCommand(keyEvent({ key: 'ArrowDown', metaKey: true }), {
+        enableHorizontal: true,
+        hasActiveTask: true,
+        canClearSelection: false,
+      }),
+    ).toBeNull();
   });
 });
 
@@ -202,7 +228,8 @@ function mockFocusEl(
     },
     closest(selector: string) {
       if (selector.includes('.tasks-quick-add') && el.inQuickAdd) return el;
-      if ((selector.includes('[hidden]') || selector.includes('[inert]')) && el.inHiddenOrInert) return el;
+      if ((selector.includes('[hidden]') || selector.includes('[inert]')) && el.inHiddenOrInert)
+        return el;
       return null;
     },
     focus() {},
@@ -242,16 +269,24 @@ describe('Tasks quick-add focus capture and restoration (#842)', () => {
     };
 
     // Connected card is restored directly.
-    expect(resolveQuickAddReturnTarget({ element: card, columnID: 'col_todo' }, surface)).toBe(card);
+    expect(resolveQuickAddReturnTarget({ element: card, columnID: 'col_todo' }, surface)).toBe(
+      card,
+    );
 
     // Disconnected card falls back to the target column's `+` button.
     card.isConnected = false;
-    expect(resolveQuickAddReturnTarget({ element: card, columnID: 'col_todo' }, surface)).toBe(todoAdd);
+    expect(resolveQuickAddReturnTarget({ element: card, columnID: 'col_todo' }, surface)).toBe(
+      todoAdd,
+    );
 
     // Missing prior element resolves symbolic `inbox` role fallback.
-    expect(resolveQuickAddReturnTarget({ element: null, columnID: 'inbox' }, surface)).toBe(inboxAdd);
+    expect(resolveQuickAddReturnTarget({ element: null, columnID: 'inbox' }, surface)).toBe(
+      inboxAdd,
+    );
 
     // If the target column itself was removed, falls back to the first remaining `+` button.
-    expect(resolveQuickAddReturnTarget({ element: null, columnID: 'col_deleted' }, surface)).toBe(inboxAdd);
+    expect(resolveQuickAddReturnTarget({ element: null, columnID: 'col_deleted' }, surface)).toBe(
+      inboxAdd,
+    );
   });
 });

@@ -3,7 +3,10 @@ import { join } from 'node:path';
 import type { components } from '../src/api/schema';
 import { admin, expect, post, setPreferences, test } from './instance';
 
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPioAAAAASUVORK5CYII=', 'base64');
+const png = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPioAAAAASUVORK5CYII=',
+  'base64',
+);
 
 type Listing = components['schemas']['Listing'];
 type NoteFolderList = components['schemas']['NoteFolderList'];
@@ -15,25 +18,32 @@ async function waitForListingItems(
   minCount: number,
 ): Promise<NonNullable<Listing['items']>> {
   let items: NonNullable<Listing['items']> = [];
-  await expect.poll(async () => {
-    const response = await context.request.get(`${origin}/api/v1/drive/items`, { params });
-    if (!response.ok()) return 0;
-    items = ((await response.json()) as Listing).items ?? [];
-    return items.length;
-  }).toBeGreaterThanOrEqual(minCount);
+  await expect
+    .poll(async () => {
+      const response = await context.request.get(`${origin}/api/v1/drive/items`, { params });
+      if (!response.ok()) return 0;
+      items = ((await response.json()) as Listing).items ?? [];
+      return items.length;
+    })
+    .toBeGreaterThanOrEqual(minCount);
   return items;
 }
 
-async function getNotesRootID(context: Parameters<typeof post>[0], origin: string): Promise<string> {
+async function getNotesRootID(
+  context: Parameters<typeof post>[0],
+  origin: string,
+): Promise<string> {
   let rootID = '';
-  await expect.poll(async () => {
-    const response = await context.request.get(`${origin}/api/v1/notes/folders`);
-    if (!response.ok()) return '';
-    const data = (await response.json()) as NoteFolderList;
-    const items = data.items ?? [];
-    rootID = (items.find((folder) => folder.path === 'Notes') ?? items[0])?.id ?? '';
-    return rootID;
-  }).toBeTruthy();
+  await expect
+    .poll(async () => {
+      const response = await context.request.get(`${origin}/api/v1/notes/folders`);
+      if (!response.ok()) return '';
+      const data = (await response.json()) as NoteFolderList;
+      const items = data.items ?? [];
+      rootID = (items.find((folder) => folder.path === 'Notes') ?? items[0])?.id ?? '';
+      return rootID;
+    })
+    .toBeTruthy();
   return rootID;
 }
 
@@ -50,7 +60,10 @@ test.describe('Notes scroll auto-load', () => {
     await Promise.all([
       ...Array.from({ length: 75 }, (_, index) => {
         const label = String(index + 1).padStart(2, '0');
-        return writeFile(join(notesRoot, `Note-${label}.md`), `# Note-${label}\n\nScrollTarget body ${label}.\n`);
+        return writeFile(
+          join(notesRoot, `Note-${label}.md`),
+          `# Note-${label}\n\nScrollTarget body ${label}.\n`,
+        );
       }),
       ...Array.from({ length: 50 }, (_, index) => {
         const label = String(index + 1).padStart(2, '0');
@@ -59,7 +72,10 @@ test.describe('Notes scroll auto-load', () => {
     ]);
     await mkdir(join(notesRoot, 'Folder-01', 'Nested'), { recursive: true });
 
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
     await setPreferences(context, origin, { notes_sort: 'name' });
 
@@ -76,7 +92,8 @@ test.describe('Notes scroll auto-load', () => {
     // Track whether the collapsed Folder-01 subtree is ever eagerly requested.
     let unexpandedFolderRequests = 0;
     await page.route(
-      (url) => url.pathname === '/api/v1/drive/items' && url.searchParams.get('folders_only') === 'true',
+      (url) =>
+        url.pathname === '/api/v1/drive/items' && url.searchParams.get('folders_only') === 'true',
       async (route) => {
         const url = new URL(route.request().url());
         if (url.searchParams.get('parent_id') === folder01ID) {
@@ -284,17 +301,32 @@ test.describe('Notes scroll auto-load', () => {
     ]);
     await mkdir(join(destParent, 'Dest-01', 'Sub'), { recursive: true });
 
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     const notesRootID = await getNotesRootID(context, origin);
 
     // Move the 36 Trash-*.md files into Drive Trash in one request.
-    const listingItems = await waitForListingItems(context, origin, { parent_id: notesRootID, limit: '200' }, 38);
-    const trashIDs = listingItems.filter((item) => item.name.startsWith('Trash-')).map((item) => item.id);
+    const listingItems = await waitForListingItems(
+      context,
+      origin,
+      { parent_id: notesRootID, limit: '200' },
+      38,
+    );
+    const trashIDs = listingItems
+      .filter((item) => item.name.startsWith('Trash-'))
+      .map((item) => item.id);
     expect(trashIDs).toHaveLength(36);
     const destParentID = listingItems.find((item) => item.name === 'DestParent')!.id;
-    const destItems = await waitForListingItems(context, origin, { parent_id: destParentID, limit: '200' }, 36);
+    const destItems = await waitForListingItems(
+      context,
+      origin,
+      { parent_id: destParentID, limit: '200' },
+      36,
+    );
     const dest01ID = destItems.find((item) => item.name === 'Dest-01')!.id;
 
     const trashResp = await context.request.post(`${origin}/api/v1/drive/trash`, {
@@ -341,7 +373,8 @@ test.describe('Notes scroll auto-load', () => {
     let movePage2Failures = 0;
     let interceptMoveDialog = false;
     await page.route(
-      (url) => url.pathname === '/api/v1/drive/items' && url.searchParams.get('folders_only') === 'true',
+      (url) =>
+        url.pathname === '/api/v1/drive/items' && url.searchParams.get('folders_only') === 'true',
       async (route) => {
         const url = new URL(route.request().url());
         if (url.searchParams.get('parent_id') === dest01ID) {
@@ -405,7 +438,10 @@ test.describe('Notes scroll auto-load', () => {
     await listNav.getByRole('link', { name: /^MoveMe/ }).click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/MoveMe.md');
 
-    await page.getByTestId('note-editor-pane').getByRole('button', { name: 'Actions for MoveMe', exact: true }).click();
+    await page
+      .getByTestId('note-editor-pane')
+      .getByRole('button', { name: 'Actions for MoveMe', exact: true })
+      .click();
     await page.getByRole('menuitem', { name: 'Move…', exact: true }).click();
 
     const moveDialog = page.getByTestId('note-move-dialog');
@@ -421,7 +457,9 @@ test.describe('Notes scroll auto-load', () => {
     expect(collapsedMoveRequests).toBe(0);
 
     // Pick Dest-02 before scrolling so we verify selection persists across scroll-load and retry.
-    const dest02Radio = moveTree.locator('label', { hasText: 'Dest-02' }).locator('input[type="radio"]');
+    const dest02Radio = moveTree
+      .locator('label', { hasText: 'Dest-02' })
+      .locator('input[type="radio"]');
     await moveTree.getByText('Dest-02', { exact: true }).click();
     await expect(dest02Radio).toBeChecked();
 
@@ -455,7 +493,10 @@ test.describe('Notes scroll auto-load', () => {
       writeFile(mainPath, '# Main\n\n'),
       ...Array.from({ length: 6 }, (_, index) => {
         const label = String(index + 1).padStart(2, '0');
-        return writeFile(join(notesRoot, 'Templates', `Template-${label}.md`), `# Template ${label}\n`);
+        return writeFile(
+          join(notesRoot, 'Templates', `Template-${label}.md`),
+          `# Template ${label}\n`,
+        );
       }),
       ...Array.from({ length: 28 }, (_, index) => {
         const label = String(index + 1).padStart(2, '0');
@@ -463,7 +504,10 @@ test.describe('Notes scroll auto-load', () => {
       }),
     ]);
 
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     const notesRootID = await getNotesRootID(context, origin);
@@ -483,7 +527,10 @@ test.describe('Notes scroll auto-load', () => {
     let failTemplatesPage2 = true;
     let templatesPage2Failures = 0;
     await page.route(
-      (url) => url.pathname === '/api/v1/drive/items' && url.searchParams.get('parent_id') === templatesFolderID && url.searchParams.get('folders_only') === 'false',
+      (url) =>
+        url.pathname === '/api/v1/drive/items' &&
+        url.searchParams.get('parent_id') === templatesFolderID &&
+        url.searchParams.get('folders_only') === 'false',
       async (route) => {
         const url = new URL(route.request().url());
         const cursor = url.searchParams.get('cursor');
@@ -555,7 +602,10 @@ test.describe('Notes scroll auto-load', () => {
     await expect(templateDialog).toHaveCount(0);
 
     // Open Main.md and launch the Embed Drive image picker.
-    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Main/ }).click();
+    await page
+      .getByRole('navigation', { name: 'Notes list' })
+      .getByRole('link', { name: /^Main/ })
+      .click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Main.md');
     const editor = page.getByRole('textbox', { name: 'Note editor' });
     await editor.press('ControlOrMeta+End');
@@ -564,7 +614,9 @@ test.describe('Notes scroll auto-load', () => {
 
     const imagePicker = page.getByTestId('notes-image-picker');
     await expect(imagePicker).toBeVisible();
-    const imageButtons = imagePicker.getByRole('list', { name: 'Drive images' }).getByRole('button');
+    const imageButtons = imagePicker
+      .getByRole('list', { name: 'Drive images' })
+      .getByRole('button');
     const imageEnd = imagePicker.getByTestId('notes-image-picker-list-end');
 
     await expect(imageButtons).toHaveCount(18);

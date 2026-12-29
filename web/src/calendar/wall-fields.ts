@@ -1,9 +1,5 @@
 import { addDays, isValidCivilDate } from '../lib/civil-date';
-import {
-  clockTimeToMinutes,
-  minutesToClockTime,
-  normalizeClockTimeValue,
-} from '../lib/clock-time';
+import { clockTimeToMinutes, minutesToClockTime, normalizeClockTimeValue } from '../lib/clock-time';
 
 export interface WallDateTimeParts {
   /** Civil YYYY-MM-DD date, or `''` when unset/invalid. */
@@ -58,7 +54,11 @@ export function updateTimedStartDate(nextDate: string, currentStart: string): st
 }
 
 /** Updates the time portion of a timed wall-clock Start value, preserving non-zero seconds if entered. */
-export function updateTimedStartTime(nextTime: string, currentStart: string, fallbackDate: string): string {
+export function updateTimedStartTime(
+  nextTime: string,
+  currentStart: string,
+  fallbackDate: string,
+): string {
   if (!nextTime) return '';
   const startParts = splitWallDateTime(currentStart);
   return combineWallDateTime(startParts.date || fallbackDate, nextTime);
@@ -69,7 +69,11 @@ export function updateTimedStartTime(nextTime: string, currentStart: string, fal
  * Clearing clears End to `''`; an existing End preserves its non-zero seconds;
  * populating a previously empty End defaults to a clean zero-second clock time.
  */
-export function updateTimedEndDate(nextDate: string, currentEnd: string, currentStart: string): string {
+export function updateTimedEndDate(
+  nextDate: string,
+  currentEnd: string,
+  currentStart: string,
+): string {
   if (!nextDate || !isValidCivilDate(nextDate)) return '';
   const endParts = splitWallDateTime(currentEnd);
   if (endParts.time) {

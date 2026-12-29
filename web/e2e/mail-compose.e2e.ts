@@ -12,12 +12,17 @@ import {
 
 test.use({ preSeedAdmin: true });
 
-type Draft = { id: string; subject: string; to: { address: string; name?: string }[]; body_html: string };
+type Draft = {
+  id: string;
+  subject: string;
+  to: { address: string; name?: string }[];
+  body_html: string;
+};
 
 async function drafts(page: Page): Promise<Draft[]> {
   const response = await page.request.get('/api/v1/mail/drafts');
   await expect(response).toBeOK();
-  return (await response.json() as { items: Draft[] }).items;
+  return ((await response.json()) as { items: Draft[] }).items;
 }
 
 const TARGET_CLOSED_ERROR = /Target page, context or browser has been closed/u;
@@ -25,7 +30,9 @@ const TARGET_CLOSED_ERROR = /Target page, context or browser has been closed/u;
 // Clicking Close in a pop-out compose window can trigger window.close()
 // before Playwright receives the CDP click response.
 async function closeComposePopup(popup: Page, opener: Page) {
-  const closeButton = popup.getByTestId('compose-sheet').getByRole('button', { name: 'Close', exact: true });
+  const closeButton = popup
+    .getByTestId('compose-sheet')
+    .getByRole('button', { name: 'Close', exact: true });
   await expect(closeButton).toBeVisible();
   await Promise.all([
     popup.waitForEvent('close'),
@@ -47,7 +54,12 @@ async function onlySent(fakeMail: FakeMailServer) {
   return messages[0]!;
 }
 
-test('writes a rich-text message with the C shortcut and sends it through SMTP', async ({ page, context, origin, fakeMail }) => {
+test('writes a rich-text message with the C shortcut and sends it through SMTP', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   await page.goto('/mail');
   await expect(page.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
@@ -82,7 +94,9 @@ test('writes a rich-text message with the C shortcut and sends it through SMTP',
   // Minimize hides the form and stores the draft.
   await sheet.getByRole('button', { name: 'Minimize', exact: true }).click();
   await expect(sheet.getByLabel('Subject', { exact: true })).toBeHidden();
-  await expect.poll(async () => (await drafts(page)).map(({ subject }) => subject)).toEqual(['Cabin checklist']);
+  await expect
+    .poll(async () => (await drafts(page)).map(({ subject }) => subject))
+    .toEqual(['Cabin checklist']);
   await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
   await sheet.getByRole('button', { name: 'Expand', exact: true }).click();
   await expect(sheet).toHaveAttribute('data-view', 'expanded');
@@ -106,7 +120,12 @@ test('writes a rich-text message with the C shortcut and sends it through SMTP',
   expect(await drafts(page)).toEqual([]);
 });
 
-test('keeps one draft open at a time, discards a draft, and checks recipients before sending', async ({ page, context, origin, fakeMail }) => {
+test('keeps one draft open at a time, discards a draft, and checks recipients before sending', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   await page.goto('/mail');
   const sheet = page.getByTestId('compose-sheet');
@@ -117,7 +136,9 @@ test('keeps one draft open at a time, discards a draft, and checks recipients be
   // Starting another message stores the open one first.
   await page.getByRole('button', { name: 'Compose', exact: true }).click();
   await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('');
-  await expect.poll(async () => (await drafts(page)).map(({ subject }) => subject)).toEqual(['First idea']);
+  await expect
+    .poll(async () => (await drafts(page)).map(({ subject }) => subject))
+    .toEqual(['First idea']);
 
   // Recipients are checked before anything is sent.
   await sheet.getByLabel('Subject', { exact: true }).fill('Second idea');
@@ -125,12 +146,16 @@ test('keeps one draft open at a time, discards a draft, and checks recipients be
   await expect(sheet.locator('.compose-status')).toHaveText('Add at least one recipient.');
   await addRecipient(sheet, 'not-an-address');
   await sheet.getByRole('button', { name: /^Send/ }).click();
-  await expect(sheet.locator('.compose-status')).toHaveText('not-an-address is not an email address.');
+  await expect(sheet.locator('.compose-status')).toHaveText(
+    'not-an-address is not an email address.',
+  );
 
   // Close stores it; Discard deletes it.
   await sheet.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(sheet).toHaveCount(0);
-  await expect.poll(async () => (await drafts(page)).map(({ subject }) => subject).sort()).toEqual(['First idea', 'Second idea']);
+  await expect
+    .poll(async () => (await drafts(page)).map(({ subject }) => subject).sort())
+    .toEqual(['First idea', 'Second idea']);
 
   await page.keyboard.press('c');
   await sheet.getByLabel('Subject', { exact: true }).fill('Throwaway');
@@ -139,11 +164,18 @@ test('keeps one draft open at a time, discards a draft, and checks recipients be
   await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
   await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
   await expect(sheet).toHaveCount(0);
-  await expect.poll(async () => (await drafts(page)).map(({ subject }) => subject).sort()).toEqual(['First idea', 'Second idea']);
+  await expect
+    .poll(async () => (await drafts(page)).map(({ subject }) => subject).sort())
+    .toEqual(['First idea', 'Second idea']);
   expect(await fakeMail.smtpMessages()).toEqual([]);
 });
 
-test('pops a draft out into its own window and sends it from there', async ({ page, context, origin, fakeMail }) => {
+test('pops a draft out into its own window and sends it from there', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   await page.goto('/mail');
   const sheet = page.getByTestId('compose-sheet');
@@ -160,7 +192,9 @@ test('pops a draft out into its own window and sends it from there', async ({ pa
 
   const windowSheet = popup.getByTestId('compose-sheet');
   await expect(windowSheet.getByLabel('Subject', { exact: true })).toHaveValue('Popped out');
-  await expect(windowSheet.getByRole('list', { name: 'To recipients' })).toContainText('devon@workshop.example');
+  await expect(windowSheet.getByRole('list', { name: 'To recipients' })).toContainText(
+    'devon@workshop.example',
+  );
   await windowSheet.getByTestId('compose-body').click();
   await popup.keyboard.type('Sent from its own window.');
 
@@ -176,15 +210,24 @@ test('pops a draft out into its own window and sends it from there', async ({ pa
   expect(await drafts(page)).toEqual([]);
 });
 
-test('holds a sent message for the Undo delay, and Undo brings it back as the draft', async ({ page, context, origin, fakeMail }) => {
+test('holds a sent message for the Undo delay, and Undo brings it back as the draft', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   // The longest delay, set in Settings, so Undo is always pressed before the
   // message leaves.
   await page.goto('/settings/mail');
   const delay = page.getByRole('combobox', { name: 'Undo Send', exact: true });
   await expect(delay).toHaveValue('0');
-  const saved = page.waitForResponse((response) => response.url().endsWith('/api/v1/me/preferences')
-    && response.request().method() === 'PATCH' && response.ok());
+  const saved = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/api/v1/me/preferences') &&
+      response.request().method() === 'PATCH' &&
+      response.ok(),
+  );
   await delay.selectOption('30');
   await saved;
   await page.goto('/mail');
@@ -207,7 +250,9 @@ test('holds a sent message for the Undo delay, and Undo brings it back as the dr
   // Undo reopens the same message, and nothing reached the mail server.
   await expect(notice).toHaveCount(0);
   await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Second thoughts');
-  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText('devon@workshop.example');
+  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText(
+    'devon@workshop.example',
+  );
   await expect(sheet.getByTestId('compose-body')).toContainText('Maybe not yet.');
   await expect(page.getByTestId('mail-outbox-nav')).toHaveCount(0);
   expect((await drafts(page)).map(({ subject }) => subject)).toEqual(['Second thoughts']);
@@ -224,7 +269,12 @@ test('holds a sent message for the Undo delay, and Undo brings it back as the dr
   expect(await drafts(page)).toEqual([]);
 });
 
-test('focuses To from every compose entry point, styles Send like + New, and blurs behind expanded compose', async ({ page, context, origin, fakeMail }) => {
+test('focuses To from every compose entry point, styles Send like + New, and blurs behind expanded compose', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   await page.goto('/mail');
   const sheet = page.getByTestId('compose-sheet');
@@ -277,10 +327,11 @@ test('focuses To from every compose entry point, styles Send like + New, and blu
   expect(toggleRadii.br).toBe(sendRadii.bl);
 
   // Backdrop is transparent and unblurred while docked, dimmed and blurred while expanded.
-  const backdropStyle = () => sheet.evaluate((el) => {
-    const s = getComputedStyle(el, '::backdrop');
-    return { bg: s.backgroundColor, filter: s.backdropFilter };
-  });
+  const backdropStyle = () =>
+    sheet.evaluate((el) => {
+      const s = getComputedStyle(el, '::backdrop');
+      return { bg: s.backgroundColor, filter: s.backdropFilter };
+    });
   const dockedBackdrop = await backdropStyle();
   expect(dockedBackdrop.bg).toBe('rgba(0, 0, 0, 0)');
   expect(dockedBackdrop.filter).toBe('none');
@@ -333,7 +384,12 @@ test('focuses To from every compose entry point, styles Send like + New, and blu
   await expect(toInput).toBeFocused();
 });
 
-test('Escape closes untouched drafts without saving, minimises edited/reopened/reply/forward, and closes pickers first', async ({ page, context, origin, fakeMail }) => {
+test('Escape closes untouched drafts without saving, minimises edited/reopened/reply/forward, and closes pickers first', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await fakeMail.deliverMessage({
     from: 'Samira Chen <samira@studio.example>',
     to: ['Alice <alice@example.test>'],
@@ -416,7 +472,9 @@ test('Escape closes untouched drafts without saving, minimises edited/reopened/r
   await page.keyboard.type('Headlamp and map.');
   await page.keyboard.press('Escape');
   await expect(sheet).toHaveAttribute('data-view', 'minimized');
-  await expect.poll(async () => (await drafts(page)).map(({ subject }) => subject)).toEqual(['Packing list']);
+  await expect
+    .poll(async () => (await drafts(page)).map(({ subject }) => subject))
+    .toEqual(['Packing list']);
   await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
   await sheet.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(sheet).toHaveCount(0);
@@ -424,7 +482,10 @@ test('Escape closes untouched drafts without saving, minimises edited/reopened/r
   // 6) Reopened draft ALWAYS minimises on Escape even when untouched after reopening.
   const unifiedNav = page.getByRole('navigation', { name: 'Unified views' });
   await unifiedNav.getByRole('button', { name: /^Drafts/u }).click();
-  await page.getByTestId('mail-drafts-view').getByRole('button', { name: /Packing list/ }).click();
+  await page
+    .getByTestId('mail-drafts-view')
+    .getByRole('button', { name: /Packing list/ })
+    .click();
   await expect(sheet).toBeVisible();
   await expect(sheet).toHaveAttribute('data-view', 'docked');
   await sheet.getByLabel('Subject', { exact: true }).focus();
@@ -436,7 +497,10 @@ test('Escape closes untouched drafts without saving, minimises edited/reopened/r
 
   // 7) Reply and Forward ALWAYS minimise on Escape even when untouched.
   await unifiedNav.getByRole('button', { name: /^All Inboxes/u }).click();
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Trailhead plan/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Trailhead plan/ })
+    .click();
   const reading = page.getByTestId('mail-reading-pane');
   await expect(reading).toContainText('Meet at 7am.');
 
@@ -463,14 +527,24 @@ test('Escape closes untouched drafts without saving, minimises edited/reopened/r
 
   // 8) Entry point with a prefilled recipient ("Write email") still focuses To.
   await reading.getByRole('button', { name: /^to me/ }).click();
-  await page.getByTestId('mail-message-details').getByRole('button', { name: 'Samira Chen <samira@studio.example>', exact: true }).click();
+  await page
+    .getByTestId('mail-message-details')
+    .getByRole('button', { name: 'Samira Chen <samira@studio.example>', exact: true })
+    .click();
   await page.getByRole('menuitem', { name: 'Write email' }).click();
   await expect(sheet).toBeVisible();
-  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText('samira@studio.example');
+  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText(
+    'samira@studio.example',
+  );
   await expect(toInput).toBeFocused();
 });
 
-test('opens Compose pre-filled from a mailto: link, drops unsafe fields, clears the URL, and preserves it across sign-in', async ({ page, context, origin, fakeMail }) => {
+test('opens Compose pre-filled from a mailto: link, drops unsafe fields, clears the URL, and preserves it across sign-in', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   const account = await connectSendingAccount(context, origin, fakeMail);
   const sheet = page.getByTestId('compose-sheet');
   const toInput = sheet.getByRole('combobox', { name: 'To', exact: true });
@@ -494,8 +568,12 @@ test('opens Compose pre-filled from a mailto: link, drops unsafe fields, clears 
   await expect(toList).toContainText('samira+notes@studio.example');
   await expect(toList).not.toContainText('injected@evil.example');
   await expect(toList).not.toContainText('leak@evil.example');
-  await expect(sheet.getByRole('list', { name: 'Cc recipients', exact: true })).toContainText('carol@studio.example');
-  await expect(sheet.getByRole('list', { name: 'Bcc recipients', exact: true })).toContainText('hidden@example.test');
+  await expect(sheet.getByRole('list', { name: 'Cc recipients', exact: true })).toContainText(
+    'carol@studio.example',
+  );
+  await expect(sheet.getByRole('list', { name: 'Bcc recipients', exact: true })).toContainText(
+    'hidden@example.test',
+  );
   await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Trail plan C++');
 
   const body = sheet.getByTestId('compose-body');
@@ -510,7 +588,11 @@ test('opens Compose pre-filled from a mailto: link, drops unsafe fields, clears 
 
   const sent = await onlySent(fakeMail);
   expect(sent.from).toBe('alice@example.test');
-  expect(sent.to.sort()).toEqual(['carol@studio.example', 'hidden@example.test', 'samira+notes@studio.example']);
+  expect(sent.to.sort()).toEqual([
+    'carol@studio.example',
+    'hidden@example.test',
+    'samira+notes@studio.example',
+  ]);
   expect(sent.data).toContain('Subject: Trail plan C++');
   expect(sent.data).not.toContain('spoof@evil.example');
   expect(sent.data).not.toContain('/etc/passwd');
@@ -528,7 +610,8 @@ test('opens Compose pre-filled from a mailto: link, drops unsafe fields, clears 
 
   // 4) Signed-out mailto: link preserves the URL through login and opens Compose after sign-in.
   await context.clearCookies();
-  const signedOutMailto = 'mailto:devon+trip@workshop.example?subject=After%20login&body=Preserved%20body';
+  const signedOutMailto =
+    'mailto:devon+trip@workshop.example?subject=After%20login&body=Preserved%20body';
   await page.goto(`/mail/compose?mailto=${encodeURIComponent(signedOutMailto)}`);
   await expect(page).toHaveURL(/\/login\?next=/u);
 
@@ -538,7 +621,9 @@ test('opens Compose pre-filled from a mailto: link, drops unsafe fields, clears 
 
   await expect(page).toHaveURL(origin + '/mail');
   await expect(sheet).toBeVisible();
-  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText('devon+trip@workshop.example');
+  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText(
+    'devon+trip@workshop.example',
+  );
   await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('After login');
   await expect(sheet.getByTestId('compose-body')).toContainText('Preserved body');
 
@@ -555,7 +640,9 @@ test('opens Compose pre-filled from a mailto: link, drops unsafe fields, clears 
   });
   expect(plainPatch.ok()).toBe(true);
 
-  await page.goto(`/mail/compose?mailto=${encodeURIComponent('mailto:?body=Plain%20line%201%0APlain%20line%202')}`);
+  await page.goto(
+    `/mail/compose?mailto=${encodeURIComponent('mailto:?body=Plain%20line%201%0APlain%20line%202')}`,
+  );
   await expect(page).toHaveURL(origin + '/mail');
   await expect(sheet).toBeVisible();
   const plainBody = sheet.getByTestId('compose-plain-body');
@@ -617,7 +704,9 @@ test('opens on the startup inbox, preserves session views, and resolves default 
 
   const identitiesResp = await context.request.get(`${origin}/api/v1/mail/identities`);
   expect(identitiesResp.ok()).toBe(true);
-  const allIdentities = ((await identitiesResp.json()) as { items: { id: string; account_id: string; email: string }[] }).items;
+  const allIdentities = (
+    (await identitiesResp.json()) as { items: { id: string; account_id: string; email: string }[] }
+  ).items;
   const personalIdentity = allIdentities.find((i) => i.account_id === personal.id)!;
   const workIdentity = allIdentities.find((i) => i.account_id === work.id)!;
 
@@ -630,24 +719,35 @@ test('opens on the startup inbox, preserves session views, and resolves default 
   const unifiedNav = sidebar.getByRole('navigation', { name: 'Unified views' });
   const listPane = page.getByTestId('mail-list-pane');
   const workGroup = accountsNav.locator(`.mail-account-group[data-account-id="${work.id}"]`);
-  const personalGroup = accountsNav.locator(`.mail-account-group[data-account-id="${personal.id}"]`);
+  const personalGroup = accountsNav.locator(
+    `.mail-account-group[data-account-id="${personal.id}"]`,
+  );
   const archiveGroup = accountsNav.locator(`.mail-account-group[data-account-id="${archive.id}"]`);
 
   // Fresh arrival opens on Work's Inbox.
-  await expect(workGroup.getByRole('button', { name: /^Inbox\b/ })).toHaveAttribute('aria-current', 'page');
+  await expect(workGroup.getByRole('button', { name: /^Inbox\b/ })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
   await expect(listPane.getByRole('button', { name: /Work deploy window/ })).toBeVisible();
   await expect(listPane.getByRole('button', { name: /Personal weekend hike/ })).toHaveCount(0);
 
   // Picking another view in Mail is preserved across Mail -> Drive -> Mail within the session.
   await personalGroup.locator('> .mail-account-toggle').click();
   await personalGroup.getByRole('button', { name: /^Inbox\b/ }).click();
-  await expect(personalGroup.getByRole('button', { name: /^Inbox\b/ })).toHaveAttribute('aria-current', 'page');
+  await expect(personalGroup.getByRole('button', { name: /^Inbox\b/ })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
   await expect(listPane.getByRole('button', { name: /Personal weekend hike/ })).toBeVisible();
 
   await page.getByTestId('nav-drive').click();
   await expect(page.getByRole('heading', { name: 'Drive', level: 1, exact: true })).toBeVisible();
   await page.getByTestId('nav-mail').click();
-  await expect(personalGroup.getByRole('button', { name: /^Inbox\b/ })).toHaveAttribute('aria-current', 'page');
+  await expect(personalGroup.getByRole('button', { name: /^Inbox\b/ })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
   await expect(listPane.getByRole('button', { name: /Personal weekend hike/ })).toBeVisible();
 
   // New messages default From to the startup account (Work), even while viewing Personal's Inbox.
@@ -669,10 +769,15 @@ test('opens on the startup inbox, preserves session views, and resolves default 
   await sheet.getByLabel('Subject', { exact: true }).fill('Personal draft subject');
   await sheet.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(sheet).toHaveCount(0);
-  await expect.poll(async () => (await drafts(page)).map((d) => d.subject)).toEqual(['Personal draft subject']);
+  await expect
+    .poll(async () => (await drafts(page)).map((d) => d.subject))
+    .toEqual(['Personal draft subject']);
 
   await unifiedNav.getByRole('button', { name: /^Drafts\b/ }).click();
-  await page.getByTestId('mail-drafts-view').getByRole('button', { name: /Personal draft subject/ }).click();
+  await page
+    .getByTestId('mail-drafts-view')
+    .getByRole('button', { name: /Personal draft subject/ })
+    .click();
   await expect(sheet).toBeVisible();
   await expect(fromSelect).toHaveValue(personalIdentity.id);
   await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
@@ -694,10 +799,15 @@ test('opens on the startup inbox, preserves session views, and resolves default 
 
   // Fresh reload returns to the configured startup inbox (Work).
   await page.reload();
-  await expect(workGroup.getByRole('button', { name: /^Inbox\b/ })).toHaveAttribute('aria-current', 'page');
+  await expect(workGroup.getByRole('button', { name: /^Inbox\b/ })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
 
   // 2) mailto: links honor the startup account as default From and send through it.
-  await page.goto(`/mail/compose?mailto=${encodeURIComponent('mailto:devon@workshop.example?subject=Mailto%20startup%20from')}`);
+  await page.goto(
+    `/mail/compose?mailto=${encodeURIComponent('mailto:devon@workshop.example?subject=Mailto%20startup%20from')}`,
+  );
   await expect(page).toHaveURL(origin + '/mail');
   await expect(sheet).toBeVisible();
   await expect(fromSelect).toHaveValue(workIdentity.id);
@@ -718,7 +828,10 @@ test('opens on the startup inbox, preserves session views, and resolves default 
   await setPreferences(context, origin, { mail_startup_account_id: archive.id });
 
   await page.goto('/mail');
-  await expect(archiveGroup.getByRole('button', { name: /^Inbox\b/ })).toHaveAttribute('aria-current', 'page');
+  await expect(archiveGroup.getByRole('button', { name: /^Inbox\b/ })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
   await expect(listPane.getByRole('button', { name: /Archive monthly digest/ })).toBeVisible();
 
   // Compose falls back quietly to the first sendable account in the chosen order (Work).
@@ -729,7 +842,9 @@ test('opens on the startup inbox, preserves session views, and resolves default 
   await expect(sheet).toHaveCount(0);
 
   // mailto: also falls back to Work when startup account cannot send.
-  await page.goto(`/mail/compose?mailto=${encodeURIComponent('mailto:devon@workshop.example?subject=Fallback%20order')}`);
+  await page.goto(
+    `/mail/compose?mailto=${encodeURIComponent('mailto:devon@workshop.example?subject=Fallback%20order')}`,
+  );
   await expect(page).toHaveURL(origin + '/mail');
   await expect(sheet).toBeVisible();
   await expect(fromSelect).toHaveValue(workIdentity.id);
@@ -739,20 +854,28 @@ test('opens on the startup inbox, preserves session views, and resolves default 
   // 4) Startup inbox cleared to All Inboxes (""): opens All Inboxes and picks first sendable account in order (Work).
   await setPreferences(context, origin, { mail_startup_account_id: '' });
   await page.goto('/mail');
-  await expect(unifiedNav.getByRole('button', { name: /^All Inboxes\b/ })).toHaveAttribute('aria-current', 'page');
+  await expect(unifiedNav.getByRole('button', { name: /^All Inboxes\b/ })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
   await page.keyboard.press('c');
   await expect(sheet).toBeVisible();
   await expect(fromSelect).toHaveValue(workIdentity.id);
 
   // Reordering accounts while Compose is open does not silently switch From on the open draft.
-  const orderUpdated = page.waitForResponse((r) =>
-    r.url().includes('/api/v1/mail/accounts/order') && r.request().method() === 'PUT' && r.ok(),
+  const orderUpdated = page.waitForResponse(
+    (r) =>
+      r.url().includes('/api/v1/mail/accounts/order') && r.request().method() === 'PUT' && r.ok(),
   );
   const workToggle = workGroup.locator('> .mail-account-toggle');
   await workToggle.focus();
   await page.keyboard.press('Alt+ArrowDown');
   await orderUpdated;
-  await expect(accountsNav.locator('.mail-account-label > span')).toHaveText(['Archive', 'Personal', 'Work']);
+  await expect(accountsNav.locator('.mail-account-label > span')).toHaveText([
+    'Archive',
+    'Personal',
+    'Work',
+  ]);
   await expect(fromSelect).toHaveValue(workIdentity.id);
   await sheet.getByRole('combobox', { name: 'To', exact: true }).focus();
   await page.keyboard.press('Escape');
@@ -770,13 +893,19 @@ test('opens on the startup inbox, preserves session views, and resolves default 
   const archiveResp = await context.request.get(`${origin}/api/v1/mail/accounts/${archive.id}`);
   expect(archiveResp.ok()).toBe(true);
   const archiveData = (await archiveResp.json()) as { etag: string };
-  const deleteArchive = await context.request.delete(`${origin}/api/v1/mail/accounts/${archive.id}`, {
-    headers: { Origin: origin, 'If-Match': archiveData.etag },
-  });
+  const deleteArchive = await context.request.delete(
+    `${origin}/api/v1/mail/accounts/${archive.id}`,
+    {
+      headers: { Origin: origin, 'If-Match': archiveData.etag },
+    },
+  );
   expect(deleteArchive.ok()).toBe(true);
 
   await page.goto('/mail');
-  await expect(unifiedNav.getByRole('button', { name: /^All Inboxes\b/ })).toHaveAttribute('aria-current', 'page');
+  await expect(unifiedNav.getByRole('button', { name: /^All Inboxes\b/ })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
   await expect(listPane.getByRole('button', { name: /Work deploy window/ })).toBeVisible();
   await expect(listPane.getByRole('button', { name: /Personal weekend hike/ })).toBeVisible();
   await page.keyboard.press('c');
@@ -808,8 +937,9 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
 
   const identitiesResp = await context.request.get(`${origin}/api/v1/mail/identities`);
   await expect(identitiesResp).toBeOK();
-  const primary = ((await identitiesResp.json()) as { items: { id: string; account_id: string; etag: string }[] }).items
-    .find((item) => item.account_id === account.id)!;
+  const primary = (
+    (await identitiesResp.json()) as { items: { id: string; account_id: string; etag: string }[] }
+  ).items.find((item) => item.account_id === account.id)!;
   const sigPatch = await context.request.patch(`${origin}/api/v1/mail/identities/${primary.id}`, {
     headers: { Origin: origin, 'If-Match': primary.etag },
     data: {
@@ -874,7 +1004,9 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
   await expect(signature).toContainText('Alice');
   await subjectInput.fill('Flush target');
   await sheet.getByRole('button', { name: 'Minimize', exact: true }).click();
-  await expect.poll(async () => (await drafts(page)).map((d) => d.subject)).toEqual(['Flush target']);
+  await expect
+    .poll(async () => (await drafts(page)).map((d) => d.subject))
+    .toEqual(['Flush target']);
   await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
   await subjectInput.fill('');
   await page.getByRole('button', { name: 'Compose', exact: true }).click();
@@ -889,7 +1021,9 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
   const popup = await popupPromise;
   await expect(sheet).toHaveCount(0);
   const popupSheet = popup.getByTestId('compose-sheet');
-  await expect(popupSheet.getByTestId('compose-body').locator('[data-signature]')).toContainText('Alice');
+  await expect(popupSheet.getByTestId('compose-body').locator('[data-signature]')).toContainText(
+    'Alice',
+  );
   await expect(popup).toHaveURL(/\/compose\/drf_[^?]+$/u);
   await expect.poll(async () => (await drafts(page)).length).toBe(1);
   await closeComposePopup(popup, page);
@@ -901,7 +1035,9 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
   await sheet.getByRole('button', { name: 'Pop out', exact: true }).click();
   const popup2 = await popup2Promise;
   await expect(sheet).toHaveCount(0);
-  await expect(popup2.getByTestId('compose-sheet').getByTestId('compose-body').locator('[data-signature]')).toContainText('Alice');
+  await expect(
+    popup2.getByTestId('compose-sheet').getByTestId('compose-body').locator('[data-signature]'),
+  ).toContainText('Alice');
   await expect.poll(async () => (await drafts(page)).length).toBe(1);
   await popup2.close();
   await expect.poll(async () => (await drafts(page)).length).toBe(0);
@@ -918,14 +1054,21 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
   await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
   await sheet.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(sheet).toHaveCount(0);
-  await expect.poll(async () => (await drafts(page)).map((d) => d.body_html.includes('!'))).toEqual([true]);
+  await expect
+    .poll(async () => (await drafts(page)).map((d) => d.body_html.includes('!')))
+    .toEqual([true]);
   const [savedDraft] = await drafts(page);
   expect(savedDraft).toBeDefined();
 
   // 7) Reopened draft (even when cleared to untouched signature) is never silently discarded on Escape, Close, or pop-out close.
   const unifiedNav = page.getByRole('navigation', { name: 'Unified views' });
   await unifiedNav.getByRole('button', { name: /^Drafts/u }).click();
-  await page.getByTestId('mail-drafts-view').getByTestId('mail-draft-row').first().getByRole('button').click();
+  await page
+    .getByTestId('mail-drafts-view')
+    .getByTestId('mail-draft-row')
+    .first()
+    .getByRole('button')
+    .click();
   await expect(sheet).toBeVisible();
   await signature.locator('p').click();
   await page.keyboard.press('End');
@@ -939,17 +1082,29 @@ test('discards blank signature-only new drafts on Escape, Close, flush, and pop-
   const reopenedPopup = await reopenedPopupPromise;
   await expect(sheet).toHaveCount(0);
   const reopenedPopupSheet = reopenedPopup.getByTestId('compose-sheet');
-  await expect(reopenedPopupSheet.getByTestId('compose-body').locator('[data-signature]')).toContainText('Alice');
+  await expect(
+    reopenedPopupSheet.getByTestId('compose-body').locator('[data-signature]'),
+  ).toContainText('Alice');
   await expect(reopenedPopup).toHaveURL(`${origin}/compose/${savedDraft!.id}`);
   await closeComposePopup(reopenedPopup, page);
-  await expect.poll(async () => (await drafts(page)).map((d) => ({
-    id: d.id,
-    hasSignature: d.body_html.includes('Best,') && d.body_html.includes('Alice') && !d.body_html.includes('!'),
-  }))).toEqual([{ id: savedDraft!.id, hasSignature: true }]);
+  await expect
+    .poll(async () =>
+      (await drafts(page)).map((d) => ({
+        id: d.id,
+        hasSignature:
+          d.body_html.includes('Best,') &&
+          d.body_html.includes('Alice') &&
+          !d.body_html.includes('!'),
+      })),
+    )
+    .toEqual([{ id: savedDraft!.id, hasSignature: true }]);
 
   // 8) Replies and forwards with auto-inserted signature still minimize on Escape.
   await unifiedNav.getByRole('button', { name: /^All Inboxes/u }).click();
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Signature check/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Signature check/ })
+    .click();
   const reading = page.getByTestId('mail-reading-pane');
   await expect(reading).toContainText('Checking signature drafts.');
 
@@ -1024,7 +1179,9 @@ test('inserts emojis via picker and :shortcode: autocomplete in rich-text, plain
   await expect(pickerPopover).toBeVisible();
   const subjectBox = await subjectInput.boundingBox();
   expect(subjectBox).not.toBeNull();
-  await subjectInput.click({ position: { x: Math.max(4, subjectBox!.width - 12), y: subjectBox!.height / 2 } });
+  await subjectInput.click({
+    position: { x: Math.max(4, subjectBox!.width - 12), y: subjectBox!.height / 2 },
+  });
   await expect(pickerPopover).toHaveCount(0);
   await expect(subjectInput).toBeFocused();
   await body.click();
@@ -1113,7 +1270,9 @@ test('inserts emojis via picker and :shortcode: autocomplete in rich-text, plain
   await expect(plainBody).toBeFocused();
 
   // Plain-text :shortcode: autocomplete inserts at caret and places caret after emoji.
-  await plainBody.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(el.value.length, el.value.length));
+  await plainBody.evaluate((el: HTMLTextAreaElement) =>
+    el.setSelectionRange(el.value.length, el.value.length),
+  );
   await page.keyboard.type(' :rocke');
   await expect(shortcodeMenu).toBeVisible();
   const plainMenuId = await plainBody.getAttribute('aria-controls');

@@ -47,11 +47,7 @@ import {
   type TaskCardDragData,
 } from './drag';
 import { isTaskKeyBlockedTarget, isTaskKeyOverlayOpen, registerTaskFocusScroller } from './keys';
-import {
-  buildTaskSwipeActions,
-  isTaskSwipeEnabled,
-  taskSwipeResetKey,
-} from './task-swipe';
+import { buildTaskSwipeActions, isTaskSwipeEnabled, taskSwipeResetKey } from './task-swipe';
 import {
   buildTasksListVirtualModel,
   collectTasksListPinnedIndices,
@@ -122,7 +118,11 @@ export function loadListPrefs(userID: string, storage?: StorageLike | null): Lis
   }
 }
 
-export function saveListPrefs(userID: string, prefs: ListPrefs, storage?: StorageLike | null): void {
+export function saveListPrefs(
+  userID: string,
+  prefs: ListPrefs,
+  storage?: StorageLike | null,
+): void {
   if (!isPersistentBrowserStorageAllowed(userID)) return;
   const target = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
   if (!target) return;
@@ -379,7 +379,11 @@ export function ListView({
   onKeepAfterEventDeleted?: (task: Task) => void;
   onSnoozeTask?: (task: Task) => void;
   onDeleteTask?: (task: Task) => void | boolean | Promise<void | boolean>;
-  onDropMove: (task: Task, destColumn: TaskColumn, neighbor: { before_id?: string; after_id?: string }) => void;
+  onDropMove: (
+    task: Task,
+    destColumn: TaskColumn,
+    neighbor: { before_id?: string; after_id?: string },
+  ) => void;
   handleRef?: RefObject<TasksVirtualHandle | null>;
 }) {
   const activity = useAppActivityContext();
@@ -447,7 +451,12 @@ export function ListView({
           const before =
             isCollapsed || prefsRef.current.sortBy !== 'manual'
               ? null
-              : dropPoint(groupTarget.element, location.current.input.clientY, draggedID, '.tasks-row');
+              : dropPoint(
+                  groupTarget.element,
+                  location.current.input.clientY,
+                  draggedID,
+                  '.tasks-row',
+                );
           resolvedDrop = { group: groupKey, before };
         }
         if (!resolvedDrop) return;
@@ -518,7 +527,8 @@ export function ListView({
   );
 
   const rangeExtractor = useMemo(
-    () => buildStickyRangeExtractor({ stickyIndices: [], pinnedIndices, count: model.items.length }),
+    () =>
+      buildStickyRangeExtractor({ stickyIndices: [], pinnedIndices, count: model.items.length }),
     [model.items.length, pinnedIndices],
   );
 
@@ -546,7 +556,10 @@ export function ListView({
   virtualizerRef.current = virtualizer;
 
   const scrollToTask = useCallback(
-    (id: string, options?: { focus?: boolean; align?: 'auto' | 'center' | 'start' | 'end' }): boolean => {
+    (
+      id: string,
+      options?: { focus?: boolean; align?: 'auto' | 'center' | 'start' | 'end' },
+    ): boolean => {
       if (!activeRef.current) return false;
       const idx = modelRef.current.indexByTaskID.get(id);
       if (idx === undefined) return false;
@@ -634,7 +647,9 @@ export function ListView({
             id={groupSelectID}
             data-testid="tasks-list-group-by"
             value={prefs.groupBy}
-            onChange={(event) => onChangePrefs({ ...prefs, groupBy: event.target.value as ListGroupBy })}
+            onChange={(event) =>
+              onChangePrefs({ ...prefs, groupBy: event.target.value as ListGroupBy })
+            }
           >
             <option value="column">Stage</option>
             <option value="due">Due date</option>
@@ -649,7 +664,9 @@ export function ListView({
             id={sortSelectID}
             data-testid="tasks-list-sort-by"
             value={prefs.sortBy}
-            onChange={(event) => onChangePrefs({ ...prefs, sortBy: event.target.value as ListSortBy })}
+            onChange={(event) =>
+              onChangePrefs({ ...prefs, sortBy: event.target.value as ListSortBy })
+            }
           >
             <option value="manual">Manual order</option>
             <option value="due">Due date</option>
@@ -659,8 +676,11 @@ export function ListView({
         </label>
       </div>
 
-      {groups.length === 0 || (groups.length === 1 && groups[0]!.hideHeading && groups[0]!.tasks.length === 0) ? (
-        <p className="tasks-empty" data-testid="tasks-list-empty">No tasks yet.</p>
+      {groups.length === 0 ||
+      (groups.length === 1 && groups[0]!.hideHeading && groups[0]!.tasks.length === 0) ? (
+        <p className="tasks-empty" data-testid="tasks-list-empty">
+          No tasks yet.
+        </p>
       ) : (
         <SwipeableListProvider>
           <div
@@ -678,7 +698,10 @@ export function ListView({
               const firstCache = virtualizer.measurementsCache[span.firstIndex];
               const lastCache = virtualizer.measurementsCache[span.lastIndex];
               const sectionTop = Math.max(0, (firstCache?.start ?? 0) - scrollMargin);
-              const sectionBottom = Math.max(sectionTop, (lastCache?.end ?? sectionTop) - scrollMargin);
+              const sectionBottom = Math.max(
+                sectionTop,
+                (lastCache?.end ?? sectionTop) - scrollMargin,
+              );
               const sectionHeight = Math.max(1, sectionBottom - sectionTop);
               const headerHeight =
                 span.headerIndex !== null
@@ -779,7 +802,10 @@ function ListGroupSection({
   ulTop: number;
   scrollMargin: number;
   headerVItem?: VirtualItem;
-  rowVItems: ReadonlyArray<{ vItem: VirtualItem; item: Extract<TasksListVirtualItem, { kind: 'task' }> }>;
+  rowVItems: ReadonlyArray<{
+    vItem: VirtualItem;
+    item: Extract<TasksListVirtualItem, { kind: 'task' }>;
+  }>;
   measureElement: (node: Element | null) => void;
   columnNameByID: ReadonlyMap<string, string>;
   groupBy: ListGroupBy;
@@ -819,9 +845,17 @@ function ListGroupSection({
   useEffect(() => {
     const el = sectionRef.current;
     if (!el || !canDrag) return;
-    const handleDrag: NonNullable<Parameters<typeof dropTargetForElements>[0]['onDrag']> = ({ source, location }) => {
+    const handleDrag: NonNullable<Parameters<typeof dropTargetForElements>[0]['onDrag']> = ({
+      source,
+      location,
+    }) => {
       if (!isTaskCardDrag(source.data)) return;
-      const { group: cur, manualSort: isManual, collapsed: isCollapsed, onUpdateDrop: setNext } = latestRef.current;
+      const {
+        group: cur,
+        manualSort: isManual,
+        collapsed: isCollapsed,
+        onUpdateDrop: setNext,
+      } = latestRef.current;
       if (!isManual) {
         if (source.data.columnID === cur.key) {
           setNext(null);
@@ -849,7 +883,8 @@ function ListGroupSection({
     if (!manualSort && drop?.group === group.key && draggingID) {
       const inSameGroup = group.tasks.some((t) => t.id === draggingID);
       if (inSameGroup) return { lines: new Map<string, 'before' | 'after'>(), end: false };
-      if (visibleRows.length === 0) return { lines: new Map<string, 'before' | 'after'>(), end: true };
+      if (visibleRows.length === 0)
+        return { lines: new Map<string, 'before' | 'after'>(), end: true };
       const map = new Map<string, 'before' | 'after'>();
       map.set(visibleRows[visibleRows.length - 1]!.id, 'after');
       return { lines: map, end: false };
@@ -890,8 +925,14 @@ function ListGroupSection({
               data-testid="tasks-list-done-toggle"
               onClick={onToggleDoneOpen}
             >
-              {doneOpen ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
-              <span>{group.label} · {group.tasks.length}</span>
+              {doneOpen ? (
+                <ChevronDown size={13} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={13} aria-hidden="true" />
+              )}
+              <span>
+                {group.label} · {group.tasks.length}
+              </span>
             </button>
           ) : (
             <>
@@ -1031,7 +1072,17 @@ function DraggableListRow({
         onSnoozeTask,
         onDeleteTask,
       }),
-    [completePending, doneOpen, groupBy, hasDoneColumn, onDeleteTask, onSnoozeTask, onToggleDone, task, today],
+    [
+      completePending,
+      doneOpen,
+      groupBy,
+      hasDoneColumn,
+      onDeleteTask,
+      onSnoozeTask,
+      onToggleDone,
+      task,
+      today,
+    ],
   );
 
   useEffect(() => {
@@ -1114,7 +1165,9 @@ function DraggableListRow({
       {(task.tags?.length ?? 0) > 0 && (
         <span className="tasks-row-tags">
           {task.tags!.slice(0, 2).map((tag) => (
-            <span key={tag} className="tag-pill task-tag" data-size="compact">#{tag}</span>
+            <span key={tag} className="tag-pill task-tag" data-size="compact">
+              #{tag}
+            </span>
           ))}
         </span>
       )}
@@ -1127,7 +1180,9 @@ function DraggableListRow({
           {task.priority === 'high' ? '!!' : '!'}
         </span>
       )}
-      {task.has_recurrence && <Repeat size={12} aria-label="Repeats" data-testid={`task-repeat-${task.ref}`} />}
+      {task.has_recurrence && (
+        <Repeat size={12} aria-label="Repeats" data-testid={`task-repeat-${task.ref}`} />
+      )}
       {task.return_date && done && (
         <span className="task-back" data-testid={`task-back-${task.ref}`}>
           Back {formatDueDate(task.return_date, today)}

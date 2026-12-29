@@ -100,7 +100,17 @@ describe('mailMessageContextActions', () => {
     });
     expect(entries[0]?.kind).toBe('item');
     const labels = entries.filter((e) => e.kind === 'item').map((e) => e.label);
-    expect(labels).toEqual(['Archive', 'Unpin', 'Unstar', 'Mark unread', 'Snooze', 'Move', 'Mail views…', 'Spam', 'Move to Trash']);
+    expect(labels).toEqual([
+      'Archive',
+      'Unpin',
+      'Unstar',
+      'Mark unread',
+      'Snooze',
+      'Move',
+      'Mail views…',
+      'Spam',
+      'Move to Trash',
+    ]);
   });
 
   it('offers Remove from <View> in right-click menu when viewing an override-capable Mail View', () => {
@@ -136,7 +146,11 @@ describe('mailMessageContextActions', () => {
 
   it('exposes Move to Inbox in Trash, Archive, and custom folders, and respects Spam, Sent, Drafts, Snoozed, and no-SMTP guards', () => {
     const trashEntries = resolveContextMenuEntries(mailMessageContextActions, {
-      target: makeTarget({ allowed: availableActions('trash'), canSnooze: false, canEditViews: false }),
+      target: makeTarget({
+        allowed: availableActions('trash'),
+        canSnooze: false,
+        canEditViews: false,
+      }),
       count: 1,
     });
     const trashLabels = trashEntries.filter((e) => e.kind === 'item').map((e) => e.label);
@@ -164,21 +178,54 @@ describe('mailMessageContextActions', () => {
       count: 2,
     });
     const archiveLabels = archiveEntries.filter((e) => e.kind === 'item').map((e) => e.label);
-    expect(archiveLabels).toEqual(['Move to Inbox', 'Pin', 'Star', 'Mark read', 'Snooze', 'Move', 'Mail views…', 'Spam', 'Move to Trash']);
+    expect(archiveLabels).toEqual([
+      'Move to Inbox',
+      'Pin',
+      'Star',
+      'Mark read',
+      'Snooze',
+      'Move',
+      'Mail views…',
+      'Spam',
+      'Move to Trash',
+    ]);
 
     const customEntries = resolveContextMenuEntries(mailMessageContextActions, {
       target: makeTarget({ allowed: availableActions('') }),
       count: 2,
     });
     const customLabels = customEntries.filter((e) => e.kind === 'item').map((e) => e.label);
-    expect(customLabels).toEqual(['Archive', 'Move to Inbox', 'Pin', 'Star', 'Mark read', 'Snooze', 'Move', 'Mail views…', 'Spam', 'Move to Trash']);
+    expect(customLabels).toEqual([
+      'Archive',
+      'Move to Inbox',
+      'Pin',
+      'Star',
+      'Mark read',
+      'Snooze',
+      'Move',
+      'Mail views…',
+      'Spam',
+      'Move to Trash',
+    ]);
 
     const spamEntries = resolveContextMenuEntries(mailMessageContextActions, {
-      target: makeTarget({ allowed: availableActions('spam'), canSnooze: false, canEditViews: false }),
+      target: makeTarget({
+        allowed: availableActions('spam'),
+        canSnooze: false,
+        canEditViews: false,
+      }),
       count: 2,
     });
     const spamLabels = spamEntries.filter((e) => e.kind === 'item').map((e) => e.label);
-    expect(spamLabels).toEqual(['Pin', 'Star', 'Mark read', 'Move', 'Not spam', 'Move to Trash', 'Delete permanently']);
+    expect(spamLabels).toEqual([
+      'Pin',
+      'Star',
+      'Mark read',
+      'Move',
+      'Not spam',
+      'Move to Trash',
+      'Delete permanently',
+    ]);
 
     const draftEntries = resolveContextMenuEntries(mailMessageContextActions, {
       target: makeTarget({
@@ -235,7 +282,11 @@ describe('formatMailMoveToast', () => {
       formatMailMoveToast(
         'trash',
         [
-          { id: 'msg_already_trashed', messageID: 'msg_already_trashed', subject: 'Already in Trash' },
+          {
+            id: 'msg_already_trashed',
+            messageID: 'msg_already_trashed',
+            subject: 'Already in Trash',
+          },
           { id: 'msg_moved', messageID: 'msg_moved', subject: 'Actually moved email' },
         ],
         [{ message_id: 'msg_moved' }],
@@ -330,7 +381,12 @@ describe('formatMailMoveToast', () => {
           { id: 'thr_2', messageID: 'msg_2', subject: 'Thread B' },
           { id: 'thr_3', messageID: 'msg_3', subject: 'Thread C' },
         ],
-        [{ message_id: 'msg_1' }, { message_id: 'msg_2' }, { message_id: 'msg_3' }, { message_id: 'msg_4' }],
+        [
+          { message_id: 'msg_1' },
+          { message_id: 'msg_2' },
+          { message_id: 'msg_3' },
+          { message_id: 'msg_4' },
+        ],
       ),
     ).toEqual({ message: 'Moved 3 conversations to Trash' });
   });
@@ -358,7 +414,9 @@ describe('formatMailMoveToast', () => {
 describe('formatOptimisticMailMoveToast', () => {
   it('names a single trashed row immediately with structured truncation parts and falls back for subjectless/bulk', () => {
     expect(
-      formatOptimisticMailMoveToast('trash', [{ id: 'msg_1', messageID: 'msg_1', subject: '  Alder report  ' }]),
+      formatOptimisticMailMoveToast('trash', [
+        { id: 'msg_1', messageID: 'msg_1', subject: '  Alder report  ' },
+      ]),
     ).toEqual({
       message: 'Moved "Alder report" to Trash',
       titleParts: { prefix: 'Moved "', truncate: 'Alder report', suffix: '" to Trash' },
@@ -376,11 +434,17 @@ describe('formatOptimisticMailMoveToast', () => {
     ).toEqual({ message: 'Moved 2 conversations to Trash' });
 
     expect(
-      formatOptimisticMailMoveToast('archive', [{ id: 'msg_1', messageID: 'msg_1', subject: 'Alder report' }]),
+      formatOptimisticMailMoveToast('archive', [
+        { id: 'msg_1', messageID: 'msg_1', subject: 'Alder report' },
+      ]),
     ).toEqual({ message: 'Archived 1 message' });
 
     expect(
-      formatOptimisticMailMoveToast('move', [{ id: 'msg_1', messageID: 'msg_1', subject: 'Alder report' }], 'Projects'),
+      formatOptimisticMailMoveToast(
+        'move',
+        [{ id: 'msg_1', messageID: 'msg_1', subject: 'Alder report' }],
+        'Projects',
+      ),
     ).toEqual({ message: 'Moved 1 message to Projects' });
   });
 });
@@ -388,7 +452,9 @@ describe('formatOptimisticMailMoveToast', () => {
 describe('formatMailMoveFailureToast', () => {
   it('names a single Trash failure with structured truncation parts and formats other failure actions cleanly', () => {
     expect(
-      formatMailMoveFailureToast('trash', [{ id: 'msg_1', messageID: 'msg_1', subject: 'Quarterly budget' }]),
+      formatMailMoveFailureToast('trash', [
+        { id: 'msg_1', messageID: 'msg_1', subject: 'Quarterly budget' },
+      ]),
     ).toEqual({
       message: 'Couldn’t move "Quarterly budget" to Trash',
       titleParts: { prefix: 'Couldn’t move "', truncate: 'Quarterly budget', suffix: '" to Trash' },
@@ -406,7 +472,9 @@ describe('formatMailMoveFailureToast', () => {
     ).toEqual({ message: 'Couldn’t move 2 messages to Trash' });
 
     expect(
-      formatMailMoveFailureToast('archive', [{ id: 'thr_1', messageID: 'msg_1', subject: 'Thread' }]),
+      formatMailMoveFailureToast('archive', [
+        { id: 'thr_1', messageID: 'msg_1', subject: 'Thread' },
+      ]),
     ).toEqual({ message: 'Couldn’t archive 1 conversation' });
 
     expect(
@@ -414,11 +482,17 @@ describe('formatMailMoveFailureToast', () => {
     ).toEqual({ message: 'Couldn’t move 1 message to Spam' });
 
     expect(
-      formatMailMoveFailureToast('move', [{ id: 'msg_1', messageID: 'msg_1', subject: 'Note' }], 'Projects'),
+      formatMailMoveFailureToast(
+        'move',
+        [{ id: 'msg_1', messageID: 'msg_1', subject: 'Note' }],
+        'Projects',
+      ),
     ).toEqual({ message: 'Couldn’t move 1 message to Projects' });
 
     expect(
-      formatMailMoveFailureToast('move_to_inbox', [{ id: 'msg_1', messageID: 'msg_1', subject: 'Note' }]),
+      formatMailMoveFailureToast('move_to_inbox', [
+        { id: 'msg_1', messageID: 'msg_1', subject: 'Note' },
+      ]),
     ).toEqual({ message: 'Couldn’t move 1 message to Inbox' });
   });
 });

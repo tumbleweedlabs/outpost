@@ -277,7 +277,9 @@ describe('MailActionQueue', () => {
 
     expect(undoMovesSpy).not.toHaveBeenCalled();
 
-    const moved: MovedMessage[] = [{ message_id: 'msg_1', from_folder_id: 'mfl_inbox', was_unread: true }];
+    const moved: MovedMessage[] = [
+      { message_id: 'msg_1', from_folder_id: 'mfl_inbox', was_unread: true },
+    ];
     reqDeferred.resolve({ message_ids: ['msg_1'], moved });
     await flushMicrotasks();
 
@@ -405,7 +407,11 @@ describe('MailActionQueue', () => {
     const queue = new MailActionQueue({
       execute: async (req) => ({
         message_ids: req.rowIDs,
-        moved: req.rowIDs.map((id) => ({ message_id: id, from_folder_id: 'mfl_inbox', was_unread: true })),
+        moved: req.rowIDs.map((id) => ({
+          message_id: id,
+          from_folder_id: 'mfl_inbox',
+          was_unread: true,
+        })),
       }),
       undoMoves: undoMovesSpy,
       claimMoves: () => ++latestToken,
@@ -656,7 +662,9 @@ describe('isEntryHiddenInScope & isRowHiddenBySet', () => {
     expect(isRowHiddenBySet({ id: 'msg_1', messageID: 'msg_1', count: 1 }, hidden)).toBe(true);
     expect(isRowHiddenBySet({ id: 'thr_1', messageID: 'msg_1', count: 1 }, hidden)).toBe(true);
     expect(isRowHiddenBySet({ id: 'thr_1', messageID: 'msg_1', count: 3 }, hidden)).toBe(false);
-    expect(isRowHiddenBySet({ id: 'thr_1', messageID: 'msg_1', count: 3 }, new Set(['thr_1']))).toBe(true);
+    expect(
+      isRowHiddenBySet({ id: 'thr_1', messageID: 'msg_1', count: 3 }, new Set(['thr_1'])),
+    ).toBe(true);
   });
 });
 
@@ -751,8 +759,24 @@ describe('getMailActionQueue cache integration', () => {
 
     try {
       const queryClient = new QueryClient();
-      const paletteSearchKey = ['mail', 'usr_1', 'search', 'palette', 'a', 5, false, 'UTC'] as const;
-      const contactSearchKey = ['mail', 'usr_1', 'search', 'contact', 'with:"rowan@grove.example"', 'UTC'] as const;
+      const paletteSearchKey = [
+        'mail',
+        'usr_1',
+        'search',
+        'palette',
+        'a',
+        5,
+        false,
+        'UTC',
+      ] as const;
+      const contactSearchKey = [
+        'mail',
+        'usr_1',
+        'search',
+        'contact',
+        'with:"rowan@grove.example"',
+        'UTC',
+      ] as const;
       const infiniteSearchKey = ['mail', 'usr_1', 'search', 'alder', 'UTC'] as const;
 
       type FlatPage = { items: { id: string }[] };
@@ -789,9 +813,17 @@ describe('getMailActionQueue cache integration', () => {
       expect(outcome.ok).toBe(true);
       expect(onSucceeded).toHaveBeenCalledTimes(1);
       expect(onFailed).not.toHaveBeenCalled();
-      expect(queryClient.getQueryData<FlatPage>(paletteSearchKey)?.items.map((it) => it.id)).toEqual(['msg_2']);
-      expect(queryClient.getQueryData<FlatPage>(contactSearchKey)?.items.map((it) => it.id)).toEqual(['msg_2']);
-      expect(queryClient.getQueryData<InfiniteData<FlatPage>>(infiniteSearchKey)?.pages[0]?.items.map((it) => it.id)).toEqual(['msg_2']);
+      expect(
+        queryClient.getQueryData<FlatPage>(paletteSearchKey)?.items.map((it) => it.id),
+      ).toEqual(['msg_2']);
+      expect(
+        queryClient.getQueryData<FlatPage>(contactSearchKey)?.items.map((it) => it.id),
+      ).toEqual(['msg_2']);
+      expect(
+        queryClient
+          .getQueryData<InfiniteData<FlatPage>>(infiniteSearchKey)
+          ?.pages[0]?.items.map((it) => it.id),
+      ).toEqual(['msg_2']);
     } finally {
       postSpy.mockRestore();
     }

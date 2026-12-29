@@ -1,7 +1,10 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { components } from '../api/schema';
 import { Dialog } from '../components/ui/dialog';
-import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../components/ui/use-phone-native-dialog';
+import {
+  PHONE_OVERLAY_CLASSES,
+  usePhoneNativeDialog,
+} from '../components/ui/use-phone-native-dialog';
 
 export type AddressBook = components['schemas']['AddressBook'];
 export type BulkAction = components['schemas']['BulkContactsInputBody']['action'];
@@ -10,7 +13,15 @@ export function selectionLabel(count: number) {
   return count === 1 ? '1 Contact' : `${count} Contacts`;
 }
 
-export function BulkContactDialog({ action, count, bookName, synced, destinations, close, confirm }: {
+export function BulkContactDialog({
+  action,
+  count,
+  bookName,
+  synced,
+  destinations,
+  close,
+  confirm,
+}: {
   action: BulkAction;
   count: number;
   /** The Address Book the Contacts are in, named when deleting. */
@@ -47,31 +58,64 @@ export function BulkContactDialog({ action, count, bookName, synced, destination
       {...modal.dialogProps}
     >
       {modal.isPhone && (
-        <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" data-testid="contact-bulk-dialog-handle" />
+        <div
+          className={PHONE_OVERLAY_CLASSES.handle}
+          aria-hidden="true"
+          data-testid="contact-bulk-dialog-handle"
+        />
       )}
       <div className="contact-native-sheet-body">
-        <h2 id={headingID}>{move ? `${verb} ${selectionLabel(count)}` : `Move ${selectionLabel(count)}${bookName ? ' from ' + bookName : ''} to Trash?`}</h2>
-        <p id={descriptionID}>{action === 'copy'
-          ? 'Each copy is a new, editable Contact with the same details. Group memberships are not copied.'
-          : move ? 'Moving removes the selected Contacts from their Groups in this Address Book.'
-            : 'The selected Contacts and their Group memberships will move to Trash.'}
-          {synced && action !== 'copy' && ' They will also be deleted from the provider account this Address Book syncs with.'}
-          {move && destination?.sync_connection_id && ` They will be added to the provider account ${destination.name} syncs with.`}</p>
-        <form aria-labelledby={headingID} onSubmit={(event) => {
-          event.preventDefault();
-          if (move && !destination) return;
-          modal.closeDialog();
-          confirm(destination);
-        }}>
-          {move && <>
-            <label htmlFor={destinationID}>Destination Address Book</label>
-            <select id={destinationID} required value={bookID} onChange={(event) => setBookID(event.target.value)}>
-              <option value="" disabled>Choose an Address Book</option>
-              {destinations.map((book) => <option key={book.id} value={book.id}>{book.name}</option>)}
-            </select>
-          </>}
+        <h2 id={headingID}>
+          {move
+            ? `${verb} ${selectionLabel(count)}`
+            : `Move ${selectionLabel(count)}${bookName ? ' from ' + bookName : ''} to Trash?`}
+        </h2>
+        <p id={descriptionID}>
+          {action === 'copy'
+            ? 'Each copy is a new, editable Contact with the same details. Group memberships are not copied.'
+            : move
+              ? 'Moving removes the selected Contacts from their Groups in this Address Book.'
+              : 'The selected Contacts and their Group memberships will move to Trash.'}
+          {synced &&
+            action !== 'copy' &&
+            ' They will also be deleted from the provider account this Address Book syncs with.'}
+          {move &&
+            destination?.sync_connection_id &&
+            ` They will be added to the provider account ${destination.name} syncs with.`}
+        </p>
+        <form
+          aria-labelledby={headingID}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (move && !destination) return;
+            modal.closeDialog();
+            confirm(destination);
+          }}
+        >
+          {move && (
+            <>
+              <label htmlFor={destinationID}>Destination Address Book</label>
+              <select
+                id={destinationID}
+                required
+                value={bookID}
+                onChange={(event) => setBookID(event.target.value)}
+              >
+                <option value="" disabled>
+                  Choose an Address Book
+                </option>
+                {destinations.map((book) => (
+                  <option key={book.id} value={book.id}>
+                    {book.name}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
           <div className="contact-bulk-dialog-actions">
-            <button type="button" onClick={modal.closeDialog}>Cancel</button>
+            <button type="button" onClick={modal.closeDialog}>
+              Cancel
+            </button>
             <button type="submit" disabled={move && !destination}>
               {move ? `${verb} Contacts` : 'Move to Trash'}
             </button>
@@ -126,11 +170,13 @@ export function DropTransferDialog({
             <p>Choose what to do with {subject}.</p>
             <p className="contact-drop-dialog-detail">
               Copy keeps {one ? 'the original' : 'the originals'} in {sourceName} and creates{' '}
-              {one ? 'a new editable contact' : 'new editable contacts'} in {destination.name} without group memberships.
-              {' '}Move transfers {one ? 'it' : 'them'} to {destination.name} and removes {one ? 'it' : 'them'} from{' '}
-              {one ? 'its' : 'their'} groups in {sourceName}.
-              {sourceBook?.sync_connection_id && ` Moving also deletes ${one ? 'it' : 'them'} from the provider account ${sourceBook.name} syncs with.`}
-              {destination.sync_connection_id && ` Both options add ${one ? 'it' : 'them'} to the provider account ${destination.name} syncs with.`}
+              {one ? 'a new editable contact' : 'new editable contacts'} in {destination.name}{' '}
+              without group memberships. Move transfers {one ? 'it' : 'them'} to {destination.name}{' '}
+              and removes {one ? 'it' : 'them'} from {one ? 'its' : 'their'} groups in {sourceName}.
+              {sourceBook?.sync_connection_id &&
+                ` Moving also deletes ${one ? 'it' : 'them'} from the provider account ${sourceBook.name} syncs with.`}
+              {destination.sync_connection_id &&
+                ` Both options add ${one ? 'it' : 'them'} to the provider account ${destination.name} syncs with.`}
             </p>
           </>
         ) : (
@@ -141,15 +187,19 @@ export function DropTransferDialog({
                 : `${subject} can only be copied to ${destination.name} right now.`}
             </p>
             <p className="contact-drop-dialog-detail">
-              Copy creates {one ? 'a new editable contact' : 'new editable contacts'} in {destination.name} without group memberships.
-              {destination.sync_connection_id && ` ${one ? 'It' : 'They'} will also be added to the provider account ${destination.name} syncs with.`}
+              Copy creates {one ? 'a new editable contact' : 'new editable contacts'} in{' '}
+              {destination.name} without group memberships.
+              {destination.sync_connection_id &&
+                ` ${one ? 'It' : 'They'} will also be added to the provider account ${destination.name} syncs with.`}
             </p>
           </>
         )}
         {loading && <p role="status">Checking contact details…</p>}
         {error && <p role="alert">{error}</p>}
         <div className="account-actions">
-          <button type="button" className="secondary-button" onClick={close}>Cancel</button>
+          <button type="button" className="secondary-button" onClick={close}>
+            Cancel
+          </button>
           {canMove ? (
             <>
               <button

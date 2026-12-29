@@ -1,6 +1,22 @@
-import { admin, blockExternalRequests, expect, newTestContext, openUserMenu, post, profile, regularUser, test, timeStep, totp } from './instance';
+import {
+  admin,
+  blockExternalRequests,
+  expect,
+  newTestContext,
+  openUserMenu,
+  post,
+  profile,
+  regularUser,
+  test,
+  timeStep,
+  totp,
+} from './instance';
 
-test('first-run setup and TOTP sign-in through the embedded SPA', async ({ page, context, origin }) => {
+test('first-run setup and TOTP sign-in through the embedded SPA', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.goto('/setup');
   await expect(page.getByTestId('standalone-shell')).toBeVisible();
   await expect(page.getByTestId('workspace-shell')).toHaveCount(0);
@@ -18,7 +34,9 @@ test('first-run setup and TOTP sign-in through the embedded SPA', async ({ page,
 
   await context.clearCookies();
   await page.goto('/notes');
-  await expect(page).toHaveURL((url) => url.pathname === '/login' && url.searchParams.get('next') === '/notes');
+  await expect(page).toHaveURL(
+    (url) => url.pathname === '/login' && url.searchParams.get('next') === '/notes',
+  );
   await expect(page.getByTestId('standalone-shell')).toBeVisible();
   await page.getByLabel('Email or username', { exact: true }).fill(admin.email);
   await page.getByLabel('Password', { exact: true }).fill(admin.password);
@@ -34,7 +52,12 @@ test('first-run setup and TOTP sign-in through the embedded SPA', async ({ page,
   expect(await profile(page)).toMatchObject({ email: admin.email, totp_enabled: true });
 });
 
-test('isolated Workspaces and shell behavior on deep-link reload', async ({ page, context, browser, origin }) => {
+test('isolated Workspaces and shell behavior on deep-link reload', async ({
+  page,
+  context,
+  browser,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await post(context, origin, '/admin/users', regularUser);
 
@@ -42,7 +65,10 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
   const userContext = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block' });
   try {
     const externalRequests = await blockExternalRequests(userContext, origin);
-    await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
+    await post(userContext, origin, '/auth/login', {
+      identifier: regularUser.email,
+      password: regularUser.password,
+    });
 
     await page.goto('/settings');
     await expect(page.getByTestId('master-key-notice')).toBeVisible();
@@ -52,14 +78,19 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
     await expect(adminMenu).toHaveCount(0);
     const appearance = { theme: 'cobalt', mode: 'dark', surface: 'flat' };
     for (const [key, value] of Object.entries(appearance)) {
-      await page.getByTestId('appearance-' + key).locator(`input[value="${value}"]`).check();
+      await page
+        .getByTestId('appearance-' + key)
+        .locator(`input[value="${value}"]`)
+        .check();
       await expect(page.locator('html')).toHaveAttribute('data-' + key, value);
     }
 
     const adminProfile = await profile(page);
     const userPage = await userContext.newPage();
     await userPage.goto('/settings');
-    await expect(userPage.getByTestId('appearance-theme').getByRole('radio', { name: 'Graphite' })).toBeChecked();
+    await expect(
+      userPage.getByTestId('appearance-theme').getByRole('radio', { name: 'Graphite' }),
+    ).toBeChecked();
     const userMenu = await openUserMenu(userPage);
     await expect(userMenu.getByTestId('admin-nav')).toHaveCount(0);
     await userPage.keyboard.press('Escape');
@@ -71,7 +102,9 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
 
     const path = '/api/v1/me/app-passwords';
     const label = 'Private User App Password';
-    const credential = await post<{ id: string }>(userContext, origin, '/me/app-passwords', { label });
+    const credential = await post<{ id: string }>(userContext, origin, '/me/app-passwords', {
+      label,
+    });
 
     const adminList = await page.request.get(path);
     await expect(adminList).toBeOK();
@@ -82,11 +115,17 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
     expect(crossWorkspace.status()).toBe(404);
     const userAppPasswords = await userContext.request.get(path);
     await expect(userAppPasswords).toBeOK();
-    expect((await userAppPasswords.json()).items).toEqual([expect.objectContaining({ id: credential.id, label })]);
+    expect((await userAppPasswords.json()).items).toEqual([
+      expect.objectContaining({ id: credential.id, label }),
+    ]);
 
     const preferences = await userContext.request.get('/api/v1/me/preferences');
     await expect(preferences).toBeOK();
-    expect(await preferences.json()).toMatchObject({ theme: 'graphite', mode: 'system', surface: 'inset' });
+    expect(await preferences.json()).toMatchObject({
+      theme: 'graphite',
+      mode: 'system',
+      surface: 'inset',
+    });
 
     await page.goto('/notes');
     await expect(page.getByRole('heading', { level: 1, name: 'Notes', exact: true })).toBeVisible();
@@ -97,29 +136,44 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
     await expect(page.getByTestId('header-search-dropdown')).toHaveCount(0);
 
     await page.addInitScript(() => {
-      document.addEventListener('DOMContentLoaded', () => {
-        const { theme, mode, surface } = document.documentElement.dataset;
-        Reflect.set(window, 'appearanceAtDOMContentLoaded', { theme, mode, surface });
-      }, { once: true });
+      document.addEventListener(
+        'DOMContentLoaded',
+        () => {
+          const { theme, mode, surface } = document.documentElement.dataset;
+          Reflect.set(window, 'appearanceAtDOMContentLoaded', { theme, mode, surface });
+        },
+        { once: true },
+      );
     });
     const documentResponse = await page.reload({ waitUntil: 'domcontentloaded' });
     expect(documentResponse?.status()).toBe(200);
     expect(documentResponse?.headers()['content-type']).toContain('text/html');
-    expect(await page.evaluate(() => Reflect.get(window, 'appearanceAtDOMContentLoaded'))).toEqual(appearance);
+    expect(await page.evaluate(() => Reflect.get(window, 'appearanceAtDOMContentLoaded'))).toEqual(
+      appearance,
+    );
     await expect(page).toHaveURL(origin + '/notes');
     await expect(page.getByRole('heading', { level: 1, name: 'Notes', exact: true })).toBeVisible();
     const adminPreferences = await page.request.get('/api/v1/me/preferences');
     await expect(adminPreferences).toBeOK();
     expect(await adminPreferences.json()).toMatchObject(appearance);
-    expect(externalRequests, 'Second User browser requests must stay on the Outpost origin').toEqual([]);
+    expect(
+      externalRequests,
+      'Second User browser requests must stay on the Outpost origin',
+    ).toEqual([]);
   } finally {
     await userContext.close();
   }
 });
 
-test('DAV settings provide copyable credentials for live discovery', async ({ page, context, origin }) => {
+test('DAV settings provide copyable credentials for live discovery', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
-  const credential = await post<{ password: string }>(context, origin, '/me/app-passwords', { label: 'Calendar client' });
+  const credential = await post<{ password: string }>(context, origin, '/me/app-passwords', {
+    label: 'Calendar client',
+  });
 
   await page.goto('/settings/calendar-contacts');
   const settings = page.getByRole('region', { name: 'Use on other devices' });
@@ -140,7 +194,8 @@ test('DAV settings provide copyable credentials for live discovery', async ({ pa
   const response = await context.request.fetch(origin + serverURL.pathname, {
     method: 'PROPFIND',
     headers: {
-      Authorization: 'Basic ' + Buffer.from(username + ':' + credential.password).toString('base64'),
+      Authorization:
+        'Basic ' + Buffer.from(username + ':' + credential.password).toString('base64'),
       Depth: '0',
     },
   });
@@ -166,17 +221,29 @@ test('/login requests no Workspace or Pillar chunks', async ({ page, context, or
   expect(assetRequests.some((path) => /^\/assets\/auth-[^/]+\.js$/.test(path))).toBe(true);
   expect(
     assetRequests.filter((path) =>
-      /^\/assets\/(workspace|mail-page|mail|agenda|calendar|contacts-page|tasks-page|task-dialog|workbench-drawer|tasks|notes-page|notes|browser|drive|markdown-editor|compose|compose-sheet|compose-window|pdf|layout|users|general|system|jobs|logs|audit|backups|smtp|oidc|connected-accounts|sync-dav|security|shortcuts|notifications|storage|kit)-[^/]+\.(js|css)$/.test(path),
+      /^\/assets\/(workspace|mail-page|mail|agenda|calendar|contacts-page|tasks-page|task-dialog|workbench-drawer|tasks|notes-page|notes|browser|drive|markdown-editor|compose|compose-sheet|compose-window|pdf|layout|users|general|system|jobs|logs|audit|backups|smtp|oidc|connected-accounts|sync-dav|security|shortcuts|notifications|storage|kit)-[^/]+\.(js|css)$/.test(
+        path,
+      ),
     ),
     'Unauthenticated /login must not fetch Workspace, Pillar, Settings, Admin, or heavy vendor chunks',
   ).toEqual([]);
   expect(
-    assetRequests.filter((path) => path.endsWith('.css') && !/^\/assets\/(index|auth|controls|https-refusal|icon-button|key-chips)-[^/]+\.css$/.test(path)),
+    assetRequests.filter(
+      (path) =>
+        path.endsWith('.css') &&
+        !/^\/assets\/(index|auth|controls|https-refusal|icon-button|key-chips)-[^/]+\.css$/.test(
+          path,
+        ),
+    ),
     'Unauthenticated /login must not fetch Pillar, Settings, or Admin stylesheets',
   ).toEqual([]);
 
   // Production binary must not serve Vite build metadata manifests.
-  for (const path of ['/.vite/manifest.json', '/.vite/bundle-modules.json', '/.vite/third-party-licenses.json']) {
+  for (const path of [
+    '/.vite/manifest.json',
+    '/.vite/bundle-modules.json',
+    '/.vite/third-party-licenses.json',
+  ]) {
     const response = await context.request.get(origin + path);
     const contentType = response.headers()['content-type'] ?? '';
     const body = await response.text();
@@ -192,7 +259,12 @@ test('/login requests no Workspace or Pillar chunks', async ({ page, context, or
   }
 });
 
-test('forgot password link follows SMTP state and completes emailed password reset', async ({ page, context, origin, fakeMail }) => {
+test('forgot password link follows SMTP state and completes emailed password reset', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await post(context, origin, '/admin/users', regularUser);
 
@@ -241,7 +313,10 @@ test('forgot password link follows SMTP state and completes emailed password res
     .replace(/=\r?\n/g, '')
     .replace(/=([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
   const match = decoded.match(/\/reset\/password#token=([A-Za-z0-9_-]+)/);
-  expect(match, 'password reset email must contain a /reset/password#token=... link').not.toBeNull();
+  expect(
+    match,
+    'password reset email must contain a /reset/password#token=... link',
+  ).not.toBeNull();
 
   // 6. Complete the reset on /reset/password and sign in with the new password.
   const newPassword = 'new self-service reset password';
@@ -260,9 +335,13 @@ test('forgot password link follows SMTP state and completes emailed password res
   expect(await profile(page)).toMatchObject({ email: regularUser.email, is_admin: false });
 });
 
-test('a loading screen is one centred row with no panel, and the page after it keeps its panel', async ({ page }) => {
+test('a loading screen is one centred row with no panel, and the page after it keeps its panel', async ({
+  page,
+}) => {
   let release = () => {};
-  const held = new Promise<void>((resolve) => { release = resolve; });
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   await page.route('**/api/v1/public/shares/held-token', async (route) => {
     await held;
     await route.continue();
@@ -301,13 +380,23 @@ test('a loading screen is one centred row with no panel, and the page after it k
   });
 
   release();
-  await expect(page.getByRole('heading', { level: 1, name: 'This link is no longer available', exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'This link is no longer available', exact: true }),
+  ).toBeVisible();
   await expect(loading).toHaveCount(0);
   await expect(page.locator('.standalone-panel')).toBeVisible();
 });
 
-test('standalone /setup and /login render full width without card framing on phone, keep loading centered, and preserve the card on desktop', async ({ page, context, browser, origin }) => {
-  async function assertPhoneFlatStandalone(targetPage: import('@playwright/test').Page, buttonNames: string[]) {
+test('standalone /setup and /login render full width without card framing on phone, keep loading centered, and preserve the card on desktop', async ({
+  page,
+  context,
+  browser,
+  origin,
+}) => {
+  async function assertPhoneFlatStandalone(
+    targetPage: import('@playwright/test').Page,
+    buttonNames: string[],
+  ) {
     await expect(targetPage.locator('html')).toHaveAttribute('data-surface', 'phone');
     const metrics = await targetPage.evaluate(() => {
       const shell = document.querySelector<HTMLElement>('.standalone')!;
@@ -320,13 +409,28 @@ test('standalone /setup and /login render full width without card framing on pho
       return {
         innerWidth: window.innerWidth,
         scrollWidth: document.documentElement.scrollWidth,
-        shellPadding: [shellStyle.paddingTop, shellStyle.paddingRight, shellStyle.paddingBottom, shellStyle.paddingLeft],
+        shellPadding: [
+          shellStyle.paddingTop,
+          shellStyle.paddingRight,
+          shellStyle.paddingBottom,
+          shellStyle.paddingLeft,
+        ],
         shellBg: shellStyle.backgroundColor,
         panelBg: panelStyle.backgroundColor,
         panelShadow: panelStyle.boxShadow,
-        panelBorders: [panelStyle.borderTopWidth, panelStyle.borderRightWidth, panelStyle.borderBottomWidth, panelStyle.borderLeftWidth],
+        panelBorders: [
+          panelStyle.borderTopWidth,
+          panelStyle.borderRightWidth,
+          panelStyle.borderBottomWidth,
+          panelStyle.borderLeftWidth,
+        ],
         panelRadius: panelStyle.borderRadius,
-        panelMargins: [panelStyle.marginTop, panelStyle.marginRight, panelStyle.marginBottom, panelStyle.marginLeft],
+        panelMargins: [
+          panelStyle.marginTop,
+          panelStyle.marginRight,
+          panelStyle.marginBottom,
+          panelStyle.marginLeft,
+        ],
         panelPaddingLeft: panelStyle.paddingLeft,
         panelPaddingRight: panelStyle.paddingRight,
         panelLeft: panelBox.left,
@@ -351,7 +455,9 @@ test('standalone /setup and /login render full width without card framing on pho
       expect(Math.abs(metrics.formWidth - (metrics.innerWidth - 32))).toBeLessThanOrEqual(1);
     }
     for (const name of buttonNames) {
-      const control = targetPage.locator('.standalone-panel').getByRole('button', { name, exact: true })
+      const control = targetPage
+        .locator('.standalone-panel')
+        .getByRole('button', { name, exact: true })
         .or(targetPage.locator('.standalone-panel').getByRole('link', { name, exact: true }));
       await expect(control).toBeVisible();
       const box = (await control.boundingBox())!;
@@ -387,7 +493,11 @@ test('standalone /setup and /login render full width without card framing on pho
 
   // 1. /setup before initialization: phone upright & sideways are flat full-width; desktop keeps card.
   for (const options of phoneViewports) {
-    const phoneContext = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block', ...options });
+    const phoneContext = await newTestContext(browser, {
+      baseURL: origin,
+      serviceWorkers: 'block',
+      ...options,
+    });
     try {
       const phonePage = await phoneContext.newPage();
       await phonePage.goto('/setup');
@@ -408,7 +518,11 @@ test('standalone /setup and /login render full width without card framing on pho
   await context.clearCookies();
 
   for (const options of phoneViewports) {
-    const phoneContext = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block', ...options });
+    const phoneContext = await newTestContext(browser, {
+      baseURL: origin,
+      serviceWorkers: 'block',
+      ...options,
+    });
     try {
       const phonePage = await phoneContext.newPage();
       await phonePage.route('**/api/v1/meta', async (route) => {
@@ -418,7 +532,11 @@ test('standalone /setup and /login render full width without card framing on pho
           response,
           json: {
             ...meta,
-            oidc: { available: true, display_name: 'Acme SSO', start_endpoint: `${origin}/api/v1/auth/oidc/start` },
+            oidc: {
+              available: true,
+              display_name: 'Acme SSO',
+              start_endpoint: `${origin}/api/v1/auth/oidc/start`,
+            },
           },
         });
       });
@@ -444,7 +562,9 @@ test('standalone /setup and /login render full width without card framing on pho
   try {
     const loadingPage = await loadingContext.newPage();
     let release = () => {};
-    const held = new Promise<void>((resolve) => { release = resolve; });
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     await loadingPage.route('**/api/v1/public/shares/phone-held', async (route) => {
       await held;
       await route.continue();
@@ -499,7 +619,11 @@ test('Shared device checkbox on /login preserves shared_device across password, 
       response,
       json: {
         ...meta,
-        oidc: { available: true, display_name: 'Acme SSO', start_endpoint: `${origin}/api/v1/auth/oidc/start` },
+        oidc: {
+          available: true,
+          display_name: 'Acme SSO',
+          start_endpoint: `${origin}/api/v1/auth/oidc/start`,
+        },
       },
     });
   });
@@ -520,19 +644,30 @@ test('Shared device checkbox on /login preserves shared_device across password, 
   for (const mode of ['light', 'dark'] as const) {
     const stylesBySurface: Record<string, string> = {};
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
-      await page.evaluate(([s, m]) => {
-        document.documentElement.dataset.surface = s;
-        document.documentElement.dataset.mode = m;
-      }, [surface, mode] as const);
+      await page.evaluate(
+        ([s, m]) => {
+          document.documentElement.dataset.surface = s;
+          document.documentElement.dataset.mode = m;
+        },
+        [surface, mode] as const,
+      );
       await expect(option).toBeVisible();
       stylesBySurface[surface] = await option.evaluate((el) => {
         const cs = getComputedStyle(el);
-        return JSON.stringify({ radius: cs.borderRadius, border: cs.borderColor, bg: cs.backgroundColor });
+        return JSON.stringify({
+          radius: cs.borderRadius,
+          border: cs.borderColor,
+          bg: cs.backgroundColor,
+        });
       });
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      );
       expect(overflow, `/login shared-device ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
     }
-    expect(stylesBySurface.inset, `/login ${mode}: inset vs hybrid`).not.toBe(stylesBySurface.hybrid);
+    expect(stylesBySurface.inset, `/login ${mode}: inset vs hybrid`).not.toBe(
+      stylesBySurface.hybrid,
+    );
     expect(stylesBySurface.hybrid, `/login ${mode}: hybrid vs flat`).not.toBe(stylesBySurface.flat);
   }
   await page.evaluate(() => {
@@ -553,23 +688,31 @@ test('Shared device checkbox on /login preserves shared_device across password, 
   await page.getByRole('button', { name: 'Verify code', exact: true }).click();
   await expect(page).toHaveURL(origin + '/notes');
 
-  const me = await profile(page) as { id: string; session?: { shared_device: boolean; idle_timeout_seconds: number } };
+  const me = (await profile(page)) as {
+    id: string;
+    session?: { shared_device: boolean; idle_timeout_seconds: number };
+  };
   expect(me.session?.shared_device).toBe(true);
 
   // 3. Shared Device Session skips IndexedDB, outpost-note-recovery, and user-identifying localStorage keys.
   await page.goto('/settings/security');
-  await expect(page.getByTestId('browser-cache-settings')).toHaveAttribute('data-shared-device', 'true');
+  await expect(page.getByTestId('browser-cache-settings')).toHaveAttribute(
+    'data-shared-device',
+    'true',
+  );
   await expect(page.getByTestId('device-shared-badge').first()).toBeVisible();
 
   const storageAudit = await page.evaluate(async (uid) => {
     const keys: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const k = localStorage.key(i);
-      if (k && (k.includes(uid) || k.startsWith('outpost.emoji.') || k === 'outpost.shell')) keys.push(k);
+      if (k && (k.includes(uid) || k.startsWith('outpost.emoji.') || k === 'outpost.shell'))
+        keys.push(k);
     }
-    const dbs = typeof indexedDB.databases === 'function'
-      ? (await indexedDB.databases()).map((d) => d.name).filter(Boolean)
-      : [];
+    const dbs =
+      typeof indexedDB.databases === 'function'
+        ? (await indexedDB.databases()).map((d) => d.name).filter(Boolean)
+        : [];
     return { keys, dbs };
   }, me.id);
   expect(storageAudit.keys).toEqual([]);
@@ -613,16 +756,26 @@ test('Shared device checkbox on /login preserves shared_device across password, 
     for (const mode of ['light', 'dark'] as const) {
       const warnStyles: Record<string, string> = {};
       for (const surface of ['inset', 'hybrid', 'flat'] as const) {
-        await warnPage.evaluate(([s, m]) => {
-          document.documentElement.dataset.surface = s;
-          document.documentElement.dataset.mode = m;
-        }, [surface, mode] as const);
+        await warnPage.evaluate(
+          ([s, m]) => {
+            document.documentElement.dataset.surface = s;
+            document.documentElement.dataset.mode = m;
+          },
+          [surface, mode] as const,
+        );
         await expect(warning).toBeVisible();
         warnStyles[surface] = await warning.evaluate((el) => {
           const cs = getComputedStyle(el);
-          return JSON.stringify({ radius: cs.borderRadius, border: cs.borderColor, bg: cs.backgroundColor, shadow: cs.boxShadow });
+          return JSON.stringify({
+            radius: cs.borderRadius,
+            border: cs.borderColor,
+            bg: cs.backgroundColor,
+            shadow: cs.boxShadow,
+          });
         });
-        const overflow = await warnPage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        const overflow = await warnPage.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        );
         expect(overflow, `idle warning ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
       }
       expect(warnStyles.inset, `idle warning ${mode}: inset vs hybrid`).not.toBe(warnStyles.hybrid);
@@ -632,7 +785,9 @@ test('Shared device checkbox on /login preserves shared_device across password, 
     await warnPage.setViewportSize({ width: 390, height: 844 });
     await expect(warnPage.locator('html')).toHaveAttribute('data-surface', 'phone');
     await expect(warning).toBeVisible();
-    const phoneWarnOverflow = await warnPage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    const phoneWarnOverflow = await warnPage.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
     expect(phoneWarnOverflow).toBeLessThanOrEqual(1);
 
     // Clicking "Stay signed in" slides the session with X-Outpost-Activity: interactive + X-Outpost-Tab-ID and dismisses warning.
@@ -650,22 +805,32 @@ test('Shared device checkbox on /login preserves shared_device across password, 
     const siblingWarnPage = await warnCtx.newPage();
     try {
       await siblingWarnPage.goto('/settings/security');
-      await expect(siblingWarnPage.locator('html')).toHaveAttribute('data-shared-device-monitor', 'ready');
+      await expect(siblingWarnPage.locator('html')).toHaveAttribute(
+        'data-shared-device-monitor',
+        'ready',
+      );
       const siblingCancelReqPromise = siblingWarnPage.waitForRequest(
         (req) =>
-          new URL(req.url()).pathname === '/api/v1/me'
-          && req.headers()['x-outpost-activity'] === 'background'
-          && Boolean(req.headers()['x-outpost-tab-id']),
+          new URL(req.url()).pathname === '/api/v1/me' &&
+          req.headers()['x-outpost-activity'] === 'background' &&
+          Boolean(req.headers()['x-outpost-tab-id']),
       );
       const closingPromise = warnPage.waitForRequest(
-        (req) => new URL(req.url()).pathname === '/api/v1/auth/shared-session/closing' && req.method() === 'POST',
+        (req) =>
+          new URL(req.url()).pathname === '/api/v1/auth/shared-session/closing' &&
+          req.method() === 'POST',
       );
       await warnPage.evaluate(() => {
         window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
       });
-      const [closingReq, siblingCancelReq] = await Promise.all([closingPromise, siblingCancelReqPromise]);
+      const [closingReq, siblingCancelReq] = await Promise.all([
+        closingPromise,
+        siblingCancelReqPromise,
+      ]);
       expect(closingReq.headers()['x-outpost-tab-id']).toBeTruthy();
-      expect(siblingCancelReq.headers()['x-outpost-tab-id']).not.toBe(closingReq.headers()['x-outpost-tab-id']);
+      expect(siblingCancelReq.headers()['x-outpost-tab-id']).not.toBe(
+        closingReq.headers()['x-outpost-tab-id'],
+      );
     } finally {
       await siblingWarnPage.close();
     }
@@ -689,7 +854,11 @@ test('Shared device checkbox on /login preserves shared_device across password, 
           await route.fulfill({ response, json: body });
           return;
         }
-        await route.fulfill({ status: 401, contentType: 'application/problem+json', body: JSON.stringify({ code: 'unauthenticated' }) });
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/problem+json',
+          body: JSON.stringify({ code: 'unauthenticated' }),
+        });
       });
       await expPage.goto('/settings/security');
       await expect(expPage).toHaveURL((url) => url.pathname === '/login');

@@ -257,7 +257,7 @@
 
   .mail-account-group[data-account-drop="before"]::before,
   .mail-account-group[data-account-drop="after"]::after {
-    content: '';
+    content: "";
     position: absolute;
     inset-inline: 0.25rem;
     block-size: 2px;
@@ -501,7 +501,10 @@
     border-radius: var(--radius-md);
     border: 1px solid color-mix(in oklch, var(--status-warn) 34%, var(--border-hairline));
     border-inline-start: 3px solid var(--status-warn);
-    box-shadow: var(--shadow-xs, 0 1px 2px color-mix(in oklch, var(--text-primary) 6%, transparent));
+    box-shadow: var(
+      --shadow-xs,
+      0 1px 2px color-mix(in oklch, var(--text-primary) 6%, transparent)
+    );
   }
 
   :root[data-surface="inset"] .mail-pop3-usage-banner[data-severity="exceeded"] {
@@ -601,23 +604,39 @@
     border-block-end-color: var(--selection-border);
   }
 
-  .mail-message-list > li.mail-row-item[data-section-kind="pinned"]:not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+  .mail-message-list
+    > li.mail-row-item[data-section-kind="pinned"]:not([data-selected="true"]):not(
+      [data-menu-target]
+    ):not(:hover) {
     background: color-mix(in oklch, var(--accent) 3.5%, transparent);
     --swipe-row-bg:
-      linear-gradient(color-mix(in oklch, var(--accent) 3.5%, transparent), color-mix(in oklch, var(--accent) 3.5%, transparent)),
+      linear-gradient(
+        color-mix(in oklch, var(--accent) 3.5%, transparent),
+        color-mix(in oklch, var(--accent) 3.5%, transparent)
+      ),
       var(--bg-canvas);
   }
 
-  :where(:root[data-surface="inset"]) .mail-message-list > li.mail-row-item[data-section-kind="pinned"]:not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+  :where(:root[data-surface="inset"])
+    .mail-message-list
+    > li.mail-row-item[data-section-kind="pinned"]:not([data-selected="true"]):not(
+      [data-menu-target]
+    ):not(:hover) {
     --swipe-row-bg:
-      linear-gradient(color-mix(in oklch, var(--accent) 3.5%, transparent), color-mix(in oklch, var(--accent) 3.5%, transparent)),
+      linear-gradient(
+        color-mix(in oklch, var(--accent) 3.5%, transparent),
+        color-mix(in oklch, var(--accent) 3.5%, transparent)
+      ),
       var(--bg-elevated, var(--bg-canvas));
   }
 
   /* Threads with a saved draft get a subtle halftone/muted surface tint so they
      stand out cleanly in Inbox across all palettes and Surface styles without
      rendering a duplicate draft row. */
-  .mail-message-list > li.mail-row-item:has(.mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+  .mail-message-list
+    > li.mail-row-item:has(.mail-message-row[data-has-draft="true"]):not(
+      [data-selected="true"]
+    ):not([data-menu-target]):not(:hover) {
     background-color: color-mix(in oklab, var(--bg-subtle) 78%, transparent);
     background-image: radial-gradient(
       color-mix(in oklab, var(--text-muted) 11%, transparent) 1px,
@@ -625,30 +644,49 @@
     );
     background-size: 6px 6px;
     --swipe-row-bg:
-      linear-gradient(color-mix(in oklab, var(--bg-subtle) 78%, transparent), color-mix(in oklab, var(--bg-subtle) 78%, transparent)),
+      linear-gradient(
+        color-mix(in oklab, var(--bg-subtle) 78%, transparent),
+        color-mix(in oklab, var(--bg-subtle) 78%, transparent)
+      ),
       var(--bg-canvas);
   }
 
-  :where(:root[data-surface="inset"]) .mail-message-list > li.mail-row-item:has(.mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+  :where(:root[data-surface="inset"])
+    .mail-message-list
+    > li.mail-row-item:has(.mail-message-row[data-has-draft="true"]):not(
+      [data-selected="true"]
+    ):not([data-menu-target]):not(:hover) {
     background-color: color-mix(in oklab, var(--bg-subtle) 84%, var(--bg-elevated));
     --swipe-row-bg: color-mix(in oklab, var(--bg-subtle) 84%, var(--bg-elevated));
   }
 
-  :where(:root[data-surface="flat"]) .mail-message-list > li.mail-row-item:has(.mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+  :where(:root[data-surface="flat"])
+    .mail-message-list
+    > li.mail-row-item:has(.mail-message-row[data-has-draft="true"]):not(
+      [data-selected="true"]
+    ):not([data-menu-target]):not(:hover) {
     background-color: color-mix(in oklab, var(--bg-subtle) 70%, transparent);
     --swipe-row-bg:
-      linear-gradient(color-mix(in oklab, var(--bg-subtle) 70%, transparent), color-mix(in oklab, var(--bg-subtle) 70%, transparent)),
+      linear-gradient(
+        color-mix(in oklab, var(--bg-subtle) 70%, transparent),
+        color-mix(in oklab, var(--bg-subtle) 70%, transparent)
+      ),
       var(--bg-canvas);
   }
 
   /* Pinned threads with a saved draft keep both the pinned accent tint and the
      subtle halftone draft texture. */
-  .mail-message-list > li.mail-row-item[data-section-kind="pinned"]:has(.mail-message-row[data-has-draft="true"]):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
+  .mail-message-list
+    > li.mail-row-item[data-section-kind="pinned"]:has(
+      .mail-message-row[data-has-draft="true"]
+    ):not([data-selected="true"]):not([data-menu-target]):not(:hover) {
     background-color: color-mix(in oklab, var(--accent) 5%, var(--bg-subtle));
     --swipe-row-bg: color-mix(in oklab, var(--accent) 5%, var(--bg-subtle));
   }
 
-  .mail-message-list > li[data-section-kind="pinned"] + li.mail-group-header-item[data-section-kind="date"],
+  .mail-message-list
+    > li[data-section-kind="pinned"]
+    + li.mail-group-header-item[data-section-kind="date"],
   .mail-message-list > li.mail-group-header-item[data-after-pinned="true"] {
     border-block-start: 1px solid var(--border-strong);
   }
@@ -920,8 +958,12 @@
     @apply flex shrink-0 items-center gap-0.5;
     margin-inline-start: auto;
   }
-  .mail-message-reply .mail-reply-labelled { padding-inline: 0.5rem; }
-  .mail-message-reply .mail-reply-labelled .ui-icon-button-label { display: inline; }
+  .mail-message-reply .mail-reply-labelled {
+    padding-inline: 0.5rem;
+  }
+  .mail-message-reply .mail-reply-labelled .ui-icon-button-label {
+    display: inline;
+  }
 
   .mail-message-card-head {
     @apply flex flex-wrap items-center gap-2;
@@ -1198,7 +1240,10 @@
   /* Phone look (#1002): one screen at a time (mailboxes, list, or message),
      edge-to-edge rows and reader with 16px side gutter, 44px minimum row height,
      and hairline dividers in place of cards. */
-  :root[data-surface="phone"] [data-pillar="mail"] .pillar-sidebar-bar :is(.pillar-sidebar-toggle, .heading-divider),
+  :root[data-surface="phone"]
+    [data-pillar="mail"]
+    .pillar-sidebar-bar
+    :is(.pillar-sidebar-toggle, .heading-divider),
   :root[data-surface="phone"] .mail-reader-toolbar-empty,
   :root[data-surface="phone"] .mail-empty-bar {
     display: none;
@@ -1226,26 +1271,36 @@
     line-height: var(--phone-row-title-line-height);
   }
 
-  :root[data-surface="phone"] [data-pillar="mail"]:has(.mail-surface:not([data-mail-screen="mailboxes"])) .pillar-sidebar,
+  :root[data-surface="phone"]
+    [data-pillar="mail"]:has(.mail-surface:not([data-mail-screen="mailboxes"]))
+    .pillar-sidebar,
   :root[data-surface="phone"] .mail-surface[data-mail-screen="mailboxes"] {
     display: none;
   }
 
   /* A message gets the whole screen: no app bar (bottom or sideways), no Workspace Header. */
-  :root[data-surface="phone"]:has([data-activity-state="visible"] .mail-surface[data-mail-screen="message"]) :is(.workspace-header, .rail, .rail-pillars) {
+  :root[data-surface="phone"]:has(
+      [data-activity-state="visible"] .mail-surface[data-mail-screen="message"]
+    )
+    :is(.workspace-header, .rail, .rail-pillars) {
     display: none;
   }
 
   /* Lock the phone message screen to the viewport so .mail-reader-body owns
      vertical scrolling with zero document overflow while the back row and
      bottom bar stay pinned at 1x, both upright and sideways. */
-  :root[data-surface="phone"] .workspace:has([data-activity-state="visible"] .mail-surface[data-mail-screen="message"]) {
+  :root[data-surface="phone"]
+    .workspace:has([data-activity-state="visible"] .mail-surface[data-mail-screen="message"]) {
     block-size: 100dvh;
     grid-template: "main" minmax(0, 1fr) / minmax(0, 1fr);
   }
 
-  :root[data-surface="phone"] .workspace:has([data-activity-state="visible"] .mail-surface[data-mail-screen="message"]) .workspace-main,
-  :root[data-surface="phone"] .workspace:has([data-activity-state="visible"] .mail-surface[data-mail-screen="message"]) .pillar-frame[data-bar-layout="panes"] {
+  :root[data-surface="phone"]
+    .workspace:has([data-activity-state="visible"] .mail-surface[data-mail-screen="message"])
+    .workspace-main,
+  :root[data-surface="phone"]
+    .workspace:has([data-activity-state="visible"] .mail-surface[data-mail-screen="message"])
+    .pillar-frame[data-bar-layout="panes"] {
     min-block-size: 0;
   }
 
@@ -1291,7 +1346,9 @@
   }
 
   /* The bottom bar has Reply, and Reply all and Forward under More. */
-  :root[data-surface="phone"] :is(.mail-sender-bar, .mail-conversation > li:first-child) .mail-message-reply {
+  :root[data-surface="phone"]
+    :is(.mail-sender-bar, .mail-conversation > li:first-child)
+    .mail-message-reply {
     display: none;
   }
 
@@ -1317,7 +1374,9 @@
     padding-block: 0.5rem 0.75rem;
   }
 
-  :root[data-surface="phone"] .mail-reader-body > :is(.mail-message-prose, .mail-html-body, .mail-attachments) {
+  :root[data-surface="phone"]
+    .mail-reader-body
+    > :is(.mail-message-prose, .mail-html-body, .mail-attachments) {
     padding-inline: var(--phone-gutter);
   }
 
@@ -1441,7 +1500,9 @@
     background: color-mix(in oklab, var(--accent) 12%, var(--bg-subtle));
     border: 1px solid color-mix(in oklab, var(--accent) 28%, var(--border-hairline));
     color: var(--accent-text);
-    transition: background-color 0.12s ease, border-color 0.12s ease;
+    transition:
+      background-color 0.12s ease,
+      border-color 0.12s ease;
   }
 
   .mail-follow-up-pill[data-status="due"] {
@@ -1496,7 +1557,10 @@
   @supports (position-area: block-end) {
     .mail-follow-up-menu {
       position-area: block-end span-inline-end;
-      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+      position-try-fallbacks:
+        flip-block,
+        flip-inline,
+        flip-block flip-inline;
       inset: auto;
       margin: 0.25rem 0;
     }
@@ -1587,7 +1651,8 @@
     overflow: hidden;
   }
 
-  :root[data-surface="phone"] .mail-follow-up-dialog.phone-overlay-sheet:not(.mail-follow-up-sheet) {
+  :root[data-surface="phone"]
+    .mail-follow-up-dialog.phone-overlay-sheet:not(.mail-follow-up-sheet) {
     padding-inline: var(--phone-gutter);
     padding-block-end: max(1rem, env(safe-area-inset-bottom));
     overflow-y: auto;

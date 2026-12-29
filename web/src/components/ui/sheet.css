@@ -11,18 +11,46 @@
     block-size: 100dvh;
     border-radius: var(--overlay-radius, 0.75rem) 0 0 var(--overlay-radius, 0.75rem);
     border-inline-end: 0;
-    transition: translate 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s;
+    transition:
+      translate 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.22s;
   }
-  .dialog.sheet[data-width="narrow"] { inline-size: min(24rem, 100vw); }
-  .dialog.sheet[data-width="wide"] { inline-size: min(44rem, 100vw); }
-  .dialog.sheet[data-starting-style], .dialog.sheet[data-ending-style] { translate: 2rem 0; opacity: 0; }
-  .sheet-backdrop { transition: opacity 0.22s; }
-  .sheet-backdrop[data-starting-style], .sheet-backdrop[data-ending-style] { opacity: 0; }
+  .dialog.sheet[data-width="narrow"] {
+    inline-size: min(24rem, 100vw);
+  }
+  .dialog.sheet[data-width="wide"] {
+    inline-size: min(44rem, 100vw);
+  }
+  .dialog.sheet[data-starting-style],
+  .dialog.sheet[data-ending-style] {
+    translate: 2rem 0;
+    opacity: 0;
+  }
+  .sheet-backdrop {
+    transition: opacity 0.22s;
+  }
+  .sheet-backdrop[data-starting-style],
+  .sheet-backdrop[data-ending-style] {
+    opacity: 0;
+  }
 
-  .sheet .dialog-heading[data-actions] { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0.75rem; }
-  .sheet .dialog-heading[data-actions] > h2 { text-align: center; }
-  .sheet .dialog-heading[data-actions] > h2:first-child { grid-column: 1 / 3; text-align: start; }
-  .sheet-body { @apply grid min-h-0 flex-1 content-start gap-3 overflow-y-auto p-4; overscroll-behavior: contain; }
+  .sheet .dialog-heading[data-actions] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.75rem;
+  }
+  .sheet .dialog-heading[data-actions] > h2 {
+    text-align: center;
+  }
+  .sheet .dialog-heading[data-actions] > h2:first-child {
+    grid-column: 1 / 3;
+    text-align: start;
+  }
+  .sheet-body {
+    @apply grid min-h-0 flex-1 content-start gap-3 overflow-y-auto p-4;
+    overscroll-behavior: contain;
+  }
   .sheet-footer {
     @apply flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 py-3;
     border-block-start: 1px solid var(--border-hairline);
@@ -54,13 +82,20 @@
     background: var(--bg-canvas);
     box-shadow: none;
   }
-  :root[data-surface="phone"] .dialog.sheet[data-phone-form="page"] > .dialog-heading[data-actions] > h2 {
+  :root[data-surface="phone"]
+    .dialog.sheet[data-phone-form="page"]
+    > .dialog-heading[data-actions]
+    > h2 {
     text-align: start;
   }
   :root[data-surface="phone"] .dialog.sheet:is([data-starting-style], [data-ending-style]) {
     translate: 0 2rem;
   }
-  :root[data-surface="phone"] .dialog.sheet:is([data-size="full"], [data-phone-form="page"]):is([data-starting-style], [data-ending-style]) {
+  :root[data-surface="phone"]
+    .dialog.sheet:is([data-size="full"], [data-phone-form="page"]):is(
+      [data-starting-style],
+      [data-ending-style]
+    ) {
     translate: none;
   }
   :root[data-surface="phone"] .sheet-body {
@@ -77,7 +112,12 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .dialog.sheet, .sheet-backdrop { transition: none; }
-    :root[data-surface="phone"] .dialog.sheet { translate: none; }
+    .dialog.sheet,
+    .sheet-backdrop {
+      transition: none;
+    }
+    :root[data-surface="phone"] .dialog.sheet {
+      translate: none;
+    }
   }
 }

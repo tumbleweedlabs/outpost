@@ -7,13 +7,21 @@ import { expectAppearanceInPage, setAppearanceInPage } from './surface-helpers';
 test.describe('Pinned Notes view', () => {
   test.use({ driveSeed: admin });
 
-  test('shows Pinned in the App Drawer with live count badge, empty state, unpinning, and floating pins in folders', async ({ page, context, origin, dataDir }) => {
+  test('shows Pinned in the App Drawer with live count badge, empty state, unpinning, and floating pins in folders', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     const notesRoot = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
     await mkdir(join(notesRoot, 'Work'), { recursive: true });
     await writeFile(join(notesRoot, 'Top.md'), '# Top\n\nRoot note body.\n');
     await writeFile(join(notesRoot, 'Work', 'Alpha.md'), '# Alpha\n\nAlpha note preview.\n');
     await writeFile(join(notesRoot, 'Work', 'Zulu.md'), '# Zulu\n\nZulu note preview.\n');
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -24,7 +32,9 @@ test.describe('Pinned Notes view', () => {
     const heading = page.getByTestId('notes-list-pane').getByRole('heading', { level: 2 });
 
     // Recent sits right under All notes, followed by Pinned and Scratchpad; Today is gone.
-    const topNavButtons = tree.locator('> ul.notes-tree > li button.notes-folder-button > span:not(.notes-count)');
+    const topNavButtons = tree.locator(
+      '> ul.notes-tree > li button.notes-folder-button > span:not(.notes-count)',
+    );
     await expect(topNavButtons).toHaveText(['All notes', 'Recent', 'Pinned', 'Scratchpad']);
     await expect(tree.getByRole('button', { name: /^Today/ })).toHaveCount(0);
 
@@ -34,7 +44,9 @@ test.describe('Pinned Notes view', () => {
     await pinnedNav.click();
     await expect(heading).toHaveText('Pinned');
     await expect(pinnedNav).toHaveAttribute('aria-current', 'true');
-    await expect(tree.locator('[data-folder-id] .notes-folder-button[aria-current="true"]')).toHaveCount(0);
+    await expect(
+      tree.locator('[data-folder-id] .notes-folder-button[aria-current="true"]'),
+    ).toHaveCount(0);
     await expect.poll(() => new URL(page.url()).searchParams.get('in')).toBe('pinned');
     await expect(page.getByTestId('notes-pinned-empty')).toBeVisible();
     await expect(page.getByTestId('notes-pinned-empty')).toContainText('No pinned notes');
@@ -63,7 +75,9 @@ test.describe('Pinned Notes view', () => {
     await expect(page.getByTestId('notes-list-pane').locator('.notes-list-count')).toHaveText('2');
     await expect(list.locator('#notes-group-pinned')).toHaveCount(0);
     await expect(list.locator('.notes-list-title')).toHaveText(['Top', 'Zulu']);
-    await expect(list.getByRole('listitem').filter({ hasText: 'Zulu' }).locator('.notes-list-folder')).toHaveText('Work');
+    await expect(
+      list.getByRole('listitem').filter({ hasText: 'Zulu' }).locator('.notes-list-folder'),
+    ).toHaveText('Work');
 
     // Opening a note from Pinned keeps in=pinned across reload and highlights no folder row.
     await list.getByRole('link', { name: /^Zulu/ }).click();
@@ -72,7 +86,9 @@ test.describe('Pinned Notes view', () => {
     await page.reload();
     await expect(heading).toHaveText('Pinned');
     await expect(pinnedNav).toHaveAttribute('aria-current', 'true');
-    await expect(tree.locator('[data-folder-id] .notes-folder-button[aria-current="true"]')).toHaveCount(0);
+    await expect(
+      tree.locator('[data-folder-id] .notes-folder-button[aria-current="true"]'),
+    ).toHaveCount(0);
 
     // Creating a new note while in Pinned creates it in the root Notes folder (never parent_id=pinned).
     await page.getByRole('button', { name: 'New note', exact: true }).click();
@@ -131,19 +147,44 @@ async function seedRecentNotesFixture(
   }
   // 2 unpinned notes strictly newer than every pinned note.
   seeded.push(
-    { title: 'Newest Unpinned', relPath: 'Newest Unpinned.md', mtimeMs: baseMs + 120 * 60_000, pinned: false },
-    { title: 'Second Newest Unpinned', relPath: 'Projects/Second Newest Unpinned.md', mtimeMs: baseMs + 110 * 60_000, pinned: false },
+    {
+      title: 'Newest Unpinned',
+      relPath: 'Newest Unpinned.md',
+      mtimeMs: baseMs + 120 * 60_000,
+      pinned: false,
+    },
+    {
+      title: 'Second Newest Unpinned',
+      relPath: 'Projects/Second Newest Unpinned.md',
+      mtimeMs: baseMs + 110 * 60_000,
+      pinned: false,
+    },
   );
   // 20 unpinned notes interleaved between pinned notes.
   for (let i = 1; i <= 20; i += 1) {
     const label = String(i).padStart(2, '0');
     const title = `Interleaved ${label}`;
-    seeded.push({ title, relPath: `${title}.md`, mtimeMs: baseMs + i * 60_000 + 30_000, pinned: false });
+    seeded.push({
+      title,
+      relPath: `${title}.md`,
+      mtimeMs: baseMs + i * 60_000 + 30_000,
+      pinned: false,
+    });
   }
   // 2 oldest unpinned notes (land on page 2 alongside Pinned 01 and Pinned 02).
   seeded.push(
-    { title: 'Older Unpinned 01', relPath: 'Older Unpinned 01.md', mtimeMs: baseMs - 60_000, pinned: false },
-    { title: 'Older Unpinned 02', relPath: 'Older Unpinned 02.md', mtimeMs: baseMs - 120_000, pinned: false },
+    {
+      title: 'Older Unpinned 01',
+      relPath: 'Older Unpinned 01.md',
+      mtimeMs: baseMs - 60_000,
+      pinned: false,
+    },
+    {
+      title: 'Older Unpinned 02',
+      relPath: 'Older Unpinned 02.md',
+      mtimeMs: baseMs - 120_000,
+      pinned: false,
+    },
   );
 
   await Promise.all(
@@ -159,13 +200,15 @@ async function seedRecentNotesFixture(
   await post(context, origin, '/drive/rescan');
 
   let allItems: components['schemas']['ListedNote'][] = [];
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/notes`, { params: { limit: '200' } });
-    if (!res.ok()) return 0;
-    const body = (await res.json()) as components['schemas']['NoteList'];
-    allItems = body.items ?? [];
-    return allItems.length;
-  }).toBe(seeded.length);
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/notes`, { params: { limit: '200' } });
+      if (!res.ok()) return 0;
+      const body = (await res.json()) as components['schemas']['NoteList'];
+      allItems = body.items ?? [];
+      return allItems.length;
+    })
+    .toBe(seeded.length);
 
   const pinnedTargets = allItems.filter((item) => item.title.startsWith('Pinned '));
   expect(pinnedTargets).toHaveLength(30);
@@ -180,7 +223,9 @@ async function seedRecentNotesFixture(
   );
 
   const expectedOrder = [...seeded]
-    .sort((a, b) => b.mtimeMs - a.mtimeMs || a.title.toLowerCase().localeCompare(b.title.toLowerCase()))
+    .sort(
+      (a, b) => b.mtimeMs - a.mtimeMs || a.title.toLowerCase().localeCompare(b.title.toLowerCase()),
+    )
     .map((note) => note.title);
   return { expectedOrder };
 }
@@ -219,12 +264,9 @@ test.describe('Recent Notes view', () => {
     const pinnedNav = page.getByTestId('notes-nav-pinned');
 
     // Recent sits directly under All notes with Clock icon, above Pinned and Scratchpad.
-    await expect(tree.locator('> ul.notes-tree > li button.notes-folder-button > span:not(.notes-count)')).toHaveText([
-      'All notes',
-      'Recent',
-      'Pinned',
-      'Scratchpad',
-    ]);
+    await expect(
+      tree.locator('> ul.notes-tree > li button.notes-folder-button > span:not(.notes-count)'),
+    ).toHaveText(['All notes', 'Recent', 'Pinned', 'Scratchpad']);
     await expect(recentNav.locator('svg.lucide-clock')).toHaveCount(1);
     await expect(pinnedNav.locator('.notes-count')).toHaveText('30');
 
@@ -237,7 +279,9 @@ test.describe('Recent Notes view', () => {
     await recentNav.click();
     await expect(heading).toHaveText('Recent');
     await expect(recentNav).toHaveAttribute('aria-current', 'true');
-    await expect(tree.locator('[data-folder-id] .notes-folder-button[aria-current="true"]')).toHaveCount(0);
+    await expect(
+      tree.locator('[data-folder-id] .notes-folder-button[aria-current="true"]'),
+    ).toHaveCount(0);
     await expect.poll(() => new URL(page.url()).searchParams.get('in')).toBe('recent');
     await expect(page.getByTestId('notes-list-pane').locator('.notes-list-count')).toHaveText('54');
     await expect(list.locator('#notes-group-pinned')).toHaveCount(0);
@@ -250,7 +294,10 @@ test.describe('Recent Notes view', () => {
     await expect(list.locator('.notes-list-title').nth(1)).toHaveText('Second Newest Unpinned');
     await expect(list.locator('.notes-list-title').nth(2)).toHaveText('Pinned 30');
     await expect(
-      list.getByRole('listitem').filter({ hasText: 'Second Newest Unpinned' }).locator('.notes-list-folder'),
+      list
+        .getByRole('listitem')
+        .filter({ hasText: 'Second Newest Unpinned' })
+        .locator('.notes-list-folder'),
     ).toHaveText('Projects');
 
     await expect.poll(() => recentRequests.length).toBeGreaterThanOrEqual(1);
@@ -292,19 +339,37 @@ test.describe('Recent Notes view', () => {
         );
         for (const item of batch) if (item.pos > 0) byPos.set(item.pos, item.title);
       };
-      await list.evaluate((el) => { el.scrollTop = 0; });
+      await list.evaluate((el) => {
+        el.scrollTop = 0;
+      });
       await expect(list.locator('li.notes-list-row[aria-posinset="1"]')).toBeAttached();
       await readBatch();
       for (let top = step; top <= maxScroll + step; top += step) {
         const target = Math.min(top, maxScroll);
-        const prevFirst = await list.locator('li.notes-list-row').first().getAttribute('aria-posinset');
-        const prevLast = await list.locator('li.notes-list-row').last().getAttribute('aria-posinset');
-        await list.evaluate((el, y) => { el.scrollTop = y; }, target);
-        await expect.poll(async () => {
-          const curFirst = await list.locator('li.notes-list-row').first().getAttribute('aria-posinset');
-          const curLast = await list.locator('li.notes-list-row').last().getAttribute('aria-posinset');
-          return curFirst !== prevFirst || curLast !== prevLast || curLast === '54';
-        }).toBe(true);
+        const prevFirst = await list
+          .locator('li.notes-list-row')
+          .first()
+          .getAttribute('aria-posinset');
+        const prevLast = await list
+          .locator('li.notes-list-row')
+          .last()
+          .getAttribute('aria-posinset');
+        await list.evaluate((el, y) => {
+          el.scrollTop = y;
+        }, target);
+        await expect
+          .poll(async () => {
+            const curFirst = await list
+              .locator('li.notes-list-row')
+              .first()
+              .getAttribute('aria-posinset');
+            const curLast = await list
+              .locator('li.notes-list-row')
+              .last()
+              .getAttribute('aria-posinset');
+            return curFirst !== prevFirst || curLast !== prevLast || curLast === '54';
+          })
+          .toBe(true);
         await readBatch();
         if (target >= maxScroll) break;
       }
@@ -326,7 +391,9 @@ test.describe('Recent Notes view', () => {
 
     // Opening a note from Recent preserves in=recent across reload, and New note targets root Notes/.
     await list.getByRole('link', { name: /^Second Newest Unpinned/ }).click();
-    await expect(page.getByTestId('note-path')).toHaveText('Notes/Projects/Second Newest Unpinned.md');
+    await expect(page.getByTestId('note-path')).toHaveText(
+      'Notes/Projects/Second Newest Unpinned.md',
+    );
     await expect.poll(() => new URL(page.url()).searchParams.get('in')).toBe('recent');
     await page.reload();
     await expect(heading).toHaveText('Recent');
@@ -337,7 +404,9 @@ test.describe('Recent Notes view', () => {
     await expect.poll(() => new URL(page.url()).searchParams.get('in')).toBe('recent');
     // Return to Second Newest Unpinned so the untouched blank note discards cleanly.
     await list.getByRole('link', { name: /^Second Newest Unpinned/ }).click();
-    await expect(page.getByTestId('note-path')).toHaveText('Notes/Projects/Second Newest Unpinned.md');
+    await expect(page.getByTestId('note-path')).toHaveText(
+      'Notes/Projects/Second Newest Unpinned.md',
+    );
     await expect(page.getByTestId('notes-list-pane').locator('.notes-list-count')).toHaveText('54');
   });
 
@@ -352,19 +421,33 @@ test.describe('Recent Notes view', () => {
     const baseMs = Date.UTC(2026, 5, 1, 12, 0, 0);
     await writeFile(join(notesRoot, 'Older Pinned.md'), '# Older Pinned\n\nPinned body.\n');
     await utimes(join(notesRoot, 'Older Pinned.md'), new Date(baseMs), new Date(baseMs));
-    await writeFile(join(notesRoot, 'Projects', 'Newest Unpinned.md'), '# Newest Unpinned\n\nRecent body.\n');
-    await utimes(join(notesRoot, 'Projects', 'Newest Unpinned.md'), new Date(baseMs + 60_000), new Date(baseMs + 60_000));
+    await writeFile(
+      join(notesRoot, 'Projects', 'Newest Unpinned.md'),
+      '# Newest Unpinned\n\nRecent body.\n',
+    );
+    await utimes(
+      join(notesRoot, 'Projects', 'Newest Unpinned.md'),
+      new Date(baseMs + 60_000),
+      new Date(baseMs + 60_000),
+    );
 
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
     let olderID = '';
-    await expect.poll(async () => {
-      const res = await context.request.get(`${origin}/api/v1/notes`, { params: { limit: '50' } });
-      if (!res.ok()) return '';
-      const body = (await res.json()) as components['schemas']['NoteList'];
-      olderID = (body.items ?? []).find((item) => item.title === 'Older Pinned')?.id ?? '';
-      return olderID;
-    }).toBeTruthy();
+    await expect
+      .poll(async () => {
+        const res = await context.request.get(`${origin}/api/v1/notes`, {
+          params: { limit: '50' },
+        });
+        if (!res.ok()) return '';
+        const body = (await res.json()) as components['schemas']['NoteList'];
+        olderID = (body.items ?? []).find((item) => item.title === 'Older Pinned')?.id ?? '';
+        return olderID;
+      })
+      .toBeTruthy();
     const pinRes = await context.request.put(`${origin}/api/v1/notes/${olderID}/pin`, {
       data: { pinned: true },
       headers: { Origin: origin },
@@ -379,16 +462,19 @@ test.describe('Recent Notes view', () => {
     await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
     await expect(heading).toHaveText('Recent');
     await expect(list.locator('.notes-list-title')).toHaveText(['Newest Unpinned', 'Older Pinned']);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      ),
+    ).toBe(0);
 
     await page.getByRole('button', { name: 'Folders', exact: true }).click();
     const phoneFolders = page.getByRole('navigation', { name: 'Note Folders' });
-    await expect(phoneFolders.locator('> ul.notes-tree > li button.notes-folder-button > span:not(.notes-count)')).toHaveText([
-      'All notes',
-      'Recent',
-      'Pinned',
-      'Scratchpad',
-    ]);
+    await expect(
+      phoneFolders.locator(
+        '> ul.notes-tree > li button.notes-folder-button > span:not(.notes-count)',
+      ),
+    ).toHaveText(['All notes', 'Recent', 'Pinned', 'Scratchpad']);
     await phoneFolders.getByTestId('notes-nav-recent').click();
     await expect(heading).toHaveText('Recent');
     await list.getByRole('link', { name: /^Newest Unpinned/ }).click();
@@ -452,23 +538,40 @@ test.describe('Recent Notes view', () => {
       );
       for (const item of batch) if (item.pos > 0) byPos.set(item.pos, item.title);
     };
-    await list.evaluate((el) => { el.scrollTop = 0; });
+    await list.evaluate((el) => {
+      el.scrollTop = 0;
+    });
     await expect(list.locator('li.notes-list-row[aria-posinset="1"]')).toBeAttached();
     await readBatch();
     for (let top = step; top <= maxScroll + step; top += step) {
       const target = Math.min(top, maxScroll);
-      const prevFirst = await list.locator('li.notes-list-row').first().getAttribute('aria-posinset');
+      const prevFirst = await list
+        .locator('li.notes-list-row')
+        .first()
+        .getAttribute('aria-posinset');
       const prevLast = await list.locator('li.notes-list-row').last().getAttribute('aria-posinset');
-      await list.evaluate((el, y) => { el.scrollTop = y; }, target);
-      await expect.poll(async () => {
-        const curFirst = await list.locator('li.notes-list-row').first().getAttribute('aria-posinset');
-        const curLast = await list.locator('li.notes-list-row').last().getAttribute('aria-posinset');
-        return curFirst !== prevFirst || curLast !== prevLast || curLast === '54';
-      }).toBe(true);
+      await list.evaluate((el, y) => {
+        el.scrollTop = y;
+      }, target);
+      await expect
+        .poll(async () => {
+          const curFirst = await list
+            .locator('li.notes-list-row')
+            .first()
+            .getAttribute('aria-posinset');
+          const curLast = await list
+            .locator('li.notes-list-row')
+            .last()
+            .getAttribute('aria-posinset');
+          return curFirst !== prevFirst || curLast !== prevLast || curLast === '54';
+        })
+        .toBe(true);
       await readBatch();
       if (target >= maxScroll) break;
     }
-    expect([...byPos.entries()].sort((a, b) => a[0] - b[0]).map(([, title]) => title)).toEqual(expectedOrder);
+    expect([...byPos.entries()].sort((a, b) => a[0] - b[0]).map(([, title]) => title)).toEqual(
+      expectedOrder,
+    );
 
     expect(fallbackNoteURLs.length).toBeGreaterThanOrEqual(2);
     for (const url of fallbackNoteURLs) {

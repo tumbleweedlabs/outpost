@@ -35,12 +35,18 @@ describe('link-picker helpers', () => {
       title: '',
       sender: 'billing@example.com',
     };
-    expect(formatDeletedEmailSnapshot(minimalEmail, 'UTC')).toBe('(No subject), billing@example.com');
+    expect(formatDeletedEmailSnapshot(minimalEmail, 'UTC')).toBe(
+      '(No subject), billing@example.com',
+    );
 
     setDateTimePreferences({ dateFormat: 'dmy' });
-    expect(formatDeletedEmailSnapshot(emailLink, 'UTC')).toBe('Re: Invoice from Dana, Dana Whitfield, 3 Dec');
+    expect(formatDeletedEmailSnapshot(emailLink, 'UTC')).toBe(
+      'Re: Invoice from Dana, Dana Whitfield, 3 Dec',
+    );
     setDateTimePreferences({ dateFormat: 'ymd' });
-    expect(formatDeletedEmailSnapshot(emailLink, 'UTC')).toBe('Re: Invoice from Dana, Dana Whitfield, 2026-12-03');
+    expect(formatDeletedEmailSnapshot(emailLink, 'UTC')).toBe(
+      'Re: Invoice from Dana, Dana Whitfield, 2026-12-03',
+    );
   });
 
   it('groups Unified Search results by kind while excluding self and already-linked items', () => {
@@ -190,8 +196,12 @@ describe('link-picker helpers', () => {
     expect(groups.map((g) => g.kind)).toEqual(['note', 'file', 'event', 'email', 'task']);
     // Draft email (drf_1) is excluded; folder in Drive is excluded; self task and linked contact are excluded.
     expect(groups.find((g) => g.kind === 'email')?.items.map((i) => i.targetID)).toEqual(['msg_1']);
-    expect(groups.find((g) => g.kind === 'file')?.items.map((i) => i.targetID)).toEqual(['itm_file_1']);
-    expect(groups.find((g) => g.kind === 'task')?.items.map((i) => i.targetID)).toEqual(['tsk_other']);
+    expect(groups.find((g) => g.kind === 'file')?.items.map((i) => i.targetID)).toEqual([
+      'itm_file_1',
+    ]);
+    expect(groups.find((g) => g.kind === 'task')?.items.map((i) => i.targetID)).toEqual([
+      'tsk_other',
+    ]);
 
     // Event from another year includes the year in the subtitle and honors dateFormat + timezone.
     const otherYearGroups = mapSearchResultsToLinkCandidates(
@@ -219,7 +229,13 @@ describe('link-picker helpers', () => {
   it('filters recent items by active kind, self task, and already-linked keys', () => {
     const recent: RecentItem[] = [
       { kind: 'task', id: 'tsk_self', title: 'Self', taskRef: 'T-01', openedAt: 500 },
-      { kind: 'note', id: 'itm_1', title: 'Launch Plan', subtitle: 'Notes/Launch Plan.md', openedAt: 400 },
+      {
+        kind: 'note',
+        id: 'itm_1',
+        title: 'Launch Plan',
+        subtitle: 'Notes/Launch Plan.md',
+        openedAt: 400,
+      },
       { kind: 'file', id: 'itm_2', title: 'spec.pdf', subtitle: 'Docs/spec.pdf', openedAt: 300 },
       { kind: 'contact', id: 'cnt_1', title: 'Dana', subtitle: 'dana@example.com', openedAt: 200 },
     ];

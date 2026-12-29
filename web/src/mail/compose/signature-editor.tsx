@@ -6,7 +6,12 @@ import { messageFormatting, Toolbar } from './editor';
 
 // The signature box in Settings → Mail: the composer's formatting (bold,
 // lists, links) without images, so a signature looks the same in a message.
-export function SignatureEditor({ initialHTML, onChange, labelledBy, describedBy }: {
+export function SignatureEditor({
+  initialHTML,
+  onChange,
+  labelledBy,
+  describedBy,
+}: {
   initialHTML: string;
   onChange: (html: string) => void;
   labelledBy: string;
@@ -36,7 +41,8 @@ export function SignatureEditor({ initialHTML, onChange, labelledBy, describedBy
         'data-testid': 'identity-signature',
       },
     },
-    onUpdate: ({ editor: current }) => onChangeRef.current(current.isEmpty ? '' : current.getHTML()),
+    onUpdate: ({ editor: current }) =>
+      onChangeRef.current(current.isEmpty ? '' : current.getHTML()),
   });
   useEffect(() => {
     bindEditor(editor);

@@ -47,7 +47,10 @@ function lineNumberAt(source: string, index: number): number {
 }
 
 /** Extracts the balanced parenthesized body starting at `openParenIndex`. */
-function extractParenBody(source: string, openParenIndex: number): { body: string; closeIndex: number } {
+function extractParenBody(
+  source: string,
+  openParenIndex: number,
+): { body: string; closeIndex: number } {
   let depth = 0;
   for (let i = openParenIndex; i < source.length; i += 1) {
     const ch = source[i];
@@ -240,7 +243,9 @@ export function scanCssForUnscopedActivityHas(relPath: string, source: string): 
     const openParenIndex = hasIndex + 4;
     const { body } = extractParenBody(stripped, openParenIndex);
     const args = splitTopLevelCommas(body);
-    const unscopedArgs = args.filter((arg) => !isScopedToVisibleActivity(arg) && !isAllowedShellChromeArg(arg));
+    const unscopedArgs = args.filter(
+      (arg) => !isScopedToVisibleActivity(arg) && !isAllowedShellChromeArg(arg),
+    );
 
     if (unscopedArgs.length > 0) {
       const line = lineNumberAt(stripped, hasIndex);

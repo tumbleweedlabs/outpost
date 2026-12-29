@@ -35,7 +35,13 @@ export function canDismissConfirmDialog(options: {
   isPhone: boolean;
 }): boolean {
   if (options.busy) return false;
-  if (shouldBlockOverlayDismiss({ dirty: options.dirty, reason: options.reason, isPhoneSheet: options.isPhone })) {
+  if (
+    shouldBlockOverlayDismiss({
+      dirty: options.dirty,
+      reason: options.reason,
+      isPhoneSheet: options.isPhone,
+    })
+  ) {
     return false;
   }
   return true;
@@ -91,23 +97,38 @@ export function ConfirmDialog({
   const closeRef = useRef(close);
   closeRef.current = close;
 
-  const { isPhone, setPopupEl, portalRef, portalContainer, effectiveDirty, onPopupKeyDown } = usePhoneOverlay({
-    open: true,
-    dirty: resolveConfirmDirtyState({ busy, typeToConfirm, typed }),
-    history,
-    modalOnly: true,
-    onBack: () => {
-      if (!canDismissConfirmDialog({ busy: busyRef.current, dirty: dirtyRef.current, reason: 'back', isPhone: true })) {
-        return false;
-      }
-      closeRef.current();
-    },
-    onSwipeDismiss: () => {
-      if (canDismissConfirmDialog({ busy: busyRef.current, dirty: dirtyRef.current, reason: 'swipe-down', isPhone: true })) {
+  const { isPhone, setPopupEl, portalRef, portalContainer, effectiveDirty, onPopupKeyDown } =
+    usePhoneOverlay({
+      open: true,
+      dirty: resolveConfirmDirtyState({ busy, typeToConfirm, typed }),
+      history,
+      modalOnly: true,
+      onBack: () => {
+        if (
+          !canDismissConfirmDialog({
+            busy: busyRef.current,
+            dirty: dirtyRef.current,
+            reason: 'back',
+            isPhone: true,
+          })
+        ) {
+          return false;
+        }
         closeRef.current();
-      }
-    },
-  });
+      },
+      onSwipeDismiss: () => {
+        if (
+          canDismissConfirmDialog({
+            busy: busyRef.current,
+            dirty: dirtyRef.current,
+            reason: 'swipe-down',
+            isPhone: true,
+          })
+        ) {
+          closeRef.current();
+        }
+      },
+    });
   dirtyRef.current = effectiveDirty;
 
   const setCombinedPopupRef = useCallback(
@@ -141,58 +162,99 @@ export function ConfirmDialog({
     <AlertDialog.Root
       open={isActivityVisible}
       onOpenChange={(open, details) => {
-        if (!open && canDismissConfirmDialog({ busy, dirty: effectiveDirty, reason: details?.reason, isPhone })) {
+        if (
+          !open &&
+          canDismissConfirmDialog({ busy, dirty: effectiveDirty, reason: details?.reason, isPhone })
+        ) {
           close();
         }
       }}
     >
       {isActivityVisible && (
         <AlertDialog.Portal ref={portalRef} container={portalContainer}>
-        <AlertDialog.Backdrop
-          className="dialog-backdrop"
-          onClick={
-            isPhone
-              ? (event) => {
-                  if (
-                    event.target === event.currentTarget &&
-                    canDismissConfirmDialog({ busy, dirty: effectiveDirty, reason: 'outside-press', isPhone: true })
-                  ) {
-                    close();
+          <AlertDialog.Backdrop
+            className="dialog-backdrop"
+            onClick={
+              isPhone
+                ? (event) => {
+                    if (
+                      event.target === event.currentTarget &&
+                      canDismissConfirmDialog({
+                        busy,
+                        dirty: effectiveDirty,
+                        reason: 'outside-press',
+                        isPhone: true,
+                      })
+                    ) {
+                      close();
+                    }
                   }
-                }
-              : undefined
-          }
-        />
-        <AlertDialog.Popup
-          ref={setCombinedPopupRef}
-          className="dialog confirm-dialog"
-          data-phone-form="sheet"
-          data-testid={testID}
-          initialFocus={typeToConfirm !== undefined ? field : destructive ? cancel : undefined}
-          finalFocus={resolvedFinalFocus}
-          onKeyDown={onPopupKeyDown}
-        >
-          <div className="phone-sheet-handle" aria-hidden="true" data-testid={`${testID}-handle`} />
-          <form className="confirm-dialog-body" onSubmit={(event) => { event.preventDefault(); void confirm(); }}>
-            <AlertDialog.Title className="confirm-dialog-title">{title}</AlertDialog.Title>
-            {message && <AlertDialog.Description className="confirm-dialog-message" render={<div />}>{message}</AlertDialog.Description>}
-            {typeToConfirm !== undefined && (
-              <div className="account-field">
-                <label htmlFor={fieldID}>Type <strong>{typeToConfirm}</strong> to confirm</label>
-                <input ref={field} id={fieldID} value={typed} autoComplete="off" spellCheck={false}
-                  onChange={(event) => setTyped(event.target.value)} />
+                : undefined
+            }
+          />
+          <AlertDialog.Popup
+            ref={setCombinedPopupRef}
+            className="dialog confirm-dialog"
+            data-phone-form="sheet"
+            data-testid={testID}
+            initialFocus={typeToConfirm !== undefined ? field : destructive ? cancel : undefined}
+            finalFocus={resolvedFinalFocus}
+            onKeyDown={onPopupKeyDown}
+          >
+            <div
+              className="phone-sheet-handle"
+              aria-hidden="true"
+              data-testid={`${testID}-handle`}
+            />
+            <form
+              className="confirm-dialog-body"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void confirm();
+              }}
+            >
+              <AlertDialog.Title className="confirm-dialog-title">{title}</AlertDialog.Title>
+              {message && (
+                <AlertDialog.Description className="confirm-dialog-message" render={<div />}>
+                  {message}
+                </AlertDialog.Description>
+              )}
+              {typeToConfirm !== undefined && (
+                <div className="account-field">
+                  <label htmlFor={fieldID}>
+                    Type <strong>{typeToConfirm}</strong> to confirm
+                  </label>
+                  <input
+                    ref={field}
+                    id={fieldID}
+                    value={typed}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(event) => setTyped(event.target.value)}
+                  />
+                </div>
+              )}
+              {shownError && (
+                <p className="inline-error" role="alert">
+                  {shownError}
+                </p>
+              )}
+              <div className="confirm-dialog-actions">
+                <AlertDialog.Close ref={cancel} className="secondary-button" disabled={busy}>
+                  {cancelLabel}
+                </AlertDialog.Close>
+                <button
+                  type="submit"
+                  className="primary-button"
+                  data-tone={destructive ? 'danger' : undefined}
+                  disabled={!matches || busy}
+                  aria-busy={busy || undefined}
+                >
+                  {confirmLabel}
+                </button>
               </div>
-            )}
-            {shownError && <p className="inline-error" role="alert">{shownError}</p>}
-            <div className="confirm-dialog-actions">
-              <AlertDialog.Close ref={cancel} className="secondary-button" disabled={busy}>{cancelLabel}</AlertDialog.Close>
-              <button type="submit" className="primary-button" data-tone={destructive ? 'danger' : undefined}
-                disabled={!matches || busy} aria-busy={busy || undefined}>
-                {confirmLabel}
-              </button>
-            </div>
-          </form>
-        </AlertDialog.Popup>
+            </form>
+          </AlertDialog.Popup>
         </AlertDialog.Portal>
       )}
     </AlertDialog.Root>

@@ -15,7 +15,9 @@ function isConcreteColor(value: string): boolean {
  * probe element. Returns null when CSS custom properties are not resolved
  * (for example, in unit test environments without stylesheets).
  */
-export function resolveFaviconPalette(root: HTMLElement = document.documentElement): BoxedMarkPalette | null {
+export function resolveFaviconPalette(
+  root: HTMLElement = document.documentElement,
+): BoxedMarkPalette | null {
   if (typeof document === 'undefined' || !document.body) return null;
   const probe = document.createElement('span');
   probe.setAttribute('aria-hidden', 'true');
@@ -38,7 +40,12 @@ export function resolveFaviconPalette(root: HTMLElement = document.documentEleme
     const border = computed.borderTopColor;
     const ink = computed.color;
     const accent = computed.outlineColor;
-    if (!isConcreteColor(bg) || !isConcreteColor(border) || !isConcreteColor(ink) || !isConcreteColor(accent)) {
+    if (
+      !isConcreteColor(bg) ||
+      !isConcreteColor(border) ||
+      !isConcreteColor(ink) ||
+      !isConcreteColor(accent)
+    ) {
       return null;
     }
     return { bg, border, ink, accent };

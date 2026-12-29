@@ -193,8 +193,7 @@ export function waitingForDefaultInbox(options: {
   if (!target) return false;
   if (folders.some((f) => f.account_id === target.id && f.role === 'inbox')) return false;
   return (
-    postSyncFoldersPending ||
-    (target.state === 'pending' && !target.last_synced_at && !syncFailed)
+    postSyncFoldersPending || (target.state === 'pending' && !target.last_synced_at && !syncFailed)
   );
 }
 
@@ -222,13 +221,14 @@ export function mailSelectionScopeKey({
   grouping: boolean;
   sort?: 'default' | 'newest';
 }): string {
-  const selectionViewKey = validPickedSelection === null
-    ? 'default'
-    : validPickedSelection.kind === 'scheduled'
-      ? 'scheduled'
-      : validPickedSelection.kind === 'follow_ups'
-        ? 'follow_ups'
-        : `${validPickedSelection.kind}:${validPickedSelection.id}`;
+  const selectionViewKey =
+    validPickedSelection === null
+      ? 'default'
+      : validPickedSelection.kind === 'scheduled'
+        ? 'scheduled'
+        : validPickedSelection.kind === 'follow_ups'
+          ? 'follow_ups'
+          : `${validPickedSelection.kind}:${validPickedSelection.id}`;
   const sortSuffix = sort === 'newest' ? ':newest' : '';
   return searchActive
     ? `search:${filtersOnList ? `${selectionViewKey}:` : ''}${filter.trim()}`
@@ -273,7 +273,9 @@ export function MailUnifiedNav({
   onSelect: (view: UnifiedNavID) => void;
   drop?: UnifiedNavDrop;
 }) {
-  const [dropTarget, setDropTarget] = useState<{ id: UnifiedNavID; state: MailDropState } | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ id: UnifiedNavID; state: MailDropState } | null>(
+    null,
+  );
   const dropDepth = useRef<{ id: UnifiedNavID | ''; depth: number }>({ id: '', depth: 0 });
   const dragging = drop?.dragging ?? false;
 
@@ -308,7 +310,9 @@ export function MailUnifiedNav({
                 className="mail-nav-item"
                 data-unified-view={id}
                 data-drop={dropState}
-                data-follow-up-due={followUpBadge && followUpBadge.kind !== 'none' ? 'true' : undefined}
+                data-follow-up-due={
+                  followUpBadge && followUpBadge.kind !== 'none' ? 'true' : undefined
+                }
                 aria-current={selected === id ? 'page' : undefined}
                 onClick={() => onSelect(id)}
                 onDragEnter={(e) => {
@@ -319,7 +323,9 @@ export function MailUnifiedNav({
                   const d = dropDepth.current;
                   dropDepth.current = { id, depth: d.id === id ? d.depth + 1 : 1 };
                   const state: MailDropState = verdict.status === 'valid' ? 'true' : 'invalid';
-                  setDropTarget((cur) => (cur?.id === id && cur.state === state ? cur : { id, state }));
+                  setDropTarget((cur) =>
+                    cur?.id === id && cur.state === state ? cur : { id, state },
+                  );
                 }}
                 onDragOver={(e) => {
                   if (!drop || !isMailRowsDrag(e)) return;
@@ -330,12 +336,16 @@ export function MailUnifiedNav({
                     return;
                   }
                   e.preventDefault();
-                  e.dataTransfer.dropEffect = verdict.status === 'valid' && verdict.action === 'flag' ? 'copy' : 'move';
+                  e.dataTransfer.dropEffect =
+                    verdict.status === 'valid' && verdict.action === 'flag' ? 'copy' : 'move';
                   const state: MailDropState = verdict.status === 'valid' ? 'true' : 'invalid';
-                  setDropTarget((cur) => (cur?.id === id && cur.state === state ? cur : { id, state }));
+                  setDropTarget((cur) =>
+                    cur?.id === id && cur.state === state ? cur : { id, state },
+                  );
                 }}
                 onDragLeave={(e) => {
-                  if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+                  if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))
+                    return;
                   const d = dropDepth.current;
                   if (d.id === id && d.depth > 1) {
                     d.depth -= 1;

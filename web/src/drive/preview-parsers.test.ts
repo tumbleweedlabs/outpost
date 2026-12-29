@@ -28,7 +28,8 @@ describe('decodeBoundedText', () => {
 
 describe('parseDelimitedTable', () => {
   it('parses RFC 4180 CSV with quotes, escaped quotes, and multiline cells', () => {
-    const csv = '\uFEFFName,Notes,Amount\r\n"Alice, A.","Line 1\n""quoted""",10\r\nBob,Plain,20\r\n';
+    const csv =
+      '\uFEFFName,Notes,Amount\r\n"Alice, A.","Line 1\n""quoted""",10\r\nBob,Plain,20\r\n';
     const table = parseDelimitedTable(csv, ',', 1000, false);
     expect(table.headers).toEqual(['Name', 'Notes', 'Amount']);
     expect(table.rows).toEqual([
@@ -67,22 +68,26 @@ describe('tokenizeSource', () => {
   it('tokenizes HTML tags and attributes safely without executing markup', () => {
     const lines = tokenizeSource('<script type="text/javascript">alert(1)</script>', 'html');
     expect(lines).toHaveLength(1);
-    expect(lines![0]).toEqual(expect.arrayContaining([
-      { kind: 'tag', text: '<script' },
-      { kind: 'attr', text: 'type' },
-      { kind: 'string', text: '"text/javascript"' },
-      { kind: 'tag', text: '</script' },
-    ]));
+    expect(lines![0]).toEqual(
+      expect.arrayContaining([
+        { kind: 'tag', text: '<script' },
+        { kind: 'attr', text: 'type' },
+        { kind: 'string', text: '"text/javascript"' },
+        { kind: 'tag', text: '</script' },
+      ]),
+    );
   });
 
   it('tokenizes JSON keys, strings, booleans, and numbers', () => {
     const lines = tokenizeSource('{"ok": true, "count": 42}', 'json');
-    expect(lines![0]).toEqual(expect.arrayContaining([
-      { kind: 'key', text: '"ok"' },
-      { kind: 'keyword', text: 'true' },
-      { kind: 'key', text: '"count"' },
-      { kind: 'number', text: '42' },
-    ]));
+    expect(lines![0]).toEqual(
+      expect.arrayContaining([
+        { kind: 'key', text: '"ok"' },
+        { kind: 'keyword', text: 'true' },
+        { kind: 'key', text: '"count"' },
+        { kind: 'number', text: '42' },
+      ]),
+    );
   });
 
   it('skips per-line tokenization above the highlight byte cap', () => {

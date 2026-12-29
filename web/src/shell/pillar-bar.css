@@ -14,7 +14,9 @@
     min-inline-size: 0;
     scrollbar-width: none;
   }
-  .pillar-bar::-webkit-scrollbar { display: none; }
+  .pillar-bar::-webkit-scrollbar {
+    display: none;
+  }
 
   .pillar-bar[data-selecting="true"] {
     background: var(--bg-subtle);
@@ -95,12 +97,15 @@
   /* Multi-pane Pillars fill the exact remaining viewport height (even when an
      Admin notice sits above the frame) and sit flush against the sidebar and
      top bar so pane headers align on one continuous ~44px row across columns. */
-  :root:not([data-surface="phone"]) .workspace:has([data-activity-state="visible"] [data-bar-layout="panes"]) {
+  :root:not([data-surface="phone"])
+    .workspace:has([data-activity-state="visible"] [data-bar-layout="panes"]) {
     block-size: 100dvh;
     grid-template-rows: auto minmax(0, 1fr);
   }
 
-  :root:not([data-surface="phone"]) .workspace:has([data-activity-state="visible"] [data-bar-layout="panes"]) .workspace-main {
+  :root:not([data-surface="phone"])
+    .workspace:has([data-activity-state="visible"] [data-bar-layout="panes"])
+    .workspace-main {
     min-block-size: 0;
   }
 
@@ -117,13 +122,19 @@
      - flat: edge-to-edge panes separated by crisp 1px hairlines.
      - hybrid: one inset rounded working sheet framed by recessed chrome with hairline dividers.
      - inset: inset rounded pane cards framed by recessed chrome with subtle card elevation. */
-  :root:is([data-surface="flat"], [data-surface="phone"]) .pillar-frame[data-bar-layout="panes"] > .pillar-panes > :is(.work-surface, .split-pane) {
+  :root:is([data-surface="flat"], [data-surface="phone"])
+    .pillar-frame[data-bar-layout="panes"]
+    > .pillar-panes
+    > :is(.work-surface, .split-pane) {
     margin: 0;
     border-radius: 0;
     box-shadow: none;
   }
 
-  :root[data-surface="hybrid"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > :is(.work-surface, .split-pane) {
+  :root[data-surface="hybrid"]
+    .pillar-frame[data-bar-layout="panes"]
+    > .pillar-panes
+    > :is(.work-surface, .split-pane) {
     margin: 0.75rem;
     border-radius: 0.625rem;
     background: var(--bg-canvas);
@@ -131,7 +142,10 @@
     overflow: clip;
   }
 
-  :root[data-surface="inset"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .work-surface:not(:has(> .split-pane)) {
+  :root[data-surface="inset"]
+    .pillar-frame[data-bar-layout="panes"]
+    > .pillar-panes
+    > .work-surface:not(:has(> .split-pane)) {
     margin: 0.75rem;
     border-radius: 0.625rem;
     background: var(--bg-canvas);
@@ -139,7 +153,10 @@
     overflow: clip;
   }
 
-  :root[data-surface="inset"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .work-surface:has(> .split-pane),
+  :root[data-surface="inset"]
+    .pillar-frame[data-bar-layout="panes"]
+    > .pillar-panes
+    > .work-surface:has(> .split-pane),
   :root[data-surface="inset"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .split-pane {
     margin: 0.75rem;
     border-radius: 0;
@@ -148,45 +165,96 @@
     overflow: visible;
   }
 
-  :root[data-surface="inset"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .work-surface > .split-pane[data-orientation="vertical"]:not([data-resizable="false"]),
-  :root[data-surface="inset"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .split-pane[data-orientation="vertical"]:not([data-resizable="false"]) {
+  :root[data-surface="inset"]
+    .pillar-frame[data-bar-layout="panes"]
+    > .pillar-panes
+    > .work-surface
+    > .split-pane[data-orientation="vertical"]:not([data-resizable="false"]),
+  :root[data-surface="inset"]
+    .pillar-frame[data-bar-layout="panes"]
+    > .pillar-panes
+    > .split-pane[data-orientation="vertical"]:not([data-resizable="false"]) {
     --split-gap: 0.5rem;
     column-gap: var(--split-gap);
   }
 
-  :root[data-surface="inset"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .work-surface > .split-pane[data-orientation="horizontal"]:not([data-resizable="false"]),
-  :root[data-surface="inset"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .split-pane[data-orientation="horizontal"]:not([data-resizable="false"]) {
+  :root[data-surface="inset"]
+    .pillar-frame[data-bar-layout="panes"]
+    > .pillar-panes
+    > .work-surface
+    > .split-pane[data-orientation="horizontal"]:not([data-resizable="false"]),
+  :root[data-surface="inset"]
+    .pillar-frame[data-bar-layout="panes"]
+    > .pillar-panes
+    > .split-pane[data-orientation="horizontal"]:not([data-resizable="false"]) {
     --split-gap: 0.5rem;
     row-gap: var(--split-gap);
   }
 
-  :root[data-surface="inset"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .work-surface > .split-pane > .split-pane-separator,
-  :root[data-surface="inset"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .split-pane > .split-pane-separator {
+  :root[data-surface="inset"]
+    .pillar-frame[data-bar-layout="panes"]
+    > .pillar-panes
+    > .work-surface
+    > .split-pane
+    > .split-pane-separator,
+  :root[data-surface="inset"]
+    .pillar-frame[data-bar-layout="panes"]
+    > .pillar-panes
+    > .split-pane
+    > .split-pane-separator {
     background: transparent;
   }
 
-  :root[data-surface="inset"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .work-surface > .split-pane > .split-pane-panel,
-  :root[data-surface="inset"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .split-pane > .split-pane-panel {
+  :root[data-surface="inset"]
+    .pillar-frame[data-bar-layout="panes"]
+    > .pillar-panes
+    > .work-surface
+    > .split-pane
+    > .split-pane-panel,
+  :root[data-surface="inset"]
+    .pillar-frame[data-bar-layout="panes"]
+    > .pillar-panes
+    > .split-pane
+    > .split-pane-panel {
     border-radius: 0.625rem;
     background: var(--bg-canvas);
     box-shadow: var(--shadow-sheet);
     overflow: clip;
   }
 
-  :root[data-surface="inset"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .work-surface > .pillar-bar[data-overlay="true"] {
+  :root[data-surface="inset"]
+    .pillar-frame[data-bar-layout="panes"]
+    > .pillar-panes
+    > .work-surface
+    > .pillar-bar[data-overlay="true"] {
     border-radius: 0.625rem;
     box-shadow: var(--shadow-sheet);
     border-block-end-color: transparent;
   }
 
   @media (forced-colors: active) {
-    :root[data-surface="hybrid"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .split-pane,
-    :root[data-surface="inset"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .work-surface > .split-pane > .split-pane-panel,
-    :root[data-surface="inset"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .split-pane > .split-pane-panel {
+    :root[data-surface="hybrid"]
+      .pillar-frame[data-bar-layout="panes"]
+      > .pillar-panes
+      > .split-pane,
+    :root[data-surface="inset"]
+      .pillar-frame[data-bar-layout="panes"]
+      > .pillar-panes
+      > .work-surface
+      > .split-pane
+      > .split-pane-panel,
+    :root[data-surface="inset"]
+      .pillar-frame[data-bar-layout="panes"]
+      > .pillar-panes
+      > .split-pane
+      > .split-pane-panel {
       border: 1px solid CanvasText;
     }
 
-    :root[data-surface="inset"] .pillar-frame[data-bar-layout="panes"] > .pillar-panes > .work-surface:has(> .split-pane) {
+    :root[data-surface="inset"]
+      .pillar-frame[data-bar-layout="panes"]
+      > .pillar-panes
+      > .work-surface:has(> .split-pane) {
       border: 0;
     }
   }
@@ -246,7 +314,9 @@
     transition: inset-block-start 200ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  :root[data-surface="phone"] .pillar-frame .pillar-bar[data-selecting="true"]:not([data-overlay="true"]) {
+  :root[data-surface="phone"]
+    .pillar-frame
+    .pillar-bar[data-selecting="true"]:not([data-overlay="true"]) {
     background: var(--bg-subtle);
   }
 

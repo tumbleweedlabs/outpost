@@ -8,7 +8,15 @@ import { APIError } from '../api/result';
  * changed name or cancels an unchanged one. A failed save keeps the editor
  * open with the error under it.
  */
-export function DriveNameEditor({ name = '', initialValue, initialError = '', kind, label, save, cancel }: {
+export function DriveNameEditor({
+  name = '',
+  initialValue,
+  initialError = '',
+  kind,
+  label,
+  save,
+  cancel,
+}: {
   name?: string;
   initialValue?: string;
   initialError?: string;
@@ -49,7 +57,11 @@ export function DriveNameEditor({ name = '', initialValue, initialError = '', ki
     try {
       await save(value);
     } catch (reason) {
-      setError(reason instanceof APIError || reason instanceof Error ? reason.message : 'Could not save the name. Try again.');
+      setError(
+        reason instanceof APIError || reason instanceof Error
+          ? reason.message
+          : 'Could not save the name. Try again.',
+      );
       input.current?.focus();
     } finally {
       pending.current = false;
@@ -71,19 +83,40 @@ export function DriveNameEditor({ name = '', initialValue, initialError = '', ki
     }
   }
 
-  const describedBy = [error && errorID, hidden && errorID + '-hidden'].filter(Boolean).join(' ') || undefined;
+  const describedBy =
+    [error && errorID, hidden && errorID + '-hidden'].filter(Boolean).join(' ') || undefined;
   return (
     <div className="drive-name-editor" data-busy={busy || undefined}>
-      <input ref={input} type="text" aria-label={label} defaultValue={startValue} readOnly={busy} autoComplete="off"
-        spellCheck={false} aria-invalid={error ? true : undefined} aria-describedby={describedBy}
-        onChange={(event) => { setHidden(event.target.value.startsWith('.')); if (error) setError(''); }}
+      <input
+        ref={input}
+        type="text"
+        aria-label={label}
+        defaultValue={startValue}
+        readOnly={busy}
+        autoComplete="off"
+        spellCheck={false}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={describedBy}
+        onChange={(event) => {
+          setHidden(event.target.value.startsWith('.'));
+          if (error) setError('');
+        }}
         onKeyDown={onKeyDown}
         onBlur={() => {
           // An open error keeps the editor until Enter or Escape.
           if (!pending.current && !error) void commit();
-        }} />
-      {error && <p id={errorID} className="drive-name-error" role="alert">{error}</p>}
-      {hidden && !error && <p id={errorID + '-hidden'} className="drive-name-note">This name starts with a dot and will be hidden in Drive.</p>}
+        }}
+      />
+      {error && (
+        <p id={errorID} className="drive-name-error" role="alert">
+          {error}
+        </p>
+      )}
+      {hidden && !error && (
+        <p id={errorID + '-hidden'} className="drive-name-note">
+          This name starts with a dot and will be hidden in Drive.
+        </p>
+      )}
     </div>
   );
 }

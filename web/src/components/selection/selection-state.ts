@@ -34,11 +34,19 @@ export function syncResetKey<TMeta>(
   return state.resetKey === resetKey ? state : createSelectionState<TMeta>(resetKey);
 }
 
-function findByKey<T>(items: readonly T[], key: string, getKey: (item: T) => string): T | undefined {
+function findByKey<T>(
+  items: readonly T[],
+  key: string,
+  getKey: (item: T) => string,
+): T | undefined {
   return items.find((item) => getKey(item) === key);
 }
 
-function indexOfKey<T>(items: readonly T[], key: string | undefined, getKey: (item: T) => string): number {
+function indexOfKey<T>(
+  items: readonly T[],
+  key: string | undefined,
+  getKey: (item: T) => string,
+): number {
   if (key === undefined) return -1;
   return items.findIndex((item) => getKey(item) === key);
 }

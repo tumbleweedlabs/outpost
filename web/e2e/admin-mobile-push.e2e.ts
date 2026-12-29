@@ -17,43 +17,47 @@ async function triggerMobilePushHeartbeat(
   dataDir: string,
 ): Promise<void> {
   let jobID = '';
-  await expect.poll(() => {
-    const db = new DatabaseSync(join(dataDir, 'outpost.db'));
-    try {
-      db.exec('PRAGMA busy_timeout = 5000');
-      const row = db
-        .prepare(
-          `SELECT id FROM jobs WHERE kind = 'maintenance.mobile_push_heartbeat' AND status = 'queued' ORDER BY created_at DESC LIMIT 1`,
-        )
-        .get() as { id: string } | undefined;
-      if (!row?.id) return '';
-      db.prepare(
-        `UPDATE jobs SET status = 'failed', attempts = 0, cleared_at = NULL, last_error = 'e2e heartbeat trigger' WHERE id = ?`,
-      ).run(row.id);
-      jobID = row.id;
-      return row.id;
-    } finally {
-      db.close();
-    }
-  }).not.toBe('');
+  await expect
+    .poll(() => {
+      const db = new DatabaseSync(join(dataDir, 'outpost.db'));
+      try {
+        db.exec('PRAGMA busy_timeout = 5000');
+        const row = db
+          .prepare(
+            `SELECT id FROM jobs WHERE kind = 'maintenance.mobile_push_heartbeat' AND status = 'queued' ORDER BY created_at DESC LIMIT 1`,
+          )
+          .get() as { id: string } | undefined;
+        if (!row?.id) return '';
+        db.prepare(
+          `UPDATE jobs SET status = 'failed', attempts = 0, cleared_at = NULL, last_error = 'e2e heartbeat trigger' WHERE id = ?`,
+        ).run(row.id);
+        jobID = row.id;
+        return row.id;
+      } finally {
+        db.close();
+      }
+    })
+    .not.toBe('');
 
   const retryRes = await context.request.post(`${origin}/api/v1/admin/jobs/${jobID}/retry`, {
     headers: { Origin: origin },
   });
   expect(retryRes.ok(), `retry heartbeat job failed: ${retryRes.status()}`).toBe(true);
 
-  await expect.poll(() => {
-    const db = new DatabaseSync(join(dataDir, 'outpost.db'), { readOnly: true });
-    try {
-      db.exec('PRAGMA busy_timeout = 5000');
-      const row = db
-        .prepare(`SELECT status FROM jobs WHERE id = ?`)
-        .get(jobID) as { status: string } | undefined;
-      return row?.status ?? '';
-    } finally {
-      db.close();
-    }
-  }).toBe('succeeded');
+  await expect
+    .poll(() => {
+      const db = new DatabaseSync(join(dataDir, 'outpost.db'), { readOnly: true });
+      try {
+        db.exec('PRAGMA busy_timeout = 5000');
+        const row = db.prepare(`SELECT status FROM jobs WHERE id = ?`).get(jobID) as
+          | { status: string }
+          | undefined;
+        return row?.status ?? '';
+      } finally {
+        db.close();
+      }
+    })
+    .toBe('succeeded');
 }
 
 async function readMobilePushFeature(context: BrowserContext, origin: string): Promise<boolean> {
@@ -63,7 +67,11 @@ async function readMobilePushFeature(context: BrowserContext, origin: string): P
   return body.features.mobile_push;
 }
 
-async function readGeneralSetting(context: BrowserContext, origin: string, key: string): Promise<unknown> {
+async function readGeneralSetting(
+  context: BrowserContext,
+  origin: string,
+  key: string,
+): Promise<unknown> {
   const res = await context.request.get(`${origin}/api/v1/admin/settings`);
   expect(res.ok()).toBe(true);
   const body = (await res.json()) as { settings?: { key: string; value: unknown }[] };
@@ -91,7 +99,9 @@ test('enrolls with a real loopback Push Relay behind Step-up Re-auth, toggles mo
   const emailInput = section.getByTestId('mobile-push-contact-email-input');
   await expect(emailInput).toHaveValue(admin.email);
   await emailInput.fill('ops@example.test');
-  await expect(section.getByTestId('mobile-push-privacy-notice')).toContainText('Opaque Instance ID');
+  await expect(section.getByTestId('mobile-push-privacy-notice')).toContainText(
+    'Opaque Instance ID',
+  );
 
   // Expire step-up so one-click enrollment prompts for Step-up Re-authentication.
   expireStepUp(dataDir);
@@ -105,7 +115,9 @@ test('enrolls with a real loopback Push Relay behind Step-up Re-auth, toggles mo
 
   await expect(section).toHaveAttribute('data-status', 'enabled');
   await expect(section.getByTestId('mobile-push-status-badge')).toHaveText('Enabled');
-  await expect(section.getByTestId('mobile-push-contact-summary-row')).toContainText('ops@example.test');
+  await expect(section.getByTestId('mobile-push-contact-summary-row')).toContainText(
+    'ops@example.test',
+  );
   await expect(section.getByTestId('mobile-push-enable-button')).toHaveCount(0);
 
   const mobileSwitch = section.getByTestId('mobile-push-switch');
@@ -130,7 +142,9 @@ test('enrolls with a real loopback Push Relay behind Step-up Re-auth, toggles mo
 
   // One-click "Disable optional external calls" mentions mobile push and disables all four atomically.
   const privacy = page.getByTestId('admin-general-privacy');
-  await expect(privacy.getByTestId('disable-optional-external-calls-row')).toContainText('mobile push');
+  await expect(privacy.getByTestId('disable-optional-external-calls-row')).toContainText(
+    'mobile push',
+  );
   const disableBtn = privacy.getByTestId('disable-optional-external-calls-button');
   await expect(disableBtn).toBeEnabled();
   await disableBtn.click();
@@ -218,7 +232,10 @@ test('surfaces plain-text relay operator notices (dismissible by revision) and n
 
   // Admin Notification Bell surfaces non-dismissible revocation alert (error tone).
   await expect(bell).toHaveAttribute('data-count', '2');
-  await expect(page.getByTestId('notification-bell-indicator')).toHaveAttribute('data-tone', 'error');
+  await expect(page.getByTestId('notification-bell-indicator')).toHaveAttribute(
+    'data-tone',
+    'error',
+  );
   await bell.click();
   const revokedItem = popover.getByTestId('notification-admin-mobile-push-revoked');
   await expect(revokedItem).toBeVisible();
@@ -227,7 +244,9 @@ test('surfaces plain-text relay operator notices (dismissible by revision) and n
 
   // "Dismiss all" clears the dismissible operator notice while leaving revocation active.
   await popover.getByRole('button', { name: 'Dismiss all' }).click();
-  await expect(popover.getByTestId('notification-admin-mobile-push-notice-notice-maint')).toHaveCount(0);
+  await expect(
+    popover.getByTestId('notification-admin-mobile-push-notice-notice-maint'),
+  ).toHaveCount(0);
   await expect(revokedItem).toBeVisible();
   await expect(bell).toHaveAttribute('data-count', '1');
 
@@ -257,7 +276,9 @@ test('surfaces plain-text relay operator notices (dismissible by revision) and n
   await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
   await expect(section).toBeVisible();
   await expect(revokedBanner).toBeVisible();
-  const phoneOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  const phoneOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
   expect(phoneOverflow, 'phone overflow').toBeLessThanOrEqual(1);
 });
 
@@ -288,7 +309,9 @@ test.describe('Config-managed mobile push lock', () => {
     const section = page.getByTestId('admin-mobile-push-section');
     await expect(section).toHaveAttribute('data-status', 'managed_by_config');
     await expect(section.getByTestId('mobile-push-status-badge')).toHaveText('Managed by config');
-    await expect(section.getByTestId('mobile-push-contact-summary-row')).toContainText('cfg@example.test');
+    await expect(section.getByTestId('mobile-push-contact-summary-row')).toContainText(
+      'cfg@example.test',
+    );
     await expect(section.getByTestId('mobile-push-switch')).toHaveCount(0);
     await expect(section.getByTestId('mobile-push-enable-button')).toHaveCount(0);
 

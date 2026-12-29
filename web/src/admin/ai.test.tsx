@@ -43,7 +43,9 @@ import {
 import { ADMIN_AI_STATUS_EVENT, subscribeAdminAIStatus, type AdminAIStatusEvent } from './events';
 
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ to, children }: { to: string; children: React.ReactNode }) => <a href={to}>{children}</a>,
+  Link: ({ to, children }: { to: string; children: React.ReactNode }) => (
+    <a href={to}>{children}</a>
+  ),
   useLocation: () => '/admin/ai',
 }));
 
@@ -57,7 +59,8 @@ const sampleCatalog: CatalogModel[] = [
     filename: 'embeddinggemma-300M-Q8_0.gguf',
     repo: 'ggml-org/embeddinggemma-300M-GGUF',
     commit_sha: 'abc123',
-    download_url: 'https://huggingface.co/ggml-org/embeddinggemma-300M-GGUF/resolve/abc123/embeddinggemma-300M-Q8_0.gguf',
+    download_url:
+      'https://huggingface.co/ggml-org/embeddinggemma-300M-GGUF/resolve/abc123/embeddinggemma-300M-Q8_0.gguf',
     size_bytes: 333447168,
     sha256: 'deadbeef',
     dimensions: 768,
@@ -77,7 +80,8 @@ const sampleCatalog: CatalogModel[] = [
     filename: 'nomic-embed-text-v1.5.Q8_0.gguf',
     repo: 'nomic-ai/nomic-embed-text-v1.5-GGUF',
     commit_sha: 'def456',
-    download_url: 'https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/def456/nomic-embed-text-v1.5.Q8_0.gguf',
+    download_url:
+      'https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/def456/nomic-embed-text-v1.5.Q8_0.gguf',
     size_bytes: 146000000,
     sha256: 'cafebabe',
     dimensions: 768,
@@ -96,7 +100,8 @@ const sampleCatalog: CatalogModel[] = [
     filename: 'bge-small-en-v1.5-q8_0.gguf',
     repo: 'CompendiumLabs/bge-small-en-v1.5-gguf',
     commit_sha: 'ghi789',
-    download_url: 'https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf/resolve/ghi789/bge-small-en-v1.5-q8_0.gguf',
+    download_url:
+      'https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf/resolve/ghi789/bge-small-en-v1.5-q8_0.gguf',
     size_bytes: 36500000,
     sha256: '123456',
     dimensions: 384,
@@ -115,7 +120,8 @@ const sampleCatalog: CatalogModel[] = [
     filename: 'all-MiniLM-L6-v2-Q8_0.gguf',
     repo: 'leliuga/all-MiniLM-L6-v2-GGUF',
     commit_sha: 'jkl012',
-    download_url: 'https://huggingface.co/leliuga/all-MiniLM-L6-v2-GGUF/resolve/jkl012/all-MiniLM-L6-v2-Q8_0.gguf',
+    download_url:
+      'https://huggingface.co/leliuga/all-MiniLM-L6-v2-GGUF/resolve/jkl012/all-MiniLM-L6-v2-Q8_0.gguf',
     size_bytes: 24500000,
     sha256: 'abcdef',
     dimensions: 384,
@@ -315,7 +321,9 @@ describe('AdminAI form states (Off / Built-in / External)', () => {
     expect(html.match(/data-testid="ai-bare-metal-notice"/g)).toHaveLength(1);
 
     // Active file's Remove button is disabled; unused custom file's Remove button is enabled.
-    const activeRemove = html.match(/<button[^>]*data-testid="ai-remove-nomic-embed-text-v1\.5\.Q8_0\.gguf"[^>]*>/);
+    const activeRemove = html.match(
+      /<button[^>]*data-testid="ai-remove-nomic-embed-text-v1\.5\.Q8_0\.gguf"[^>]*>/,
+    );
     const unusedRemove = html.match(/<button[^>]*data-testid="ai-remove-custom-embed\.gguf"[^>]*>/);
     expect(activeRemove?.[0]).toContain('disabled=""');
     expect(unusedRemove?.[0]).not.toContain('disabled=""');
@@ -421,7 +429,11 @@ describe('Managed by config locks', () => {
 
     // Patch builder never includes locked fields.
     const draft = createDraftFromSettings(resource.settings, []);
-    const patch = buildEmbeddingsPatch(resource, { ...draft, url: 'https://other.example/v1', model: 'other' });
+    const patch = buildEmbeddingsPatch(resource, {
+      ...draft,
+      url: 'https://other.example/v1',
+      model: 'other',
+    });
     expect(patch).toEqual({ mode: 'external' });
   });
 
@@ -480,9 +492,12 @@ describe('Managed by config locks', () => {
 
     const draft = createDraftFromSettings(resource.settings, []);
     expect(draft.model).toBe('text-embedding-3-large');
-    expect(effectiveModelForDraft({ ...draft, mode: 'external', url: 'https://api.openai.com/v1' }, resource.settings)).toBe(
-      'text-embedding-3-large',
-    );
+    expect(
+      effectiveModelForDraft(
+        { ...draft, mode: 'external', url: 'https://api.openai.com/v1' },
+        resource.settings,
+      ),
+    ).toBe('text-embedding-3-large');
   });
 });
 
@@ -573,7 +588,12 @@ describe('Model-switch confirmation dialog & logic', () => {
     });
 
     expect(helperStateLabel(resource.status)).toBe('Running');
-    expect(helperStateLabel({ ...resource.status, helper: { ...resource.status.helper, state: 'disabled' } })).toBe('Stopped');
+    expect(
+      helperStateLabel({
+        ...resource.status,
+        helper: { ...resource.status.helper, state: 'disabled' },
+      }),
+    ).toBe('Stopped');
 
     const sameModelNewThreads = { ...createDraftFromSettings(resource.settings, []), threads: 2 };
     expect(needsModelSwitchConfirmation(resource, sameModelNewThreads)).toBe(false);
@@ -599,7 +619,10 @@ describe('Model-switch confirmation dialog & logic', () => {
       }),
     ).toBe(true);
 
-    const switchedBuiltIn = { ...createDraftFromSettings(resource.settings, []), modelFile: 'bge-small-en-v1.5-q8_0.gguf' };
+    const switchedBuiltIn = {
+      ...createDraftFromSettings(resource.settings, []),
+      modelFile: 'bge-small-en-v1.5-q8_0.gguf',
+    };
     expect(needsModelSwitchConfirmation(resource, switchedBuiltIn)).toBe(true);
     expect(buildEmbeddingsPatch(resource, switchedBuiltIn, { confirmModelSwitch: true })).toEqual({
       mode: 'built_in',
@@ -675,11 +698,16 @@ describe('Turn-off confirmation dialog & vector cleanup checkbox', () => {
       },
     });
 
-    const offDraft = { ...createDraftFromSettings(withVectors.settings, []), mode: 'disabled' as const };
+    const offDraft = {
+      ...createDraftFromSettings(withVectors.settings, []),
+      mode: 'disabled' as const,
+    };
     expect(needsTurnOffConfirmation(withVectors, offDraft)).toBe(true);
 
     // Unchecked leaves clear_vectors omitted; checked sends clear_vectors: true.
-    expect(buildEmbeddingsPatch(withVectors, offDraft, { clearVectors: false })).toEqual({ mode: 'disabled' });
+    expect(buildEmbeddingsPatch(withVectors, offDraft, { clearVectors: false })).toEqual({
+      mode: 'disabled',
+    });
     expect(buildEmbeddingsPatch(withVectors, offDraft, { clearVectors: true })).toEqual({
       mode: 'disabled',
       clear_vectors: true,
@@ -688,7 +716,12 @@ describe('Turn-off confirmation dialog & vector cleanup checkbox', () => {
     // No stored vectors -> no turn-off vector dialog needed.
     const withoutVectors = makeResource({
       settings: withVectors.settings,
-      status: { ...withVectors.status, total_chunk_count: 0, total_vector_bytes: 0, active_index: undefined },
+      status: {
+        ...withVectors.status,
+        total_chunk_count: 0,
+        total_vector_bytes: 0,
+        active_index: undefined,
+      },
     });
     expect(needsTurnOffConfirmation(withoutVectors, offDraft)).toBe(false);
 
@@ -766,7 +799,8 @@ describe('External connection test outcomes & public-host privacy notice', () =>
       private_origin: 'http://192.168.1.50:11434',
       private_origin_blocked: true,
       error_code: 'private_origin_blocked',
-      error: 'This private or Docker origin (http://192.168.1.50:11434) is blocked by the outbound policy.',
+      error:
+        'This private or Docker origin (http://192.168.1.50:11434) is blocked by the outbound policy.',
     };
     const html = renderToStaticMarkup(<ExternalTestResultBanner result={blockedResult} />);
     expect(html).toContain('data-testid="ai-private-origin-guidance"');
@@ -1004,9 +1038,13 @@ describe('Live ai.status SSE updates (download progress + cancel & backfill)', (
     expect(html).toContain('<progress');
     expect(html).toContain('data-testid="ai-cancel-download-nomic-embed-text-v1.5-q8"');
     // Outer progress block must not carry role="status" so byte counter ticks don't spam screen readers.
-    expect(html).not.toContain('role="status" data-testid="ai-download-progress-nomic-embed-text-v1.5-q8"');
+    expect(html).not.toContain(
+      'role="status" data-testid="ai-download-progress-nomic-embed-text-v1.5-q8"',
+    );
     // Remove button for the actively downloading file is disabled.
-    const removeBtn = html.match(/<button[^>]*data-testid="ai-remove-nomic-embed-text-v1\.5\.Q8_0\.gguf"[^>]*>/);
+    const removeBtn = html.match(
+      /<button[^>]*data-testid="ai-remove-nomic-embed-text-v1\.5\.Q8_0\.gguf"[^>]*>/,
+    );
     expect(removeBtn?.[0]).toContain('disabled=""');
   });
 

@@ -37,8 +37,10 @@ function useOwnAddresses(userID: string) {
   const identities = useMailIdentities(userID).data;
   return useMemo(() => {
     const own = new Set<string>();
-    for (const account of accounts ?? []) if (account.email) own.add(account.email.trim().toLowerCase());
-    for (const identity of identities ?? []) if (identity.email) own.add(identity.email.trim().toLowerCase());
+    for (const account of accounts ?? [])
+      if (account.email) own.add(account.email.trim().toLowerCase());
+    for (const identity of identities ?? [])
+      if (identity.email) own.add(identity.email.trim().toLowerCase());
     return own;
   }, [accounts, identities]);
 }
@@ -49,7 +51,12 @@ function useOwnAddresses(userID: string) {
  */
 export function SenderAddress({ address }: { address: string }) {
   const at = address.lastIndexOf('@');
-  if (at <= 0) return <span className="mail-sender-address" title={address}>{address}</span>;
+  if (at <= 0)
+    return (
+      <span className="mail-sender-address" title={address}>
+        {address}
+      </span>
+    );
   return (
     <span className="mail-sender-address" title={address}>
       <span className="mail-sender-local">{address.slice(0, at)}</span>
@@ -78,7 +85,11 @@ export function MessageSender({ userID, message }: { userID: string; message: He
           </Fragment>
         ))}
       </span>
-      <time className="mail-header-time" dateTime={when} title={formatFullDate(when, dateTimePrefs)}>
+      <time
+        className="mail-header-time"
+        dateTime={when}
+        title={formatFullDate(when, dateTimePrefs)}
+      >
         {formatShortDate(when, dateTimePrefs)}
       </time>
     </div>
@@ -92,7 +103,9 @@ function SenderName({ userID, person }: { userID: string; person: MailAddress })
   return (
     <>
       <strong className="mail-header-name">
-        <MailPerson userID={userID} person={person}>{formatAddressDisplay(person)}</MailPerson>
+        <MailPerson userID={userID} person={person}>
+          {formatAddressDisplay(person)}
+        </MailPerson>
       </strong>
       {showAddress && name && <SenderAddress address={address} />}
     </>
@@ -105,7 +118,10 @@ function SenderName({ userID, person }: { userID: string; person: MailAddress })
  * User has more than one account in view, the account that received it.
  */
 export function MessageRecipients({
-  userID, message, account, trailing,
+  userID,
+  message,
+  account,
+  trailing,
 }: {
   userID: string;
   message: HeaderMessage;
@@ -127,54 +143,73 @@ export function MessageRecipients({
   const summary = parts.join(' · ') || 'No recipients listed';
   const when = message.sent_at || message.received_at;
   const from = senders(message);
-  const replyTo = (message.reply_to ?? []).filter((person) => !from.some((sender) => sameAddress(sender.address, person.address)));
+  const replyTo = (message.reply_to ?? []).filter(
+    (person) => !from.some((sender) => sameAddress(sender.address, person.address)),
+  );
   const [open, setOpen] = useState(false);
 
   return (
     <MailPersonScope userID={userID} onAdd={() => setOpen(false)}>
-    <div className="mail-header-recipients">
-      <Popover
-        label="Message details"
-        open={open}
-        onOpenChange={setOpen}
-        testID="mail-message-details"
-        className="mail-details-popover"
-        trigger={(
-          <button type="button" className="mail-recipients-trigger" title="Show details">
-            <span className="mail-recipients-text">{summary}</span>
-            <ChevronDown size={13} aria-hidden="true" />
-          </button>
+      <div className="mail-header-recipients">
+        <Popover
+          label="Message details"
+          open={open}
+          onOpenChange={setOpen}
+          testID="mail-message-details"
+          className="mail-details-popover"
+          trigger={
+            <button type="button" className="mail-recipients-trigger" title="Show details">
+              <span className="mail-recipients-text">{summary}</span>
+              <ChevronDown size={13} aria-hidden="true" />
+            </button>
+          }
+        >
+          <dl className="mail-details">
+            <DetailRow userID={userID} label="From" people={from} />
+            <DetailRow userID={userID} label="Reply to" people={replyTo} />
+            <DetailRow userID={userID} label="To" people={message.to} />
+            <DetailRow userID={userID} label="Cc" people={message.cc} />
+            <DetailRow userID={userID} label="Bcc" people={message.bcc} />
+            <dt>Date</dt>
+            <dd>
+              <time dateTime={when}>{formatFullDate(when, dateTimePrefs)}</time>
+            </dd>
+            {account && (
+              <>
+                <dt>Account</dt>
+                <dd>
+                  {account.name}
+                  {account.email && account.email !== account.name ? ` (${account.email})` : ''}
+                </dd>
+              </>
+            )}
+          </dl>
+        </Popover>
+        {account && (
+          <span className="mail-account-pill">
+            <span
+              className="mail-account-dot"
+              style={{ background: account.color }}
+              aria-hidden="true"
+            />
+            <span>{account.name}</span>
+          </span>
         )}
-      >
-        <dl className="mail-details">
-          <DetailRow userID={userID} label="From" people={from} />
-          <DetailRow userID={userID} label="Reply to" people={replyTo} />
-          <DetailRow userID={userID} label="To" people={message.to} />
-          <DetailRow userID={userID} label="Cc" people={message.cc} />
-          <DetailRow userID={userID} label="Bcc" people={message.bcc} />
-          <dt>Date</dt>
-          <dd><time dateTime={when}>{formatFullDate(when, dateTimePrefs)}</time></dd>
-          {account && (
-            <>
-              <dt>Account</dt>
-              <dd>{account.name}{account.email && account.email !== account.name ? ` (${account.email})` : ''}</dd>
-            </>
-          )}
-        </dl>
-      </Popover>
-      {account && (
-        <span className="mail-account-pill">
-          <span className="mail-account-dot" style={{ background: account.color }} aria-hidden="true" />
-          <span>{account.name}</span>
-        </span>
-      )}
-      {trailing}
-    </div>
+        {trailing}
+      </div>
     </MailPersonScope>
   );
 }
 
-function DetailRow({ userID, label, people }: { userID: string; label: string; people?: MailAddress[] | null }) {
+function DetailRow({
+  userID,
+  label,
+  people,
+}: {
+  userID: string;
+  label: string;
+  people?: MailAddress[] | null;
+}) {
   if (!people?.length) return null;
   return (
     <>
@@ -182,7 +217,9 @@ function DetailRow({ userID, label, people }: { userID: string; label: string; p
       <dd>
         <ul className="mail-details-people">
           {people.map((person, index) => (
-            <li key={`${person.address}-${index}`}><MailPerson userID={userID} person={person} /></li>
+            <li key={`${person.address}-${index}`}>
+              <MailPerson userID={userID} person={person} />
+            </li>
           ))}
         </ul>
       </dd>

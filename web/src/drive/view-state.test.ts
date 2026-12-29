@@ -35,12 +35,16 @@ describe('decideRevealStep', () => {
   });
 
   it('waits while a fetch is in flight and the target is not loaded yet', () => {
-    expect(decideRevealStep({ ...base, isFetching: true, hasNextPage: false })).toEqual({ kind: 'wait' });
+    expect(decideRevealStep({ ...base, isFetching: true, hasNextPage: false })).toEqual({
+      kind: 'wait',
+    });
   });
 
   it('fetches the next page when the target is missing and more pages remain', () => {
     expect(decideRevealStep(base)).toEqual({ kind: 'fetch-next' });
-    expect(decideRevealStep({ ...base, cursors: ['cur_1', 'cur_2'] })).toEqual({ kind: 'fetch-next' });
+    expect(decideRevealStep({ ...base, cursors: ['cur_1', 'cur_2'] })).toEqual({
+      kind: 'fetch-next',
+    });
   });
 
   it('gives up cleanly when pages run out or the next-page fetch errors', () => {
@@ -51,7 +55,9 @@ describe('decideRevealStep', () => {
   it('guards against repeated cursors and excessive page counts', () => {
     expect(decideRevealStep({ ...base, cursors: ['cur_1', 'cur_1'] })).toEqual({ kind: 'give-up' });
     expect(decideRevealStep({ ...base, cursors: [undefined] })).toEqual({ kind: 'give-up' });
-    expect(decideRevealStep({ ...base, cursors: ['c1', 'c2', 'c3'], maxPages: 3 })).toEqual({ kind: 'give-up' });
+    expect(decideRevealStep({ ...base, cursors: ['c1', 'c2', 'c3'], maxPages: 3 })).toEqual({
+      kind: 'give-up',
+    });
   });
 });
 
@@ -75,7 +81,10 @@ describe('Drive tag navigation helpers', () => {
 
     // Toggling a second tag builds an OR list and preserves active search query/sort/type.
     expect(
-      driveSidebarTagToggleSearch({ tags: ['finance'], q: 'budget', sort: 'newest', scope: 'folder' }, 'tax'),
+      driveSidebarTagToggleSearch(
+        { tags: ['finance'], q: 'budget', sort: 'newest', scope: 'folder' },
+        'tax',
+      ),
     ).toEqual({
       q: 'budget',
       tags: ['finance', 'tax'],
@@ -91,10 +100,18 @@ describe('Drive tag navigation helpers', () => {
 
   it('derives pane headings for folder, tag-only view, and combined search results', () => {
     expect(drivePaneHeading({ searchActive: false, search: {}, label: 'Reports' })).toBe('Reports');
-    expect(drivePaneHeading({ searchActive: true, search: { tags: ['finance'] }, label: 'All files' })).toBe('Tagged');
     expect(
-      drivePaneHeading({ searchActive: true, search: { tags: ['finance'], q: 'budget' }, label: 'All files' }),
+      drivePaneHeading({ searchActive: true, search: { tags: ['finance'] }, label: 'All files' }),
+    ).toBe('Tagged');
+    expect(
+      drivePaneHeading({
+        searchActive: true,
+        search: { tags: ['finance'], q: 'budget' },
+        label: 'All files',
+      }),
     ).toBe('Search results');
-    expect(drivePaneHeading({ searchActive: true, search: { q: 'budget' }, label: 'All files' })).toBe('Search results');
+    expect(
+      drivePaneHeading({ searchActive: true, search: { q: 'budget' }, label: 'All files' }),
+    ).toBe('Search results');
   });
 });

@@ -53,9 +53,12 @@ const TRIAGE_SHORTCUT_IDS = new Set<ShortcutActionId>([
   'mail.followUp',
 ]);
 
-export function useMailShortcutBindings(shortcuts: Record<string, string> | undefined): ShortcutBindings {
+export function useMailShortcutBindings(
+  shortcuts: Record<string, string> | undefined,
+): ShortcutBindings {
   return useMemo<ShortcutBindings>(
-    () => Object.fromEntries(configuredShortcuts(shortcuts).map(({ id, binding }) => [id, binding])),
+    () =>
+      Object.fromEntries(configuredShortcuts(shortcuts).map(({ id, binding }) => [id, binding])),
     [shortcuts],
   );
 }
@@ -101,7 +104,9 @@ export function useMailKeyboard({
       listHandleRef.current.scrollToRow(id, { focus: true, align: 'auto' });
       return;
     }
-    const rowEl = listPaneRef.current?.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(id)}"]`);
+    const rowEl = listPaneRef.current?.querySelector<HTMLElement>(
+      `[data-row-id="${CSS.escape(id)}"]`,
+    );
     if (!rowEl) return;
     rowEl.querySelector<HTMLElement>('.mail-message-row')?.focus({ preventScroll: true });
     rowEl.scrollIntoView({ block: 'nearest' });
@@ -126,7 +131,10 @@ export function useMailKeyboard({
     if (!isMailListKeyContext(targetEl)) return false;
 
     if (
-      (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') &&
+      (event.key === 'ArrowDown' ||
+        event.key === 'ArrowUp' ||
+        event.key === 'Home' ||
+        event.key === 'End') &&
       !event.altKey &&
       !event.ctrlKey &&
       !event.metaKey
@@ -144,7 +152,10 @@ export function useMailKeyboard({
               ? 0
               : Math.max(
                   0,
-                  Math.min(visibleRows.length - 1, currentIndex + (event.key === 'ArrowDown' ? 1 : -1)),
+                  Math.min(
+                    visibleRows.length - 1,
+                    currentIndex + (event.key === 'ArrowDown' ? 1 : -1),
+                  ),
                 );
       const targetRow = visibleRows[nextIndex];
       if (!targetRow) return 'keep-focus';
@@ -201,7 +212,11 @@ export function useMailKeyboard({
     return false;
   }
 
-  useFixedKeys('Email', (event, { opener }) => handleMailListKey(event, opener, true), listKeyActive);
+  useFixedKeys(
+    'Email',
+    (event, { opener }) => handleMailListKey(event, opener, true),
+    listKeyActive,
+  );
 
   const listKeyHandlerRef = useRef({
     handleMailListKey,
@@ -244,75 +259,109 @@ export function useMailKeyboard({
     [view.shortcuts],
   );
 
-  useShortcuts((action: ShortcutActionId) => {
-    const active = document.activeElement;
-    if (active instanceof Element && active.closest('[data-workbench], .compose-sheet, .mail-composer-mount')) return;
-    if (
-      action === 'mail.trash' &&
-      (!active || active === document.body || active === document.documentElement) &&
-      document.querySelector('.compose-sheet:not([data-view="minimized"])')
-    ) {
-      return;
-    }
-    if (view.followUpsOpen && action !== 'mail.followUp') return;
-    const rows = triage.actionTargets();
-    switch (action) {
-      case 'mail.next': moveOpenRow(1); break;
-      case 'mail.previous': moveOpenRow(-1); break;
-      case 'mail.archive': triage.runAction('archive', rows); break;
-      case 'mail.trash': {
-        if (!searchActive && (view.selectedFolderRole === 'trash' || view.selectedFolderRole === 'spam')) break;
-        const activeFolderRole = activeMessage
-          ? view.folders.find((f) => f.id === activeMessage.folder_id)?.role
-          : undefined;
-        const trashableRows = rows.filter((row) => {
-          const role = row.folderRole ?? (row.id === activeMessage?.id ? activeFolderRole : undefined);
-          return role !== 'trash' && role !== 'spam';
-        });
-        if (trashableRows.length > 0) triage.runAction('trash', trashableRows);
-        break;
+  useShortcuts(
+    (action: ShortcutActionId) => {
+      const active = document.activeElement;
+      if (
+        active instanceof Element &&
+        active.closest('[data-workbench], .compose-sheet, .mail-composer-mount')
+      )
+        return;
+      if (
+        action === 'mail.trash' &&
+        (!active || active === document.body || active === document.documentElement) &&
+        document.querySelector('.compose-sheet:not([data-view="minimized"])')
+      ) {
+        return;
       }
-      case 'mail.flag': triage.runAction(rows.every((row) => row.isFlagged) ? 'unflag' : 'flag', rows); break;
-      case 'mail.toggleRead': {
-        const isOpenSingle =
-          !selecting &&
-          (selectedRows.length === 0 || (selectedRows.length === 1 && selectedRows[0]?.id === selectedSummary?.id));
-        if (isOpenSingle && readingConversation && conversationToggleReadRef.current) conversationToggleReadRef.current();
-        else if (isOpenSingle && (!grouping || searchActive) && activeMessage) reading.handleToggleRead();
-        else triage.runAction(rows.some((row) => !row.isRead) ? 'mark_read' : 'mark_unread', rows);
-        break;
-      }
-      case 'mail.select': {
-        const focusedID = document.activeElement instanceof Element
-          ? document.activeElement.closest<HTMLElement>('[data-row-id]')?.dataset.rowId
-          : undefined;
-        const targetID = focusedID ?? selectedRow?.id ?? rowSelection.anchor;
-        if (targetID && selectableRowsByID.has(targetID)) rowSelection.select(targetID, 'toggle');
-        break;
-      }
-      case 'mail.move': triage.openMovePicker(); break;
-      case 'mail.views': triage.openViewsPicker(rows); break;
-      case 'mail.snooze':
-        if (selecting) bulkSnoozeRef.current?.open();
-        else if (readerSnoozeRef.current && (selectedRows.length === 0 || selectedRows[0]?.id === selectedSummary?.id)) {
-          readerSnoozeRef.current.open();
-        } else if (triage.canSnooze(rows)) {
-          triage.setSnoozeRows(rows);
-        }
-        break;
-      case 'mail.followUp': {
-        if (selecting) break;
-        const targetsOpenReader =
-          selectedSummary !== null &&
-          (selectedRows.length === 0 || (selectedRows.length === 1 && selectedRows[0]?.id === selectedSummary.id));
-        if (targetsOpenReader) {
-          followUpControlRef.current?.open();
+      if (view.followUpsOpen && action !== 'mail.followUp') return;
+      const rows = triage.actionTargets();
+      switch (action) {
+        case 'mail.next':
+          moveOpenRow(1);
+          break;
+        case 'mail.previous':
+          moveOpenRow(-1);
+          break;
+        case 'mail.archive':
+          triage.runAction('archive', rows);
+          break;
+        case 'mail.trash': {
+          if (
+            !searchActive &&
+            (view.selectedFolderRole === 'trash' || view.selectedFolderRole === 'spam')
+          )
+            break;
+          const activeFolderRole = activeMessage
+            ? view.folders.find((f) => f.id === activeMessage.folder_id)?.role
+            : undefined;
+          const trashableRows = rows.filter((row) => {
+            const role =
+              row.folderRole ?? (row.id === activeMessage?.id ? activeFolderRole : undefined);
+            return role !== 'trash' && role !== 'spam';
+          });
+          if (trashableRows.length > 0) triage.runAction('trash', trashableRows);
           break;
         }
-        if (view.followUpsOpen || rows.length !== 1) break;
-        onOpenFollowUpForRow(rows[0]!);
-        break;
+        case 'mail.flag':
+          triage.runAction(rows.every((row) => row.isFlagged) ? 'unflag' : 'flag', rows);
+          break;
+        case 'mail.toggleRead': {
+          const isOpenSingle =
+            !selecting &&
+            (selectedRows.length === 0 ||
+              (selectedRows.length === 1 && selectedRows[0]?.id === selectedSummary?.id));
+          if (isOpenSingle && readingConversation && conversationToggleReadRef.current)
+            conversationToggleReadRef.current();
+          else if (isOpenSingle && (!grouping || searchActive) && activeMessage)
+            reading.handleToggleRead();
+          else
+            triage.runAction(rows.some((row) => !row.isRead) ? 'mark_read' : 'mark_unread', rows);
+          break;
+        }
+        case 'mail.select': {
+          const focusedID =
+            document.activeElement instanceof Element
+              ? document.activeElement.closest<HTMLElement>('[data-row-id]')?.dataset.rowId
+              : undefined;
+          const targetID = focusedID ?? selectedRow?.id ?? rowSelection.anchor;
+          if (targetID && selectableRowsByID.has(targetID)) rowSelection.select(targetID, 'toggle');
+          break;
+        }
+        case 'mail.move':
+          triage.openMovePicker();
+          break;
+        case 'mail.views':
+          triage.openViewsPicker(rows);
+          break;
+        case 'mail.snooze':
+          if (selecting) bulkSnoozeRef.current?.open();
+          else if (
+            readerSnoozeRef.current &&
+            (selectedRows.length === 0 || selectedRows[0]?.id === selectedSummary?.id)
+          ) {
+            readerSnoozeRef.current.open();
+          } else if (triage.canSnooze(rows)) {
+            triage.setSnoozeRows(rows);
+          }
+          break;
+        case 'mail.followUp': {
+          if (selecting) break;
+          const targetsOpenReader =
+            selectedSummary !== null &&
+            (selectedRows.length === 0 ||
+              (selectedRows.length === 1 && selectedRows[0]?.id === selectedSummary.id));
+          if (targetsOpenReader) {
+            followUpControlRef.current?.open();
+            break;
+          }
+          if (view.followUpsOpen || rows.length !== 1) break;
+          onOpenFollowUpForRow(rows[0]!);
+          break;
+        }
       }
-    }
-  }, shortcutsDisabled, emailShortcuts);
+    },
+    shortcutsDisabled,
+    emailShortcuts,
+  );
 }

@@ -1,11 +1,7 @@
 import { queryOptions, useQuery } from '@tanstack/react-query';
 import { apiClient } from '../../api/client';
 import { requireData } from '../../api/result';
-import {
-  getBrowserTimeZone,
-  toDayKey,
-  useDateTimePreferences,
-} from '../../lib/date-time';
+import { getBrowserTimeZone, toDayKey, useDateTimePreferences } from '../../lib/date-time';
 
 export function browserTimezone(): string {
   return getBrowserTimeZone();

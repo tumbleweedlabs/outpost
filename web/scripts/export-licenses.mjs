@@ -54,7 +54,10 @@ export async function exportWebLicenses({
     }
     const suffix = `node_modules/${name}`;
     for (const key of sortedLockKeys) {
-      if ((key === suffix || key.endsWith(`/${suffix}`)) && lockPackages[key]?.version === version) {
+      if (
+        (key === suffix || key.endsWith(`/${suffix}`)) &&
+        lockPackages[key]?.version === version
+      ) {
         const candidate = join(webRoot, key);
         if (existsSync(join(candidate, 'package.json'))) return candidate;
       }
@@ -65,7 +68,9 @@ export async function exportWebLicenses({
   const dependencies = bundled.map((dep) => {
     const pkgDir = findPackageDir(dep.name, dep.version);
     if (!pkgDir) {
-      throw new Error(`Could not locate installed package directory for ${dep.name}@${dep.version} to check for NOTICE files`);
+      throw new Error(
+        `Could not locate installed package directory for ${dep.name}@${dep.version} to check for NOTICE files`,
+      );
     }
     return {
       name: dep.name,
@@ -104,7 +109,8 @@ export async function exportWebLicenses({
       .map((entry) => entry.name)
       .sort(compareASCII);
     for (const name of names) {
-      if (name.startsWith('Liberation') || name === 'LICENSE_LIBERATION' || /quickjs/i.test(name)) continue;
+      if (name.startsWith('Liberation') || name === 'LICENSE_LIBERATION' || /quickjs/i.test(name))
+        continue;
       if (!/^license/i.test(name)) continue;
       resources.push({
         package: pdfPkg.name,

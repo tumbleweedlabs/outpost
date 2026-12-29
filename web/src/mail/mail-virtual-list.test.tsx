@@ -20,7 +20,9 @@ import type { MailViewData } from './use-mail-view-data';
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, className }: { children?: ReactNode; className?: string }) => (
-    <a href="/settings/mail" className={className}>{children}</a>
+    <a href="/settings/mail" className={className}>
+      {children}
+    </a>
   ),
   useNavigate: () => vi.fn(),
 }));
@@ -128,7 +130,12 @@ describe('mail list virtualization model & DOM ceiling', () => {
       makeListRow(2, { receivedAt: '2026-12-24T11:00:00Z' }),
       makeListRow(3, { receivedAt: '2026-12-23T14:00:00Z' }),
     ];
-    const sections = groupMailListRows(rows, { pinnedFirst: true, zone: 'UTC', weekStart: 'sunday', now });
+    const sections = groupMailListRows(rows, {
+      pinnedFirst: true,
+      zone: 'UTC',
+      weekStart: 'sunday',
+      now,
+    });
     const collapsed = new Set(['today']);
     const visible = visibleRowsFromSections(sections, collapsed);
 
@@ -169,9 +176,19 @@ describe('mail list virtualization model & DOM ceiling', () => {
       estimateMailItemHeight(rowItem, 'compact', false),
     );
     expect(
-      estimateMailSearchHitHeight({ hasSnippet: true, hasFolder: true, density: 'comfortable', phone: false }),
+      estimateMailSearchHitHeight({
+        hasSnippet: true,
+        hasFolder: true,
+        density: 'comfortable',
+        phone: false,
+      }),
     ).toBeGreaterThan(
-      estimateMailSearchHitHeight({ hasSnippet: false, hasFolder: false, density: 'compact', phone: false }),
+      estimateMailSearchHitHeight({
+        hasSnippet: false,
+        hasFolder: false,
+        density: 'compact',
+        phone: false,
+      }),
     );
   });
 
@@ -183,7 +200,12 @@ describe('mail list virtualization model & DOM ceiling', () => {
         receivedAt: i < 200 ? '2026-12-24T12:00:00Z' : '2026-12-23T12:00:00Z',
       }),
     );
-    const sections = groupMailListRows(rows, { pinnedFirst: true, zone: 'UTC', weekStart: 'sunday', now });
+    const sections = groupMailListRows(rows, {
+      pinnedFirst: true,
+      zone: 'UTC',
+      weekStart: 'sunday',
+      now,
+    });
     const visible = visibleRowsFromSections(sections, new Set());
     const qc = new QueryClient();
 
@@ -195,7 +217,15 @@ describe('mail list virtualization model & DOM ceiling', () => {
       filtersOnList: false,
       syncPending: false,
       handleSyncAll: vi.fn(),
-      accounts: [{ id: 'acc_1', name: 'Personal', email: 'me@example.test', color: '#3b82f6', has_smtp: true }],
+      accounts: [
+        {
+          id: 'acc_1',
+          name: 'Personal',
+          email: 'me@example.test',
+          color: '#3b82f6',
+          has_smtp: true,
+        },
+      ],
       accountsByID: new Map(),
       foldersByAccount: new Map(),
       canEmptySelectedFolder: false,

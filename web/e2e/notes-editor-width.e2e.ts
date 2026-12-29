@@ -46,7 +46,10 @@ test.describe('Notes editor width preference', () => {
     await mkdir(join(userRoot, 'Documents'), { recursive: true });
     await writeFile(join(userRoot, 'Notes', 'WidthDemo.md'), LONG_BODY);
     await writeFile(join(userRoot, 'Documents', 'Standalone.md'), LONG_BODY);
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     // Use a wide desktop viewport so Standard (~70ch), Wide (~96ch), and Full width are clearly distinct.
@@ -65,13 +68,18 @@ test.describe('Notes editor width preference', () => {
     await expect(styledTable).toBeVisible();
     const standardTableBox = await styledTable.boundingBox();
     expect(standardTableBox).not.toBeNull();
-    expect(standardTableBox!.x + standardTableBox!.width).toBeLessThanOrEqual(standardBox.right + 1);
+    expect(standardTableBox!.x + standardTableBox!.width).toBeLessThanOrEqual(
+      standardBox.right + 1,
+    );
 
     // Switch to Wide from Notes' View Options menu.
     const viewMenuButton = page.getByTestId('notes-view-menu');
     await viewMenuButton.click();
     const widthGroup = page.getByRole('group', { name: 'Editor width' });
-    await expect(widthGroup.getByRole('menuitemradio', { name: 'Standard' })).toHaveAttribute('aria-checked', 'true');
+    await expect(widthGroup.getByRole('menuitemradio', { name: 'Standard' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
     await widthGroup.getByRole('menuitemradio', { name: 'Wide' }).click();
     await expect(editorColumn).toHaveAttribute('data-editor-width', 'wide');
 
@@ -86,10 +94,17 @@ test.describe('Notes editor width preference', () => {
     await page.reload();
     await expect(editorColumn).toHaveAttribute('data-editor-width', 'wide');
     await viewMenuButton.click();
-    await expect(page.getByRole('group', { name: 'Editor width' }).getByRole('menuitemradio', { name: 'Wide' })).toHaveAttribute('aria-checked', 'true');
+    await expect(
+      page
+        .getByRole('group', { name: 'Editor width' })
+        .getByRole('menuitemradio', { name: 'Wide' }),
+    ).toHaveAttribute('aria-checked', 'true');
 
     // Switch to Full width from View Options and verify comfortable gutters on an ultrawide viewport.
-    await page.getByRole('group', { name: 'Editor width' }).getByRole('menuitemradio', { name: 'Full width' }).click();
+    await page
+      .getByRole('group', { name: 'Editor width' })
+      .getByRole('menuitemradio', { name: 'Full width' })
+      .click();
     await expect(editorColumn).toHaveAttribute('data-editor-width', 'full');
 
     const fullBox = await measureColumn(editorColumn);
@@ -113,12 +128,17 @@ test.describe('Notes editor width preference', () => {
     // Full-pane Scratchpad applies the selected width and updates immediately via View Options.
     const tree = page.getByRole('navigation', { name: 'Note Folders' });
     await tree.getByRole('button', { name: 'Scratchpad' }).click();
-    const scratchpadColumn = page.getByTestId('notes-scratchpad-pane').locator('.notes-editor-column');
+    const scratchpadColumn = page
+      .getByTestId('notes-scratchpad-pane')
+      .locator('.notes-editor-column');
     await expect(scratchpadColumn).toBeVisible();
     await expect(scratchpadColumn).toHaveAttribute('data-editor-width', 'full');
 
     await viewMenuButton.click();
-    await page.getByRole('group', { name: 'Editor width' }).getByRole('menuitemradio', { name: 'Wide' }).click();
+    await page
+      .getByRole('group', { name: 'Editor width' })
+      .getByRole('menuitemradio', { name: 'Wide' })
+      .click();
     await expect(scratchpadColumn).toHaveAttribute('data-editor-width', 'wide');
 
     // Standalone Drive Markdown (outside Notes/) also receives notes_editor_width.
@@ -172,7 +192,10 @@ test.describe('Notes editor width preference', () => {
     expect(workbenchWidthAtFull).toBeGreaterThan(200);
 
     await viewMenuButton.click();
-    await page.getByRole('group', { name: 'Editor width' }).getByRole('menuitemradio', { name: 'Standard' }).click();
+    await page
+      .getByRole('group', { name: 'Editor width' })
+      .getByRole('menuitemradio', { name: 'Standard' })
+      .click();
     await expect(editorColumn).toHaveAttribute('data-editor-width', 'standard');
     const workbenchWidthAtStandard = Math.round((await workbenchEditor.boundingBox())?.width ?? 0);
     expect(workbenchWidthAtStandard).toBe(workbenchWidthAtFull);
@@ -189,7 +212,11 @@ test.describe('Notes editor width preference', () => {
       const box = await measureColumn(editorColumn);
       expect(box.width).toBeGreaterThan(300);
       expect(box.docScrollWidth).toBeLessThanOrEqual(box.docClientWidth);
-      mobileBoxes.push({ width: Math.round(box.width), paddingLeft: box.paddingLeft, paddingRight: box.paddingRight });
+      mobileBoxes.push({
+        width: Math.round(box.width),
+        paddingLeft: box.paddingLeft,
+        paddingRight: box.paddingRight,
+      });
     }
     expect(mobileBoxes[1]).toEqual(mobileBoxes[0]);
     expect(mobileBoxes[2]).toEqual(mobileBoxes[0]);
@@ -200,6 +227,8 @@ test.describe('Notes editor width preference', () => {
     await page.getByLabel('Editor width').selectOption('standard');
     await expect(page.locator('#notes-editor-width').getByText('Saved')).toBeVisible();
     await page.goto('/notes');
-    await expect(page.getByTestId('note-editor-pane').locator('.notes-editor-column')).toHaveAttribute('data-editor-width', 'standard');
+    await expect(
+      page.getByTestId('note-editor-pane').locator('.notes-editor-column'),
+    ).toHaveAttribute('data-editor-width', 'standard');
   });
 });

@@ -1,8 +1,5 @@
 import { useMemo, useState } from 'react';
-import {
-  INITIAL_VISIBLE_TAGS,
-  TagBrowser as SharedTagBrowser,
-} from '../components/ui/tag-browser';
+import { INITIAL_VISIBLE_TAGS, TagBrowser as SharedTagBrowser } from '../components/ui/tag-browser';
 import { isIndexing } from './listing';
 import { MAX_DRIVE_SEARCH_TAGS } from './search-query';
 import { useDriveTags } from './tags';
@@ -20,10 +17,7 @@ export function DriveTagBrowser({
 }) {
   const [open, setOpen] = useState(selected.length > 0);
   const tags = useDriveTags(userID, open || selected.length > 0, { sort: 'count' });
-  const items = useMemo(
-    () => tags.data?.pages.flatMap((page) => page.items ?? []),
-    [tags.data],
-  );
+  const items = useMemo(() => tags.data?.pages.flatMap((page) => page.items ?? []), [tags.data]);
   const indexing = isIndexing(tags.error);
 
   return (

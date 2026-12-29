@@ -1,4 +1,8 @@
-import { resolveMaxSecondarySwipeActions, type SwipeActionKind, type SwipeSide } from '@outpost/swipe-math';
+import {
+  resolveMaxSecondarySwipeActions,
+  type SwipeActionKind,
+  type SwipeSide,
+} from '@outpost/swipe-math';
 import {
   Archive,
   Clock,
@@ -310,7 +314,12 @@ export function resolveMailSwipeActionKind({
     return hidden ? 'removing' : 'in-place';
   }
 
-  if (actionKind === 'unflag' && !searchActive && selection?.kind === 'unified' && selection.id === 'flagged') {
+  if (
+    actionKind === 'unflag' &&
+    !searchActive &&
+    selection?.kind === 'unified' &&
+    selection.id === 'flagged'
+  ) {
     return 'removing';
   }
 
@@ -348,10 +357,7 @@ export function mailSwipeActionIcon(actionKind: MailSwipeResolvedKind): ReactNod
   }
 }
 
-export function formatMailSwipeAriaLabel(
-  action: ResolvedMailSwipeAction,
-  subject: string,
-): string {
+export function formatMailSwipeAriaLabel(action: ResolvedMailSwipeAction, subject: string): string {
   const title = subject.trim() || '(No subject)';
   switch (action.actionKind) {
     case 'trash':

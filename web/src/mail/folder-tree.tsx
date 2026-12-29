@@ -40,14 +40,22 @@ const ROLE_LABELS: Record<string, string> = {
 
 export function folderIcon(role?: string) {
   switch (role) {
-    case 'inbox': return Inbox;
-    case 'snoozed': return Clock;
-    case 'drafts': return FileText;
-    case 'sent': return Send;
-    case 'archive': return Archive;
-    case 'trash': return Trash2;
-    case 'spam': return ShieldAlert;
-    default: return Folder;
+    case 'inbox':
+      return Inbox;
+    case 'snoozed':
+      return Clock;
+    case 'drafts':
+      return FileText;
+    case 'sent':
+      return Send;
+    case 'archive':
+      return Archive;
+    case 'trash':
+      return Trash2;
+    case 'spam':
+      return ShieldAlert;
+    default:
+      return Folder;
   }
 }
 
@@ -63,7 +71,10 @@ function roleRank(role?: string): number {
 }
 
 const byName = (a: FolderNode, b: FolderNode) =>
-  a.folder.display_name.localeCompare(b.folder.display_name, undefined, { sensitivity: 'base', numeric: true });
+  a.folder.display_name.localeCompare(b.folder.display_name, undefined, {
+    sensitivity: 'base',
+    numeric: true,
+  });
 
 /**
  * Builds the account's folder tree. Folders with a role are lifted to the
@@ -84,7 +95,9 @@ export function buildFolderTree(folders: MailFolder[]): FolderNode[] {
     list
       .map((n) => ({ ...n, children: prune(n.children).sort(byName) }))
       .filter((n) => n.folder.selectable || n.children.length > 0);
-  return prune(roots).sort((a, b) => roleRank(a.folder.role) - roleRank(b.folder.role) || byName(a, b));
+  return prune(roots).sort(
+    (a, b) => roleRank(a.folder.role) - roleRank(b.folder.role) || byName(a, b),
+  );
 }
 
 /**
@@ -303,7 +316,10 @@ export function MailFolderTree({
   const toggleFolder = (id: string, nextExpanded: boolean) =>
     setToggled((prev) => ({ ...prev, [id]: nextExpanded }));
 
-  function buildFolderMenuTarget(folder: MailFolder, skipFinalFocus: () => void): MailFolderMenuTarget {
+  function buildFolderMenuTarget(
+    folder: MailFolder,
+    skipFinalFocus: () => void,
+  ): MailFolderMenuTarget {
     const takesChecked =
       !!manage &&
       manage.checkedCount > 0 &&
@@ -316,8 +332,11 @@ export function MailFolderTree({
     return {
       folder,
       protected: folderIsProtected(folder, folders),
-      canEmpty: folder.selectable && (folder.role === 'trash' || folder.role === 'spam' || folder.role === 'drafts'),
-      emptyCount: folder.role === 'drafts' ? (manage?.draftsCount ?? folder.total_count) : folder.total_count,
+      canEmpty:
+        folder.selectable &&
+        (folder.role === 'trash' || folder.role === 'spam' || folder.role === 'drafts'),
+      emptyCount:
+        folder.role === 'drafts' ? (manage?.draftsCount ?? folder.total_count) : folder.total_count,
       checkedCount: manage?.checkedCount ?? 0,
       takesChecked,
       onMoveChecked: () => manage?.onMoveChecked(folder),
@@ -348,7 +367,10 @@ export function MailFolderTree({
       const hasChildren = children.length > 0;
       const expanded = isExpanded(folder.id);
       const isSelected = selectedID === folder.id;
-      const count = folder.unread_count > 0 ? <span className="mail-nav-count">{folder.unread_count}</span> : null;
+      const count =
+        folder.unread_count > 0 ? (
+          <span className="mail-nav-count">{folder.unread_count}</span>
+        ) : null;
       const dropState = dropTarget?.id === folder.id ? dropTarget.state : undefined;
       const handleDoubleClick = hasChildren
         ? (event: MouseEvent) => {
@@ -400,9 +422,14 @@ export function MailFolderTree({
                   if (verdict.status === 'noop') return;
                   e.preventDefault();
                   const d = dropDepth.current;
-                  dropDepth.current = { id: folder.id, depth: d.id === folder.id ? d.depth + 1 : 1 };
+                  dropDepth.current = {
+                    id: folder.id,
+                    depth: d.id === folder.id ? d.depth + 1 : 1,
+                  };
                   const state: MailDropState = verdict.status === 'valid' ? 'true' : 'invalid';
-                  setDropTarget((cur) => (cur?.id === folder.id && cur.state === state ? cur : { id: folder.id, state }));
+                  setDropTarget((cur) =>
+                    cur?.id === folder.id && cur.state === state ? cur : { id: folder.id, state },
+                  );
                 }}
                 onDragOver={(e) => {
                   if (!manage || !isMailRowsDrag(e)) return;
@@ -417,10 +444,13 @@ export function MailFolderTree({
                   // onDrop to display the refusal explanation toast.
                   e.dataTransfer.dropEffect = 'move';
                   const state: MailDropState = verdict.status === 'valid' ? 'true' : 'invalid';
-                  setDropTarget((cur) => (cur?.id === folder.id && cur.state === state ? cur : { id: folder.id, state }));
+                  setDropTarget((cur) =>
+                    cur?.id === folder.id && cur.state === state ? cur : { id: folder.id, state },
+                  );
                 }}
                 onDragLeave={(e) => {
-                  if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+                  if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))
+                    return;
                   const d = dropDepth.current;
                   if (d.id === folder.id && d.depth > 1) {
                     d.depth -= 1;
@@ -444,7 +474,10 @@ export function MailFolderTree({
                 {count}
               </button>
             ) : (
-              <span className="mail-nav-item mail-nav-item-static" onDoubleClick={handleDoubleClick}>
+              <span
+                className="mail-nav-item mail-nav-item-static"
+                onDoubleClick={handleDoubleClick}
+              >
                 <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 <span className="mail-nav-label">{label}</span>
               </span>
@@ -490,7 +523,9 @@ export function MailFolderTree({
         suppressTouch={compact}
         ignoreTouchEvents
         focusSelector="button.mail-nav-item"
-        label={(state) => (state ? `Folder actions for ${folderLabel(state.target)}` : 'Folder actions')}
+        label={(state) =>
+          state ? `Folder actions for ${folderLabel(state.target)}` : 'Folder actions'
+        }
         onOpenChange={(open) => {
           if (open) contextSkipFocusRef.current = false;
         }}
@@ -500,12 +535,19 @@ export function MailFolderTree({
             return false;
           }
           if (hasOpenDialog()) return false;
-          const btn = state?.element.querySelector<HTMLElement>('button.mail-nav-item, .mail-folder-disclosure');
+          const btn = state?.element.querySelector<HTMLElement>(
+            'button.mail-nav-item, .mail-folder-disclosure',
+          );
           return btn?.isConnected ? btn : true;
         }}
         resolveTarget={(event) => {
           const target = event.target;
-          const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+          const el =
+            target instanceof Element
+              ? target
+              : target instanceof Node
+                ? target.parentElement
+                : null;
           const row = el?.closest<HTMLElement>('.mail-folder-row[data-folder-id]') ?? null;
           const id = row?.dataset.folderId;
           if (!row || !id) return null;

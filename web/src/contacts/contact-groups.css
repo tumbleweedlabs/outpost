@@ -1,78 +1,80 @@
 @reference "../styles.css";
 
 @layer components.contacts {
-.contact-groups-sidebar {
-  display: grid;
-  gap: 1px;
-  padding-inline-start: .5rem;
-  margin-inline-start: 1rem;
-  margin-block: .125rem .5rem;
-  border-inline-start: 1px solid var(--border-hairline);
-}
-.contacts-nav-add {
-  color: var(--text-muted);
-}
-.contact-imported-categories h3 {
-  margin-block: .5rem .25rem;
-  font-size: .875rem;
-  font-weight: 600;
-}
-.contact-group-chips {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.contact-groups-actions, .contact-group-chips {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: .375rem;
-}
-.contact-card-groups, .contact-group-assignment {
-  display: grid;
-  gap: .375rem;
-  margin-block: .5rem;
-}
-.contact-group-chips li {
-  display: inline-flex;
-  align-items: center;
-  min-width: 0;
-  gap: .25rem;
-  padding-inline: .5rem .25rem;
-  min-block-size: 1.75rem;
-  border: 1px solid var(--border-hairline);
-  border-radius: 1rem;
-  font-size: .8125rem;
-  overflow-wrap: anywhere;
-}
-.contacts-surface .contact-group-chip-remove {
-  display: inline-grid;
-  place-items: center;
-  inline-size: 1.375rem;
-  block-size: 1.375rem;
-  border-radius: 999px;
-  color: var(--text-muted);
-}
-.contacts-surface .contact-group-chip-remove:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-@media (pointer: coarse) {
-  .contacts-surface .contact-group-chip-remove {
-    min-inline-size: 2.75rem;
-    min-block-size: 2.75rem;
+  .contact-groups-sidebar {
+    display: grid;
+    gap: 1px;
+    padding-inline-start: 0.5rem;
+    margin-inline-start: 1rem;
+    margin-block: 0.125rem 0.5rem;
+    border-inline-start: 1px solid var(--border-hairline);
   }
-}
-.contact-group-chips li > span {
-  min-width: 0;
-}
-:root[data-surface="phone"] .contact-groups-sidebar {
-  gap: 0;
-  margin-inline-start: 0.75rem;
-  padding-inline-start: 0.75rem;
-}
-:root[data-surface="phone"] .contact-groups-sidebar .contacts-nav-add {
-  min-block-size: var(--phone-row-min-height);
-  border-block-end: 1px solid var(--border-hairline);
-}
+  .contacts-nav-add {
+    color: var(--text-muted);
+  }
+  .contact-imported-categories h3 {
+    margin-block: 0.5rem 0.25rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+  .contact-group-chips {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .contact-groups-actions,
+  .contact-group-chips {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+  }
+  .contact-card-groups,
+  .contact-group-assignment {
+    display: grid;
+    gap: 0.375rem;
+    margin-block: 0.5rem;
+  }
+  .contact-group-chips li {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    gap: 0.25rem;
+    padding-inline: 0.5rem 0.25rem;
+    min-block-size: 1.75rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 1rem;
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+  }
+  .contacts-surface .contact-group-chip-remove {
+    display: inline-grid;
+    place-items: center;
+    inline-size: 1.375rem;
+    block-size: 1.375rem;
+    border-radius: 999px;
+    color: var(--text-muted);
+  }
+  .contacts-surface .contact-group-chip-remove:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+  @media (pointer: coarse) {
+    .contacts-surface .contact-group-chip-remove {
+      min-inline-size: 2.75rem;
+      min-block-size: 2.75rem;
+    }
+  }
+  .contact-group-chips li > span {
+    min-width: 0;
+  }
+  :root[data-surface="phone"] .contact-groups-sidebar {
+    gap: 0;
+    margin-inline-start: 0.75rem;
+    padding-inline-start: 0.75rem;
+  }
+  :root[data-surface="phone"] .contact-groups-sidebar .contacts-nav-add {
+    min-block-size: var(--phone-row-min-height);
+    border-block-end: 1px solid var(--border-hairline);
+  }
 }

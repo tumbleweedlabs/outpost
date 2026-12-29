@@ -106,7 +106,12 @@ export function resolveInitialEditorPosition({
   if (autoFocusTitle) {
     return { kind: 'title' };
   }
-  if (typeof jumpLine === 'number' && Number.isInteger(jumpLine) && jumpLine >= 1 && jumpLine <= lineCount) {
+  if (
+    typeof jumpLine === 'number' &&
+    Number.isInteger(jumpLine) &&
+    jumpLine >= 1 &&
+    jumpLine <= lineCount
+  ) {
     const pos = clampSelectionOffset(lineFrom(jumpLine), docLength, 0);
     return { kind: 'jump', anchor: pos, head: pos };
   }

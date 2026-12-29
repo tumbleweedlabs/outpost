@@ -6,11 +6,7 @@
  * list previews, NoteEditorPane title sync, Workbench drawer, and resume
  * helpers) never pull CodeMirror into their chunks.
  */
-export {
-  frontmatterRange,
-  leadingHeading,
-  leadingHeadingRange,
-} from './frontmatter';
+export { frontmatterRange, leadingHeading, leadingHeadingRange } from './frontmatter';
 export {
   matchInlineTagAt,
   MAX_TAG_BYTES,
@@ -31,16 +27,8 @@ export {
   type ItemLinkURIParams,
   type ParsedItemLinkURI,
 } from './item-link-uri';
-export {
-  decodeHtmlEntities,
-  parseLinkTitle,
-  unescapeMarkdown,
-} from './markdown-text';
-export {
-  frontmatterEnd,
-  isWikiImageTarget,
-  obsidianSyntax,
-} from './obsidian-syntax';
+export { decodeHtmlEntities, parseLinkTitle, unescapeMarkdown } from './markdown-text';
+export { frontmatterEnd, isWikiImageTarget, obsidianSyntax } from './obsidian-syntax';
 export {
   clampEditorSelection,
   clampSelectionOffset,
@@ -54,11 +42,7 @@ export {
   type ResolvedInitialPosition,
   type ResolveInitialPositionOptions,
 } from './position-math';
-export {
-  notePreviewText,
-  notePreviewTokens,
-  previewTokensToText,
-} from './preview-text';
+export { notePreviewText, notePreviewTokens, previewTokensToText } from './preview-text';
 export {
   threeWayMergeLines,
   type ThreeWayMergeConflict,

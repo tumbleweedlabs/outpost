@@ -1,6 +1,9 @@
 import { completionStatus } from '@codemirror/autocomplete';
 import { isolateHistory } from '@codemirror/commands';
-import { deleteMarkupBackward, insertNewlineContinueMarkupCommand } from '@codemirror/lang-markdown';
+import {
+  deleteMarkupBackward,
+  insertNewlineContinueMarkupCommand,
+} from '@codemirror/lang-markdown';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import {
   EditorSelection,
@@ -52,7 +55,13 @@ interface ListBlockItem extends ParsedListLine {
   newDepth: number;
   moved: boolean;
   /** Continuation non-list lines belonging directly to this item. */
-  continuationLines: { lineNumber: number; from: number; to: number; indentStr: string; indentCols: number }[];
+  continuationLines: {
+    lineNumber: number;
+    from: number;
+    to: number;
+    indentStr: string;
+    indentCols: number;
+  }[];
 }
 
 function countColumns(text: string, tabSize = TAB_STOP): number {
@@ -84,10 +93,10 @@ function isThematicBreak(rest: string): boolean {
 function hasExcludedAncestor(node: SyntaxNode | null): boolean {
   for (let current = node; current; current = current.parent) {
     if (
-      current.name === 'Frontmatter'
-      || current.name === 'FencedCode'
-      || current.name === 'CodeBlock'
-      || current.name === 'ObsidianComment'
+      current.name === 'Frontmatter' ||
+      current.name === 'FencedCode' ||
+      current.name === 'CodeBlock' ||
+      current.name === 'ObsidianComment'
     ) {
       return true;
     }
@@ -97,7 +106,8 @@ function hasExcludedAncestor(node: SyntaxNode | null): boolean {
 
 function isLineInExcludedBlock(state: EditorState, line: Line): boolean {
   if (line.from < frontmatterEnd(state)) return true;
-  const tree = ensureSyntaxTree(state, Math.min(state.doc.length, line.to + 1), 500) ?? syntaxTree(state);
+  const tree =
+    ensureSyntaxTree(state, Math.min(state.doc.length, line.to + 1), 500) ?? syntaxTree(state);
   if (hasExcludedAncestor(tree.resolveInner(line.from, 1))) return true;
   if (line.to > line.from && hasExcludedAncestor(tree.resolveInner(line.to, -1))) return true;
   const nonSpace = line.text.search(/\S/);
@@ -105,7 +115,12 @@ function isLineInExcludedBlock(state: EditorState, line: Line): boolean {
   return false;
 }
 
-function computeContentCol(indentCols: number, markerLength: number, spaceAfter: string, restAfterMarker: string): number {
+function computeContentCol(
+  indentCols: number,
+  markerLength: number,
+  spaceAfter: string,
+  restAfterMarker: string,
+): number {
   const spaceCols = countColumns(spaceAfter);
   if (restAfterMarker.trim().length === 0 || spaceCols === 0 || spaceCols >= 5) {
     return indentCols + markerLength + 1;
@@ -212,16 +227,21 @@ function assignHierarchy(items: ListBlockItem[], useNewIndent: boolean): void {
 }
 
 function currentContentCol(item: ListBlockItem): number {
-  const markerLen = item.kind === 'ordered'
-    ? String(item.newNumber ?? item.number!).length + 1
-    : item.marker.length;
+  const markerLen =
+    item.kind === 'ordered'
+      ? String(item.newNumber ?? item.number!).length + 1
+      : item.marker.length;
   const afterMarker = item.text.slice(
     item.quotePrefix.length + item.indentStr.length + item.marker.length + item.spaceAfter.length,
   );
   return computeContentCol(item.newIndentCols, markerLen, item.spaceAfter, afterMarker);
 }
 
-function isPlainContinuationLine(state: EditorState, line: Line, quotePrefix: string): { indentStr: string; indentCols: number } | null {
+function isPlainContinuationLine(
+  state: EditorState,
+  line: Line,
+  quotePrefix: string,
+): { indentStr: string; indentCols: number } | null {
   if (isLineInExcludedBlock(state, line)) return null;
   const raw = line.text.replace(/\r$/, '');
   const split = splitQuotePrefix(raw);
@@ -435,14 +455,22 @@ function makeExternalParentSentinel(parsed: ParsedListLine): ListBlockItem {
 function collectOrderedRuns(items: ListBlockItem[], useNewParent: boolean): SiblingRun[] {
   const runs: SiblingRun[] = [];
   // Track the currently open run per parent (keyed by parent index or -1 for root).
-  const activeRun = new Map<number, { kind: 'ordered' | 'other'; delimiter?: '.' | ')'; run?: SiblingRun }>();
+  const activeRun = new Map<
+    number,
+    { kind: 'ordered' | 'other'; delimiter?: '.' | ')'; run?: SiblingRun }
+  >();
 
   for (const item of items) {
     const parent = useNewParent ? item.newParent : item.origParent;
     const parentKey = parent ? parent.index : -1;
     if (item.kind === 'ordered' && item.delimiter) {
       const existing = activeRun.get(parentKey);
-      if (existing && existing.kind === 'ordered' && existing.delimiter === item.delimiter && existing.run) {
+      if (
+        existing &&
+        existing.kind === 'ordered' &&
+        existing.delimiter === item.delimiter &&
+        existing.run
+      ) {
         existing.run.items.push(item);
       } else {
         const run: SiblingRun = { parent, delimiter: item.delimiter, items: [item] };
@@ -477,7 +505,11 @@ function findPrecedingSibling(items: ListBlockItem[], item: ListBlockItem): List
   return null;
 }
 
-function lastDirectChildIndent(items: ListBlockItem[], parent: ListBlockItem, beforeIndex: number): number | null {
+function lastDirectChildIndent(
+  items: ListBlockItem[],
+  parent: ListBlockItem,
+  beforeIndex: number,
+): number | null {
   let indent: number | null = null;
   for (let i = parent.index + 1; i < beforeIndex; i++) {
     const item = items[i]!;
@@ -497,9 +529,10 @@ function applyListIndentOrOutdent(
 
   const range = state.selection.main;
   const firstLine = state.doc.lineAt(range.from);
-  const lastPos = !range.empty && range.to > firstLine.to && state.doc.lineAt(range.to).from === range.to
-    ? range.to - 1
-    : range.to;
+  const lastPos =
+    !range.empty && range.to > firstLine.to && state.doc.lineAt(range.to).from === range.to
+      ? range.to - 1
+      : range.to;
   const lastLine = state.doc.lineAt(lastPos);
 
   const block = collectContiguousListBlock(state, firstLine.number, lastLine.number);
@@ -517,22 +550,32 @@ function applyListIndentOrOutdent(
     let targetIndent: number;
     if (prevSibling) {
       const existingChildIndent = lastDirectChildIndent(items, prevSibling, firstTarget.index);
-      targetIndent = existingChildIndent !== null && existingChildIndent >= prevSibling.origContentCol
-        ? existingChildIndent
-        : prevSibling.origContentCol;
+      targetIndent =
+        existingChildIndent !== null && existingChildIndent >= prevSibling.origContentCol
+          ? existingChildIndent
+          : prevSibling.origContentCol;
     } else {
-      const acrossBlank = firstTarget.origParent === null
-        ? findListItemAcrossBlankLines(state, blockStart, firstTarget.origIndentCols, firstTarget.quotePrefix, 'indent')
-        : null;
+      const acrossBlank =
+        firstTarget.origParent === null
+          ? findListItemAcrossBlankLines(
+              state,
+              blockStart,
+              firstTarget.origIndentCols,
+              firstTarget.quotePrefix,
+              'indent',
+            )
+          : null;
       if (!acrossBlank) {
         // No preceding sibling to nest under: consume Tab so it does not turn
         // a top-level or already-nested list item into an indented code block.
         return true;
       }
       externalParent = makeExternalParentSentinel(acrossBlank.parent);
-      targetIndent = acrossBlank.existingChildIndent !== null && acrossBlank.existingChildIndent >= acrossBlank.parent.contentCol
-        ? acrossBlank.existingChildIndent
-        : acrossBlank.parent.contentCol;
+      targetIndent =
+        acrossBlank.existingChildIndent !== null &&
+        acrossBlank.existingChildIndent >= acrossBlank.parent.contentCol
+          ? acrossBlank.existingChildIndent
+          : acrossBlank.parent.contentCol;
     }
     primaryDelta = targetIndent - firstTarget.origIndentCols;
     if (primaryDelta === 0) return true;
@@ -625,9 +668,8 @@ function applyListIndentOrOutdent(
         if (following.origDepth < lastTarget.origDepth) break;
         if (shiftedSet.has(i)) continue;
         if (following.origParent === lastTarget.origParent) {
-          extraShift = following.newIndentCols < minChildIndent
-            ? minChildIndent - following.newIndentCols
-            : 0;
+          extraShift =
+            following.newIndentCols < minChildIndent ? minChildIndent - following.newIndentCols : 0;
         }
         if (extraShift > 0) {
           following.newIndentCols += extraShift;
@@ -648,10 +690,10 @@ function applyListIndentOrOutdent(
   for (const run of newRuns) {
     const affected = run.items.some(
       (item) =>
-        item.moved
-        || item.newParent !== item.origParent
-        || (item.newParent !== null && item.newParent.moved)
-        || (item.origGroupId >= 0 && movedOrigGroups.has(item.origGroupId)),
+        item.moved ||
+        item.newParent !== item.origParent ||
+        (item.newParent !== null && item.newParent.moved) ||
+        (item.origGroupId >= 0 && movedOrigGroups.has(item.origGroupId)),
     );
     if (!affected) continue;
 
@@ -688,7 +730,8 @@ function applyListIndentOrOutdent(
   const changes: ChangeSpec[] = [];
   for (const item of items) {
     const indentChanged = item.newIndentCols !== item.origIndentCols;
-    const numberChanged = item.kind === 'ordered' && item.newNumber !== undefined && item.newNumber !== item.number;
+    const numberChanged =
+      item.kind === 'ordered' && item.newNumber !== undefined && item.newNumber !== item.number;
     const prefixStart = item.from + item.quotePrefix.length;
 
     if (indentChanged && numberChanged && item.numberTo !== undefined) {
@@ -731,17 +774,21 @@ function applyListIndentOrOutdent(
 
   const changeSet = state.changes(changes);
   const mappedSelection = EditorSelection.create(
-    state.selection.ranges.map((r) => EditorSelection.range(changeSet.mapPos(r.anchor, 1), changeSet.mapPos(r.head, 1))),
+    state.selection.ranges.map((r) =>
+      EditorSelection.range(changeSet.mapPos(r.anchor, 1), changeSet.mapPos(r.head, 1)),
+    ),
     state.selection.mainIndex,
   );
 
-  dispatch(state.update({
-    changes: changeSet,
-    selection: mappedSelection,
-    scrollIntoView: true,
-    userEvent: direction === 'indent' ? 'input.indent' : 'delete.dedent',
-    annotations: isolateHistory.of('full'),
-  }));
+  dispatch(
+    state.update({
+      changes: changeSet,
+      selection: mappedSelection,
+      scrollIntoView: true,
+      userEvent: direction === 'indent' ? 'input.indent' : 'delete.dedent',
+      annotations: isolateHistory.of('full'),
+    }),
+  );
   return true;
 }
 
@@ -749,7 +796,8 @@ function applyListIndentOrOutdent(
 export const indentListItem: StateCommand = (target) => applyListIndentOrOutdent(target, 'indent');
 
 /** Outdents list item(s) one nesting level and renumbers remaining nested and sibling ordered items atomically. */
-export const outdentListItem: StateCommand = (target) => applyListIndentOrOutdent(target, 'outdent');
+export const outdentListItem: StateCommand = (target) =>
+  applyListIndentOrOutdent(target, 'outdent');
 
 /**
  * Handles Return on an empty checklist item lacking a trailing space (`- [ ]`,
@@ -788,8 +836,16 @@ function handleEmptyChecklistWithoutTrailingSpace(
         if (sibling.origParent !== parent.origParent) continue;
         if (sibling.kind !== 'ordered' || sibling.delimiter !== parent.delimiter) break;
         expected += 1;
-        if (sibling.number !== expected && sibling.numberFrom !== undefined && sibling.numberTo !== undefined) {
-          changes.push({ from: sibling.numberFrom, to: sibling.numberTo, insert: String(expected) });
+        if (
+          sibling.number !== expected &&
+          sibling.numberFrom !== undefined &&
+          sibling.numberTo !== undefined
+        ) {
+          changes.push({
+            from: sibling.numberFrom,
+            to: sibling.numberTo,
+            insert: String(expected),
+          });
         }
       }
     } else if (parent.kind === 'task') {
@@ -799,22 +855,26 @@ function handleEmptyChecklistWithoutTrailingSpace(
     }
     const insert = `${parentPrefix}${marker}`;
     changes.unshift({ from: line.from, to: line.to, insert });
-    dispatch(originState.update({
-      changes,
-      selection: EditorSelection.cursor(line.from + insert.length),
-      scrollIntoView: true,
-      userEvent: 'input',
-    }));
+    dispatch(
+      originState.update({
+        changes,
+        selection: EditorSelection.cursor(line.from + insert.length),
+        scrollIntoView: true,
+        userEvent: 'input',
+      }),
+    );
     return true;
   }
 
   const clearFrom = line.from + quotePrefix.length;
-  dispatch(originState.update({
-    changes: { from: clearFrom, to: line.to, insert: '' },
-    selection: EditorSelection.cursor(clearFrom),
-    scrollIntoView: true,
-    userEvent: 'input',
-  }));
+  dispatch(
+    originState.update({
+      changes: { from: clearFrom, to: line.to, insert: '' },
+      selection: EditorSelection.cursor(clearFrom),
+      scrollIntoView: true,
+      userEvent: 'input',
+    }),
+  );
   return true;
 }
 
@@ -853,16 +913,20 @@ function runMarkdownCommand(
   let captured: Transaction | null = null;
   const handled = command({
     state: parsedState,
-    dispatch: (tr) => { captured = tr; },
+    dispatch: (tr) => {
+      captured = tr;
+    },
   });
   if (handled && captured) {
     const tx = captured as Transaction;
-    dispatch(originState.update({
-      changes: tx.changes,
-      selection: tx.selection ?? undefined,
-      scrollIntoView: tx.scrollIntoView,
-      userEvent,
-    }));
+    dispatch(
+      originState.update({
+        changes: tx.changes,
+        selection: tx.selection ?? undefined,
+        scrollIntoView: tx.scrollIntoView,
+        userEvent,
+      }),
+    );
   }
   return handled;
 }
@@ -904,21 +968,30 @@ export const markdownReturn: StateCommand = ({ state, dispatch }) => {
     // caret (e.g. `1. |  ` or `- [ ] |  `), clear the trailing spaces too so
     // the cleared line is truly empty.
     const parsed = parseListLine(line);
-    if (parsed && isEmptyListLine(parsed) && pos < line.to && /^[ \t]+$/.test(parsedState.sliceDoc(pos, line.to))) {
+    if (
+      parsed &&
+      isEmptyListLine(parsed) &&
+      pos < line.to &&
+      /^[ \t]+$/.test(parsedState.sliceDoc(pos, line.to))
+    ) {
       const movedState = parsedState.update({ selection: EditorSelection.cursor(line.to) }).state;
       let captured: Transaction | null = null;
       const handled = baseContinueMarkup({
         state: movedState,
-        dispatch: (tr) => { captured = tr; },
+        dispatch: (tr) => {
+          captured = tr;
+        },
       });
       if (handled && captured) {
         const tx = captured as Transaction;
-        dispatch(state.update({
-          changes: tx.changes,
-          selection: tx.selection ?? undefined,
-          scrollIntoView: true,
-          userEvent: 'input',
-        }));
+        dispatch(
+          state.update({
+            changes: tx.changes,
+            selection: tx.selection ?? undefined,
+            scrollIntoView: true,
+            userEvent: 'input',
+          }),
+        );
         return true;
       }
     }
@@ -941,16 +1014,18 @@ const markdownBackspace: StateCommand = ({ state, dispatch }) => {
  * Unified Markdown keymap replacing `@codemirror/lang-markdown`'s default
  * keymap (`addKeymap: false`) across both Raw and Styled editors.
  */
-export const markdownReturnKeymap: Extension = Prec.high(keymap.of([
-  { key: 'Enter', run: markdownReturn },
-  { key: 'Backspace', run: markdownBackspace },
-]));
+export const markdownReturnKeymap: Extension = Prec.high(
+  keymap.of([
+    { key: 'Enter', run: markdownReturn },
+    { key: 'Backspace', run: markdownBackspace },
+  ]),
+);
 
 /**
  * List-aware `Tab` and `Shift+Tab` keymap enabled in Notes, standalone Drive
  * Markdown, and full-pane Scratchpad (omitted from Task dialogs and compact
  * Workbench Scratchpad).
  */
-export const listIndentKeymap: Extension = Prec.high(keymap.of([
-  { key: 'Tab', run: indentListItem, shift: outdentListItem },
-]));
+export const listIndentKeymap: Extension = Prec.high(
+  keymap.of([{ key: 'Tab', run: indentListItem, shift: outdentListItem }]),
+);

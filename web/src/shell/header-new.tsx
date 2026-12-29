@@ -60,11 +60,14 @@ export function HeaderNew({ path, shortcuts }: HeaderSlotProps) {
   const createShortcut = shortcutBinding('shell.create', shortcuts);
   const menuShortcut = shortcutBinding('shell.newMenu', shortcuts);
 
-  const handleSelectItem = useCallback((action: CreateActionDefinition) => {
-    pickedActionRef.current = true;
-    setMenuOpen(false);
-    triggerAction(action);
-  }, [triggerAction]);
+  const handleSelectItem = useCallback(
+    (action: CreateActionDefinition) => {
+      pickedActionRef.current = true;
+      setMenuOpen(false);
+      triggerAction(action);
+    },
+    [triggerAction],
+  );
 
   const finalFocus = useCallback(() => {
     const picked = pickedActionRef.current;
@@ -79,7 +82,11 @@ export function HeaderNew({ path, shortcuts }: HeaderSlotProps) {
   }, [primary, primaryState?.hint]);
 
   const menuPopupProps = useMemo(
-    () => ({ ...shellNavigationProps, 'data-testid': 'header-new-menu', 'data-header-new-menu': '' }),
+    () => ({
+      ...shellNavigationProps,
+      'data-testid': 'header-new-menu',
+      'data-header-new-menu': '',
+    }),
     [],
   );
 
@@ -101,7 +108,9 @@ export function HeaderNew({ path, shortcuts }: HeaderSlotProps) {
         <span className="header-new-menu-item-text">
           <span>{action.label}</span>
           {itemState?.hint && (
-            <span id={hintID} className="header-new-menu-item-hint">{itemState.hint}</span>
+            <span id={hintID} className="header-new-menu-item-hint">
+              {itemState.hint}
+            </span>
           )}
         </span>
         {showCreateShortcut && createShortcut && (
@@ -144,7 +153,12 @@ export function HeaderNew({ path, shortcuts }: HeaderSlotProps) {
             >
               <Plus size={15} strokeWidth={1.75} aria-hidden="true" />
               <span className="header-new-label">New</span>
-              <ChevronDown size={14} strokeWidth={1.75} className="header-new-chevron-icon" aria-hidden="true" />
+              <ChevronDown
+                size={14}
+                strokeWidth={1.75}
+                className="header-new-chevron-icon"
+                aria-hidden="true"
+              />
             </MenuTrigger>
           </Tip>
         }

@@ -21,12 +21,13 @@ function loadNamedExport<TModule extends Record<string, unknown>, TKey extends k
 function lazyApp<
   TModule extends Record<string, unknown>,
   TKey extends keyof TModule,
-  TComponent extends ComponentType<any> = TModule[TKey] extends ComponentType<any> ? TModule[TKey] : never,
->(
-  importer: () => Promise<TModule>,
-  exportName: TKey,
-): TComponent {
-  return lazy(() => loadNamedExport(importer, exportName) as Promise<{ default: TComponent }>) as unknown as TComponent;
+  TComponent extends ComponentType<any> = TModule[TKey] extends ComponentType<any>
+    ? TModule[TKey]
+    : never,
+>(importer: () => Promise<TModule>, exportName: TKey): TComponent {
+  return lazy(
+    () => loadNamedExport(importer, exportName) as Promise<{ default: TComponent }>,
+  ) as unknown as TComponent;
 }
 
 const rawAppImporters = {

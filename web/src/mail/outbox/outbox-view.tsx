@@ -1,4 +1,14 @@
-import { AlertTriangle, CircleAlert, Clock, FileEdit, Loader2, Paperclip, Send, ShieldAlert, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  CircleAlert,
+  Clock,
+  FileEdit,
+  Loader2,
+  Paperclip,
+  Send,
+  ShieldAlert,
+  Trash2,
+} from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { PillarBar } from '../../shell/pillar-frame';
@@ -34,10 +44,16 @@ function stateLine(entry: OutboxEntry): { icon: ReactNode; text: string } {
     };
   }
   if (entry.status === 'failed') {
-    return { icon: <CircleAlert size={14} aria-hidden="true" />, text: `Couldn't send. ${entry.last_error ?? ''}`.trim() };
+    return {
+      icon: <CircleAlert size={14} aria-hidden="true" />,
+      text: `Couldn't send. ${entry.last_error ?? ''}`.trim(),
+    };
   }
   if (entry.status === 'sending') {
-    return { icon: <Loader2 size={14} className="outbox-spin" aria-hidden="true" />, text: 'Sending…' };
+    return {
+      icon: <Loader2 size={14} className="outbox-spin" aria-hidden="true" />,
+      text: 'Sending…',
+    };
   }
   if (entry.last_error) {
     return {
@@ -60,21 +76,28 @@ function PendingApprovalRow({ userID, entry }: { userID: string; entry: OutboxEn
   const firstTime = getFirstTimeRecipients(entry);
   const fromText = formatOutboxAddress(entry.from);
   const replyToText = formatOutboxAddressList(entry.reply_to);
-  const toText = formatOutboxAddressList(entry.to)
-    || ((!entry.cc?.length && !entry.bcc?.length) ? (entry.recipients ?? []).join(', ') : '');
+  const toText =
+    formatOutboxAddressList(entry.to) ||
+    (!entry.cc?.length && !entry.bcc?.length ? (entry.recipients ?? []).join(', ') : '');
   const ccText = formatOutboxAddressList(entry.cc);
   const bccText = formatOutboxAddressList(entry.bcc);
   const bodyPreview = formatOutboxBodyPreview(entry);
   const attachments = entry.attachments ?? [];
 
-  const run = async (which: Exclude<PendingAction, null>, action: () => Promise<unknown>, invalidateDrafts = false) => {
+  const run = async (
+    which: Exclude<PendingAction, null>,
+    action: () => Promise<unknown>,
+    invalidateDrafts = false,
+  ) => {
     setPendingAction(which);
     setError(null);
     try {
       await action();
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: outboxKey(userID) }),
-        ...(invalidateDrafts ? [queryClient.invalidateQueries({ queryKey: ['mail', userID, 'drafts-view'] })] : []),
+        ...(invalidateDrafts
+          ? [queryClient.invalidateQueries({ queryKey: ['mail', userID, 'drafts-view'] })]
+          : []),
       ]);
     } catch (err) {
       const info = describeOutboxError(err);
@@ -88,7 +111,11 @@ function PendingApprovalRow({ userID, entry }: { userID: string; entry: OutboxEn
   };
 
   return (
-    <li className="outbox-row outbox-row-approval" data-status={entry.status} data-testid="mail-outbox-row">
+    <li
+      className="outbox-row outbox-row-approval"
+      data-status={entry.status}
+      data-testid="mail-outbox-row"
+    >
       <div className="outbox-approval-card">
         <div className="outbox-approval-header">
           <span className="outbox-approval-badge" data-testid="mail-outbox-approval-badge">
@@ -110,7 +137,11 @@ function PendingApprovalRow({ userID, entry }: { userID: string; entry: OutboxEn
         <h3 className="outbox-approval-subject">{entry.subject || '(no subject)'}</h3>
 
         {firstTime.hasWarning && (
-          <div className="outbox-warning-banner" role="note" data-testid="mail-outbox-first-time-warning">
+          <div
+            className="outbox-warning-banner"
+            role="note"
+            data-testid="mail-outbox-first-time-warning"
+          >
             <AlertTriangle size={15} strokeWidth={1.75} aria-hidden="true" />
             <div className="outbox-warning-text">
               <strong>
@@ -165,7 +196,8 @@ function PendingApprovalRow({ userID, entry }: { userID: string; entry: OutboxEn
             <pre className="outbox-body-text">{bodyPreview.text}</pre>
           ) : bodyPreview.htmlOnlyFallback ? (
             <p className="outbox-body-empty">
-              Plain-text preview unavailable. Choose Edit as draft to inspect the full message before sending.
+              Plain-text preview unavailable. Choose Edit as draft to inspect the full message
+              before sending.
             </p>
           ) : (
             <p className="outbox-body-empty">(Empty message)</p>
@@ -182,8 +214,13 @@ function PendingApprovalRow({ userID, entry }: { userID: string; entry: OutboxEn
             </div>
             <ul className="outbox-attachment-list">
               {attachments.map((att, index) => (
-                <li key={`${att.filename}-${att.content_type}-${index}`} className="outbox-attachment-chip">
-                  <span className="outbox-attachment-name">{att.filename || 'Unnamed attachment'}</span>
+                <li
+                  key={`${att.filename}-${att.content_type}-${index}`}
+                  className="outbox-attachment-chip"
+                >
+                  <span className="outbox-attachment-name">
+                    {att.filename || 'Unnamed attachment'}
+                  </span>
                   <span className="outbox-attachment-meta">
                     {formatOutboxBytes(att.size_bytes)}
                     {att.content_type ? ` · ${att.content_type}` : ''}
@@ -254,7 +291,9 @@ function OutboxRow({ userID, entry }: { userID: string; entry: OutboxEntry }) {
       await action();
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: outboxKey(userID) }),
-        ...(invalidateDrafts ? [queryClient.invalidateQueries({ queryKey: ['mail', userID, 'drafts-view'] })] : []),
+        ...(invalidateDrafts
+          ? [queryClient.invalidateQueries({ queryKey: ['mail', userID, 'drafts-view'] })]
+          : []),
       ]);
     } catch (err) {
       const info = describeOutboxError(err);
@@ -284,21 +323,41 @@ function OutboxRow({ userID, entry }: { userID: string; entry: OutboxEntry }) {
       {canChange && (
         <div className="outbox-row-actions">
           {entry.status === 'failed' ? (
-            <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(() => retrySend(entry.id))}>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={busy}
+              onClick={() => void run(() => retrySend(entry.id))}
+            >
               Retry
             </button>
           ) : (
-            <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(() => sendNow(entry.id))}>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={busy}
+              onClick={() => void run(() => sendNow(entry.id))}
+            >
               Send now
             </button>
           )}
           {/* Not for an email the mail server already took: it was sent. */}
           {!entry.calendar && !entry.smtp_accepted_at && (
-            <button type="button" className="secondary-button" disabled={busy} onClick={editAsDraft}>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={busy}
+              onClick={editAsDraft}
+            >
               Edit as draft
             </button>
           )}
-          <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(() => discardOutboxEntry(entry.id))}>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={busy}
+            onClick={() => void run(() => discardOutboxEntry(entry.id))}
+          >
             Discard
           </button>
         </div>
@@ -311,7 +370,15 @@ function OutboxRow({ userID, entry }: { userID: string; entry: OutboxEntry }) {
 // leave. Assistant-staged pending_approval messages show full previews and
 // require explicit Approve & Send, Edit as draft, or Discard; failed ones
 // stay here until the User retries, edits or discards them.
-export function OutboxView({ userID, mailboxes, lead }: { userID: string; mailboxes?: ReactNode; lead?: ReactNode }) {
+export function OutboxView({
+  userID,
+  mailboxes,
+  lead,
+}: {
+  userID: string;
+  mailboxes?: ReactNode;
+  lead?: ReactNode;
+}) {
   const entries = useOutbox(userID).data ?? [];
   return (
     <section className="mail-list-pane outbox-pane" aria-label="Outbox" data-testid="mail-outbox">

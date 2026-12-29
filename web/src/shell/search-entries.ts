@@ -10,7 +10,14 @@ import {
 
 export type SearchPillar = 'mail' | 'calendar' | 'contacts' | 'tasks' | 'drive' | 'notes';
 
-export const SEARCH_PILLARS: readonly SearchPillar[] = ['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes'];
+export const SEARCH_PILLARS: readonly SearchPillar[] = [
+  'mail',
+  'calendar',
+  'contacts',
+  'tasks',
+  'drive',
+  'notes',
+];
 
 export const SEARCH_PILLAR_LABELS: Record<SearchPillar, string> = {
   mail: 'Mail',
@@ -138,9 +145,10 @@ export function parseSearchQuery(
     };
   }
   const candidate = term.match(/^(mail|drive|notes|contacts|calendar|tasks):/i)?.[1]?.toLowerCase();
-  const typedPillar = candidate && isSearchPillar(candidate) && searchablePillars.includes(candidate)
-    ? candidate
-    : undefined;
+  const typedPillar =
+    candidate && isSearchPillar(candidate) && searchablePillars.includes(candidate)
+      ? candidate
+      : undefined;
   const q = term.slice(typedPillar ? typedPillar.length + 1 : 0).trim();
   const { operators, allowedPillars, autoScope } = parseQueryOperators(q, searchablePillars, {
     mailAccounts,
@@ -179,7 +187,13 @@ export function shouldQueryPillar(
   pillar: SearchPillar,
   searchablePillars: readonly SearchPillar[],
 ): boolean {
-  if (parsed.commandsOnly || parsed.createMode || parsed.q === '' || !searchablePillars.includes(pillar)) return false;
+  if (
+    parsed.commandsOnly ||
+    parsed.createMode ||
+    parsed.q === '' ||
+    !searchablePillars.includes(pillar)
+  )
+    return false;
   if (parsed.effectiveScope) return parsed.effectiveScope === pillar;
   if (parsed.allowedPillars) return parsed.allowedPillars.includes(pillar);
   return true;
@@ -233,11 +247,13 @@ export function shouldPromoteTasksGroup(
   hasPinnedTaskHit: boolean,
 ): boolean {
   if (hasPinnedTaskHit) return true;
-  return !parsed.commandsOnly
-    && !parsed.createMode
-    && !parsed.typedPillar
-    && !parsed.effectiveScope
-    && isTaskRefQuery(parsed.q);
+  return (
+    !parsed.commandsOnly &&
+    !parsed.createMode &&
+    !parsed.typedPillar &&
+    !parsed.effectiveScope &&
+    isTaskRefQuery(parsed.q)
+  );
 }
 
 /**

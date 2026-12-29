@@ -1,1 +1,5 @@
-export { frontmatterRange, leadingHeading, leadingHeadingRange } from '@outpost/notes-editor-core/text';
+export {
+  frontmatterRange,
+  leadingHeading,
+  leadingHeadingRange,
+} from '@outpost/notes-editor-core/text';

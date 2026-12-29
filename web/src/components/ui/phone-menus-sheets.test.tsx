@@ -1,7 +1,13 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { canDismissConfirmDialog, resolveConfirmDirtyState } from './confirm-dialog';
-import { Menu, MenuItem, MenuTrigger, resolveMenuOpenState, stripFloatingPositionerProps } from './menu';
+import {
+  Menu,
+  MenuItem,
+  MenuTrigger,
+  resolveMenuOpenState,
+  stripFloatingPositionerProps,
+} from './menu';
 
 describe('Menu controlled state and phone sheet positioner helpers', () => {
   it('resolves controlled vs uncontrolled open state cleanly', () => {
@@ -59,7 +65,9 @@ describe('ConfirmDialog dirty-guard and busy dismissal rules', () => {
     // typeToConfirm tracks whether the user has typed into the confirmation input.
     expect(resolveConfirmDirtyState({ busy: false, typeToConfirm: 'work', typed: '' })).toBe(false);
     expect(resolveConfirmDirtyState({ busy: false, typeToConfirm: 'work', typed: 'w' })).toBe(true);
-    expect(resolveConfirmDirtyState({ busy: false, typeToConfirm: 'work', typed: 'work' })).toBe(true);
+    expect(resolveConfirmDirtyState({ busy: false, typeToConfirm: 'work', typed: 'work' })).toBe(
+      true,
+    );
 
     // Plain idle confirmation falls back to automatic input/change detection.
     expect(resolveConfirmDirtyState({ busy: false, typed: '' })).toBeUndefined();
@@ -67,21 +75,50 @@ describe('ConfirmDialog dirty-guard and busy dismissal rules', () => {
 
   it('blocks all dismissal paths while busy, and blocks accidental gestures only on dirty phone sheets', () => {
     // While busy, every dismiss path (outside tap, swipe, Back, Escape, Cancel) is refused.
-    for (const reason of ['outside-press', 'swipe-down', 'back', 'escape-key', 'close-press'] as const) {
-      expect(canDismissConfirmDialog({ busy: true, dirty: true, reason, isPhone: true })).toBe(false);
-      expect(canDismissConfirmDialog({ busy: true, dirty: false, reason, isPhone: false })).toBe(false);
+    for (const reason of [
+      'outside-press',
+      'swipe-down',
+      'back',
+      'escape-key',
+      'close-press',
+    ] as const) {
+      expect(canDismissConfirmDialog({ busy: true, dirty: true, reason, isPhone: true })).toBe(
+        false,
+      );
+      expect(canDismissConfirmDialog({ busy: true, dirty: false, reason, isPhone: false })).toBe(
+        false,
+      );
     }
 
     // Dirty phone confirm sheet (e.g. typed into typeToConfirm) survives outside tap & swipe-down,
     // while explicit Cancel, Escape, and Back still close cleanly.
-    expect(canDismissConfirmDialog({ busy: false, dirty: true, reason: 'outside-press', isPhone: true })).toBe(false);
-    expect(canDismissConfirmDialog({ busy: false, dirty: true, reason: 'swipe-down', isPhone: true })).toBe(false);
-    expect(canDismissConfirmDialog({ busy: false, dirty: true, reason: 'close-press', isPhone: true })).toBe(true);
-    expect(canDismissConfirmDialog({ busy: false, dirty: true, reason: 'escape-key', isPhone: true })).toBe(true);
-    expect(canDismissConfirmDialog({ busy: false, dirty: true, reason: 'back', isPhone: true })).toBe(true);
+    expect(
+      canDismissConfirmDialog({ busy: false, dirty: true, reason: 'outside-press', isPhone: true }),
+    ).toBe(false);
+    expect(
+      canDismissConfirmDialog({ busy: false, dirty: true, reason: 'swipe-down', isPhone: true }),
+    ).toBe(false);
+    expect(
+      canDismissConfirmDialog({ busy: false, dirty: true, reason: 'close-press', isPhone: true }),
+    ).toBe(true);
+    expect(
+      canDismissConfirmDialog({ busy: false, dirty: true, reason: 'escape-key', isPhone: true }),
+    ).toBe(true);
+    expect(
+      canDismissConfirmDialog({ busy: false, dirty: true, reason: 'back', isPhone: true }),
+    ).toBe(true);
 
     // Clean phone confirm sheet dismisses on outside tap and swipe-down.
-    expect(canDismissConfirmDialog({ busy: false, dirty: false, reason: 'outside-press', isPhone: true })).toBe(true);
-    expect(canDismissConfirmDialog({ busy: false, dirty: false, reason: 'swipe-down', isPhone: true })).toBe(true);
+    expect(
+      canDismissConfirmDialog({
+        busy: false,
+        dirty: false,
+        reason: 'outside-press',
+        isPhone: true,
+      }),
+    ).toBe(true);
+    expect(
+      canDismissConfirmDialog({ busy: false, dirty: false, reason: 'swipe-down', isPhone: true }),
+    ).toBe(true);
   });
 });

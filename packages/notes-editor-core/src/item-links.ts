@@ -17,7 +17,10 @@ export interface ItemLinkHostAdapter {
   open: (parsed: ParsedItemLinkURI, label: string) => Promise<void> | void;
 }
 
-export const itemLinkHostAdapter = Facet.define<ItemLinkHostAdapter, ItemLinkHostAdapter | undefined>({
+export const itemLinkHostAdapter = Facet.define<
+  ItemLinkHostAdapter,
+  ItemLinkHostAdapter | undefined
+>({
   combine: (values) => values[0],
 });
 
@@ -61,7 +64,10 @@ const KIND_LABELS: Record<ItemLinkKind, string> = {
   note: 'Note',
 };
 
-type IconElementDef = readonly [tag: 'path' | 'rect' | 'circle', attrs: Readonly<Record<string, string>>];
+type IconElementDef = readonly [
+  tag: 'path' | 'rect' | 'circle',
+  attrs: Readonly<Record<string, string>>,
+];
 
 // Exact Lucide icon geometry matching TaskLinkIcon (Mail, Calendar, ContactRound, SquareCheckBig, File, BookOpen).
 const KIND_ICON_NODES: Record<ItemLinkKind, readonly IconElementDef[]> = {
@@ -87,12 +93,22 @@ const KIND_ICON_NODES: Record<ItemLinkKind, readonly IconElementDef[]> = {
     ['path', { d: 'm9 11 3 3L22 4' }],
   ],
   file: [
-    ['path', { d: 'M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z' }],
+    [
+      'path',
+      {
+        d: 'M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z',
+      },
+    ],
     ['path', { d: 'M14 2v5a1 1 0 0 0 1 1h5' }],
   ],
   note: [
     ['path', { d: 'M12 5v16' }],
-    ['path', { d: 'M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z' }],
+    [
+      'path',
+      {
+        d: 'M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z',
+      },
+    ],
   ],
 };
 
@@ -103,9 +119,10 @@ export function createItemKindIcon(
   kind: ItemLinkKind,
   className = 'cm-styled-item-link-icon',
 ): SVGElement | HTMLElement {
-  const createSVG = typeof doc.createElementNS === 'function'
-    ? (tag: string) => doc.createElementNS(SVG_NS, tag)
-    : (tag: string) => doc.createElement(tag);
+  const createSVG =
+    typeof doc.createElementNS === 'function'
+      ? (tag: string) => doc.createElementNS(SVG_NS, tag)
+      : (tag: string) => doc.createElement(tag);
   const svg = createSVG('svg');
   svg.setAttribute('class', className);
   svg.setAttribute('viewBox', '0 0 24 24');
@@ -151,7 +168,9 @@ export function collectItemLinkCandidates(state: EditorState): ItemLinkCandidate
       if (!parsed) return false;
 
       const marks = node.getChildren('LinkMark');
-      const openBracket = marks.find((mark) => mark.from === from && state.sliceDoc(mark.from, mark.to) === '[');
+      const openBracket = marks.find(
+        (mark) => mark.from === from && state.sliceDoc(mark.from, mark.to) === '[',
+      );
       let closeBracket: SyntaxNode | undefined;
       for (const mark of marks) {
         if (mark.to <= urlNode.from && state.sliceDoc(mark.from, mark.to) === ']') {
@@ -197,10 +216,12 @@ export class ItemLinkWidget extends WidgetType {
   }
 
   eq(other: ItemLinkWidget): boolean {
-    return this.parsed.rawURI === other.parsed.rawURI
-      && this.labelKey === other.labelKey
-      && this.readOnly === other.readOnly
-      && this.scope === other.scope;
+    return (
+      this.parsed.rawURI === other.parsed.rawURI &&
+      this.labelKey === other.labelKey &&
+      this.readOnly === other.readOnly &&
+      this.scope === other.scope
+    );
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -252,7 +273,11 @@ export class ItemLinkWidget extends WidgetType {
     });
 
     wrapper.addEventListener('mousedown', (event) => {
-      if (event.button === 0 && event.target instanceof HTMLElement && event.target.closest('button')) {
+      if (
+        event.button === 0 &&
+        event.target instanceof HTMLElement &&
+        event.target.closest('button')
+      ) {
         event.preventDefault();
       }
     });
@@ -297,6 +322,6 @@ function collectItemLinkDecorations(state: EditorState): Range<Decoration>[] {
 export const itemLinkWidgets = idleSourceDecorations(
   collectItemLinkDecorations,
   (before, after) =>
-    before.readOnly !== after.readOnly
-    || before.facet(itemLinkScope) !== after.facet(itemLinkScope),
+    before.readOnly !== after.readOnly ||
+    before.facet(itemLinkScope) !== after.facet(itemLinkScope),
 );

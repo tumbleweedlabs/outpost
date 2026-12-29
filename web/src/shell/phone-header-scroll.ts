@@ -79,10 +79,10 @@ export function stepPhoneHeaderScroll(
   // When an inner scroll container grows taller (e.g. header collapsed) near its bottom,
   // the browser clamps scrollTop down to the smaller maxScroll. Do not treat that as upward scroll.
   if (
-    sample.source === 'inner'
-    && maxScroll < tracker.lastMaxScroll
-    && top < tracker.lastTop
-    && top >= maxScroll - 2
+    sample.source === 'inner' &&
+    maxScroll < tracker.lastMaxScroll &&
+    top < tracker.lastTop &&
+    top >= maxScroll - 2
   ) {
     return {
       state,
@@ -101,8 +101,14 @@ export function stepPhoneHeaderScroll(
   if (step > 0) {
     const nextAnchor = tracker.direction === 'down' ? tracker.anchorTop : tracker.lastTop;
     const downDistance = top - nextAnchor;
-    const hasInnerHeadroom = sample.source !== 'inner' || maxScroll >= sample.minHideTop + PHONE_HEADER_INNER_MIN_BUFFER;
-    if (!state.hidden && top >= sample.minHideTop && downDistance >= PHONE_HEADER_HIDE_DELTA && hasInnerHeadroom) {
+    const hasInnerHeadroom =
+      sample.source !== 'inner' || maxScroll >= sample.minHideTop + PHONE_HEADER_INNER_MIN_BUFFER;
+    if (
+      !state.hidden &&
+      top >= sample.minHideTop &&
+      downDistance >= PHONE_HEADER_HIDE_DELTA &&
+      hasInnerHeadroom
+    ) {
       return {
         state: { hidden: true, scrollSource: sample.source },
         tracker: { lastTop: top, anchorTop: top, direction: 'down', lastMaxScroll: maxScroll },
@@ -128,8 +134,10 @@ export function stepPhoneHeaderScroll(
   };
 }
 
-const LOCKED_HEADER_SELECTOR = '[aria-expanded="true"], [data-popup-open]:not([aria-expanded="false"]), [data-phone-open="true"], [data-open="true"]';
-const OVERLAY_ANCESTOR_SELECTOR = 'dialog, [role="dialog"], [role="alertdialog"], [role="menu"], .popover, .sheet, .dialog, .menu-popup';
+const LOCKED_HEADER_SELECTOR =
+  '[aria-expanded="true"], [data-popup-open]:not([aria-expanded="false"]), [data-phone-open="true"], [data-open="true"]';
+const OVERLAY_ANCESTOR_SELECTOR =
+  'dialog, [role="dialog"], [role="alertdialog"], [role="menu"], .popover, .sheet, .dialog, .menu-popup';
 
 /** True while keyboard focus or an open menu/popover/search belongs to the header. */
 export function isHeaderInteractionLocked(
@@ -143,7 +151,11 @@ export function isHeaderInteractionLocked(
   return header.querySelector(LOCKED_HEADER_SELECTOR) !== null;
 }
 
-function measureTopChromeHeight(header: HTMLElement | null, main: HTMLElement | null, includeNotices: boolean): number {
+function measureTopChromeHeight(
+  header: HTMLElement | null,
+  main: HTMLElement | null,
+  includeNotices: boolean,
+): number {
   const headerHeight = header?.offsetHeight || 56;
   if (!includeNotices || !main) return headerHeight;
   let noticeHeight = 0;
@@ -203,14 +215,18 @@ export function usePhoneHeaderScroll(
     };
 
     const applySample = (target: EventTarget, sample: ScrollSample) => {
-      const prevTracker = trackersRef.current.get(target) ?? createScrollTracker(0, sample.maxScroll);
+      const prevTracker =
+        trackersRef.current.get(target) ?? createScrollTracker(0, sample.maxScroll);
       const { state: nextState, tracker: nextTracker } = stepPhoneHeaderScroll(
         stateRef.current,
         prevTracker,
         sample,
       );
       trackersRef.current.set(target, nextTracker);
-      if (nextState.hidden !== stateRef.current.hidden || nextState.scrollSource !== stateRef.current.scrollSource) {
+      if (
+        nextState.hidden !== stateRef.current.hidden ||
+        nextState.scrollSource !== stateRef.current.scrollSource
+      ) {
         stateRef.current = nextState;
         setState(nextState);
       }

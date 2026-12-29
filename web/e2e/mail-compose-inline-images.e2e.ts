@@ -1,6 +1,13 @@
 import { deflateSync } from 'node:zlib';
 import type { Locator, Page } from '@playwright/test';
-import { addRecipient, connectSendingAccount, expect, post, test, type FakeMailServer } from './instance';
+import {
+  addRecipient,
+  connectSendingAccount,
+  expect,
+  post,
+  test,
+  type FakeMailServer,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -11,7 +18,7 @@ function makePNG(width: number, height: number, { noisy = false } = {}): Buffer 
   for (let n = 0; n < 256; n += 1) {
     let c = n;
     for (let k = 0; k < 8; k += 1) {
-      c = (c & 1) !== 0 ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
     }
     crcTable[n] = c >>> 0;
   }
@@ -87,21 +94,34 @@ async function startMessage(page: Page, subject: string) {
 
 async function pastePNG(body: Locator, png: Buffer, filename: string) {
   const base64 = png.toString('base64');
-  await body.evaluate((element, { b64, name }) => {
-    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    const data = new DataTransfer();
-    data.items.add(new File([bytes], name, { type: 'image/png' }));
-    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-  }, { b64: base64, name: filename });
+  await body.evaluate(
+    (element, { b64, name }) => {
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const data = new DataTransfer();
+      data.items.add(new File([bytes], name, { type: 'image/png' }));
+      element.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+      );
+    },
+    { b64: base64, name: filename },
+  );
 }
 
-async function pastePNGAndWaitURL(page: Page, body: Locator, png: Buffer, filename: string): Promise<string> {
-  const uploaded = page.waitForResponse((res) =>
-    res.url().includes('/attachments?') && res.url().includes(`name=${encodeURIComponent(filename)}`) && res.status() === 201,
+async function pastePNGAndWaitURL(
+  page: Page,
+  body: Locator,
+  png: Buffer,
+  filename: string,
+): Promise<string> {
+  const uploaded = page.waitForResponse(
+    (res) =>
+      res.url().includes('/attachments?') &&
+      res.url().includes(`name=${encodeURIComponent(filename)}`) &&
+      res.status() === 201,
   );
   await pastePNG(body, png, filename);
   const res = await uploaded;
-  return (await res.json() as { content_url: string }).content_url;
+  return ((await res.json()) as { content_url: string }).content_url;
 }
 
 async function sentMessage(fakeMail: FakeMailServer) {
@@ -109,7 +129,12 @@ async function sentMessage(fakeMail: FakeMailServer) {
   return (await fakeMail.smtpMessages())[0]!.data;
 }
 
-test('applies default sizing with empty alt, remembers presets silently, and disables wider presets without upscaling', async ({ page, context, origin, fakeMail }) => {
+test('applies default sizing with empty alt, remembers presets silently, and disables wider presets without upscaling', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   const sheet = await startMessage(page, 'Inline sizing presets');
   const body = sheet.getByTestId('compose-body');
@@ -126,7 +151,10 @@ test('applies default sizing with empty alt, remembers presets silently, and dis
   await firstImg.click();
   const bar = sheet.getByTestId('compose-inline-image-bar');
   await expect(bar).toBeVisible();
-  await expect(bar.getByRole('button', { name: 'Large', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(bar.getByRole('button', { name: 'Large', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect(bar.getByRole('button', { name: 'Small', exact: true })).toBeEnabled();
   await expect(bar.getByRole('button', { name: 'Medium', exact: true })).toBeEnabled();
   await expect(bar.getByRole('button', { name: 'Original', exact: true })).toBeEnabled();
@@ -139,14 +167,22 @@ test('applies default sizing with empty alt, remembers presets silently, and dis
   expect(barBox!.y).toBeGreaterThanOrEqual(imgBox!.y + imgBox!.height - 2);
 
   // Picking Medium updates the image, live readout, and silently persists mail_inline_image_size.
-  const prefPatched = page.waitForResponse((res) =>
-    res.url().endsWith('/api/v1/me/preferences') && res.request().method() === 'PATCH' && res.ok(),
+  const prefPatched = page.waitForResponse(
+    (res) =>
+      res.url().endsWith('/api/v1/me/preferences') &&
+      res.request().method() === 'PATCH' &&
+      res.ok(),
   );
   await bar.getByRole('button', { name: 'Medium', exact: true }).click();
   const patchRes = await prefPatched;
-  expect((await patchRes.json() as { mail_inline_image_size: string }).mail_inline_image_size).toBe('medium');
+  expect(
+    ((await patchRes.json()) as { mail_inline_image_size: string }).mail_inline_image_size,
+  ).toBe('medium');
   await expect(firstImg).toHaveAttribute('width', '480');
-  await expect(bar.getByRole('button', { name: 'Medium', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(bar.getByRole('button', { name: 'Medium', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect(bar.getByTestId('compose-inline-image-meta')).toContainText('480 × 240 px');
 
   // 2. Next wide paste applies remembered Medium (480 px).
@@ -168,7 +204,10 @@ test('applies default sizing with empty alt, remembers presets silently, and dis
   await expect(bar.getByRole('button', { name: 'Small', exact: true })).toBeEnabled();
   await expect(bar.getByRole('button', { name: 'Medium', exact: true })).toBeDisabled();
   await expect(bar.getByRole('button', { name: 'Large', exact: true })).toBeDisabled();
-  await expect(bar.getByRole('button', { name: 'Original', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(bar.getByRole('button', { name: 'Original', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect(bar.getByTestId('compose-inline-image-meta')).toContainText('400 × 200 px');
 
   // Send and verify outgoing HTML carries the chosen width.
@@ -177,7 +216,12 @@ test('applies default sizing with empty alt, remembers presets silently, and dis
   expect(raw).toContain('width=3D"480"');
 });
 
-test('supports full keyboard flow: arrow select, Enter/Tab toolbar entry, live arrow preset stepping, Alt input, Escape, and Delete/Remove', async ({ page, context, origin, fakeMail }) => {
+test('supports full keyboard flow: arrow select, Enter/Tab toolbar entry, live arrow preset stepping, Alt input, Escape, and Delete/Remove', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   const sheet = await startMessage(page, 'Keyboard inline image');
   const body = sheet.getByTestId('compose-body');
@@ -254,7 +298,12 @@ test('supports full keyboard flow: arrow select, Enter/Tab toolbar entry, live a
   await expect(bar).toHaveCount(0);
 });
 
-test('preserves imported custom widths verbatim and skips Signature images in the sizing bar', async ({ page, context, origin, fakeMail }) => {
+test('preserves imported custom widths verbatim and skips Signature images in the sizing bar', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   const account = await connectSendingAccount(context, origin, fakeMail);
 
   // Create a draft directly via API with two 1000×500 inline images:
@@ -271,19 +320,25 @@ test('preserves imported custom widths verbatim and skips Signature images in th
   });
 
   const pngBytes = makePNG(1000, 500);
-  const upload1 = await page.request.post(`${origin}/api/v1/mail/drafts/${created.id}/attachments?name=chart.png&inline=true`, {
-    headers: { 'Content-Type': 'image/png', Origin: origin },
-    data: pngBytes,
-  });
+  const upload1 = await page.request.post(
+    `${origin}/api/v1/mail/drafts/${created.id}/attachments?name=chart.png&inline=true`,
+    {
+      headers: { 'Content-Type': 'image/png', Origin: origin },
+      data: pngBytes,
+    },
+  );
   expect(upload1.status()).toBe(201);
-  const att1 = await upload1.json() as { content_url: string };
+  const att1 = (await upload1.json()) as { content_url: string };
 
-  const upload2 = await page.request.post(`${origin}/api/v1/mail/drafts/${created.id}/attachments?name=sig-logo.png&inline=true`, {
-    headers: { 'Content-Type': 'image/png', Origin: origin },
-    data: pngBytes,
-  });
+  const upload2 = await page.request.post(
+    `${origin}/api/v1/mail/drafts/${created.id}/attachments?name=sig-logo.png&inline=true`,
+    {
+      headers: { 'Content-Type': 'image/png', Origin: origin },
+      data: pngBytes,
+    },
+  );
   expect(upload2.status()).toBe(201);
-  const att2 = await upload2.json() as { content_url: string };
+  const att2 = (await upload2.json()) as { content_url: string };
 
   const updateRes = await page.request.put(`${origin}/api/v1/mail/drafts/${created.id}`, {
     headers: { 'If-Match': created.etag, Origin: origin },
@@ -321,7 +376,10 @@ test('preserves imported custom widths verbatim and skips Signature images in th
   await expect(bar).toBeVisible();
   await expect(bar.getByTestId('compose-inline-image-meta')).toContainText('350 × 175 px');
   for (const label of ['Small', 'Medium', 'Large', 'Original']) {
-    await expect(bar.getByRole('button', { name: label, exact: true })).toHaveAttribute('aria-pressed', 'false');
+    await expect(bar.getByRole('button', { name: label, exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
   }
 
   // Selecting the Signature image skips the sizing bar completely.
@@ -329,7 +387,12 @@ test('preserves imported custom widths verbatim and skips Signature images in th
   await expect(bar).toHaveCount(0);
 });
 
-test('inserts inline images via toolbar Insert image button while preserving cursor selection, and omits the button in plain text and SignatureEditor', async ({ page, context, origin, fakeMail }) => {
+test('inserts inline images via toolbar Insert image button while preserving cursor selection, and omits the button in plain text and SignatureEditor', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   const sheet = await startMessage(page, 'Toolbar insert image');
   const body = sheet.getByTestId('compose-body');
@@ -350,11 +413,17 @@ test('inserts inline images via toolbar Insert image button while preserving cur
   }
 
   // Trigger real file-picker chooser via the toolbar button and pick two images.
-  const firstUpload = page.waitForResponse((res) =>
-    res.url().includes('/attachments?') && res.url().includes('name=first-pick.png') && res.status() === 201,
+  const firstUpload = page.waitForResponse(
+    (res) =>
+      res.url().includes('/attachments?') &&
+      res.url().includes('name=first-pick.png') &&
+      res.status() === 201,
   );
-  const secondUpload = page.waitForResponse((res) =>
-    res.url().includes('/attachments?') && res.url().includes('name=second-pick.png') && res.status() === 201,
+  const secondUpload = page.waitForResponse(
+    (res) =>
+      res.url().includes('/attachments?') &&
+      res.url().includes('name=second-pick.png') &&
+      res.status() === 201,
   );
   const chooserPromise = page.waitForEvent('filechooser');
   await insertBtn.click();
@@ -377,7 +446,10 @@ test('inserts inline images via toolbar Insert image button while preserving cur
     const walk = (node: Node) => {
       if (node.nodeType === Node.TEXT_NODE && node.textContent) {
         parts.push(node.textContent);
-      } else if (node instanceof HTMLImageElement && node.classList.contains('compose-inline-image')) {
+      } else if (
+        node instanceof HTMLImageElement &&
+        node.classList.contains('compose-inline-image')
+      ) {
         parts.push('[IMG]');
       } else {
         for (const child of node.childNodes) walk(child);
@@ -408,7 +480,12 @@ test('inserts inline images via toolbar Insert image button while preserving cur
   await expect(sigForm.getByTestId('compose-insert-image-input')).toHaveCount(0);
 });
 
-test('refuses inline Expand while an inline image upload is still in flight so the upload is not dropped', async ({ page, context, origin, fakeMail }) => {
+test('refuses inline Expand while an inline image upload is still in flight so the upload is not dropped', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await fakeMail.deliverMessage({
     from: 'Samira Chen <samira@studio.example>',
     to: [fakeMail.username],
@@ -427,15 +504,25 @@ test('refuses inline Expand while an inline image upload is still in flight so t
     uploadStarted = resolve;
   });
 
-  await page.route((url) => url.pathname.includes('/attachments') && url.search.includes('name=inflight.png'), async (route) => {
-    uploadStarted();
-    await uploadHeld;
-    await route.continue();
-  });
+  await page.route(
+    (url) => url.pathname.includes('/attachments') && url.search.includes('name=inflight.png'),
+    async (route) => {
+      uploadStarted();
+      await uploadHeld;
+      await route.continue();
+    },
+  );
 
   await page.goto('/mail');
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Ridge photos/ }).click();
-  await expect(page.getByTestId('mail-reading-pane').getByRole('heading', { name: 'Ridge photos', exact: true })).toBeVisible();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Ridge photos/ })
+    .click();
+  await expect(
+    page
+      .getByTestId('mail-reading-pane')
+      .getByRole('heading', { name: 'Ridge photos', exact: true }),
+  ).toBeVisible();
 
   await page.keyboard.press('r');
   const sheet = page.getByTestId('compose-sheet');
@@ -444,26 +531,39 @@ test('refuses inline Expand while an inline image upload is still in flight so t
   const chooserPromise = page.waitForEvent('filechooser');
   await sheet.getByTestId('compose-insert-image').click();
   const chooser = await chooserPromise;
-  await chooser.setFiles([{ name: 'inflight.png', mimeType: 'image/png', buffer: makePNG(800, 400) }]);
+  await chooser.setFiles([
+    { name: 'inflight.png', mimeType: 'image/png', buffer: makePNG(800, 400) },
+  ]);
   await startedPromise;
 
   // Clicking Expand while the upload is still in flight refuses instead of remounting and dropping it.
   await sheet.getByRole('button', { name: 'Expand', exact: true }).click();
   await expect(sheet).toHaveAttribute('data-view', 'inline');
-  await expect(sheet.locator('.compose-status')).toContainText('Wait for the files to finish attaching.');
+  await expect(sheet.locator('.compose-status')).toContainText(
+    'Wait for the files to finish attaching.',
+  );
 
   // Once the upload finishes, the image lands in the body and Expand succeeds with it intact.
   releaseUpload();
-  await expect(sheet.getByTestId('compose-body').locator('img.compose-inline-image')).toHaveCount(1);
+  await expect(sheet.getByTestId('compose-body').locator('img.compose-inline-image')).toHaveCount(
+    1,
+  );
   await sheet.getByRole('button', { name: 'Expand', exact: true }).click();
   await expect(sheet).toHaveAttribute('data-view', 'expanded');
-  await expect(sheet.getByTestId('compose-body').locator('img.compose-inline-image')).toHaveCount(1);
+  await expect(sheet.getByTestId('compose-body').locator('img.compose-inline-image')).toHaveCount(
+    1,
+  );
 });
 
 test.describe('estimated payload size warning', () => {
   test.use({ driveMaxSimpleUploadBytes: 30_000, fakeMailSMTPMaxMessageBytes: 12_000 });
 
-  test('estimates resized non-GIF inline images by pixel-area ratio and counts Original at exact bytes', async ({ page, context, origin, fakeMail }) => {
+  test('estimates resized non-GIF inline images by pixel-area ratio and counts Original at exact bytes', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+  }) => {
     const account = await connectSendingAccount(context, origin, fakeMail);
     await post(context, origin, `/mail/accounts/${account.id}/test`, {});
 

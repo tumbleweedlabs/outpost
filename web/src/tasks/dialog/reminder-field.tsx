@@ -88,7 +88,9 @@ export function selectValueToReminderInput(
       if (customReminder && customReminder.kind !== 'none') {
         return {
           kind: customReminder.kind,
-          ...(customReminder.offset_minutes !== undefined ? { offset_minutes: customReminder.offset_minutes } : {}),
+          ...(customReminder.offset_minutes !== undefined
+            ? { offset_minutes: customReminder.offset_minutes }
+            : {}),
           ...(customReminder.time !== undefined ? { time: customReminder.time } : {}),
         };
       }
@@ -102,7 +104,9 @@ export function selectValueToReminderInput(
 function customReminderLabel(reminder: TaskReminder, timeFormat: TimeFormat): string {
   if (reminder.kind === 'on_day' || reminder.kind === 'day_before') {
     const formatted = formatTaskTime(reminder.time || '09:00', timeFormat);
-    return reminder.kind === 'on_day' ? `On the day at ${formatted}` : `The day before at ${formatted}`;
+    return reminder.kind === 'on_day'
+      ? `On the day at ${formatted}`
+      : `The day before at ${formatted}`;
   }
   if (reminder.kind === 'days_before') {
     const days = Math.max(1, Math.round((reminder.offset_minutes ?? 1440) / 1440));
@@ -142,7 +146,8 @@ export function TaskReminderField({
 
   const defaultValue = hasDueTime ? defaults.timed : defaults.date;
   const activeOptions = hasDueTime ? TIMED_REMINDER_PRESETS : dateOptions;
-  const defaultLabel = activeOptions.find((opt) => opt.value === defaultValue)?.label ?? 'No reminder';
+  const defaultLabel =
+    activeOptions.find((opt) => opt.value === defaultValue)?.label ?? 'No reminder';
 
   return (
     <div className="task-field">

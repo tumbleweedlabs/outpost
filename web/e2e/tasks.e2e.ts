@@ -1,4 +1,12 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test, visibleApp } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  post,
+  setPreferences,
+  test,
+  visibleApp,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -11,7 +19,11 @@ function localISO(offsetDays = 0): string {
   return `${y}-${m}-${day}`;
 }
 
-test('Tasks Board renders 4 default Columns, supports quick-add (c/n/+ New), check-off synced with Done, and live SSE Rail badge', async ({ page, context, origin }) => {
+test('Tasks Board renders 4 default Columns, supports quick-add (c/n/+ New), check-off synced with Done, and live SSE Rail badge', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
@@ -103,7 +115,7 @@ test('Tasks Board renders 4 default Columns, supports quick-add (c/n/+ New), che
   // Story 14 & Story 2: creating an overdue high-priority task via API updates Board and Rail badge via SSE.
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
   await expect(colsRes).toBeOK();
-  const cols = (await colsRes.json() as { items: { id: string; name: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string }[] }).items;
   const todoCol = cols.find((c) => c.name === 'To Do')!;
 
   const createdDue = (await post(context, origin, '/tasks', {
@@ -143,7 +155,11 @@ test('Tasks Board renders 4 default Columns, supports quick-add (c/n/+ New), che
   await expect(page.getByTestId('tasks-today')).toContainText('Renew passport');
 });
 
-test('Column management: + Column, double-click rename, menu reorder, protected Inbox/Done, and delete with card transfer', async ({ page, context, origin }) => {
+test('Column management: + Column, double-click rename, menu reorder, protected Inbox/Done, and delete with card transfer', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
@@ -251,7 +267,11 @@ test('Column management: + Column, double-click rename, menu reorder, protected 
   await expect(inboxCol.getByTestId('tasks-column-count')).toHaveText('1');
 });
 
-test('Inline Card Subtasks (+N more, 2/7 done toggle, no internal scroll), parent cascade with Undo, and Subtask Rail badge', async ({ page, context, origin }) => {
+test('Inline Card Subtasks (+N more, 2/7 done toggle, no internal scroll), parent cascade with Undo, and Subtask Rail badge', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
   await setPreferences(context, origin, { badge_mode: 'count' });
@@ -309,7 +329,10 @@ test('Inline Card Subtasks (+N more, 2/7 done toggle, no internal scroll), paren
   await page.getByTestId('tasks-sidebar').getByRole('button', { name: /Today/ }).click();
   await expect(page.getByTestId('tasks-today')).toContainText('Subtask one');
   await expect(page.getByTestId('tasks-today')).toContainText('Launch beta');
-  await page.getByTestId('tasks-sidebar').getByRole('button', { name: 'Board', exact: true }).click();
+  await page
+    .getByTestId('tasks-sidebar')
+    .getByRole('button', { name: 'Board', exact: true })
+    .click();
   await expect(inboxCol.getByTestId('task-card-T-01').locator('.task-subtask')).toHaveCount(5);
   await expect(inboxCol.getByTestId('task-subtasks-more-T-01')).toHaveText('+2 more');
 
@@ -341,13 +364,18 @@ test('Inline Card Subtasks (+N more, 2/7 done toggle, no internal scroll), paren
   await expect(rail.getByTestId('tasks-rail-count')).toHaveText('2');
 });
 
-test('Tasks Board bounds viewport height so only Columns scroll on desktop (with or without docked Workbench) while List keeps document scroll', async ({ page, context, origin }) => {
+test('Tasks Board bounds viewport height so only Columns scroll on desktop (with or without docked Workbench) while List keeps document scroll', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
   await expect(colsRes).toBeOK();
-  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
   const todoCol = cols.find((c) => c.name === 'To Do')!;
 
@@ -369,8 +397,12 @@ test('Tasks Board bounds viewport height so only Columns scroll on desktop (with
     const metrics = await page.evaluate(() => {
       const doc = document.documentElement;
       const surface = document.querySelector<HTMLElement>('[data-testid="tasks-surface"]');
-      const inbox = document.querySelector<HTMLElement>('[data-testid="tasks-column-inbox"] .tasks-column-cards');
-      const todo = document.querySelector<HTMLElement>('[data-testid="tasks-column-to-do"] .tasks-column-cards');
+      const inbox = document.querySelector<HTMLElement>(
+        '[data-testid="tasks-column-inbox"] .tasks-column-cards',
+      );
+      const todo = document.querySelector<HTMLElement>(
+        '[data-testid="tasks-column-to-do"] .tasks-column-cards',
+      );
       const pillarBar = document.querySelector<HTMLElement>('.pillar-bar-top');
       if (!surface || !inbox || !todo || !pillarBar) return null;
 
@@ -393,20 +425,49 @@ test('Tasks Board bounds viewport height so only Columns scroll on desktop (with
     });
 
     expect(metrics, `${label}: board elements should be mounted`).not.toBeNull();
-    expect(metrics!.docOverflowY, `${label}: document must not vertically overflow`).toBeLessThanOrEqual(1);
-    expect(metrics!.surfaceOverflowY, `${label}: .tasks-surface must not vertically overflow`).toBeLessThanOrEqual(1);
-    expect(metrics!.inboxOverflowStyle, `${label}: column cards should own vertical scroll`).toBe('auto');
-    expect(metrics!.inboxOverflowY, `${label}: Inbox column cards should scroll internally`).toBeGreaterThan(50);
-    expect(metrics!.todoOverflowY, `${label}: To Do column cards should scroll internally`).toBeGreaterThan(50);
-    expect(metrics!.inboxColBottom, `${label}: column must stay within viewport`).toBeLessThanOrEqual(metrics!.viewportHeight + 1);
-    expect(metrics!.surfaceBottom, `${label}: surface must stay within viewport`).toBeLessThanOrEqual(metrics!.viewportHeight + 1);
-    expect(metrics!.pillarBarTop, `${label}: pillar bar must stay visible below header`).toBeGreaterThanOrEqual(40);
+    expect(
+      metrics!.docOverflowY,
+      `${label}: document must not vertically overflow`,
+    ).toBeLessThanOrEqual(1);
+    expect(
+      metrics!.surfaceOverflowY,
+      `${label}: .tasks-surface must not vertically overflow`,
+    ).toBeLessThanOrEqual(1);
+    expect(metrics!.inboxOverflowStyle, `${label}: column cards should own vertical scroll`).toBe(
+      'auto',
+    );
+    expect(
+      metrics!.inboxOverflowY,
+      `${label}: Inbox column cards should scroll internally`,
+    ).toBeGreaterThan(50);
+    expect(
+      metrics!.todoOverflowY,
+      `${label}: To Do column cards should scroll internally`,
+    ).toBeGreaterThan(50);
+    expect(
+      metrics!.inboxColBottom,
+      `${label}: column must stay within viewport`,
+    ).toBeLessThanOrEqual(metrics!.viewportHeight + 1);
+    expect(
+      metrics!.surfaceBottom,
+      `${label}: surface must stay within viewport`,
+    ).toBeLessThanOrEqual(metrics!.viewportHeight + 1);
+    expect(
+      metrics!.pillarBarTop,
+      `${label}: pillar bar must stay visible below header`,
+    ).toBeGreaterThanOrEqual(40);
     if (expectedFlat) {
       expect(metrics!.surfaceMarginTop, `${label}: flat surface has zero top margin`).toBe(0);
       expect(metrics!.surfaceMarginBottom, `${label}: flat surface has zero bottom margin`).toBe(0);
     } else {
-      expect(metrics!.surfaceMarginTop, `${label}: inset/hybrid surface keeps visible margin`).toBeGreaterThan(0);
-      expect(metrics!.surfaceMarginBottom, `${label}: inset/hybrid surface keeps visible margin`).toBeGreaterThan(0);
+      expect(
+        metrics!.surfaceMarginTop,
+        `${label}: inset/hybrid surface keeps visible margin`,
+      ).toBeGreaterThan(0);
+      expect(
+        metrics!.surfaceMarginBottom,
+        `${label}: inset/hybrid surface keeps visible margin`,
+      ).toBeGreaterThan(0);
     }
   }
 
@@ -414,10 +475,14 @@ test('Tasks Board bounds viewport height so only Columns scroll on desktop (with
   await expectBoardSingleScroll('1440x900', false);
 
   // Scrolling a column moves only .tasks-column-cards and never scrolls documentElement.
-  await inboxCards.evaluate((el) => { el.scrollTop = 240; });
+  await inboxCards.evaluate((el) => {
+    el.scrollTop = 240;
+  });
   const scrollCheck = await page.evaluate(() => ({
     docScrollTop: document.documentElement.scrollTop,
-    inboxScrollTop: document.querySelector<HTMLElement>('[data-testid="tasks-column-inbox"] .tasks-column-cards')?.scrollTop ?? 0,
+    inboxScrollTop:
+      document.querySelector<HTMLElement>('[data-testid="tasks-column-inbox"] .tasks-column-cards')
+        ?.scrollTop ?? 0,
   }));
   expect(scrollCheck.inboxScrollTop).toBeGreaterThan(100);
   expect(scrollCheck.docScrollTop).toBe(0);
@@ -437,7 +502,9 @@ test('Tasks Board bounds viewport height so only Columns scroll on desktop (with
   await expectBoardSingleScroll('1440x900 docked workbench', false);
 
   await page.setViewportSize({ width: 1280, height: 800 });
-  await expect.poll(async () => page.evaluate(() => document.documentElement.clientHeight)).toBe(800);
+  await expect
+    .poll(async () => page.evaluate(() => document.documentElement.clientHeight))
+    .toBe(800);
   await expectBoardSingleScroll('1280x800 docked workbench', false);
 
   await page.getByTestId('workbench-close').click();
@@ -462,19 +529,33 @@ test('Tasks Board bounds viewport height so only Columns scroll on desktop (with
   expect(listMetrics.surfaceOverflowY).toBeLessThanOrEqual(1);
 });
 
-test('Tasks quick-add Escape restores focus to the focused Card or Column + button (falling back to Column + when disconnected)', async ({ page, context, origin }) => {
+test('Tasks quick-add Escape restores focus to the focused Card or Column + button (falling back to Column + when disconnected)', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
   await expect(colsRes).toBeOK();
-  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
   const todoCol = cols.find((c) => c.name === 'To Do')!;
 
-  const t1 = (await post(context, origin, '/tasks', { title: 'Inbox keep', column_id: inboxCol.id })) as { id: string; ref: string };
-  const t2 = (await post(context, origin, '/tasks', { title: 'Inbox remove me', column_id: inboxCol.id })) as { id: string; ref: string };
-  const t3 = (await post(context, origin, '/tasks', { title: 'To Do anchor', column_id: todoCol.id })) as { id: string; ref: string };
+  const t1 = (await post(context, origin, '/tasks', {
+    title: 'Inbox keep',
+    column_id: inboxCol.id,
+  })) as { id: string; ref: string };
+  const t2 = (await post(context, origin, '/tasks', {
+    title: 'Inbox remove me',
+    column_id: inboxCol.id,
+  })) as { id: string; ref: string };
+  const t3 = (await post(context, origin, '/tasks', {
+    title: 'To Do anchor',
+    column_id: todoCol.id,
+  })) as { id: string; ref: string };
 
   await page.goto('/tasks');
   const card1 = page.getByTestId(`task-card-${t1.ref}`);
@@ -501,7 +582,9 @@ test('Tasks quick-add Escape restores focus to the focused Card or Column + butt
   await expect(card2).toBeFocused();
 
   // 2. Column `+` button -> Escape restores focus to that Column's `+` button.
-  const todoAddBtn = page.getByTestId('tasks-column-to-do').getByRole('button', { name: 'Add a task to To Do' });
+  const todoAddBtn = page
+    .getByTestId('tasks-column-to-do')
+    .getByRole('button', { name: 'Add a task to To Do' });
   await todoAddBtn.click();
   await expect(quickAdd).toBeFocused();
   await quickAdd.fill('column draft');
@@ -523,22 +606,38 @@ test('Tasks quick-add Escape restores focus to the focused Card or Column + butt
 
   await quickAdd.press('Escape');
   await expect(quickAdd).toHaveCount(0);
-  const inboxAddBtn = page.getByTestId('tasks-column-inbox').getByRole('button', { name: 'Add a task to Inbox' });
+  const inboxAddBtn = page
+    .getByTestId('tasks-column-inbox')
+    .getByRole('button', { name: 'Add a task to Inbox' });
   await expect(inboxAddBtn).toBeFocused();
 });
 
-test('Delete and Backspace move selected Tasks to Trash on Board and List with Undo, stay no-ops in Tasks Trash, and respect ? card and text-entry guards', async ({ page, context, origin }) => {
+test('Delete and Backspace move selected Tasks to Trash on Board and List with Undo, stay no-ops in Tasks Trash, and respect ? card and text-entry guards', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
   await expect(colsRes).toBeOK();
-  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
 
-  const t1 = (await post(context, origin, '/tasks', { title: 'Board Delete target', column_id: inboxCol.id })) as { id: string; ref: string };
-  const t2 = (await post(context, origin, '/tasks', { title: 'Board Backspace target', column_id: inboxCol.id })) as { id: string; ref: string };
-  const t3 = (await post(context, origin, '/tasks', { title: 'List Backspace target', column_id: inboxCol.id })) as { id: string; ref: string };
+  const t1 = (await post(context, origin, '/tasks', {
+    title: 'Board Delete target',
+    column_id: inboxCol.id,
+  })) as { id: string; ref: string };
+  const t2 = (await post(context, origin, '/tasks', {
+    title: 'Board Backspace target',
+    column_id: inboxCol.id,
+  })) as { id: string; ref: string };
+  const t3 = (await post(context, origin, '/tasks', {
+    title: 'List Backspace target',
+    column_id: inboxCol.id,
+  })) as { id: string; ref: string };
 
   await page.goto('/tasks');
   const card1 = page.getByTestId(`task-card-${t1.ref}`);
@@ -578,7 +677,9 @@ test('Delete and Backspace move selected Tasks to Trash on Board and List with U
   await card1.click();
   await page.keyboard.press('Delete');
   await expect(card1).toHaveCount(0);
-  const deleteToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: /Moved .* to Trash/ });
+  const deleteToast = page
+    .locator('[data-testid="toast"]:not([data-ending-style])')
+    .filter({ hasText: /Moved .* to Trash/ });
   await expect(deleteToast).toBeVisible();
   await deleteToast.getByRole('button', { name: 'Undo' }).click();
   await expect(card1).toBeVisible();
@@ -587,7 +688,11 @@ test('Delete and Backspace move selected Tasks to Trash on Board and List with U
   await card2.click();
   await page.keyboard.press('Backspace');
   await expect(card2).toHaveCount(0);
-  await expect(page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: /Moved .* to Trash/ })).toBeVisible();
+  await expect(
+    page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: /Moved .* to Trash/ }),
+  ).toBeVisible();
 
   // 5. On List view, Backspace moves selected Task to Trash with Undo.
   await page.getByRole('radio', { name: 'List' }).click();
@@ -596,13 +701,18 @@ test('Delete and Backspace move selected Tasks to Trash on Board and List with U
   await listRow3.click();
   await page.keyboard.press('Backspace');
   await expect(listRow3).toHaveCount(0);
-  const listToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: /Moved .* to Trash/ });
+  const listToast = page
+    .locator('[data-testid="toast"]:not([data-ending-style])')
+    .filter({ hasText: /Moved .* to Trash/ });
   await expect(listToast).toBeVisible();
   await listToast.getByRole('button', { name: 'Undo' }).click();
   await expect(listRow3).toBeVisible();
 
   // 6. In Tasks Trash view, Delete, Backspace, and # are no-ops even with a Trash row clicked/focused.
-  await page.getByTestId('tasks-sidebar').getByRole('button', { name: 'Trash', exact: true }).click();
+  await page
+    .getByTestId('tasks-sidebar')
+    .getByRole('button', { name: 'Trash', exact: true })
+    .click();
   const trashView = page.getByTestId('tasks-trash');
   const trashedRow = trashView.getByTestId(`tasks-trash-row-${t2.ref}`);
   await expect(trashedRow).toBeVisible();
@@ -625,7 +735,10 @@ test('Delete and Backspace move selected Tasks to Trash on Board and List with U
   expect(deleteCalls).toBe(0);
 });
 
-test('Phone look: bar navigation behind leading button, flat rows, full-screen Task page flush on Back, and bottom-sheet menus', async ({ browser, origin }) => {
+test('Phone look: bar navigation behind leading button, flat rows, full-screen Task page flush on Back, and bottom-sheet menus', async ({
+  browser,
+  origin,
+}) => {
   const context = await browser.newContext({
     viewport: { width: 390, height: 800 },
     hasTouch: true,
@@ -677,7 +790,9 @@ test('Phone look: bar navigation behind leading button, flat rows, full-screen T
       if (!surface || !row) return null;
       const surfaceStyle = getComputedStyle(surface);
       const rowStyle = getComputedStyle(row);
-      const contentStyle = getComputedStyle(row.querySelector<HTMLElement>('.tasks-row-content') ?? row);
+      const contentStyle = getComputedStyle(
+        row.querySelector<HTMLElement>('.tasks-row-content') ?? row,
+      );
       const rowRect = row.getBoundingClientRect();
       return {
         surfaceMargin: parseFloat(surfaceStyle.marginTop) + parseFloat(surfaceStyle.marginLeft),
@@ -741,7 +856,9 @@ test('Phone look: bar navigation behind leading button, flat rows, full-screen T
         width: rect.width,
         height: rect.height,
         headerDisplay: header ? getComputedStyle(header).display : null,
-        primaryRightGap: primary ? Math.round(rect.right - primary.getBoundingClientRect().right) : null,
+        primaryRightGap: primary
+          ? Math.round(rect.right - primary.getBoundingClientRect().right)
+          : null,
       };
     });
     expect(pageMetrics.radius).toBe(0);
@@ -798,11 +915,13 @@ test('Phone look: bar navigation behind leading button, flat rows, full-screen T
     await expect(dialog).toBeHidden();
     await expect(page).toHaveURL(/\/tasks(\?|$)/);
     await expect(page.getByTestId(`tasks-row-${t1.ref}`)).toContainText('Prepare launch brief v2');
-    await expect.poll(async () => {
-      const res = await context.request.get(`${origin}/api/v1/tasks/${t1.ref}`);
-      const body = (await res.json()) as { title: string };
-      return body.title;
-    }).toBe('Prepare launch brief v2');
+    await expect
+      .poll(async () => {
+        const res = await context.request.get(`${origin}/api/v1/tasks/${t1.ref}`);
+        const body = (await res.json()) as { title: string };
+        return body.title;
+      })
+      .toBe('Prepare launch brief v2');
 
     // Reopen task, drill into subtask, tap top-bar Back to step up to parent, edit title, tap top-bar Back -> closes cleanly.
     await page.getByTestId(`tasks-row-${t1.ref}`).click();
@@ -855,7 +974,10 @@ test('Phone look: bar navigation behind leading button, flat rows, full-screen T
   }
 });
 
-test('Landscape touch phone (844x390) uses phone look in Tasks with bar navigation and flat List view', async ({ browser, origin }) => {
+test('Landscape touch phone (844x390) uses phone look in Tasks with bar navigation and flat List view', async ({
+  browser,
+  origin,
+}) => {
   const context = await browser.newContext({
     viewport: { width: 844, height: 390 },
     hasTouch: true,
@@ -898,7 +1020,10 @@ test('Tasks Waiting On supports email tab, mail search, click-through to Mail, a
     headers: { 'Message-ID': '<vendor-contract-1143@example.test>' },
     date: '2026-12-10T14:30:00Z',
   });
-  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal', color: '#3b82f6' });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    color: '#3b82f6',
+  });
 
   await page.goto('/mail');
   await expect(page.getByText('Re: Vendor contract review')).toBeVisible();
@@ -924,12 +1049,17 @@ test('Tasks Waiting On supports email tab, mail search, click-through to Mail, a
     photo: SQUARE_PNG_DATA_URI,
     details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'dana@example.test' }],
   });
-  const brokenPhotoContact = await post<{ id: string }>(context, origin, `/address-books/${bookID}/contacts`, {
-    first_name: 'Sam',
-    last_name: 'Patel',
-    photo: SQUARE_PNG_DATA_URI,
-    details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'sam@example.test' }],
-  });
+  const brokenPhotoContact = await post<{ id: string }>(
+    context,
+    origin,
+    `/address-books/${bookID}/contacts`,
+    {
+      first_name: 'Sam',
+      last_name: 'Patel',
+      photo: SQUARE_PNG_DATA_URI,
+      details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'sam@example.test' }],
+    },
+  );
   const alex = await post<{ id: string }>(context, origin, `/address-books/${bookID}/contacts`, {
     first_name: 'Alex',
     last_name: 'Morgan',
@@ -937,7 +1067,8 @@ test('Tasks Waiting On supports email tab, mail search, click-through to Mail, a
   });
 
   // Simulate a broken photo response for Sam Patel so onError fallback to initials is verified in Chromium.
-  const brokenPhotoURL = (url: URL) => url.pathname === `/api/v1/contacts/${brokenPhotoContact.id}/photo`;
+  const brokenPhotoURL = (url: URL) =>
+    url.pathname === `/api/v1/contacts/${brokenPhotoContact.id}/photo`;
   await page.route(brokenPhotoURL, (route) => route.fulfill({ status: 404, body: '' }));
 
   const task = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
@@ -959,7 +1090,9 @@ test('Tasks Waiting On supports email tab, mail search, click-through to Mail, a
   await expect(danaOption).toBeVisible();
   const danaImg = danaOption.locator('img');
   await expect(danaImg).toHaveAttribute('src', `/api/v1/contacts/${dana.id}/photo?v=1`);
-  await expect.poll(() => danaImg.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
+  await expect
+    .poll(() => danaImg.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0))
+    .toBe(true);
 
   await waitingInput.fill('Sam');
   const samOption = dialog.getByTestId(`task-waiting-option-contact-${brokenPhotoContact.id}`);
@@ -987,12 +1120,16 @@ test('Tasks Waiting On supports email tab, mail search, click-through to Mail, a
   // Close the Task dialog and verify the Board Card shows the Waiting On email line.
   await dialog.getByTestId('task-dialog-close').click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByTestId(`task-waiting-${task.ref}`)).toContainText('Re: Vendor contract review');
+  await expect(page.getByTestId(`task-waiting-${task.ref}`)).toContainText(
+    'Re: Vendor contract review',
+  );
 
   // Reopen the Task dialog and click the email chip to navigate straight to the message in Mail.
   await page.getByTestId(`task-card-${task.ref}`).dblclick();
   await expect(dialog).toBeVisible();
   await dialog.getByTestId(`task-waiting-open-email-${msgID}`).click();
   await expect(page).toHaveURL(/\/mail/);
-  await expect(page.getByTestId('mail-message-body')).toContainText('Attached are our final redlines for the vendor contract.');
+  await expect(page.getByTestId('mail-message-body')).toContainText(
+    'Attached are our final redlines for the vendor contract.',
+  );
 });

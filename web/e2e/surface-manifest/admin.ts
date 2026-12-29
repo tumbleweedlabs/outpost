@@ -1,8 +1,15 @@
 import type { SurfaceRow } from './index';
 
 const frame = { selector: '[data-testid="admin-layout"] > .section-layout-content' };
-const row = (route: string, selector: string, record?: Pick<SurfaceRow, 'seed' | 'ready'>): SurfaceRow => ({
-  route, ...record, frame, container: { selector },
+const row = (
+  route: string,
+  selector: string,
+  record?: Pick<SurfaceRow, 'seed' | 'ready'>,
+): SurfaceRow => ({
+  route,
+  ...record,
+  frame,
+  container: { selector },
 });
 
 export const adminRows: SurfaceRow[] = [
@@ -14,7 +21,10 @@ export const adminRows: SurfaceRow[] = [
   },
   row('/admin/users', '.admin-users-table-wrap'),
   // The User opens in a sheet over the list.
-  row('/admin/users/$userId', '.admin-users-table-wrap', { seed: 'adminUser', ready: '[data-testid="admin-user-sheet"]' }),
+  row('/admin/users/$userId', '.admin-users-table-wrap', {
+    seed: 'adminUser',
+    ready: '[data-testid="admin-user-sheet"]',
+  }),
   row('/admin/general', '.admin-setting-rows'),
   row('/admin/sign-in', '.admin-setting-rows'),
   row('/admin/connected-accounts', '.admin-connected-provider'),

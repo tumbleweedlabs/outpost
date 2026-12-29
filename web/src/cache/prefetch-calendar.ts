@@ -49,7 +49,9 @@ function eventRecordID(occ: CalendarEventResource): string {
   return occ.recurrence_id ? `${occ.id}:${occ.recurrence_id}` : `${occ.id}:${occ.start}`;
 }
 
-export function createCalendarWarmupTasks(nowProvider: () => Date = () => new Date()): WarmupTask[] {
+export function createCalendarWarmupTasks(
+  nowProvider: () => Date = () => new Date(),
+): WarmupTask[] {
   return [
     {
       id: 'calendar:calendars',

@@ -1,4 +1,12 @@
-import { indentLess, indentMore, isolateHistory, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
+import {
+  indentLess,
+  indentMore,
+  isolateHistory,
+  redo,
+  redoDepth,
+  undo,
+  undoDepth,
+} from '@codemirror/commands';
 import { Compartment, EditorSelection, EditorState, type StateCommand } from '@codemirror/state';
 import { EditorView, type ViewUpdate } from '@codemirror/view';
 import {
@@ -113,24 +121,13 @@ export interface MarkdownEditorHandle {
   readonly dispose: () => void;
 }
 
-const BLOCK_STYLES: ReadonlySet<Exclude<BlockStyle, 'code'>> = new Set<Exclude<BlockStyle, 'code'>>([
-  'title',
-  'heading',
-  'subheading',
-  'body',
-  'bullets',
-  'numbers',
-  'checklist',
-  'quote',
-]);
+const BLOCK_STYLES: ReadonlySet<Exclude<BlockStyle, 'code'>> = new Set<Exclude<BlockStyle, 'code'>>(
+  ['title', 'heading', 'subheading', 'body', 'bullets', 'numbers', 'checklist', 'quote'],
+);
 
-const INLINE_FORMATS: ReadonlySet<Exclude<InlineFormat, 'code'>> = new Set<Exclude<InlineFormat, 'code'>>([
-  'bold',
-  'italic',
-  'strike',
-  'highlight',
-  'wikilink',
-]);
+const INLINE_FORMATS: ReadonlySet<Exclude<InlineFormat, 'code'>> = new Set<
+  Exclude<InlineFormat, 'code'>
+>(['bold', 'italic', 'strike', 'highlight', 'wikilink']);
 
 function canRunStateCommand(state: EditorState, cmd: StateCommand): boolean {
   let runnable = false;
@@ -151,17 +148,27 @@ export function readMarkdownFormatState(
   state: EditorState,
   options: { mode?: EditorMode; isFocused?: boolean } = {},
 ): MarkdownFormatState {
-  const mode: EditorMode = options.mode ?? (
-    state.facet(EditorView.editorAttributes).some((attr) =>
-      typeof attr === 'object' && attr !== null && typeof attr.class === 'string' && attr.class.includes('outpost-cm-raw'),
-    )
+  const mode: EditorMode =
+    options.mode ??
+    (state
+      .facet(EditorView.editorAttributes)
+      .some(
+        (attr) =>
+          typeof attr === 'object' &&
+          attr !== null &&
+          typeof attr.class === 'string' &&
+          attr.class.includes('outpost-cm-raw'),
+      )
       ? 'raw'
-      : 'styled'
-  );
+      : 'styled');
   const main = state.selection.main;
   const readOnly = state.readOnly;
-  const canIndent = !readOnly && (canRunStateCommand(state, indentListItem) || canRunStateCommand(state, indentMore));
-  const canOutdent = !readOnly && (canRunStateCommand(state, outdentListItem) || canRunStateCommand(state, indentLess));
+  const canIndent =
+    !readOnly &&
+    (canRunStateCommand(state, indentListItem) || canRunStateCommand(state, indentMore));
+  const canOutdent =
+    !readOnly &&
+    (canRunStateCommand(state, outdentListItem) || canRunStateCommand(state, indentLess));
 
   return {
     mode,
@@ -183,21 +190,21 @@ export function readMarkdownFormatState(
 
 export function sameMarkdownFormatState(a: MarkdownFormatState, b: MarkdownFormatState): boolean {
   return (
-    a.mode === b.mode
-    && a.bold === b.bold
-    && a.italic === b.italic
-    && a.strike === b.strike
-    && a.highlight === b.highlight
-    && a.code === b.code
-    && a.block === b.block
-    && a.canUndo === b.canUndo
-    && a.canRedo === b.canRedo
-    && a.canIndent === b.canIndent
-    && a.canOutdent === b.canOutdent
-    && a.isFocused === b.isFocused
-    && a.readOnly === b.readOnly
-    && a.selection.anchor === b.selection.anchor
-    && a.selection.head === b.selection.head
+    a.mode === b.mode &&
+    a.bold === b.bold &&
+    a.italic === b.italic &&
+    a.strike === b.strike &&
+    a.highlight === b.highlight &&
+    a.code === b.code &&
+    a.block === b.block &&
+    a.canUndo === b.canUndo &&
+    a.canRedo === b.canRedo &&
+    a.canIndent === b.canIndent &&
+    a.canOutdent === b.canOutdent &&
+    a.isFocused === b.isFocused &&
+    a.readOnly === b.readOnly &&
+    a.selection.anchor === b.selection.anchor &&
+    a.selection.head === b.selection.head
   );
 }
 
@@ -223,7 +230,8 @@ export function createMarkdownEditorHandle(
   let awaitingCompositionFlush = false;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   const sync: EditorRevisionSync<MarkdownEditorLoadPayload> =
-    options.revisionSync ?? createEditorRevisionSync<MarkdownEditorLoadPayload>({
+    options.revisionSync ??
+    createEditorRevisionSync<MarkdownEditorLoadPayload>({
       docKey: options.docKey,
       revision: options.revision ?? 0,
     });
@@ -262,7 +270,10 @@ export function createMarkdownEditorHandle(
     });
   };
 
-  const applyPayloadToView = (payload: MarkdownEditorLoadPayload, isDocSwitch: boolean): boolean => {
+  const applyPayloadToView = (
+    payload: MarkdownEditorLoadPayload,
+    isDocSwitch: boolean,
+  ): boolean => {
     if (payload.mode && payload.mode !== currentMode) {
       applyMode(payload.mode);
     }

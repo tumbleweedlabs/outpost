@@ -58,7 +58,11 @@ async function setCalendarPrefs(
   ).toBeOK();
 }
 
-async function readTask(context: BrowserContext, origin: string, id: string): Promise<TaskResource> {
+async function readTask(
+  context: BrowserContext,
+  origin: string,
+  id: string,
+): Promise<TaskResource> {
   const resp = await context.request.get(origin + '/api/v1/tasks/' + id);
   await expect(resp).toBeOK();
   return (await resp.json()) as TaskResource;
@@ -194,7 +198,10 @@ test('shows Tasks calendar across views at chip height, marks overdue in red, up
   await expect(todayCell.getByTestId(`calendar-task-${dateOnly.ref}`)).toBeVisible();
   await expect(todayCell.getByTestId(`calendar-task-${timed.ref}`)).toBeVisible();
   await expect(yesterdayCell.getByTestId(`calendar-task-${overdue.ref}`)).toBeVisible();
-  await expect(yesterdayCell.getByTestId(`calendar-task-${overdue.ref}`)).toHaveAttribute('data-overdue', 'true');
+  await expect(yesterdayCell.getByTestId(`calendar-task-${overdue.ref}`)).toHaveAttribute(
+    'data-overdue',
+    'true',
+  );
 
   // Agenda view shows tasks with Tasks calendar metadata (including subtask parent name).
   await page.goto(`/calendar?view=agenda&date=${yesterday}`);
@@ -202,7 +209,9 @@ test('shows Tasks calendar across views at chip height, marks overdue in red, up
   await expect(page.getByTestId(`calendar-task-${dateOnly.ref}`)).toBeVisible();
   await expect(page.getByTestId(`calendar-task-${timed.ref}`)).toBeVisible();
   await expect(page.getByTestId(`calendar-task-${datedSubtask.ref}`)).toBeVisible();
-  await expect(page.locator('.agenda-events').filter({ hasText: 'Book flights' })).toContainText('Plan trip');
+  await expect(page.locator('.agenda-events').filter({ hasText: 'Book flights' })).toContainText(
+    'Plan trip',
+  );
 
   // Sidebar checkbox hides and restores Tasks on the grid.
   const fromApps = page.getByTestId('calendar-from-apps');
@@ -270,7 +279,9 @@ test('checks off tasks in place with Undo, opens Task dialog over Calendar, and 
   await checkBox.click();
   await expect(checkBox).toBeChecked();
   await expect(allDayChip).toHaveAttribute('data-done', 'true');
-  const titleLine = await allDayChip.locator('.calendar-event-title').evaluate((el) => getComputedStyle(el).textDecorationLine);
+  const titleLine = await allDayChip
+    .locator('.calendar-event-title')
+    .evaluate((el) => getComputedStyle(el).textDecorationLine);
   expect(titleLine).toContain('line-through');
   const checkToast = page.getByTestId('toast').filter({ hasText: `Checked off ${allDayTask.ref}` });
   await expect(checkToast).toBeVisible();
@@ -289,7 +300,9 @@ test('checks off tasks in place with Undo, opens Task dialog over Calendar, and 
   await page.keyboard.press('Escape');
   await expect(dialog).not.toBeVisible();
   await expect(page).toHaveURL(/\/calendar/);
-  await expect(allDayStrip.getByTestId(`calendar-task-${allDayTask.ref}`)).toContainText('Prepare board agenda');
+  await expect(allDayStrip.getByTestId(`calendar-task-${allDayTask.ref}`)).toContainText(
+    'Prepare board agenda',
+  );
 
   // 3. Drag-to-snooze timed task in Week view to another day and +90 minutes (10:00 -> 11:30).
   const sourceCol = page.locator(`.calendar-time-column[data-calendar-day="${today}"]`);
@@ -297,7 +310,12 @@ test('checks off tasks in place with Undo, opens Task dialog over Calendar, and 
   const timedChip = sourceCol.getByTestId(`calendar-task-${timedTask.ref}`);
   const minute = await minutePixels(sourceCol);
   // Scroll 08:30 to the top of the grid so both 10:00 and 11:30 sit comfortably inside the viewport.
-  await page.locator('.calendar-time-scroll').evaluate((el, top) => { el.scrollTop = top; }, 8.5 * 60 * minute);
+  await page.locator('.calendar-time-scroll').evaluate(
+    (el, top) => {
+      el.scrollTop = top;
+    },
+    8.5 * 60 * minute,
+  );
   await expect(timedChip).toBeVisible();
   await expect(timedChip).toHaveAttribute('data-draggable', 'true');
 
@@ -312,17 +330,21 @@ test('checks off tasks in place with Undo, opens Task dialog over Calendar, and 
   const snoozeToast = page.getByTestId('toast').filter({ hasText: `Snoozed ${timedTask.ref}` });
   await expect(snoozeToast).toBeVisible();
 
-  await expect.poll(async () => {
-    const t = await readTask(context, origin, timedTask.id);
-    return `${t.due_date}|${t.due_time}|${t.scheduled_due_date}|${t.scheduled_due_time}|${t.column_id}`;
-  }).toBe(`${sameWeekOtherDay}|11:30|${today}|10:00|${inProgress.id}`);
+  await expect
+    .poll(async () => {
+      const t = await readTask(context, origin, timedTask.id);
+      return `${t.due_date}|${t.due_time}|${t.scheduled_due_date}|${t.scheduled_due_time}|${t.column_id}`;
+    })
+    .toBe(`${sameWeekOtherDay}|11:30|${today}|10:00|${inProgress.id}`);
 
   // Clicking Undo restores the original due date and due time.
   await snoozeToast.getByRole('button', { name: 'Undo' }).click();
-  await expect.poll(async () => {
-    const t = await readTask(context, origin, timedTask.id);
-    return `${t.due_date}|${t.due_time}`;
-  }).toBe(`${today}|10:00`);
+  await expect
+    .poll(async () => {
+      const t = await readTask(context, origin, timedTask.id);
+      return `${t.due_date}|${t.due_time}`;
+    })
+    .toBe(`${today}|10:00`);
   await expect(sourceCol.getByTestId(`calendar-task-${timedTask.ref}`)).toBeVisible();
 
   // 4. Drag-to-snooze date-only task across days inside the Week all-day strip.
@@ -333,10 +355,12 @@ test('checks off tasks in place with Undo, opens Task dialog over Calendar, and 
     { x: allDayBox.x + allDayBox.width * 0.65, y: allDayBox.y + allDayBox.height / 2 },
     { x: stripTargetColBox.x + stripTargetColBox.width / 2, y: allDayBox.y + allDayBox.height / 2 },
   );
-  await expect.poll(async () => {
-    const t = await readTask(context, origin, allDayTask.id);
-    return `${t.due_date}|${t.due_time ?? ''}`;
-  }).toBe(`${sameWeekOtherDay}|`);
+  await expect
+    .poll(async () => {
+      const t = await readTask(context, origin, allDayTask.id);
+      return `${t.due_date}|${t.due_time ?? ''}`;
+    })
+    .toBe(`${sameWeekOtherDay}|`);
 
   // 5. Drag date-only task from the all-day strip down onto a timed slot (sets due_time),
   //    then drag it back up into the all-day strip (clears due_time).
@@ -346,14 +370,22 @@ test('checks off tasks in place with Undo, opens Task dialog over Calendar, and 
   const freshTargetColBox = (await targetCol.boundingBox())!;
   await dragBy(
     page,
-    { x: movedAllDayBox.x + movedAllDayBox.width * 0.65, y: movedAllDayBox.y + movedAllDayBox.height / 2 },
-    { x: freshTargetColBox.x + freshTargetColBox.width / 2, y: freshTargetColBox.y + 11 * 60 * minute },
+    {
+      x: movedAllDayBox.x + movedAllDayBox.width * 0.65,
+      y: movedAllDayBox.y + movedAllDayBox.height / 2,
+    },
+    {
+      x: freshTargetColBox.x + freshTargetColBox.width / 2,
+      y: freshTargetColBox.y + 11 * 60 * minute,
+    },
   );
   await expect(targetCol.getByTestId(`calendar-task-${allDayTask.ref}`)).toBeVisible();
-  await expect.poll(async () => {
-    const t = await readTask(context, origin, allDayTask.id);
-    return `${t.due_date}|${t.due_time ?? ''}`;
-  }).toBe(`${sameWeekOtherDay}|11:00`);
+  await expect
+    .poll(async () => {
+      const t = await readTask(context, origin, allDayTask.id);
+      return `${t.due_date}|${t.due_time ?? ''}`;
+    })
+    .toBe(`${sameWeekOtherDay}|11:00`);
 
   const nowTimedChip = targetCol.getByTestId(`calendar-task-${allDayTask.ref}`);
   const nowTimedBox = (await nowTimedChip.boundingBox())!;
@@ -364,10 +396,12 @@ test('checks off tasks in place with Undo, opens Task dialog over Calendar, and 
     { x: freshTargetColBox.x + freshTargetColBox.width / 2, y: stripBox.y + stripBox.height / 2 },
   );
   await expect(allDayStrip.getByTestId(`calendar-task-${allDayTask.ref}`)).toBeVisible();
-  await expect.poll(async () => {
-    const t = await readTask(context, origin, allDayTask.id);
-    return `${t.due_date}|${t.due_time ?? ''}`;
-  }).toBe(`${sameWeekOtherDay}|`);
+  await expect
+    .poll(async () => {
+      const t = await readTask(context, origin, allDayTask.id);
+      return `${t.due_date}|${t.due_time ?? ''}`;
+    })
+    .toBe(`${sameWeekOtherDay}|`);
 
   // 6. Drag-to-snooze timed task between days in Month view preserves its due_time.
   await page.goto(`/calendar?view=month&date=${today}`);
@@ -383,10 +417,12 @@ test('checks off tasks in place with Undo, opens Task dialog over Calendar, and 
     { x: mTargetBox.x + mTargetBox.width / 2, y: mTargetBox.y + mTargetBox.height / 2 },
   );
   await expect(monthTarget.getByTestId(`calendar-task-${timedTask.ref}`)).toBeVisible();
-  await expect.poll(async () => {
-    const t = await readTask(context, origin, timedTask.id);
-    return `${t.due_date}|${t.due_time}`;
-  }).toBe(`${sameWeekOtherDay}|10:00`);
+  await expect
+    .poll(async () => {
+      const t = await readTask(context, origin, timedTask.id);
+      return `${t.due_date}|${t.due_time}`;
+    })
+    .toBe(`${sameWeekOtherDay}|10:00`);
 });
 
 test('creates event- and birthday-following tasks with Shows lead-time chip, edits lead time, and confirms before detaching', async ({
@@ -478,7 +514,9 @@ test('creates event- and birthday-following tasks with Shows lead-time chip, edi
   await floatInput.press('Enter');
   const unfollowedTask = (await (await unfollowedResp).json()) as TaskResource;
   expect(unfollowedTask.follow).toBeUndefined();
-  expect(unfollowedTask.links?.some((l) => l.kind === 'event' && l.target_id === event.id)).toBe(true);
+  expect(unfollowedTask.links?.some((l) => l.kind === 'event' && l.target_id === event.id)).toBe(
+    true,
+  );
 
   // 2b. Removing the prefilled due chip also strips follow while keeping the link.
   await page.getByRole('button', { name: 'Quarterly Review', exact: true }).click();
@@ -486,7 +524,10 @@ test('creates event- and birthday-following tasks with Shows lead-time chip, edi
   await eventPopover.getByTestId('calendar-event-add-to-tasks').click();
   await page.getByTestId('add-to-tasks-new').click();
   await expect(page.getByTestId('tasks-quick-add-extra-shows')).toBeVisible();
-  await page.getByTestId('tasks-quick-add-prefilled-due').getByRole('button', { name: 'Remove due date' }).click();
+  await page
+    .getByTestId('tasks-quick-add-prefilled-due')
+    .getByRole('button', { name: 'Remove due date' })
+    .click();
   await expect(page.getByTestId('tasks-quick-add-extra-shows')).toHaveCount(0);
   await floatInput.fill('No-date linked note');
   const noDateResp = page.waitForResponse(
@@ -523,10 +564,12 @@ test('creates event- and birthday-following tasks with Shows lead-time chip, edi
   await expect(pickerDialog).toBeVisible();
   await pickerDialog.getByTestId(`add-to-task-option-${existingTask.ref}`).click();
   await expect(pickerDialog).not.toBeVisible();
-  await expect.poll(async () => {
-    const t = await readTask(context, origin, existingTask.id);
-    return `${t.due_date}|${t.follow ? t.follow.kind : 'none'}|${t.links?.some((l) => l.kind === 'event' && l.target_id === event.id)}`;
-  }).toBe(`${today}|none|true`);
+  await expect
+    .poll(async () => {
+      const t = await readTask(context, origin, existingTask.id);
+      return `${t.due_date}|${t.follow ? t.follow.kind : 'none'}|${t.links?.some((l) => l.kind === 'event' && l.target_id === event.id)}`;
+    })
+    .toBe(`${today}|none|true`);
 
   // 4. Birthday -> Add to Tasks -> New task creates a birthday-following task with Shows lead-time chip.
   const birthdayBtn = page.getByRole('button', { name: /Dana Whitfield.*birthday/ });
@@ -562,7 +605,11 @@ test('creates event- and birthday-following tasks with Shows lead-time chip, edi
   await expect(taskDialog.getByTestId('task-dialog-follow-summary')).toHaveText(
     'With Quarterly Review · 1 week before',
   );
-  await expect.poll(async () => (await readTask(context, origin, createdEventTask.id)).follow?.show_days_before).toBe(7);
+  await expect
+    .poll(
+      async () => (await readTask(context, origin, createdEventTask.id)).follow?.show_days_before,
+    )
+    .toBe(7);
 
   // Trying to manually change due time prompts before detaching; Cancel keeps following intact.
   await taskDialog.getByTestId('task-dialog-due-time-clear').click();
@@ -594,10 +641,12 @@ test('creates event- and birthday-following tasks with Shows lead-time chip, edi
   await detachDialog.getByTestId('task-follow-detach-proceed').click();
   await expect(detachDialog).not.toBeVisible();
   await expect(taskDialog.getByTestId('task-dialog-follow-summary')).toHaveCount(0);
-  await expect.poll(async () => {
-    const t = await readTask(context, origin, createdEventTask.id);
-    return `${t.due_date}|${t.follow ? t.follow.kind : 'none'}`;
-  }).toBe(`${today}|none`);
+  await expect
+    .poll(async () => {
+      const t = await readTask(context, origin, createdEventTask.id);
+      return `${t.due_date}|${t.follow ? t.follow.kind : 'none'}`;
+    })
+    .toBe(`${today}|none`);
 
   // Original Calendar event was never modified.
   const evtCheck = await context.request.get(origin + '/api/v1/calendar/events/' + event.id);
@@ -608,8 +657,12 @@ test('creates event- and birthday-following tasks with Shows lead-time chip, edi
   // 6. Birthday-following task dialog shows birthday summary, yearly repeat note, and birthday detach prompt.
   await page.goto(`/tasks/${createdBdayTask.ref}`);
   await expect(taskDialog).toBeVisible();
-  await expect(taskDialog.getByTestId('task-dialog-follow-summary')).toContainText('2 weeks before');
-  await expect(taskDialog.getByTestId('task-dialog-follow-repeat-note')).toHaveText('Repeats yearly with birthday');
+  await expect(taskDialog.getByTestId('task-dialog-follow-summary')).toContainText(
+    '2 weeks before',
+  );
+  await expect(taskDialog.getByTestId('task-dialog-follow-repeat-note')).toHaveText(
+    'Repeats yearly with birthday',
+  );
   await taskDialog.getByTestId('task-recurrence-frequency').selectOption('weekly');
   await expect(detachDialog).toBeVisible();
   await expect(detachDialog).toContainText('Stop following the birthday and set your own date?');
@@ -693,11 +746,16 @@ test('offers plain action buttons on local event and contact deletes with follow
     title: 'Send birthday card to Alex',
     follow: { kind: 'birthday', contact_id: contact.id, show_days_before: 7 },
   });
-  const contactKeep = await post<{ id: string }>(context, origin, `/address-books/${bookID}/contacts`, {
-    first_name: 'Sam',
-    last_name: 'Patel',
-    details: [{ kind: 'BDAY', line: -1, label: '', value: `--${bMonth}${bDay}` }],
-  });
+  const contactKeep = await post<{ id: string }>(
+    context,
+    origin,
+    `/address-books/${bookID}/contacts`,
+    {
+      first_name: 'Sam',
+      last_name: 'Patel',
+      details: [{ kind: 'BDAY', line: -1, label: '', value: `--${bMonth}${bDay}` }],
+    },
+  );
   const birthdayKeepTask = await post<TaskResource>(context, origin, '/tasks', {
     title: 'Bake birthday cake for Sam',
     follow: { kind: 'birthday', contact_id: contactKeep.id, show_days_before: 7 },
@@ -711,19 +769,29 @@ test('offers plain action buttons on local event and contact deletes with follow
   const deleteDialog = page.locator('dialog[open]');
   await expect(deleteDialog).toBeVisible();
   await expect(deleteDialog.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
-  await expect(deleteDialog.getByTestId('calendar-delete-event-only')).toHaveText('Move only the event to Trash');
-  await expect(deleteDialog.getByTestId('calendar-delete-event-and-tasks')).toHaveText('Move event and task to Trash');
+  await expect(deleteDialog.getByTestId('calendar-delete-event-only')).toHaveText(
+    'Move only the event to Trash',
+  );
+  await expect(deleteDialog.getByTestId('calendar-delete-event-and-tasks')).toHaveText(
+    'Move event and task to Trash',
+  );
 
   await deleteDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(deleteDialog).toHaveCount(0);
   await page.getByRole('button', { name: 'Move to Trash' }).click();
   await expect(deleteDialog).toBeVisible();
   await deleteDialog.getByTestId('calendar-delete-event-only').click();
-  const singleToast = page.getByTestId('toast').filter({ hasText: 'Moved "Dentist appointment" to Trash' });
+  const singleToast = page
+    .getByTestId('toast')
+    .filter({ hasText: 'Moved "Dentist appointment" to Trash' });
   await singleToast.getByRole('button', { name: 'Dismiss notice' }).click();
   await expect(singleToast).toHaveCount(0);
 
-  await expect.poll(async () => (await context.request.get(origin + '/api/v1/calendar/events/' + evtSingle.id)).status()).toBe(404);
+  await expect
+    .poll(async () =>
+      (await context.request.get(origin + '/api/v1/calendar/events/' + evtSingle.id)).status(),
+    )
+    .toBe(404);
   const keptSingle = await readTask(context, origin, singleTask.id);
   expect(keptSingle.deleted_at).toBeUndefined();
   expect(keptSingle.follow).toBeUndefined();
@@ -733,16 +801,30 @@ test('offers plain action buttons on local event and contact deletes with follow
   await page.getByRole('button', { name: 'Board offsite', exact: true }).click();
   await page.getByRole('button', { name: 'Move to Trash' }).click();
   await expect(deleteDialog).toBeVisible();
-  await expect(deleteDialog.getByTestId('calendar-delete-event-only')).toHaveText('Move only the event to Trash');
-  await expect(deleteDialog.getByTestId('calendar-delete-event-and-tasks')).toHaveText('Move event and 2 tasks to Trash');
+  await expect(deleteDialog.getByTestId('calendar-delete-event-only')).toHaveText(
+    'Move only the event to Trash',
+  );
+  await expect(deleteDialog.getByTestId('calendar-delete-event-and-tasks')).toHaveText(
+    'Move event and 2 tasks to Trash',
+  );
   await deleteDialog.getByTestId('calendar-delete-event-and-tasks').click();
-  const multiToast = page.getByTestId('toast').filter({ hasText: 'Moved "Board offsite" to Trash' });
+  const multiToast = page
+    .getByTestId('toast')
+    .filter({ hasText: 'Moved "Board offsite" to Trash' });
   await multiToast.getByRole('button', { name: 'Dismiss notice' }).click();
   await expect(multiToast).toHaveCount(0);
 
-  await expect.poll(async () => (await context.request.get(origin + '/api/v1/calendar/events/' + evtMulti.id)).status()).toBe(404);
-  await expect.poll(async () => Boolean((await readTask(context, origin, multiTask1.id)).deleted_at)).toBe(true);
-  await expect.poll(async () => Boolean((await readTask(context, origin, multiTask2.id)).deleted_at)).toBe(true);
+  await expect
+    .poll(async () =>
+      (await context.request.get(origin + '/api/v1/calendar/events/' + evtMulti.id)).status(),
+    )
+    .toBe(404);
+  await expect
+    .poll(async () => Boolean((await readTask(context, origin, multiTask1.id)).deleted_at))
+    .toBe(true);
+  await expect
+    .poll(async () => Boolean((await readTask(context, origin, multiTask2.id)).deleted_at))
+    .toBe(true);
   const survivingLinked = await readTask(context, origin, linkedOnlyTask.id);
   expect(survivingLinked.deleted_at).toBeUndefined();
   expect(survivingLinked.links?.[0]?.status).toBe('deleted');
@@ -752,20 +834,30 @@ test('offers plain action buttons on local event and contact deletes with follow
   await page.getByRole('button', { name: 'Move to Trash' }).click();
   await expect(deleteDialog).toBeVisible();
   await expect(deleteDialog.getByTestId('calendar-delete-event-only')).toHaveCount(0);
-  await expect(deleteDialog.getByRole('button', { name: 'Move to Trash', exact: true })).toBeVisible();
+  await expect(
+    deleteDialog.getByRole('button', { name: 'Move to Trash', exact: true }),
+  ).toBeVisible();
   await deleteDialog.getByLabel('Entire series').check();
-  await expect(deleteDialog.getByTestId('calendar-delete-event-only')).toHaveText('Move only the event to Trash');
-  await expect(deleteDialog.getByTestId('calendar-delete-event-and-tasks')).toHaveText('Move event and task to Trash');
+  await expect(deleteDialog.getByTestId('calendar-delete-event-only')).toHaveText(
+    'Move only the event to Trash',
+  );
+  await expect(deleteDialog.getByTestId('calendar-delete-event-and-tasks')).toHaveText(
+    'Move event and task to Trash',
+  );
   await deleteDialog.getByLabel('This occurrence').check();
   await expect(deleteDialog.getByTestId('calendar-delete-event-only')).toHaveCount(0);
   await deleteDialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
-  const recurringToast = page.getByTestId('toast').filter({ hasText: 'Moved "Weekly standup" to Trash' });
+  const recurringToast = page
+    .getByTestId('toast')
+    .filter({ hasText: 'Moved "Weekly standup" to Trash' });
   await recurringToast.getByRole('button', { name: 'Dismiss notice' }).click();
   await expect(recurringToast).toHaveCount(0);
-  await expect.poll(async () => {
-    const t = await readTask(context, origin, recurringTask.id);
-    return `${t.due_date}|${t.deleted_at ?? ''}|${t.follow?.kind ?? ''}|${Boolean(t.follow_event_deleted)}`;
-  }).toBe(`${nextWeekDay}||event|false`);
+  await expect
+    .poll(async () => {
+      const t = await readTask(context, origin, recurringTask.id);
+      return `${t.due_date}|${t.deleted_at ?? ''}|${t.follow?.kind ?? ''}|${Boolean(t.follow_event_deleted)}`;
+    })
+    .toBe(`${nextWeekDay}||event|false`);
 
   // 4. Local Contact delete with birthday-following task: test Cancel, "Move only the contact to Trash", and "Move contact and task to Trash".
   await page.goto(`/contacts?contact=${contactKeep.id}`);
@@ -773,8 +865,12 @@ test('offers plain action buttons on local event and contact deletes with follow
   await page.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click();
   const contactDeleteDialog = page.getByTestId('contact-delete-following-dialog');
   await expect(contactDeleteDialog).toBeVisible();
-  await expect(contactDeleteDialog.getByTestId('contact-delete-only')).toHaveText('Move only the contact to Trash');
-  await expect(contactDeleteDialog.getByTestId('contact-delete-with-tasks')).toHaveText('Move contact and task to Trash');
+  await expect(contactDeleteDialog.getByTestId('contact-delete-only')).toHaveText(
+    'Move only the contact to Trash',
+  );
+  await expect(contactDeleteDialog.getByTestId('contact-delete-with-tasks')).toHaveText(
+    'Move contact and task to Trash',
+  );
   // Cancel keeps contact and task intact.
   await contactDeleteDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(contactDeleteDialog).toHaveCount(0);
@@ -785,10 +881,16 @@ test('offers plain action buttons on local event and contact deletes with follow
   await page.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click();
   await expect(contactDeleteDialog).toBeVisible();
   await contactDeleteDialog.getByTestId('contact-delete-only').click();
-  const keepContactToast = page.getByTestId('toast').filter({ hasText: 'Moved "Sam Patel" to Trash' });
+  const keepContactToast = page
+    .getByTestId('toast')
+    .filter({ hasText: 'Moved "Sam Patel" to Trash' });
   await keepContactToast.getByRole('button', { name: 'Dismiss notice' }).click();
   await expect(keepContactToast).toHaveCount(0);
-  await expect.poll(async () => (await context.request.get(origin + '/api/v1/contacts/' + contactKeep.id)).status()).toBe(404);
+  await expect
+    .poll(async () =>
+      (await context.request.get(origin + '/api/v1/contacts/' + contactKeep.id)).status(),
+    )
+    .toBe(404);
   const keptBirthdayTask = await readTask(context, origin, birthdayKeepTask.id);
   expect(keptBirthdayTask.deleted_at).toBeUndefined();
   expect(keptBirthdayTask.follow).toBeUndefined();
@@ -800,10 +902,14 @@ test('offers plain action buttons on local event and contact deletes with follow
   await page.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click();
   await expect(contactDeleteDialog).toBeVisible();
   await contactDeleteDialog.getByTestId('contact-delete-with-tasks').click();
-  const delContactToast = page.getByTestId('toast').filter({ hasText: 'Moved "Alex Rivera" to Trash' });
+  const delContactToast = page
+    .getByTestId('toast')
+    .filter({ hasText: 'Moved "Alex Rivera" to Trash' });
   await delContactToast.getByRole('button', { name: 'Dismiss notice' }).click();
   await expect(delContactToast).toHaveCount(0);
-  await expect.poll(async () => Boolean((await readTask(context, origin, birthdayTask.id)).deleted_at)).toBe(true);
+  await expect
+    .poll(async () => Boolean((await readTask(context, origin, birthdayTask.id)).deleted_at))
+    .toBe(true);
 });
 
 test('shows external deleted-event banner on Board card and dialog with Keep/Delete and Notification Bell Tasks entry', async ({
@@ -820,9 +926,14 @@ test('shows external deleted-event banner on Board card and dialog with Keep/Del
   const davRespSetup = await context.request.get(origin + '/api/v1/me/dav');
   await expect(davRespSetup).toBeOK();
   const davSetup = (await davRespSetup.json()) as { username: string; contacts_home_url: string };
-  const externalCal = await post<{ id: string; slug: string; etag: string }>(context, origin, '/calendars', {
-    name: 'External Team',
-  });
+  const externalCal = await post<{ id: string; slug: string; etag: string }>(
+    context,
+    origin,
+    '/calendars',
+    {
+      name: 'External Team',
+    },
+  );
   const booksResp = await context.request.get(origin + '/api/v1/address-books');
   await expect(booksResp).toBeOK();
   const book = ((await booksResp.json()) as { items: { id: string; slug: string }[] }).items[0]!;
@@ -830,7 +941,8 @@ test('shows external deleted-event banner on Board card and dialog with Keep/Del
     label: 'CalDAV test',
     access: 'read_write',
   });
-  const davAuth = 'Basic ' + Buffer.from(`${davSetup.username}:${appPassword.password}`).toString('base64');
+  const davAuth =
+    'Basic ' + Buffer.from(`${davSetup.username}:${appPassword.password}`).toString('base64');
 
   // Create a birthday Contact via CardDAV so we can delete it via CardDAV to trigger external birthday delete.
   const bdayCardURL = `${origin}${new URL(davSetup.contacts_home_url).pathname}${book.slug}/ext-bday.vcf`;
@@ -853,7 +965,9 @@ test('shows external deleted-event banner on Board card and dialog with Keep/Del
   });
   expect(bdayPutResp.status()).toBe(201);
   const bdayCardETag = bdayPutResp.headers()['etag'] ?? '';
-  const contactsListResp = await context.request.get(`${origin}/api/v1/address-books/${book.id}/contacts`);
+  const contactsListResp = await context.request.get(
+    `${origin}/api/v1/address-books/${book.id}/contacts`,
+  );
   await expect(contactsListResp).toBeOK();
   const extContact = ((await contactsListResp.json()) as { items: { id: string }[] }).items[0]!;
 
@@ -907,7 +1021,9 @@ test('shows external deleted-event banner on Board card and dialog with Keep/Del
   // 1. All 3 cards show the banner live via SSE ("Its event was deleted" / "Its birthday was deleted").
   const card1Banner = page.getByTestId(`task-event-deleted-banner-${taskKeepInDialog.ref}`);
   const card2Banner = page.getByTestId(`task-event-deleted-banner-${taskDeleteOnCard.ref}`);
-  const cardBdayBanner = page.getByTestId(`task-event-deleted-banner-${taskKeepBirthdayOnCard.ref}`);
+  const cardBdayBanner = page.getByTestId(
+    `task-event-deleted-banner-${taskKeepBirthdayOnCard.ref}`,
+  );
   await expect(card1Banner).toBeVisible();
   await expect(card1Banner).toContainText('Its event was deleted');
   await expect(card2Banner).toBeVisible();
@@ -917,9 +1033,9 @@ test('shows external deleted-event banner on Board card and dialog with Keep/Del
 
   // List view and Today view also display the banner on affected rows.
   await page.getByRole('radio', { name: 'List' }).click();
-  await expect(page.getByTestId(`task-event-deleted-banner-${taskKeepBirthdayOnCard.ref}`)).toContainText(
-    'Its birthday was deleted',
-  );
+  await expect(
+    page.getByTestId(`task-event-deleted-banner-${taskKeepBirthdayOnCard.ref}`),
+  ).toContainText('Its birthday was deleted');
   await page.getByRole('button', { name: /^Today/ }).click();
   await expect(page.getByTestId(`task-event-deleted-banner-${taskKeepInDialog.ref}`)).toContainText(
     'Its event was deleted',
@@ -933,10 +1049,14 @@ test('shows external deleted-event banner on Board card and dialog with Keep/Del
   await bell.click();
   const tasksGroup = page.getByTestId('notifications-group-tasks');
   await expect(tasksGroup).toBeVisible();
-  const bellItemBday = tasksGroup.getByTestId(`notification-task-event-deleted-${taskKeepBirthdayOnCard.ref}`);
+  const bellItemBday = tasksGroup.getByTestId(
+    `notification-task-event-deleted-${taskKeepBirthdayOnCard.ref}`,
+  );
   await expect(bellItemBday).toContainText('Wish Casey happy birthday');
   await expect(bellItemBday).toContainText('Its birthday was deleted');
-  const bellItem1 = tasksGroup.getByTestId(`notification-task-event-deleted-${taskKeepInDialog.ref}`);
+  const bellItem1 = tasksGroup.getByTestId(
+    `notification-task-event-deleted-${taskKeepInDialog.ref}`,
+  );
   await expect(bellItem1).toContainText('Review vendor SOW');
   await expect(bellItem1).toContainText('Its event was deleted');
   await expect(bellItem1).toContainText('Open task');
@@ -952,10 +1072,12 @@ test('shows external deleted-event banner on Board card and dialog with Keep/Del
   // Clicking Keep in the dialog clears the banner, keeps the last due date, and clears the Bell entry.
   await dialogBanner.getByTestId('task-dialog-event-deleted-keep').click();
   await expect(dialogBanner).toHaveCount(0);
-  await expect.poll(async () => {
-    const t = await readTask(context, origin, taskKeepInDialog.id);
-    return `${t.due_date}|${Boolean(t.follow_event_deleted)}`;
-  }).toBe(`${today}|false`);
+  await expect
+    .poll(async () => {
+      const t = await readTask(context, origin, taskKeepInDialog.id);
+      return `${t.due_date}|${Boolean(t.follow_event_deleted)}`;
+    })
+    .toBe(`${today}|false`);
   await expect(bell).toHaveAttribute('data-count', '2');
 
   await taskDialog.getByTestId('task-dialog-close').click();
@@ -965,16 +1087,20 @@ test('shows external deleted-event banner on Board card and dialog with Keep/Del
   // 3. Clicking Keep directly on the birthday Board card clears its banner and decrements the Bell.
   await cardBdayBanner.getByTestId(`task-event-deleted-keep-${taskKeepBirthdayOnCard.ref}`).click();
   await expect(cardBdayBanner).toHaveCount(0);
-  await expect.poll(async () => {
-    const t = await readTask(context, origin, taskKeepBirthdayOnCard.id);
-    return `${t.due_date}|${Boolean(t.follow_event_deleted)}`;
-  }).toBe(`${today}|false`);
+  await expect
+    .poll(async () => {
+      const t = await readTask(context, origin, taskKeepBirthdayOnCard.id);
+      return `${t.due_date}|${Boolean(t.follow_event_deleted)}`;
+    })
+    .toBe(`${today}|false`);
   await expect(bell).toHaveAttribute('data-count', '1');
 
   // 4. Clicking Delete on the Board card banner moves the task to Trash with an Undo toast and clears Bell.
   await card2Banner.getByTestId(`task-event-deleted-delete-${taskDeleteOnCard.ref}`).click();
   await expect(page.getByTestId(`task-card-${taskDeleteOnCard.ref}`)).toHaveCount(0);
-  const trashToast = page.getByTestId('toast').filter({ hasText: 'Moved "Send launch checklist" to Trash' });
+  const trashToast = page
+    .getByTestId('toast')
+    .filter({ hasText: 'Moved "Send launch checklist" to Trash' });
   await expect(trashToast).toBeVisible();
   await expect(bell).toHaveAttribute('data-count', '0');
 
@@ -982,7 +1108,10 @@ test('shows external deleted-event banner on Board card and dialog with Keep/Del
   await trashToast.getByRole('button', { name: 'Undo' }).click();
   await expect(page.getByTestId(`task-card-${taskDeleteOnCard.ref}`)).toBeVisible();
   await expect(bell).toHaveAttribute('data-count', '1');
-  await page.getByTestId(`task-card-${taskDeleteOnCard.ref}`).getByText('Send launch checklist').dblclick();
+  await page
+    .getByTestId(`task-card-${taskDeleteOnCard.ref}`)
+    .getByText('Send launch checklist')
+    .dblclick();
   await expect(taskDialog).toBeVisible();
   await taskDialog.getByTestId('task-dialog-event-deleted-delete').click();
   await expect(taskDialog).not.toBeVisible();
@@ -1005,14 +1134,20 @@ test('controls Tasks CalDAV exposure under Show Tasks calendar and preserves sta
 
   await page.goto('/settings/calendar');
   const tasksSwitch = page.getByRole('switch', { name: 'Show Tasks calendar', exact: true });
-  const tasksDavSwitch = page.getByRole('switch', { name: 'Show on other devices: Tasks', exact: true });
+  const tasksDavSwitch = page.getByRole('switch', {
+    name: 'Show on other devices: Tasks',
+    exact: true,
+  });
   await expect(tasksSwitch).toBeEnabled();
   await expect(tasksSwitch).toBeChecked();
   await expect(tasksDavSwitch).toBeEnabled();
   await expect(tasksDavSwitch).toBeChecked();
 
   const waitPatch = () =>
-    page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+    page.waitForResponse(
+      (r) =>
+        r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+    );
 
   // Turning off Tasks CalDAV persists and removes the Tasks DAV URL while keeping Tasks visible on the web Calendar.
   let patch = waitPatch();

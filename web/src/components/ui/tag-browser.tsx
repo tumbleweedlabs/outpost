@@ -115,10 +115,7 @@ export function TagBrowser({
   const [open, setOpen] = useState(defaultOpen);
   const [expanded, setExpanded] = useState(false);
 
-  const sortedTags = useMemo(
-    () => (tags ? sortTagsByCount(tags) : undefined),
-    [tags],
-  );
+  const sortedTags = useMemo(() => (tags ? sortTagsByCount(tags) : undefined), [tags]);
   const selectedSet = useMemo(
     () => new Set(selected.map((tag) => normalizeCanonicalTag(tag) ?? tag)),
     [selected],
@@ -178,9 +175,11 @@ export function TagBrowser({
           Could not load tags.
         </p>
       )}
-      {!isLoading && !statusMessage && !isError && sortedTags?.length === 0 && selected.length === 0 && (
-        <p className="tag-browser-status">{emptyMessage}</p>
-      )}
+      {!isLoading &&
+        !statusMessage &&
+        !isError &&
+        sortedTags?.length === 0 &&
+        selected.length === 0 && <p className="tag-browser-status">{emptyMessage}</p>}
       {visibleItems && visibleItems.length > 0 && (
         <div
           className="tag-browser-pills"
@@ -231,11 +230,7 @@ export function TagBrowser({
             </button>
           )}
           {canShowLess && (
-            <button
-              type="button"
-              className="tag-browser-toggle"
-              onClick={() => setExpanded(false)}
-            >
+            <button type="button" className="tag-browser-toggle" onClick={() => setExpanded(false)}>
               Show less
             </button>
           )}

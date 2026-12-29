@@ -12,7 +12,10 @@ import './settings.css';
 export function settingsSectionFor(pathname: string) {
   const path = pathname.replace(/\/+$/, '');
   if (path === '/settings') return null;
-  return settingsSections.find((section) => path === section.to || path.startsWith(section.to + '/')) ?? null;
+  return (
+    settingsSections.find((section) => path === section.to || path.startsWith(section.to + '/')) ??
+    null
+  );
 }
 
 export function SettingsLayout() {
@@ -22,11 +25,19 @@ export function SettingsLayout() {
   return (
     <>
       <header className="workspace-heading settings-heading">
-        <h1>{section ? section.title ?? section.label : 'User Settings'}</h1>
+        <h1>{section ? (section.title ?? section.label) : 'User Settings'}</h1>
       </header>
-      <SectionLayout title="User Settings" home="/settings" current={section?.id ?? null} fallback="profile"
-        groups={settingsGroups} testID="settings-layout">
-        <div className="settings-content account-page"><Outlet /></div>
+      <SectionLayout
+        title="User Settings"
+        home="/settings"
+        current={section?.id ?? null}
+        fallback="profile"
+        groups={settingsGroups}
+        testID="settings-layout"
+      >
+        <div className="settings-content account-page">
+          <Outlet />
+        </div>
       </SectionLayout>
     </>
   );
@@ -50,9 +61,12 @@ function useLandOnControl(pathname: string, hash: string, navKey: string) {
         disclosure.open = true;
       }
       const controls = 'button, input, select, textarea, summary, a[href]';
-      const focusable = target.matches(controls) ? target : target.querySelector<HTMLElement>(controls);
+      const focusable = target.matches(controls)
+        ? target
+        : target.querySelector<HTMLElement>(controls);
       // A control or section that is still loading is busy/disabled; wait until it is ready.
-      if (target.dataset.settingsLoading === 'true' || focusable?.matches(':disabled')) return false;
+      if (target.dataset.settingsLoading === 'true' || focusable?.matches(':disabled'))
+        return false;
       done = true;
       target.scrollIntoView({ block: 'center' });
       (focusable ?? target).focus({ preventScroll: true });
@@ -61,14 +75,28 @@ function useLandOnControl(pathname: string, hash: string, navKey: string) {
       return true;
     };
     if (land()) return;
-    const observer = new MutationObserver(() => { if (land()) observer.disconnect(); });
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'data-settings-loading'] });
+    const observer = new MutationObserver(() => {
+      if (land()) observer.disconnect();
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['disabled', 'data-settings-loading'],
+    });
     const stop = window.setTimeout(() => observer.disconnect(), 10_000);
-    return () => { observer.disconnect(); window.clearTimeout(stop); };
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(stop);
+    };
   }, [pathname, hash, navKey]);
 }
 
-export function ProfileAndAppearance({ user }: { user: components['schemas']['UserProfileResponse'] }) {
+export function ProfileAndAppearance({
+  user,
+}: {
+  user: components['schemas']['UserProfileResponse'];
+}) {
   return (
     <>
       <ProfileSettings user={user} />

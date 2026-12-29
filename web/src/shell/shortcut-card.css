@@ -20,11 +20,18 @@
     color: var(--text-primary);
     border: 1px solid var(--overlay-border);
     box-shadow: var(--overlay-shadow);
-    transition: opacity 0.14s ease, transform 0.14s ease;
+    transition:
+      opacity 0.14s ease,
+      transform 0.14s ease;
   }
 
-  .shortcut-card:focus { outline: none; }
-  .shortcut-card:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+  .shortcut-card:focus {
+    outline: none;
+  }
+  .shortcut-card:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: -2px;
+  }
 
   @starting-style {
     .shortcut-card {
@@ -131,7 +138,9 @@
     inset-inline: 0.75rem;
     inset-block-start: calc(var(--workspace-header-size, 3.5rem) + 0.5rem);
     inline-size: auto;
-    max-block-size: calc(100dvh - var(--workspace-header-size, 3.5rem) - var(--tab-bar-size, 4.25rem) - 1rem);
+    max-block-size: calc(
+      100dvh - var(--workspace-header-size, 3.5rem) - var(--tab-bar-size, 4.25rem) - 1rem
+    );
   }
 
   :root[data-surface="phone"] .shortcut-card-body,
@@ -144,11 +153,17 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .shortcut-card { transition: none; }
+    .shortcut-card {
+      transition: none;
+    }
   }
 
   @media (forced-colors: active) {
-    .shortcut-card { border-color: CanvasText; }
-    .shortcut-card-settings { color: LinkText; }
+    .shortcut-card {
+      border-color: CanvasText;
+    }
+    .shortcut-card-settings {
+      color: LinkText;
+    }
   }
 }

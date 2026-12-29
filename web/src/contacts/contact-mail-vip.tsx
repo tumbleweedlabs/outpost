@@ -1,4 +1,9 @@
-import { useIsMutating, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import {
+  useIsMutating,
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query';
 import { Crown } from 'lucide-react';
 import { useRef } from 'react';
 import { apiClient } from '../api/client';
@@ -98,9 +103,8 @@ export async function toggleContactMailVIP({
     if (res.error && res.response.status !== 404) {
       throw new Error(extractErrorDetail(res.error, 'Could not remove Mail VIP.'));
     }
-    queryClient.setQueryData<MailVIPListResponse>(
-      mailVIPsKey(userID),
-      (prev) => patchMailVIPsCacheOnRemove(prev, existingVIPID),
+    queryClient.setQueryData<MailVIPListResponse>(mailVIPsKey(userID), (prev) =>
+      patchMailVIPsCacheOnRemove(prev, existingVIPID),
     );
     invalidateMailVIPQueries(queryClient, userID);
     return { added: false, removedID: existingVIPID };
@@ -120,9 +124,8 @@ export async function toggleContactMailVIP({
 
   const created = res.data;
   if (created) {
-    queryClient.setQueryData<MailVIPListResponse>(
-      mailVIPsKey(userID),
-      (prev) => patchMailVIPsCacheOnAdd(prev, created),
+    queryClient.setQueryData<MailVIPListResponse>(mailVIPsKey(userID), (prev) =>
+      patchMailVIPsCacheOnAdd(prev, created),
     );
   }
   invalidateMailVIPQueries(queryClient, userID);
@@ -168,9 +171,13 @@ export function ContactMailVIPToggle({
     onSuccess: (result) => {
       const cleanName = contactName.trim();
       if (result.added) {
-        showToast({ message: cleanName ? `Marked ${cleanName} as Mail VIP` : 'Marked as Mail VIP' });
+        showToast({
+          message: cleanName ? `Marked ${cleanName} as Mail VIP` : 'Marked as Mail VIP',
+        });
       } else {
-        showToast({ message: cleanName ? `Removed ${cleanName} from Mail VIP` : 'Removed from Mail VIP' });
+        showToast({
+          message: cleanName ? `Removed ${cleanName} from Mail VIP` : 'Removed from Mail VIP',
+        });
       }
     },
     onError: (error) => {

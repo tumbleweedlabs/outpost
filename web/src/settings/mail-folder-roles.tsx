@@ -41,7 +41,9 @@ export function MailFolderRoles({ userID, account }: { userID: string; account: 
   const accountFolders = (folders.data ?? []).filter((f) => f.account_id === account.id);
   const choosable = accountFolders
     .filter((f) => f.selectable && f.role !== 'inbox')
-    .sort((a, b) => a.imap_name.localeCompare(b.imap_name, undefined, { sensitivity: 'base', numeric: true }));
+    .sort((a, b) =>
+      a.imap_name.localeCompare(b.imap_name, undefined, { sensitivity: 'base', numeric: true }),
+    );
   const byID = new Map<string, MailFolder>(accountFolders.map((f) => [f.id, f]));
   const folderName = (id?: string) => (id ? byID.get(id)?.imap_name : undefined);
 
@@ -61,22 +63,32 @@ export function MailFolderRoles({ userID, account }: { userID: string; account: 
       <summary id={headingID}>Folder roles</summary>
       <div className="mail-folder-roles-body">
         <p className="muted">
-          Outpost finds these folders from the server, then from their names. Pick a different one if it guessed wrong.
+          Outpost finds these folders from the server, then from their names. Pick a different one
+          if it guessed wrong.
         </p>
         {roles.isPending || folders.isPending ? (
-          <p className="muted" role="status">Loading folders…</p>
+          <p className="muted" role="status">
+            Loading folders…
+          </p>
         ) : roles.isError ? (
           <ActionError error={roles.error} />
         ) : accountFolders.length === 0 ? (
           <p className="muted">Folders show here after the first sync.</p>
         ) : (
-          <fieldset className="mail-folder-roles-grid" disabled={save.isPending} aria-labelledby={headingID}>
+          <fieldset
+            className="mail-folder-roles-grid"
+            disabled={save.isPending}
+            aria-labelledby={headingID}
+          >
             {roles.data.map((item) => {
               const detected = folderName(item.detected_folder_id);
               return (
                 <label key={item.role} className="mail-folder-role">
                   <span>{ROLE_LABELS[item.role]}</span>
-                  <select value={choiceValue(item)} onChange={(e) => change(item.role, e.currentTarget.value)}>
+                  <select
+                    value={choiceValue(item)}
+                    onChange={(e) => change(item.role, e.currentTarget.value)}
+                  >
                     <option value={AUTOMATIC}>Automatic ({detected ?? 'none found'})</option>
                     <option value={NONE}>No folder</option>
                     {choosable.map((f) => (

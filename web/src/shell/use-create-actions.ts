@@ -64,12 +64,7 @@ export interface DispatchCreateActionDeps {
 export function dispatchCreateAction(
   action: CreateActionDefinition,
   seed: CreateActionSeed | undefined,
-  {
-    activePillar,
-    availability,
-    navigate,
-    queuePendingCreate,
-  }: DispatchCreateActionDeps,
+  { activePillar, availability, navigate, queuePendingCreate }: DispatchCreateActionDeps,
 ): void {
   const state = availability[action.id];
   if (state?.disabled || state?.hidden) return;
@@ -155,14 +150,17 @@ export function useCreateActions(path: string) {
     };
   }, [availabilityByPillar, canWrite, limit, readOnly, uploadsLoading]);
 
-  const triggerAction = useCallback((action: CreateActionDefinition, seed?: CreateActionSeed) => {
-    dispatchCreateAction(action, seed, {
-      activePillar,
-      availability,
-      navigate,
-      queuePendingCreate,
-    });
-  }, [activePillar, availability, navigate, queuePendingCreate]);
+  const triggerAction = useCallback(
+    (action: CreateActionDefinition, seed?: CreateActionSeed) => {
+      dispatchCreateAction(action, seed, {
+        activePillar,
+        availability,
+        navigate,
+        queuePendingCreate,
+      });
+    },
+    [activePillar, availability, navigate, queuePendingCreate],
+  );
 
   return { activePillar, availability, triggerAction };
 }

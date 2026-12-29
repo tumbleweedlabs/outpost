@@ -1,4 +1,10 @@
-import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  queryOptions,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { apiClient } from '../../api/client';
 import { APIError, requireData } from '../../api/result';
@@ -69,13 +75,11 @@ export function useResolveTaskLink(userID: string) {
             ),
           };
         };
-        queryClient.setQueriesData<Task>(
-          { queryKey: ['tasks', userID, 'detail'] },
-          (prev) => (prev ? updateLinks(prev) : prev),
+        queryClient.setQueriesData<Task>({ queryKey: ['tasks', userID, 'detail'] }, (prev) =>
+          prev ? updateLinks(prev) : prev,
         );
-        queryClient.setQueriesData<Task[]>(
-          { queryKey: ['tasks', userID, 'list'] },
-          (prev) => prev?.map(updateLinks),
+        queryClient.setQueriesData<Task[]>({ queryKey: ['tasks', userID, 'list'] }, (prev) =>
+          prev?.map(updateLinks),
         );
         invalidateTaskSurfaces(queryClient, userID);
       }
@@ -136,9 +140,10 @@ export function useDismissDeletedBlocker(userID: string) {
       etag?: string;
     }): Promise<Task> => dismissDeletedBlockerRequest(task.id, etag ?? task.etag, targetID),
     onSuccess: (updated) => {
-      queryClient.setQueriesData<Task>(
-        { queryKey: ['tasks', userID, 'detail'] },
-        (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
+      queryClient.setQueriesData<Task>({ queryKey: ['tasks', userID, 'detail'] }, (prev) =>
+        prev && prev.id === updated.id
+          ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks }
+          : prev,
       );
       invalidateTaskSurfaces(queryClient, userID);
     },
@@ -262,10 +267,7 @@ export function useMultiLinkedTasks(
     })),
   });
 
-  const data = useMemo(
-    () => mergeLinkedTaskLists(results.map((r) => r.data)),
-    [results],
-  );
+  const data = useMemo(() => mergeLinkedTaskLists(results.map((r) => r.data)), [results]);
   const isLoading = results.some((r) => r.isLoading);
   const isError = results.length > 0 && results.every((r) => r.isError);
 

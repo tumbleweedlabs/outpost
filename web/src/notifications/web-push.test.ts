@@ -33,13 +33,17 @@ describe('calendarNotificationTarget and open target registry', () => {
     expect(calendarNotificationTarget(null)).toBeNull();
     expect(calendarNotificationTarget('evt_abc')).toBe('evt_abc');
     expect(calendarNotificationTarget('evt_abc', '')).toBe('evt_abc');
-    expect(calendarNotificationTarget('evt_abc', '2027-03-10T10:00:00Z')).toBe('calendar:evt_abc:2027-03-10T10:00:00Z');
+    expect(calendarNotificationTarget('evt_abc', '2027-03-10T10:00:00Z')).toBe(
+      'calendar:evt_abc:2027-03-10T10:00:00Z',
+    );
   });
 
   it('builds calendar notification tags matching the backend detail endpoint', () => {
     expect(calendarNotificationTag('')).toBeNull();
     expect(calendarNotificationTag('evt_abc')).toBe('outpost-calendar-evt_abc');
-    expect(calendarNotificationTag('evt_abc', '2027-03-10T10:00:00Z')).toBe('outpost-calendar-evt_abc-2027-03-10T10:00:00Z');
+    expect(calendarNotificationTag('evt_abc', '2027-03-10T10:00:00Z')).toBe(
+      'outpost-calendar-evt_abc-2027-03-10T10:00:00Z',
+    );
   });
 
   it('tracks ref-counted open targets and keeps recurring occurrences isolated', () => {
@@ -66,9 +70,9 @@ describe('calendarNotificationTarget and open target registry', () => {
 
   it('closes matching service worker notifications by tag', async () => {
     const closeMatch = vi.fn();
-    const getNotifications = vi.fn(async ({ tag }: { tag?: string }) => (
-      tag === 'outpost-calendar-evt_1' ? [{ close: closeMatch }] : []
-    ));
+    const getNotifications = vi.fn(async ({ tag }: { tag?: string }) =>
+      tag === 'outpost-calendar-evt_1' ? [{ close: closeMatch }] : [],
+    );
     const origNav = globalThis.navigator;
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true,
@@ -79,7 +83,11 @@ describe('calendarNotificationTarget and open target registry', () => {
       },
     });
     try {
-      await closeServiceWorkerNotifications(['outpost-calendar-evt_1', 'outpost-calendar-evt_1', null]);
+      await closeServiceWorkerNotifications([
+        'outpost-calendar-evt_1',
+        'outpost-calendar-evt_1',
+        null,
+      ]);
       expect(getNotifications).toHaveBeenCalledTimes(1);
       expect(getNotifications).toHaveBeenCalledWith({ tag: 'outpost-calendar-evt_1' });
       expect(closeMatch).toHaveBeenCalledTimes(1);
@@ -118,11 +126,21 @@ describe('web-push subscription timezone header', () => {
     });
 
     const getSpy = vi.spyOn(apiClient, 'GET').mockResolvedValue({
-      data: { enabled: true, public_key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U' },
+      data: {
+        enabled: true,
+        public_key:
+          'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U',
+      },
       response: new Response(null, { status: 200 }),
     } as never);
     const postSpy = vi.spyOn(apiClient, 'POST').mockResolvedValue({
-      data: { id: 'psb_1', current: true, endpoint_hash: 'abc', device_label: 'Chrome', created_at: '2026-12-09T00:00:00Z' },
+      data: {
+        id: 'psb_1',
+        current: true,
+        endpoint_hash: 'abc',
+        device_label: 'Chrome',
+        created_at: '2026-12-09T00:00:00Z',
+      },
       response: new Response(null, { status: 201 }),
     } as never);
 
@@ -130,15 +148,21 @@ describe('web-push subscription timezone header', () => {
       setDateTimePreferences({ timezone: 'Asia/Tokyo' });
       await subscribeCurrentBrowser();
       expect(getSpy).toHaveBeenCalledTimes(1);
-      expect(postSpy).toHaveBeenLastCalledWith('/api/v1/push/subscriptions', expect.objectContaining({
-        headers: { 'X-Outpost-Timezone': getBrowserTimeZone() },
-      }));
+      expect(postSpy).toHaveBeenLastCalledWith(
+        '/api/v1/push/subscriptions',
+        expect.objectContaining({
+          headers: { 'X-Outpost-Timezone': getBrowserTimeZone() },
+        }),
+      );
 
       setDateTimePreferences({ timezone: '' });
       await subscribeCurrentBrowser();
-      expect(postSpy).toHaveBeenLastCalledWith('/api/v1/push/subscriptions', expect.objectContaining({
-        headers: { 'X-Outpost-Timezone': getBrowserTimeZone() },
-      }));
+      expect(postSpy).toHaveBeenLastCalledWith(
+        '/api/v1/push/subscriptions',
+        expect.objectContaining({
+          headers: { 'X-Outpost-Timezone': getBrowserTimeZone() },
+        }),
+      );
     } finally {
       Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
     }
@@ -189,7 +213,10 @@ describe('mail_followup OS notification tag and stale sweep', () => {
       },
     });
 
-    const getSpy = vi.spyOn(apiClient, 'GET').mockImplementation((async (_path: string, opts?: { params?: { path?: { id?: string }; query?: { type?: string } } }) => {
+    const getSpy = vi.spyOn(apiClient, 'GET').mockImplementation((async (
+      _path: string,
+      opts?: { params?: { path?: { id?: string }; query?: { type?: string } } },
+    ) => {
       const id = opts?.params?.path?.id;
       if (id === 'mfu_resolved') {
         return { data: { resolved: true }, response: new Response(null, { status: 200 }) };

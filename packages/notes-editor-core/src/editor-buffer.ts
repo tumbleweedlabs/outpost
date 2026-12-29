@@ -1,10 +1,27 @@
 import { autocompletion } from '@codemirror/autocomplete';
-import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory } from '@codemirror/commands';
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+  isolateHistory,
+} from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { yamlFrontmatter } from '@codemirror/lang-yaml';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search';
-import { Annotation, Compartment, EditorSelection, EditorState, Facet, Prec, StateField, Text, Transaction, type Extension } from '@codemirror/state';
+import {
+  Annotation,
+  Compartment,
+  EditorSelection,
+  EditorState,
+  Facet,
+  Prec,
+  StateField,
+  Text,
+  Transaction,
+  type Extension,
+} from '@codemirror/state';
 import {
   Decoration,
   EditorView,
@@ -37,13 +54,27 @@ import { itemLinkHostAdapter, itemLinkWidgets, type ItemLinkHostAdapter } from '
 import { listIndentKeymap, markdownReturnKeymap } from './list-editing';
 import { keepTriggerCompletionAlive, mobileSentenceCapitalization } from './mobile-input';
 import { obsidianSyntax } from './obsidian-syntax';
-import { clampEditorSelection, clampSelectionOffset, positionStoreAdapter, type PositionStoreAdapter } from './position-store';
+import {
+  clampEditorSelection,
+  clampSelectionOffset,
+  positionStoreAdapter,
+  type PositionStoreAdapter,
+} from './position-store';
 import { formattingKeys, styledActions, type OpenTemplatePicker } from './styled-actions';
 import { styledMarkdown, styledTagOptions } from './styled-markdown';
 import { styledTableEditor, tableToggleModeFacet } from './table-editor';
-import { completeNoteTag, tagAutocompleteAdapter, type TagAutocompleteAdapter } from './tag-autocomplete';
+import {
+  completeNoteTag,
+  tagAutocompleteAdapter,
+  type TagAutocompleteAdapter,
+} from './tag-autocomplete';
 import { computeLineChanges } from './three-way-merge';
-import { completeWikilink, wikilinkHostAdapter, wikilinkWidgets, type WikilinkHostAdapter } from './wikilink-editor';
+import {
+  completeWikilink,
+  wikilinkHostAdapter,
+  wikilinkWidgets,
+  type WikilinkHostAdapter,
+} from './wikilink-editor';
 
 export type EditorMode = 'styled' | 'raw';
 export type StandaloneEditorSurface = 'scratchpad' | 'workbench' | 'task';
@@ -51,7 +82,10 @@ export type StandaloneEditorSurface = 'scratchpad' | 'workbench' | 'task';
 export const propertyEdit = Annotation.define<boolean>();
 export const externalSync = Annotation.define<boolean>();
 
-export const standaloneEditorSurface = Facet.define<StandaloneEditorSurface, StandaloneEditorSurface>({
+export const standaloneEditorSurface = Facet.define<
+  StandaloneEditorSurface,
+  StandaloneEditorSurface
+>({
   combine: (values) => values[0] ?? 'task',
 });
 
@@ -82,7 +116,10 @@ export const EDITOR_ESCAPE_TARGET_SELECTOR =
  * inner editor feature, and no overlay matching `EDITOR_OVERLAY_SELECTOR` is open.
  */
 export function shouldBlurEditorOnEscape(
-  event: Pick<KeyboardEvent, 'key' | 'defaultPrevented' | 'isComposing' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>,
+  event: Pick<
+    KeyboardEvent,
+    'key' | 'defaultPrevented' | 'isComposing' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'
+  >,
   doc: Pick<Document, 'querySelector'> | null = typeof document !== 'undefined' ? document : null,
 ): boolean {
   if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return false;
@@ -199,9 +236,7 @@ export function syncEditorDoc(
   }
 
   const currentInternal = view.state.doc.toString();
-  const nextInternal = nextLineSeparator === '\r\n'
-    ? nextDoc.split('\r\n').join('\n')
-    : nextDoc;
+  const nextInternal = nextLineSeparator === '\r\n' ? nextDoc.split('\r\n').join('\n') : nextDoc;
 
   const changes = computeLineChanges(currentInternal, nextInternal);
   if (changes.length === 0) return false;
@@ -218,7 +253,11 @@ export function syncEditorDoc(
 }
 
 export const outpostHighlightStyle = HighlightStyle.define([
-  { tag: [t.heading1, t.heading2, t.heading3, t.heading4, t.heading5, t.heading6], color: 'var(--text-primary)', fontWeight: '650' },
+  {
+    tag: [t.heading1, t.heading2, t.heading3, t.heading4, t.heading5, t.heading6],
+    color: 'var(--text-primary)',
+    fontWeight: '650',
+  },
   { tag: t.strong, fontWeight: '650', color: 'var(--text-primary)' },
   { tag: t.emphasis, fontStyle: 'italic' },
   { tag: t.strikethrough, textDecoration: 'line-through', color: 'var(--text-muted)' },
@@ -258,15 +297,22 @@ function hideFrontmatter(state: EditorState): DecorationSet {
 const styledFrontmatter = StateField.define<DecorationSet>({
   create: hideFrontmatter,
   update(value, transaction) {
-    return transaction.docChanged || transaction.selection ? hideFrontmatter(transaction.state) : value;
+    return transaction.docChanged || transaction.selection
+      ? hideFrontmatter(transaction.state)
+      : value;
   },
   provide: (field) => EditorView.decorations.from(field),
 });
 
 const protectHiddenFrontmatter = EditorState.changeFilter.of((transaction) => {
-  if (!transaction.docChanged || transaction.annotation(propertyEdit) ||
+  if (
+    !transaction.docChanged ||
+    transaction.annotation(propertyEdit) ||
     transaction.annotation(externalSync) ||
-    transaction.isUserEvent('undo') || transaction.isUserEvent('redo')) return true;
+    transaction.isUserEvent('undo') ||
+    transaction.isUserEvent('redo')
+  )
+    return true;
   const hidden = transaction.startState.field(styledFrontmatter).iter();
   if (!hidden.value) return true;
 
@@ -467,13 +513,15 @@ export function createMarkdownEditorState({
     emojiShortcodeExtension({ canComplete: canCompleteInMarkdown }),
     keymap.of([
       ...(onToggleMode
-        ? [{
-            key: 'Mod-e',
-            run: () => {
-              onToggleMode();
-              return true;
+        ? [
+            {
+              key: 'Mod-e',
+              run: () => {
+                onToggleMode();
+                return true;
+              },
             },
-          }]
+          ]
         : []),
       ...editorDefaultKeymap,
       ...historyKeymap,
@@ -481,7 +529,9 @@ export function createMarkdownEditorState({
       indentWithTab,
     ]),
     createEditorEscapeExtension(profile === 'mobile' ? 'dialog' : 'pane'),
-    modeCompartment.of(mode === 'styled' ? createStyledExtension(openTemplate) : createRawExtension()),
+    modeCompartment.of(
+      mode === 'styled' ? createStyledExtension(openTemplate) : createRawExtension(),
+    ),
   ];
 
   if (resourceExtensions) extensions.push(resourceExtensions);
@@ -539,11 +589,7 @@ export function createStandaloneModeExtension(
 ): Extension {
   const enableItemLinks = surface !== 'task';
   if (mode === 'raw') {
-    return [
-      rawTheme,
-      lineNumbers(),
-      EditorView.editorAttributes.of({ class: 'outpost-cm-raw' }),
-    ];
+    return [rawTheme, lineNumbers(), EditorView.editorAttributes.of({ class: 'outpost-cm-raw' })];
   }
   return [
     standaloneEditorTheme,
@@ -587,7 +633,9 @@ export function createStandaloneMarkdownState({
     }),
     ...(wikilinks ? [wikilinkHostAdapter.of(wikilinks)] : []),
     ...(enableItemLinks && itemLinks ? [itemLinkHostAdapter.of(itemLinks)] : []),
-    ...(enableItemLinks && itemLinkAutocomplete ? [itemLinkAutocompleteAdapter.of(itemLinkAutocomplete)] : []),
+    ...(enableItemLinks && itemLinkAutocomplete
+      ? [itemLinkAutocompleteAdapter.of(itemLinkAutocomplete)]
+      : []),
     ...(tagAutocomplete ? [tagAutocompleteAdapter.of(tagAutocomplete)] : []),
     ...(externalLinks ? [externalLinkHostAdapter.of(externalLinks)] : []),
     ...(positionStore ? [positionStoreAdapter.of(positionStore)] : []),
@@ -627,14 +675,15 @@ export function createStandaloneMarkdownState({
     enableItemLinks
       ? notesAutocompletion(completionSources)
       : [
-          autocompletion({ override: completionSources, defaultKeymap: false, interactionDelay: 0 }),
+          autocompletion({
+            override: completionSources,
+            defaultKeymap: false,
+            interactionDelay: 0,
+          }),
           guardedCompletionKeymap,
         ],
     emojiShortcodeExtension({ canComplete: canCompleteInMarkdown }),
-    keymap.of([
-      ...editorDefaultKeymap,
-      ...historyKeymap,
-    ]),
+    keymap.of([...editorDefaultKeymap, ...historyKeymap]),
     createEditorEscapeExtension(
       profile === 'mobile' || surface === 'task'
         ? 'dialog'
@@ -644,21 +693,23 @@ export function createStandaloneMarkdownState({
     ),
     ...(onBlur
       ? [
-          ViewPlugin.fromClass(class {
-            private readonly handleFocusOut = (event: FocusEvent) => {
-              const related = event.relatedTarget;
-              if (related instanceof Node && this.view.dom.contains(related)) return;
-              onBlur?.();
-            };
+          ViewPlugin.fromClass(
+            class {
+              private readonly handleFocusOut = (event: FocusEvent) => {
+                const related = event.relatedTarget;
+                if (related instanceof Node && this.view.dom.contains(related)) return;
+                onBlur?.();
+              };
 
-            constructor(private readonly view: EditorView) {
-              view.dom.addEventListener('focusout', this.handleFocusOut);
-            }
+              constructor(private readonly view: EditorView) {
+                view.dom.addEventListener('focusout', this.handleFocusOut);
+              }
 
-            destroy() {
-              this.view.dom.removeEventListener('focusout', this.handleFocusOut);
-            }
-          }),
+              destroy() {
+                this.view.dom.removeEventListener('focusout', this.handleFocusOut);
+              }
+            },
+          ),
         ]
       : []),
     scopeCompartment ? scopeCompartment.of(scopeExtension) : scopeExtension,
@@ -670,7 +721,11 @@ export function createStandaloneMarkdownState({
     extensions.push(
       EditorView.updateListener.of((update) => {
         onViewUpdate?.(update);
-        if (onDocChange && update.docChanged && !update.transactions.every((tr) => tr.annotation(externalSync))) {
+        if (
+          onDocChange &&
+          update.docChanged &&
+          !update.transactions.every((tr) => tr.annotation(externalSync))
+        ) {
           onDocChange(serializeEditorDoc(update.state));
         }
       }),

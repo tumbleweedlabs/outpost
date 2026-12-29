@@ -59,9 +59,15 @@ describe('DatePicker state transitions', () => {
   });
 
   it('accepts only valid in-range selections on editable controls', () => {
-    expect(resolveDatePickerSelection({ candidate: '2026-12-15', min: '2026-12-10', max: '2026-12-20' })).toBe('2026-12-15');
-    expect(resolveDatePickerSelection({ candidate: '2026-12-09', min: '2026-12-10', max: '2026-12-20' })).toBeNull();
-    expect(resolveDatePickerSelection({ candidate: '2026-12-21', min: '2026-12-10', max: '2026-12-20' })).toBeNull();
+    expect(
+      resolveDatePickerSelection({ candidate: '2026-12-15', min: '2026-12-10', max: '2026-12-20' }),
+    ).toBe('2026-12-15');
+    expect(
+      resolveDatePickerSelection({ candidate: '2026-12-09', min: '2026-12-10', max: '2026-12-20' }),
+    ).toBeNull();
+    expect(
+      resolveDatePickerSelection({ candidate: '2026-12-21', min: '2026-12-10', max: '2026-12-20' }),
+    ).toBeNull();
     expect(resolveDatePickerSelection({ candidate: '2026-02-30' })).toBeNull();
     expect(resolveDatePickerSelection({ candidate: '2026-12-15', disabled: true })).toBeNull();
     expect(resolveDatePickerSelection({ candidate: '2026-12-15', readOnly: true })).toBeNull();
@@ -71,8 +77,12 @@ describe('DatePicker state transitions', () => {
     expect(canClearDatePicker({ value: '2026-12-15', allowClear: true })).toBe(true);
     expect(canClearDatePicker({ value: '2026-12-15', allowClear: false })).toBe(false);
     expect(canClearDatePicker({ value: '', allowClear: true })).toBe(false);
-    expect(canClearDatePicker({ value: '2026-12-15', allowClear: true, disabled: true })).toBe(false);
-    expect(canClearDatePicker({ value: '2026-12-15', allowClear: true, readOnly: true })).toBe(false);
+    expect(canClearDatePicker({ value: '2026-12-15', allowClear: true, disabled: true })).toBe(
+      false,
+    );
+    expect(canClearDatePicker({ value: '2026-12-15', allowClear: true, readOnly: true })).toBe(
+      false,
+    );
   });
 });
 
@@ -80,7 +90,13 @@ describe('DatePicker', () => {
   it('honors stored date_format preferences, includes value in accessible name, and exposes canonical data-value', () => {
     setDateTimePreferences({ dateFormat: 'dmy', weekStart: 'monday' });
     const dmyHtml = renderToStaticMarkup(
-      <DatePicker value="2026-12-09" today="2026-12-09" label="Start date" testID="start-date" onChange={() => {}} />,
+      <DatePicker
+        value="2026-12-09"
+        today="2026-12-09"
+        label="Start date"
+        testID="start-date"
+        onChange={() => {}}
+      />,
     );
     expect(dmyHtml).toContain('data-testid="start-date"');
     expect(dmyHtml).toContain('data-value="2026-12-09"');
@@ -104,14 +120,26 @@ describe('DatePicker', () => {
 
     // Explicit prop overrides stored preference.
     const overrideHtml = renderToStaticMarkup(
-      <DatePicker value="2026-12-09" today="2026-12-09" dateFormat="ymd" label="Start date" onChange={() => {}} />,
+      <DatePicker
+        value="2026-12-09"
+        today="2026-12-09"
+        dateFormat="ymd"
+        label="Start date"
+        onChange={() => {}}
+      />,
     );
     expect(overrideHtml).toContain('2026-12-09');
   });
 
   it('appends the displayed value span to labelledBy so screen readers announce the chosen date', () => {
     const html = renderToStaticMarkup(
-      <DatePicker value="2026-12-09" today="2026-12-09" dateFormat="ymd" labelledBy="due-label" onChange={() => {}} />,
+      <DatePicker
+        value="2026-12-09"
+        today="2026-12-09"
+        dateFormat="ymd"
+        labelledBy="due-label"
+        onChange={() => {}}
+      />,
     );
     const valueIdMatch = html.match(/id="([^"]+)" class="date-picker-value"/);
     expect(valueIdMatch).not.toBeNull();
@@ -121,7 +149,14 @@ describe('DatePicker', () => {
 
   it('renders placeholder and marks trigger empty when value is unset', () => {
     const html = renderToStaticMarkup(
-      <DatePicker value="" today="2026-12-09" placeholder="No due date" label="Due date" allowClear onChange={() => {}} />,
+      <DatePicker
+        value=""
+        today="2026-12-09"
+        placeholder="No due date"
+        label="Due date"
+        allowClear
+        onChange={() => {}}
+      />,
     );
     expect(html).toContain('data-empty="true"');
     expect(html).toContain('data-value=""');
@@ -146,13 +181,27 @@ describe('DatePicker', () => {
     expect(withClear).toContain('aria-label="Clear due date"');
 
     const disabledHtml = renderToStaticMarkup(
-      <DatePicker value="2026-12-09" today="2026-12-09" label="Due date" allowClear disabled onChange={() => {}} />,
+      <DatePicker
+        value="2026-12-09"
+        today="2026-12-09"
+        label="Due date"
+        allowClear
+        disabled
+        onChange={() => {}}
+      />,
     );
     expect(disabledHtml).toContain('disabled=""');
     expect(disabledHtml).not.toContain('date-picker-clear');
 
     const readOnlyHtml = renderToStaticMarkup(
-      <DatePicker value="2026-12-09" today="2026-12-09" label="Due date" allowClear readOnly onChange={() => {}} />,
+      <DatePicker
+        value="2026-12-09"
+        today="2026-12-09"
+        label="Due date"
+        allowClear
+        readOnly
+        onChange={() => {}}
+      />,
     );
     expect(readOnlyHtml).toContain('data-readonly="true"');
     expect(readOnlyHtml).toContain('aria-disabled="true"');
@@ -185,7 +234,13 @@ describe('DatePicker', () => {
     expect(html).toContain(`aria-describedby="end-hint ${errorIdMatch![1]}"`);
 
     const invalidOnly = renderToStaticMarkup(
-      <DatePicker value="2026-12-09" today="2026-12-09" label="End date" invalid onChange={() => {}} />,
+      <DatePicker
+        value="2026-12-09"
+        today="2026-12-09"
+        label="End date"
+        invalid
+        onChange={() => {}}
+      />,
     );
     expect(invalidOnly).toContain('aria-invalid="true"');
     expect(invalidOnly).not.toContain('role="alert"');
@@ -193,7 +248,13 @@ describe('DatePicker', () => {
 
   it('renders hidden form input when name is provided', () => {
     const html = renderToStaticMarkup(
-      <DatePicker value="2026-12-09" today="2026-12-09" name="due_date" label="Due date" onChange={() => {}} />,
+      <DatePicker
+        value="2026-12-09"
+        today="2026-12-09"
+        name="due_date"
+        label="Due date"
+        onChange={() => {}}
+      />,
     );
     expect(html).toContain('type="hidden"');
     expect(html).toContain('name="due_date"');
@@ -234,7 +295,9 @@ describe('DatePickerPanel', () => {
     );
 
     // Presets render: Today (Dec 9) is disabled because min is Dec 10; Tomorrow (Dec 10) is selected & enabled.
-    expect(html).toMatch(/data-preset-date="2026-12-09"[^>]*disabled=""|disabled=""[^>]*data-preset-date="2026-12-09"/);
+    expect(html).toMatch(
+      /data-preset-date="2026-12-09"[^>]*disabled=""|disabled=""[^>]*data-preset-date="2026-12-09"/,
+    );
     expect(html).not.toMatch(/data-preset-date="2026-12-10"[^>]*disabled=""/);
     expect(html).toContain('aria-pressed="true"');
     expect(html).toContain('>Today<');
@@ -251,7 +314,9 @@ describe('DatePickerPanel', () => {
     expect(html).toMatch(/data-date="2026-12-21"[^>]*disabled=""/);
 
     // Clear action uses its visible text ("Clear date") with no conflicting aria-label.
-    expect(html).toContain('<button type="button" class="menu-item date-picker-popover-clear">Clear date</button>');
+    expect(html).toContain(
+      '<button type="button" class="menu-item date-picker-popover-clear">Clear date</button>',
+    );
   });
 
   it('supports custom preset lists with min/max bounds', () => {
@@ -275,9 +340,13 @@ describe('DatePickerPanel', () => {
     expect(html).toContain('>In 2 days<');
     expect(html).toContain('>In 7 days<');
     expect(html).toContain('>In 30 days<');
-    expect(html).toMatch(/data-preset-date="2026-12-11"[^>]*disabled=""|disabled=""[^>]*data-preset-date="2026-12-11"/);
+    expect(html).toMatch(
+      /data-preset-date="2026-12-11"[^>]*disabled=""|disabled=""[^>]*data-preset-date="2026-12-11"/,
+    );
     expect(html).not.toMatch(/data-preset-date="2026-12-16"[^>]*disabled=""/);
-    expect(html).toMatch(/data-preset-date="2027-01-08"[^>]*disabled=""|disabled=""[^>]*data-preset-date="2027-01-08"/);
+    expect(html).toMatch(
+      /data-preset-date="2027-01-08"[^>]*disabled=""|disabled=""[^>]*data-preset-date="2027-01-08"/,
+    );
   });
 
   it('omits presets and clear button when disabled or not configured', () => {

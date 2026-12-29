@@ -6,7 +6,8 @@ import { calendarPalette, nextCalendarColor } from './palette';
 
 type RGB = [number, number, number];
 
-const hex = (value: string): RGB => [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16) / 255) as RGB;
+const hex = (value: string): RGB =>
+  [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16) / 255) as RGB;
 const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const fromLinear = (c: number) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
 
@@ -40,9 +41,14 @@ const read = (path: string) => readFileSync(resolve(here, path), 'utf8');
 // lightness clamped, mixed into the canvas at rest and on hover.
 function cardTint() {
   const css = read('calendar.css');
-  const clamp = css.match(/--calendar-tint: oklch\(from var\(--calendar-color\) clamp\(([\d.]+), l, ([\d.]+)\) c h\)/);
-  const shares = [...css.matchAll(/color-mix\(in oklab, var\(--calendar-tint\) (\d+)%, var\(--bg-canvas\)\)/g)].map((match) => Number(match[1]) / 100);
-  if (!clamp?.[1] || !clamp[2] || shares.length < 2) throw new Error('calendar.css no longer has the event tint this test reads');
+  const clamp = css.match(
+    /--calendar-tint: oklch\(from var\(--calendar-color\) clamp\(([\d.]+), l, ([\d.]+)\) c h\)/,
+  );
+  const shares = [
+    ...css.matchAll(/color-mix\(in oklab, var\(--calendar-tint\) (\d+)%, var\(--bg-canvas\)\)/g),
+  ].map((match) => Number(match[1]) / 100);
+  if (!clamp?.[1] || !clamp[2] || shares.length < 2)
+    throw new Error('calendar.css no longer has the event tint this test reads');
   return { low: Number(clamp[1]), high: Number(clamp[2]), shares };
 }
 
@@ -53,7 +59,8 @@ function mix(color: string, share: number, base: string, low: number, high: numb
   return fromOklab([0, 1, 2].map((i) => c[i]! * share + k[i]! * (1 - share)) as RGB);
 }
 
-const luminance = ([r, g, b]: RGB) => 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+const luminance = ([r, g, b]: RGB) =>
+  0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
 const contrast = (a: RGB, b: RGB) => {
   const [x, y] = [luminance(a), luminance(b)];
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
@@ -69,11 +76,17 @@ function themes(): Theme[] {
     const selector = (block[1] ?? '').trim();
     const body = block[2] ?? '';
     const token = (name: string): [string, string] => {
-      const match = body.match(new RegExp(`--${name}: light-dark\\((#[0-9a-f]{6}), (#[0-9a-f]{6})\\)`, 'i'));
+      const match = body.match(
+        new RegExp(`--${name}: light-dark\\((#[0-9a-f]{6}), (#[0-9a-f]{6})\\)`, 'i'),
+      );
       if (!match?.[1] || !match[2]) throw new Error(`${selector} has no hex light-dark ${name}`);
       return [match[1], match[2]];
     };
-    const [canvas, primary, secondary] = [token('bg-canvas'), token('text-primary'), token('text-secondary')];
+    const [canvas, primary, secondary] = [
+      token('bg-canvas'),
+      token('text-primary'),
+      token('text-secondary'),
+    ];
     return [0, 1].map((i) => ({
       name: `${selector} ${i ? 'dark' : 'light'}`,
       canvas: canvas[i] as string,
@@ -94,8 +107,12 @@ describe('calendar palette', () => {
   it('keeps event text readable on every tint in every theme', () => {
     const { low, high, shares } = cardTint();
     // The palette, plus custom colours at the extremes the picker allows.
-    const colors = [...calendarPalette, ...['#000000', '#ffffff', '#ffff00', '#00ffff', '#0000ff', '#ff00ff', '#808080']
-      .map((color) => ({ color, name: color }))];
+    const colors = [
+      ...calendarPalette,
+      ...['#000000', '#ffffff', '#ffff00', '#00ffff', '#0000ff', '#ff00ff', '#808080'].map(
+        (color) => ({ color, name: color }),
+      ),
+    ];
     const failures: string[] = [];
     for (const theme of themes()) {
       for (const { color, name } of colors) {
@@ -103,7 +120,10 @@ describe('calendar palette', () => {
           const background = mix(color, share, theme.canvas, low, high);
           for (const [role, text] of Object.entries(theme.text)) {
             const ratio = contrast(hex(text), background);
-            if (ratio < 4.5) failures.push(`${theme.name}: ${role} on ${name} ${Math.round(share * 100)}% is ${ratio.toFixed(2)}`);
+            if (ratio < 4.5)
+              failures.push(
+                `${theme.name}: ${role} on ${name} ${Math.round(share * 100)}% is ${ratio.toFixed(2)}`,
+              );
           }
         }
       }

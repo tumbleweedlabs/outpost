@@ -34,12 +34,17 @@ const LazyWorkbenchDrawer = lazyComponent(loadWorkbenchDrawer);
 export type WorkbenchBadgeMode = components['schemas']['Preferences']['badge_mode'];
 
 function readViewportWidth(): number {
-  return typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+  return typeof window !== 'undefined' &&
+    Number.isFinite(window.innerWidth) &&
+    window.innerWidth > 0
     ? window.innerWidth
     : 1440;
 }
 
-export function workbenchToggleAriaLabel(badgeMode: WorkbenchBadgeMode | undefined, count: number): string {
+export function workbenchToggleAriaLabel(
+  badgeMode: WorkbenchBadgeMode | undefined,
+  count: number,
+): string {
   if (count <= 0 || !badgeMode || badgeMode === 'off') return 'Workbench';
   if (badgeMode === 'dot') return 'Workbench, tasks due today';
   return `Workbench, ${count} ${count === 1 ? 'task' : 'tasks'} due today`;
@@ -76,9 +81,7 @@ export function WorkbenchToggleButton({
       >
         <span className="workbench-toggle-circle" aria-hidden="true">
           <PanelRight size={18} strokeWidth={1.6} aria-hidden="true" />
-          {showDot && (
-            <span className="workbench-toggle-dot" data-testid="workbench-toggle-dot" />
-          )}
+          {showDot && <span className="workbench-toggle-dot" data-testid="workbench-toggle-dot" />}
           {showCount && (
             <span className="workbench-toggle-count" data-testid="workbench-toggle-count">
               {countLabel}
@@ -238,11 +241,7 @@ export function WorkbenchStub({ userID }: { userID: string }) {
   const resetKey = `${open}:${openTaskRef ?? ''}:${quickAddRequest?.id ?? ''}:${phoneQuickAddOpen}:${addToTaskPickerOpen}`;
 
   return (
-    <LazyBoundary
-      label="Workbench"
-      resetKey={resetKey}
-      onError={resetWorkbenchAfterCrash}
-    >
+    <LazyBoundary label="Workbench" resetKey={resetKey} onError={resetWorkbenchAfterCrash}>
       <LazyWorkbenchDrawer userID={userID} viewportWidth={viewportWidth} isPhone={isPhone} />
     </LazyBoundary>
   );

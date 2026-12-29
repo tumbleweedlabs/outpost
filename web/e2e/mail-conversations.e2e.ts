@@ -1,4 +1,14 @@
-import { admin, connectLocalBridgeMailAccount, connectSendingAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  connectSendingAccount,
+  expect,
+  hoursAgo,
+  post,
+  setPreferences,
+  test,
+  type FakeMailServer,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -54,7 +64,12 @@ async function seedTripConversation(fakeMail: FakeMailServer) {
   });
 }
 
-test('shows mail from the first sync without a reload', async ({ page, context, origin, fakeMail }) => {
+test('shows mail from the first sync without a reload', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await fakeMail.deliverMessage({
     from: 'Samira Chen <samira@studio.example>',
@@ -77,12 +92,16 @@ test('shows mail from the first sync without a reload', async ({ page, context, 
       await route.continue();
     },
   );
-  const inbox = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' }).getByRole('button', { name: /^Inbox\b/ });
+  const inbox = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' })
+    .getByRole('button', { name: /^Inbox\b/ });
   let heldFirstList = false;
   let firstListAnswered!: () => void;
   const firstListHasAnswered = new Promise<void>((resolve) => (firstListAnswered = resolve));
   await page.route(
-    (url) => url.pathname === '/api/v1/mail/conversations' || url.pathname === '/api/v1/mail/messages',
+    (url) =>
+      url.pathname === '/api/v1/mail/conversations' || url.pathname === '/api/v1/mail/messages',
     async (route) => {
       if (heldFirstList) return route.continue();
       heldFirstList = true;
@@ -98,7 +117,9 @@ test('shows mail from the first sync without a reload', async ({ page, context, 
   // The message can show from a later list before the held answer lands. Wait for the held
   // answer, so the check below proves the out-of-date answer did not replace the list.
   await firstListHasAnswered;
-  await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /First sync arrives/ })).toBeVisible();
+  await expect(
+    page.getByTestId('mail-list-pane').getByRole('button', { name: /First sync arrives/ }),
+  ).toBeVisible();
 });
 
 test('groups a reply thread with the sent reply, newest on top, older read messages folded', async ({
@@ -123,15 +144,23 @@ test('groups a reply thread with the sent reply, newest on top, older read messa
   await expect(trip).toHaveAttribute('data-unread', 'true');
   await expect(trip.locator('.mail-row-snippet')).toHaveText(/See you at the trailhead/);
   await expect(listPane.locator('.mail-message-row')).toHaveCount(2);
-  await expect(listPane.locator('.mail-message-row').first()).toHaveAccessibleName(/Ridge trip plan/);
+  await expect(listPane.locator('.mail-message-row').first()).toHaveAccessibleName(
+    /Ridge trip plan/,
+  );
 
   await trip.click();
-  await expect(readingPane.getByRole('heading', { name: 'Ridge trip plan', exact: true })).toBeVisible();
-  const messages = readingPane.getByRole('list', { name: 'Messages, newest first' }).locator('details');
+  await expect(
+    readingPane.getByRole('heading', { name: 'Ridge trip plan', exact: true }),
+  ).toBeVisible();
+  const messages = readingPane
+    .getByRole('list', { name: 'Messages, newest first' })
+    .locator('details');
   await expect(messages).toHaveCount(3);
   // Newest on top and open; the two older read messages are folded to one line.
   await expect(messages.nth(0)).toHaveJSProperty('open', true);
-  await expect(messages.nth(0).getByTestId('mail-message-body')).toContainText('See you at the trailhead at seven.');
+  await expect(messages.nth(0).getByTestId('mail-message-body')).toContainText(
+    'See you at the trailhead at seven.',
+  );
   await expect(messages.nth(1)).toHaveJSProperty('open', false);
   await expect(messages.nth(1)).toContainText('I will bring the rope.');
   await expect(messages.nth(2)).toHaveJSProperty('open', false);
@@ -144,13 +173,17 @@ test('groups a reply thread with the sent reply, newest on top, older read messa
   const collapseAll = readingPane.getByRole('button', { name: 'Collapse all' });
   await expect(collapseAll).toHaveAttribute('aria-expanded', 'true');
   await expect(readingPane.getByTestId('mail-message-body')).toHaveCount(3);
-  await expect(messages.nth(1).getByTestId('mail-message-body')).toContainText('Yes, north ridge works.');
+  await expect(messages.nth(1).getByTestId('mail-message-body')).toContainText(
+    'Yes, north ridge works.',
+  );
 
   // Opening one message by hand leaves the others as they are.
   await collapseAll.click();
   await expect(readingPane.getByTestId('mail-message-body')).toHaveCount(0);
   await messages.nth(2).locator('summary').click();
-  await expect(messages.nth(2).getByTestId('mail-message-body')).toContainText('north ridge on Saturday');
+  await expect(messages.nth(2).getByTestId('mail-message-body')).toContainText(
+    'north ridge on Saturday',
+  );
   await expect(readingPane.getByTestId('mail-message-body')).toHaveCount(1);
 
   // Mark read covers the whole conversation.
@@ -158,9 +191,17 @@ test('groups a reply thread with the sent reply, newest on top, older read messa
   await expect(trip).toHaveAttribute('data-unread', 'false');
 });
 
-test('lists one row per message when conversation grouping is off', async ({ page, context, origin, fakeMail }) => {
+test('lists one row per message when conversation grouping is off', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
   await seedTripConversation(fakeMail);
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
 
@@ -173,8 +214,12 @@ test('lists one row per message when conversation grouping is off', async ({ pag
   await expect(listPane.locator('.mail-row-count')).toHaveCount(0);
 
   await listPane.getByRole('button', { name: /Re: Ridge trip plan/ }).click();
-  await expect(readingPane.getByRole('heading', { name: 'Re: Ridge trip plan', exact: true })).toBeVisible();
-  await expect(readingPane.getByTestId('mail-message-body')).toContainText('See you at the trailhead at seven.');
+  await expect(
+    readingPane.getByRole('heading', { name: 'Re: Ridge trip plan', exact: true }),
+  ).toBeVisible();
+  await expect(readingPane.getByTestId('mail-message-body')).toContainText(
+    'See you at the trailhead at seven.',
+  );
   await expect(readingPane.locator('details')).toHaveCount(0);
 });
 
@@ -210,7 +255,9 @@ test('renders saved reply drafts as cards at the top of the open conversation wi
   const trip = listPane.getByRole('button', { name: /Ridge trip plan/ });
   await expect(trip).toBeVisible();
   await trip.click();
-  await expect(readingPane.getByRole('heading', { name: 'Ridge trip plan', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Ridge trip plan', exact: true }),
+  ).toBeVisible();
 
   // Draft messages are excluded from the message list and rendered as draft cards above it.
   const messageList = readingPane.getByRole('list', { name: 'Messages, newest first' });
@@ -234,7 +281,9 @@ test('renders saved reply drafts as cards at the top of the open conversation wi
   await remoteCard.getByRole('button', { name: 'Resume editing', exact: true }).click();
   const inlineSheet = readingPane.getByTestId('compose-sheet');
   await expect(inlineSheet).toBeVisible();
-  await expect(inlineSheet.getByTestId('compose-body')).toContainText('Remote phone draft: bringing extra headlamps.');
+  await expect(inlineSheet.getByTestId('compose-body')).toContainText(
+    'Remote phone draft: bringing extra headlamps.',
+  );
   await expect(draftCards).toHaveCount(0);
 
   // Edit the draft and close the inline composer: it saves and reappears as a local draft card.
@@ -321,7 +370,9 @@ test('bumps threads with saved drafts in Inbox with halftone/italic styling and 
 
   // Open the older conversation, write a reply draft, wait for it to save, and close compose.
   await olderRow.click();
-  await expect(readingPane.getByRole('heading', { name: 'Older bumped conversation', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Older bumped conversation', exact: true }),
+  ).toBeVisible();
   await readingPane.getByRole('button', { name: 'Reply', exact: true }).click();
   const inlineSheet = readingPane.getByTestId('compose-sheet');
   await expect(inlineSheet).toBeVisible();
@@ -335,7 +386,9 @@ test('bumps threads with saved drafts in Inbox with halftone/italic styling and 
   await expect(olderRow).toHaveAttribute('data-has-draft', 'true');
   await expect(listPane.locator('[data-has-draft="true"]')).toHaveCount(1);
   await expect(olderRow.locator('.mail-row-draft-indicator')).toContainText('Draft');
-  await expect(olderRow.locator('.mail-row-snippet')).toContainText('Draft bump: Thursday evening works great.');
+  await expect(olderRow.locator('.mail-row-snippet')).toContainText(
+    'Draft bump: Thursday evening works great.',
+  );
 
   const styles = await olderRow.evaluate((btn) => {
     const indicator = btn.querySelector('.mail-row-draft-indicator');
@@ -363,7 +416,11 @@ test('bumps threads with saved drafts in Inbox with halftone/italic styling and 
   await readingPane.getByRole('button', { name: 'Archive', exact: true }).click();
   await expect(olderRow).toHaveCount(0);
 
-  await page.getByTestId('mail-sidebar').getByRole('button', { name: /^Drafts\b/u }).first().click();
+  await page
+    .getByTestId('mail-sidebar')
+    .getByRole('button', { name: /^Drafts\b/u })
+    .first()
+    .click();
   const draftsView = page.getByTestId('mail-drafts-view');
   await expect(draftsView.getByText('Draft bump: Thursday evening works great.')).toBeVisible();
   await expect(draftsView.getByText('Standalone draft only')).toBeVisible();
@@ -475,7 +532,9 @@ test('styles sent messages distinctly in multi-message threads and outside Sent 
   const remodelRow = listPane.getByRole('button', { name: /Studio remodel timeline/ });
   await expect(remodelRow).toBeVisible();
   await remodelRow.click();
-  await expect(readingPane.getByRole('heading', { name: 'Studio remodel timeline', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Studio remodel timeline', exact: true }),
+  ).toBeVisible();
 
   const cards = readingPane.locator('details.mail-conversation-message');
   await expect(cards).toHaveCount(3);
@@ -484,7 +543,9 @@ test('styles sent messages distinctly in multi-message threads and outside Sent 
   const expandedSent = cards.nth(0);
   await expect(expandedSent).toHaveJSProperty('open', true);
   await expect(expandedSent).toHaveAttribute('data-sent', 'true');
-  await expect(expandedSent.locator('> summary .mail-conversation-from')).toContainText('Maya Work');
+  await expect(expandedSent.locator('> summary .mail-conversation-from')).toContainText(
+    'Maya Work',
+  );
   await expect(expandedSent.locator('> summary .mail-conversation-from')).toContainText(aliasEmail);
   await expect(expandedSent.getByTestId('mail-sent-pill')).toHaveText('Sent');
 
@@ -492,7 +553,9 @@ test('styles sent messages distinctly in multi-message threads and outside Sent 
   const collapsedSent = cards.nth(1);
   await expect(collapsedSent).toHaveJSProperty('open', false);
   await expect(collapsedSent).toHaveAttribute('data-sent', 'true');
-  await expect(collapsedSent.locator('> summary .mail-conversation-from')).toContainText('Maya Lin');
+  await expect(collapsedSent.locator('> summary .mail-conversation-from')).toContainText(
+    'Maya Lin',
+  );
   await expect(collapsedSent.locator('> summary .mail-conversation-from')).toContainText(me);
   await expect(collapsedSent.getByTestId('mail-sent-pill')).toHaveText('Sent');
 
@@ -503,8 +566,12 @@ test('styles sent messages distinctly in multi-message threads and outside Sent 
 
   // Verify visual card contract: full width, solid border (never dashed), slim 3px leading edge, distinct tint.
   const geometry = await readingPane.evaluate(() => {
-    const sentEl = document.querySelector<HTMLElement>('details.mail-conversation-message[data-sent="true"]');
-    const incomingEl = document.querySelector<HTMLElement>('details.mail-conversation-message:not([data-sent="true"])');
+    const sentEl = document.querySelector<HTMLElement>(
+      'details.mail-conversation-message[data-sent="true"]',
+    );
+    const incomingEl = document.querySelector<HTMLElement>(
+      'details.mail-conversation-message:not([data-sent="true"])',
+    );
     if (!sentEl || !incomingEl) return null;
     const sentCS = getComputedStyle(sentEl);
     const incomingCS = getComputedStyle(incomingEl);
@@ -533,7 +600,9 @@ test('styles sent messages distinctly in multi-message threads and outside Sent 
 
   // Single-message self-sent thread viewed outside Sent (Inbox) gets distinct Sent styling.
   await listPane.getByRole('button', { name: /Packing checklist note to self/ }).click();
-  await expect(readingPane.getByRole('heading', { name: 'Packing checklist note to self', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Packing checklist note to self', exact: true }),
+  ).toBeVisible();
   const selfNoteCard = readingPane.locator('details.mail-conversation-message');
   await expect(selfNoteCard).toHaveCount(1);
   await expect(selfNoteCard).toHaveAttribute('data-sent', 'true');
@@ -543,29 +612,41 @@ test('styles sent messages distinctly in multi-message threads and outside Sent 
   const accountNav = sidebar.getByRole('navigation', { name: 'Mail Accounts' });
   await accountNav.getByRole('button', { name: /^Sent\b/u }).click();
   await listPane.getByRole('button', { name: /Print proof approval/ }).click();
-  await expect(readingPane.getByRole('heading', { name: 'Print proof approval', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Print proof approval', exact: true }),
+  ).toBeVisible();
   const standaloneInSent = readingPane.locator('details.mail-conversation-message');
   await expect(standaloneInSent).toHaveCount(1);
   await expect(standaloneInSent).not.toHaveAttribute('data-sent', 'true');
   await expect(standaloneInSent.getByTestId('mail-sent-pill')).toHaveCount(0);
 
   await listPane.getByRole('button', { name: /Studio remodel timeline/ }).click();
-  await expect(readingPane.getByRole('heading', { name: 'Studio remodel timeline', exact: true })).toBeVisible();
-  await expect(readingPane.locator('details.mail-conversation-message[data-sent="true"]')).toHaveCount(2);
+  await expect(
+    readingPane.getByRole('heading', { name: 'Studio remodel timeline', exact: true }),
+  ).toBeVisible();
+  await expect(
+    readingPane.locator('details.mail-conversation-message[data-sent="true"]'),
+  ).toHaveCount(2);
 
   // Unified Sent view: standalone message also renders plainly.
   const unifiedNav = sidebar.getByRole('navigation', { name: 'Unified views' });
   await unifiedNav.getByRole('button', { name: /^Sent\b/u }).click();
   await listPane.getByRole('button', { name: /Print proof approval/ }).click();
-  await expect(readingPane.getByRole('heading', { name: 'Print proof approval', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Print proof approval', exact: true }),
+  ).toBeVisible();
   await expect(readingPane.locator('details.mail-conversation-message')).toHaveCount(1);
-  await expect(readingPane.locator('details.mail-conversation-message[data-sent="true"]')).toHaveCount(0);
+  await expect(
+    readingPane.locator('details.mail-conversation-message[data-sent="true"]'),
+  ).toHaveCount(0);
   await expect(readingPane.getByTestId('mail-sent-pill')).toHaveCount(0);
 
   // All Mail (outside Sent): the same standalone sent message renders with Sent styling.
   await unifiedNav.getByRole('button', { name: /^All Mail\b/u }).click();
   await listPane.getByRole('button', { name: /Print proof approval/ }).click();
-  await expect(readingPane.getByRole('heading', { name: 'Print proof approval', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Print proof approval', exact: true }),
+  ).toBeVisible();
   const standaloneInAllMail = readingPane.locator('details.mail-conversation-message');
   await expect(standaloneInAllMail).toHaveCount(1);
   await expect(standaloneInAllMail).toHaveAttribute('data-sent', 'true');
@@ -575,18 +656,26 @@ test('styles sent messages distinctly in multi-message threads and outside Sent 
   await accountNav.locator('.mail-account-toggle[aria-expanded="false"]').click();
   await accountNav.getByRole('button', { name: /^Spam\b/u }).click();
   await listPane.getByRole('button', { name: /Spoofed urgent transfer/ }).click();
-  await expect(readingPane.getByRole('heading', { name: 'Spoofed urgent transfer', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Spoofed urgent transfer', exact: true }),
+  ).toBeVisible();
   await expect(readingPane.locator('details.mail-conversation-message')).toHaveCount(1);
-  await expect(readingPane.locator('details.mail-conversation-message[data-sent="true"]')).toHaveCount(0);
+  await expect(
+    readingPane.locator('details.mail-conversation-message[data-sent="true"]'),
+  ).toHaveCount(0);
   await expect(readingPane.getByTestId('mail-sent-pill')).toHaveCount(0);
 
   // Narrow phone viewport (<768px) + forced-colors: sent card keeps solid 3px edge and visible Sent pill without overflow.
   await accountNav.getByRole('button', { name: /^Inbox\b/u }).click();
   await listPane.getByRole('button', { name: /Studio remodel timeline/ }).click();
-  await expect(readingPane.getByRole('heading', { name: 'Studio remodel timeline', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Studio remodel timeline', exact: true }),
+  ).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ forcedColors: 'active' });
-  const phoneSent = readingPane.locator('details.mail-conversation-message[data-sent="true"]').first();
+  const phoneSent = readingPane
+    .locator('details.mail-conversation-message[data-sent="true"]')
+    .first();
   await expect(phoneSent).toBeVisible();
   await expect(phoneSent.getByTestId('mail-sent-pill')).toBeVisible();
   const phoneCheck = await phoneSent.evaluate((el) => {

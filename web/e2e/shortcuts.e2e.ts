@@ -1,11 +1,23 @@
 import type { Locator, Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, newTestContext, openUserMenu, post, test, visibleApp } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  newTestContext,
+  openUserMenu,
+  post,
+  test,
+  visibleApp,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
 /** One shortcut row in User Settings, found by its group and action. */
 function shortcutRow(page: Page, group: string, label: string) {
-  return page.getByTestId('shortcut-settings').getByRole('table', { name: group, exact: true }).getByRole('row')
+  return page
+    .getByTestId('shortcut-settings')
+    .getByRole('table', { name: group, exact: true })
+    .getByRole('row')
     .filter({ has: page.getByRole('rowheader', { name: new RegExp(`^${label}(\\s|$)`) }) });
 }
 
@@ -34,28 +46,53 @@ async function runOn(page: Page, platform: 'Linux x86_64' | 'MacIntel') {
  * the US letter, never what Option makes of it (Î for Option+Shift+D).
  * Resolves to true when a shortcut took the key.
  */
-function macKeyPress(target: Locator, key: { key: string; code: string; altKey?: boolean; shiftKey?: boolean }) {
-  return target.evaluate((element, init) => !element.dispatchEvent(
-    new KeyboardEvent('keydown', { bubbles: true, cancelable: true, composed: true, ...init }),
-  ), key);
+function macKeyPress(
+  target: Locator,
+  key: { key: string; code: string; altKey?: boolean; shiftKey?: boolean },
+) {
+  return target.evaluate(
+    (element, init) =>
+      !element.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, cancelable: true, composed: true, ...init }),
+      ),
+    key,
+  );
 }
 
 test.describe('keyboard shortcuts', () => {
   test.use({ driveSeed: admin });
 
-  test('on a phone, says recording a shortcut needs a keyboard', async ({ page, context, origin }) => {
+  test('on a phone, says recording a shortcut needs a keyboard', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await page.goto('/settings/shortcuts');
     const settings = page.getByTestId('shortcut-settings');
-    await expect(settings.getByTestId('shortcut-keyboard-note')).toHaveText(/^Changing a shortcut needs a keyboard\./);
+    await expect(settings.getByTestId('shortcut-keyboard-note')).toHaveText(
+      /^Changing a shortcut needs a keyboard\./,
+    );
     await expect(keysButton(page, 'Calendar', 'Today')).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      390,
+    );
   });
 
-  test('records a shortcut with one click, warns about conflicts within an app, and fires it only in that app', async ({ page, context, origin }) => {
+  test('records a shortcut with one click, warns about conflicts within an app, and fires it only in that app', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await runOn(page, 'Linux x86_64');
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/calendars', { name: 'Personal' });
 
     await page.goto('/settings/shortcuts');
@@ -69,11 +106,21 @@ test.describe('keyboard shortcuts', () => {
     const sections = settings.locator('section.shortcut-group');
     await expect(sections).toHaveCount(7);
     await expect(sections.locator('.shortcut-group-title')).toHaveText([
-      'General', 'Mail', 'Calendar', 'Contacts', 'Tasks', 'Drive', 'Notes',
+      'General',
+      'Mail',
+      'Calendar',
+      'Contacts',
+      'Tasks',
+      'Drive',
+      'Notes',
     ]);
     const generalSection = settings.getByRole('region', { name: 'General', exact: true });
     await expect(generalSection.getByRole('table')).toHaveCount(3);
-    await expect(generalSection.locator('table > caption')).toHaveText(['Everywhere', 'Layout', 'Go to']);
+    await expect(generalSection.locator('table > caption')).toHaveText([
+      'Everywhere',
+      'Layout',
+      'Go to',
+    ]);
     for (const app of ['Mail', 'Calendar', 'Contacts', 'Tasks', 'Drive', 'Notes']) {
       const appSection = settings.getByRole('region', { name: app, exact: true });
       await expect(appSection.locator('.shortcut-group-header > svg')).toHaveCount(1);
@@ -96,11 +143,17 @@ test.describe('keyboard shortcuts', () => {
     await expect(calendarNewEvent).toHaveAccessibleName(/, now N$/);
     await expect(shellSidebar).toHaveAccessibleName(/, now Ctrl \[$/);
     await expect(shellWorkbench).toHaveAccessibleName(/, now Ctrl \]$/);
-    await expect(keysButton(page, 'Go to', 'Go to Mail')).toHaveAccessibleName(/, now Alt Shift M$/);
+    await expect(keysButton(page, 'Go to', 'Go to Mail')).toHaveAccessibleName(
+      /, now Alt Shift M$/,
+    );
     const goToNotes = keysButton(page, 'Go to', 'Go to Notes');
     await expect(goToNotes).toHaveAccessibleName(/, now Alt Shift N$/);
-    await expect(keysButton(page, 'Go to', 'Go to User Settings')).toHaveAccessibleName(/, now Alt Shift S$/);
-    await expect(keysButton(page, 'Go to', 'Go to Admin')).toHaveAccessibleName(/, now Alt Shift A$/);
+    await expect(keysButton(page, 'Go to', 'Go to User Settings')).toHaveAccessibleName(
+      /, now Alt Shift S$/,
+    );
+    await expect(keysButton(page, 'Go to', 'Go to Admin')).toHaveAccessibleName(
+      /, now Alt Shift A$/,
+    );
 
     // Live filtering hides empty sections and tables.
     const filterInput = settings.getByRole('searchbox', { name: 'Filter shortcuts' });
@@ -151,17 +204,23 @@ test.describe('keyboard shortcuts', () => {
     await shellSidebar.click();
     await page.keyboard.press('n');
     await page.keyboard.press('Enter');
-    await expect(rowError(page, 'Layout', 'Toggle App Drawer')).toHaveText(/Conflicts with “New event”/);
+    await expect(rowError(page, 'Layout', 'Toggle App Drawer')).toHaveText(
+      /Conflicts with “New event”/,
+    );
 
     await driveDetails.click();
     await page.keyboard.press('/');
     await page.keyboard.press('Enter');
-    await expect(rowError(page, 'Drive', 'Toggle Details')).toHaveText(/Conflicts with “Focus filter”/);
+    await expect(rowError(page, 'Drive', 'Toggle Details')).toHaveText(
+      /Conflicts with “Focus filter”/,
+    );
 
     // A Go to shortcut is taken in every app, and a key with Alt saves or fails at once.
     await driveDetails.click();
     await page.keyboard.press('Alt+Shift+KeyD');
-    await expect(rowError(page, 'Drive', 'Toggle Details')).toHaveText('Alt Shift D: Conflicts with “Go to Drive”.');
+    await expect(rowError(page, 'Drive', 'Toggle Details')).toHaveText(
+      'Alt Shift D: Conflicts with “Go to Drive”.',
+    );
     await expect(driveDetails).toHaveAccessibleName(/, now I$/);
 
     // Two apps can share a key. A single key saves on its own after a moment.
@@ -179,7 +238,9 @@ test.describe('keyboard shortcuts', () => {
     await driveDetails.click();
     await page.keyboard.press('g');
     await page.keyboard.press('Enter');
-    await expect(rowError(page, 'Drive', 'Toggle Details')).toHaveText('G: Conflicts with “Go to Notes”.');
+    await expect(rowError(page, 'Drive', 'Toggle Details')).toHaveText(
+      'G: Conflicts with “Go to Notes”.',
+    );
 
     // Another Go to shortcut moves to new keys with Alt and Shift, and goes back to its default.
     const goToContacts = keysButton(page, 'Go to', 'Go to Contacts');
@@ -205,11 +266,24 @@ test.describe('keyboard shortcuts', () => {
     // In Drive, pressing `n` triggers Drive's Toggle Details (not Calendar's New event),
     // existing Drive shortcuts keep working, and the Go to shortcuts work from Drive.
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
-    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+    await page
+      .getByRole('table', { name: 'All files list' })
+      .getByRole('link', { name: 'Files', exact: true })
+      .click();
+    await page
+      .getByRole('table', { name: 'Files list' })
+      .getByRole('link', { name: 'Reports', exact: true })
+      .click();
     const reports = page.getByRole('table', { name: 'Reports list' });
-    await expect(reports.getByRole('cell', { name: 'Budget [draft].txt', exact: true })).toBeVisible();
-    await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) }).getByRole('cell').nth(1).click();
+    await expect(
+      reports.getByRole('cell', { name: 'Budget [draft].txt', exact: true }),
+    ).toBeVisible();
+    await reports
+      .getByRole('row')
+      .filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) })
+      .getByRole('cell')
+      .nth(1)
+      .click();
 
     const details = page.getByRole('complementary', { name: 'Details', exact: true });
     await expect(details).toHaveCount(0);
@@ -273,7 +347,9 @@ test.describe('keyboard shortcuts', () => {
     // Returning to Drive via Alt+Shift+D restores the last visited Drive folder (Reports).
     await page.keyboard.press('Alt+Shift+KeyD');
     await expect(page).toHaveURL(/\/drive\?.*folder=/);
-    await expect(reports.getByRole('cell', { name: 'Budget [draft].txt', exact: true })).toBeVisible();
+    await expect(
+      reports.getByRole('cell', { name: 'Budget [draft].txt', exact: true }),
+    ).toBeVisible();
     await page.keyboard.press('Alt+Shift+KeyO');
     await expect(page).toHaveURL(/\/tasks$/);
     await page.keyboard.press('Alt+Shift+KeyS');
@@ -288,9 +364,16 @@ test.describe('keyboard shortcuts', () => {
     await expect(settings.getByRole('button', { name: 'Reset all' })).toHaveCount(0);
   });
 
-  test('on a Mac, Option+Shift and a letter opens a Pillar although it types an accented character', async ({ page, context, origin }) => {
+  test('on a Mac, Option+Shift and a letter opens a Pillar although it types an accented character', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await runOn(page, 'MacIntel');
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await page.goto('/settings/shortcuts');
     const settings = page.getByTestId('shortcut-settings');
     const goToDrive = keysButton(page, 'Go to', 'Go to Drive');
@@ -302,13 +385,19 @@ test.describe('keyboard shortcuts', () => {
     // In a text field an unbound Option+Shift key (Option+Shift+E -> ´) is not taken by shortcuts.
     const filter = settings.getByRole('searchbox', { name: 'Filter shortcuts' });
     await filter.focus();
-    expect(await macKeyPress(filter, { key: '´', code: 'KeyE', altKey: true, shiftKey: true })).toBe(false);
+    expect(
+      await macKeyPress(filter, { key: '´', code: 'KeyE', altKey: true, shiftKey: true }),
+    ).toBe(false);
     await filter.blur();
 
     // Recording Option+Shift+D saves the key itself, so it is seen to be Drive's.
     await goToContacts.click();
-    expect(await macKeyPress(goToContacts, { key: 'Î', code: 'KeyD', altKey: true, shiftKey: true })).toBe(true);
-    await expect(rowError(page, 'Go to', 'Go to Contacts')).toHaveText('⌥ ⇧ D: Conflicts with “Go to Drive”.');
+    expect(
+      await macKeyPress(goToContacts, { key: 'Î', code: 'KeyD', altKey: true, shiftKey: true }),
+    ).toBe(true);
+    await expect(rowError(page, 'Go to', 'Go to Contacts')).toHaveText(
+      '⌥ ⇧ D: Conflicts with “Go to Drive”.',
+    );
     await expect(goToContacts).toHaveAccessibleName(/, now ⌥ ⇧ K$/);
 
     // Option+N starts an accent on a Mac (a "dead" key). It records as ⌥ N.
@@ -319,30 +408,52 @@ test.describe('keyboard shortcuts', () => {
 
     // Option+Shift+M opens Mail even while focused in a text field.
     await filter.focus();
-    expect(await macKeyPress(filter, { key: 'Â', code: 'KeyM', altKey: true, shiftKey: true })).toBe(true);
+    expect(
+      await macKeyPress(filter, { key: 'Â', code: 'KeyM', altKey: true, shiftKey: true }),
+    ).toBe(true);
     await expect(page).toHaveURL(/\/mail$/);
 
     // Outside a text field the same keys open the Pillars.
     const body = page.locator('body');
     expect(await macKeyPress(body, { key: 'Dead', code: 'KeyN', altKey: true })).toBe(true);
     await expect(page).toHaveURL(/\/notes$/);
-    expect(await macKeyPress(body, { key: 'Î', code: 'KeyD', altKey: true, shiftKey: true })).toBe(true);
+    expect(await macKeyPress(body, { key: 'Î', code: 'KeyD', altKey: true, shiftKey: true })).toBe(
+      true,
+    );
     await expect(page).toHaveURL(/\/drive$/);
-    expect(await macKeyPress(body, { key: 'Â', code: 'KeyM', altKey: true, shiftKey: true })).toBe(true);
+    expect(await macKeyPress(body, { key: 'Â', code: 'KeyM', altKey: true, shiftKey: true })).toBe(
+      true,
+    );
     await expect(page).toHaveURL(/\/mail$/);
-    expect(await macKeyPress(body, { key: 'Ç', code: 'KeyC', altKey: true, shiftKey: true })).toBe(true);
+    expect(await macKeyPress(body, { key: 'Ç', code: 'KeyC', altKey: true, shiftKey: true })).toBe(
+      true,
+    );
     await expect(page).toHaveURL(/\/calendar$/);
     await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
-    expect(await macKeyPress(body, { key: '\uf8ff', code: 'KeyK', altKey: true, shiftKey: true })).toBe(true);
+    expect(
+      await macKeyPress(body, { key: '\uf8ff', code: 'KeyK', altKey: true, shiftKey: true }),
+    ).toBe(true);
     await expect(page).toHaveURL(/\/contacts$/);
-    expect(await macKeyPress(body, { key: 'Í', code: 'KeyS', altKey: true, shiftKey: true })).toBe(true);
+    expect(await macKeyPress(body, { key: 'Í', code: 'KeyS', altKey: true, shiftKey: true })).toBe(
+      true,
+    );
     await expect(page).toHaveURL(/\/settings$/);
   });
 
-  test('Alt+Shift+M opens Mail; Alt+Shift+<key>, Ctrl+[, and Ctrl+] work inside Notes editor, text inputs, and <select> dropdowns while typing [ and ] in Notes works normally', async ({ page, context, origin }) => {
+  test('Alt+Shift+M opens Mail; Alt+Shift+<key>, Ctrl+[, and Ctrl+] work inside Notes editor, text inputs, and <select> dropdowns while typing [ and ] in Notes works normally', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
-    await post(context, origin, '/notes', { name: 'ShortcutNote.md', content: '# ShortcutNote\n\nBody ' });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
+    await post(context, origin, '/notes', {
+      name: 'ShortcutNote.md',
+      content: '# ShortcutNote\n\nBody ',
+    });
 
     await page.goto('/notes');
     const list = page.getByRole('navigation', { name: 'Notes list' });
@@ -427,7 +538,9 @@ test.describe('keyboard shortcuts', () => {
     await page.keyboard.press('m');
     await expect(goToMail).toHaveAccessibleName(/, now G then M$/);
 
-    const filter = page.getByTestId('shortcut-settings').getByRole('searchbox', { name: 'Filter shortcuts' });
+    const filter = page
+      .getByTestId('shortcut-settings')
+      .getByRole('searchbox', { name: 'Filter shortcuts' });
     await filter.focus();
     await page.keyboard.type('gm');
     await expect(filter).toHaveValue('gm');
@@ -441,7 +554,12 @@ test.describe('keyboard shortcuts', () => {
 });
 
 test.describe('contextual ? shortcuts card', () => {
-  test('no rail ? button; User menu and ? open the top-right contextual card with live safe shortcuts and blocked # / e mutations', async ({ page, context, origin, fakeMail }) => {
+  test('no rail ? button; User menu and ? open the top-right contextual card with live safe shortcuts and blocked # / e mutations', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await post(context, origin, '/auth/setup', admin);
     await fakeMail.deliverMessage({
@@ -456,7 +574,9 @@ test.describe('contextual ? shortcuts card', () => {
     const listPane = page.getByTestId('mail-list-pane');
     const reading = page.getByTestId('mail-reading-pane');
     await listPane.getByRole('button', { name: /Shortcut safety check/ }).click();
-    await expect(reading.getByRole('heading', { name: 'Shortcut safety check', exact: true })).toBeVisible();
+    await expect(
+      reading.getByRole('heading', { name: 'Shortcut safety check', exact: true }),
+    ).toBeVisible();
 
     // The ? trigger is gone from the Navigation Rail.
     await expect(page.getByTestId('rail-shortcuts')).toHaveCount(0);
@@ -479,7 +599,11 @@ test.describe('contextual ? shortcuts card', () => {
     expect(1440 - (cardBox.x + cardBox.width)).toBeLessThanOrEqual(16);
     expect(cardBox.x + cardBox.width).toBeGreaterThanOrEqual(userMenuBox.x);
 
-    await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Mail', 'Global', 'Navigation']);
+    await expect(card.getByRole('heading', { level: 3 })).toHaveText([
+      'Mail',
+      'Global',
+      'Navigation',
+    ]);
     await expect(card.getByText('Archive', { exact: true })).toBeVisible();
     await expect(card.getByText('Move to Trash', { exact: true })).toBeVisible();
     // ? card stays focused on the primary `#` binding without cluttering chips with fallback keys.
@@ -495,7 +619,9 @@ test.describe('contextual ? shortcuts card', () => {
     await page.keyboard.press('Backspace');
     await expect(card).toBeVisible();
     await expect(listPane.getByRole('button', { name: /Shortcut safety check/ })).toBeVisible();
-    await expect(reading.getByRole('heading', { name: 'Shortcut safety check', exact: true })).toBeVisible();
+    await expect(
+      reading.getByRole('heading', { name: 'Shortcut safety check', exact: true }),
+    ).toBeVisible();
 
     // Pressing ? dismisses the card without side effects.
     await page.keyboard.press('?');
@@ -510,11 +636,19 @@ test.describe('contextual ? shortcuts card', () => {
     await expect(card).toHaveCount(0);
 
     // On Calendar, the card shows only Calendar + Global/Navigation; safe view switching fires and closes it.
-    await expect(page.getByRole('group', { name: 'Calendar period' }).getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+    await expect(
+      page
+        .getByRole('group', { name: 'Calendar period' })
+        .getByRole('button', { name: 'Today', exact: true }),
+    ).toBeVisible();
     await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeEnabled();
     await page.keyboard.press('?');
     await expect(card).toBeVisible();
-    await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Calendar', 'Global', 'Navigation']);
+    await expect(card.getByRole('heading', { level: 3 })).toHaveText([
+      'Calendar',
+      'Global',
+      'Navigation',
+    ]);
     await expect(card.getByText('Archive', { exact: true })).toHaveCount(0);
     await page.keyboard.press('d');
     await expect(page).toHaveURL(/view=day/);
@@ -532,7 +666,11 @@ test.describe('contextual ? shortcuts card', () => {
     await expect(page).toHaveURL(/\/notes/);
     await page.keyboard.press('?');
     await expect(card).toBeVisible();
-    await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Notes', 'Global', 'Navigation']);
+    await expect(card.getByRole('heading', { level: 3 })).toHaveText([
+      'Notes',
+      'Global',
+      'Navigation',
+    ]);
     await card.getByTestId('shortcut-card-settings-link').click();
     await expect(page).toHaveURL(/\/settings\/shortcuts$/);
     await expect(card).toHaveCount(0);
@@ -546,7 +684,11 @@ test.describe('contextual ? shortcuts card', () => {
     await expect(card).toHaveCount(0);
   });
 
-  test('Unified Search lists Pillars in rail order and integrates cleanly with the top-right ? card', async ({ page, context, origin }) => {
+  test('Unified Search lists Pillars in rail order and integrates cleanly with the top-right ? card', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await post(context, origin, '/auth/setup', admin);
 
@@ -571,14 +713,23 @@ test.describe('contextual ? shortcuts card', () => {
       'User Settings',
       'Admin',
     ]);
-    await expect(quickLinks.getByRole('option', { name: 'Notes', exact: true }).locator('svg').first()).toHaveClass(/lucide-notebook-pen\b/);
+    await expect(
+      quickLinks.getByRole('option', { name: 'Notes', exact: true }).locator('svg').first(),
+    ).toHaveClass(/lucide-notebook-pen\b/);
 
     // Running > Keyboard shortcuts from Unified Search closes search and opens the card top-right.
     await searchInput.fill('>shortcuts');
-    await dropdown.getByRole('group', { name: 'Commands', exact: true }).getByRole('option', { name: 'Keyboard shortcuts' }).click();
+    await dropdown
+      .getByRole('group', { name: 'Commands', exact: true })
+      .getByRole('option', { name: 'Keyboard shortcuts' })
+      .click();
     await expect(dropdown).toHaveCount(0);
     await expect(card).toBeVisible();
-    await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Calendar', 'Global', 'Navigation']);
+    await expect(card.getByRole('heading', { level: 3 })).toHaveText([
+      'Calendar',
+      'Global',
+      'Navigation',
+    ]);
     const headerBox = (await page.getByTestId('workspace-header').boundingBox())!;
     const cardBox = (await card.boundingBox())!;
     expect(cardBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
@@ -598,7 +749,9 @@ test.describe('contextual ? shortcuts card', () => {
     await page.keyboard.press('?');
     await expect(card).toBeVisible();
     const cardZ = await card.evaluate((el) => Number(getComputedStyle(el).zIndex));
-    const searchZ = await dropdown.locator('..').evaluate((el) => Number(getComputedStyle(el).zIndex));
+    const searchZ = await dropdown
+      .locator('..')
+      .evaluate((el) => Number(getComputedStyle(el).zIndex));
     expect(cardZ).toBeGreaterThan(searchZ);
 
     // Escape dismisses the ? card first, then closes Unified Search cleanly.
@@ -621,23 +774,45 @@ test.describe('contextual ? shortcuts card', () => {
   test.describe('in Drive', () => {
     test.use({ driveSeed: admin });
 
-    test('blocks Delete on a selected file while open and executes safe Drive shortcuts directly', async ({ page, context, origin }) => {
+    test('blocks Delete on a selected file while open and executes safe Drive shortcuts directly', async ({
+      page,
+      context,
+      origin,
+    }) => {
       await page.setViewportSize({ width: 1440, height: 900 });
-      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      await post(context, origin, '/auth/login', {
+        identifier: admin.email,
+        password: admin.password,
+      });
 
       await page.goto('/drive');
-      await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
-      await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+      await page
+        .getByRole('table', { name: 'All files list' })
+        .getByRole('link', { name: 'Files', exact: true })
+        .click();
+      await page
+        .getByRole('table', { name: 'Files list' })
+        .getByRole('link', { name: 'Reports', exact: true })
+        .click();
       const reports = page.getByRole('table', { name: 'Reports list' });
       const fileCell = reports.getByRole('cell', { name: 'Budget [draft].txt', exact: true });
       await expect(fileCell).toBeVisible();
-      await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) }).getByRole('cell').nth(1).click();
+      await reports
+        .getByRole('row')
+        .filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) })
+        .getByRole('cell')
+        .nth(1)
+        .click();
 
       // Open the ? card and press Delete/Backspace: Move to Trash appears once with Delete, and the selected file is not trashed.
       await page.keyboard.press('?');
       const card = page.getByTestId('shortcut-guide');
       await expect(card).toBeVisible();
-      await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Drive', 'Global', 'Navigation']);
+      await expect(card.getByRole('heading', { level: 3 })).toHaveText([
+        'Drive',
+        'Global',
+        'Navigation',
+      ]);
       await expect(card.getByText('New event', { exact: true })).toHaveCount(0);
       const driveTrashRows = card.locator('.shortcut-card-row', { hasText: 'Move to Trash' });
       await expect(driveTrashRows).toHaveCount(1);
@@ -704,7 +879,12 @@ test.describe('contextual ? shortcuts card', () => {
       await expect(preview).toHaveCount(0);
 
       // F2 through ? starts inline rename for the single selected item and closes the card.
-      await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) }).getByRole('cell').nth(1).click();
+      await reports
+        .getByRole('row')
+        .filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) })
+        .getByRole('cell')
+        .nth(1)
+        .click();
       await budgetLink.focus();
       await page.keyboard.press('?');
       await expect(card).toBeVisible();
@@ -717,10 +897,17 @@ test.describe('contextual ? shortcuts card', () => {
       await expect(renameField).toHaveCount(0);
     });
 
-    test('customizing drive.trash replaces default fallbacks and stays blocked by the ? card', async ({ page, context, origin }) => {
+    test('customizing drive.trash replaces default fallbacks and stays blocked by the ? card', async ({
+      page,
+      context,
+      origin,
+    }) => {
       await runOn(page, 'Linux x86_64');
       await page.setViewportSize({ width: 1440, height: 900 });
-      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      await post(context, origin, '/auth/login', {
+        identifier: admin.email,
+        password: admin.password,
+      });
 
       await page.goto('/settings/shortcuts');
       const settings = page.getByTestId('shortcut-settings');
@@ -738,23 +925,37 @@ test.describe('contextual ? shortcuts card', () => {
       // In Drive, default Delete/Backspace no longer trash, custom `#` is blocked by ?, and `#` trashes when ? is closed.
       let trashRequests = 0;
       page.on('request', (req) => {
-        if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/v1/drive/trash') trashRequests++;
+        if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/v1/drive/trash')
+          trashRequests++;
       });
 
       await page.goto('/drive');
-      await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
-      await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+      await page
+        .getByRole('table', { name: 'All files list' })
+        .getByRole('link', { name: 'Files', exact: true })
+        .click();
+      await page
+        .getByRole('table', { name: 'Files list' })
+        .getByRole('link', { name: 'Reports', exact: true })
+        .click();
       const reports = page.getByRole('table', { name: 'Reports list' });
       const budgetLink = reports.getByRole('link', { name: 'Budget [draft].txt', exact: true });
       await expect(budgetLink).toBeVisible();
-      await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) }).getByRole('cell').nth(1).click();
+      await reports
+        .getByRole('row')
+        .filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) })
+        .getByRole('cell')
+        .nth(1)
+        .click();
       await budgetLink.focus();
 
       // Confirm custom shortcut preferences loaded before testing default fallbacks.
       const card = page.getByTestId('shortcut-guide');
       await page.keyboard.press('?');
       await expect(card).toBeVisible();
-      await expect(card.locator('.shortcut-card-row', { hasText: 'Move to Trash' }).locator('kbd')).toHaveText(['#']);
+      await expect(
+        card.locator('.shortcut-card-row', { hasText: 'Move to Trash' }).locator('kbd'),
+      ).toHaveText(['#']);
       await page.keyboard.press('Escape');
       await expect(card).toHaveCount(0);
 
@@ -767,7 +968,9 @@ test.describe('contextual ? shortcuts card', () => {
 
       await page.keyboard.press('?');
       await expect(card).toBeVisible();
-      await expect(card.locator('.shortcut-card-row', { hasText: 'Move to Trash' }).locator('kbd')).toHaveText(['#']);
+      await expect(
+        card.locator('.shortcut-card-row', { hasText: 'Move to Trash' }).locator('kbd'),
+      ).toHaveText(['#']);
       await page.keyboard.press('#');
       await expect(card).toBeVisible();
       await expect(budgetLink).toBeVisible();
@@ -779,7 +982,9 @@ test.describe('contextual ? shortcuts card', () => {
       await budgetLink.focus();
       await expect(budgetLink).toBeFocused();
       await page.keyboard.press('#');
-      const driveToast = page.getByTestId('toast').filter({ hasText: 'Moved "Budget [draft].txt" to Trash' });
+      const driveToast = page
+        .getByTestId('toast')
+        .filter({ hasText: 'Moved "Budget [draft].txt" to Trash' });
       await expect(driveToast).toBeVisible();
       await expect(budgetLink).toHaveCount(0);
       expect(trashRequests).toBe(1);
@@ -788,7 +993,11 @@ test.describe('contextual ? shortcuts card', () => {
     });
   });
 
-  test('customizing notes.trash replaces default fallbacks and stays blocked by the ? card', async ({ page, context, origin }) => {
+  test('customizing notes.trash replaces default fallbacks and stays blocked by the ? card', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await runOn(page, 'Linux x86_64');
     await page.setViewportSize({ width: 1440, height: 900 });
     await post(context, origin, '/auth/setup', admin);
@@ -808,7 +1017,8 @@ test.describe('contextual ? shortcuts card', () => {
 
     let trashRequests = 0;
     page.on('request', (req) => {
-      if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/v1/drive/trash') trashRequests++;
+      if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/v1/drive/trash')
+        trashRequests++;
     });
 
     // Wait for NotesPage itself (not the shell header's + New note button) to finish loading
@@ -816,7 +1026,9 @@ test.describe('contextual ? shortcuts card', () => {
     await page.goto('/notes');
     const list = page.getByRole('navigation', { name: 'Notes list' });
     await expect(list).toBeVisible();
-    const emptyNewNoteButton = page.getByRole('main').getByRole('button', { name: 'New note', exact: true });
+    const emptyNewNoteButton = page
+      .getByRole('main')
+      .getByRole('button', { name: 'New note', exact: true });
     await expect(emptyNewNoteButton).toBeEnabled();
     await page.keyboard.press('n');
     const titleInput = page.getByTestId('note-title-input');
@@ -826,7 +1038,8 @@ test.describe('contextual ? shortcuts card', () => {
     await expect(page.getByRole('textbox', { name: 'Note editor' })).toBeVisible();
     await titleInput.fill('Custom Trash Note');
     const renameDone = page.waitForResponse(
-      (res) => res.request().method() === 'PATCH' && res.url().includes('/api/v1/notes/') && res.ok(),
+      (res) =>
+        res.request().method() === 'PATCH' && res.url().includes('/api/v1/notes/') && res.ok(),
     );
     await titleInput.press('Enter');
     await renameDone;
@@ -840,7 +1053,9 @@ test.describe('contextual ? shortcuts card', () => {
     await page.keyboard.press('?');
     await expect(card).toBeVisible();
     await expect(card.locator('.shortcut-card-row', { hasText: 'Move to Trash' })).toHaveCount(1);
-    await expect(card.locator('.shortcut-card-row', { hasText: 'Move to Trash' }).locator('kbd')).toHaveText(['#']);
+    await expect(
+      card.locator('.shortcut-card-row', { hasText: 'Move to Trash' }).locator('kbd'),
+    ).toHaveText(['#']);
     await page.keyboard.press('Escape');
     await expect(card).toHaveCount(0);
 
@@ -855,7 +1070,9 @@ test.describe('contextual ? shortcuts card', () => {
     await page.keyboard.press('?');
     await expect(card).toBeVisible();
     await expect(card.locator('.shortcut-card-row', { hasText: 'Move to Trash' })).toHaveCount(1);
-    await expect(card.locator('.shortcut-card-row', { hasText: 'Move to Trash' }).locator('kbd')).toHaveText(['#']);
+    await expect(
+      card.locator('.shortcut-card-row', { hasText: 'Move to Trash' }).locator('kbd'),
+    ).toHaveText(['#']);
     await page.keyboard.press('#');
     await expect(card).toBeVisible();
     await expect(noteLink).toBeVisible();
@@ -867,12 +1084,18 @@ test.describe('contextual ? shortcuts card', () => {
     await noteLink.focus();
     await expect(noteLink).toBeFocused();
     await page.keyboard.press('#');
-    await expect(page.getByTestId('toast').filter({ hasText: 'Moved "Custom Trash Note" to Trash' })).toBeVisible();
+    await expect(
+      page.getByTestId('toast').filter({ hasText: 'Moved "Custom Trash Note" to Trash' }),
+    ).toBeVisible();
     await expect(noteLink).toHaveCount(0);
     expect(trashRequests).toBe(1);
   });
 
-  test('on phones (< 768px), Keyboard shortcuts opens cleanly from the User menu', async ({ page, context, origin }) => {
+  test('on phones (< 768px), Keyboard shortcuts opens cleanly from the User menu', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await post(context, origin, '/auth/setup', admin);
 
@@ -887,15 +1110,26 @@ test.describe('contextual ? shortcuts card', () => {
     await menu.getByRole('menuitem', { name: /Keyboard shortcuts/ }).click();
     const card = page.getByTestId('shortcut-guide');
     await expect(card).toBeVisible();
-    await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Contacts', 'Global', 'Navigation']);
+    await expect(card.getByRole('heading', { level: 3 })).toHaveText([
+      'Contacts',
+      'Global',
+      'Navigation',
+    ]);
     await expect(card.getByTestId('shortcut-card-settings-link')).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      390,
+    );
 
     await card.getByRole('button', { name: 'Close keyboard shortcuts' }).click();
     await expect(card).toHaveCount(0);
   });
 
-  test('Alt+Shift+A opens Admin for Admin users (including from text inputs) and stays hidden/inactive for regular users', async ({ page, context, browser, origin }) => {
+  test('Alt+Shift+A opens Admin for Admin users (including from text inputs) and stays hidden/inactive for regular users', async ({
+    page,
+    context,
+    browser,
+    origin,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await post(context, origin, '/auth/setup', admin);
     await post(context, origin, '/admin/users', {
@@ -905,7 +1139,9 @@ test.describe('contextual ? shortcuts card', () => {
     });
 
     await page.goto('/calendar');
-    await expect(page.getByRole('heading', { level: 1, name: 'Calendar', exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Calendar', exact: true }),
+    ).toBeVisible();
 
     // Even when focused inside a text input (header search), Alt+Shift+A navigates to /admin.
     const searchInput = page.getByTestId('header-search-input');
@@ -915,16 +1151,25 @@ test.describe('contextual ? shortcuts card', () => {
     await expect(page).toHaveURL(/\/admin/);
 
     // Non-admin users do not see Go to Admin in Settings -> Shortcuts and Alt+Shift+A does not navigate.
-    const userContext = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block', viewport: { width: 1440, height: 900 } });
+    const userContext = await newTestContext(browser, {
+      baseURL: origin,
+      serviceWorkers: 'block',
+      viewport: { width: 1440, height: 900 },
+    });
     try {
-      await post(userContext, origin, '/auth/login', { identifier: 'regular-shortcut@outpost.test', password: 'regular-password-123' });
+      await post(userContext, origin, '/auth/login', {
+        identifier: 'regular-shortcut@outpost.test',
+        password: 'regular-password-123',
+      });
       const userPage = await userContext.newPage();
       await userPage.goto('/settings/shortcuts');
       await expect(userPage.getByTestId('shortcut-settings')).toBeVisible();
       await expect(userPage.getByTestId('shortcut-nav.settings')).toBeVisible();
       await expect(userPage.getByTestId('shortcut-nav.admin')).toHaveCount(0);
       await userPage.goto('/calendar');
-      await expect(userPage.getByRole('heading', { level: 1, name: 'Calendar', exact: true })).toBeVisible();
+      await expect(
+        userPage.getByRole('heading', { level: 1, name: 'Calendar', exact: true }),
+      ).toBeVisible();
       await userPage.keyboard.press('Alt+Shift+KeyA');
       await expect(userPage).toHaveURL(/\/calendar/);
     } finally {

@@ -58,7 +58,11 @@ export function resolveDraggedMailRows<T extends Pick<DraggedMailRow, 'id'>>(
   isRowSelected: boolean,
   selectedRows: readonly T[],
 ): T[] {
-  if (isRowSelected && selectedRows.length > 0 && selectedRows.some((entry) => entry.id === row.id)) {
+  if (
+    isRowSelected &&
+    selectedRows.length > 0 &&
+    selectedRows.some((entry) => entry.id === row.id)
+  ) {
     return [...selectedRows];
   }
   return [row];
@@ -88,12 +92,15 @@ export function evaluateMailViewDrop(
   if (!ctx.fromSearch && ctx.fromMailViewID === view.id) return { status: 'noop' };
   const scopeRole = ctx.fromSearch
     ? undefined
-    : ctx.fromFolderRole ??
-      (ctx.fromUnifiedView === 'drafts' || ctx.fromUnifiedView === 'sent' || ctx.fromUnifiedView === 'snoozed'
+    : (ctx.fromFolderRole ??
+      (ctx.fromUnifiedView === 'drafts' ||
+      ctx.fromUnifiedView === 'sent' ||
+      ctx.fromUnifiedView === 'snoozed'
         ? ctx.fromUnifiedView
-        : undefined);
+        : undefined));
   const ineligible = ctx.rows.some(
-    (row) => row.id.startsWith('drf_') || !isFolderRoleEligibleForMailViews(row.folderRole ?? scopeRole),
+    (row) =>
+      row.id.startsWith('drf_') || !isFolderRoleEligibleForMailViews(row.folderRole ?? scopeRole),
   );
   if (ineligible) {
     return {
@@ -130,7 +137,8 @@ export function evaluateFolderDrop(
     if (!ctx.fromSearch && ctx.fromFolderID === folder.id) return { status: 'noop' };
     if (!ctx.allowedActions.has(role)) return { status: 'noop' };
     const missingAccountID = accountIDs.find(
-      (accountID) => !allFolders.some((f) => f.account_id === accountID && f.role === role && f.selectable),
+      (accountID) =>
+        !allFolders.some((f) => f.account_id === accountID && f.role === role && f.selectable),
     );
     if (missingAccountID) {
       const roleName = role === 'spam' ? 'Spam' : 'Trash';

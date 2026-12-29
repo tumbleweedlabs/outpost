@@ -1,7 +1,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { X } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { apiClient } from '../api/client';
 import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import { hasVisibleElement } from '../lib/overlay-selectors';
@@ -51,9 +59,14 @@ function publishActiveReminders(userID: string, entries: readonly CalendarRemind
   const next = entries.length === 0 ? emptyReminders : entries;
   const previous = activeRemindersByUser.get(userID) ?? emptyReminders;
   if (
-    previous === next
-    || (previous.length === next.length
-      && previous.every((entry, i) => entry.key === next[i]!.key && entry.due === next[i]!.due && entry.reminder === next[i]!.reminder))
+    previous === next ||
+    (previous.length === next.length &&
+      previous.every(
+        (entry, i) =>
+          entry.key === next[i]!.key &&
+          entry.due === next[i]!.due &&
+          entry.reminder === next[i]!.reminder,
+      ))
   ) {
     return;
   }
@@ -62,7 +75,9 @@ function publishActiveReminders(userID: string, entries: readonly CalendarRemind
 }
 
 /** Live list of unacknowledged due Calendar reminders for the Workspace Header Notification Bell. */
-export function useUnacknowledgedCalendarReminders(userID: string): readonly CalendarReminderEntry[] {
+export function useUnacknowledgedCalendarReminders(
+  userID: string,
+): readonly CalendarReminderEntry[] {
   return useSyncExternalStore(
     (listener) => {
       reminderListeners.add(listener);
@@ -85,13 +100,24 @@ export function clearCalendarReminderLocal(userID: string, key: string) {
   const current = activeRemindersByUser.get(userID) ?? emptyReminders;
   const target = current.find((entry) => entry.key === key);
   if (target) {
-    void closeNotificationsByTags([calendarNotificationTag(target.reminder.event_id, target.reminder.recurrence_id)], userID);
+    void closeNotificationsByTags(
+      [calendarNotificationTag(target.reminder.event_id, target.reminder.recurrence_id)],
+      userID,
+    );
   }
-  publishActiveReminders(userID, current.filter((entry) => entry.key !== key));
+  publishActiveReminders(
+    userID,
+    current.filter((entry) => entry.key !== key),
+  );
 }
 
 export function calendarReminderTarget(reminder: Reminder) {
-  return { date: reminder.date, view: 'agenda' as const, event: reminder.event_id, occurrence: reminder.recurrence_id };
+  return {
+    date: reminder.date,
+    view: 'agenda' as const,
+    event: reminder.event_id,
+    occurrence: reminder.recurrence_id,
+  };
 }
 
 function title(reminder: Reminder) {
@@ -130,7 +156,11 @@ function reminderBlocked() {
   return hasVisibleElement('dialog:modal, dialog[open][data-draft-editor], .calendar-editor');
 }
 
-export function CalendarReminderToasts({ userID, timezone, desktop }: {
+export function CalendarReminderToasts({
+  userID,
+  timezone,
+  desktop,
+}: {
   userID: string;
   timezone: string;
   desktop: boolean;
@@ -161,55 +191,72 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
   const dismissedMapRef = useRef(dismissedMap);
   dismissedMapRef.current = dismissedMap;
 
-  const clearLocal = useCallback((key: string, restoreFocus = false) => {
-    const target = activeRef.current.find((toast) => toast.key === key);
-    const tag = target ? calendarNotificationTag(target.reminder.event_id, target.reminder.recurrence_id) : null;
-    if (seen.delete(key)) {
-      writeSeenReminders(seenStorageKey, seen, userID);
-    }
-    presented.current.delete(key);
-    pendingDesktop.current = pendingDesktop.current.filter((toast) => toast.key !== key);
-    setActive((current) => {
-      const next = current.filter((toast) => toast.key !== key);
-      activeRef.current = next;
-      return next;
-    });
-    notifications.current.get(key)?.close();
-    notifications.current.delete(key);
-    if (tag) {
-      void closeNotificationsByTags([tag], userID);
-    }
-    if (restoreFocus) {
-      requestAnimationFrame(() => {
-        const next = tray.current?.querySelector('a');
-        const previous = returnFocus.current;
-        (next ?? (previous?.isConnected ? previous : document.getElementById('workspace-main')))?.focus();
-      });
-    }
-    return { target, tag };
-  }, [seen, seenStorageKey, userID]);
-
-  const fetchWindow = useCallback(async ({ from, through, signal }: {
-    readonly from: string;
-    readonly through: string;
-    readonly signal?: AbortSignal;
-  }): Promise<Toast[]> => {
-    const toasts: Toast[] = [];
-    let after: string | undefined;
-    do {
-      const page = requireData(await apiClient.GET('/api/v1/calendar/reminders', {
-        signal, params: { query: { from, through, timezone, after } },
-      }));
-      for (const reminder of page.items ?? []) {
-        for (const at of reminder.due_at ?? []) {
-          const key = JSON.stringify([reminder.event_id, reminder.recurrence_id, at]);
-          toasts.push({ reminder, key, due: Date.parse(at) });
-        }
+  const clearLocal = useCallback(
+    (key: string, restoreFocus = false) => {
+      const target = activeRef.current.find((toast) => toast.key === key);
+      const tag = target
+        ? calendarNotificationTag(target.reminder.event_id, target.reminder.recurrence_id)
+        : null;
+      if (seen.delete(key)) {
+        writeSeenReminders(seenStorageKey, seen, userID);
       }
-      after = page.next_cursor ?? undefined;
-    } while (after);
-    return toasts;
-  }, [timezone]);
+      presented.current.delete(key);
+      pendingDesktop.current = pendingDesktop.current.filter((toast) => toast.key !== key);
+      setActive((current) => {
+        const next = current.filter((toast) => toast.key !== key);
+        activeRef.current = next;
+        return next;
+      });
+      notifications.current.get(key)?.close();
+      notifications.current.delete(key);
+      if (tag) {
+        void closeNotificationsByTags([tag], userID);
+      }
+      if (restoreFocus) {
+        requestAnimationFrame(() => {
+          const next = tray.current?.querySelector('a');
+          const previous = returnFocus.current;
+          (
+            next ?? (previous?.isConnected ? previous : document.getElementById('workspace-main'))
+          )?.focus();
+        });
+      }
+      return { target, tag };
+    },
+    [seen, seenStorageKey, userID],
+  );
+
+  const fetchWindow = useCallback(
+    async ({
+      from,
+      through,
+      signal,
+    }: {
+      readonly from: string;
+      readonly through: string;
+      readonly signal?: AbortSignal;
+    }): Promise<Toast[]> => {
+      const toasts: Toast[] = [];
+      let after: string | undefined;
+      do {
+        const page = requireData(
+          await apiClient.GET('/api/v1/calendar/reminders', {
+            signal,
+            params: { query: { from, through, timezone, after } },
+          }),
+        );
+        for (const reminder of page.items ?? []) {
+          for (const at of reminder.due_at ?? []) {
+            const key = JSON.stringify([reminder.event_id, reminder.recurrence_id, at]);
+            toasts.push({ reminder, key, due: Date.parse(at) });
+          }
+        }
+        after = page.next_cursor ?? undefined;
+      } while (after);
+      return toasts;
+    },
+    [timezone],
+  );
 
   const { snapshot: data, broadcastDismissed } = useScheduledReminders<Toast>({
     userID,
@@ -221,21 +268,28 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
     onRemoteDismiss: clearLocal,
   });
 
-  const dismiss = useCallback((key: string, restoreFocus = false) => {
-    const due = activeRef.current.find((toast) => toast.key === key)?.due ?? seen.get(key);
-    const { tag } = clearLocal(key, restoreFocus);
-    broadcastDismissed(key);
-    if (due !== undefined) {
-      void upsertNotificationDismissals(queryClient, userID, [{
-        item_id: calendarReminderDismissalID(key),
-        revision: String(due),
-        ...(tag ? { notification_tag: tag } : {}),
-      }]);
-    }
-  }, [broadcastDismissed, clearLocal, queryClient, seen, userID]);
+  const dismiss = useCallback(
+    (key: string, restoreFocus = false) => {
+      const due = activeRef.current.find((toast) => toast.key === key)?.due ?? seen.get(key);
+      const { tag } = clearLocal(key, restoreFocus);
+      broadcastDismissed(key);
+      if (due !== undefined) {
+        void upsertNotificationDismissals(queryClient, userID, [
+          {
+            item_id: calendarReminderDismissalID(key),
+            revision: String(due),
+            ...(tag ? { notification_tag: tag } : {}),
+          },
+        ]);
+      }
+    },
+    [broadcastDismissed, clearLocal, queryClient, seen, userID],
+  );
 
   useEffect(() => {
-    clearLocalHandlersByUser.set(userID, (key) => { clearLocal(key); });
+    clearLocalHandlersByUser.set(userID, (key) => {
+      clearLocal(key);
+    });
     return () => {
       clearLocalHandlersByUser.delete(userID);
     };
@@ -245,9 +299,12 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
     publishActiveReminders(userID, active);
   }, [userID, active]);
 
-  useEffect(() => () => {
-    publishActiveReminders(userID, emptyReminders);
-  }, [userID]);
+  useEffect(
+    () => () => {
+      publishActiveReminders(userID, emptyReminders);
+    },
+    [userID],
+  );
 
   // Immediately clear any live Calendar reminder toasts dismissed on another
   // device (or via Bell Dismiss all) and close their OS notifications.
@@ -258,14 +315,18 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
     const tagsToClose: string[] = [];
     const kept: Toast[] = [];
     for (const existing of activeRef.current) {
-      const isDismissed = dismissedMap[calendarReminderDismissalID(existing.key)] === String(existing.due);
+      const isDismissed =
+        dismissedMap[calendarReminderDismissalID(existing.key)] === String(existing.due);
       if (isDismissed) {
         clearedKeys.add(existing.key);
         presented.current.delete(existing.key);
         if (seen.delete(existing.key)) seenChanged = true;
         notifications.current.get(existing.key)?.close();
         notifications.current.delete(existing.key);
-        const tag = calendarNotificationTag(existing.reminder.event_id, existing.reminder.recurrence_id);
+        const tag = calendarNotificationTag(
+          existing.reminder.event_id,
+          existing.reminder.recurrence_id,
+        );
         if (tag) tagsToClose.push(tag);
         continue;
       }
@@ -329,7 +390,10 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
     for (const existing of current) {
       const latest = byKey.get(existing.key);
       if (latest) {
-        if (latest.reminder.summary !== existing.reminder.summary || latest.reminder.date !== existing.reminder.date) {
+        if (
+          latest.reminder.summary !== existing.reminder.summary ||
+          latest.reminder.date !== existing.reminder.date
+        ) {
           kept.push(latest);
           activeChanged = true;
         } else {
@@ -343,7 +407,10 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
         if (seen.delete(existing.key)) seenChanged = true;
         notifications.current.get(existing.key)?.close();
         notifications.current.delete(existing.key);
-        void closeNotificationsByTags([calendarNotificationTag(existing.reminder.event_id, existing.reminder.recurrence_id)], userID);
+        void closeNotificationsByTags(
+          [calendarNotificationTag(existing.reminder.event_id, existing.reminder.recurrence_id)],
+          userID,
+        );
         activeChanged = true;
         continue;
       }
@@ -374,7 +441,13 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
       ? [...pendingDesktop.current, ...desktopAlerts]
       : desktopAlerts;
     pendingDesktop.current = [];
-    if (!inTabDesktop || toShow.length === 0 || !window.isSecureContext || window.Notification?.permission !== 'granted') return;
+    if (
+      !inTabDesktop ||
+      toShow.length === 0 ||
+      !window.isSecureContext ||
+      window.Notification?.permission !== 'granted'
+    )
+      return;
     for (const { reminder, key, due } of toShow) {
       if (dismissedMapRef.current[calendarReminderDismissalID(key)] === String(due)) continue;
       try {
@@ -399,7 +472,18 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
         // Some browsers expose the API but cannot construct tab notifications.
       }
     }
-  }, [data, dismissalsReady, dismissedMap, inTabDesktop, webPush.ready, dismiss, navigate, seen, seenStorageKey, userID]);
+  }, [
+    data,
+    dismissalsReady,
+    dismissedMap,
+    inTabDesktop,
+    webPush.ready,
+    dismiss,
+    navigate,
+    seen,
+    seenStorageKey,
+    userID,
+  ]);
 
   // Report visible in-tab reminder toasts as open notification targets so the
   // service worker skips showing a duplicate system notification while a
@@ -409,12 +493,16 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
   useEffect(() => {
     if (blockedByModal || active.length === 0) return;
     const releases = active.map(({ reminder }) =>
-      registerOpenNotificationTarget(calendarNotificationTarget(reminder.event_id, reminder.recurrence_id)),
+      registerOpenNotificationTarget(
+        calendarNotificationTarget(reminder.event_id, reminder.recurrence_id),
+      ),
     );
     const closeVisiblePushes = () => {
       if (!webPush.active || !document.hasFocus()) return;
       void closeServiceWorkerNotifications(
-        active.map(({ reminder }) => calendarNotificationTag(reminder.event_id, reminder.recurrence_id)),
+        active.map(({ reminder }) =>
+          calendarNotificationTag(reminder.event_id, reminder.recurrence_id),
+        ),
       );
     };
     closeVisiblePushes();
@@ -448,9 +536,8 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
       }
       root.style.removeProperty('--calendar-tray-offset');
     };
-    const resizeObserver = typeof ResizeObserver !== 'undefined'
-      ? new ResizeObserver(syncOffset)
-      : null;
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncOffset) : null;
     resizeObserver?.observe(element);
     element.addEventListener('toggle', syncOffset);
     function sync() {
@@ -464,7 +551,12 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
     }
     sync();
     const observer = new MutationObserver(sync);
-    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['open'],
+    });
     return () => {
       observer.disconnect();
       resizeObserver?.disconnect();
@@ -477,24 +569,49 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
   return (
     <>
       <div role="status" className="sr-only">
-        {!blockedByModal && active.map(({ reminder, key }) => <div key={key}>Calendar reminder. {title(reminder)}. Actions available.</div>)}
+        {!blockedByModal &&
+          active.map(({ reminder, key }) => (
+            <div key={key}>Calendar reminder. {title(reminder)}. Actions available.</div>
+          ))}
       </div>
-      <section ref={tray} popover="manual" hidden={!hasToasts || blockedByModal} aria-label="Due Calendar reminders"
-        className="calendar-reminder-tray" onFocusCapture={(event) => {
-          if (event.relatedTarget instanceof HTMLElement && !event.currentTarget.contains(event.relatedTarget)) {
+      <section
+        ref={tray}
+        popover="manual"
+        hidden={!hasToasts || blockedByModal}
+        aria-label="Due Calendar reminders"
+        className="calendar-reminder-tray"
+        onFocusCapture={(event) => {
+          if (
+            event.relatedTarget instanceof HTMLElement &&
+            !event.currentTarget.contains(event.relatedTarget)
+          ) {
             returnFocus.current = event.relatedTarget;
           }
-        }}>
+        }}
+      >
         {active.map(({ reminder, key }) => (
           <div key={key} className="calendar-reminder-toast">
             <div>
               <p>Calendar reminder</p>
-              <Link to="/calendar" search={calendarReminderTarget(reminder)} onClick={(event) => {
-                if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) dismiss(key);
-              }}>{title(reminder)}</Link>
+              <Link
+                to="/calendar"
+                search={calendarReminderTarget(reminder)}
+                onClick={(event) => {
+                  if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey)
+                    dismiss(key);
+                }}
+              >
+                {title(reminder)}
+              </Link>
             </div>
-            <button type="button" className="icon-button" aria-label={'Dismiss reminder for ' + title(reminder)}
-              onClick={() => dismiss(key, true)}><X size={16} aria-hidden="true" /></button>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={'Dismiss reminder for ' + title(reminder)}
+              onClick={() => dismiss(key, true)}
+            >
+              <X size={16} aria-hidden="true" />
+            </button>
           </div>
         ))}
       </section>

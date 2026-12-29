@@ -35,7 +35,9 @@ function isContactsListKeyContext(target: EventTarget | null): boolean {
 }
 
 function hasOpenOverlay(): boolean {
-  return hasVisibleElement('[popover]:popover-open, dialog[open], .dialog[data-open], [role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"]');
+  return hasVisibleElement(
+    '[popover]:popover-open, dialog[open], .dialog[data-open], [role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"]',
+  );
 }
 
 export interface UseContactsShortcutsOptions {
@@ -82,19 +84,37 @@ export function useContactsShortcuts({
   onResetMutations,
 }: UseContactsShortcutsOptions) {
   const { data: prefs } = useQuery(preferencesQuery(userID));
-  const contactShortcuts = useMemo(() => configuredShortcuts(prefs?.shortcuts)
-    .filter(({ scope }) => scope === 'Contacts'), [prefs?.shortcuts]);
+  const contactShortcuts = useMemo(
+    () => configuredShortcuts(prefs?.shortcuts).filter(({ scope }) => scope === 'Contacts'),
+    [prefs?.shortcuts],
+  );
 
-  useShortcuts((action: ShortcutActionId) => {
-    if (busy) return;
-    if (document.activeElement instanceof Element && document.activeElement.closest('[data-workbench]')) return;
-    switch (action) {
-      case 'contacts.next': if (!mode && !searchShowing) listHandleRef.current?.step(1); break;
-      case 'contacts.previous': if (!mode && !searchShowing) listHandleRef.current?.step(-1); break;
-      case 'contacts.new': if (!readOnlySource && activeBook && mode !== 'new') onNewContact(); break;
-      case 'contacts.edit': if (hasCard && !readOnlyCard && !mode) onEditCard(); break;
-    }
-  }, dialogPaused, contactShortcuts);
+  useShortcuts(
+    (action: ShortcutActionId) => {
+      if (busy) return;
+      if (
+        document.activeElement instanceof Element &&
+        document.activeElement.closest('[data-workbench]')
+      )
+        return;
+      switch (action) {
+        case 'contacts.next':
+          if (!mode && !searchShowing) listHandleRef.current?.step(1);
+          break;
+        case 'contacts.previous':
+          if (!mode && !searchShowing) listHandleRef.current?.step(-1);
+          break;
+        case 'contacts.new':
+          if (!readOnlySource && activeBook && mode !== 'new') onNewContact();
+          break;
+        case 'contacts.edit':
+          if (hasCard && !readOnlyCard && !mode) onEditCard();
+          break;
+      }
+    },
+    dialogPaused,
+    contactShortcuts,
+  );
 
   const listKeyActive = !busy && !mode && !searchShowing && !dialogPaused && rows.length > 0;
 
@@ -122,7 +142,10 @@ export function useContactsShortcuts({
     }
 
     if (
-      (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') &&
+      (event.key === 'ArrowDown' ||
+        event.key === 'ArrowUp' ||
+        event.key === 'Home' ||
+        event.key === 'End') &&
       !event.altKey &&
       !event.ctrlKey &&
       !event.metaKey
@@ -172,7 +195,11 @@ export function useContactsShortcuts({
     return false;
   }
 
-  useFixedKeys('Contacts', (event, { opener }) => handleContactsListKey(event, opener, true), listKeyActive);
+  useFixedKeys(
+    'Contacts',
+    (event, { opener }) => handleContactsListKey(event, opener, true),
+    listKeyActive,
+  );
 
   const listKeyHandlerRef = useRef({
     handleContactsListKey,

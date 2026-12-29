@@ -1,7 +1,19 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { expect, test, type CDPSession, type Locator, type Page, type Request } from '@playwright/test';
-import { SEED_EMAIL, SEED_PASSWORD, startReferencePerfInstance, type PerfInstance } from './instance';
+import {
+  expect,
+  test,
+  type CDPSession,
+  type Locator,
+  type Page,
+  type Request,
+} from '@playwright/test';
+import {
+  SEED_EMAIL,
+  SEED_PASSWORD,
+  startReferencePerfInstance,
+  type PerfInstance,
+} from './instance';
 
 interface MetricSummary {
   value: number;
@@ -175,7 +187,10 @@ async function readWarmupAudit(page: Page, userID: string) {
       req.onerror = () => resolve(empty);
       req.onsuccess = () => {
         const db = req.result;
-        if (!db.objectStoreNames.contains('snapshots') || !db.objectStoreNames.contains('records')) {
+        if (
+          !db.objectStoreNames.contains('snapshots') ||
+          !db.objectStoreNames.contains('records')
+        ) {
           db.close();
           resolve(empty);
           return;
@@ -184,7 +199,11 @@ async function readWarmupAudit(page: Page, userID: string) {
         const snapReq = tx.objectStore('snapshots').getAll();
         const recReq = tx.objectStore('records').getAll();
         tx.oncomplete = () => {
-          const snaps = (snapReq.result ?? []) as Array<{ app?: string; tier?: string; queryKey?: unknown[] }>;
+          const snaps = (snapReq.result ?? []) as Array<{
+            app?: string;
+            tier?: string;
+            queryKey?: unknown[];
+          }>;
           const recs = (recReq.result ?? []) as Array<{ app?: string; entityType?: string }>;
           const apps = new Set<string>();
           let mailHtmlCount = 0;
@@ -197,7 +216,11 @@ async function readWarmupAudit(page: Page, userID: string) {
             if (s.app === 'mail' && s.tier === 'mail_html') mailHtmlCount += 1;
             if (s.app === 'mail' && s.tier === 'detail') mailDetailCount += 1;
             if (s.app === 'notes' && s.tier === 'note_body') noteBodyCount += 1;
-            if (s.app === 'calendar' && Array.isArray(s.queryKey) && s.queryKey[2] === 'occurrences') {
+            if (
+              s.app === 'calendar' &&
+              Array.isArray(s.queryKey) &&
+              s.queryKey[2] === 'occurrences'
+            ) {
               calendarOccCount += 1;
             }
           }
@@ -223,8 +246,14 @@ async function readWarmupAudit(page: Page, userID: string) {
   }, userID);
 }
 
-async function waitForWarmupComplete(page: Page, tracker: TrafficTracker, userID: string): Promise<void> {
-  await expect.poll(() => tracker.isSSEConnected(), { message: 'SSE stream opens', timeout: 30_000 }).toBe(true);
+async function waitForWarmupComplete(
+  page: Page,
+  tracker: TrafficTracker,
+  userID: string,
+): Promise<void> {
+  await expect
+    .poll(() => tracker.isSSEConnected(), { message: 'SSE stream opens', timeout: 30_000 })
+    .toBe(true);
   await expect
     .poll(
       async () => {
@@ -239,7 +268,10 @@ async function waitForWarmupComplete(page: Page, tracker: TrafficTracker, userID
           inFlight: tracker.inFlightCount(),
         };
       },
-      { message: 'Background warm-up populates all 6 Apps with 0 in-flight requests', timeout: 120_000 },
+      {
+        message: 'Background warm-up populates all 6 Apps with 0 in-flight requests',
+        timeout: 120_000,
+      },
     )
     .toEqual({
       hasAllApps: true,
@@ -283,7 +315,9 @@ async function measureInPageClick(
   const timingPromise = page.evaluate(
     ({ predSrc, predArg, timeout, desc }) =>
       new Promise<number>((resolve, reject) => {
-        const pred = new Function('arg', `return (${predSrc})(arg);`) as (a: Record<string, unknown>) => boolean;
+        const pred = new Function('arg', `return (${predSrc})(arg);`) as (
+          a: Record<string, unknown>,
+        ) => boolean;
         let startTime: number | null = null;
         let settled = false;
         let observer: MutationObserver | null = null;
@@ -436,7 +470,9 @@ async function measureProfile(
   await expect(visibleApp(page).locator('.calendar-month-grid')).toBeVisible();
 
   await navRail.getByRole('link', { name: 'Contacts' }).click();
-  await expect(visibleApp(page).locator('section.contacts-list[aria-label="Contact list"]')).toBeVisible();
+  await expect(
+    visibleApp(page).locator('section.contacts-list[aria-label="Contact list"]'),
+  ).toBeVisible();
 
   await navRail.getByRole('link', { name: 'Tasks' }).click();
   await expect(visibleApp(page).getByTestId('tasks-board')).toBeVisible();
@@ -457,14 +493,21 @@ async function measureProfile(
   await expect(viewsList).toBeVisible();
   const viewButtons = viewsList.getByRole('button');
   const viewCount = Math.min(await viewButtons.count(), 4);
-  expect(viewCount, 'Expected at least 2 visible Mail Views in Reference Workspace').toBeGreaterThanOrEqual(2);
+  expect(
+    viewCount,
+    'Expected at least 2 visible Mail Views in Reference Workspace',
+  ).toBeGreaterThanOrEqual(2);
   const viewExpectedFirstRow: string[] = [];
   for (let i = 0; i < viewCount; i += 1) {
     const btn = viewButtons.nth(i);
     await btn.click();
     await expect(btn).toHaveAttribute('aria-current', 'page');
     await expect.poll(() => tracker.inFlightCount(), { timeout: 30_000 }).toBe(0);
-    const firstRowId = await visibleApp(page).locator('li.mail-row-item[data-row-id]').first().getAttribute('data-row-id').catch(() => null);
+    const firstRowId = await visibleApp(page)
+      .locator('li.mail-row-item[data-row-id]')
+      .first()
+      .getAttribute('data-row-id')
+      .catch(() => null);
     viewExpectedFirstRow.push(firstRowId ?? '');
   }
   await viewButtons.nth(0).click();
@@ -478,7 +521,11 @@ async function measureProfile(
   const appSwitchSamples: number[] = [];
   const appSteps: ReadonlyArray<{ name: string; link: RegExp | string; selector: string }> = [
     { name: 'Calendar', link: 'Calendar', selector: 'section.calendar-workspace' },
-    { name: 'Contacts', link: 'Contacts', selector: 'section.contacts-list[aria-label="Contact list"]' },
+    {
+      name: 'Contacts',
+      link: 'Contacts',
+      selector: 'section.contacts-list[aria-label="Contact list"]',
+    },
     { name: 'Tasks', link: 'Tasks', selector: '[data-testid="tasks-board"]' },
     { name: 'Drive', link: 'Drive', selector: 'table[aria-label="All files list"]' },
     { name: 'Notes', link: 'Notes', selector: 'nav[aria-label="Notes list"]' },
@@ -559,9 +606,10 @@ async function measureProfile(
   expect(noteCount, 'Expected at least 2 seeded Notes').toBeGreaterThanOrEqual(2);
   const noteTitles: string[] = [];
   for (let i = 0; i < noteCount; i += 1) {
-    const label = (await noteLinks.nth(i).getAttribute('aria-label'))?.trim()
-      || (await noteLinks.nth(i).innerText()).split('\n')[0]?.trim()
-      || '';
+    const label =
+      (await noteLinks.nth(i).getAttribute('aria-label'))?.trim() ||
+      (await noteLinks.nth(i).innerText()).split('\n')[0]?.trim() ||
+      '';
     expect(label.length, `Expected non-empty title on note link ${i}`).toBeGreaterThan(0);
     noteTitles.push(label);
   }
@@ -661,7 +709,8 @@ test('measures Reference Workspace web latency across idle and throttled (6x CPU
 }) => {
   const startedAt = new Date().toISOString();
   const resultsPath = process.env.OUTPOST_PERF_RESULTS_PATH?.trim();
-  const runner = process.env.OUTPOST_PERF_RUNNER?.trim() || `local-${process.platform}-${process.arch}`;
+  const runner =
+    process.env.OUTPOST_PERF_RUNNER?.trim() || `local-${process.platform}-${process.arch}`;
   const commit = process.env.OUTPOST_PERF_COMMIT?.trim() || process.env.GITHUB_SHA?.trim() || '';
 
   const context = await browser.newContext({
@@ -756,7 +805,14 @@ test('measures Reference Workspace web latency across idle and throttled (6x CPU
 
     let lastPayload: unknown = null;
     for (const profile of PROFILES) {
-      const metrics = await measureProfile(page, cdp, tracker, instance.origin, instance.seed.user_id, profile);
+      const metrics = await measureProfile(
+        page,
+        cdp,
+        tracker,
+        instance.origin,
+        instance.seed.user_id,
+        profile,
+      );
       profileResults[profile.id] = {
         label: profile.label,
         cpu_throttling_rate: profile.cpuThrottlingRate,

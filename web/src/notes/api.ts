@@ -1,4 +1,10 @@
-import { infiniteQueryOptions, useInfiniteQuery, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
+import {
+  infiniteQueryOptions,
+  useInfiniteQuery,
+  useQuery,
+  type InfiniteData,
+  type QueryKey,
+} from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { recordQuerySeq } from '../api/query-seq';
 import { APIError, requireData } from '../api/result';
@@ -48,12 +54,14 @@ export function toMarkdownFilename(rawTitle: string): string {
   return trimmed + '.md';
 }
 
-export async function getNoteFoldersRequest(signal?: AbortSignal): Promise<components['schemas']['NoteFolderList']> {
+export async function getNoteFoldersRequest(
+  signal?: AbortSignal,
+): Promise<components['schemas']['NoteFolderList']> {
   return requireData(await apiClient.GET('/api/v1/notes/folders', { signal }));
 }
 
 export function useNoteFolderStatus(userID: string, enabled = true) {
-  return useQuery<components["schemas"]["NoteFolderList"]>({
+  return useQuery<components['schemas']['NoteFolderList']>({
     queryKey: ['notes', userID, 'folders'],
     enabled,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
@@ -81,7 +89,13 @@ export function useNoteTags(
 ) {
   const sort = options?.sort ?? 'name';
   const limit = options?.limit;
-  return useInfiniteQuery<NoteTagList, Error, InfiniteData<NoteTagList>, QueryKey, string | undefined>({
+  return useInfiniteQuery<
+    NoteTagList,
+    Error,
+    InfiniteData<NoteTagList>,
+    QueryKey,
+    string | undefined
+  >({
     queryKey: ['notes', userID, 'tags', sort, limit ?? null],
     enabled,
     initialPageParam: undefined,
@@ -90,10 +104,16 @@ export function useNoteTags(
     getNextPageParam: (page) => page.next_cursor ?? undefined,
     queryFn: async ({ client, queryKey, signal, pageParam }) => {
       const result = await apiClient.GET('/api/v1/notes/tags', {
-        signal, params: { query: { sort, cursor: pageParam, ...(limit !== undefined ? { limit } : {}) } },
+        signal,
+        params: { query: { sort, cursor: pageParam, ...(limit !== undefined ? { limit } : {}) } },
       });
       const data = requireData(result);
-      recordQuerySeq(result.response, { client, queryKey, signal, isNextPage: pageParam !== undefined });
+      recordQuerySeq(result.response, {
+        client,
+        queryKey,
+        signal,
+        isNextPage: pageParam !== undefined,
+      });
       return data;
     },
   });
@@ -152,7 +172,15 @@ export function buildNotesListQuery(
   options: Omit<UseNotesListOptions, 'enabled'>,
   cursor: string | undefined,
 ): ListNotesQuery {
-  const { view = 'all', sort, parentID, direct = false, preview = false, pinned = false, serverRecent = false } = options;
+  const {
+    view = 'all',
+    sort,
+    parentID,
+    direct = false,
+    preview = false,
+    pinned = false,
+    serverRecent = false,
+  } = options;
   if (view === 'recent') {
     if (serverRecent) {
       return {
@@ -239,12 +267,43 @@ export function orderNotesForView(
 }
 
 export function notesListInfiniteQueryOptions(userID: string, options: UseNotesListOptions) {
-  const { view = 'all', sort, parentID, direct = false, preview = false, enabled = true, pinned = false, serverRecent = false } = options;
+  const {
+    view = 'all',
+    sort,
+    parentID,
+    direct = false,
+    preview = false,
+    enabled = true,
+    pinned = false,
+    serverRecent = false,
+  } = options;
   const isRecent = view === 'recent';
   const normalizedParams: NotesListQueryParams = isRecent
-    ? { view: 'recent', parentID: null, sort: 'modified', direct: false, preview, pinned: false, serverRecent }
-    : { view: 'all', parentID: parentID ?? null, sort, direct, preview, pinned, serverRecent: false };
-  return infiniteQueryOptions<NoteList, Error, InfiniteData<NoteList>, QueryKey, string | undefined>({
+    ? {
+        view: 'recent',
+        parentID: null,
+        sort: 'modified',
+        direct: false,
+        preview,
+        pinned: false,
+        serverRecent,
+      }
+    : {
+        view: 'all',
+        parentID: parentID ?? null,
+        sort,
+        direct,
+        preview,
+        pinned,
+        serverRecent: false,
+      };
+  return infiniteQueryOptions<
+    NoteList,
+    Error,
+    InfiniteData<NoteList>,
+    QueryKey,
+    string | undefined
+  >({
     queryKey: notesListQueryKey(userID, normalizedParams),
     enabled,
     initialPageParam: undefined,
@@ -255,11 +314,19 @@ export function notesListInfiniteQueryOptions(userID: string, options: UseNotesL
       const result = await apiClient.GET('/api/v1/notes', {
         signal,
         params: {
-          query: buildNotesListQuery({ view, sort, parentID, direct, preview, pinned, serverRecent }, pageParam),
+          query: buildNotesListQuery(
+            { view, sort, parentID, direct, preview, pinned, serverRecent },
+            pageParam,
+          ),
         },
       });
       const data = requireData(result);
-      recordQuerySeq(result.response, { client, queryKey, signal, isNextPage: pageParam !== undefined });
+      recordQuerySeq(result.response, {
+        client,
+        queryKey,
+        signal,
+        isNextPage: pageParam !== undefined,
+      });
       return data;
     },
   });
@@ -270,10 +337,12 @@ export function useNotesList(userID: string, options: UseNotesListOptions) {
 }
 
 export async function getNoteRequest(itemID: string, signal?: AbortSignal): Promise<NoteDocument> {
-  return requireData(await apiClient.GET('/api/v1/notes/{id}', {
-    signal,
-    params: { path: { id: itemID } },
-  }));
+  return requireData(
+    await apiClient.GET('/api/v1/notes/{id}', {
+      signal,
+      params: { path: { id: itemID } },
+    }),
+  );
 }
 
 function localTimeZone(): string {
@@ -307,15 +376,23 @@ function postCreateNote(params: CreateNoteRequestParams) {
   });
 }
 
-export async function createNoteRequest(params: CreateNoteRequestParams = {}): Promise<NoteDocument> {
+export async function createNoteRequest(
+  params: CreateNoteRequestParams = {},
+): Promise<NoteDocument> {
   return requireData(await postCreateNote(params));
 }
 
-export async function createNoteCreatedRequest(params: CreateNoteRequestParams = {}): Promise<NoteDocument> {
+export async function createNoteCreatedRequest(
+  params: CreateNoteRequestParams = {},
+): Promise<NoteDocument> {
   const result = await postCreateNote(params);
   const data = requireData(result);
   if (result.response.status !== 201) {
-    throw new APIError(result.response.status, 'unexpected_status', 'Could not create the new note.');
+    throw new APIError(
+      result.response.status,
+      'unexpected_status',
+      'Could not create the new note.',
+    );
   }
   return data;
 }
@@ -324,7 +401,10 @@ export async function getScratchpadRequest(signal?: AbortSignal): Promise<Scratc
   return requireData(await apiClient.GET('/api/v1/notes/scratchpad', { signal }));
 }
 
-export async function saveScratchpadRequest(content: string, etag: string): Promise<ScratchpadDocument> {
+export async function saveScratchpadRequest(
+  content: string,
+  etag: string,
+): Promise<ScratchpadDocument> {
   const result = await apiClient.PUT('/api/v1/notes/scratchpad', {
     params: {
       header: { 'If-Match': etag },
@@ -332,10 +412,15 @@ export async function saveScratchpadRequest(content: string, etag: string): Prom
     body: { content },
   });
   if (result.response.status === 412) {
-    const problem = result.error as { detail?: string; etag?: string; current_etag?: string; updated_at?: string } | undefined;
+    const problem = result.error as
+      | { detail?: string; etag?: string; current_etag?: string; updated_at?: string }
+      | undefined;
     throw new NoteConflictError({
-      detail: problem?.detail ?? 'Scratchpad changed in storage. Reload the latest version or copy your unsaved text.',
-      etag: problem?.current_etag ?? problem?.etag ?? result.response.headers.get('ETag') ?? undefined,
+      detail:
+        problem?.detail ??
+        'Scratchpad changed in storage. Reload the latest version or copy your unsaved text.',
+      etag:
+        problem?.current_etag ?? problem?.etag ?? result.response.headers.get('ETag') ?? undefined,
       updatedAt: problem?.updated_at,
     });
   }
@@ -343,14 +428,20 @@ export async function saveScratchpadRequest(content: string, etag: string): Prom
 }
 
 export async function renderNoteTemplate(itemID: string, templateID: string): Promise<string> {
-  const data = requireData(await apiClient.POST('/api/v1/notes/{id}/template', {
-    params: { path: { id: itemID } },
-    body: { template_id: templateID, time_zone: localTimeZone() },
-  }));
+  const data = requireData(
+    await apiClient.POST('/api/v1/notes/{id}/template', {
+      params: { path: { id: itemID } },
+      body: { template_id: templateID, time_zone: localTimeZone() },
+    }),
+  );
   return data.content;
 }
 
-export async function saveNoteRequest(itemID: string, content: string, etag: string): Promise<NoteSaveResult> {
+export async function saveNoteRequest(
+  itemID: string,
+  content: string,
+  etag: string,
+): Promise<NoteSaveResult> {
   const result = await apiClient.PUT('/api/v1/notes/{id}', {
     params: {
       path: { id: itemID },
@@ -359,17 +450,26 @@ export async function saveNoteRequest(itemID: string, content: string, etag: str
     body: { content },
   });
   if (result.response.status === 412) {
-    const problem = result.error as { detail?: string; etag?: string; current_etag?: string; updated_at?: string } | undefined;
+    const problem = result.error as
+      | { detail?: string; etag?: string; current_etag?: string; updated_at?: string }
+      | undefined;
     throw new NoteConflictError({
-      detail: problem?.detail ?? 'This note changed in storage. Reload the latest version or copy your unsaved text.',
-      etag: problem?.current_etag ?? problem?.etag ?? result.response.headers.get('ETag') ?? undefined,
+      detail:
+        problem?.detail ??
+        'This note changed in storage. Reload the latest version or copy your unsaved text.',
+      etag:
+        problem?.current_etag ?? problem?.etag ?? result.response.headers.get('ETag') ?? undefined,
       updatedAt: problem?.updated_at,
     });
   }
   return requireData(result);
 }
 
-export async function renameNoteRequest(itemID: string, name: string, etag?: string): Promise<NoteRenameResult> {
+export async function renameNoteRequest(
+  itemID: string,
+  name: string,
+  etag?: string,
+): Promise<NoteRenameResult> {
   const result = await apiClient.PATCH('/api/v1/notes/{id}', {
     params: {
       path: { id: itemID },
@@ -378,10 +478,13 @@ export async function renameNoteRequest(itemID: string, name: string, etag?: str
     body: { name },
   });
   if (result.response.status === 412) {
-    const problem = result.error as { detail?: string; etag?: string; current_etag?: string; updated_at?: string } | undefined;
+    const problem = result.error as
+      | { detail?: string; etag?: string; current_etag?: string; updated_at?: string }
+      | undefined;
     throw new NoteConflictError({
       detail: problem?.detail ?? 'This note changed in storage before it could be renamed.',
-      etag: problem?.current_etag ?? problem?.etag ?? result.response.headers.get('ETag') ?? undefined,
+      etag:
+        problem?.current_etag ?? problem?.etag ?? result.response.headers.get('ETag') ?? undefined,
       updatedAt: problem?.updated_at,
     });
   }

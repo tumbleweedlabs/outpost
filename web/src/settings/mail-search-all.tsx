@@ -267,8 +267,8 @@ export function MailSearchAll({ userID, account }: { userID: string; account: Ma
         label="Make all mail searchable"
         description={
           <>
-            Outpost indexes plain text for older messages so full-text and semantic search find them without storing
-            full messages on disk.
+            Outpost indexes plain text for older messages so full-text and semantic search find them
+            without storing full messages on disk.
           </>
         }
         checked={checked}
@@ -316,7 +316,9 @@ export function MailSearchAll({ userID, account }: { userID: string; account: Ma
       {!confirmOpen && <ActionError error={action.error} />}
 
       <dialog
-        className={sheet.sheetClass ? `mail-search-all-dialog ${sheet.sheetClass}` : 'mail-search-all-dialog'}
+        className={
+          sheet.sheetClass ? `mail-search-all-dialog ${sheet.sheetClass}` : 'mail-search-all-dialog'
+        }
         aria-labelledby={dialogHeadingID}
         aria-describedby={dialogDescID}
         data-testid={`mail-search-all-confirm-${account.id}`}
@@ -326,12 +328,12 @@ export function MailSearchAll({ userID, account }: { userID: string; account: Ma
         <h1 id={dialogHeadingID}>Turn off Make all mail searchable?</h1>
         <div id={dialogDescID} className="mail-search-all-dialog-body">
           <p>
-            Outpost will remove archived plain text and semantic search entries for older messages in{' '}
-            <strong>{account.name}</strong>.
+            Outpost will remove archived plain text and semantic search entries for older messages
+            in <strong>{account.name}</strong>.
           </p>
           <p>
-            Message headers, folders, and recent local copies stay intact, and your mailbox at the provider is not
-            touched. You can turn this back on anytime.
+            Message headers, folders, and recent local copies stay intact, and your mailbox at the
+            provider is not touched. You can turn this back on anytime.
           </p>
         </div>
         <form

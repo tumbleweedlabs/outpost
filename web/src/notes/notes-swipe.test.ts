@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createSwipeRemovalRunner } from '../components/ui/swipeable-row';
-import {
-  buildNoteRowSwipeActions,
-  resolveSearchHitPinned,
-} from './notes-swipe';
+import { buildNoteRowSwipeActions, resolveSearchHitPinned } from './notes-swipe';
 
 describe('Notes row swipe mapping & eligibility (#1467)', () => {
   it('maps right-swipe Pin/Unpin (in-place outside Pinned) and left-swipe Trash (removing)', () => {
@@ -145,22 +142,48 @@ describe('Notes row swipe mapping & eligibility (#1467)', () => {
 
     // Authoritative pinned set marks notes from other folders as pinned even when absent from cached folder list.
     expect(
-      resolveSearchHitPinned({ noteID: 'note_pinned', cachedNote: undefined, pinnedIDs, pinnedReady: true }),
+      resolveSearchHitPinned({
+        noteID: 'note_pinned',
+        cachedNote: undefined,
+        pinnedIDs,
+        pinnedReady: true,
+      }),
     ).toBe(true);
     // Known unpinned once pinned list is ready.
     expect(
-      resolveSearchHitPinned({ noteID: 'note_unpinned', cachedNote: undefined, pinnedIDs, pinnedReady: true }),
+      resolveSearchHitPinned({
+        noteID: 'note_unpinned',
+        cachedNote: undefined,
+        pinnedIDs,
+        pinnedReady: true,
+      }),
     ).toBe(false);
     // While pinned list is still loading and note isn't in cache, returns undefined instead of falsely claiming unpinned.
     expect(
-      resolveSearchHitPinned({ noteID: 'note_unknown', cachedNote: undefined, pinnedIDs: undefined, pinnedReady: false }),
+      resolveSearchHitPinned({
+        noteID: 'note_unknown',
+        cachedNote: undefined,
+        pinnedIDs: undefined,
+        pinnedReady: false,
+      }),
     ).toBeUndefined();
     // Cached list note and optimistic override take precedence.
     expect(
-      resolveSearchHitPinned({ noteID: 'note_cached', cachedNote: { pinned: true }, pinnedIDs: undefined, pinnedReady: false }),
+      resolveSearchHitPinned({
+        noteID: 'note_cached',
+        cachedNote: { pinned: true },
+        pinnedIDs: undefined,
+        pinnedReady: false,
+      }),
     ).toBe(true);
     expect(
-      resolveSearchHitPinned({ noteID: 'note_cached', cachedNote: { pinned: false }, pinnedIDs, pinnedReady: true, override: true }),
+      resolveSearchHitPinned({
+        noteID: 'note_cached',
+        cachedNote: { pinned: false },
+        pinnedIDs,
+        pinnedReady: true,
+        override: true,
+      }),
     ).toBe(true);
 
     // When pinned state is unknown (undefined), right-swipe Pin/Unpin is held back while Trash remains available.

@@ -42,13 +42,16 @@ export {
 };
 
 export function updateDetailTask(queryClient: QueryClient, userID: string, updated: Task): void {
-  queryClient.setQueriesData<Task>(
-    { queryKey: ['tasks', userID, 'detail'] },
-    (prev) => (prev && prev.id === updated.id ? mergeTaskSubtasks(prev, updated) : prev),
+  queryClient.setQueriesData<Task>({ queryKey: ['tasks', userID, 'detail'] }, (prev) =>
+    prev && prev.id === updated.id ? mergeTaskSubtasks(prev, updated) : prev,
   );
 }
 
-export function syncRestoredTaskDetail(queryClient: QueryClient, userID: string, restored: Task): void {
+export function syncRestoredTaskDetail(
+  queryClient: QueryClient,
+  userID: string,
+  restored: Task,
+): void {
   queryClient.setQueriesData<Task>(
     { queryKey: ['tasks', userID, 'detail'] },
     // Replace without carrying over prev.subtasks: restore/unarchive endpoints bump subtask
@@ -61,8 +64,8 @@ export function syncRestoredTaskDetail(queryClient: QueryClient, userID: string,
   queryClient.removeQueries({
     queryKey: ['tasks', userID, 'detail'],
     predicate: (query) =>
-      query.getObserversCount() === 0
-      && (query.state.data as Task | undefined)?.parent_id === restored.id,
+      query.getObserversCount() === 0 &&
+      (query.state.data as Task | undefined)?.parent_id === restored.id,
   });
 }
 
@@ -189,7 +192,9 @@ export function createDeleteTaskMutationOptions(
           await apiClient.DELETE('/api/v1/tasks/{id}', {
             params: {
               path: { id: target.id },
-              ...(skipIfMatch ? {} : { header: { 'If-Match': latestServerTask?.etag ?? explicitETag } }),
+              ...(skipIfMatch
+                ? {}
+                : { header: { 'If-Match': latestServerTask?.etag ?? explicitETag } }),
             },
           }),
         );
@@ -242,11 +247,7 @@ export function createArchiveTaskMutationOptions(
   timezone: string,
 ) {
   return mutationOptions({
-    mutationFn: ({
-      task,
-      etag,
-      skipIfMatch,
-    }: ArchiveTaskVariables): Promise<Task> =>
+    mutationFn: ({ task, etag, skipIfMatch }: ArchiveTaskVariables): Promise<Task> =>
       enqueueTaskMutation(queryClient, userID, task.id, async (latestServerTask) => {
         const updated = requireData(
           await apiClient.POST('/api/v1/tasks/{id}/archive', {
@@ -623,14 +624,14 @@ export function useKeepTaskAfterEventDeleted(userID: string) {
         timezone,
       }),
     onSuccess: (updated) => {
-      queryClient.setQueriesData<Task[]>(
-        { queryKey: ['tasks', userID, 'list'] },
-        (prev) => prev?.map((item) => (item.id === updated.id ? mergeTaskSubtasks(item, updated) : item)),
+      queryClient.setQueriesData<Task[]>({ queryKey: ['tasks', userID, 'list'] }, (prev) =>
+        prev?.map((item) => (item.id === updated.id ? mergeTaskSubtasks(item, updated) : item)),
       );
       updateDetailTask(queryClient, userID, updated);
       queryClient.setQueriesData<Task[]>(
         { queryKey: ['task-event-deleted-notices', userID] },
-        (prev) => prev?.map((item) => (item.id === updated.id ? mergeTaskSubtasks(item, updated) : item)),
+        (prev) =>
+          prev?.map((item) => (item.id === updated.id ? mergeTaskSubtasks(item, updated) : item)),
       );
       invalidateTaskSurfaces(queryClient, userID);
     },
@@ -663,9 +664,8 @@ export function useStopTaskRepeating(userID: string) {
         }),
       ),
     onSuccess: (updated) => {
-      queryClient.setQueriesData<Task[]>(
-        { queryKey: ['tasks', userID, 'list'] },
-        (prev) => prev?.map((item) => (item.id === updated.id ? mergeTaskSubtasks(item, updated) : item)),
+      queryClient.setQueriesData<Task[]>({ queryKey: ['tasks', userID, 'list'] }, (prev) =>
+        prev?.map((item) => (item.id === updated.id ? mergeTaskSubtasks(item, updated) : item)),
       );
       updateDetailTask(queryClient, userID, updated);
       invalidateTaskSurfaces(queryClient, userID);

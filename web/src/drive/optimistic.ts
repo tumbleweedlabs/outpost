@@ -45,7 +45,9 @@ function isDriveTrashQueryKey(queryKey: QueryKey, userID: string): boolean {
   return queryKey[0] === 'drive' && queryKey[1] === userID && queryKey[2] === 'trash';
 }
 
-function getListingOptions(queryKey: QueryKey): { view?: string; show_hidden?: boolean } | undefined {
+function getListingOptions(
+  queryKey: QueryKey,
+): { view?: string; show_hidden?: boolean } | undefined {
   const raw = queryKey[4];
   return isRecord(raw) ? (raw as { view?: string; show_hidden?: boolean }) : undefined;
 }
@@ -112,7 +114,10 @@ export function resolveCachedDriveFolderInfo(
         const crumb = page.breadcrumbs?.find((c) => c.id === destinationID);
         if (crumb) {
           const idx = page.breadcrumbs!.indexOf(crumb);
-          const fullPath = page.breadcrumbs!.slice(0, idx + 1).map((c) => c.name).join('/');
+          const fullPath = page
+            .breadcrumbs!.slice(0, idx + 1)
+            .map((c) => c.name)
+            .join('/');
           return { name: crumb.name, path: fullPath };
         }
         const hit = page.items?.find((item) => item.id === destinationID);
@@ -142,9 +147,7 @@ export function createDriveStarTransform(
 
     if (isDriveSingleItemQueryKey(queryKey, userID)) {
       const item = data as Item;
-      return targetIDs.has(item.id) && item.starred !== starred
-        ? { ...item, starred }
-        : data;
+      return targetIDs.has(item.id) && item.starred !== starred ? { ...item, starred } : data;
     }
 
     if (isDriveListingQueryKey(queryKey, userID)) {
@@ -153,9 +156,10 @@ export function createDriveStarTransform(
       const isStarredView = opts?.view === 'starred';
       const foldersOnly = queryKey[3] === true;
       const showHidden = Boolean(opts?.show_hidden);
-      const existingIDs = isStarredView && starred
-        ? new Set(inf.pages.flatMap((p) => (p.items ?? []).map((i) => i.id)))
-        : null;
+      const existingIDs =
+        isStarredView && starred
+          ? new Set(inf.pages.flatMap((p) => (p.items ?? []).map((i) => i.id)))
+          : null;
 
       return mapInfiniteListingPages(inf, (page, pageIndex) => {
         const list = page.items ?? [];
@@ -277,9 +281,8 @@ export function createDriveRenameTransform(
             changed = true;
             return {
               ...patched,
-              name_highlight: patched.id === target.id
-                ? { text: nextName, spans: [] }
-                : hit.name_highlight,
+              name_highlight:
+                patched.id === target.id ? { text: nextName, spans: [] } : hit.name_highlight,
               path_highlight: { text: patched.path, spans: [] },
             };
           }
@@ -310,15 +313,19 @@ export function createDriveMoveTransform(
     return item.path;
   };
 
-  const destBreadcrumbs: Breadcrumb[] | null = destinationID === undefined
-    ? []
-    : destinationPath
-      ? destinationPath.split('/').filter(Boolean).map((name, idx, arr) => ({
-        id: idx === arr.length - 1 ? destinationID : '',
-        name,
-        hidden: name.startsWith('.'),
-      }))
-      : null;
+  const destBreadcrumbs: Breadcrumb[] | null =
+    destinationID === undefined
+      ? []
+      : destinationPath
+        ? destinationPath
+            .split('/')
+            .filter(Boolean)
+            .map((name, idx, arr) => ({
+              id: idx === arr.length - 1 ? destinationID : '',
+              name,
+              hidden: name.startsWith('.'),
+            }))
+        : null;
 
   const patchBreadcrumbs = (breadcrumbs: Breadcrumb[] | null): Breadcrumb[] | null => {
     if (!breadcrumbs || movedFolders.length === 0 || destBreadcrumbs === null) return breadcrumbs;
@@ -327,7 +334,9 @@ export function createDriveMoveTransform(
     return [...destBreadcrumbs, ...breadcrumbs.slice(hitIdx)];
   };
 
-  const patchMovedItem = <T extends Pick<Item, 'id' | 'name' | 'path' | 'parent_id'>>(item: T): T => {
+  const patchMovedItem = <T extends Pick<Item, 'id' | 'name' | 'path' | 'parent_id'>>(
+    item: T,
+  ): T => {
     if (targetIDs.has(item.id)) {
       return {
         ...item,
@@ -510,9 +519,11 @@ export async function executeOptimisticDriveStar(
     await scope.serialize(
       items.map((item) => `drive:star:${item.id}`),
       async () => {
-        checkResponse(await apiClient.PUT('/api/v1/drive/items/stars', {
-          body: { item_ids: items.map((item) => item.id), starred, show_hidden: showHidden },
-        }));
+        checkResponse(
+          await apiClient.PUT('/api/v1/drive/items/stars', {
+            body: { item_ids: items.map((item) => item.id), starred, show_hidden: showHidden },
+          }),
+        );
       },
     );
     tx.commit({ onIdle: invalidateDrive });
@@ -665,15 +676,12 @@ export async function executeOptimisticDriveTrash(
   },
 ): Promise<boolean> {
   const { items, toastID, runUndo, onConfirmed } = options;
-  const tx = beginDriveOptimistic(
-    queryClient,
-    userID,
-    createDriveTrashTransform(userID, items),
-  );
+  const tx = beginDriveOptimistic(queryClient, userID, createDriveTrashTransform(userID, items));
   const toastToken = claimSharedToastToken(toastID);
-  const optimisticCopy = items.length === 1
-    ? formatSingleTrashToast(items[0]!.name, 'item')
-    : formatBulkTrashToast(items.length, 'item');
+  const optimisticCopy =
+    items.length === 1
+      ? formatSingleTrashToast(items[0]!.name, 'item')
+      : formatBulkTrashToast(items.length, 'item');
   let undoTriggered = false;
   let resolveDone!: (undo?: () => Promise<string | void>) => void;
   const donePromise = new Promise<(() => Promise<string | void>) | undefined>((resolve) => {
@@ -729,9 +737,10 @@ export async function executeOptimisticDriveTrash(
     }
     showToast({
       tone: 'error',
-      message: items.length === 1
-        ? `Could not move “${items[0]!.name}” to Trash`
-        : `Could not move ${items.length} items to Trash`,
+      message:
+        items.length === 1
+          ? `Could not move “${items[0]!.name}” to Trash`
+          : `Could not move ${items.length} items to Trash`,
       detail: errorMessage(error, 'Could not move the selection to Trash.'),
     });
     return false;

@@ -26,10 +26,14 @@ class FakeClassList {
     return this._set.has(name);
   }
   _setFromString(str) {
-    this._set = new Set(String(str ?? "").split(/\s+/).filter(Boolean));
+    this._set = new Set(
+      String(str ?? '')
+        .split(/\s+/)
+        .filter(Boolean),
+    );
   }
   _sync() {
-    this._el._attrs.set("class", [...this._set].join(" "));
+    this._el._attrs.set('class', [...this._set].join(' '));
   }
 }
 
@@ -42,67 +46,67 @@ export class FakeElement {
     this.parentNode = null;
     this._attrs = new Map();
     this._listeners = new Map();
-    this._textContent = "";
+    this._textContent = '';
     this.style = {};
     this.dataset = {};
     this.disabled = false;
     this.checked = false;
-    this.value = "";
+    this.value = '';
     this.hidden = false;
     this.open = false;
-    this.returnValue = "";
+    this.returnValue = '';
     this.tabIndex = 0;
     this.classList = new FakeClassList(this);
     this.innerHTMLAssigned = false;
   }
 
   get className() {
-    return this._attrs.get("class") ?? "";
+    return this._attrs.get('class') ?? '';
   }
   set className(val) {
-    this._attrs.set("class", String(val ?? ""));
+    this._attrs.set('class', String(val ?? ''));
     this.classList._setFromString(val);
   }
 
   get id() {
-    return this._attrs.get("id") ?? "";
+    return this._attrs.get('id') ?? '';
   }
   set id(val) {
-    this._attrs.set("id", String(val ?? ""));
+    this._attrs.set('id', String(val ?? ''));
   }
 
   get type() {
-    return this._attrs.get("type") ?? "";
+    return this._attrs.get('type') ?? '';
   }
   set type(val) {
-    this._attrs.set("type", String(val ?? ""));
+    this._attrs.set('type', String(val ?? ''));
   }
 
   get innerHTML() {
-    throw new Error("innerHTML must not be used in Offline Manager UI components");
+    throw new Error('innerHTML must not be used in Offline Manager UI components');
   }
   set innerHTML(_val) {
     this.innerHTMLAssigned = true;
-    throw new Error("innerHTML must not be assigned in Offline Manager UI components");
+    throw new Error('innerHTML must not be assigned in Offline Manager UI components');
   }
 
   get textContent() {
     if (this.children.length === 0) {
       return this._textContent;
     }
-    return this.children.map((c) => c.textContent).join("");
+    return this.children.map((c) => c.textContent).join('');
   }
   set textContent(val) {
     this.children = [];
-    this._textContent = String(val ?? "");
+    this._textContent = String(val ?? '');
   }
 
   setAttribute(name, value) {
     const str = String(value);
     this._attrs.set(name, str);
-    if (name === "class") this.classList._setFromString(str);
-    if (name === "hidden") this.hidden = true;
-    if (name === "disabled") this.disabled = true;
+    if (name === 'class') this.classList._setFromString(str);
+    if (name === 'hidden') this.hidden = true;
+    if (name === 'disabled') this.disabled = true;
   }
 
   getAttribute(name) {
@@ -111,8 +115,8 @@ export class FakeElement {
 
   removeAttribute(name) {
     this._attrs.delete(name);
-    if (name === "hidden") this.hidden = false;
-    if (name === "disabled") this.disabled = false;
+    if (name === 'hidden') this.hidden = false;
+    if (name === 'disabled') this.disabled = false;
   }
 
   hasAttribute(name) {
@@ -131,7 +135,7 @@ export class FakeElement {
 
   append(...nodes) {
     for (const n of nodes) {
-      if (typeof n === "string") {
+      if (typeof n === 'string') {
         const span = this.ownerDocument.createTextNode(n);
         this.appendChild(span);
       } else if (n) {
@@ -142,7 +146,7 @@ export class FakeElement {
 
   replaceChildren(...nodes) {
     this.children = [];
-    this._textContent = "";
+    this._textContent = '';
     this.append(...nodes);
   }
 
@@ -159,10 +163,14 @@ export class FakeElement {
   }
 
   dispatchEvent(event) {
-    const ev = event ?? { type: "" };
+    const ev = event ?? { type: '' };
     ev.target = ev.target ?? this;
     ev.currentTarget = this;
-    ev.preventDefault = ev.preventDefault ?? (() => { ev.defaultPrevented = true; });
+    ev.preventDefault =
+      ev.preventDefault ??
+      (() => {
+        ev.defaultPrevented = true;
+      });
     const list = this._listeners.get(ev.type) ?? [];
     for (const fn of [...list]) {
       fn(ev);
@@ -172,7 +180,7 @@ export class FakeElement {
 
   click() {
     if (this.disabled) return;
-    this.dispatchEvent({ type: "click" });
+    this.dispatchEvent({ type: 'click' });
   }
 
   focus() {
@@ -181,14 +189,14 @@ export class FakeElement {
 
   showModal() {
     this.open = true;
-    this._attrs.set("open", "");
+    this._attrs.set('open', '');
   }
 
-  close(returnVal = "") {
+  close(returnVal = '') {
     this.open = false;
     this.returnValue = returnVal;
-    this._attrs.delete("open");
-    this.dispatchEvent({ type: "close" });
+    this._attrs.delete('open');
+    this.dispatchEvent({ type: 'close' });
   }
 
   querySelector(selector) {
@@ -212,17 +220,20 @@ export class FakeElement {
 
 class FakeTextNode {
   constructor(text) {
-    this.nodeName = "#text";
-    this.tagName = "#TEXT";
+    this.nodeName = '#text';
+    this.tagName = '#TEXT';
     this.children = [];
-    this.textContent = String(text ?? "");
+    this.textContent = String(text ?? '');
     this.parentNode = null;
   }
 }
 
 function matchesSelector(el, selector) {
-  if (!el || el.nodeName === "#text") return false;
-  const parts = selector.split(",").map((s) => s.trim()).filter(Boolean);
+  if (!el || el.nodeName === '#text') return false;
+  const parts = selector
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
   return parts.some((part) => matchesSingleSelector(el, part));
 }
 
@@ -235,15 +246,15 @@ function matchesSingleSelector(el, part) {
     remaining = remaining.slice(tagMatch[0].length);
   }
   while (remaining.length > 0) {
-    if (remaining.startsWith("#")) {
+    if (remaining.startsWith('#')) {
       const m = remaining.match(/^#([a-zA-Z0-9_-]+)/);
       if (!m || el.id !== m[1]) return false;
       remaining = remaining.slice(m[0].length);
-    } else if (remaining.startsWith(".")) {
+    } else if (remaining.startsWith('.')) {
       const m = remaining.match(/^\.([a-zA-Z0-9_-]+)/);
       if (!m || !el.classList.contains(m[1])) return false;
       remaining = remaining.slice(m[0].length);
-    } else if (remaining.startsWith("[")) {
+    } else if (remaining.startsWith('[')) {
       const m = remaining.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/);
       if (!m) return false;
       const attrVal = el.getAttribute(m[1]);
@@ -279,14 +290,14 @@ export function createFakeDocument() {
       return doc.documentElement.querySelectorAll(selector);
     },
   };
-  doc.documentElement = new FakeElement("html", doc);
-  doc.head = new FakeElement("head", doc);
-  doc.body = new FakeElement("body", doc);
+  doc.documentElement = new FakeElement('html', doc);
+  doc.head = new FakeElement('head', doc);
+  doc.body = new FakeElement('body', doc);
   doc.documentElement.appendChild(doc.head);
   doc.documentElement.appendChild(doc.body);
-  const meta = doc.createElement("meta");
-  meta.setAttribute("name", "color-scheme");
-  meta.setAttribute("content", "light dark");
+  const meta = doc.createElement('meta');
+  meta.setAttribute('name', 'color-scheme');
+  meta.setAttribute('content', 'light dark');
   doc.head.appendChild(meta);
   return doc;
 }

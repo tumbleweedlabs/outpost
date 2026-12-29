@@ -5,7 +5,11 @@ test.use({ preSeedAdmin: true });
 
 const admin = { email: 'admin@example.test', password: 'outpost smoke admin password' };
 
-test('previews a Calendar import from Settings, resolves matching UIDs and downloads raw iCalendar', async ({ page, context, origin }) => {
+test('previews a Calendar import from Settings, resolves matching UIDs and downloads raw iCalendar', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await page.goto('/calendar?view=agenda&date=2027-03-14');
   // Manage calendars was removed from the Calendar sidebar; Import lives in Settings -> Calendar.
@@ -14,17 +18,36 @@ test('previews a Calendar import from Settings, resolves matching UIDs and downl
   await expect(page).toHaveURL(/\/settings\/calendar$/);
   const begin = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN'];
   const event = [
-    'BEGIN:VEVENT', 'UID:import-smoke@example.test', 'DTSTAMP:20260101T000000Z',
-    'DTSTART;VALUE=DATE:20270314', 'RRULE:FREQ=DAILY;COUNT=2', 'SUMMARY:Imported workshop',
-    'X-ORIGINAL:folded', ' content', 'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT10M',
-    'DESCRIPTION:Reminder', 'END:VALARM', 'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:import-smoke@example.test',
+    'DTSTAMP:20260101T000000Z',
+    'DTSTART;VALUE=DATE:20270314',
+    'RRULE:FREQ=DAILY;COUNT=2',
+    'SUMMARY:Imported workshop',
+    'X-ORIGINAL:folded',
+    ' content',
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    'TRIGGER:-PT10M',
+    'DESCRIPTION:Reminder',
+    'END:VALARM',
+    'END:VEVENT',
   ];
   const calendarBytes = [...begin, ...event, 'END:VCALENDAR', ''].join('\r\n');
   const file = {
-    name: 'workshops.ics', mimeType: 'text/calendar',
-    buffer: Buffer.from([
-      ...begin, ...event, 'BEGIN:VEVENT', 'UID:missing-start', 'END:VEVENT', 'END:VCALENDAR', '',
-    ].join('\r\n')),
+    name: 'workshops.ics',
+    mimeType: 'text/calendar',
+    buffer: Buffer.from(
+      [
+        ...begin,
+        ...event,
+        'BEGIN:VEVENT',
+        'UID:missing-start',
+        'END:VEVENT',
+        'END:VCALENDAR',
+        '',
+      ].join('\r\n'),
+    ),
   };
   const importSection = page.getByTestId('calendar-import-section');
   await expect(importSection.getByRole('heading', { name: 'Import', exact: true })).toBeVisible();
@@ -37,8 +60,13 @@ test('previews a Calendar import from Settings, resolves matching UIDs and downl
   await expect(dialog.getByLabel('iCalendar file')).toBeFocused();
   await dialog.getByLabel('iCalendar file').setInputFiles(file);
   // The Workspace's starting Calendar is offered first; this import makes its own.
-  await expect(dialog.getByLabel('Destination calendar').locator('option')).toHaveText(['Calendar', 'Create a local calendar']);
-  await dialog.getByLabel('Destination calendar').selectOption({ label: 'Create a local calendar' });
+  await expect(dialog.getByLabel('Destination calendar').locator('option')).toHaveText([
+    'Calendar',
+    'Create a local calendar',
+  ]);
+  await dialog
+    .getByLabel('Destination calendar')
+    .selectOption({ label: 'Create a local calendar' });
   await dialog.getByLabel('New calendar name').fill('Workshops');
   await dialog.getByRole('button', { name: 'Preview import' }).click();
   await expect(dialog.getByText('1 event or series · 2 event components')).toBeVisible();
@@ -98,7 +126,8 @@ test('previews a Calendar import from Settings, resolves matching UIDs and downl
 
   await openImport();
   await dialog.getByLabel('iCalendar file').setInputFiles({
-    ...file, buffer: Buffer.from(calendarBytes.replace('Imported workshop', 'Updated workshop')),
+    ...file,
+    buffer: Buffer.from(calendarBytes.replace('Imported workshop', 'Updated workshop')),
   });
   await dialog.getByLabel('Destination calendar').selectOption({ label: 'Workshops' });
   await dialog.getByRole('button', { name: 'Preview import' }).click();

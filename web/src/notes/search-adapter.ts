@@ -8,7 +8,9 @@ import {
   type NoteSearchParams,
 } from './search-query';
 
-export type NoteSearchHit = NonNullable<Awaited<ReturnType<typeof searchNotesRequest>>['items']>[number];
+export type NoteSearchHit = NonNullable<
+  Awaited<ReturnType<typeof searchNotesRequest>>['items']
+>[number];
 
 export interface NotesSearchAdapterDeps {
   search?: typeof searchNotesRequest;
@@ -67,18 +69,19 @@ export function createNotesSearchAdapter(
     coordinatePendingWith: ['drive'],
     refetchInterval: (error) => (isIndexing(error) ? 1000 : false),
     formatError: (error) => (isIndexing(error) ? 'Indexing Notes…' : 'Could not search Notes.'),
-    mapHits: (hits, { navigate }) => hits.map((hit) => ({
-      id: 'note-' + hit.id,
-      label: hit.title,
-      kind: 'result',
-      pillar: 'notes',
-      icon: BookOpen,
-      path: hit.path,
-      highlight: hit.title_highlight,
-      snippet: hit.snippet,
-      tags: hit.tags && hit.tags.length > 0 ? hit.tags : undefined,
-      run: () => navigate({ to: '/notes/$noteId', params: { noteId: hit.id }, search: {} }),
-    })),
+    mapHits: (hits, { navigate }) =>
+      hits.map((hit) => ({
+        id: 'note-' + hit.id,
+        label: hit.title,
+        kind: 'result',
+        pillar: 'notes',
+        icon: BookOpen,
+        path: hit.path,
+        highlight: hit.title_highlight,
+        snippet: hit.snippet,
+        tags: hit.tags && hit.tags.length > 0 ? hit.tags : undefined,
+        run: () => navigate({ to: '/notes/$noteId', params: { noteId: hit.id }, search: {} }),
+      })),
     focusFirstResult: focusFn,
   };
 }

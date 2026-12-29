@@ -4,9 +4,18 @@ import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { recordQuerySeq } from '../api/query-seq';
 
-type PreferenceResult = { response: Response; data?: components['schemas']['Preferences']; error?: unknown };
+type PreferenceResult = {
+  response: Response;
+  data?: components['schemas']['Preferences'];
+  error?: unknown;
+};
 
-export async function savePreferences(queryClient: QueryClient, userID: string, result: PreferenceResult, conflictMessage: string) {
+export async function savePreferences(
+  queryClient: QueryClient,
+  userID: string,
+  result: PreferenceResult,
+  conflictMessage: string,
+) {
   const { queryKey } = preferencesQuery(userID);
   if (result.response.status === 412) {
     await queryClient.invalidateQueries({ queryKey });

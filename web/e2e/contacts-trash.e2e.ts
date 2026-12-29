@@ -2,7 +2,11 @@ import { admin, expect, post, searchIn, test } from './instance';
 
 test.use({ preSeedAdmin: true });
 
-test('moves Contacts to Trash, previews details and former groups in two-pane Trash, searches in:trash, restores with groups, permanently deletes, and empties Trash', async ({ page, context, origin }) => {
+test('moves Contacts to Trash, previews details and former groups in two-pane Trash, searches in:trash, restores with groups, permanently deletes, and empties Trash', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
   const ada = await post<{ id: string }>(context, origin, `/address-books/${book.id}/contacts`, {
@@ -29,10 +33,12 @@ test('moves Contacts to Trash, previews details and former groups in two-pane Tr
   });
   const groupResp = await context.request.get(`${origin}/api/v1/contact-groups/${group.id}`);
   await expect(groupResp).toBeOK();
-  await expect(await context.request.patch(`${origin}/api/v1/contact-groups/${group.id}`, {
-    headers: { Origin: origin, 'If-Match': groupResp.headers().etag! },
-    data: { add_contact_ids: [ada.id] },
-  })).toBeOK();
+  await expect(
+    await context.request.patch(`${origin}/api/v1/contact-groups/${group.id}`, {
+      headers: { Origin: origin, 'If-Match': groupResp.headers().etag! },
+      data: { add_contact_ids: [ada.id] },
+    }),
+  ).toBeOK();
 
   const clientErrors: string[] = [];
   page.on('response', (response) => {
@@ -50,7 +56,9 @@ test('moves Contacts to Trash, previews details and former groups in two-pane Tr
     await page.locator('.contacts-list-scroll').getByRole('button', { name: fullName }).click();
     await page.getByRole('button', { name: 'Actions for this contact' }).click();
     await page.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click();
-    await expect(page.getByTestId('toast').filter({ hasText: `Moved "${fullName}" to Trash` })).toBeVisible();
+    await expect(
+      page.getByTestId('toast').filter({ hasText: `Moved "${fullName}" to Trash` }),
+    ).toBeVisible();
   }
 
   // Normal search hides trashed contacts; in:trash search finds Ada.
@@ -61,7 +69,10 @@ test('moves Contacts to Trash, previews details and former groups in two-pane Tr
   await expect(page.locator('.contacts-hits')).toContainText('In Trash');
 
   // Clicking the in:trash hit opens two-pane Contacts Trash with Ada's read-only preview.
-  await page.locator('.contacts-hits').getByRole('button', { name: /Ada Lovelace/ }).click();
+  await page
+    .locator('.contacts-hits')
+    .getByRole('button', { name: /Ada Lovelace/ })
+    .click();
   await expect(page.getByTestId('contacts-trash-list')).toBeVisible();
   const detail = page.getByTestId('contacts-trash-detail');
   await expect(detail).toContainText('Ada Lovelace');
@@ -92,11 +103,19 @@ test('moves Contacts to Trash, previews details and former groups in two-pane Tr
   // Go back to Friends and verify Ada Lovelace + Pioneers group membership were restored!
   await page.getByRole('button', { name: 'Friends', exact: true }).click();
   await page.locator('.contacts-list-scroll').getByRole('button', { name: 'Ada Lovelace' }).click();
-  await expect(page.getByRole('article', { name: 'Ada Lovelace' }).getByRole('list', { name: 'Contact Groups' })).toContainText('Pioneers');
+  await expect(
+    page
+      .getByRole('article', { name: 'Ada Lovelace' })
+      .getByRole('list', { name: 'Contact Groups' }),
+  ).toContainText('Pioneers');
   expect(clientErrors).toEqual([]);
 });
 
-test('moves a local Address Book to recoverable bundle Trash, keeps pre-trashed contacts independent, searches in:trash into the bundle, and restores atomically across Surface styles', async ({ page, context, origin }) => {
+test('moves a local Address Book to recoverable bundle Trash, keeps pre-trashed contacts independent, searches in:trash into the bundle, and restores atomically across Surface styles', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Club' });
   const ada = await post<{ id: string }>(context, origin, `/address-books/${book.id}/contacts`, {
@@ -118,17 +137,21 @@ test('moves a local Address Book to recoverable bundle Trash, keeps pre-trashed 
   });
   const groupResp = await context.request.get(`${origin}/api/v1/contact-groups/${group.id}`);
   await expect(groupResp).toBeOK();
-  await expect(await context.request.patch(`${origin}/api/v1/contact-groups/${group.id}`, {
-    headers: { Origin: origin, 'If-Match': groupResp.headers().etag! },
-    data: { add_contact_ids: [ada.id, grace.id] },
-  })).toBeOK();
+  await expect(
+    await context.request.patch(`${origin}/api/v1/contact-groups/${group.id}`, {
+      headers: { Origin: origin, 'If-Match': groupResp.headers().etag! },
+      data: { add_contact_ids: [ada.id, grace.id] },
+    }),
+  ).toBeOK();
 
   // Individually trash Alan BEFORE moving the Club Address Book to Trash.
   const soloResp = await context.request.get(`${origin}/api/v1/contacts/${solo.id}`);
   await expect(soloResp).toBeOK();
-  await expect(await context.request.delete(`${origin}/api/v1/contacts/${solo.id}`, {
-    headers: { Origin: origin, 'If-Match': soloResp.headers().etag! },
-  })).toBeOK();
+  await expect(
+    await context.request.delete(`${origin}/api/v1/contacts/${solo.id}`, {
+      headers: { Origin: origin, 'If-Match': soloResp.headers().etag! },
+    }),
+  ).toBeOK();
 
   const clientErrors: string[] = [];
   page.on('response', (response) => {
@@ -160,16 +183,23 @@ test('moves a local Address Book to recoverable bundle Trash, keeps pre-trashed 
   await expect(confirm).toContainText('move to Trash for 30 days');
   await confirm.getByRole('button', { name: 'Move to Trash', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Club', exact: true })).toHaveCount(0);
-  await expect(page.getByTestId('toast').filter({ hasText: 'Moved "Club" to Trash' })).toBeVisible();
+  await expect(
+    page.getByTestId('toast').filter({ hasText: 'Moved "Club" to Trash' }),
+  ).toBeVisible();
 
   // in:trash search finds bundled Ada and clicking the hit opens the trashed Address Book bundle.
   await searchIn(page, 'contacts', 'in:trash Ada');
   await expect(page.locator('.contacts-hits')).toContainText('Ada Lovelace');
   await expect(page.locator('.contacts-hits')).toContainText('In Trash · Club');
-  await page.locator('.contacts-hits').getByRole('button', { name: /Ada Lovelace/ }).click();
+  await page
+    .locator('.contacts-hits')
+    .getByRole('button', { name: /Ada Lovelace/ })
+    .click();
 
   await expect(page.getByTestId('contacts-trash-list')).toBeVisible();
-  const clubTrashRow = page.getByTestId('contacts-trash-list').locator('[data-testid^="contacts-trash-book-row-"]');
+  const clubTrashRow = page
+    .getByTestId('contacts-trash-list')
+    .locator('[data-testid^="contacts-trash-book-row-"]');
   await expect(clubTrashRow).toHaveCount(1);
   await expect(clubTrashRow).toContainText('Club');
   await expect(page.getByTestId(`contacts-trash-row-${solo.id}`)).toBeVisible();
@@ -187,14 +217,23 @@ test('moves a local Address Book to recoverable bundle Trash, keeps pre-trashed 
   for (const theme of ['light', 'dark'] as const) {
     const stylesBySurface: Record<string, { radius: string; borderLeft: string; bg: string }> = {};
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
-      await page.evaluate(({ nextTheme, nextSurface }) => {
-        document.documentElement.dataset.theme = nextTheme;
-        document.documentElement.dataset.surface = nextSurface;
-      }, { nextTheme: theme, nextSurface: surface });
-      stylesBySurface[surface] = await detail.getByTestId('contacts-trash-book-contacts').evaluate((el) => {
-        const cs = getComputedStyle(el);
-        return { radius: cs.borderRadius, borderLeft: cs.borderLeftWidth, bg: cs.backgroundColor };
-      });
+      await page.evaluate(
+        ({ nextTheme, nextSurface }) => {
+          document.documentElement.dataset.theme = nextTheme;
+          document.documentElement.dataset.surface = nextSurface;
+        },
+        { nextTheme: theme, nextSurface: surface },
+      );
+      stylesBySurface[surface] = await detail
+        .getByTestId('contacts-trash-book-contacts')
+        .evaluate((el) => {
+          const cs = getComputedStyle(el);
+          return {
+            radius: cs.borderRadius,
+            borderLeft: cs.borderLeftWidth,
+            bg: cs.backgroundColor,
+          };
+        });
     }
     expect(stylesBySurface.inset!.borderLeft).toBe('1px');
     expect(stylesBySurface.inset!.radius).not.toBe('0px');
@@ -228,14 +267,23 @@ test('moves a local Address Book to recoverable bundle Trash, keeps pre-trashed 
   await page.locator('.contacts-list-scroll').getByRole('button', { name: 'Alan Turing' }).click();
   await expect(page.getByRole('article', { name: 'Alan Turing' })).toBeVisible();
   await page.locator('.contacts-list-scroll').getByRole('button', { name: 'Ada Lovelace' }).click();
-  await expect(page.getByRole('article', { name: 'Ada Lovelace' }).getByRole('list', { name: 'Contact Groups' })).toContainText('Founders');
+  await expect(
+    page
+      .getByRole('article', { name: 'Ada Lovelace' })
+      .getByRole('list', { name: 'Contact Groups' }),
+  ).toContainText('Founders');
 
   // Move Club to Trash again and permanently delete it from Trash.
   await page.getByRole('button', { name: 'More actions for Club', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Move to Trash…', exact: true }).click();
-  await page.getByTestId('delete-address-book').getByRole('button', { name: 'Move to Trash', exact: true }).click();
+  await page
+    .getByTestId('delete-address-book')
+    .getByRole('button', { name: 'Move to Trash', exact: true })
+    .click();
   await page.getByTestId('contacts-trash-nav').click();
-  const secondClubTrashRow = page.getByTestId('contacts-trash-list').locator('[data-testid^="contacts-trash-book-row-"]');
+  const secondClubTrashRow = page
+    .getByTestId('contacts-trash-list')
+    .locator('[data-testid^="contacts-trash-book-row-"]');
   await expect(secondClubTrashRow).toHaveCount(1);
   await secondClubTrashRow.getByRole('button').click();
   await page.getByTestId('contacts-trash-delete-permanent').click();

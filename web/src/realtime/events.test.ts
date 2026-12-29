@@ -29,7 +29,8 @@ describe('workspace event connection', () => {
     const status = vi.fn();
     const ended = vi.fn();
     const event = vi.fn();
-    const connect = vi.fn<EventStreamConnect>()
+    const connect = vi
+      .fn<EventStreamConnect>()
       .mockRejectedValueOnce(new Error('offline'))
       .mockRejectedValueOnce(new Error('still offline'))
       .mockImplementationOnce(async ({ onOpen }) => {
@@ -47,7 +48,11 @@ describe('workspace event connection', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(opened).toHaveBeenCalledWith(true);
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(status.mock.calls.map(([state]) => state)).toEqual(['reconnecting', 'connected', 'reconnecting']);
+    expect(status.mock.calls.map(([state]) => state)).toEqual([
+      'reconnecting',
+      'connected',
+      'reconnecting',
+    ]);
     await vi.advanceTimersByTimeAsync(1000);
     expect(connect).toHaveBeenCalledTimes(4);
     stop();
@@ -57,9 +62,15 @@ describe('workspace event connection', () => {
 
   it('continues backing off if streams open and drop immediately', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
-    const connect = vi.fn<EventStreamConnect>()
-      .mockImplementation(async ({ onOpen }) => { onOpen(); });
-    const stop = startEventStream(connect, { opened: vi.fn(), status: vi.fn(), ended: vi.fn(), event: vi.fn() });
+    const connect = vi.fn<EventStreamConnect>().mockImplementation(async ({ onOpen }) => {
+      onOpen();
+    });
+    const stop = startEventStream(connect, {
+      opened: vi.fn(),
+      status: vi.fn(),
+      ended: vi.fn(),
+      event: vi.fn(),
+    });
     await vi.advanceTimersByTimeAsync(1000);
     expect(connect).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1999);
@@ -72,7 +83,8 @@ describe('workspace event connection', () => {
   it('sends the last change ID on reconnect, clears it on resync.required, and stops on auth.expired', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const ended = vi.fn();
-    const connect = vi.fn<EventStreamConnect>()
+    const connect = vi
+      .fn<EventStreamConnect>()
       .mockImplementationOnce(async ({ onOpen, onEvent }) => {
         onOpen();
         onEvent({ id: '9007199254740999', event: 'item.changed', data: '{}' });
@@ -85,7 +97,12 @@ describe('workspace event connection', () => {
         onOpen();
         onEvent({ event: 'auth.expired', data: '{}' });
       });
-    const stop = startEventStream(connect, { opened: vi.fn(), status: vi.fn(), ended, event: vi.fn() });
+    const stop = startEventStream(connect, {
+      opened: vi.fn(),
+      status: vi.fn(),
+      ended,
+      event: vi.fn(),
+    });
     await vi.advanceTimersByTimeAsync(1000);
     expect(connect.mock.calls[1]?.[0].lastEventID).toBe('9007199254740999');
     await vi.advanceTimersByTimeAsync(2000);
@@ -140,7 +157,9 @@ describe('parameterized SSE connector and Admin stream', () => {
     });
 
     expect(workspaceOpened).toHaveBeenCalledOnce();
-    expect(workspaceEvents).toEqual([{ id: '42', event: 'item.changed', data: '{"pillar":"drive"}' }]);
+    expect(workspaceEvents).toEqual([
+      { id: '42', event: 'item.changed', data: '{"pillar":"drive"}' },
+    ]);
     expect(new Headers(requests[0]?.headers).get('Last-Event-ID')).toBe('41');
 
     const adminConnect = createEventStreamConnector({
@@ -159,17 +178,30 @@ describe('parameterized SSE connector and Admin stream', () => {
 
   it('throws StreamAuthError on HTTP 401/403 and retriable Error on non-SSE or 5xx responses', async () => {
     const makeFetch = (status: number, contentType = 'text/event-stream') =>
-      vi.fn<typeof fetch>(async () => new Response(sseStream([]), { status, headers: { 'Content-Type': contentType } }));
+      vi.fn<typeof fetch>(
+        async () =>
+          new Response(sseStream([]), { status, headers: { 'Content-Type': contentType } }),
+      );
 
-    const connect401 = createEventStreamConnector({ url: '/api/v1/events', fetchImpl: makeFetch(401) });
+    const connect401 = createEventStreamConnector({
+      url: '/api/v1/events',
+      fetchImpl: makeFetch(401),
+    });
     await expect(
       connect401({ signal: new AbortController().signal, onOpen: vi.fn(), onEvent: vi.fn() }),
-    ).rejects.toSatisfy((error: unknown) => error instanceof StreamAuthError && error.status === 401);
+    ).rejects.toSatisfy(
+      (error: unknown) => error instanceof StreamAuthError && error.status === 401,
+    );
 
-    const connect403 = createEventStreamConnector({ url: '/api/v1/admin/events', fetchImpl: makeFetch(403) });
+    const connect403 = createEventStreamConnector({
+      url: '/api/v1/admin/events',
+      fetchImpl: makeFetch(403),
+    });
     await expect(
       connect403({ signal: new AbortController().signal, onOpen: vi.fn(), onEvent: vi.fn() }),
-    ).rejects.toSatisfy((error: unknown) => error instanceof StreamAuthError && error.status === 403);
+    ).rejects.toSatisfy(
+      (error: unknown) => error instanceof StreamAuthError && error.status === 403,
+    );
 
     const connect503 = createEventStreamConnector({
       url: '/api/v1/admin/events',
@@ -192,10 +224,13 @@ describe('parameterized SSE connector and Admin stream', () => {
 
   it('closes an open stream immediately when auth.expired arrives', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
-    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(
-      sseStream(['event: auth.expired\ndata: {}\n\n'], true),
-      { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
-    ));
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(sseStream(['event: auth.expired\ndata: {}\n\n'], true), {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        }),
+    );
     const connect = createEventStreamConnector({ url: '/api/v1/events', fetchImpl });
     const status = vi.fn();
     const ended = vi.fn();
@@ -211,15 +246,25 @@ describe('parameterized SSE connector and Admin stream', () => {
 
   it('closes an open stream immediately when auth.revoked arrives without reconnecting', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
-    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(
-      sseStream([
-        'id: 105\nevent: item.changed\ndata: {"pillar":"mail"}\n\n',
-        'event: auth.revoked\ndata: {"reason":"session_revoked"}\n\n',
-      ], true),
-      { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
-    ));
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          sseStream(
+            [
+              'id: 105\nevent: item.changed\ndata: {"pillar":"mail"}\n\n',
+              'event: auth.revoked\ndata: {"reason":"session_revoked"}\n\n',
+            ],
+            true,
+          ),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        ),
+    );
 
-    const connect = createEventStreamConnector({ url: '/api/v1/events', sendLastEventID: true, fetchImpl });
+    const connect = createEventStreamConnector({
+      url: '/api/v1/events',
+      sendLastEventID: true,
+      fetchImpl,
+    });
     const status = vi.fn();
     const ended = vi.fn();
     const events: string[] = [];
@@ -269,16 +314,16 @@ describe('parameterized SSE connector and Admin stream', () => {
     expect(parseLatestSeq('-1')).toBeUndefined();
     expect(parseLatestSeq('not-a-seq')).toBeUndefined();
 
-    const fetchWithSeq = vi.fn<typeof fetch>(async () => new Response(
-      sseStream([]),
-      {
-        status: 200,
-        headers: {
-          'Content-Type': 'text/event-stream',
-          [LATEST_SEQ_HEADER]: '9007199254740999',
-        },
-      },
-    ));
+    const fetchWithSeq = vi.fn<typeof fetch>(
+      async () =>
+        new Response(sseStream([]), {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/event-stream',
+            [LATEST_SEQ_HEADER]: '9007199254740999',
+          },
+        }),
+    );
     const openedWithSeq = vi.fn();
     await createEventStreamConnector({ url: '/api/v1/events', fetchImpl: fetchWithSeq })({
       signal: new AbortController().signal,
@@ -287,16 +332,16 @@ describe('parameterized SSE connector and Admin stream', () => {
     });
     expect(openedWithSeq).toHaveBeenCalledWith({ latestSeq: 9007199254740999n });
 
-    const fetchWithInvalid = vi.fn<typeof fetch>(async () => new Response(
-      sseStream([]),
-      {
-        status: 200,
-        headers: {
-          'Content-Type': 'text/event-stream',
-          [LATEST_SEQ_HEADER]: 'bad',
-        },
-      },
-    ));
+    const fetchWithInvalid = vi.fn<typeof fetch>(
+      async () =>
+        new Response(sseStream([]), {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/event-stream',
+            [LATEST_SEQ_HEADER]: 'bad',
+          },
+        }),
+    );
     const openedInvalid = vi.fn();
     await createEventStreamConnector({ url: '/api/v1/events', fetchImpl: fetchWithInvalid })({
       signal: new AbortController().signal,

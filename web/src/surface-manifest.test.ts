@@ -39,7 +39,12 @@ describe('Surface manifest', () => {
       { route: '/login', frame: landmark, container: landmark },
       { route: '/tasks/$taskRef', frame: landmark, container: landmark },
     ];
-    expect(manifestProblems(['/mail', '/drive', '/new', '/login', '/tasks/$taskRef'], rows, { '/login': 'standalone page', '/old': 'redirect' })).toEqual([
+    expect(
+      manifestProblems(['/mail', '/drive', '/new', '/login', '/tasks/$taskRef'], rows, {
+        '/login': 'standalone page',
+        '/old': 'redirect',
+      }),
+    ).toEqual([
       '/new has no Surface manifest row and is not exempt',
       '/login has a Surface manifest row and is also exempt',
       '/gone has a Surface manifest row but is not a route',
@@ -52,9 +57,27 @@ describe('Surface manifest', () => {
   it('keeps the exemption list to pages that are not signed-in screens', () => {
     // A new exemption is a decision. Changing this list should be deliberate.
     expect(Object.keys(surfaceExemptions).sort()).toEqual([
-      '/', '/admin/invites', '/admin/oidc', '/admin/smtp', '/calendar/subscribe', '/compose/$draftId', '/forgot-password',
-      '/invite', '/login', '/mail/compose', '/oauth/consent', '/register', '/reset/password', '/reset/totp', '/s', '/s/$',
-      '/s/$token', '/settings/sync-dav', '/setup', '/ui-kit', '/ui-kit/$section',
+      '/',
+      '/admin/invites',
+      '/admin/oidc',
+      '/admin/smtp',
+      '/calendar/subscribe',
+      '/compose/$draftId',
+      '/forgot-password',
+      '/invite',
+      '/login',
+      '/mail/compose',
+      '/oauth/consent',
+      '/register',
+      '/reset/password',
+      '/reset/totp',
+      '/s',
+      '/s/$',
+      '/s/$token',
+      '/settings/sync-dav',
+      '/setup',
+      '/ui-kit',
+      '/ui-kit/$section',
     ]);
   });
 });
@@ -150,10 +173,12 @@ describe('judging a Surface manifest row on phone', () => {
   });
 
   it('passes when all three saved Surface styles match and obey phone-look invariants', () => {
-    expect(phoneRowProblems(row, {
-      frame: identical(flatPhone),
-      container: identical(flatPhone),
-    })).toEqual([]);
+    expect(
+      phoneRowProblems(row, {
+        frame: identical(flatPhone),
+        container: identical(flatPhone),
+      }),
+    ).toEqual([]);
   });
 
   it('fails when saved hybrid or flat leaks a style difference onto phone', () => {
@@ -186,10 +211,12 @@ describe('judging a Surface manifest row on phone', () => {
       radius: '12px',
       shadow: 'rgba(0, 0, 0, 0.08) 0px 1px 2px 0px',
     };
-    expect(phoneRowProblems(row, {
-      frame: identical(badFrame),
-      container: identical(badContainer),
-    })).toEqual([
+    expect(
+      phoneRowProblems(row, {
+        frame: identical(badFrame),
+        container: identical(badContainer),
+      }),
+    ).toEqual([
       '/settings/mail: phone frame .section-layout-content has inset margin (12px)',
       '/settings/mail: phone frame .section-layout-content has frame radius (10px)',
       '/settings/mail: phone frame .section-layout-content has shadow (rgba(0, 0, 0, 0.08) 0px 1px 2px 0px)',

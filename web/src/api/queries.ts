@@ -37,21 +37,24 @@ export const instanceQuery = queryOptions({
   },
 });
 
-export const preferencesQuery = (userID: string) => queryOptions({
-  queryKey: ['settings', 'preferences', userID],
-  queryFn: async ({ client, queryKey, signal }) => {
-    const { data, response } = await apiClient.GET('/api/v1/me/preferences', { signal });
-    if (!data) throw new Error('Could not load appearance preferences.');
-    recordQuerySeq(response, { client, queryKey, signal });
-    return data;
-  },
-});
+export const preferencesQuery = (userID: string) =>
+  queryOptions({
+    queryKey: ['settings', 'preferences', userID],
+    queryFn: async ({ client, queryKey, signal }) => {
+      const { data, response } = await apiClient.GET('/api/v1/me/preferences', { signal });
+      if (!data) throw new Error('Could not load appearance preferences.');
+      recordQuerySeq(response, { client, queryKey, signal });
+      return data;
+    },
+  });
 
-export const capabilitiesQuery = (userID: string) => queryOptions({
-  queryKey: ['capabilities', userID],
-  staleTime: 60_000,
-  queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
-});
+export const capabilitiesQuery = (userID: string) =>
+  queryOptions({
+    queryKey: ['capabilities', userID],
+    staleTime: 60_000,
+    queryFn: async ({ signal }) =>
+      requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
+  });
 
 export function useCapabilities(userID: string) {
   return useQuery(capabilitiesQuery(userID));
@@ -60,7 +63,9 @@ export function useCapabilities(userID: string) {
 export function useExternalLookupsAllowed(userID: string): boolean {
   const { data: capabilities } = useCapabilities(userID);
   const { data: prefs } = useQuery(preferencesQuery(userID));
-  return capabilities?.features.external_lookups !== false && prefs?.external_lookups_enabled !== false;
+  return (
+    capabilities?.features.external_lookups !== false && prefs?.external_lookups_enabled !== false
+  );
 }
 
 export async function endSession(queryClient: QueryClient, signedOutUserID: string) {

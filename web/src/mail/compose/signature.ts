@@ -13,13 +13,18 @@ export interface SignatureContent {
   text: string;
 }
 
-export function signatureContent(sig: Pick<MailSignature, 'id' | 'body_html' | 'body_text'>): SignatureContent {
+export function signatureContent(
+  sig: Pick<MailSignature, 'id' | 'body_html' | 'body_text'>,
+): SignatureContent {
   return { id: sig.id, html: sig.body_html, text: sig.body_text };
 }
 
 // The default signature a message from this identity carries: its new-message
 // signature for new drafts, or its reply/forward signature for replies & forwards.
-export function signatureOf(identity: MailIdentity | undefined, reply: boolean): SignatureContent | undefined {
+export function signatureOf(
+  identity: MailIdentity | undefined,
+  reply: boolean,
+): SignatureContent | undefined {
   if (!identity) return undefined;
   const id = reply ? identity.reply_signature_id : identity.new_signature_id;
   const html = reply ? identity.reply_signature_html : identity.new_signature_html;
@@ -29,7 +34,19 @@ export function signatureOf(identity: MailIdentity | undefined, reply: boolean):
 }
 
 const signatureSelector = 'div[data-signature]';
-const blockTags = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'LI', 'BLOCKQUOTE', 'PRE', 'UL', 'OL', 'HR']);
+const blockTags = new Set([
+  'P',
+  'DIV',
+  'H1',
+  'H2',
+  'H3',
+  'LI',
+  'BLOCKQUOTE',
+  'PRE',
+  'UL',
+  'OL',
+  'HR',
+]);
 const forwardHeaderPrefix = '---------- Forwarded message ---------';
 
 function parse(html: string) {
@@ -54,20 +71,28 @@ function canonical(root: Node): string {
     const block = blockTags.has(node.tagName);
     // A paragraph (the server writes a div as one) is plain; any other block
     // keeps its name, so turning a line into a heading or a list is an edit.
-    if (block) out += node.tagName === 'P' || node.tagName === 'DIV' ? '\n\n' : `\n\n<${node.tagName.toLowerCase()}>`;
+    if (block)
+      out +=
+        node.tagName === 'P' || node.tagName === 'DIV'
+          ? '\n\n'
+          : `\n\n<${node.tagName.toLowerCase()}>`;
     const inline = !block ? node.tagName.toLowerCase() : '';
-    const attr = node.tagName === 'A'
-      ? ` ${node.getAttribute('href') ?? ''}`
-      : node.tagName === 'IMG'
-        ? ` ${node.getAttribute('src') ?? ''}`
-        : '';
+    const attr =
+      node.tagName === 'A'
+        ? ` ${node.getAttribute('href') ?? ''}`
+        : node.tagName === 'IMG'
+          ? ` ${node.getAttribute('src') ?? ''}`
+          : '';
     if (inline) out += `<${inline}${attr}>`;
     node.childNodes.forEach(walk);
     if (inline) out += `</${inline}>`;
     if (block) out += '\n\n';
   };
   root.childNodes.forEach(walk);
-  return out.replace(/ *\n */gu, '\n').replace(/\n{3,}/gu, '\n\n').trim();
+  return out
+    .replace(/ *\n */gu, '\n')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim();
 }
 
 function signatureBlock(doc: Document, sig: SignatureContent) {
@@ -90,7 +115,10 @@ function inlineQuoteAnchorHTML(root: Element): Element | undefined {
         return prev;
       }
     }
-    if (child.tagName === 'P' && (child.textContent ?? '').trimStart().startsWith(forwardHeaderPrefix)) {
+    if (
+      child.tagName === 'P' &&
+      (child.textContent ?? '').trimStart().startsWith(forwardHeaderPrefix)
+    ) {
       return child;
     }
   }
@@ -174,7 +202,9 @@ export function matchingSignatureIDHTML(
     const preferred = signatures.find((sig) => sig.id === preferredID && sig.body_html !== '');
     if (preferred && canonical(parse(preferred.body_html)) === bodyCanon) return preferred.id;
   }
-  const matched = signatures.find((sig) => sig.body_html !== '' && canonical(parse(sig.body_html)) === bodyCanon);
+  const matched = signatures.find(
+    (sig) => sig.body_html !== '' && canonical(parse(sig.body_html)) === bodyCanon,
+  );
   return matched ? matched.id : null;
 }
 
@@ -185,7 +215,11 @@ function plainSignature(sig: SignatureContent) {
 // A signature's words line by line, without blank lines: the editor and the
 // server space paragraphs differently, and that is not an edit.
 function lineWords(text: string) {
-  return text.split('\n').map((line) => line.trimEnd()).filter((line) => line.trim() !== '').join('\n');
+  return text
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim() !== '')
+    .join('\n');
 }
 
 // True at the start of an inline reply attribution ("... wrote:" followed by a
@@ -219,7 +253,10 @@ function untouchedText(lines: readonly string[], sig: SignatureContent | undefin
   return lineWords(found.text) === lineWords(sig.text) ? found : undefined;
 }
 
-function removeTextSignature(lines: readonly string[], found: { start: number; end: number }): string {
+function removeTextSignature(
+  lines: readonly string[],
+  found: { start: number; end: number },
+): string {
   const head = lines.slice(0, found.start);
   const tail = lines.slice(found.end);
   while (head.length > 0 && head[head.length - 1]!.trim() === '') head.pop();
@@ -229,7 +266,11 @@ function removeTextSignature(lines: readonly string[], found: { start: number; e
   return `${head.join('\n')}\n\n${tail.join('\n')}`;
 }
 
-function insertTextSignature(body: string, lines: readonly string[], next: SignatureContent): string {
+function insertTextSignature(
+  body: string,
+  lines: readonly string[],
+  next: SignatureContent,
+): string {
   const quote = lines.findIndex((_, index) => isReplyQuoteStart(lines, index));
   if (quote < 0) return `${body.trimEnd()}\n\n${plainSignature(next)}`;
   const before = lines.slice(0, quote).join('\n').trimEnd();
@@ -292,7 +333,9 @@ export function matchingSignatureIDText(
     const preferred = signatures.find((sig) => sig.id === preferredID && sig.body_text !== '');
     if (preferred && lineWords(preferred.body_text) === foundWords) return preferred.id;
   }
-  const matched = signatures.find((sig) => sig.body_text !== '' && lineWords(sig.body_text) === foundWords);
+  const matched = signatures.find(
+    (sig) => sig.body_text !== '' && lineWords(sig.body_text) === foundWords,
+  );
   return matched ? matched.id : null;
 }
 
@@ -320,9 +363,14 @@ export function signatureTextToHTML(text: string, toHTML: (text: string) => stri
   const lines = text.split('\n');
   const separator = lines.lastIndexOf(signatureSeparator);
   if (separator < 0) return toHTML(text);
-  let end = lines.findIndex((_, index) => index > separator && isSignatureEndBoundary(lines, index));
+  let end = lines.findIndex(
+    (_, index) => index > separator && isSignatureEndBoundary(lines, index),
+  );
   if (end < 0) end = lines.length;
-  const signature = lines.slice(separator + 1, end).join('\n').trim();
+  const signature = lines
+    .slice(separator + 1, end)
+    .join('\n')
+    .trim();
   const before = toHTML(lines.slice(0, separator).join('\n').trimEnd());
   const after = toHTML(lines.slice(end).join('\n').trim());
   if (!signature) return before + after;

@@ -33,8 +33,11 @@ export const schemeQuery = '(prefers-color-scheme: dark)';
 // This function also runs inline before the browser paints the SPA.
 // Its arguments supply everything it needs without importing any modules.
 export function bootstrapAppearance(
-  root: Pick<HTMLElement, 'dataset'>, read: () => string | null, systemDark: boolean,
-  palettes: readonly string[], phone = false,
+  root: Pick<HTMLElement, 'dataset'>,
+  read: () => string | null,
+  systemDark: boolean,
+  palettes: readonly string[],
+  phone = false,
 ): Appearance {
   let stored: Partial<Appearance> | null = null;
   try {
@@ -45,7 +48,8 @@ export function bootstrapAppearance(
 
   const theme = stored?.theme && palettes.includes(stored.theme) ? stored.theme : 'graphite';
   const mode = stored?.mode === 'light' || stored?.mode === 'dark' ? stored.mode : 'system';
-  const surface = stored?.surface === 'hybrid' || stored?.surface === 'flat' ? stored.surface : 'inset';
+  const surface =
+    stored?.surface === 'hybrid' || stored?.surface === 'flat' ? stored.surface : 'inset';
   root.dataset.theme = theme;
   root.dataset.mode = mode === 'system' ? (systemDark ? 'dark' : 'light') : mode;
   root.dataset.surface = phone ? 'phone' : surface;
@@ -63,6 +67,17 @@ export function renderAppearanceBootstrapScript(phoneQuery: string): string {
   const media = JSON.stringify(schemeQuery);
   const palettes = JSON.stringify(themeIDs);
   const phone = JSON.stringify(phoneQuery);
-  return '(' + bootstrapAppearance.toString() + ')(document.documentElement,()=>localStorage.getItem(' +
-    key + '),matchMedia(' + media + ').matches,' + palettes + ',matchMedia(' + phone + ').matches);\n';
+  return (
+    '(' +
+    bootstrapAppearance.toString() +
+    ')(document.documentElement,()=>localStorage.getItem(' +
+    key +
+    '),matchMedia(' +
+    media +
+    ').matches,' +
+    palettes +
+    ',matchMedia(' +
+    phone +
+    ').matches);\n'
+  );
 }

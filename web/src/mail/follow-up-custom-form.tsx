@@ -52,7 +52,9 @@ export function FollowUpCustomForm({
       <h2 id={titleID}>{heading}</h2>
       <div className="mail-follow-up-fields">
         <div className="mail-follow-up-field">
-          <label id={`${idPrefix}-date-label`} htmlFor={`${idPrefix}-date`}>Date</label>
+          <label id={`${idPrefix}-date-label`} htmlFor={`${idPrefix}-date`}>
+            Date
+          </label>
           <DatePicker
             id={`${idPrefix}-date`}
             label="Date"

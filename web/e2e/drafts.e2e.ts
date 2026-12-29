@@ -1,7 +1,15 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { BrowserContext } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, newTestContext, openUserMenu, post, test } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  newTestContext,
+  openUserMenu,
+  post,
+  test,
+} from './instance';
 
 async function seedNoteAndSearchableDriveFile(
   context: BrowserContext,
@@ -15,7 +23,10 @@ async function seedNoteAndSearchableDriveFile(
   await mkdir(notesDir, { recursive: true });
   const notePath = join(notesDir, noteName);
   await writeFile(notePath, noteBody);
-  await writeFile(join(root, 'Files', 'Reports', 'Quarter Beacon.txt'), 'Search target for draft round trip.');
+  await writeFile(
+    join(root, 'Files', 'Reports', 'Quarter Beacon.txt'),
+    'Search target for draft round trip.',
+  );
   await post(context, origin, '/drive/rescan');
   return notePath;
 }
@@ -23,16 +34,25 @@ async function seedNoteAndSearchableDriveFile(
 test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
   test.use({ driveSeed: admin });
 
-  test('preserves Email, Calendar, and Contacts drafts across + New, Unified Search, Notification Bell, and Navigation Rail with indicator dots', async ({ page, context, origin, dataDir, fakeMail }) => {
+  test('preserves Email, Calendar, and Contacts drafts across + New, Unified Search, Notification Bell, and Navigation Rail with indicator dots', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+    fakeMail,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
     await seedNoteAndSearchableDriveFile(context, origin, dataDir);
 
     // Expose a Notification Bell alert so we can test switching Pillars via the Bell.
     await page.route(origin + '/api/v1/meta', async (route) => {
       const upstream = await route.fetch();
-      const json = await upstream.json() as Record<string, unknown>;
+      const json = (await upstream.json()) as Record<string, unknown>;
       await route.fulfill({ response: upstream, json: { ...json, insecure_http_warning: true } });
     });
 
@@ -108,7 +128,9 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     await page.getByTestId('notification-bell').click();
     const notifications = page.getByTestId('notifications-popover');
     await expect(notifications.getByTestId('notification-insecure-http')).toBeVisible();
-    await expect(notifications.getByRole('button', { name: 'Dismiss Insecure HTTP' })).toHaveCount(0);
+    await expect(notifications.getByRole('button', { name: 'Dismiss Insecure HTTP' })).toHaveCount(
+      0,
+    );
     await notifications.getByTestId('notification-insecure-http').getByRole('link').click();
     await expect(page).toHaveURL(/\/admin\/system/);
     await expect(page.getByTestId('insecure-http-notice')).toBeVisible();
@@ -153,13 +175,24 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     await expect(page.getByTestId('nav-mail-draft-dot')).toHaveCount(0);
   });
 
-  test('flush-saves Notes quietly on Pillar switch and only blocks when saving fails', async ({ page, context, origin, dataDir }) => {
+  test('flush-saves Notes quietly on Pillar switch and only blocks when saving fails', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     const notePath = await seedNoteAndSearchableDriveFile(context, origin, dataDir);
 
     await page.goto('/notes');
-    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Drafts Note/ }).click();
+    await page
+      .getByRole('navigation', { name: 'Notes list' })
+      .getByRole('link', { name: /^Drafts Note/ })
+      .click();
     const editor = page.locator('.cm-content');
     await expect(editor).toContainText('Initial body.');
 
@@ -185,7 +218,10 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
         await route.fulfill({
           status: 500,
           contentType: 'application/problem+json',
-          body: JSON.stringify({ title: 'Storage unavailable', detail: 'Disk temporarily unavailable.' }),
+          body: JSON.stringify({
+            title: 'Storage unavailable',
+            detail: 'Disk temporarily unavailable.',
+          }),
         });
         return;
       }
@@ -200,7 +236,10 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     const leaveDialog = page.getByTestId('leave-unsaved-dialog');
     await expect(leaveDialog).toBeVisible();
     await expect(page.getByTestId('nav-notes-draft-dot')).toBeVisible();
-    await expect(page.getByTestId('nav-notes')).toHaveAttribute('aria-label', /Notes, unsaved draft/);
+    await expect(page.getByTestId('nav-notes')).toHaveAttribute(
+      'aria-label',
+      /Notes, unsaved draft/,
+    );
 
     await leaveDialog.getByRole('button', { name: 'Stay on note' }).click();
     await expect(leaveDialog).toBeHidden();
@@ -214,9 +253,16 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     await expect.poll(() => readFile(notePath, 'utf8')).toContain('Pending failed save.');
   });
 
-  test('triggers browser beforeunload warning for an unsaved Calendar draft on Calendar and after switching Pillars', async ({ page, context, origin }) => {
+  test('triggers browser beforeunload warning for an unsaved Calendar draft on Calendar and after switching Pillars', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
 
     await page.goto('/calendar');
     await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
@@ -230,7 +276,9 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     // Refreshing on Calendar triggers the browser unload warning; dismissing keeps the draft.
     const expectUnloadWarningOnReload = async () => {
       const dialogPromise = page.waitForEvent('dialog');
-      const reloadPromise = page.evaluate(() => { window.location.reload(); });
+      const reloadPromise = page.evaluate(() => {
+        window.location.reload();
+      });
       const dialog = await dialogPromise;
       expect(dialog.type()).toBe('beforeunload');
       await dialog.dismiss();
@@ -265,7 +313,10 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     await expectUnloadWarningOnReload();
     await page.getByTestId('nav-contacts').click();
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await page.getByRole('alertdialog', { name: 'Discard your changes?' }).getByRole('button', { name: 'Discard changes' }).click();
+    await page
+      .getByRole('alertdialog', { name: 'Discard your changes?' })
+      .getByRole('button', { name: 'Discard changes' })
+      .click();
     await expect(page.getByTestId('nav-contacts-draft-dot')).toHaveCount(0);
 
     let unexpectedWarning = false;
@@ -280,8 +331,15 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     page.off('dialog', onUnexpectedDialog);
   });
 
-  test('shows draft indicator dots on the phone bottom tab bar and restores drafts on return', async ({ browser, context, origin }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+  test('shows draft indicator dots on the phone bottom tab bar and restores drafts on return', async ({
+    browser,
+    context,
+    origin,
+  }) => {
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     const phoneContext = await newTestContext(browser, {
       viewport: { width: 1024, height: 844 },
       hasTouch: true,
@@ -328,12 +386,25 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     }
   });
 
-  test('protects Calendar grid quick-create draft across Pillar switch and Unified Search event edit', async ({ page, context, origin }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
-    const calendars = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string }[] };
+  test('protects Calendar grid quick-create draft across Pillar switch and Unified Search event edit', async ({
+    page,
+    context,
+    origin,
+  }) => {
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
+    const calendars = (await (await context.request.get(origin + '/api/v1/calendars')).json()) as {
+      items: { id: string }[];
+    };
     const calID = calendars.items[0]!.id;
     await post(context, origin, '/calendar/events', {
-      calendar_id: calID, summary: 'Existing Sync', start: '2027-03-16T14:00:00', end: '2027-03-16T15:00:00', timezone: 'UTC',
+      calendar_id: calID,
+      summary: 'Existing Sync',
+      start: '2027-03-16T14:00:00',
+      end: '2027-03-16T15:00:00',
+      timezone: 'UTC',
     });
 
     // Desktop Calendar grid quick-create preserves its unsaved draft across Navigation Rail switch without auto-saving,
@@ -355,7 +426,10 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     const searchInput = page.getByTestId('header-search-input');
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('Existing Sync');
-    await page.getByTestId('header-search-dropdown').getByRole('option', { name: /Existing Sync/ }).click();
+    await page
+      .getByTestId('header-search-dropdown')
+      .getByRole('option', { name: /Existing Sync/ })
+      .click();
     const details = page.getByRole('dialog', { name: 'Existing Sync' });
     await expect(details).toBeVisible();
     await details.getByRole('button', { name: 'Edit event', exact: true }).click();
@@ -371,15 +445,28 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     await expect(page.getByTestId('nav-calendar-draft-dot')).toHaveCount(0);
   });
 
-  test('protects Contacts edit draft across Pillar switch, cross-item edit, and failed sign-out', async ({ page, context, origin }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
-    const books = await (await context.request.get(origin + '/api/v1/address-books')).json() as { items: { id: string }[] };
+  test('protects Contacts edit draft across Pillar switch, cross-item edit, and failed sign-out', async ({
+    page,
+    context,
+    origin,
+  }) => {
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
+    const books = (await (await context.request.get(origin + '/api/v1/address-books')).json()) as {
+      items: { id: string }[];
+    };
     const bookID = books.items[0]!.id;
     await post(context, origin, `/address-books/${bookID}/contacts`, {
-      first_name: 'Alice', last_name: 'Draft', details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'alice@example.test' }],
+      first_name: 'Alice',
+      last_name: 'Draft',
+      details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'alice@example.test' }],
     });
     await post(context, origin, `/address-books/${bookID}/contacts`, {
-      first_name: 'Bob', last_name: 'Other', details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'bob@example.test' }],
+      first_name: 'Bob',
+      last_name: 'Other',
+      details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'bob@example.test' }],
     });
 
     // Edit Alice, switch to Drive, open Bob via Unified Search, then click Edit -> confirm dialog protects Alice's draft.
@@ -394,7 +481,10 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     const searchInput = page.getByTestId('header-search-input');
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('Bob Other');
-    await page.getByTestId('header-search-dropdown').getByRole('option', { name: /Bob Other/ }).click();
+    await page
+      .getByTestId('header-search-dropdown')
+      .getByRole('option', { name: /Bob Other/ })
+      .click();
     await expect(page.getByRole('heading', { name: 'Bob Other' })).toBeVisible();
 
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
@@ -404,8 +494,12 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     await expect(page.getByLabel('First name')).toHaveValue('Alice Edited');
 
     // Failed sign-out keeps Alice's preserved draft and rail dot intact.
-    await page.route('**/api/v1/auth/logout', (route) => route.fulfill({ status: 500, body: '{}' }));
-    const logoutFailed = page.waitForResponse((res) => res.url().includes('/api/v1/auth/logout') && res.status() === 500);
+    await page.route('**/api/v1/auth/logout', (route) =>
+      route.fulfill({ status: 500, body: '{}' }),
+    );
+    const logoutFailed = page.waitForResponse(
+      (res) => res.url().includes('/api/v1/auth/logout') && res.status() === 500,
+    );
     const userMenu = await openUserMenu(page);
     await userMenu.getByRole('menuitem', { name: 'Sign out' }).click();
     await logoutFailed;
@@ -415,23 +509,37 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
 
     // Discarding Alice's draft clears the Contacts rail dot.
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await page.getByTestId('discard-contact').getByRole('button', { name: 'Discard changes' }).click();
+    await page
+      .getByTestId('discard-contact')
+      .getByRole('button', { name: 'Discard changes' })
+      .click();
     await expect(page.getByTestId('nav-contacts-draft-dot')).toHaveCount(0);
   });
 
-  test('blocks leaving Notes when a title-only rename fails to save', async ({ page, context, origin }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+  test('blocks leaving Notes when a title-only rename fails to save', async ({
+    page,
+    context,
+    origin,
+  }) => {
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
 
     // Notes title-only rename failure blocks leaving so the edited title is not lost.
     await page.goto('/notes');
     await page.getByTestId('header-new-primary').click();
     const titleInput = page.getByTestId('note-title-input');
     await expect(titleInput).toBeVisible();
-    await page.route('**/api/v1/notes/*', (route) => (
+    await page.route('**/api/v1/notes/*', (route) =>
       route.request().method() === 'PATCH'
-        ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: { message: 'Rename blocked' } }) })
-        : route.continue()
-    ));
+        ? route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: { message: 'Rename blocked' } }),
+          })
+        : route.continue(),
+    );
     await titleInput.fill('Unsaved Renamed Title');
     await page.getByTestId('nav-drive').click();
     const leaveDialog = page.getByTestId('leave-unsaved-dialog');
@@ -441,10 +549,22 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     await page.unroute('**/api/v1/notes/*');
   });
 
-  test('restores a minimized desktop Compose session full-screen when shrinking to phone and auto-saves on Back', async ({ page, context, origin, fakeMail }) => {
+  test('restores a minimized desktop Compose session full-screen when shrinking to phone and auto-saves on Back', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
-    await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
+    await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+      name: 'Personal',
+      smtp_host: fakeMail.smtpHost,
+      smtp_port: fakeMail.smtpPort,
+    });
 
     await page.goto('/mail');
     await expect(page.getByTestId('mail-list-pane')).toBeVisible();
@@ -460,7 +580,9 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     await page.setViewportSize({ width: 390, height: 800 });
     await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
     await expect(compose.getByLabel('Subject', { exact: true })).toBeVisible();
-    await expect(compose.getByLabel('Subject', { exact: true })).toHaveValue('Shrunk desktop draft');
+    await expect(compose.getByLabel('Subject', { exact: true })).toHaveValue(
+      'Shrunk desktop draft',
+    );
     await expect(compose.getByRole('button', { name: 'Minimize' })).toHaveCount(0);
     await expect(compose.getByRole('button', { name: 'Expand' })).toHaveCount(0);
     await expect(compose.getByRole('button', { name: 'Pop out' })).toHaveCount(0);
@@ -472,10 +594,14 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     await page.goBack();
     await expect(compose).toHaveCount(0);
     await expect(page).toHaveURL(/\/mail/);
-    const toast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Draft saved' });
+    const toast = page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Draft saved' });
     await expect(toast).toBeVisible();
     await toast.getByRole('button', { name: 'Open', exact: true }).click();
     await expect(compose).toBeVisible();
-    await expect(compose.getByLabel('Subject', { exact: true })).toHaveValue('Shrunk desktop draft');
+    await expect(compose.getByLabel('Subject', { exact: true })).toHaveValue(
+      'Shrunk desktop draft',
+    );
   });
 });

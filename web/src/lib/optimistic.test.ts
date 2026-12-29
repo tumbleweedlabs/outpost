@@ -101,9 +101,13 @@ describe('getOptimisticScope', () => {
 
     tx.commit({ onIdle });
     expect(onIdle).toHaveBeenCalledTimes(1);
-    expect(qc.getQueryData<{ pages: Array<{ items: Item[] }> }>(key)?.pages[0]?.items[0]?.starred).toBe(true);
+    expect(
+      qc.getQueryData<{ pages: Array<{ items: Item[] }> }>(key)?.pages[0]?.items[0]?.starred,
+    ).toBe(true);
     expect(puts).toHaveLength(1);
-    expect((puts[0]!.data as { pages: Array<{ items: Item[] }> }).pages[0]?.items[0]?.starred).toBe(true);
+    expect((puts[0]!.data as { pages: Array<{ items: Item[] }> }).pages[0]?.items[0]?.starred).toBe(
+      true,
+    );
     expect(scope.activeCount()).toBe(0);
 
     detach();
@@ -124,12 +128,14 @@ describe('getOptimisticScope', () => {
     // Older tx1 stars 'a'
     const tx1 = scope.begin({
       prefixes: [['drive', 'usr_1']],
-      apply: (_qk, data) => (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: true } : i)),
+      apply: (_qk, data) =>
+        (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: true } : i)),
     });
     // Newer tx2 stars 'b'
     const tx2 = scope.begin({
       prefixes: [['drive', 'usr_1']],
-      apply: (_qk, data) => (data as Item[]).map((i) => (i.id === 'b' ? { ...i, starred: true } : i)),
+      apply: (_qk, data) =>
+        (data as Item[]).map((i) => (i.id === 'b' ? { ...i, starred: true } : i)),
     });
 
     expect(qc.getQueryData<Item[]>(key)).toEqual([
@@ -166,11 +172,13 @@ describe('getOptimisticScope', () => {
     // Case 1: Star (tx1) then unstar (tx2). tx1 succeeds first, tx2 fails -> rolls back to tx1 (true).
     const tx1 = scope.begin({
       prefixes: [['drive', 'usr_1']],
-      apply: (_qk, data) => (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: true } : i)),
+      apply: (_qk, data) =>
+        (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: true } : i)),
     });
     const tx2 = scope.begin({
       prefixes: [['drive', 'usr_1']],
-      apply: (_qk, data) => (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: false } : i)),
+      apply: (_qk, data) =>
+        (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: false } : i)),
     });
     expect(qc.getQueryData<Item[]>(key)?.[0]?.starred).toBe(false);
 
@@ -184,11 +192,13 @@ describe('getOptimisticScope', () => {
     qc.setQueryData<Item[]>(key, [{ id: 'a', name: 'Alpha.txt', starred: false }]);
     const tx3 = scope.begin({
       prefixes: [['drive', 'usr_1']],
-      apply: (_qk, data) => (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: true } : i)),
+      apply: (_qk, data) =>
+        (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: true } : i)),
     });
     const tx4 = scope.begin({
       prefixes: [['drive', 'usr_1']],
-      apply: (_qk, data) => (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: false } : i)),
+      apply: (_qk, data) =>
+        (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: false } : i)),
     });
     expect(qc.getQueryData<Item[]>(key)?.[0]?.starred).toBe(false);
 
@@ -202,11 +212,13 @@ describe('getOptimisticScope', () => {
     // Case 3: Star (tx5) then unstar (tx6); tx6 confirms first, then older tx5 fails -> stays false!
     const tx5 = scope.begin({
       prefixes: [['drive', 'usr_1']],
-      apply: (_qk, data) => (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: true } : i)),
+      apply: (_qk, data) =>
+        (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: true } : i)),
     });
     const tx6 = scope.begin({
       prefixes: [['drive', 'usr_1']],
-      apply: (_qk, data) => (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: false } : i)),
+      apply: (_qk, data) =>
+        (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: false } : i)),
     });
     tx6.commit();
     tx5.rollback();
@@ -236,7 +248,9 @@ describe('getOptimisticScope', () => {
 
     tx.commit();
     expect(qc.getQueryData(docKey)).toEqual({ id: 'n1', etag: 'v2', body: 'Typed mid-pin' });
-    expect(qc.getQueryData<Item[]>(listKey)).toEqual([{ id: 'n1', name: 'Alpha SSE', starred: true }]);
+    expect(qc.getQueryData<Item[]>(listKey)).toEqual([
+      { id: 'n1', name: 'Alpha SSE', starred: true },
+    ]);
 
     // Same protection on rollback: external doc write survives untouched!
     const tx2 = scope.begin({
@@ -248,7 +262,11 @@ describe('getOptimisticScope', () => {
     });
     qc.setQueryData(docKey, { id: 'n1', etag: 'v3', body: 'Autosaved before rollback' });
     tx2.rollback();
-    expect(qc.getQueryData(docKey)).toEqual({ id: 'n1', etag: 'v3', body: 'Autosaved before rollback' });
+    expect(qc.getQueryData(docKey)).toEqual({
+      id: 'n1',
+      etag: 'v3',
+      body: 'Autosaved before rollback',
+    });
   });
 
   it('does not cancel first loads with no cached data, and restarts cancelled refetches on idle even after rollback', async () => {
@@ -261,29 +279,34 @@ describe('getOptimisticScope', () => {
     let firstLoadAborted = false;
     const firstLoadPromise = qc.fetchQuery({
       queryKey: firstLoadKey,
-      queryFn: ({ signal }) => new Promise<Item[]>((resolve) => {
-        signal.addEventListener('abort', () => { firstLoadAborted = true; });
-        resolveFirstLoad = resolve;
-      }),
+      queryFn: ({ signal }) =>
+        new Promise<Item[]>((resolve) => {
+          signal.addEventListener('abort', () => {
+            firstLoadAborted = true;
+          });
+          resolveFirstLoad = resolve;
+        }),
     });
 
     let cachedFetchCount = 0;
     let cachedAborted = false;
-    void qc.fetchQuery({
-      queryKey: cachedKey,
-      queryFn: ({ signal }) => {
-        cachedFetchCount += 1;
-        if (cachedFetchCount === 1) {
-          return new Promise<Item[]>((_resolve, reject) => {
-            signal.addEventListener('abort', () => {
-              cachedAborted = true;
-              reject(new DOMException('Aborted', 'AbortError'));
+    void qc
+      .fetchQuery({
+        queryKey: cachedKey,
+        queryFn: ({ signal }) => {
+          cachedFetchCount += 1;
+          if (cachedFetchCount === 1) {
+            return new Promise<Item[]>((_resolve, reject) => {
+              signal.addEventListener('abort', () => {
+                cachedAborted = true;
+                reject(new DOMException('Aborted', 'AbortError'));
+              });
             });
-          });
-        }
-        return Promise.resolve([{ id: 'a', name: 'Refreshed.txt', starred: false }]);
-      },
-    }).catch(() => {});
+          }
+          return Promise.resolve([{ id: 'a', name: 'Refreshed.txt', starred: false }]);
+        },
+      })
+      .catch(() => {});
 
     const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
     const scope = getOptimisticScope(qc, 'drive:usr_1');
@@ -302,7 +325,9 @@ describe('getOptimisticScope', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: cachedKey, exact: true });
 
     resolveFirstLoad([{ id: 'b', name: 'Loaded.txt', starred: false }]);
-    await expect(firstLoadPromise).resolves.toEqual([{ id: 'b', name: 'Loaded.txt', starred: false }]);
+    await expect(firstLoadPromise).resolves.toEqual([
+      { id: 'b', name: 'Loaded.txt', starred: false },
+    ]);
   });
 
   it('never resurrects wiped queries or confirmedEntries if QueryClient was cleared mid-flight', () => {
@@ -315,7 +340,8 @@ describe('getOptimisticScope', () => {
     const onIdle = vi.fn();
     const tx = scope.begin({
       prefixes: [['contacts', 'usr_1']],
-      apply: (_qk, data) => (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: true } : i)),
+      apply: (_qk, data) =>
+        (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: true } : i)),
     });
 
     // Simulate sign-out / cross-tab terminal wipe clearing QueryClient.
@@ -333,7 +359,8 @@ describe('getOptimisticScope', () => {
     qc.setQueryData<Item[]>(key, [{ id: 'a', name: 'Alpha', starred: false }]);
     const tx2 = scope.begin({
       prefixes: [['contacts', 'usr_1']],
-      apply: (_qk, data) => (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: true } : i)),
+      apply: (_qk, data) =>
+        (data as Item[]).map((i) => (i.id === 'a' ? { ...i, starred: true } : i)),
     });
     qc.clear();
     tx2.rollback({ onIdle });

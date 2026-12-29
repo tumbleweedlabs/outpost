@@ -109,9 +109,10 @@ async function flushOne(
       await queryClient.cancelQueries({ queryKey });
       // Preserve any newer optimistic pick that arrived while this PATCH was in flight.
       const pending = queues.get(userID)?.pending;
-      queryClient.setQueryData<Preferences>(queryKey, pending
-        ? { ...result.data, mail_inline_image_size: pending }
-        : result.data);
+      queryClient.setQueryData<Preferences>(
+        queryKey,
+        pending ? { ...result.data, mail_inline_image_size: pending } : result.data,
+      );
     }
   } catch {
     // Silent preference persistence: never disrupt composing on network/server failure.

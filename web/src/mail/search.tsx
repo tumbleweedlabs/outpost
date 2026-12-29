@@ -34,17 +34,19 @@ import {
   useElementScrollMargin,
   useWindowScrollMargin,
 } from '../lib/virtual-list';
-import {
-  hasCanonicalOperator,
-  toggleOperatorToken,
-} from '../shell/search-operators';
+import { hasCanonicalOperator, toggleOperatorToken } from '../shell/search-operators';
 const LazyMailRemoteSearch = lazy(() =>
   import('./remote-search').then((mod) => ({ default: mod.MailRemoteSearch })),
 );
 import { MailListEnd } from './list-end';
 import { formatShortDate } from './format';
 import { estimateMailSearchHitHeight, type MailListHandle } from './mail-virtual-items';
-import { MailSenderAvatar, resolveSenderPhoto, type MailDensity, type SenderPhoto } from './sender-avatar';
+import {
+  MailSenderAvatar,
+  resolveSenderPhoto,
+  type MailDensity,
+  type SenderPhoto,
+} from './sender-avatar';
 import {
   anywhereFilter,
   popoverFilters,
@@ -72,18 +74,28 @@ export {
  */
 export function mailListScope(selection: MailSelection, accounts: MailAccount[]): string | null {
   if (selection.kind === 'folder') return `folder:${selection.id}`;
-  if (selection.kind === 'scheduled' || selection.kind === 'follow_ups' || selection.kind === 'mail_view') return null;
+  if (
+    selection.kind === 'scheduled' ||
+    selection.kind === 'follow_ups' ||
+    selection.kind === 'mail_view'
+  )
+    return null;
   switch (selection.id) {
     case 'all_inboxes': {
       const included = accounts.filter((a) => a.include_in_all_inboxes);
       const narrowed = included.length > 0 && included.length < accounts.length;
       return ['in:inbox', ...(narrowed ? included.map((a) => `account:${a.id}`) : [])].join(' ');
     }
-    case 'flagged': return 'is:flagged';
-    case 'drafts': return 'in:drafts';
-    case 'sent': return 'in:sent';
-    case 'all_mail': return '';
-    default: return null;
+    case 'flagged':
+      return 'is:flagged';
+    case 'drafts':
+      return 'in:drafts';
+    case 'sent':
+      return 'in:sent';
+    case 'all_mail':
+      return '';
+    default:
+      return null;
   }
 }
 
@@ -101,12 +113,13 @@ export function useMailSearch(userID: string, query: string) {
     queryKey: ['mail', userID, 'search', settled, timezone],
     initialPageParam: undefined as string | undefined,
     queryFn: ready
-      ? ({ pageParam, signal }) => searchMailRequest({ q: settled, timezone, cursor: pageParam }, signal)
+      ? ({ pageParam, signal }) =>
+          searchMailRequest({ q: settled, timezone, cursor: pageParam }, signal)
       : skipToken,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
   const hits = useMemo(
-    () => (ready ? results.data?.pages.flatMap((page) => page.items ?? []) ?? [] : []),
+    () => (ready ? (results.data?.pages.flatMap((page) => page.items ?? []) ?? []) : []),
     [ready, results.data],
   );
   return {
@@ -125,25 +138,37 @@ export type MailSearchState = ReturnType<typeof useMailSearch>;
  * The Filter button: Unread, Starred and Has attachment, plus Include Trash
  * and Spam while a search is running.
  */
-export function MailFilterButton({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const searching = splitMailQuery(value).text.trim() !== '' || hasCanonicalOperator(value, anywhereFilter.operator, 'mail');
+export function MailFilterButton({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const searching =
+    splitMailQuery(value).text.trim() !== '' ||
+    hasCanonicalOperator(value, anywhereFilter.operator, 'mail');
   const options = searching ? [...popoverFilters, anywhereFilter] : popoverFilters;
-  const set = options.filter(({ operator }) => hasCanonicalOperator(value, operator, 'mail')).length;
+  const set = options.filter(({ operator }) =>
+    hasCanonicalOperator(value, operator, 'mail'),
+  ).length;
   return (
     <Popover
       label="Filter"
       testID="mail-filter"
       className="mail-filter-popover"
       align="end"
-      trigger={(
+      trigger={
         <IconButton
           icon={ListFilter}
           label="Filter"
-          aria-description={set > 0 ? (set === 1 ? '1 filter in use' : `${set} filters in use`) : undefined}
+          aria-description={
+            set > 0 ? (set === 1 ? '1 filter in use' : `${set} filters in use`) : undefined
+          }
           className="mail-filter-trigger"
           data-active={set > 0 || undefined}
         />
-      )}
+      }
     >
       <fieldset className="mail-filter-options">
         <legend className="sr-only">Search filters</legend>
@@ -213,22 +238,31 @@ export function MailSearchResults({
   const navigate = useNavigate();
   const activity = useAppActivityContext();
   const routeQ = typeof activity?.search.q === 'string' ? activity.search.q : '';
-  const quickFilters = scope === 'list' && !hasCanonicalOperator(routeQ, anywhereFilter.operator, 'mail')
-    ? popoverFilters
-    : [...popoverFilters, anywhereFilter];
+  const quickFilters =
+    scope === 'list' && !hasCanonicalOperator(routeQ, anywhereFilter.operator, 'mail')
+      ? popoverFilters
+      : [...popoverFilters, anywhereFilter];
 
   const toggleQuickFilter = (operator: string) => {
     const nextQ = toggleOperatorToken(routeQ, operator, 'mail').trim();
     void navigate({
       to: '/mail',
-      search: (previous) => ({ ...validateMailSearch(previous as Record<string, unknown>), q: nextQ || undefined }),
+      search: (previous) => ({
+        ...validateMailSearch(previous as Record<string, unknown>),
+        q: nextQ || undefined,
+      }),
       replace: true,
       resetScroll: false,
     });
   };
 
   const quickChipStrip = (
-    <div className="mail-search-chips" role="group" aria-label="Mail search filters" data-testid="mail-search-chips">
+    <div
+      className="mail-search-chips"
+      role="group"
+      aria-label="Mail search filters"
+      data-testid="mail-search-chips"
+    >
       {quickFilters.map(({ operator, label }) => {
         const active = hasCanonicalOperator(routeQ, operator, 'mail');
         return (
@@ -250,7 +284,9 @@ export function MailSearchResults({
     return (
       <div className="mail-message-list-scroll" data-testid="mail-search-results">
         {quickChipStrip}
-        <div className="mail-list-empty" role="status"><p>Searching Mail…</p></div>
+        <div className="mail-list-empty" role="status">
+          <p>Searching Mail…</p>
+        </div>
       </div>
     );
   }
@@ -260,7 +296,9 @@ export function MailSearchResults({
     return (
       <div className="mail-message-list-scroll" data-testid="mail-search-results">
         {quickChipStrip}
-        <div className="mail-list-empty" role="alert"><p>Could not search Mail.</p></div>
+        <div className="mail-list-empty" role="alert">
+          <p>Could not search Mail.</p>
+        </div>
       </div>
     );
   }
@@ -269,7 +307,11 @@ export function MailSearchResults({
       {quickChipStrip}
       {hits.length === 0 ? (
         <div className="mail-list-empty" role="status">
-          <p>{scope === 'list' ? 'No messages here match these filters.' : 'No messages match this search.'}</p>
+          <p>
+            {scope === 'list'
+              ? 'No messages here match these filters.'
+              : 'No messages match this search.'}
+          </p>
         </div>
       ) : (
         <p className="mail-search-count" role="status">
@@ -293,7 +335,11 @@ export function MailSearchResults({
           the search finds messages and the empty state becomes a list. Keyed
           by the query, so a new search starts with a fresh button. */}
       <Suspense fallback={null}>
-        <LazyMailRemoteSearch key={search.query} query={search.query} onFound={() => void results.refetch()} />
+        <LazyMailRemoteSearch
+          key={search.query}
+          query={search.query}
+          onFound={() => void results.refetch()}
+        />
       </Suspense>
     </>
   );
@@ -566,25 +612,51 @@ function MailVirtualSearchListBody<TScrollElement extends Element | Window>({
                 : undefined;
             const meta = (
               <span className="mail-row-meta">
-                {hit.is_pinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
-                {hit.is_flagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Starred" />}
-                {hit.has_attachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
-                <time dateTime={hit.received_at}>{formatShortDate(hit.received_at, dateTimePrefs)}</time>
+                {hit.is_pinned && (
+                  <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />
+                )}
+                {hit.is_flagged && (
+                  <Star
+                    size={13}
+                    strokeWidth={1.75}
+                    className="mail-flag-icon"
+                    aria-label="Starred"
+                  />
+                )}
+                {hit.has_attachments && (
+                  <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />
+                )}
+                <time dateTime={hit.received_at}>
+                  {formatShortDate(hit.received_at, dateTimePrefs)}
+                </time>
               </span>
             );
             const subject = (
               <span className="mail-row-subject">
-                {hit.subject_highlight.text
-                  ? <bdi><HighlightedTextView value={hit.subject_highlight} /></bdi>
-                  : '(No subject)'}
+                {hit.subject_highlight.text ? (
+                  <bdi>
+                    <HighlightedTextView value={hit.subject_highlight} />
+                  </bdi>
+                ) : (
+                  '(No subject)'
+                )}
               </span>
             );
-            const snippet = hit.excerpt
-              ? <span className="mail-row-snippet"><bdi><HighlightedTextView value={hit.excerpt} /></bdi></span>
-              : hit.snippet ? <span className="mail-row-snippet">{hit.snippet}</span> : null;
-            const folder = hit.folder_name && scope !== 'list'
-              ? <span className="mail-search-folder"><bdi>{hit.folder_name}</bdi></span>
-              : null;
+            const snippet = hit.excerpt ? (
+              <span className="mail-row-snippet">
+                <bdi>
+                  <HighlightedTextView value={hit.excerpt} />
+                </bdi>
+              </span>
+            ) : hit.snippet ? (
+              <span className="mail-row-snippet">{hit.snippet}</span>
+            ) : null;
+            const folder =
+              hit.folder_name && scope !== 'list' ? (
+                <span className="mail-search-folder">
+                  <bdi>{hit.folder_name}</bdi>
+                </span>
+              ) : null;
             const offsetY = vItem.start - scrollMargin;
             const extraRowProps = !isDraft ? getRowProps?.(hit) : undefined;
             const swipeProps = !isDraft ? getRowSwipe?.(hit) : null;
@@ -598,7 +670,8 @@ function MailVirtualSearchListBody<TScrollElement extends Element | Window>({
                 aria-current={selectedID === hit.id ? 'true' : undefined}
                 onFocus={() => setFocusedRowID(hit.id)}
                 onBlur={(event) => {
-                  if (!listRef.current?.contains(event.relatedTarget as Node | null)) setFocusedRowID(null);
+                  if (!listRef.current?.contains(event.relatedTarget as Node | null))
+                    setFocusedRowID(null);
                 }}
                 onClick={() => onSelect(hit.id)}
               >

@@ -46,7 +46,9 @@ export function SnoozeCustomForm({
       <h2 id={titleID}>Snooze until</h2>
       <div className="mail-snooze-fields">
         <div className="mail-snooze-field">
-          <label id={`${idPrefix}-date-label`} htmlFor={`${idPrefix}-date`}>Date</label>
+          <label id={`${idPrefix}-date-label`} htmlFor={`${idPrefix}-date`}>
+            Date
+          </label>
           <DatePicker
             id={`${idPrefix}-date`}
             label="Date"

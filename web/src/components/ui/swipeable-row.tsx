@@ -222,7 +222,10 @@ export interface SwipeTrackerMoveResult {
 
 export interface SwipePointerTracker {
   pointerDown: (sample: SwipePointerSample, config: SwipeTrackerConfig) => boolean;
-  pointerMove: (sample: SwipePointerSample, config: SwipeTrackerConfig) => SwipeTrackerMoveResult | null;
+  pointerMove: (
+    sample: SwipePointerSample,
+    config: SwipeTrackerConfig,
+  ) => SwipeTrackerMoveResult | null;
   pointerUp: (sample: SwipePointerSample, config: SwipeTrackerConfig) => SwipeReleaseResult | null;
   pointerCancel: (pointerId: number) => boolean;
   /** Aborts any active gesture regardless of pointerId; returns true if a swipe was in progress. */
@@ -288,7 +291,13 @@ export function createSwipePointerTracker(): SwipePointerTracker {
         const wasSwiping = active.mode === 'swiping';
         active = null;
         return wasSwiping
-          ? { lockedJustNow: false, cancelled: true, visualOffset: 0, activeSide: null, armedSide: null }
+          ? {
+              lockedJustNow: false,
+              cancelled: true,
+              visualOffset: 0,
+              activeSide: null,
+              armedSide: null,
+            }
           : null;
       }
       if (active.mode === 'cancelled') return null;
@@ -299,9 +308,7 @@ export function createSwipePointerTracker(): SwipePointerTracker {
       if (dt >= 4) {
         const instantVelocity = ((sample.clientX - active.lastX) / dt) * 1000;
         active.velocityX =
-          active.velocityX === 0
-            ? instantVelocity
-            : active.velocityX * 0.4 + instantVelocity * 0.6;
+          active.velocityX === 0 ? instantVelocity : active.velocityX * 0.4 + instantVelocity * 0.6;
         active.lastX = sample.clientX;
         active.lastTime = sample.timeStamp;
       }
@@ -632,8 +639,16 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
   const hasAnyActions = leftActions.length > 0 || rightActions.length > 0;
   const swipeEnabled = enabled && hasAnyActions;
 
-  const leftPrimaryIndex = resolvePrimaryActionIndex('left', leftActions.length, fullSwipeLeftTarget);
-  const rightPrimaryIndex = resolvePrimaryActionIndex('right', rightActions.length, fullSwipeRightTarget);
+  const leftPrimaryIndex = resolvePrimaryActionIndex(
+    'left',
+    leftActions.length,
+    fullSwipeLeftTarget,
+  );
+  const rightPrimaryIndex = resolvePrimaryActionIndex(
+    'right',
+    rightActions.length,
+    fullSwipeRightTarget,
+  );
   const leftPrimary = leftPrimaryIndex >= 0 ? (leftActions[leftPrimaryIndex] ?? null) : null;
   const rightPrimary = rightPrimaryIndex >= 0 ? (rightActions[rightPrimaryIndex] ?? null) : null;
   const canFullSwipeLeft = enableFullSwipeLeft && leftPrimary !== null && !leftPrimary.disabled;
@@ -667,7 +682,11 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
   }
   const currentOffsetRef = useRef<number>(restingOffset);
   const settlingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const tapCloseRef = useRef<{ readonly pointerId: number; readonly x: number; readonly y: number } | null>(null);
+  const tapCloseRef = useRef<{
+    readonly pointerId: number;
+    readonly x: number;
+    readonly y: number;
+  } | null>(null);
   const mountedRef = useRef(true);
 
   const latestRef = useRef({
@@ -906,7 +925,8 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
       updateOpenSide(null);
 
       const reduced = latestRef.current.reduceMotion ?? prefersReducedMotion();
-      const measuredWidth = rootElRef.current?.getBoundingClientRect().width ?? SWIPE_DEFAULT_ROW_WIDTH;
+      const measuredWidth =
+        rootElRef.current?.getBoundingClientRect().width ?? SWIPE_DEFAULT_ROW_WIDTH;
       const exitTarget = explicitExitTarget ?? computeRemovingExitTarget(side, measuredWidth);
 
       if (rootElRef.current) rootElRef.current.dataset.swipeState = 'removing';
@@ -927,7 +947,8 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
 
   const buildTrackerConfig = useCallback((): SwipeTrackerConfig => {
     const latest = latestRef.current;
-    const measuredWidth = rootElRef.current?.getBoundingClientRect().width ?? SWIPE_DEFAULT_ROW_WIDTH;
+    const measuredWidth =
+      rootElRef.current?.getBoundingClientRect().width ?? SWIPE_DEFAULT_ROW_WIDTH;
     const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : measuredWidth;
     return {
       enabled: latest.swipeEnabled && !removalRunnerRef.current?.isActive(),
@@ -1015,7 +1036,11 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
         clearTimers();
         setDragState('dragging');
         const list = latestRef.current.listContext;
-        if (list && list.openRowId !== null && list.openRowId !== latestRef.current.effectiveRowId) {
+        if (
+          list &&
+          list.openRowId !== null &&
+          list.openRowId !== latestRef.current.effectiveRowId
+        ) {
           list.closeAll();
         }
         try {
@@ -1096,7 +1121,16 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
       updateOpenSide(null);
       settleToOffset(0, null);
     },
-    [buildTrackerConfig, cancelActiveDrag, closeRow, dragState, invokeAction, onPointerUp, settleToOffset, updateOpenSide],
+    [
+      buildTrackerConfig,
+      cancelActiveDrag,
+      closeRow,
+      dragState,
+      invokeAction,
+      onPointerUp,
+      settleToOffset,
+      updateOpenSide,
+    ],
   );
 
   const handlePointerCancel = useCallback(
@@ -1149,10 +1183,10 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
         : leftActions.length > 0
           ? leftActions
           : rightActions;
-  const displayedTraySide: SwipeSide =
-    displayedSide ?? (leftActions.length > 0 ? 'left' : 'right');
+  const displayedTraySide: SwipeSide = displayedSide ?? (leftActions.length > 0 ? 'left' : 'right');
   const isTrayOpen = effectiveOpenSide !== null && removingDisplay === null && armedSide === null;
-  const isTrayVisible = displayedSide !== null && (visibleActions.length > 0 || removingDisplay !== null);
+  const isTrayVisible =
+    displayedSide !== null && (visibleActions.length > 0 || removingDisplay !== null);
 
   const fullBleedFill: { readonly side: SwipeSide; readonly action: SwipeableRowAction } | null =
     removingDisplay ??
@@ -1165,8 +1199,12 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
 
   const useOuterEdgeLayout =
     fullBleedFill === null &&
-    ((displayedTraySide === 'left' && fullSwipeLeftTarget === 'outer-edge' && leftActions.length > 1) ||
-      (displayedTraySide === 'right' && fullSwipeRightTarget === 'outer-edge' && rightActions.length > 1));
+    ((displayedTraySide === 'left' &&
+      fullSwipeLeftTarget === 'outer-edge' &&
+      leftActions.length > 1) ||
+      (displayedTraySide === 'right' &&
+        fullSwipeRightTarget === 'outer-edge' &&
+        rightActions.length > 1));
 
   const primaryIndexForDisplayedSide =
     displayedTraySide === 'left' ? leftPrimaryIndex : rightPrimaryIndex;
@@ -1181,7 +1219,9 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
   const backdropTone: SwipeActionTone = backdropAction?.tone ?? 'neutral';
 
   const liveOffset =
-    dragState === 'idle' && !trackerRef.current?.isSwiping() && !removalRunnerRef.current?.isActive()
+    dragState === 'idle' &&
+    !trackerRef.current?.isSwiping() &&
+    !removalRunnerRef.current?.isActive()
       ? restingOffset
       : currentOffsetRef.current;
 
@@ -1210,7 +1250,9 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
           className="swipeable-row-commit-fill"
           data-commit-side={fullBleedFill.side}
           data-tone={fullBleedFill.action.tone ?? 'neutral'}
-          data-testid={fullBleedFill.action.testID ? `${fullBleedFill.action.testID}-commit` : undefined}
+          data-testid={
+            fullBleedFill.action.testID ? `${fullBleedFill.action.testID}-commit` : undefined
+          }
         >
           {fullBleedFill.action.icon && (
             <span className="swipeable-row-action-icon" aria-hidden="true">
@@ -1256,11 +1298,7 @@ export const SwipeableRow = forwardRef<SwipeableRowHandle, SwipeableRowProps>(fu
     </div>
   ) : null;
 
-  const rootClassName = [
-    'swipeable-row',
-    as === 'tr' ? 'swipeable-row--tr' : '',
-    className ?? '',
-  ]
+  const rootClassName = ['swipeable-row', as === 'tr' ? 'swipeable-row--tr' : '', className ?? '']
     .filter(Boolean)
     .join(' ');
 

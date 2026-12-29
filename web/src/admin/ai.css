@@ -661,30 +661,30 @@
     background: var(--bg-canvas);
   }
 
-  :root:is([data-surface="hybrid"], [data-surface="flat"]) :is(
-    .admin-ai-status,
-    .admin-ai-catalog-item,
-    .admin-ai-installed-item,
-    .admin-mcp-lock-banner,
-    .admin-mcp-advanced
-  ) {
+  :root:is([data-surface="hybrid"], [data-surface="flat"])
+    :is(
+      .admin-ai-status,
+      .admin-ai-catalog-item,
+      .admin-ai-installed-item,
+      .admin-mcp-lock-banner,
+      .admin-mcp-advanced
+    ) {
     background: var(--bg-subtle);
   }
 
-  :root:is([data-surface="hybrid"], [data-surface="flat"]) :is(
-    .admin-ai-progress-block,
-    .admin-mcp-allowlist-item
-  ) {
+  :root:is([data-surface="hybrid"], [data-surface="flat"])
+    :is(.admin-ai-progress-block, .admin-mcp-allowlist-item) {
     background: var(--bg-canvas);
   }
 
-  :root[data-surface="flat"] :is(
-    .admin-ai-status,
-    .admin-ai-catalog-item,
-    .admin-ai-installed-item,
-    .admin-mcp-lock-banner,
-    .admin-mcp-advanced
-  ) {
+  :root[data-surface="flat"]
+    :is(
+      .admin-ai-status,
+      .admin-ai-catalog-item,
+      .admin-ai-installed-item,
+      .admin-mcp-lock-banner,
+      .admin-mcp-advanced
+    ) {
     border-radius: 0.25rem;
   }
 
@@ -779,11 +779,8 @@
     background: transparent;
   }
 
-  :root[data-surface="phone"] :is(
-    .admin-ai-empty-models,
-    .admin-mcp-lock-banner,
-    .admin-mcp-allowlist-empty
-  ) {
+  :root[data-surface="phone"]
+    :is(.admin-ai-empty-models, .admin-mcp-lock-banner, .admin-mcp-allowlist-empty) {
     padding-inline: 0;
     border-inline: 0;
     border-radius: 0;
@@ -865,13 +862,14 @@
       border-block-end: 0;
     }
 
-    :root[data-surface="phone"] :is(
-      .admin-ai-status,
-      .admin-ai-catalog-item,
-      .admin-ai-installed-item,
-      .admin-mcp-advanced,
-      .admin-mcp-allowlist-item
-    ) {
+    :root[data-surface="phone"]
+      :is(
+        .admin-ai-status,
+        .admin-ai-catalog-item,
+        .admin-ai-installed-item,
+        .admin-mcp-advanced,
+        .admin-mcp-allowlist-item
+      ) {
       border-inline: 0;
     }
   }

@@ -109,7 +109,11 @@ export function buildMovePickerOptions({
 
   // Deduplicate Suggested (custom folders only, capped at 3) before query filtering
   // so a suggested folder never leaks into Recent or Other folders.
-  const suggestedAll: Array<{ folder: MailFolder; path: string; reason: MailFolderSuggestionReason }> = [];
+  const suggestedAll: Array<{
+    folder: MailFolder;
+    path: string;
+    reason: MailFolderSuggestionReason;
+  }> = [];
   const suggestedSet = new Set<string>();
   for (const item of suggested) {
     if (suggestedAll.length >= SUGGESTED_LIMIT) break;
@@ -132,12 +136,18 @@ export function buildMovePickerOptions({
     recentAll.push(match);
   }
 
-  const matchesQuery = (entry: { path: string }) => !q || entry.path.toLocaleLowerCase().includes(q);
+  const matchesQuery = (entry: { path: string }) =>
+    !q || entry.path.toLocaleLowerCase().includes(q);
 
   const suggestedMatches = suggestedAll.filter(matchesQuery);
   const recentMatches = recentAll.filter(matchesQuery);
   const otherMatches = eligible
-    .filter((entry) => !suggestedSet.has(entry.folder.id) && !recentSet.has(entry.folder.id) && matchesQuery(entry))
+    .filter(
+      (entry) =>
+        !suggestedSet.has(entry.folder.id) &&
+        !recentSet.has(entry.folder.id) &&
+        matchesQuery(entry),
+    )
     .sort(
       (a, b) =>
         systemRank(a.folder.role) - systemRank(b.folder.role) ||
@@ -201,7 +211,14 @@ export function mailFolderSuggestionsKey(
   sourceFolderID: string,
   rowIDs: readonly string[],
 ) {
-  return ['mail', userID, 'folder-suggestions', accountID, sourceFolderID, rowIDs.join(',')] as const;
+  return [
+    'mail',
+    userID,
+    'folder-suggestions',
+    accountID,
+    sourceFolderID,
+    rowIDs.join(','),
+  ] as const;
 }
 
 /**
@@ -348,9 +365,15 @@ export function useMailFolderSuggestions(
 
   useEffect(() => {
     if (!accountID || !query.data) return;
-    queryClient.setQueryData<string[]>(mailMoveRecentsKey(userID, accountID, sourceKey), query.data.recent);
+    queryClient.setQueryData<string[]>(
+      mailMoveRecentsKey(userID, accountID, sourceKey),
+      query.data.recent,
+    );
     if (!sourceKey) {
-      queryClient.setQueryData<string[]>(mailMoveRecentsKey(userID, accountID, ''), query.data.recent);
+      queryClient.setQueryData<string[]>(
+        mailMoveRecentsKey(userID, accountID, ''),
+        query.data.recent,
+      );
     }
   }, [accountID, query.data, queryClient, sourceKey, userID]);
 

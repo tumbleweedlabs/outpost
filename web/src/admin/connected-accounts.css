@@ -1,10 +1,18 @@
 @reference "../styles.css";
 
 @layer components.admin-connected {
-  .admin-connected { @apply grid min-w-0; }
-  .admin-connected-providers { @apply grid min-w-0 gap-4; }
-  .admin-connected-provider { @apply grid min-w-0 gap-3; }
-  .admin-connected-provider > h3 { @apply font-semibold; }
+  .admin-connected {
+    @apply grid min-w-0;
+  }
+  .admin-connected-providers {
+    @apply grid min-w-0 gap-4;
+  }
+  .admin-connected-provider {
+    @apply grid min-w-0 gap-3;
+  }
+  .admin-connected-provider > h3 {
+    @apply font-semibold;
+  }
   /* The card is the box: what sits inside it doesn't draw another. */
   .admin-connected-provider :is(.admin-setup-intro, .admin-status-card) {
     @apply rounded-none p-0;
@@ -15,32 +23,58 @@
     @apply pt-3;
     border-top: 1px solid var(--border-hairline);
   }
-  .admin-connected-provider .admin-setup-intro > div > p { overflow-wrap: anywhere; }
-  .admin-connected-add { @apply inline-flex items-center gap-1.5 justify-self-start; }
+  .admin-connected-provider .admin-setup-intro > div > p {
+    overflow-wrap: anywhere;
+  }
+  .admin-connected-add {
+    @apply inline-flex items-center gap-1.5 justify-self-start;
+  }
   .admin-connected-permissions {
     @apply grid gap-2 rounded-md p-3;
     border: 1px solid var(--border-hairline);
   }
-  .admin-connected-permissions ul { @apply m-0 grid list-none gap-1 p-0; }
-  .admin-connected-permissions code { @apply font-mono text-sm; user-select: all; }
-  .admin-connected-copy { @apply flex flex-wrap items-center gap-2 text-sm; }
-  .admin-connected-copy [role="status"] { color: var(--text-secondary); }
+  .admin-connected-permissions ul {
+    @apply m-0 grid list-none gap-1 p-0;
+  }
+  .admin-connected-permissions code {
+    @apply font-mono text-sm;
+    user-select: all;
+  }
+  .admin-connected-copy {
+    @apply flex flex-wrap items-center gap-2 text-sm;
+  }
+  .admin-connected-copy [role="status"] {
+    color: var(--text-secondary);
+  }
 
   /* Google's instant updates: a label and its reason beside an on/off switch. */
   .admin-connected-instant {
     @apply flex items-start justify-between gap-4 pt-3;
     border-top: 1px solid var(--border-hairline);
   }
-  .admin-connected-instant > div { @apply grid min-w-0 gap-1; overflow-wrap: anywhere; }
-  .admin-connected-instant-label { @apply font-medium; }
+  .admin-connected-instant > div {
+    @apply grid min-w-0 gap-1;
+    overflow-wrap: anywhere;
+  }
+  .admin-connected-instant-label {
+    @apply font-medium;
+  }
 
-  .admin-connected-advanced { @apply grid min-w-0 gap-6; }
+  .admin-connected-advanced {
+    @apply grid min-w-0 gap-6;
+  }
   .admin-connected-advanced > summary {
     @apply cursor-pointer text-[1.15rem] font-semibold tracking-tight;
   }
-  .admin-connected-advanced[open] > summary { @apply mb-4; }
-  .admin-connected-advanced .admin-setting-rows + .admin-setting-rows { @apply mt-6; }
-  .admin-connected-advanced .admin-setting-value > span { overflow-wrap: anywhere; }
+  .admin-connected-advanced[open] > summary {
+    @apply mb-4;
+  }
+  .admin-connected-advanced .admin-setting-rows + .admin-setting-rows {
+    @apply mt-6;
+  }
+  .admin-connected-advanced .admin-setting-value > span {
+    overflow-wrap: anywhere;
+  }
 
   /* Phone look (#1002): flat hairline-divided provider sections without nested cards. */
   :root[data-surface="phone"] .admin-connected-providers {
@@ -49,7 +83,9 @@
   :root[data-surface="phone"] .admin-connected-provider {
     padding-block: 1rem;
   }
-  :root[data-surface="phone"] .admin-connected-provider :is(.admin-setup-intro, .admin-status-card) {
+  :root[data-surface="phone"]
+    .admin-connected-provider
+    :is(.admin-setup-intro, .admin-status-card) {
     padding: 0;
     border: 0;
     border-radius: 0;

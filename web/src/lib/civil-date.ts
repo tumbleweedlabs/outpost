@@ -34,7 +34,11 @@ export function civilKey(date: Date): string {
 
 /** True when `value` is a real calendar date formatted as YYYY-MM-DD (years 0001..9999). */
 export function isValidCivilDate(value: unknown): value is string {
-  return typeof value === 'string' && CIVIL_DATE_PATTERN.test(value) && civilKey(civilDate(value)) === value;
+  return (
+    typeof value === 'string' &&
+    CIVIL_DATE_PATTERN.test(value) &&
+    civilKey(civilDate(value)) === value
+  );
 }
 
 /** Adds `days` civil days to a YYYY-MM-DD date. */
@@ -91,7 +95,7 @@ export function isoWeekNumber(date: string): number {
 export function nextMonday(date: string): string {
   if (!isValidCivilDate(date)) return addDays(date, 7);
   const weekday = civilDate(date).getUTCDay();
-  const toMonday = ((8 - weekday) % 7) || 7;
+  const toMonday = (8 - weekday) % 7 || 7;
   return addDays(date, toMonday);
 }
 
@@ -104,10 +108,16 @@ export function isDateInRange(date: string, min?: string, max?: string): boolean
 }
 
 /** Formats a civil YYYY-MM-DD date respecting `dateFormat` (or the user's saved `date_format`). */
-export function formatDate(date: string, options: Intl.DateTimeFormatOptions, dateFormat?: DateFormat): string {
+export function formatDate(
+  date: string,
+  options: Intl.DateTimeFormatOptions,
+  dateFormat?: DateFormat,
+): string {
   const resolvedFormat = dateFormat ?? getDateTimePreferences().dateFormat;
   if (resolvedFormat === 'auto') {
-    return new Intl.DateTimeFormat(undefined, { ...options, timeZone: 'UTC' }).format(civilDate(date));
+    return new Intl.DateTimeFormat(undefined, { ...options, timeZone: 'UTC' }).format(
+      civilDate(date),
+    );
   }
   const prefs = { dateFormat: resolvedFormat };
   if (options.dateStyle === 'full') return formatFullDate(date, prefs);
@@ -116,7 +126,9 @@ export function formatDate(date: string, options: Intl.DateTimeFormatOptions, da
   if (options.dateStyle === 'short') return formatNumericDate(date, prefs);
   if (options.day && options.month) {
     if (options.weekday && options.year) {
-      return formatFullDate(date, prefs, { weekday: options.weekday === 'short' ? 'short' : 'long' });
+      return formatFullDate(date, prefs, {
+        weekday: options.weekday === 'short' ? 'short' : 'long',
+      });
     }
     if (options.weekday) {
       return formatWeekdayDate(date, prefs, {
@@ -131,5 +143,7 @@ export function formatDate(date: string, options: Intl.DateTimeFormatOptions, da
     }
     return formatShortDate(date, prefs, { includeYear: false });
   }
-  return new Intl.DateTimeFormat(undefined, { ...options, timeZone: 'UTC' }).format(civilDate(date));
+  return new Intl.DateTimeFormat(undefined, { ...options, timeZone: 'UTC' }).format(
+    civilDate(date),
+  );
 }

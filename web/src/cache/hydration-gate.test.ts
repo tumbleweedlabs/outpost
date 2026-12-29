@@ -361,11 +361,27 @@ describe('150 ms cold-reload hydration gate & query persistence', () => {
     const htmlKey = ['mail', 'usr_persist', 'message-html', 'msg_1', 'blocked'] as const;
     queryClient.setQueryData(htmlKey, { id: 'msg_1', html: '<p>Hi</p>' });
 
-    const thumbKey = ['drive', 'thumbnail', 'usr_persist', 'drv_1', false, '2026-12-24', 123] as const;
+    const thumbKey = [
+      'drive',
+      'thumbnail',
+      'usr_persist',
+      'drv_1',
+      false,
+      '2026-12-24',
+      123,
+    ] as const;
     const thumbBlob = new Blob(['img-bytes'], { type: 'image/webp' });
     queryClient.setQueryData(thumbKey, thumbBlob);
 
-    const retryThumbKey = ['drive', 'thumbnail', 'usr_persist', 'drv_2', false, '2026-12-24', 456] as const;
+    const retryThumbKey = [
+      'drive',
+      'thumbnail',
+      'usr_persist',
+      'drv_2',
+      false,
+      '2026-12-24',
+      456,
+    ] as const;
     queryClient.setQueryData(retryThumbKey, { retryAfter: 2 });
 
     const searchKey = ['mail', 'usr_persist', 'search', 'invoice'] as const;

@@ -12,12 +12,16 @@ describe('dispatchCreateAction', () => {
   it('queues pendingCreate instead of opening Workbench when tasks.newTask fires on /tasks before TasksPage mounts', () => {
     const navigate = vi.fn();
 
-    dispatchCreateAction(createActionById('tasks.newTask'), { title: '  Follow up  ' }, {
-      activePillar: 'tasks',
-      availability: {},
-      navigate,
-      queuePendingCreate: useCreateRegistry.getState().queuePendingCreate,
-    });
+    dispatchCreateAction(
+      createActionById('tasks.newTask'),
+      { title: '  Follow up  ' },
+      {
+        activePillar: 'tasks',
+        availability: {},
+        navigate,
+        queuePendingCreate: useCreateRegistry.getState().queuePendingCreate,
+      },
+    );
 
     expect(useCreateRegistry.getState().pendingRequest).toMatchObject({
       action: 'tasks.newTask',
@@ -32,12 +36,16 @@ describe('dispatchCreateAction', () => {
   it('opens Workbench quick-add without queueing pendingCreate when tasks.newTask fires outside /tasks', () => {
     const navigate = vi.fn();
 
-    dispatchCreateAction(createActionById('tasks.newTask'), { title: 'Call plumber' }, {
-      activePillar: 'drive',
-      availability: {},
-      navigate,
-      queuePendingCreate: useCreateRegistry.getState().queuePendingCreate,
-    });
+    dispatchCreateAction(
+      createActionById('tasks.newTask'),
+      { title: 'Call plumber' },
+      {
+        activePillar: 'drive',
+        availability: {},
+        navigate,
+        queuePendingCreate: useCreateRegistry.getState().queuePendingCreate,
+      },
+    );
 
     expect(useCreateRegistry.getState().pendingRequest).toBeNull();
     expect(useWorkbenchStore.getState().open).toBe(true);
@@ -72,24 +80,32 @@ describe('dispatchCreateAction', () => {
   it('navigates only when queueing a pendingCreate for a different Pillar', () => {
     const navigate = vi.fn();
 
-    dispatchCreateAction(createActionById('calendar.newEvent'), { title: 'Sync' }, {
-      activePillar: 'calendar',
-      availability: {},
-      navigate,
-      queuePendingCreate: useCreateRegistry.getState().queuePendingCreate,
-    });
+    dispatchCreateAction(
+      createActionById('calendar.newEvent'),
+      { title: 'Sync' },
+      {
+        activePillar: 'calendar',
+        availability: {},
+        navigate,
+        queuePendingCreate: useCreateRegistry.getState().queuePendingCreate,
+      },
+    );
     expect(useCreateRegistry.getState().pendingRequest).toMatchObject({
       action: 'calendar.newEvent',
       seed: { title: 'Sync' },
     });
     expect(navigate).not.toHaveBeenCalled();
 
-    dispatchCreateAction(createActionById('calendar.newEvent'), { title: 'Review' }, {
-      activePillar: 'drive',
-      availability: {},
-      navigate,
-      queuePendingCreate: useCreateRegistry.getState().queuePendingCreate,
-    });
+    dispatchCreateAction(
+      createActionById('calendar.newEvent'),
+      { title: 'Review' },
+      {
+        activePillar: 'drive',
+        availability: {},
+        navigate,
+        queuePendingCreate: useCreateRegistry.getState().queuePendingCreate,
+      },
+    );
     expect(useCreateRegistry.getState().pendingRequest).toMatchObject({
       action: 'calendar.newEvent',
       seed: { title: 'Review' },

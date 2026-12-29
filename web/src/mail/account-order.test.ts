@@ -11,8 +11,16 @@ import { MAIL_ROWS_DRAG_TYPE } from './folder-manage';
 describe('account-order', () => {
   it('uses a drag type distinct from mail row drags', () => {
     expect(MAIL_ACCOUNT_DRAG_TYPE).not.toBe(MAIL_ROWS_DRAG_TYPE);
-    expect(isMailAccountDrag({ dataTransfer: { types: [MAIL_ACCOUNT_DRAG_TYPE] } as unknown as DataTransfer })).toBe(true);
-    expect(isMailAccountDrag({ dataTransfer: { types: [MAIL_ROWS_DRAG_TYPE] } as unknown as DataTransfer })).toBe(false);
+    expect(
+      isMailAccountDrag({
+        dataTransfer: { types: [MAIL_ACCOUNT_DRAG_TYPE] } as unknown as DataTransfer,
+      }),
+    ).toBe(true);
+    expect(
+      isMailAccountDrag({
+        dataTransfer: { types: [MAIL_ROWS_DRAG_TYPE] } as unknown as DataTransfer,
+      }),
+    ).toBe(false);
   });
 
   it('reorders accounts cleanly and skips no-op drops', () => {
@@ -27,11 +35,31 @@ describe('account-order', () => {
     expect(computeAccountReorder(ids, 'mac_missing', 'mac_a', 'before')).toBeNull();
 
     // Real moves.
-    expect(computeAccountReorder(ids, 'mac_a', 'mac_b', 'after')).toEqual(['mac_b', 'mac_a', 'mac_c']);
-    expect(computeAccountReorder(ids, 'mac_a', 'mac_c', 'after')).toEqual(['mac_b', 'mac_c', 'mac_a']);
-    expect(computeAccountReorder(ids, 'mac_c', 'mac_a', 'before')).toEqual(['mac_c', 'mac_a', 'mac_b']);
-    expect(computeAccountReorder(ids, 'mac_c', 'mac_b', 'before')).toEqual(['mac_a', 'mac_c', 'mac_b']);
-    expect(computeAccountReorder(ids, 'mac_b', 'mac_a', 'before')).toEqual(['mac_b', 'mac_a', 'mac_c']);
+    expect(computeAccountReorder(ids, 'mac_a', 'mac_b', 'after')).toEqual([
+      'mac_b',
+      'mac_a',
+      'mac_c',
+    ]);
+    expect(computeAccountReorder(ids, 'mac_a', 'mac_c', 'after')).toEqual([
+      'mac_b',
+      'mac_c',
+      'mac_a',
+    ]);
+    expect(computeAccountReorder(ids, 'mac_c', 'mac_a', 'before')).toEqual([
+      'mac_c',
+      'mac_a',
+      'mac_b',
+    ]);
+    expect(computeAccountReorder(ids, 'mac_c', 'mac_b', 'before')).toEqual([
+      'mac_a',
+      'mac_c',
+      'mac_b',
+    ]);
+    expect(computeAccountReorder(ids, 'mac_b', 'mac_a', 'before')).toEqual([
+      'mac_b',
+      'mac_a',
+      'mac_c',
+    ]);
   });
 
   it('moves accounts step-by-step and stops at boundaries', () => {

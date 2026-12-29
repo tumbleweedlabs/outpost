@@ -15,8 +15,14 @@ export function canTransferTo(
   operation: 'move' | 'copy' = 'move',
 ) {
   const dest = destination || undefined;
-  return items.length > 0 && items.length <= 100 && items.every((item) => {
-    if (operation === 'move' && item.kind === 'folder' && item.path === 'Notes') return false;
-    return item.id !== dest && !ancestors.includes(item.id) && (item.parent_id || undefined) !== dest;
-  });
+  return (
+    items.length > 0 &&
+    items.length <= 100 &&
+    items.every((item) => {
+      if (operation === 'move' && item.kind === 'folder' && item.path === 'Notes') return false;
+      return (
+        item.id !== dest && !ancestors.includes(item.id) && (item.parent_id || undefined) !== dest
+      );
+    })
+  );
 }

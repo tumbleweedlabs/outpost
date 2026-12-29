@@ -20,13 +20,19 @@ export function UndoSendSetting({ userID }: { userID: string }) {
   const change = useMutation({
     mutationFn: async (seconds: UndoSeconds) => {
       if (!prefs) return;
-      await savePreferences(queryClient, userID, await apiClient.PATCH('/api/v1/me/preferences', {
-        params: { header: { 'If-Match': prefs.etag } },
-        body: { mail_undo_send_seconds: seconds },
-      }), 'Preferences changed in another session. Try again.');
+      await savePreferences(
+        queryClient,
+        userID,
+        await apiClient.PATCH('/api/v1/me/preferences', {
+          params: { header: { 'If-Match': prefs.etag } },
+          body: { mail_undo_send_seconds: seconds },
+        }),
+        'Preferences changed in another session. Try again.',
+      );
     },
   });
-  const current = (change.isPending ? change.variables : undefined) ?? prefs?.mail_undo_send_seconds ?? 5;
+  const current =
+    (change.isPending ? change.variables : undefined) ?? prefs?.mail_undo_send_seconds ?? 5;
   return (
     <>
       <label className="preference">
@@ -37,10 +43,18 @@ export function UndoSendSetting({ userID }: { userID: string }) {
           disabled={!prefs || change.isPending}
           onChange={(event) => change.mutate(Number(event.currentTarget.value) as UndoSeconds)}
         >
-          {choices.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+          {choices.map(({ value, label }) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
         </select>
       </label>
-      {change.error && <p role="alert" className="inline-error">{change.error.message}</p>}
+      {change.error && (
+        <p role="alert" className="inline-error">
+          {change.error.message}
+        </p>
+      )}
     </>
   );
 }

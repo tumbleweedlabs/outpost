@@ -1,5 +1,13 @@
 import { readFile } from 'node:fs/promises';
-import { admin, connectLocalBridgeMailAccount, expect, post, previewPDF, raceKitMessage, test } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  post,
+  previewPDF,
+  raceKitMessage,
+  test,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -7,34 +15,57 @@ const tinyPNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a50AAAAASUVORK5CYII=',
   'base64',
 );
-const unsafeSVG = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><script>window.__svgExecuted = true;</script><rect width="32" height="24" fill="#2563eb"/></svg>';
-const unsafeHTML = '<!DOCTYPE html><html><body><script>window.__htmlExecuted = true;</script><h1>Raw HTML Preview</h1></body></html>';
+const unsafeSVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><script>window.__svgExecuted = true;</script><rect width="32" height="24" fill="#2563eb"/></svg>';
+const unsafeHTML =
+  '<!DOCTYPE html><html><body><script>window.__htmlExecuted = true;</script><h1>Raw HTML Preview</h1></body></html>';
 
 const attachments: { name: string; type: string; data: Buffer }[] = [
   { name: 'trail.png', type: 'image/png', data: tinyPNG },
   { name: 'route.pdf', type: 'application/pdf', data: previewPDF() },
-  { name: 'splits.csv', type: 'text/csv', data: Buffer.from('Runner,Split\nAlice,5:01\nSamira,4:58\n') },
+  {
+    name: 'splits.csv',
+    type: 'text/csv',
+    data: Buffer.from('Runner,Split\nAlice,5:01\nSamira,4:58\n'),
+  },
   { name: 'logo.svg', type: 'image/svg+xml', data: Buffer.from(unsafeSVG) },
   { name: 'page.html', type: 'text/html', data: Buffer.from(unsafeHTML) },
   // Senders often send media as octet-stream: the bytes and name decide.
   { name: 'seek.mp3', type: 'application/octet-stream', data: Buffer.alloc(0) },
   { name: 'seek.webm', type: 'video/webm', data: Buffer.alloc(0) },
-  { name: '../tools.bin', type: 'application/octet-stream', data: Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]) },
+  {
+    name: '../tools.bin',
+    type: 'application/octet-stream',
+    data: Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]),
+  },
 ];
 
 async function loadMedia() {
   for (const attachment of attachments) {
     if (attachment.name.startsWith('seek.')) {
-      attachment.data = await readFile(new URL(`../../testdata/previews/${attachment.name}`, import.meta.url));
+      attachment.data = await readFile(
+        new URL(`../../testdata/previews/${attachment.name}`, import.meta.url),
+      );
     }
   }
 }
 
-test('lists attachments, previews them in the lightbox without running their scripts, and downloads one or all', async ({ page, context, origin, fakeMail }) => {
+test('lists attachments, previews them in the lightbox without running their scripts, and downloads one or all', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await loadMedia();
-  await fakeMail.deliverMessage({ subject: 'Race kit', body: '', raw: raceKitMessage(attachments, 'race-kit@studio.example') });
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  await fakeMail.deliverMessage({
+    subject: 'Race kit',
+    body: '',
+    raw: raceKitMessage(attachments, 'race-kit@studio.example'),
+  });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
   await post(context, origin, `/mail/accounts/${account.id}/sync`);
   await expect
     .poll(async () => {
@@ -45,22 +76,34 @@ test('lists attachments, previews them in the lightbox without running their scr
     .toContain('Race kit');
 
   await page.goto('/mail');
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Race kit/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Race kit/ })
+    .click();
   const list = page.getByTestId('mail-reading-pane').getByTestId('mail-attachments');
   await expect(list.getByRole('heading', { name: '8 attachments', exact: true })).toBeVisible();
   await expect(list.getByRole('listitem')).toHaveCount(8);
   await expect(list.getByRole('listitem').first()).toContainText('trail.png');
   // A type no viewer can show offers only Download.
-  await expect(list.getByRole('button', { name: 'Preview ../tools.bin', exact: true })).toHaveCount(0);
+  await expect(list.getByRole('button', { name: 'Preview ../tools.bin', exact: true })).toHaveCount(
+    0,
+  );
 
   // Preview opens the shared full-screen Web File Previewer on the attachment.
   await list.getByRole('button', { name: 'Preview trail.png', exact: true }).click();
   const lightbox = page.getByTestId('drive-lightbox');
-  await expect(lightbox.getByRole('heading', { level: 1, name: 'trail.png', exact: true })).toBeVisible();
+  await expect(
+    lightbox.getByRole('heading', { level: 1, name: 'trail.png', exact: true }),
+  ).toBeVisible();
   await expect(lightbox.getByText('1 of 7', { exact: true })).toBeVisible();
   const box = await lightbox.evaluate((el) => {
     const rect = el.getBoundingClientRect();
-    return { width: Math.round(rect.width), height: Math.round(rect.height), vw: window.innerWidth, vh: window.innerHeight };
+    return {
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+    };
   });
   expect(Math.abs(box.width - box.vw)).toBeLessThanOrEqual(1);
   expect(Math.abs(box.height - box.vh)).toBeLessThanOrEqual(1);
@@ -79,7 +122,9 @@ test('lists attachments, previews them in the lightbox without running their scr
 
   // The PDF loads through pdf.js with byte ranges in continuous vertical scroll.
   await page.keyboard.press('ArrowRight');
-  await expect(lightbox.getByRole('heading', { level: 1, name: 'route.pdf', exact: true })).toBeVisible();
+  await expect(
+    lightbox.getByRole('heading', { level: 1, name: 'route.pdf', exact: true }),
+  ).toBeVisible();
   await expect(lightbox.getByTestId('preview-pdf-page-indicator')).toHaveText('Page 1 of 2');
   await expect(lightbox.getByRole('img', { name: 'PDF page 1', exact: true })).toBeVisible();
   await expect(lightbox.getByRole('img', { name: 'PDF page 2', exact: true })).toBeVisible();
@@ -91,7 +136,9 @@ test('lists attachments, previews them in the lightbox without running their scr
   await expect(saveDialog).toBeVisible();
   await saveDialog.getByRole('button', { name: 'Save here', exact: true }).click();
   await expect(saveDialog).toHaveCount(0);
-  await expect(lightbox.getByTestId('mail-preview-saved-notice')).toContainText('Saved route.pdf to Drive.');
+  await expect(lightbox.getByTestId('mail-preview-saved-notice')).toContainText(
+    'Saved route.pdf to Drive.',
+  );
 
   await page.keyboard.press('ArrowRight');
   const csv = lightbox.getByRole('table', { name: 'splits.csv (CSV table)' });
@@ -121,19 +168,27 @@ test('lists attachments, previews them in the lightbox without running their scr
     ['seek.mp3', 'audio', 'audio/mpeg'],
     ['seek.webm', 'video', 'video/webm'],
   ] as const) {
-    const rangePromise = page.waitForResponse((response) =>
-      response.url().includes('/parts/') && response.status() === 206 && response.headers()['content-type'] === contentType);
+    const rangePromise = page.waitForResponse(
+      (response) =>
+        response.url().includes('/parts/') &&
+        response.status() === 206 &&
+        response.headers()['content-type'] === contentType,
+    );
     await page.keyboard.press('ArrowRight');
     await expect(lightbox.getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
     await rangePromise;
     const player = lightbox.locator(selector);
     await expect.poll(() => player.evaluate((el: HTMLMediaElement) => el.seekable.length)).toBe(1);
-    expect(await player.evaluate(async (el: HTMLMediaElement) => {
-      const sought = new Promise<void>((resolve) => el.addEventListener('seeked', () => resolve(), { once: true }));
-      el.currentTime = 4;
-      await sought;
-      return el.currentTime;
-    })).toBeCloseTo(4);
+    expect(
+      await player.evaluate(async (el: HTMLMediaElement) => {
+        const sought = new Promise<void>((resolve) =>
+          el.addEventListener('seeked', () => resolve(), { once: true }),
+        );
+        el.currentTime = 4;
+        await sought;
+        return el.currentTime;
+      }),
+    ).toBeCloseTo(4);
   }
   await page.keyboard.press('Escape');
   await expect(lightbox).toHaveCount(0);
@@ -152,7 +207,16 @@ test('lists attachments, previews them in the lightbox without running their scr
   expect(zip.suggestedFilename()).toBe('Race kit.zip');
   const bytes = await readFile(await zip.path());
   expect(bytes.subarray(0, 4).equals(Buffer.from('PK\x03\x04', 'latin1'))).toBe(true);
-  for (const name of ['trail.png', 'route.pdf', 'splits.csv', 'logo.svg', 'page.html', 'seek.mp3', 'seek.webm', 'tools.bin']) {
+  for (const name of [
+    'trail.png',
+    'route.pdf',
+    'splits.csv',
+    'logo.svg',
+    'page.html',
+    'seek.mp3',
+    'seek.webm',
+    'tools.bin',
+  ]) {
     expect(bytes.includes(name)).toBe(true);
   }
   expect(bytes.includes('../')).toBe(false);

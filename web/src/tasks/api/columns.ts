@@ -114,7 +114,8 @@ export function useArchiveColumnDone(userID: string) {
           },
         }),
       ),
-    onMutate: (columnID) => applyOptimisticArchiveColumnDone(queryClient, userID, timezone, columnID),
+    onMutate: (columnID) =>
+      applyOptimisticArchiveColumnDone(queryClient, userID, timezone, columnID),
     onSuccess: (result, _columnID, tx) => {
       if (tx) {
         tx.commit(result.archived_task_ids ?? []);

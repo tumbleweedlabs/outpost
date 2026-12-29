@@ -36,19 +36,26 @@ export function WorkbenchScratchpadPanel({ userID }: WorkbenchScratchpadPanelPro
   const session = useScratchpadSession(userID);
   const editorOrigin = useId();
   const [formatSlot, setFormatSlot] = useState<HTMLDivElement | null>(null);
-  const { promoting, promoteError, clearPromoteError, saveAsNote } = useSaveScratchpadAsNote(userID, session, {
-    canWrite,
-    readOnly,
-  });
+  const { promoting, promoteError, clearPromoteError, saveAsNote } = useSaveScratchpadAsNote(
+    userID,
+    session,
+    {
+      canWrite,
+      readOnly,
+    },
+  );
 
   useUnloadBlocker(() => session.dirty() || session.pending());
 
   const { onChange: onSessionChange, dirty: isSessionDirty, flushSave: flushSessionSave } = session;
 
-  const handleEditorChange = useCallback((nextContent: string) => {
-    clearPromoteError();
-    onSessionChange(nextContent, editorOrigin);
-  }, [clearPromoteError, editorOrigin, onSessionChange]);
+  const handleEditorChange = useCallback(
+    (nextContent: string) => {
+      clearPromoteError();
+      onSessionChange(nextContent, editorOrigin);
+    },
+    [clearPromoteError, editorOrigin, onSessionChange],
+  );
 
   const handleEditorBlur = useCallback(() => {
     if (isSessionDirty()) {
@@ -167,9 +174,7 @@ export function WorkbenchScratchpadPanel({ userID }: WorkbenchScratchpadPanelPro
           <span className="workbench-scratchpad-banner-text">
             <AlertTriangle size={14} strokeWidth={1.75} aria-hidden="true" />
             <span>
-              {conflict
-                ? 'Scratchpad changed in storage.'
-                : 'Scratchpad could not be synced.'}
+              {conflict ? 'Scratchpad changed in storage.' : 'Scratchpad could not be synced.'}
             </span>
           </span>
           <span className="workbench-scratchpad-banner-actions">
@@ -201,9 +206,7 @@ export function WorkbenchScratchpadPanel({ userID }: WorkbenchScratchpadPanelPro
           role="alert"
           data-testid="workbench-scratchpad-error"
         >
-          <span className="workbench-scratchpad-banner-text">
-            {promoteError || session.error}
-          </span>
+          <span className="workbench-scratchpad-banner-text">{promoteError || session.error}</span>
           {!problem && session.dirty() && (
             <button
               type="button"

@@ -133,13 +133,15 @@ export function useTasksFieldMutations({
                         });
                       });
                   } else {
-                    void moveTask.mutateAsync({ task: updated, column_id: prevColID }).catch((err) => {
-                      showToast({
-                        message: 'Could not undo move',
-                        detail: err instanceof Error ? err.message : undefined,
-                        tone: 'error',
+                    void moveTask
+                      .mutateAsync({ task: updated, column_id: prevColID })
+                      .catch((err) => {
+                        showToast({
+                          message: 'Could not undo move',
+                          detail: err instanceof Error ? err.message : undefined,
+                          tone: 'error',
+                        });
                       });
-                    });
                   }
                 },
               },
@@ -185,7 +187,12 @@ export function useTasksFieldMutations({
                     const subCascaded = (orig.subtasks ?? [])
                       .filter((s) => cascadedSet.has(s.id))
                       .map((s) => s.id);
-                    if (column.role === 'done' && !orig.completed_at && updated && subCascaded.length > 0) {
+                    if (
+                      column.role === 'done' &&
+                      !orig.completed_at &&
+                      updated &&
+                      subCascaded.length > 0
+                    ) {
                       toUncomplete.push({ updated, cascaded: subCascaded });
                     } else {
                       const bucket = byPrevCol.get(prevColumnID) ?? [];
@@ -262,7 +269,11 @@ export function useTasksFieldMutations({
                   }
                   void Promise.all(
                     [...byPrev.entries()].map(([prevPrio, ids]) =>
-                      bulkTasks.mutateAsync({ action: 'priority', task_ids: ids, priority: prevPrio }),
+                      bulkTasks.mutateAsync({
+                        action: 'priority',
+                        task_ids: ids,
+                        priority: prevPrio,
+                      }),
                     ),
                   ).catch((err) => {
                     showToast({
@@ -317,7 +328,11 @@ export function useTasksFieldMutations({
                   const byPrev = new Map<string, { date: string; time: string; ids: string[] }>();
                   for (const item of snapshot) {
                     const key = `${item.prevDueDate}|${item.prevDueTime}`;
-                    const entry = byPrev.get(key) ?? { date: item.prevDueDate, time: item.prevDueTime, ids: [] };
+                    const entry = byPrev.get(key) ?? {
+                      date: item.prevDueDate,
+                      time: item.prevDueTime,
+                      ids: [],
+                    };
                     entry.ids.push(item.id);
                     byPrev.set(key, entry);
                   }

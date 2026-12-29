@@ -46,10 +46,12 @@ function createFakeMatchMedia(initial: ViewportState) {
       },
       onchange: null,
       addEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
-        if (typeof listener === 'function') set.add(listener as (event: MediaQueryListEvent) => void);
+        if (typeof listener === 'function')
+          set.add(listener as (event: MediaQueryListEvent) => void);
       },
       removeEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
-        if (typeof listener === 'function') set.delete(listener as (event: MediaQueryListEvent) => void);
+        if (typeof listener === 'function')
+          set.delete(listener as (event: MediaQueryListEvent) => void);
       },
       addListener: () => {},
       removeListener: () => {},

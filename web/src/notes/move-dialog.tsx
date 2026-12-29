@@ -61,7 +61,13 @@ export async function moveNotesWithUndo({
   onConfirmed,
   onError,
 }: {
-  notes: readonly (MovableNote & { name?: string; pinned?: boolean; modified_at?: string; preview_markdown?: string; size_bytes?: number })[];
+  notes: readonly (MovableNote & {
+    name?: string;
+    pinned?: boolean;
+    modified_at?: string;
+    preview_markdown?: string;
+    size_bytes?: number;
+  })[];
   destination?: string;
   destinationName?: string;
   after: () => Promise<void> | void;
@@ -97,20 +103,23 @@ export async function moveNotesWithUndo({
           const undo = outcome.undo;
           showToast({
             id: moveToast,
-            message: undo ? `Moved ${label}${destLabel ? ` to ${destLabel}` : ''}` : outcome.message,
+            message: undo
+              ? `Moved ${label}${destLabel ? ` to ${destLabel}` : ''}`
+              : outcome.message,
             detail: outcome.detail,
             action: undo && {
               label: 'Undo',
-              run: () => void (async () => {
-                try {
-                  await undo();
-                  showToast({ id: moveToast, message: `Moved ${label} back` });
-                } catch (reason) {
-                  showToast({ tone: 'error', message: errorMessage(reason) });
-                } finally {
-                  await after();
-                }
-              })(),
+              run: () =>
+                void (async () => {
+                  try {
+                    await undo();
+                    showToast({ id: moveToast, message: `Moved ${label} back` });
+                  } catch (reason) {
+                    showToast({ tone: 'error', message: errorMessage(reason) });
+                  } finally {
+                    await after();
+                  }
+                })(),
             },
           });
         }
@@ -136,20 +145,23 @@ export async function moveNotesWithUndo({
   const undo = outcome.undo;
   showToast({
     id: moveToast,
-    message: undo ? `Moved ${label}${destinationName ? ` to ${destinationName}` : ''}` : outcome.message,
+    message: undo
+      ? `Moved ${label}${destinationName ? ` to ${destinationName}` : ''}`
+      : outcome.message,
     detail: outcome.detail,
     action: undo && {
       label: 'Undo',
-      run: () => void (async () => {
-        try {
-          await undo();
-          showToast({ id: moveToast, message: `Moved ${label} back` });
-        } catch (reason) {
-          showToast({ id: moveToast, tone: 'error', message: errorMessage(reason) });
-        } finally {
-          await after();
-        }
-      })(),
+      run: () =>
+        void (async () => {
+          try {
+            await undo();
+            showToast({ id: moveToast, message: `Moved ${label} back` });
+          } catch (reason) {
+            showToast({ id: moveToast, tone: 'error', message: errorMessage(reason) });
+          } finally {
+            await after();
+          }
+        })(),
     },
   });
 }
@@ -169,7 +181,13 @@ export async function moveNoteWithUndo({
   onConfirmed,
   onError,
 }: {
-  note: MovableNote & { name?: string; pinned?: boolean; modified_at?: string; preview_markdown?: string; size_bytes?: number };
+  note: MovableNote & {
+    name?: string;
+    pinned?: boolean;
+    modified_at?: string;
+    preview_markdown?: string;
+    size_bytes?: number;
+  };
   destination?: string;
   destinationName?: string;
   after: () => Promise<void> | void;
@@ -231,20 +249,23 @@ export async function moveFolderWithUndo({
           const undo = outcome.undo;
           showToast({
             id: moveToast,
-            message: undo ? `Moved “${folder.name}”${destLabel ? ` to ${destLabel}` : ''}` : outcome.message,
+            message: undo
+              ? `Moved “${folder.name}”${destLabel ? ` to ${destLabel}` : ''}`
+              : outcome.message,
             detail: outcome.detail,
             action: undo && {
               label: 'Undo',
-              run: () => void (async () => {
-                try {
-                  await undo();
-                  showToast({ id: moveToast, message: `Moved “${folder.name}” back` });
-                } catch (reason) {
-                  showToast({ tone: 'error', message: errorMessage(reason, 'folder') });
-                } finally {
-                  await after();
-                }
-              })(),
+              run: () =>
+                void (async () => {
+                  try {
+                    await undo();
+                    showToast({ id: moveToast, message: `Moved “${folder.name}” back` });
+                  } catch (reason) {
+                    showToast({ tone: 'error', message: errorMessage(reason, 'folder') });
+                  } finally {
+                    await after();
+                  }
+                })(),
             },
           });
         }
@@ -269,20 +290,23 @@ export async function moveFolderWithUndo({
   const undo = outcome.undo;
   showToast({
     id: moveToast,
-    message: undo ? `Moved “${folder.name}”${destinationName ? ` to ${destinationName}` : ''}` : outcome.message,
+    message: undo
+      ? `Moved “${folder.name}”${destinationName ? ` to ${destinationName}` : ''}`
+      : outcome.message,
     detail: outcome.detail,
     action: undo && {
       label: 'Undo',
-      run: () => void (async () => {
-        try {
-          await undo();
-          showToast({ id: moveToast, message: `Moved “${folder.name}” back` });
-        } catch (reason) {
-          showToast({ id: moveToast, tone: 'error', message: errorMessage(reason, 'folder') });
-        } finally {
-          await after();
-        }
-      })(),
+      run: () =>
+        void (async () => {
+          try {
+            await undo();
+            showToast({ id: moveToast, message: `Moved “${folder.name}” back` });
+          } catch (reason) {
+            showToast({ id: moveToast, tone: 'error', message: errorMessage(reason, 'folder') });
+          } finally {
+            await after();
+          }
+        })(),
     },
   });
 }
@@ -295,7 +319,14 @@ export async function moveFolderWithUndo({
  * descendants. New folder makes one in place and selects it. "Other location in
  * Drive…" swaps in the full Drive picker, the only way out of Notes.
  */
-export function NoteMoveDialog({ userID, note, notes, folder, close, move }: {
+export function NoteMoveDialog({
+  userID,
+  note,
+  notes,
+  folder,
+  close,
+  move,
+}: {
   userID: string;
   note?: MovableNote;
   notes?: readonly MovableNote[];
@@ -311,7 +342,7 @@ export function NoteMoveDialog({ userID, note, notes, folder, close, move }: {
     ? [{ id: folder.id, kind: 'folder' as const, path: folder.path, parent_id: folder.parent_id }]
     : items;
   const commonParentID = folder
-    ? (folder.parent_id || undefined)
+    ? folder.parent_id || undefined
     : first?.parent_id && items.every((item) => item.parent_id === first.parent_id)
       ? first.parent_id
       : undefined;
@@ -330,7 +361,9 @@ export function NoteMoveDialog({ userID, note, notes, folder, close, move }: {
   // oxlint-disable-next-line react-hooks/exhaustive-deps -- intentionally runs after each render until the newly created folder's radio mounts, then clears focusID immediately
   useEffect(() => {
     if (!focusID) return;
-    const radio = tree.current?.querySelector<HTMLInputElement>(`input[value="${CSS.escape(focusID)}"]`);
+    const radio = tree.current?.querySelector<HTMLInputElement>(
+      `input[value="${CSS.escape(focusID)}"]`,
+    );
     if (radio) {
       radio.focus();
       setFocusID(undefined);
@@ -340,7 +373,9 @@ export function NoteMoveDialog({ userID, note, notes, folder, close, move }: {
   // Focus starts on the first folder the notes or folder can move to.
   useEffect(() => {
     if (drive) return;
-    const radio = tree.current?.querySelector<HTMLInputElement>('input[type="radio"]:not(:disabled)');
+    const radio = tree.current?.querySelector<HTMLInputElement>(
+      'input[type="radio"]:not(:disabled)',
+    );
     if (radio && !tree.current?.contains(document.activeElement)) radio.focus();
   }, [drive, folders.isSuccess]);
 
@@ -376,9 +411,19 @@ export function NoteMoveDialog({ userID, note, notes, folder, close, move }: {
 
   const tops = folders.data ?? [];
   // New folder goes in the selected folder, else the Notes folder that holds the source item.
-  const newParent = selected ?? (sourcePath ? tops.find((topFolder) => sourcePath.startsWith(topFolder.path + '/')) : undefined) ?? tops[0];
+  const newParent =
+    selected ??
+    (sourcePath
+      ? tops.find((topFolder) => sourcePath.startsWith(topFolder.path + '/'))
+      : undefined) ??
+    tops[0];
   const nav: MoveTreeNav = {
-    userID, current: commonParentID, sourcePath, selected: selected?.id, pending, open,
+    userID,
+    current: commonParentID,
+    sourcePath,
+    selected: selected?.id,
+    pending,
+    open,
     canSelect: canSelectDestination,
     toggle: (target, expanded) => setOpen((state) => ({ ...state, [target.id]: expanded })),
     select: setSelected,
@@ -387,46 +432,113 @@ export function NoteMoveDialog({ userID, note, notes, folder, close, move }: {
 
   if (drive) {
     return (
-      <Dialog title="Move to a Drive folder" testID="note-move-dialog" variant="account"
+      <Dialog
+        title="Move to a Drive folder"
+        testID="note-move-dialog"
+        variant="account"
         dirty={pending ? true : undefined}
-        initialFocus={firstPickerControl} close={() => { if (pending) return false; close(); }}>
-        <DriveFolderPicker userID={userID} pending={pending} error={error} confirmLabel="Move here"
-          initialFolder={commonParentID} invalidMessage="Choose a different folder."
+        initialFocus={firstPickerControl}
+        close={() => {
+          if (pending) return false;
+          close();
+        }}
+      >
+        <DriveFolderPicker
+          userID={userID}
+          pending={pending}
+          error={error}
+          confirmLabel="Move here"
+          initialFolder={commonParentID}
+          invalidMessage="Choose a different folder."
           canBrowse={folder ? (item) => item.id !== folder.id : undefined}
-          canSelect={(dest, crumbs) => canTransferTo(transferItems, dest, crumbs.map(({ id }) => id), 'move')}
-          firstControl={firstPickerControl} close={close} submit={(dest) => run(dest)} />
+          canSelect={(dest, crumbs) =>
+            canTransferTo(
+              transferItems,
+              dest,
+              crumbs.map(({ id }) => id),
+              'move',
+            )
+          }
+          firstControl={firstPickerControl}
+          close={close}
+          submit={(dest) => run(dest)}
+        />
       </Dialog>
     );
   }
 
   const dialogTitle = folder ? 'Move folder' : single ? 'Move note' : `Move ${items.length} notes`;
   return (
-    <Dialog title={dialogTitle} testID="note-move-dialog" variant="account"
+    <Dialog
+      title={dialogTitle}
+      testID="note-move-dialog"
+      variant="account"
       dirty={pending ? true : undefined}
-      close={() => { if (pending) return false; close(); }}>
+      close={() => {
+        if (pending) return false;
+        close();
+      }}
+    >
       <p className="notes-move-what">
-        {folder
-          ? <>Move <bdi>“{folder.name}”</bdi> to:</>
-          : single
-            ? <>Move <bdi>“{single.title}”</bdi> to:</>
-            : <>Move {items.length} notes to:</>}
+        {folder ? (
+          <>
+            Move <bdi>“{folder.name}”</bdi> to:
+          </>
+        ) : single ? (
+          <>
+            Move <bdi>“{single.title}”</bdi> to:
+          </>
+        ) : (
+          <>Move {items.length} notes to:</>
+        )}
       </p>
       <div ref={tree} role="radiogroup" aria-label="Note folders" className="notes-move-tree">
         {folders.isPending && <p className="muted">Loading folders…</p>}
-        {folders.isError && <button type="button" className="secondary-button" onClick={() => void folders.refetch()}>Reload folders</button>}
+        {folders.isError && (
+          <button type="button" className="secondary-button" onClick={() => void folders.refetch()}>
+            Reload folders
+          </button>
+        )}
         {tops.length > 0 && <MoveTree folders={tops} nav={nav} top />}
       </div>
-      {newParent && <MoveNewFolder userID={userID} parent={newParent} disabled={pending} onCreated={(created) => {
-        setOpen((state) => ({ ...state, [newParent.id]: true }));
-        setSelected(created);
-        setFocusID(created.id);
-      }} />}
-      {error && <p className="drive-error" role="alert">{error}</p>}
+      {newParent && (
+        <MoveNewFolder
+          userID={userID}
+          parent={newParent}
+          disabled={pending}
+          onCreated={(created) => {
+            setOpen((state) => ({ ...state, [newParent.id]: true }));
+            setSelected(created);
+            setFocusID(created.id);
+          }}
+        />
+      )}
+      {error && (
+        <p className="drive-error" role="alert">
+          {error}
+        </p>
+      )}
       <div className="account-actions notes-move-actions">
-        <button type="button" className="notes-move-other" disabled={pending}
-          onClick={() => { setError(''); setDrive(true); }}>Other location in Drive…</button>
-        <button type="button" className="secondary-button" disabled={pending} onClick={close}>Cancel</button>
-        <button type="button" className="primary-button" disabled={pending || !selected} onClick={() => confirm()}>
+        <button
+          type="button"
+          className="notes-move-other"
+          disabled={pending}
+          onClick={() => {
+            setError('');
+            setDrive(true);
+          }}
+        >
+          Other location in Drive…
+        </button>
+        <button type="button" className="secondary-button" disabled={pending} onClick={close}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="primary-button"
+          disabled={pending || !selected}
+          onClick={() => confirm()}
+        >
           {pending ? 'Moving…' : 'Move'}
         </button>
       </div>
@@ -448,7 +560,12 @@ interface MoveTreeNav {
   confirm: (folder: NoteFolder, ancestors: readonly string[]) => void;
 }
 
-function MoveTree({ folders, nav, top = false, ancestors = [] }: {
+function MoveTree({
+  folders,
+  nav,
+  top = false,
+  ancestors = [],
+}: {
   folders: readonly NoteFolder[];
   nav: MoveTreeNav;
   top?: boolean;
@@ -456,12 +573,19 @@ function MoveTree({ folders, nav, top = false, ancestors = [] }: {
 }) {
   return (
     <ul className="notes-tree">
-      {folders.map((folder) => <MoveBranch key={folder.id} folder={folder} nav={nav} top={top} ancestors={ancestors} />)}
+      {folders.map((folder) => (
+        <MoveBranch key={folder.id} folder={folder} nav={nav} top={top} ancestors={ancestors} />
+      ))}
     </ul>
   );
 }
 
-function MoveBranch({ folder, nav, top, ancestors }: {
+function MoveBranch({
+  folder,
+  nav,
+  top,
+  ancestors,
+}: {
   folder: NoteFolder;
   nav: MoveTreeNav;
   top: boolean;
@@ -471,8 +595,9 @@ function MoveBranch({ folder, nav, top, ancestors }: {
   const allowed = nav.canSelect(folder, ancestors);
   const expanded = nav.open[folder.id] ?? (top || nav.sourcePath.startsWith(folder.path + '/'));
   const query = useListing(nav.userID, folder.id, true, undefined, expanded);
-  const children = (query.data?.pages.flatMap((page) => page.items ?? []) ?? [])
-    .map((item: Item) => ({ id: item.id, name: item.name, path: item.path }));
+  const children = (query.data?.pages.flatMap((page) => page.items ?? []) ?? []).map(
+    (item: Item) => ({ id: item.id, name: item.name, path: item.path }),
+  );
   const empty = expanded && query.isSuccess && children.length === 0 && !query.hasNextPage;
   const childAncestors = [...ancestors, folder.id];
 
@@ -501,7 +626,12 @@ function MoveBranch({ folder, nav, top, ancestors }: {
     const label = labelRef.current;
     if (!label) return;
     const handleDoubleClick = () => {
-      const { allowed: isAllowed, nav: currentNav, folder: currentFolder, ancestors: currentAncestors } = dblClickRef.current;
+      const {
+        allowed: isAllowed,
+        nav: currentNav,
+        folder: currentFolder,
+        ancestors: currentAncestors,
+      } = dblClickRef.current;
       if (isAllowed && !currentNav.pending) currentNav.confirm(currentFolder, currentAncestors);
     };
     label.addEventListener('dblclick', handleDoubleClick);
@@ -510,43 +640,77 @@ function MoveBranch({ folder, nav, top, ancestors }: {
 
   return (
     <li>
-      <div className="notes-tree-row notes-move-row" data-current={current || undefined} data-unavailable={(!allowed && !current) || undefined}>
-        <button type="button" className="notes-folder-disclosure" aria-expanded={expanded} tabIndex={-1}
-          aria-label={(expanded ? 'Collapse ' : 'Expand ') + folder.name} data-empty={empty || undefined}
-          onClick={() => nav.toggle(folder, !expanded)}>
+      <div
+        className="notes-tree-row notes-move-row"
+        data-current={current || undefined}
+        data-unavailable={(!allowed && !current) || undefined}
+      >
+        <button
+          type="button"
+          className="notes-folder-disclosure"
+          aria-expanded={expanded}
+          tabIndex={-1}
+          aria-label={(expanded ? 'Collapse ' : 'Expand ') + folder.name}
+          data-empty={empty || undefined}
+          onClick={() => nav.toggle(folder, !expanded)}
+        >
           <ChevronRight size={14} aria-hidden="true" />
         </button>
         <label ref={labelRef} className="notes-folder-button">
-          <input type="radio" name="note-move-destination" className="notes-move-radio" value={folder.id}
+          <input
+            type="radio"
+            name="note-move-destination"
+            className="notes-move-radio"
+            value={folder.id}
             data-dirty-ignore=""
-            checked={nav.selected === folder.id} disabled={!allowed || nav.pending}
-            onChange={() => { if (allowed) nav.select(folder); }} onKeyDown={onKeyDown} />
-          <Folder size={15} aria-hidden="true" /><bdi>{folder.name}</bdi>
+            checked={nav.selected === folder.id}
+            disabled={!allowed || nav.pending}
+            onChange={() => {
+              if (allowed) nav.select(folder);
+            }}
+            onKeyDown={onKeyDown}
+          />
+          <Folder size={15} aria-hidden="true" />
+          <bdi>{folder.name}</bdi>
           {current && <span className="notes-count">Current</span>}
         </label>
       </div>
-      {expanded && <div className="notes-branch">
-        {query.isError && !query.data && <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
-          Reload subfolders
-        </button>}
-        {children.length > 0 && <MoveTree folders={children} nav={nav} ancestors={childAncestors} />}
-        {(query.hasNextPage || query.isFetchingNextPage || query.isFetchNextPageError) && (
-          <ListEnd
-            list={query}
-            loading="Loading more folders…"
-            error="Could not load more folders."
-            scrollMargin="160px"
-            compact
-            testID={`notes-move-tree-end-${folder.id}`}
-          />
-        )}
-      </div>}
+      {expanded && (
+        <div className="notes-branch">
+          {query.isError && !query.data && (
+            <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
+              Reload subfolders
+            </button>
+          )}
+          {children.length > 0 && (
+            <MoveTree folders={children} nav={nav} ancestors={childAncestors} />
+          )}
+          {(query.hasNextPage || query.isFetchingNextPage || query.isFetchNextPageError) && (
+            <ListEnd
+              list={query}
+              loading="Loading more folders…"
+              error="Could not load more folders."
+              scrollMargin="160px"
+              compact
+              testID={`notes-move-tree-end-${folder.id}`}
+            />
+          )}
+        </div>
+      )}
     </li>
   );
 }
 
-function MoveNewFolder({ userID, parent, disabled, onCreated }: {
-  userID: string; parent: NoteFolder; disabled: boolean; onCreated: (folder: NoteFolder) => void;
+function MoveNewFolder({
+  userID,
+  parent,
+  disabled,
+  onCreated,
+}: {
+  userID: string;
+  parent: NoteFolder;
+  disabled: boolean;
+  onCreated: (folder: NoteFolder) => void;
 }) {
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
@@ -561,7 +725,11 @@ function MoveNewFolder({ userID, parent, disabled, onCreated }: {
     setPending(true);
     setError('');
     try {
-      const item = requireData(await apiClient.POST('/api/v1/drive/items/folders', { body: { name: value, parent_id: parent.id } }));
+      const item = requireData(
+        await apiClient.POST('/api/v1/drive/items/folders', {
+          body: { name: value, parent_id: parent.id },
+        }),
+      );
       await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
       void queryClient.invalidateQueries({ queryKey: ['notes', userID, 'folders'] });
       setEditing(false);
@@ -576,17 +744,43 @@ function MoveNewFolder({ userID, parent, disabled, onCreated }: {
 
   if (!editing) {
     return (
-      <button type="button" className="notes-new-folder" disabled={disabled} onClick={() => { setError(''); setEditing(true); }}>
-        <FolderPlus size={15} aria-hidden="true" /><span>New folder in <bdi>{parent.name}</bdi></span>
+      <button
+        type="button"
+        className="notes-new-folder"
+        disabled={disabled}
+        onClick={() => {
+          setError('');
+          setEditing(true);
+        }}
+      >
+        <FolderPlus size={15} aria-hidden="true" />
+        <span>
+          New folder in <bdi>{parent.name}</bdi>
+        </span>
       </button>
     );
   }
   return (
-    <form className="notes-new-folder-form" onSubmit={(event) => { event.preventDefault(); void create(); }}>
+    <form
+      className="notes-new-folder-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void create();
+      }}
+    >
       <FolderPlus size={15} aria-hidden="true" />
-      <input ref={inputRef} aria-label={`New folder name in ${parent.name}`} value={name} placeholder={`Folder name in ${parent.name}`}
-        maxLength={255} disabled={pending} aria-invalid={Boolean(error) || undefined}
-        onChange={(event) => { setName(event.currentTarget.value); setError(''); }}
+      <input
+        ref={inputRef}
+        aria-label={`New folder name in ${parent.name}`}
+        value={name}
+        placeholder={`Folder name in ${parent.name}`}
+        maxLength={255}
+        disabled={pending}
+        aria-invalid={Boolean(error) || undefined}
+        onChange={(event) => {
+          setName(event.currentTarget.value);
+          setError('');
+        }}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
             // Leave the field, not the dialog.
@@ -595,8 +789,13 @@ function MoveNewFolder({ userID, parent, disabled, onCreated }: {
             setEditing(false);
             setName('');
           }
-        }} />
-      {error && <p className="notes-new-folder-error" role="alert">{error}</p>}
+        }}
+      />
+      {error && (
+        <p className="notes-new-folder-error" role="alert">
+          {error}
+        </p>
+      )}
     </form>
   );
 }

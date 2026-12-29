@@ -92,7 +92,11 @@ export interface DatePickerProps {
 }
 
 /** Formats a civil YYYY-MM-DD date for the DatePicker trigger according to `dateFormat`. */
-export function formatDatePickerValue(value: string, dateFormat: DateFormat, locale?: string): string {
+export function formatDatePickerValue(
+  value: string,
+  dateFormat: DateFormat,
+  locale?: string,
+): string {
   if (!isValidCivilDate(value)) return '';
   return formatMediumDate(value, { dateFormat, locale });
 }
@@ -136,7 +140,9 @@ export function canClearDatePicker(input: {
   disabled?: boolean;
   readOnly?: boolean;
 }): boolean {
-  return Boolean(input.allowClear && isValidCivilDate(input.value) && !input.disabled && !input.readOnly);
+  return Boolean(
+    input.allowClear && isValidCivilDate(input.value) && !input.disabled && !input.readOnly,
+  );
 }
 
 export interface DatePickerPanelProps {
@@ -222,11 +228,7 @@ export function DatePickerPanel({
         }}
       />
       {allowClear && selected && onClear && (
-        <button
-          type="button"
-          className="menu-item date-picker-popover-clear"
-          onClick={onClear}
-        >
+        <button type="button" className="menu-item date-picker-popover-clear" onClick={onClear}>
           Clear date
         </button>
       )}
@@ -312,8 +314,10 @@ export function DatePicker({
     : placeholder;
 
   const hasError = Boolean(invalid || error);
-  const mergedDescribedBy = [describedBy, error ? errorId : undefined].filter(Boolean).join(' ') || undefined;
-  const resolvedPopoverLabel = popoverLabel ?? (label ? `Choose ${label.toLowerCase()}` : 'Choose date');
+  const mergedDescribedBy =
+    [describedBy, error ? errorId : undefined].filter(Boolean).join(' ') || undefined;
+  const resolvedPopoverLabel =
+    popoverLabel ?? (label ? `Choose ${label.toLowerCase()}` : 'Choose date');
   const resolvedClearLabel = clearLabel ?? (label ? `Clear ${label.toLowerCase()}` : 'Clear date');
   const canClear = canClearDatePicker({ value: selected, allowClear, disabled, readOnly });
   const computedLabelledBy = labelledBy ? `${labelledBy} ${valueId}` : undefined;
@@ -371,15 +375,14 @@ export function DatePicker({
       }}
     >
       <Calendar size={14} className="date-picker-icon" aria-hidden="true" />
-      <span id={valueId} className="date-picker-value">{display}</span>
+      <span id={valueId} className="date-picker-value">
+        {display}
+      </span>
     </button>
   );
 
   return (
-    <div
-      className={'date-picker' + (className ? ' ' + className : '')}
-      data-size={size}
-    >
+    <div className={'date-picker' + (className ? ' ' + className : '')} data-size={size}>
       <div ref={controlRef} className="date-picker-control">
         <Popover
           label={resolvedPopoverLabel}

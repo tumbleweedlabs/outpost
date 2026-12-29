@@ -85,7 +85,10 @@ describe('buildMovePickerOptions', () => {
       'mfl_work',
     ]);
     // Archive and Trash remain in Other folders; Inbox, Sent, Drafts, Snoozed are excluded.
-    expect(otherOpts.map((o) => o.kind === 'folder' && o.folder.id)).toEqual(['mfl_archive', 'mfl_trash']);
+    expect(otherOpts.map((o) => o.kind === 'folder' && o.folder.id)).toEqual([
+      'mfl_archive',
+      'mfl_trash',
+    ]);
     expect(options[options.length - 1]).toEqual({ kind: 'new', key: 'new' });
   });
 
@@ -100,7 +103,13 @@ describe('buildMovePickerOptions', () => {
     });
 
     const folderKeys = options.filter((o) => o.kind === 'folder').map((o) => o.key);
-    expect(folderKeys).toEqual(['mfl_receipts', 'mfl_clients', 'mfl_archive', 'mfl_projects', 'mfl_travel']);
+    expect(folderKeys).toEqual([
+      'mfl_receipts',
+      'mfl_clients',
+      'mfl_archive',
+      'mfl_projects',
+      'mfl_travel',
+    ]);
   });
 });
 
@@ -124,8 +133,12 @@ describe('resolveMovePickerActiveIndex', () => {
   });
 
   it('auto-highlights index 0 (top suggestion) for V -> Enter when the user has not interacted yet', () => {
-    expect(beforeSuggestions[resolveMovePickerActiveIndex(beforeSuggestions, false, null)]?.key).toBe('mfl_bills');
-    expect(afterSuggestions[resolveMovePickerActiveIndex(afterSuggestions, false, null)]?.key).toBe('mfl_receipts');
+    expect(
+      beforeSuggestions[resolveMovePickerActiveIndex(beforeSuggestions, false, null)]?.key,
+    ).toBe('mfl_bills');
+    expect(afterSuggestions[resolveMovePickerActiveIndex(afterSuggestions, false, null)]?.key).toBe(
+      'mfl_receipts',
+    );
   });
 
   it('preserves the user highlight when late-arriving suggestions insert rows above it after keyboard navigation', () => {

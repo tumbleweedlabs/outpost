@@ -130,12 +130,19 @@ export function timePresets(now: Date, zone: string): TimePreset[] {
   const laterDay = addDays(later, 0);
   let laterToday: Date | null = null;
   if (later.day === today.day && later.hour + roundUp <= LATER_TODAY_LAST_HOUR) {
-    laterToday = zonedInstant(laterDay.year, laterDay.month, laterDay.day, later.hour + roundUp, 0, zone);
+    laterToday = zonedInstant(
+      laterDay.year,
+      laterDay.month,
+      laterDay.day,
+      later.hour + roundUp,
+      0,
+      zone,
+    );
   }
 
   const tomorrow = addDays(today, 1);
   // Days until the next Monday: 1 to 7, so on a Monday it is the Monday after.
-  const toMonday = ((8 - today.weekday) % 7) || 7;
+  const toMonday = (8 - today.weekday) % 7 || 7;
   const monday = addDays(today, toMonday);
 
   return [
@@ -204,7 +211,11 @@ export function userTimeZone(preference: string | undefined): string {
 }
 
 /** A future time for display, such as "Mon, Dec 7, 9:00 AM", in zone. */
-export function formatScheduledTime(instant: Date, zone?: string, prefs?: DateTimePrefsInput): string {
+export function formatScheduledTime(
+  instant: Date,
+  zone?: string,
+  prefs?: DateTimePrefsInput,
+): string {
   const effectivePrefs: DateTimePrefsInput = zone ? { ...prefs, timezone: zone } : (prefs ?? {});
   const datePart = formatWeekdayDate(instant, effectivePrefs, { weekday: 'short', month: 'short' });
   const timePart = formatTime(instant, effectivePrefs);

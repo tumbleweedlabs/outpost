@@ -32,9 +32,11 @@ export function ProfileSettings({ user: initial }: { user: User }) {
       // An older profile read must not overwrite the new name, and a reply that
       // lands after sign-out must not bring the profile back.
       await queryClient.cancelQueries({ queryKey: profileQuery.queryKey });
-      queryClient.setQueryData(profileQuery.queryKey, (current) => current && current.id === updated.id
-        ? { ...current, display_name: updated.display_name, updated_at: updated.updated_at }
-        : current);
+      queryClient.setQueryData(profileQuery.queryKey, (current) =>
+        current && current.id === updated.id
+          ? { ...current, display_name: updated.display_name, updated_at: updated.updated_at }
+          : current,
+      );
       setEditing(false);
       showToast({ message: 'Display name saved' });
       if (refocus.current) requestAnimationFrame(() => editButton.current?.focus());
@@ -61,7 +63,10 @@ export function ProfileSettings({ user: initial }: { user: User }) {
   function commit(viaEnter: boolean) {
     if (save.isPending) return;
     const name = draft.trim();
-    if (!name || name === user.display_name) { cancel(viaEnter); return; }
+    if (!name || name === user.display_name) {
+      cancel(viaEnter);
+      return;
+    }
     refocus.current = viaEnter;
     save.mutate(name);
   }
@@ -72,7 +77,11 @@ export function ProfileSettings({ user: initial }: { user: User }) {
   }
 
   return (
-    <section className="settings-group profile-settings" aria-labelledby="profile-title" data-testid="profile-settings">
+    <section
+      className="settings-group profile-settings"
+      aria-labelledby="profile-title"
+      data-testid="profile-settings"
+    >
       <h2 id="profile-title">Profile</h2>
       <div className="profile-card">
         <ProfilePhoto user={user} />
@@ -81,34 +90,66 @@ export function ProfileSettings({ user: initial }: { user: User }) {
             <span className="profile-label">Display name</span>
             {editing ? (
               <form className="profile-edit" onSubmit={submit}>
-                <input ref={draftInputRef} aria-label="Display name" value={draft} maxLength={128} autoComplete="name"
-                  enterKeyHint="done" readOnly={save.isPending}
-                  aria-invalid={save.error ? true : undefined} aria-describedby={save.error ? 'display-name-error' : 'display-name-hint'}
+                <input
+                  ref={draftInputRef}
+                  aria-label="Display name"
+                  value={draft}
+                  maxLength={128}
+                  autoComplete="name"
+                  enterKeyHint="done"
+                  readOnly={save.isPending}
+                  aria-invalid={save.error ? true : undefined}
+                  aria-describedby={save.error ? 'display-name-error' : 'display-name-hint'}
                   onChange={(event) => setDraft(event.currentTarget.value)}
-                  onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel(); } }}
-                  onBlur={() => { if (!cancelled.current) commit(false); }} />
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      cancel();
+                    }
+                  }}
+                  onBlur={() => {
+                    if (!cancelled.current) commit(false);
+                  }}
+                />
                 <small id="display-name-hint" className="muted profile-edit-hint">
                   {save.isPending ? 'Saving…' : 'Enter to save · Esc to cancel'}
                 </small>
-                {save.error && <p id="display-name-error" role="alert" className="inline-error">{save.error.message}</p>}
+                {save.error && (
+                  <p id="display-name-error" role="alert" className="inline-error">
+                    {save.error.message}
+                  </p>
+                )}
               </form>
             ) : (
               <span className="profile-value">
                 <span>{user.display_name}</span>
-                <button ref={editButton} type="button" className="secondary-button" onClick={start}
-                  aria-label="Change display name">
-                  <Pencil size={14} aria-hidden="true" />Edit
+                <button
+                  ref={editButton}
+                  type="button"
+                  className="secondary-button"
+                  onClick={start}
+                  aria-label="Change display name"
+                >
+                  <Pencil size={14} aria-hidden="true" />
+                  Edit
                 </button>
               </span>
             )}
           </div>
           <div className="profile-row">
             <span className="profile-label">Username</span>
-            <span className="profile-value"><span>{user.username}</span><small className="muted">Managed by your Admin</small></span>
+            <span className="profile-value">
+              <span>{user.username}</span>
+              <small className="muted">Managed by your Admin</small>
+            </span>
           </div>
           <div className="profile-row">
             <span className="profile-label">Email</span>
-            <span className="profile-value"><span>{user.email}</span><small className="muted">Managed by your Admin</small></span>
+            <span className="profile-value">
+              <span>{user.email}</span>
+              <small className="muted">Managed by your Admin</small>
+            </span>
           </div>
         </div>
       </div>

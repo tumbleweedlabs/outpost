@@ -219,7 +219,10 @@ function extractInlineRangeTokens(
     }
 
     if (part.name === 'Escape') {
-      pushTextToken(tokens, body.slice(position, part.from) + body.slice(part.from + 1, Math.min(part.to, to)));
+      pushTextToken(
+        tokens,
+        body.slice(position, part.from) + body.slice(part.from + 1, Math.min(part.to, to)),
+      );
       position = Math.min(part.to, to);
       return false;
     }
@@ -231,7 +234,10 @@ function extractInlineRangeTokens(
     }
 
     if (part.name === 'ObsidianWikilink') {
-      pushTextToken(tokens, body.slice(position, part.from) + wikilinkDisplayText(body.slice(part.from, part.to)));
+      pushTextToken(
+        tokens,
+        body.slice(position, part.from) + wikilinkDisplayText(body.slice(part.from, part.to)),
+      );
       position = Math.min(part.to, to);
       return false;
     }
@@ -254,7 +260,11 @@ function extractInlineRangeTokens(
   return tokens;
 }
 
-function extractInlineTokens(body: string, node: SyntaxNode, fromOffset = node.from): InlineTagToken[] {
+function extractInlineTokens(
+  body: string,
+  node: SyntaxNode,
+  fromOffset = node.from,
+): InlineTagToken[] {
   return normalizeInlineTokens(extractInlineRangeTokens(body, node, fromOffset, node.to));
 }
 
@@ -388,7 +398,11 @@ export function notePreviewTokens(markdown: string, title?: string): InlineTagTo
   let checkedLeadingTitle = false;
 
   for (let child = tree.topNode.firstChild; child; child = child.nextSibling) {
-    if (child.name === 'CommentBlock' || child.name === 'HorizontalRule' || child.name === 'LinkReference') {
+    if (
+      child.name === 'CommentBlock' ||
+      child.name === 'HorizontalRule' ||
+      child.name === 'LinkReference'
+    ) {
       continue;
     }
 

@@ -72,7 +72,9 @@ test('shows HTML mail sanitized in a sandboxed frame with inline images and remo
 }) => {
   await post(context, origin, '/auth/setup', admin);
   await fakeMail.deliverMessage({ subject: 'Trail newsletter', body: '', raw: newsletter() });
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
 
   const remoteRequests = await blockExternalRequests(context, origin);
 
@@ -88,15 +90,25 @@ test('shows HTML mail sanitized in a sandboxed frame with inline images and remo
 
   await page.goto('/mail');
   const readingPane = page.getByTestId('mail-reading-pane');
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Trail newsletter/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Trail newsletter/ })
+    .click();
 
   const frameElement = readingPane.getByTestId('mail-html-frame');
   await expect(frameElement).toBeVisible();
-  await expect(frameElement).toHaveAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');
+  await expect(frameElement).toHaveAttribute(
+    'sandbox',
+    'allow-same-origin allow-popups allow-popups-to-escape-sandbox',
+  );
   await expect(frameElement).toHaveAttribute('referrerpolicy', 'no-referrer');
   await expect(frameElement).toHaveAttribute('allow', '');
-  await expect(readingPane.getByTestId('mail-remote-blocked')).toContainText('Remote images blocked to protect your privacy.');
-  await expect(readingPane.getByTestId('mail-always-load-images')).toHaveText('Always load from this sender');
+  await expect(readingPane.getByTestId('mail-remote-blocked')).toContainText(
+    'Remote images blocked to protect your privacy.',
+  );
+  await expect(readingPane.getByTestId('mail-always-load-images')).toHaveText(
+    'Always load from this sender',
+  );
   await expect(readingPane.getByTestId('mail-always-load-images')).toHaveAttribute(
     'title',
     'Always load images from samira@studio.example',
@@ -104,7 +116,10 @@ test('shows HTML mail sanitized in a sandboxed frame with inline images and remo
   await expect(readingPane.getByTestId('mail-html-cutoff-notice')).toHaveCount(0);
 
   const frame = page.frameLocator('[data-testid=mail-html-frame]');
-  await expect(frame.getByRole('heading', { name: 'Trail news' })).toHaveCSS('color', 'rgb(10, 120, 60)');
+  await expect(frame.getByRole('heading', { name: 'Trail news' })).toHaveCSS(
+    'color',
+    'rgb(10, 120, 60)',
+  );
   await expect(frame.locator('#greeting')).toHaveText('Hello from the ridge.');
 
   // Nothing that could run script survives, and clicking does nothing.
@@ -115,16 +130,25 @@ test('shows HTML mail sanitized in a sandboxed frame with inline images and remo
   // The cid: logo arrives as a data: URL and really decodes.
   const logo = frame.getByRole('img', { name: 'Studio logo' });
   await expect(logo).toHaveAttribute('src', /^data:image\/png;base64,/);
-  await expect.poll(async () => {
-    try {
-      return await logo.evaluate((img: HTMLImageElement) => (img.complete ? img.naturalWidth : 0));
-    } catch (error) {
-      if (error instanceof Error && /Frame was detached|Execution context was destroyed|Cannot find context with specified id/i.test(error.message)) {
-        return 0;
+  await expect
+    .poll(async () => {
+      try {
+        return await logo.evaluate((img: HTMLImageElement) =>
+          img.complete ? img.naturalWidth : 0,
+        );
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          /Frame was detached|Execution context was destroyed|Cannot find context with specified id/i.test(
+            error.message,
+          )
+        ) {
+          return 0;
+        }
+        throw error;
       }
-      throw error;
-    }
-  }).toBe(3);
+    })
+    .toBe(3);
 
   // The tracking pixel's URL never reaches the document.
   await expect(frame.locator('img[src*="tracker.example"]')).toHaveCount(0);
@@ -267,7 +291,7 @@ function createSolidPNG(width: number, height: number): Buffer {
   const crcTable = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
     let c = n;
-    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
     crcTable[n] = c >>> 0;
   }
   const crc32 = (buf: Buffer) => {
@@ -300,7 +324,12 @@ function createSolidPNG(width: number, height: number): Buffer {
     }
   }
   const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+  return Buffer.concat([
+    sig,
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
 }
 
 async function expectSingleScrollAutoSizedHTML(
@@ -316,7 +345,10 @@ async function expectSingleScrollAutoSizedHTML(
   const readingPane = page.getByTestId('mail-reading-pane');
   const frameEl = readingPane.getByTestId('mail-html-frame').first();
   await expect(frameEl).toBeVisible();
-  await expect(readingPane.getByTestId('mail-html-stage').first()).toHaveAttribute('data-measured', 'true');
+  await expect(readingPane.getByTestId('mail-html-stage').first()).toHaveAttribute(
+    'data-measured',
+    'true',
+  );
   await expect(readingPane.getByTestId('mail-html-cutoff-notice')).toHaveCount(0);
 
   await expect
@@ -324,11 +356,15 @@ async function expectSingleScrollAutoSizedHTML(
       page.evaluate(() => {
         const doc = document.documentElement;
         const body = document.querySelector<HTMLElement>('.mail-reader-body');
-        const iframes = [...document.querySelectorAll<HTMLIFrameElement>('[data-testid="mail-html-frame"]')];
+        const iframes = [
+          ...document.querySelectorAll<HTMLIFrameElement>('[data-testid="mail-html-frame"]'),
+        ];
         const frameStats = iframes.map((iframe) => {
           const fdoc = iframe.contentDocument;
           const fdocEl = fdoc?.documentElement;
-          const overflowY = fdocEl ? fdocEl.scrollHeight - fdocEl.clientHeight : Number.POSITIVE_INFINITY;
+          const overflowY = fdocEl
+            ? fdocEl.scrollHeight - fdocEl.clientHeight
+            : Number.POSITIVE_INFINITY;
           const computedOverflowY = fdocEl ? getComputedStyle(fdocEl).overflowY : '';
           return {
             height: Math.round(iframe.getBoundingClientRect().height),
@@ -341,7 +377,8 @@ async function expectSingleScrollAutoSizedHTML(
           docOverflowX: doc.scrollWidth - doc.clientWidth,
           bodyOverflowX: body ? body.scrollWidth - body.clientWidth : Number.POSITIVE_INFINITY,
           bodyScrolls: Boolean(body && body.scrollHeight > body.clientHeight + 20),
-          allNoInnerScroll: frameStats.length > 0 && frameStats.every((s) => s.noInnerScroll && s.height >= 64),
+          allNoInnerScroll:
+            frameStats.length > 0 && frameStats.every((s) => s.noInnerScroll && s.height >= 64),
           frameStats,
         };
       }),
@@ -386,8 +423,12 @@ async function expectSingleScrollAutoSizedHTML(
       .poll(async () =>
         page.evaluate((sel) => {
           const body = document.querySelector<HTMLElement>('.mail-reader-body');
-          const stages = [...document.querySelectorAll<HTMLElement>('[data-testid="mail-html-stage"]')];
-          const iframes = [...document.querySelectorAll<HTMLIFrameElement>('[data-testid="mail-html-frame"]')];
+          const stages = [
+            ...document.querySelectorAll<HTMLElement>('[data-testid="mail-html-stage"]'),
+          ];
+          const iframes = [
+            ...document.querySelectorAll<HTMLIFrameElement>('[data-testid="mail-html-frame"]'),
+          ];
           if (!body || stages.length === 0 || iframes.length === 0) return { found: false };
           for (let i = 0; i < iframes.length; i++) {
             const iframe = iframes[i]!;
@@ -433,7 +474,10 @@ test('reclaims focus after HTML iframe link click so shortcuts work while keepin
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_layout: 'right_split' });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_layout: 'right_split',
+  });
 
   const messages = [
     { subject: 'Alpha HTML link', id: '<alpha-link@studio.example>', date: hoursAgo(1) },
@@ -459,7 +503,9 @@ test('reclaims focus after HTML iframe link click so shortcuts work while keepin
     });
   }
 
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
   await waitForSubjects(
     context,
     origin,
@@ -476,7 +522,10 @@ test('reclaims focus after HTML iframe link click so shortcuts work while keepin
   await listPane.getByRole('button', { name: /Alpha HTML link/ }).click();
   const frameEl = readingPane.getByTestId('mail-html-frame');
   await expect(frameEl).toBeVisible();
-  await expect(frameEl).toHaveAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');
+  await expect(frameEl).toHaveAttribute(
+    'sandbox',
+    'allow-same-origin allow-popups allow-popups-to-escape-sandbox',
+  );
   await expect(frameEl).toHaveAttribute('referrerpolicy', 'no-referrer');
   await expect(frameEl).toHaveAttribute('allow', '');
 
@@ -531,7 +580,9 @@ test('reclaims focus after HTML iframe link click so shortcuts work while keepin
   // Reading-pane list arrow guard stays intact: ArrowDown from the reading pane
   // container must not jump the message list selection.
   await page.keyboard.press('ArrowDown');
-  await expect(readingPane.getByRole('heading', { name: 'Alpha HTML link', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Alpha HTML link', exact: true }),
+  ).toBeVisible();
 
   // Single-key shortcuts work immediately without clicking back into the app.
   await page.keyboard.press('?');
@@ -542,10 +593,14 @@ test('reclaims focus after HTML iframe link click so shortcuts work while keepin
   await expect(shortcutGuide).toHaveCount(0);
 
   await page.keyboard.press('j');
-  await expect(readingPane.getByRole('heading', { name: 'Beta HTML link', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Beta HTML link', exact: true }),
+  ).toBeVisible();
 
   await page.keyboard.press('k');
-  await expect(readingPane.getByRole('heading', { name: 'Alpha HTML link', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Alpha HTML link', exact: true }),
+  ).toBeVisible();
 
   // Link click -> return via window focus -> `e` archives immediately.
   await expect(frame.getByRole('link', { name: 'Open trail link' })).toBeVisible();
@@ -555,7 +610,9 @@ test('reclaims focus after HTML iframe link click so shortcuts work while keepin
   await expect(listPane.getByRole('button', { name: /Alpha HTML link/ })).toHaveCount(0);
 
   // Link click -> return via visibilitychange -> `#` trashes immediately.
-  await expect(readingPane.getByRole('heading', { name: 'Beta HTML link', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Beta HTML link', exact: true }),
+  ).toBeVisible();
   await expect(frame.getByRole('link', { name: 'Open trail link' })).toBeVisible();
   await clickFrameLinkAndReturn('visibilitychange');
   await page.keyboard.press('#');
@@ -563,7 +620,9 @@ test('reclaims focus after HTML iframe link click so shortcuts work while keepin
   await expect(listPane.getByRole('button', { name: /Beta HTML link/ })).toHaveCount(0);
 
   // Link click -> return via window focus -> `Delete` trashes immediately.
-  await expect(readingPane.getByRole('heading', { name: 'Gamma HTML link', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Gamma HTML link', exact: true }),
+  ).toBeVisible();
   await expect(frame.getByRole('link', { name: 'Open trail link' })).toBeVisible();
   await clickFrameLinkAndReturn('focus');
   await page.keyboard.press('Delete');
@@ -571,7 +630,9 @@ test('reclaims focus after HTML iframe link click so shortcuts work while keepin
   await expect(listPane.getByRole('button', { name: /Gamma HTML link/ })).toHaveCount(0);
 
   // Link click -> return via visibilitychange -> `Backspace` trashes immediately.
-  await expect(readingPane.getByRole('heading', { name: 'Delta HTML link', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Delta HTML link', exact: true }),
+  ).toBeVisible();
   await expect(frame.getByRole('link', { name: 'Open trail link' })).toBeVisible();
   await clickFrameLinkAndReturn('visibilitychange');
   await page.keyboard.press('Backspace');
@@ -632,13 +693,21 @@ test('scrolls front matter out of view with single reading-pane scroll across la
     }),
   });
 
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
-  await waitForSubjects(context, origin, account.id, ['Long Q2 HTML Newsletter', 'HTML With Attachments']);
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
+  await waitForSubjects(context, origin, account.id, [
+    'Long Q2 HTML Newsletter',
+    'HTML With Attachments',
+  ]);
 
   // Desktop right_split (1440x900) with Master Key and compact 1-line remote-images notice.
   await openMailWithConfig(page, context, origin, { viewport: { width: 1440, height: 900 } });
   await expect(page.getByTestId('master-key-notice')).toBeVisible();
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Long Q2 HTML Newsletter/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Long Q2 HTML Newsletter/ })
+    .click();
   await expect(page.getByTestId('mail-remote-notice')).toBeVisible();
   await expectSingleScrollAutoSizedHTML(page, { lastLineSelector: '#single-last-line' });
 
@@ -647,7 +716,9 @@ test('scrolls front matter out of view with single reading-pane scroll across la
     const notice = document.querySelector<HTMLElement>('[data-testid="mail-remote-notice"]');
     const status = document.querySelector<HTMLElement>('[data-testid="mail-remote-blocked"]');
     const loadBtn = document.querySelector<HTMLElement>('[data-testid="mail-load-images"]');
-    const alwaysBtn = document.querySelector<HTMLElement>('[data-testid="mail-always-load-images"]');
+    const alwaysBtn = document.querySelector<HTMLElement>(
+      '[data-testid="mail-always-load-images"]',
+    );
     if (!notice || !status || !loadBtn || !alwaysBtn) return false;
     const ys = [status, loadBtn, alwaysBtn].map((el) => {
       const r = el.getBoundingClientRect();
@@ -666,21 +737,30 @@ test('scrolls front matter out of view with single reading-pane scroll across la
     viewport: { width: 1440, height: 900 },
     preferences: { mail_layout: 'bottom_split' },
   });
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Long Q2 HTML Newsletter/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Long Q2 HTML Newsletter/ })
+    .click();
   await expectSingleScrollAutoSizedHTML(page, { lastLineSelector: '#single-last-line' });
 
   // Desktop full pane (`list` layout, 1440x900).
   await openMailWithConfig(page, context, origin, {
     preferences: { mail_layout: 'list' },
   });
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Long Q2 HTML Newsletter/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Long Q2 HTML Newsletter/ })
+    .click();
   await expectSingleScrollAutoSizedHTML(page, { lastLineSelector: '#single-last-line' });
 
   // Flat single-message view (`mail_conversation_grouping: false`, desktop right_split).
   await openMailWithConfig(page, context, origin, {
     preferences: { mail_layout: 'right_split', mail_conversation_grouping: false },
   });
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Long Q2 HTML Newsletter/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Long Q2 HTML Newsletter/ })
+    .click();
   await expectSingleScrollAutoSizedHTML(page, { lastLineSelector: '#single-last-line' });
 
   // Phone 390x844 (flat single-message view: back row and bottom bar stay pinned while front matter scrolls).
@@ -688,19 +768,28 @@ test('scrolls front matter out of view with single reading-pane scroll across la
     viewport: { width: 390, height: 844 },
   });
   await expect(page.getByTestId('master-key-notice')).toBeVisible();
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Long Q2 HTML Newsletter/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Long Q2 HTML Newsletter/ })
+    .click();
   await expect(page.getByTestId('mail-remote-notice')).toBeVisible();
   await expect(page.getByTestId('mail-load-images')).toBeVisible();
   await expect(page.getByTestId('mail-always-load-images')).toBeVisible();
   await expectSingleScrollAutoSizedHTML(page, { lastLineSelector: '#single-last-line' });
-  const phoneBarBox = (await page.getByTestId('mail-reading-pane').getByTestId('mail-thread-bar').boundingBox())!;
+  const phoneBarBox = (await page
+    .getByTestId('mail-reading-pane')
+    .getByTestId('mail-thread-bar')
+    .boundingBox())!;
   expect(phoneBarBox.y + phoneBarBox.height).toBeLessThanOrEqual(845);
 
   // Phone 390x844 (1-message conversation view with Master Key + remote-images banners).
   await openMailWithConfig(page, context, origin, {
     preferences: { mail_conversation_grouping: true },
   });
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Long Q2 HTML Newsletter/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Long Q2 HTML Newsletter/ })
+    .click();
   await expect(page.getByTestId('mail-remote-notice')).toBeVisible();
   await expectSingleScrollAutoSizedHTML(page, { lastLineSelector: '#single-last-line' });
 
@@ -715,7 +804,10 @@ test('scrolls front matter out of view with single reading-pane scroll across la
       viewport,
       preferences: { mail_layout: 'list', mail_conversation_grouping: true },
     });
-    await page.getByTestId('mail-list-pane').getByRole('button', { name: /HTML With Attachments/ }).click();
+    await page
+      .getByTestId('mail-list-pane')
+      .getByRole('button', { name: /HTML With Attachments/ })
+      .click();
     await expect(page.getByTestId('mail-attachments')).toBeVisible();
     await expectSingleScrollAutoSizedHTML(page, { lastLineSelector: '#attached-last-line' });
   }
@@ -783,8 +875,13 @@ test('auto-sizes multi-message HTML conversations with zero nested scrollbars an
     });
   }
 
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
-  await waitForSubjects(context, origin, account.id, ['HTML Thread Bounds', 'Re: HTML Thread Bounds']);
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
+  await waitForSubjects(context, origin, account.id, [
+    'HTML Thread Bounds',
+    'Re: HTML Thread Bounds',
+  ]);
 
   async function expectMultiConversationSingleScroll() {
     const readingPane = page.getByTestId('mail-reading-pane');
@@ -798,7 +895,10 @@ test('auto-sizes multi-message HTML conversations with zero nested scrollbars an
 
   // Desktop right_split (1440x900) + individual expand/collapse and Collapse all / Expand all checks.
   await openMailWithConfig(page, context, origin, { viewport: { width: 1440, height: 900 } });
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /HTML Thread Bounds/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /HTML Thread Bounds/ })
+    .click();
   await expectMultiConversationSingleScroll();
 
   const readingPane = page.getByTestId('mail-reading-pane');
@@ -830,7 +930,10 @@ test('auto-sizes multi-message HTML conversations with zero nested scrollbars an
     viewport: { width: 1280, height: 800 },
     preferences: { mail_layout: 'bottom_split' },
   });
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /HTML Thread Bounds/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /HTML Thread Bounds/ })
+    .click();
   await expectMultiConversationSingleScroll();
 
   // Desktop full pane (`list`, 1440x900).
@@ -838,14 +941,20 @@ test('auto-sizes multi-message HTML conversations with zero nested scrollbars an
     viewport: { width: 1440, height: 900 },
     preferences: { mail_layout: 'list' },
   });
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /HTML Thread Bounds/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /HTML Thread Bounds/ })
+    .click();
   await expectMultiConversationSingleScroll();
 
   // Phone 390x844.
   await openMailWithConfig(page, context, origin, {
     viewport: { width: 390, height: 844 },
   });
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /HTML Thread Bounds/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /HTML Thread Bounds/ })
+    .click();
   await expectMultiConversationSingleScroll();
 });
 
@@ -937,8 +1046,7 @@ test('handles real-world HTML email corpus (long, slow/lazy images, wide tables,
       subject: 'Corpus 4: Short Two-Line Mail',
       id: '<corpus-short@studio.example>',
       date: hoursAgo(4),
-      htmlBody:
-        '<p>Thanks, looks great!</p><p id="corpus-short-end">— Maya</p>',
+      htmlBody: '<p>Thanks, looks great!</p><p id="corpus-short-end">— Maya</p>',
       attachmentNames: ['receipt.txt'],
     },
     {
@@ -966,7 +1074,9 @@ test('handles real-world HTML email corpus (long, slow/lazy images, wide tables,
     });
   }
 
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
   await waitForSubjects(
     context,
     origin,
@@ -992,7 +1102,10 @@ test('handles real-world HTML email corpus (long, slow/lazy images, wide tables,
           await backBtn.click();
         }
       }
-      await page.getByTestId('mail-list-pane').getByRole('button', { name: new RegExp(subject) }).click();
+      await page
+        .getByTestId('mail-list-pane')
+        .getByRole('button', { name: new RegExp(subject) })
+        .click();
     };
 
     // 1. Long newsletter: last line reachable by single scroll, zero nested scrollbar, zero cutoff.
@@ -1022,9 +1135,17 @@ test('handles real-world HTML email corpus (long, slow/lazy images, wide tables,
     const slowFrame = page.frameLocator('[data-testid=mail-html-frame]');
     const safeNaturalHeight = async (index: number) => {
       try {
-        return await slowFrame.locator('img').nth(index).evaluate((img: HTMLImageElement) => (img.complete ? img.naturalHeight : 0));
+        return await slowFrame
+          .locator('img')
+          .nth(index)
+          .evaluate((img: HTMLImageElement) => (img.complete ? img.naturalHeight : 0));
       } catch (error) {
-        if (error instanceof Error && /Frame was detached|Execution context was destroyed|Cannot find context with specified id/i.test(error.message)) {
+        if (
+          error instanceof Error &&
+          /Frame was detached|Execution context was destroyed|Cannot find context with specified id/i.test(
+            error.message,
+          )
+        ) {
           return 0;
         }
         throw error;
@@ -1069,9 +1190,13 @@ test('handles real-world HTML email corpus (long, slow/lazy images, wide tables,
     //     back button and bottom action bar stay strictly at 1x.
     if (isPhone) {
       const chromeBefore = await page.evaluate(() => {
-        const back = document.querySelector<HTMLElement>('.mail-back-button')?.getBoundingClientRect();
+        const back = document
+          .querySelector<HTMLElement>('.mail-back-button')
+          ?.getBoundingClientRect();
         const bar = document.querySelector<HTMLElement>('.mail-phone-bar')?.getBoundingClientRect();
-        const stage = document.querySelector<HTMLElement>('[data-testid="mail-html-stage"]')?.getBoundingClientRect();
+        const stage = document
+          .querySelector<HTMLElement>('[data-testid="mail-html-stage"]')
+          ?.getBoundingClientRect();
         return {
           backHeight: back ? Math.round(back.height) : 0,
           barHeight: bar ? Math.round(bar.height) : 0,
@@ -1131,7 +1256,9 @@ test('handles real-world HTML email corpus (long, slow/lazy images, wide tables,
       const zoomedMetrics = await page.evaluate(() => {
         const doc = document.documentElement;
         const stage = document.querySelector<HTMLElement>('[data-testid="mail-html-stage"]');
-        const back = document.querySelector<HTMLElement>('.mail-back-button')?.getBoundingClientRect();
+        const back = document
+          .querySelector<HTMLElement>('.mail-back-button')
+          ?.getBoundingClientRect();
         const bar = document.querySelector<HTMLElement>('.mail-phone-bar')?.getBoundingClientRect();
         return {
           zoom: Number.parseFloat(stage?.dataset.zoom || '1'),
@@ -1151,7 +1278,10 @@ test('handles real-world HTML email corpus (long, slow/lazy images, wide tables,
 
       await readingPane.getByTestId('mail-html-zoom-reset').click();
       await expect(readingPane.getByTestId('mail-html-zoom-reset')).toHaveCount(0);
-      await expect(readingPane.getByTestId('mail-html-stage')).toHaveAttribute('data-zoom', '1.0000');
+      await expect(readingPane.getByTestId('mail-html-stage')).toHaveAttribute(
+        'data-zoom',
+        '1.0000',
+      );
     }
 
     // 4. Short two-line email: hugs measured content height, attachments sit right underneath.
@@ -1184,7 +1314,10 @@ test('handles real-world HTML email corpus (long, slow/lazy images, wide tables,
     viewport: { width: 1280, height: 800 },
     preferences: { mail_layout: 'right_split', mail_conversation_grouping: true },
   });
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Corpus 5: Viewport Height Loop Fallback/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Corpus 5: Viewport Height Loop Fallback/ })
+    .click();
   const readingPane = page.getByTestId('mail-reading-pane');
   const cutoffNotice = readingPane.getByTestId('mail-html-cutoff-notice');
   await expect(cutoffNotice).toBeVisible();

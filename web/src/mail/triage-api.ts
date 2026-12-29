@@ -1,4 +1,9 @@
-import { useMutation, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
+import {
+  useMutation,
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+} from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -15,7 +20,15 @@ import {
 export type MailMessageAction = components['schemas']['MailMessageActionRequest']['action'];
 
 /** Actions that take the messages out of the folder the User is looking at. */
-export const movingActions: ReadonlySet<MailMessageAction> = new Set(['archive', 'trash', 'delete', 'spam', 'not_spam', 'move_to_inbox', 'move']);
+export const movingActions: ReadonlySet<MailMessageAction> = new Set([
+  'archive',
+  'trash',
+  'delete',
+  'spam',
+  'not_spam',
+  'move_to_inbox',
+  'move',
+]);
 
 /** Undoable moving actions that run optimistically through the background FIFO queue. */
 export type QueuedMoveAction = 'archive' | 'trash' | 'spam' | 'not_spam' | 'move_to_inbox' | 'move';
@@ -63,7 +76,10 @@ function stripGoneRowsFromCachedData(
   if ('pages' in data && Array.isArray(data.pages)) {
     return {
       ...data,
-      pages: data.pages.map((p) => ({ ...p, items: (p.items ?? []).filter((it) => !gone.has(it.id)) })),
+      pages: data.pages.map((p) => ({
+        ...p,
+        items: (p.items ?? []).filter((it) => !gone.has(it.id)),
+      })),
     };
   }
   if ('items' in data && Array.isArray(data.items)) {
@@ -156,7 +172,9 @@ export async function cancelMailListQueries(queryClient: QueryClient, userID: st
 /** Invalidates mail lists, details, search, views, and folder counts after triage actions settle. */
 export async function invalidateMailTriageQueries(queryClient: QueryClient, userID: string) {
   const hasPOP3Account =
-    queryClient.getQueryData<MailAccount[]>(mailAccountsKey(userID))?.some((a) => a.protocol === 'pop3') ?? false;
+    queryClient
+      .getQueryData<MailAccount[]>(mailAccountsKey(userID))
+      ?.some((a) => a.protocol === 'pop3') ?? false;
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversations'] }),
     queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversation'] }),
@@ -165,7 +183,9 @@ export async function invalidateMailTriageQueries(queryClient: QueryClient, user
     queryClient.invalidateQueries({ queryKey: ['mail', userID, 'search'] }),
     queryClient.invalidateQueries({ queryKey: mailViewsPrefixKey(userID) }),
     queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) }),
-    ...(hasPOP3Account ? [queryClient.invalidateQueries({ queryKey: mailAccountsKey(userID) })] : []),
+    ...(hasPOP3Account
+      ? [queryClient.invalidateQueries({ queryKey: mailAccountsKey(userID) })]
+      : []),
   ]);
 }
 

@@ -27,7 +27,14 @@ describe('SharedMarkdown public Share Link safety', () => {
     expect(html).not.toContain('<a ');
     expect(html).not.toContain('href=');
     expect(html).not.toContain('outpost-item://');
-    for (const label of ['Dana Vance', 'Q4 Roadmap', 'Budget Task', 'Weekly Sync', 'Deck.pdf', 'Launch Plan']) {
+    for (const label of [
+      'Dana Vance',
+      'Q4 Roadmap',
+      'Budget Task',
+      'Weekly Sync',
+      'Deck.pdf',
+      'Launch Plan',
+    ]) {
       expect(html).toContain(`<span class="share-note-reference">${label}</span>`);
     }
   });
@@ -37,7 +44,14 @@ describe('SharedMarkdown public Share Link safety', () => {
     expect(html).not.toContain('<a ');
     expect(html).not.toContain('href=');
     expect(html).not.toContain('outpost-item://');
-    for (const label of ['Dana Vance', 'Q4 Roadmap', 'Budget Task', 'Weekly Sync', 'Deck.pdf', 'Launch Plan']) {
+    for (const label of [
+      'Dana Vance',
+      'Q4 Roadmap',
+      'Budget Task',
+      'Weekly Sync',
+      'Deck.pdf',
+      'Launch Plan',
+    ]) {
       expect(html).toContain(`<span class="share-note-reference">${label}</span>`);
     }
   });

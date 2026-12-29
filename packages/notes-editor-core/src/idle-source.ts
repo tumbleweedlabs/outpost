@@ -20,7 +20,10 @@ export function idleSourceDecorations(
   function create(state: EditorState, candidates = collect(state)) {
     return {
       candidates,
-      visible: Decoration.set(candidates.filter(({ from, to }) => !selectionTouches(state, from, to)), true),
+      visible: Decoration.set(
+        candidates.filter(({ from, to }) => !selectionTouches(state, from, to)),
+        true,
+      ),
     };
   }
 
@@ -28,7 +31,11 @@ export function idleSourceDecorations(
     create: (state) => create(state),
     update(value, transaction) {
       const { startState, state } = transaction;
-      if (transaction.docChanged || syntaxTree(startState) !== syntaxTree(state) || contextChanged?.(startState, state)) {
+      if (
+        transaction.docChanged ||
+        syntaxTree(startState) !== syntaxTree(state) ||
+        contextChanged?.(startState, state)
+      ) {
         return create(state);
       }
       if (!startState.selection.eq(state.selection)) return create(state, value.candidates);

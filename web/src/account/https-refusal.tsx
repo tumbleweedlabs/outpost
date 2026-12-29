@@ -4,7 +4,9 @@ import { validateNext } from '../routing/next';
 import { Standalone } from './standalone';
 import './https-refusal.css';
 
-export type SignInRefusedReason = NonNullable<components['schemas']['MetaResponseBody']['sign_in_refused_reason']>;
+export type SignInRefusedReason = NonNullable<
+  components['schemas']['MetaResponseBody']['sign_in_refused_reason']
+>;
 
 export type RefusalContext = 'account' | 'share';
 
@@ -42,15 +44,17 @@ export function buildHTTPSRedirectURL(
   try {
     const base = new URL(canonicalBase);
     const basePath = base.pathname.replace(/\/+$/u, '');
-    const rawRelative = currentLocation.pathname + (currentLocation.search ?? '') + (currentLocation.hash ?? '');
+    const rawRelative =
+      currentLocation.pathname + (currentLocation.search ?? '') + (currentLocation.hash ?? '');
     const safeRelative = validateNext(rawRelative);
 
     let combined = safeRelative;
     if (basePath) {
-      const alreadyPrefixed = safeRelative === basePath
-        || safeRelative.startsWith(basePath + '/')
-        || safeRelative.startsWith(basePath + '?')
-        || safeRelative.startsWith(basePath + '#');
+      const alreadyPrefixed =
+        safeRelative === basePath ||
+        safeRelative.startsWith(basePath + '/') ||
+        safeRelative.startsWith(basePath + '?') ||
+        safeRelative.startsWith(basePath + '#');
       if (safeRelative === '/') {
         combined = basePath + '/';
       } else if (!alreadyPrefixed) {
@@ -59,7 +63,12 @@ export function buildHTTPSRedirectURL(
     }
 
     const target = new URL(combined, base.origin);
-    if (target.protocol !== 'https:' || target.origin !== base.origin || target.username || target.password) {
+    if (
+      target.protocol !== 'https:' ||
+      target.origin !== base.origin ||
+      target.username ||
+      target.password
+    ) {
       return canonicalBase + '/';
     }
     return target.href;
@@ -83,9 +92,15 @@ export function HTTPSRefusalScreen({
 
   if (reason === 'https_required') {
     const canonicalBase = normalizeHTTPSBaseURL(httpsURL);
-    const loc = currentLocation ?? (typeof window !== 'undefined'
-      ? { pathname: window.location.pathname, search: window.location.search, hash: window.location.hash }
-      : { pathname: '/' });
+    const loc =
+      currentLocation ??
+      (typeof window !== 'undefined'
+        ? {
+            pathname: window.location.pathname,
+            search: window.location.search,
+            hash: window.location.hash,
+          }
+        : { pathname: '/' });
     const redirectURL = buildHTTPSRedirectURL(httpsURL, loc);
     const title = isShare ? 'This Share Link requires HTTPS' : 'HTTPS is required to sign in';
     return (
@@ -147,8 +162,9 @@ export function HTTPSRefusalScreen({
           <div className="https-refusal-callout" data-testid="https-refusal-fix">
             <span className="https-refusal-callout-label">How an Admin fixes this</span>
             <p>
-              Add your reverse proxy&rsquo;s IP address or CIDR range to <code>OUTPOST_TRUSTED_PROXIES</code> (and
-              forward <code>X-Forwarded-Proto: https</code>), then restart Outpost.
+              Add your reverse proxy&rsquo;s IP address or CIDR range to{' '}
+              <code>OUTPOST_TRUSTED_PROXIES</code> (and forward{' '}
+              <code>X-Forwarded-Proto: https</code>), then restart Outpost.
             </p>
           </div>
         </div>
@@ -171,8 +187,9 @@ export function HTTPSRefusalScreen({
         <div className="https-refusal-callout" data-testid="https-refusal-fix">
           <span className="https-refusal-callout-label">How an Admin fixes this</span>
           <p>
-            Set <code>OUTPOST_PUBLIC_URL</code> to an <code>https://</code> address (behind a TLS reverse proxy with{' '}
-            <code>OUTPOST_TRUSTED_PROXIES</code>, or using direct TLS), then restart Outpost.
+            Set <code>OUTPOST_PUBLIC_URL</code> to an <code>https://</code> address (behind a TLS
+            reverse proxy with <code>OUTPOST_TRUSTED_PROXIES</code>, or using direct TLS), then
+            restart Outpost.
           </p>
         </div>
       </div>

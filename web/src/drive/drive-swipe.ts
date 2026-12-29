@@ -70,27 +70,32 @@ export function buildDriveRowSwipeActions<T extends Item>({
           ariaLabel: `${item.starred ? 'Unstar' : 'Star'} ${item.name}`,
           tone: item.starred ? 'neutral' : 'warn',
           kind: view === 'starred' && item.starred ? 'removing' : 'in-place',
-          icon: createElement(item.starred ? StarOff : Star, { size: 16, strokeWidth: 1.75, 'aria-hidden': true }),
+          icon: createElement(item.starred ? StarOff : Star, {
+            size: 16,
+            strokeWidth: 1.75,
+            'aria-hidden': true,
+          }),
           testID: `drive-swipe-star-${item.id}`,
           onPress: () => onToggleStar(item),
         },
       ]
     : [];
 
-  const leftActions: SwipeableRowAction[] = canDelete && onTrash
-    ? [
-        {
-          key: 'trash',
-          label: 'Trash',
-          ariaLabel: `Move ${item.name} to Trash`,
-          tone: 'danger',
-          kind: 'removing',
-          icon: createElement(Trash2, { size: 16, strokeWidth: 1.75, 'aria-hidden': true }),
-          testID: `drive-swipe-trash-${item.id}`,
-          onPress: () => onTrash(item),
-        },
-      ]
-    : [];
+  const leftActions: SwipeableRowAction[] =
+    canDelete && onTrash
+      ? [
+          {
+            key: 'trash',
+            label: 'Trash',
+            ariaLabel: `Move ${item.name} to Trash`,
+            tone: 'danger',
+            kind: 'removing',
+            icon: createElement(Trash2, { size: 16, strokeWidth: 1.75, 'aria-hidden': true }),
+            testID: `drive-swipe-trash-${item.id}`,
+            onPress: () => onTrash(item),
+          },
+        ]
+      : [];
 
   return {
     enabled: leftActions.length > 0 || rightActions.length > 0,

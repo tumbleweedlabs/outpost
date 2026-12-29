@@ -17,12 +17,18 @@ export {
   type EventGuestSummary,
 } from './event-guests';
 
-type ContactHit = Pick<components['schemas']['ContactSearchHit'], 'id' | 'address_book' | 'emails' | 'name_highlight' | 'photo_url'> & {
+type ContactHit = Pick<
+  components['schemas']['ContactSearchHit'],
+  'id' | 'address_book' | 'emails' | 'name_highlight' | 'photo_url'
+> & {
   organization?: string;
 };
 
 function normalizeForMatch(value: string): string {
-  return value.normalize('NFKD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+  return value
+    .normalize('NFKD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase();
 }
 
 // filterMatchingAttendeeHits narrows carried-over Contact hits against the
@@ -63,7 +69,10 @@ export type AttendeeOption = {
 const addressPattern = /^[^\s@,;<>"]+@[^\s@,;<>"]+$/;
 
 export function splitAddresses(text: string) {
-  return text.split(/[,;\n]/).map((part) => part.trim()).filter(Boolean);
+  return text
+    .split(/[,;\n]/)
+    .map((part) => part.trim())
+    .filter(Boolean);
 }
 
 export type ReadOnlyGuestList =
@@ -163,7 +172,11 @@ export function filterExternalAttendees(
   return addresses.filter((email) => !selfKeys.has(selfAttendeeKey(email)));
 }
 
-export function addAttendees(chosen: string[], emails: string[], excludedSelf: readonly string[] = []) {
+export function addAttendees(
+  chosen: string[],
+  emails: string[],
+  excludedSelf: readonly string[] = [],
+) {
   const next = [...chosen];
   const seen = new Set(chosen.map(attendeeKey));
   const excludedKeys = new Set(excludedSelf.map(selfAttendeeKey).filter(Boolean));
@@ -189,9 +202,9 @@ export function attendeeOptions(
   const excludedKeys = new Set(excludedSelf.map(selfAttendeeKey).filter(Boolean));
   const options: AttendeeOption[] = [];
   if (
-    addressPattern.test(typed)
-    && !seen.has(attendeeKey(typed))
-    && !excludedKeys.has(selfAttendeeKey(typed))
+    addressPattern.test(typed) &&
+    !seen.has(attendeeKey(typed)) &&
+    !excludedKeys.has(selfAttendeeKey(typed))
   ) {
     seen.add(attendeeKey(typed));
     options.push({ key: 'typed:' + typed, email: typed });

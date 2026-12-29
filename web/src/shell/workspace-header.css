@@ -23,13 +23,25 @@
     border-block-end: 1px solid var(--border-hairline);
     scrollbar-width: none;
   }
-  .workspace-header::-webkit-scrollbar { display: none; }
+  .workspace-header::-webkit-scrollbar {
+    display: none;
+  }
 
-  .workspace-header-brand { @apply flex min-w-0 items-center gap-1.5 ps-1; }
-  .workspace-header-search { @apply flex min-w-0 items-center; }
-  .workspace-header-actions { @apply flex min-w-0 items-center justify-end gap-2.5; }
-  .workspace-header-slot { @apply flex items-center gap-1; }
-  .workspace-header-slot:empty { display: none; }
+  .workspace-header-brand {
+    @apply flex min-w-0 items-center gap-1.5 ps-1;
+  }
+  .workspace-header-search {
+    @apply flex min-w-0 items-center;
+  }
+  .workspace-header-actions {
+    @apply flex min-w-0 items-center justify-end gap-2.5;
+  }
+  .workspace-header-slot {
+    @apply flex items-center gap-1;
+  }
+  .workspace-header-slot:empty {
+    display: none;
+  }
 
   :root[data-surface="phone"] .workspace-header {
     position: sticky;
@@ -47,16 +59,23 @@
     transform: translateY(-100%);
     pointer-events: none;
   }
-  :root[data-surface="phone"] .workspace-header[data-phone-hidden="true"][data-scroll-source="inner"] {
+  :root[data-surface="phone"]
+    .workspace-header[data-phone-hidden="true"][data-scroll-source="inner"] {
     transform: none;
     margin-block-start: calc(-1 * var(--workspace-header-size));
   }
   :root[data-surface="phone"] .workspace-header:has(.header-search[data-phone-open="true"]) {
     z-index: 29;
   }
-  :root[data-surface="phone"] .workspace-header-actions { gap: 0.375rem; }
-  :root[data-surface="phone"] .workspace-header .brand-label { display: none; }
-  :root[data-surface="phone"] .workspace-header-slot[data-testid="header-workbench-slot"] { display: none; }
+  :root[data-surface="phone"] .workspace-header-actions {
+    gap: 0.375rem;
+  }
+  :root[data-surface="phone"] .workspace-header .brand-label {
+    display: none;
+  }
+  :root[data-surface="phone"] .workspace-header-slot[data-testid="header-workbench-slot"] {
+    display: none;
+  }
 
   @media (prefers-reduced-motion: reduce) {
     :root[data-surface="phone"] .workspace-header {

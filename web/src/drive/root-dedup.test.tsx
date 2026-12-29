@@ -1,4 +1,9 @@
-import { InfiniteQueryObserver, QueryClient, type InfiniteData, type QueryKey } from '@tanstack/react-query';
+import {
+  InfiniteQueryObserver,
+  QueryClient,
+  type InfiniteData,
+  type QueryKey,
+} from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../api/client';
 import type { components } from '../api/schema';
@@ -42,7 +47,10 @@ describe('Drive root listing deduplication', () => {
     ];
 
     const calls: Array<{ path: string; init: unknown }> = [];
-    const getSpy = vi.spyOn(apiClient, 'GET').mockImplementation((async (path: string, init: unknown) => {
+    const getSpy = vi.spyOn(apiClient, 'GET').mockImplementation((async (
+      path: string,
+      init: unknown,
+    ) => {
       calls.push({ path, init });
       return {
         data: {
@@ -100,7 +108,9 @@ describe('Drive root listing deduplication', () => {
     expect(getSpy).toHaveBeenCalledTimes(1);
     const firstCall = calls[0]!;
     expect(firstCall.path).toBe('/api/v1/drive/items');
-    expect((firstCall.init as { params?: { query?: Record<string, unknown> } })?.params?.query).toMatchObject({
+    expect(
+      (firstCall.init as { params?: { query?: Record<string, unknown> } })?.params?.query,
+    ).toMatchObject({
       parent_id: undefined,
       folders_only: false,
       sort: 'name',

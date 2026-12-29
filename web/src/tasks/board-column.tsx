@@ -349,7 +349,10 @@ export function BoardColumn({
         const parentCardEl = colEl.querySelector<HTMLElement>(
           `.task-card[data-task-id="${CSS.escape(sourceData.parentID)}"]`,
         );
-        if (parentCardEl && isPointerInsideRect(clientX, clientY, parentCardEl.getBoundingClientRect())) {
+        if (
+          parentCardEl &&
+          isPointerInsideRect(clientX, clientY, parentCardEl.getBoundingClientRect())
+        ) {
           setNextDrop(null);
           return;
         }
@@ -377,13 +380,28 @@ export function BoardColumn({
           return base;
         },
         onDragStart: ({ source, self, location }) => {
-          handlePointerMove(source.data, self.data, location.current.input.clientX, location.current.input.clientY);
+          handlePointerMove(
+            source.data,
+            self.data,
+            location.current.input.clientX,
+            location.current.input.clientY,
+          );
         },
         onDragEnter: ({ source, self, location }) => {
-          handlePointerMove(source.data, self.data, location.current.input.clientX, location.current.input.clientY);
+          handlePointerMove(
+            source.data,
+            self.data,
+            location.current.input.clientX,
+            location.current.input.clientY,
+          );
         },
         onDrag: ({ source, self, location }) => {
-          handlePointerMove(source.data, self.data, location.current.input.clientX, location.current.input.clientY);
+          handlePointerMove(
+            source.data,
+            self.data,
+            location.current.input.clientX,
+            location.current.input.clientY,
+          );
         },
       }),
       autoScrollForElements({
@@ -420,7 +438,11 @@ export function BoardColumn({
       data-column-dragging={draggingColumn ? 'true' : undefined}
       data-col-drop-edge={colDropEdge ?? undefined}
     >
-      <header ref={headerRef} className="tasks-column-header" data-testid={`tasks-column-header-${slug}`}>
+      <header
+        ref={headerRef}
+        className="tasks-column-header"
+        data-testid={`tasks-column-header-${slug}`}
+      >
         {renaming ? (
           <input
             ref={renameInputRef}
@@ -447,10 +469,7 @@ export function BoardColumn({
             }}
           />
         ) : (
-          <h2
-            ref={headingRef}
-            title="Double-click to rename, drag to reorder"
-          >
+          <h2 ref={headingRef} title="Double-click to rename, drag to reorder">
             {column.name}
           </h2>
         )}
@@ -471,9 +490,7 @@ export function BoardColumn({
           sideOffset={4}
           label={`Actions for ${column.name}`}
           finalFocus={() =>
-            renamingColumnRef.current === column.id
-              ? (renameInputRef.current ?? false)
-              : true
+            renamingColumnRef.current === column.id ? (renameInputRef.current ?? false) : true
           }
           trigger={
             <MenuTrigger

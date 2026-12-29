@@ -1,5 +1,11 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react';
+import {
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type RefObject,
+  type SetStateAction,
+} from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { SelectionController } from '../components/selection';
@@ -96,7 +102,8 @@ export function useContactsMutations({
       targetID?: string;
     }) => {
       const currentDraft = useContactDraft.getState().session;
-      const savedDraft = currentDraft && currentDraft.userID === userID ? currentDraft : restoredDraft;
+      const savedDraft =
+        currentDraft && currentDraft.userID === userID ? currentDraft : restoredDraft;
       const effectiveMode = saveMode ?? savedDraft?.mode ?? 'edit';
       const targetBook = explicitBookID || activeBook || savedDraft?.bookID || '';
       const targetContactID = explicitContactID || contactID || savedDraft?.contactID || '';
@@ -149,27 +156,40 @@ export function useContactsMutations({
     void (async () => {
       try {
         if (only) {
-          checkResponse(await apiClient.DELETE('/api/v1/contacts/{id}', {
-            params: {
-              path: { id: only.id },
-              ...(followingTasksAction ? { query: { following_tasks_action: followingTasksAction } } : {}),
-            },
-            headers: { 'If-Match': only.if_match },
-          }));
+          checkResponse(
+            await apiClient.DELETE('/api/v1/contacts/{id}', {
+              params: {
+                path: { id: only.id },
+                ...(followingTasksAction
+                  ? { query: { following_tasks_action: followingTasksAction } }
+                  : {}),
+              },
+              headers: { 'If-Match': only.if_match },
+            }),
+          );
         } else {
-          requireData(await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
-            params: { path: { id: targetBookID } },
-            body: { action: 'delete', contacts: contacts.map(({ id, if_match }) => ({ id, if_match })) },
-          }));
+          requireData(
+            await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
+              params: { path: { id: targetBookID } },
+              body: {
+                action: 'delete',
+                contacts: contacts.map(({ id, if_match }) => ({ id, if_match })),
+              },
+            }),
+          );
         }
       } catch (failure) {
         markTrashed(ids, false);
         showToast({
           tone: 'error',
           message: only ? `${only.name} was not deleted` : 'No contacts were deleted',
-          detail: (failure instanceof APIError && failure.status === 412) || (failure instanceof APIError && failure.status === 404)
-            ? 'It changed somewhere else. Check it and try again.'
-            : failure instanceof Error ? failure.message : undefined,
+          detail:
+            (failure instanceof APIError && failure.status === 412) ||
+            (failure instanceof APIError && failure.status === 404)
+              ? 'It changed somewhere else. Check it and try again.'
+              : failure instanceof Error
+                ? failure.message
+                : undefined,
         });
         void cache.invalidateQueries({ queryKey: [...root, 'list', targetBookID] });
         for (const id of ids) void cache.invalidateQueries({ queryKey: [...root, 'card', id] });
@@ -190,9 +210,10 @@ export function useContactsMutations({
         ...(only
           ? formatSingleTrashToast(only.name, 'contact')
           : formatBulkTrashToast(contacts.length, 'contact')),
-        detail: followingTasksAction === 'delete'
-          ? 'Linked tasks stay in Tasks Trash; Undo restores only the contact.'
-          : undefined,
+        detail:
+          followingTasksAction === 'delete'
+            ? 'Linked tasks stay in Tasks Trash; Undo restores only the contact.'
+            : undefined,
         action: {
           label: 'Undo',
           run: () => {
@@ -215,10 +236,12 @@ export function useContactsMutations({
               if (outcome.failed > 0) {
                 showToast({
                   tone: 'error',
-                  message: outcome.succeeded > 0
-                    ? `Restored ${outcome.succeeded} of ${ids.length} contacts`
-                    : 'Could not restore contact',
-                  detail: outcome.firstError instanceof Error ? outcome.firstError.message : undefined,
+                  message:
+                    outcome.succeeded > 0
+                      ? `Restored ${outcome.succeeded} of ${ids.length} contacts`
+                      : 'Could not restore contact',
+                  detail:
+                    outcome.firstError instanceof Error ? outcome.firstError.message : undefined,
                 });
               }
             })();
@@ -238,10 +261,11 @@ export function useContactsMutations({
   ) {
     const ids = contacts.map(({ id }) => id);
     // Unsaved edits to the open Contact ask first; "Keep editing" deletes nothing.
-    if (ids.includes(contactID)) guard(() => {
-      selectRef.current('');
-      trashContacts(contacts, targetBookID, followingTasksAction);
-    });
+    if (ids.includes(contactID))
+      guard(() => {
+        selectRef.current('');
+        trashContacts(contacts, targetBookID, followingTasksAction);
+      });
     else trashContacts(contacts, targetBookID, followingTasksAction);
   }
 
@@ -255,7 +279,11 @@ export function useContactsMutations({
       const cached = cache.getQueryData<ContactDetailData>([...root, 'card', only.id]);
       const count = knownFollowingTaskCount ?? cached?.card.following_task_count;
       if (count !== undefined && count > 0) {
-        setFollowingDeleteChoice({ contact: only, bookID: targetBookID, followingTaskCount: count });
+        setFollowingDeleteChoice({
+          contact: only,
+          bookID: targetBookID,
+          followingTaskCount: count,
+        });
         return;
       }
       void apiClient
@@ -263,7 +291,11 @@ export function useContactsMutations({
         .then((res) => {
           const fetchedCount = res.data?.following_task_count ?? 0;
           if (fetchedCount > 0) {
-            setFollowingDeleteChoice({ contact: only, bookID: targetBookID, followingTaskCount: fetchedCount });
+            setFollowingDeleteChoice({
+              contact: only,
+              bookID: targetBookID,
+              followingTaskCount: fetchedCount,
+            });
           } else {
             finishDeleteContacts(contacts, targetBookID);
           }
@@ -290,11 +322,20 @@ export function useContactsMutations({
       contacts?: SelectedContact[];
       sourceBookID?: string;
     }) =>
-      requireData(await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
-        params: { path: { id: sourceBookID } },
-        body: { action, destination_book_id: destination?.id, contacts: contacts.map(({ id, if_match }) => ({ id, if_match })) },
-      })),
-    onSuccess: async (_, { action, destination, contacts = selectedContactsRef.current, sourceBookID = activeBook }) => {
+      requireData(
+        await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
+          params: { path: { id: sourceBookID } },
+          body: {
+            action,
+            destination_book_id: destination?.id,
+            contacts: contacts.map(({ id, if_match }) => ({ id, if_match })),
+          },
+        }),
+      ),
+    onSuccess: async (
+      _,
+      { action, destination, contacts = selectedContactsRef.current, sourceBookID = activeBook },
+    ) => {
       const ids = contacts.map(({ id }) => id);
       if (action !== 'copy' && ids.includes(contactID)) selectRef.current('');
       for (const id of action === 'copy' ? [] : ids) {
@@ -321,10 +362,20 @@ export function useContactsMutations({
   const groupDrop = useAddContactsToGroup(userID);
 
   const merge = useMutation({
-    mutationFn: async ({ survivorID, contacts }: { survivorID: string; contacts: SelectedContact[] }) => {
+    mutationFn: async ({
+      survivorID,
+      contacts,
+    }: {
+      survivorID: string;
+      contacts: SelectedContact[];
+    }) => {
       const result = await apiClient.POST('/api/v1/address-books/{id}/contacts/merge', {
         params: { path: { id: activeBook } },
-        body: { survivor_id: survivorID, confirmed: true, contacts: contacts.map(({ id, if_match }) => ({ id, if_match })) },
+        body: {
+          survivor_id: survivorID,
+          confirmed: true,
+          contacts: contacts.map(({ id, if_match }) => ({ id, if_match })),
+        },
       });
       return { card: requireData(result), etag: result.response.headers.get('ETag') ?? '' };
     },
@@ -373,12 +424,15 @@ export function formatBulkFailure(
   action: BulkAction | undefined,
   contacts: SelectedContact[],
 ): string {
-  const failedContact = bulkError instanceof APIError
-    ? contacts.find(({ id }) => id === bulkError.contactID)
-    : undefined;
+  const failedContact =
+    bulkError instanceof APIError
+      ? contacts.find(({ id }) => id === bulkError.contactID)
+      : undefined;
   return bulkError instanceof APIError && bulkError.status < 500
     ? `No Contacts were ${{ move: 'moved', copy: 'copied', delete: 'deleted' }[action ?? 'delete']}. ${failedContact?.name ? `${failedContact.name}: ` : ''}${bulkError.message}${
-      isStale(bulkError) || bulkError.status === 404 ? ' Clear the selection and choose the current Contacts before trying again.' : ''
-    }`
+        isStale(bulkError) || bulkError.status === 404
+          ? ' Clear the selection and choose the current Contacts before trying again.'
+          : ''
+      }`
     : 'Could not confirm the result. Check the Address Book before trying again.';
 }

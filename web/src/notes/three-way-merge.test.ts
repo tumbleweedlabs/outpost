@@ -36,7 +36,13 @@ describe('threeWayMergeLines', () => {
     });
 
     // Adjacent lines modified on different devices (e.g. checklist items in Scratchpad).
-    expect(threeWayMergeLines('- [ ] Milk\n- [ ] Bread\n', '- [x] Milk\n- [ ] Bread\n', '- [ ] Milk\n- [x] Bread\n')).toEqual({
+    expect(
+      threeWayMergeLines(
+        '- [ ] Milk\n- [ ] Bread\n',
+        '- [x] Milk\n- [ ] Bread\n',
+        '- [ ] Milk\n- [x] Bread\n',
+      ),
+    ).toEqual({
       ok: true,
       content: '- [x] Milk\n- [x] Bread\n',
     });
@@ -172,23 +178,30 @@ describe('threeWayMergeLines', () => {
 
     // Preserve UTF-8 BOM and YAML frontmatter comments when remote edits body.
     const fmBase = '\uFEFF---\r\ntitle: "Note" # keep\r\n---\r\n\r\nPara 1\r\n\r\nPara 2\r\n';
-    const fmLocal = '\uFEFF---\r\ntitle: "Note" # keep\r\n---\r\n\r\nPara 1 local\r\n\r\nPara 2\r\n';
-    const fmRemote = '\uFEFF---\r\ntitle: "Note" # keep\r\n---\r\n\r\nPara 1\r\n\r\nPara 2 remote\r\n';
+    const fmLocal =
+      '\uFEFF---\r\ntitle: "Note" # keep\r\n---\r\n\r\nPara 1 local\r\n\r\nPara 2\r\n';
+    const fmRemote =
+      '\uFEFF---\r\ntitle: "Note" # keep\r\n---\r\n\r\nPara 1\r\n\r\nPara 2 remote\r\n';
     expect(threeWayMergeLines(fmBase, fmLocal, fmRemote)).toEqual({
       ok: true,
-      content: '\uFEFF---\r\ntitle: "Note" # keep\r\n---\r\n\r\nPara 1 local\r\n\r\nPara 2 remote\r\n',
+      content:
+        '\uFEFF---\r\ntitle: "Note" # keep\r\n---\r\n\r\nPara 1 local\r\n\r\nPara 2 remote\r\n',
     });
   });
 
   it('reports conflict on same-line, overlapping, touching-insertion, and divergent boundary insertions', () => {
     // Same line modified differently.
-    expect(threeWayMergeLines('a\nb\nc\n', 'a\nB-local\nc\n', 'a\nB-remote\nc\n')).toEqual({ ok: false });
+    expect(threeWayMergeLines('a\nb\nc\n', 'a\nB-local\nc\n', 'a\nB-remote\nc\n')).toEqual({
+      ok: false,
+    });
 
     // Edit vs delete on the same line.
     expect(threeWayMergeLines('a\nb\nc\n', 'a\nB-local\nc\n', 'a\nc\n')).toEqual({ ok: false });
 
     // Replace line 0 vs append immediately after line 0 (pure insertion touching modified block).
-    expect(threeWayMergeLines('initial\n', 'initial\nunsaved draft', 'second version\n')).toEqual({ ok: false });
+    expect(threeWayMergeLines('initial\n', 'initial\nunsaved draft', 'second version\n')).toEqual({
+      ok: false,
+    });
 
     // Prepend at BOF touching modified line 0.
     expect(threeWayMergeLines('a\nb\n', 'top\na\nb\n', 'A\nb\n')).toEqual({ ok: false });
@@ -203,7 +216,9 @@ describe('threeWayMergeLines', () => {
     expect(threeWayMergeLines('', 'local\n', 'remote\n')).toEqual({ ok: false });
 
     // Local inserts inside a block deleted by remote.
-    expect(threeWayMergeLines('a\nb\nc\nd\n', 'a\nb\ninserted\nc\nd\n', 'a\nd\n')).toEqual({ ok: false });
+    expect(threeWayMergeLines('a\nb\nc\nd\n', 'a\nb\ninserted\nc\nd\n', 'a\nd\n')).toEqual({
+      ok: false,
+    });
 
     // Partial overlapping deletion (one deletes both lines, other deletes one).
     expect(threeWayMergeLines('a\nb\n', '', 'b\n')).toEqual({ ok: false });

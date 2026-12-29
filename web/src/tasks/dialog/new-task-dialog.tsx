@@ -76,8 +76,28 @@ export function NewTaskDialogBody({
   const [links, setLinks] = useState<TaskLink[]>([]);
   const committedRef = useRef(false);
   const closedRef = useRef(false);
-  const stateRef = useRef({ title, description, selectedColID, priority, dueDate, dueTime, reminderOverride, tags, links });
-  stateRef.current = { title, description, selectedColID, priority, dueDate, dueTime, reminderOverride, tags, links };
+  const stateRef = useRef({
+    title,
+    description,
+    selectedColID,
+    priority,
+    dueDate,
+    dueTime,
+    reminderOverride,
+    tags,
+    links,
+  });
+  stateRef.current = {
+    title,
+    description,
+    selectedColID,
+    priority,
+    dueDate,
+    dueTime,
+    reminderOverride,
+    tags,
+    links,
+  };
 
   const effectiveDraftReminder = useMemo<TaskReminder | undefined>(() => {
     if (!dueDate) return undefined;
@@ -229,7 +249,9 @@ export function NewTaskDialogBody({
             />
           </div>
           <div className="task-dialog-description">
-            <Suspense fallback={<div className="task-dialog-description-loading" aria-busy="true" />}>
+            <Suspense
+              fallback={<div className="task-dialog-description-loading" aria-busy="true" />}
+            >
               <DialogMarkdownEditor
                 standalone
                 surface="task"
@@ -276,7 +298,11 @@ export function NewTaskDialogBody({
         </div>
         <aside className="task-dialog-fields">
           <Field label="Stage">
-            <select aria-label="Stage" value={selectedColID} onChange={(e) => setSelectedColID(e.target.value)}>
+            <select
+              aria-label="Stage"
+              value={selectedColID}
+              onChange={(e) => setSelectedColID(e.target.value)}
+            >
               {columns.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
@@ -327,7 +353,13 @@ export function NewTaskDialogBody({
               testID="task-dialog-due-time"
               size="compact"
               align="end"
-              placeholder={!dueDate ? 'Set a due date first' : timeFormat === '24h' ? 'Add time (e.g. 17:00)' : 'Add time (e.g. 5pm)'}
+              placeholder={
+                !dueDate
+                  ? 'Set a due date first'
+                  : timeFormat === '24h'
+                    ? 'Add time (e.g. 17:00)'
+                    : 'Add time (e.g. 5pm)'
+              }
               portalContainer={dialogEl}
               onChange={(nextTime) => {
                 const hhmm = normalizeTaskClockTime(nextTime);
@@ -349,7 +381,11 @@ export function NewTaskDialogBody({
             onChange={setReminderOverride}
           />
           <Field label="Priority">
-            <select aria-label="Priority" value={priority} onChange={(e) => setPriority(e.target.value as Task['priority'])}>
+            <select
+              aria-label="Priority"
+              value={priority}
+              onChange={(e) => setPriority(e.target.value as Task['priority'])}
+            >
               <option value="none">None</option>
               <option value="low">Low</option>
               <option value="medium">Medium</option>

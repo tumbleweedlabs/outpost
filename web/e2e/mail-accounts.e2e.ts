@@ -4,7 +4,12 @@ import type { components } from '../src/api/schema';
 
 test.use({ preSeedAdmin: true });
 
-test('adds accounts through the Add account dialog, shows them as cards, and edits one on its own page', async ({ page, context, origin, fakeMail }) => {
+test('adds accounts through the Add account dialog, shows them as cards, and edits one on its own page', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await fakeMail.addAccount('work@example.test', 'work-secret-pw', ['Archive']);
 
@@ -50,7 +55,9 @@ test('adds accounts through the Add account dialog, shows them as cards, and edi
   const imapAdvanced = dialog.getByTestId('imap-advanced-disclosure');
   await imapAdvanced.locator('summary').click();
   const pinnedSection = imapAdvanced.getByTestId('imap-pinned-cert-section');
-  await expect(pinnedSection).toContainText('bypasses standard certificate authority verification for this account only');
+  await expect(pinnedSection).toContainText(
+    'bypasses standard certificate authority verification for this account only',
+  );
   await pinnedSection.getByRole('checkbox', { name: /Trust a pinned custom certificate/ }).check();
   await pinnedSection.getByLabel('Custom TLS certificate (PEM)').fill('not-a-pem-cert');
   await dialog.getByLabel('IMAP server').fill('imap.example.test');
@@ -60,7 +67,9 @@ test('adds accounts through the Add account dialog, shows them as cards, and edi
   // The local bridge refuses an address that is not on this machine.
   await expect(imapAdvanced).toContainText('Outpost refuses any non-loopback address');
   await imapAdvanced.getByRole('radio', { name: /Local bridge/ }).check();
-  await expect(pinnedSection.getByRole('checkbox', { name: /Trust a pinned custom certificate/ })).toBeDisabled();
+  await expect(
+    pinnedSection.getByRole('checkbox', { name: /Trust a pinned custom certificate/ }),
+  ).toBeDisabled();
   await dialog.getByLabel('IMAP port').fill(String(fakeMail.imapPort));
   await dialog.getByRole('button', { name: 'Test connection' }).click();
   await expect(dialog.getByRole('alert')).toContainText('loopback');
@@ -74,11 +83,16 @@ test('adds accounts through the Add account dialog, shows them as cards, and edi
 
   await dialog.getByLabel('Password', { exact: true }).fill(fakeMail.password);
   await dialog.getByRole('button', { name: 'Test connection' }).click();
-  await expect(dialog.locator('.mail-test-success')).toContainText(`Connected to ${fakeMail.imapHost}:${fakeMail.imapPort}`);
+  await expect(dialog.locator('.mail-test-success')).toContainText(
+    `Connected to ${fakeMail.imapHost}:${fakeMail.imapPort}`,
+  );
   await expect(dialog.locator('.mail-test-success')).toContainText('5 mailboxes');
 
   await dialog.getByLabel('Account name').fill('Personal');
-  await dialog.getByRole('group', { name: 'Account color' }).getByRole('button', { name: 'Emerald' }).click();
+  await dialog
+    .getByRole('group', { name: 'Account color' })
+    .getByRole('button', { name: 'Emerald' })
+    .click();
   const smtpAdvanced = dialog.getByTestId('smtp-advanced-disclosure');
   await smtpAdvanced.locator('summary').click();
   await smtpAdvanced.getByRole('radio', { name: /Local bridge/ }).check();
@@ -106,11 +120,18 @@ test('adds accounts through the Add account dialog, shows them as cards, and edi
   await personal.getByRole('button', { name: 'Rename & color' }).click();
   const editForm = personal.getByRole('form', { name: 'Edit Personal' });
   await editForm.getByLabel('Account name').fill('Home Inbox');
-  await editForm.getByRole('group', { name: 'Preset colors' }).getByRole('button', { name: 'Rose' }).click();
+  await editForm
+    .getByRole('group', { name: 'Preset colors' })
+    .getByRole('button', { name: 'Rose' })
+    .click();
   await editForm.getByRole('button', { name: 'Save changes' }).click();
-  await expect(page.getByRole('article', { name: 'Home Inbox' }).getByRole('heading', { name: 'Home Inbox' })).toBeVisible();
+  await expect(
+    page.getByRole('article', { name: 'Home Inbox' }).getByRole('heading', { name: 'Home Inbox' }),
+  ).toBeVisible();
   await page.reload();
-  await expect(page.getByRole('article', { name: 'Home Inbox' }).locator('.mail-account-swatch')).toHaveAttribute('style', /#f43f5e/i);
+  await expect(
+    page.getByRole('article', { name: 'Home Inbox' }).locator('.mail-account-swatch'),
+  ).toHaveAttribute('style', /#f43f5e/i);
 
   // Back on the list, the account is a card.
   await page.getByTestId('mail-account-back').click();
@@ -119,12 +140,18 @@ test('adds accounts through the Add account dialog, shows them as cards, and edi
 
   // A second, receive-only account.
   await page.getByRole('button', { name: 'Add account' }).click();
-  await dialog.getByTestId('mail-provider-picker').getByRole('button', { name: /^Set up manually/ }).click();
+  await dialog
+    .getByTestId('mail-provider-picker')
+    .getByRole('button', { name: /^Set up manually/ })
+    .click();
   await dialog.getByLabel('Email address').fill('work@example.test');
   await dialog.getByLabel('Password', { exact: true }).fill('work-secret-pw');
   await dialog.getByLabel('Account name').fill('Work');
   await dialog.getByTestId('imap-advanced-disclosure').locator('summary').click();
-  await dialog.getByTestId('imap-advanced-disclosure').getByRole('radio', { name: /Local bridge/ }).check();
+  await dialog
+    .getByTestId('imap-advanced-disclosure')
+    .getByRole('radio', { name: /Local bridge/ })
+    .check();
   await dialog.getByLabel('IMAP server').fill(fakeMail.imapHost);
   await dialog.getByLabel('IMAP port').fill(String(fakeMail.imapPort));
   await dialog.getByRole('button', { name: 'Test connection' }).click();
@@ -132,7 +159,10 @@ test('adds accounts through the Add account dialog, shows them as cards, and edi
   await dialog.getByRole('button', { name: 'Add account' }).click();
 
   const work = page.getByRole('article', { name: 'Work' });
-  await work.getByTestId('mail-server-settings').getByText('Server settings', { exact: true }).click();
+  await work
+    .getByTestId('mail-server-settings')
+    .getByText('Server settings', { exact: true })
+    .click();
   await expect(work).toContainText('Not configured (receive only)');
 
   // Each account chooses how much mail Outpost keeps a full copy of: 90 days by default.
@@ -144,37 +174,77 @@ test('adds accounts through the Add account dialog, shows them as cards, and edi
   await expect(keptMail.getByRole('status')).toHaveText('Saved');
   await expect(keptMail.getByRole('button', { name: 'Save' })).toHaveCount(0);
   await page.reload();
-  const reloadedKept = page.getByRole('article', { name: 'Work' }).locator('details.mail-local-copy');
+  const reloadedKept = page
+    .getByRole('article', { name: 'Work' })
+    .locator('details.mail-local-copy');
   await reloadedKept.getByText('Mail kept on Outpost').click();
   await expect(reloadedKept.getByRole('radio', { name: 'Last year' })).toBeChecked();
 
   await page.goto('/settings/mail');
-  await expect(page.getByRole('list', { name: 'Mail accounts' }).getByRole('listitem')).toHaveCount(2);
+  await expect(page.getByRole('list', { name: 'Mail accounts' }).getByRole('listitem')).toHaveCount(
+    2,
+  );
 });
 
 // The Instance looks the servers up over DNS and HTTPS, which this test
 // machine can't reach, so the lookup's answers are stubbed here. Go tests
 // cover the lookup itself (internal/mail/discover_test.go).
-test('Other provider looks up the servers from the address and falls back to manual setup', async ({ page, context, origin }) => {
+test('Other provider looks up the servers from the address and falls back to manual setup', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const lookups: string[] = [];
   await page.route('**/api/v1/mail/accounts/discover', async (route) => {
     const { email } = route.request().postDataJSON() as { email: string };
     lookups.push(email);
     if (email.endsWith('@example.org')) {
-      await route.fulfill({ json: {
-        found: true,
-        incoming: { protocol: 'imap', host: 'imap.example.org', port: 993, security: 'tls', username: 'sam', source: 'srv' },
-        outgoing: { protocol: 'smtp', host: 'smtp.example.org', port: 587, security: 'starttls', username: email, source: 'srv' },
-      } });
+      await route.fulfill({
+        json: {
+          found: true,
+          incoming: {
+            protocol: 'imap',
+            host: 'imap.example.org',
+            port: 993,
+            security: 'tls',
+            username: 'sam',
+            source: 'srv',
+          },
+          outgoing: {
+            protocol: 'smtp',
+            host: 'smtp.example.org',
+            port: 587,
+            security: 'starttls',
+            username: email,
+            source: 'srv',
+          },
+        },
+      });
       return;
     }
     if (email.endsWith('@other.example')) {
-      await route.fulfill({ json: {
-        found: true,
-        incoming: { protocol: 'imap', host: 'mail.provider.example', port: 993, security: 'tls', username: email, source: 'srv' },
-        outgoing: { protocol: 'smtp', host: 'mail.provider.example', port: 465, security: 'tls', username: 'pat-send', source: 'srv' },
-      } });
+      await route.fulfill({
+        json: {
+          found: true,
+          incoming: {
+            protocol: 'imap',
+            host: 'mail.provider.example',
+            port: 993,
+            security: 'tls',
+            username: email,
+            source: 'srv',
+          },
+          outgoing: {
+            protocol: 'smtp',
+            host: 'mail.provider.example',
+            port: 465,
+            security: 'tls',
+            username: 'pat-send',
+            source: 'srv',
+          },
+        },
+      });
       return;
     }
     await route.fulfill({ json: { found: false } });
@@ -183,7 +253,10 @@ test('Other provider looks up the servers from the address and falls back to man
   await page.goto('/settings/mail');
   await page.getByTestId('mail-settings').getByRole('button', { name: 'Add account' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add a mail account' });
-  await dialog.getByTestId('mail-provider-picker').getByRole('button', { name: /^Other provider/ }).click();
+  await dialog
+    .getByTestId('mail-provider-picker')
+    .getByRole('button', { name: /^Other provider/ })
+    .click();
   const email = dialog.getByLabel('Email address');
   await expect(email).toBeFocused();
   // No server fields until the lookup needs them.
@@ -218,10 +291,15 @@ test('Other provider looks up the servers from the address and falls back to man
 
   // Nothing found: the server fields open, with the IMAP or POP3 choice.
   await dialog.getByRole('button', { name: 'Back' }).click();
-  await dialog.getByTestId('mail-provider-picker').getByRole('button', { name: /^Other provider/ }).click();
+  await dialog
+    .getByTestId('mail-provider-picker')
+    .getByRole('button', { name: /^Other provider/ })
+    .click();
   await email.fill('kim@unknown.example');
   await email.press('Enter');
-  await expect(lookup).toContainText("Couldn't find the servers for unknown.example. Enter them under Server settings.");
+  await expect(lookup).toContainText(
+    "Couldn't find the servers for unknown.example. Enter them under Server settings.",
+  );
   await expect(dialog.getByLabel('IMAP server')).toBeVisible();
   await expect(dialog.getByLabel('IMAP server')).toHaveValue('');
   await expect(dialog.getByRole('radio', { name: /^POP3/ })).toBeVisible();
@@ -232,7 +310,10 @@ test('Other provider looks up the servers from the address and falls back to man
 
   // An address Outpost has a preset for switches to it, with no lookup.
   await dialog.getByRole('button', { name: 'Back' }).click();
-  await dialog.getByTestId('mail-provider-picker').getByRole('button', { name: /^Other provider/ }).click();
+  await dialog
+    .getByTestId('mail-provider-picker')
+    .getByRole('button', { name: /^Other provider/ })
+    .click();
   await email.fill('lee@fastmail.com');
   await dialog.getByLabel('Password', { exact: true }).focus();
   await expect(dialog.getByTestId('mail-provider-guide')).toContainText('Fastmail app password');
@@ -244,7 +325,12 @@ test('Other provider looks up the servers from the address and falls back to man
 test.describe('Mail settings at phone size', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-  test('lists accounts first and keeps the dialog field and Next above the keyboard', async ({ page, context, origin, fakeMail }) => {
+  test('lists accounts first and keeps the dialog field and Next above the keyboard', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     const account = await connectLocalBridgeMailAccount(context, origin, fakeMail);
     await page.goto('/settings/mail');
@@ -346,7 +432,9 @@ test('reorders mail accounts by dragging in the sidebar, keeps the order everywh
   });
 
   await page.goto('/mail');
-  const accountsNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountsNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
   const accountLabels = accountsNav.locator('.mail-account-group .mail-account-label > span');
   await expect(accountLabels).toHaveText(['Personal', 'Work', 'Archive']);
 
@@ -358,9 +446,14 @@ test('reorders mail accounts by dragging in the sidebar, keeps the order everywh
 
   // Drag Archive above Personal: shows insertion cue, never triggers folder/unified drop cues.
   const orderSaved = page.waitForResponse(
-    (res) => res.url().endsWith('/api/v1/mail/accounts/order') && res.request().method() === 'PUT' && res.status() === 200,
+    (res) =>
+      res.url().endsWith('/api/v1/mail/accounts/order') &&
+      res.request().method() === 'PUT' &&
+      res.status() === 200,
   );
-  await dragAccountTo(page, toggleByName('Archive'), groupByName('Personal'), 'before', { checkNoFolderDrop: true });
+  await dragAccountTo(page, toggleByName('Archive'), groupByName('Personal'), 'before', {
+    checkNoFolderDrop: true,
+  });
   await orderSaved;
   await expect(accountLabels).toHaveText(['Archive', 'Personal', 'Work']);
 
@@ -372,7 +465,9 @@ test('reorders mail accounts by dragging in the sidebar, keeps the order everywh
   await expect(toggleByName('Personal')).toHaveAttribute('aria-expanded', 'true');
 
   // Dragging a mail message onto Trash does not trigger account reorder cues and still moves the message.
-  const row = page.getByTestId('mail-list-pane').locator('.mail-message-row', { hasText: 'Reorder separation check' });
+  const row = page
+    .getByTestId('mail-list-pane')
+    .locator('.mail-message-row', { hasText: 'Reorder separation check' });
   await expect(row).toBeVisible();
   const personalTrash = groupByName('Personal').getByRole('button', { name: /^Trash\b/ });
   const msgDT = await page.evaluateHandle(() => new DataTransfer());
@@ -393,9 +488,9 @@ test('reorders mail accounts by dragging in the sidebar, keeps the order everywh
   const fromSelect = page.getByTestId('compose-from');
   await expect(fromSelect).toBeVisible();
   await expect(fromSelect.locator('optgroup')).toHaveCount(3);
-  const optgroupLabels = await fromSelect.locator('optgroup').evaluateAll((els) =>
-    els.map((el) => el.getAttribute('label') ?? ''),
-  );
+  const optgroupLabels = await fromSelect
+    .locator('optgroup')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('label') ?? ''));
   expect(optgroupLabels).toEqual(['Archive', 'Personal', 'Work']);
 
   // Settings lists accounts in the saved order and keeps drag-to-reorder sidebar-only.
@@ -403,11 +498,9 @@ test('reorders mail accounts by dragging in the sidebar, keeps the order everywh
   const cardsList = page.getByRole('list', { name: 'Mail accounts' });
   await expect(cardsList.getByRole('listitem')).toHaveCount(3);
   const cardTexts = await cardsList.getByRole('listitem').allTextContents();
-  expect(cardTexts.map((text) => ['Archive', 'Personal', 'Work'].find((name) => text.includes(name)))).toEqual([
-    'Archive',
-    'Personal',
-    'Work',
-  ]);
+  expect(
+    cardTexts.map((text) => ['Archive', 'Personal', 'Work'].find((name) => text.includes(name))),
+  ).toEqual(['Archive', 'Personal', 'Work']);
   await expect(cardsList.locator('[draggable="true"]')).toHaveCount(0);
 
   // Server failure rolls back optimistic reorder in the Mail sidebar.
@@ -457,17 +550,22 @@ test('toggles Make all mail searchable for IMAP only, preserves fresh ETag for s
   const imapAccount = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'Personal',
   });
-  const pop3Account = await post<components['schemas']['MailAccountResource']>(context, origin, '/mail/accounts', {
-    name: 'Home POP',
-    email: 'pop@example.test',
-    color: '#10b981',
-    provider: 'pop3',
-    imap_host: fakeMail.pop3Host,
-    imap_port: fakeMail.pop3Port,
-    imap_security: 'local_bridge',
-    imap_username: 'pop@example.test',
-    imap_password: 'pop-secret-pw',
-  });
+  const pop3Account = await post<components['schemas']['MailAccountResource']>(
+    context,
+    origin,
+    '/mail/accounts',
+    {
+      name: 'Home POP',
+      email: 'pop@example.test',
+      color: '#10b981',
+      provider: 'pop3',
+      imap_host: fakeMail.pop3Host,
+      imap_port: fakeMail.pop3Port,
+      imap_security: 'local_bridge',
+      imap_username: 'pop@example.test',
+      imap_password: 'pop-secret-pw',
+    },
+  );
 
   await post(context, origin, `/mail/accounts/${imapAccount.id}/sync`);
 
@@ -475,7 +573,9 @@ test('toggles Make all mail searchable for IMAP only, preserves fresh ETag for s
   await page.goto(`/settings/mail/${pop3Account.id}`);
   const pop3Article = page.getByRole('article', { name: 'Home POP' });
   await expect(pop3Article.getByText('Mail left on the server')).toBeVisible();
-  await expect(pop3Article.getByRole('switch', { name: 'Make all mail searchable' })).toHaveCount(0);
+  await expect(pop3Article.getByRole('switch', { name: 'Make all mail searchable' })).toHaveCount(
+    0,
+  );
   await expect(pop3Article.getByTestId(`mail-search-all-${pop3Account.id}`)).toHaveCount(0);
 
   // IMAP account shows "Make all mail searchable" right beside "Mail kept on Outpost".
@@ -507,7 +607,11 @@ test('toggles Make all mail searchable for IMAP only, preserves fresh ETag for s
     await route.fulfill({
       status: 500,
       contentType: 'application/problem+json',
-      body: JSON.stringify({ title: 'Internal Error', status: 500, detail: 'simulated enable failure' }),
+      body: JSON.stringify({
+        title: 'Internal Error',
+        status: 500,
+        detail: 'simulated enable failure',
+      }),
     });
   });
   try {
@@ -521,7 +625,9 @@ test('toggles Make all mail searchable for IMAP only, preserves fresh ETag for s
 
   // Turn ON and observe progress UI update (running or completed works both before and after #819).
   const enablePatch = page.waitForResponse(
-    (res) => res.url().endsWith(`/api/v1/mail/accounts/${imapAccount.id}`) && res.request().method() === 'PATCH',
+    (res) =>
+      res.url().endsWith(`/api/v1/mail/accounts/${imapAccount.id}`) &&
+      res.request().method() === 'PATCH',
   );
   await toggle.click();
   const enableRes = await enablePatch;
@@ -535,7 +641,9 @@ test('toggles Make all mail searchable for IMAP only, preserves fresh ETag for s
   // (concurrent background progress ETag isolation is verified in Go TestMailSearchAllSettingAndPurgeHTTP).
   await keptMail.getByText('Mail kept on Outpost').click();
   const siblingPatch = page.waitForResponse(
-    (res) => res.url().endsWith(`/api/v1/mail/accounts/${imapAccount.id}`) && res.request().method() === 'PATCH',
+    (res) =>
+      res.url().endsWith(`/api/v1/mail/accounts/${imapAccount.id}`) &&
+      res.request().method() === 'PATCH',
   );
   await keptMail.getByRole('radio', { name: 'Last year' }).check();
   expect((await siblingPatch).status()).toBe(200);
@@ -549,8 +657,12 @@ test('toggles Make all mail searchable for IMAP only, preserves fresh ETag for s
   await eventsReady;
   const reloadedArticle = page.getByRole('article', { name: 'Personal' });
   const reloadedSearchAll = reloadedArticle.getByTestId(`mail-search-all-${imapAccount.id}`);
-  const reloadedToggle = reloadedSearchAll.getByRole('switch', { name: 'Make all mail searchable' });
-  const reloadedProgress = reloadedSearchAll.getByTestId(`mail-search-all-progress-${imapAccount.id}`);
+  const reloadedToggle = reloadedSearchAll.getByRole('switch', {
+    name: 'Make all mail searchable',
+  });
+  const reloadedProgress = reloadedSearchAll.getByTestId(
+    `mail-search-all-progress-${imapAccount.id}`,
+  );
   await expect(reloadedToggle).toBeChecked();
   await expect(reloadedProgress).toBeVisible();
   await expect(reloadedProgress).toHaveAttribute('data-status', /^(running|completed)$/);
@@ -567,8 +679,12 @@ test('toggles Make all mail searchable for IMAP only, preserves fresh ETag for s
     await reloadedToggle.click();
     const dialog = page.getByRole('dialog', { name: 'Turn off Make all mail searchable?' });
     await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText('archived plain text and semantic search entries for older messages');
-    await expect(dialog).toContainText('Message headers, folders, and recent local copies stay intact');
+    await expect(dialog).toContainText(
+      'archived plain text and semantic search entries for older messages',
+    );
+    await expect(dialog).toContainText(
+      'Message headers, folders, and recent local copies stay intact',
+    );
     await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toBeHidden();
@@ -590,7 +706,11 @@ test('toggles Make all mail searchable for IMAP only, preserves fresh ETag for s
     await route.fulfill({
       status: 500,
       contentType: 'application/problem+json',
-      body: JSON.stringify({ title: 'Internal Error', status: 500, detail: 'simulated disable failure' }),
+      body: JSON.stringify({
+        title: 'Internal Error',
+        status: 500,
+        detail: 'simulated disable failure',
+      }),
     });
   });
   try {
@@ -604,7 +724,9 @@ test('toggles Make all mail searchable for IMAP only, preserves fresh ETag for s
 
   // Confirming turn-off sends PATCH, closes the dialog, and resets archive state back to idle.
   const disablePatch = page.waitForResponse(
-    (res) => res.url().endsWith(`/api/v1/mail/accounts/${imapAccount.id}`) && res.request().method() === 'PATCH',
+    (res) =>
+      res.url().endsWith(`/api/v1/mail/accounts/${imapAccount.id}`) &&
+      res.request().method() === 'PATCH',
   );
   await dialog.getByRole('button', { name: 'Turn off' }).click();
   expect((await disablePatch).status()).toBe(200);
@@ -612,34 +734,43 @@ test('toggles Make all mail searchable for IMAP only, preserves fresh ETag for s
   await expect(reloadedToggle).not.toBeChecked();
   await expect(reloadedProgress).toHaveCount(0);
 
-  const accountAfterPurge = await (await context.request.get(`${origin}/api/v1/mail/accounts/${imapAccount.id}`)).json() as components['schemas']['MailAccountResource'];
+  const accountAfterPurge = (await (
+    await context.request.get(`${origin}/api/v1/mail/accounts/${imapAccount.id}`)
+  ).json()) as components['schemas']['MailAccountResource'];
   expect(accountAfterPurge.search_all_mail).toBe(false);
   expect(accountAfterPurge.search_archive?.status).toBe('idle');
 
   // Both the 180-day-old message header and the recent message stay intact after purge.
-  const messagesPage = await (
+  const messagesPage = (await (
     await context.request.get(`${origin}/api/v1/mail/messages?account_id=${imapAccount.id}`)
-  ).json() as { items?: { subject: string }[] };
+  ).json()) as { items?: { subject: string }[] };
   const subjects = (messagesPage.items ?? []).map((m) => m.subject);
   expect(subjects).toContain('Older invoice from six months ago');
   expect(subjects).toContain('Recent check-in');
 
   // Out-of-band toggle ON and OFF (no click in the page, no reload) updates the switch and
   // progress UI live via SSE events, including purge completion back to idle.
-  const outOfBandOn = await context.request.patch(`${origin}/api/v1/mail/accounts/${imapAccount.id}`, {
-    headers: { Origin: origin, 'If-Match': accountAfterPurge.etag },
-    data: { search_all_mail: true },
-  });
+  const outOfBandOn = await context.request.patch(
+    `${origin}/api/v1/mail/accounts/${imapAccount.id}`,
+    {
+      headers: { Origin: origin, 'If-Match': accountAfterPurge.etag },
+      data: { search_all_mail: true },
+    },
+  );
   expect(outOfBandOn.status()).toBe(200);
-  const outOfBandOnBody = await outOfBandOn.json() as components['schemas']['MailAccountResource'];
+  const outOfBandOnBody =
+    (await outOfBandOn.json()) as components['schemas']['MailAccountResource'];
   await expect(reloadedToggle).toBeChecked();
   await expect(reloadedProgress).toBeVisible();
   await expect(reloadedProgress).toHaveAttribute('data-status', /^(running|completed)$/);
 
-  const outOfBandOff = await context.request.patch(`${origin}/api/v1/mail/accounts/${imapAccount.id}`, {
-    headers: { Origin: origin, 'If-Match': outOfBandOnBody.etag },
-    data: { search_all_mail: false },
-  });
+  const outOfBandOff = await context.request.patch(
+    `${origin}/api/v1/mail/accounts/${imapAccount.id}`,
+    {
+      headers: { Origin: origin, 'If-Match': outOfBandOnBody.etag },
+      data: { search_all_mail: false },
+    },
+  );
   expect(outOfBandOff.status()).toBe(200);
   await expect(reloadedToggle).not.toBeChecked();
   await expect(reloadedProgress).toHaveCount(0);

@@ -75,7 +75,9 @@ async function setupMailInbox(page: Page): Promise<void> {
   const inviteRow = page.getByText('Invitation: Studio layout review').first();
   await expect(inviteRow).toBeVisible();
   await inviteRow.click();
-  await expect(page.getByRole('heading', { name: 'Invitation: Studio layout review' })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Invitation: Studio layout review' }),
+  ).toBeVisible();
   const card = page.getByTestId('mail-invite-card');
   await expect(card).toBeVisible();
   await expect(card).toContainText('Studio layout review');
@@ -97,8 +99,12 @@ async function openKyotoThread(page: Page): Promise<void> {
   const personalInbox = page.getByText('Kyoto guesthouse confirmation & walking map').first();
   await expect(personalInbox).toBeVisible();
   await personalInbox.click();
-  await expect(page.getByRole('heading', { name: 'Kyoto guesthouse confirmation & walking map' })).toBeVisible();
-  await expect(page.getByTestId('mail-message-body').first()).toContainText('early luggage drop-off at 10:30 AM is all set!');
+  await expect(
+    page.getByRole('heading', { name: 'Kyoto guesthouse confirmation & walking map' }),
+  ).toBeVisible();
+  await expect(page.getByTestId('mail-message-body').first()).toContainText(
+    'early luggage drop-off at 10:30 AM is all set!',
+  );
   await expect(page.getByText('Kyoto-Walking-Plan.csv').first()).toBeVisible();
 }
 
@@ -125,10 +131,14 @@ async function setupCalendarWeek(page: Page): Promise<void> {
     return target;
   });
   expect(targetScrollTop).toBeGreaterThan(0);
-  await expect.poll(() => page.evaluate(() => {
-    const scroller = document.querySelector<HTMLElement>('.calendar-time-scroll');
-    return scroller ? Math.round(scroller.scrollTop) : -1;
-  })).toBe(targetScrollTop);
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>('.calendar-time-scroll');
+        return scroller ? Math.round(scroller.scrollTop) : -1;
+      }),
+    )
+    .toBe(targetScrollTop);
 }
 
 async function setupContactsCard(page: Page): Promise<void> {
@@ -137,7 +147,9 @@ async function setupContactsCard(page: Page): Promise<void> {
   await samRow.click();
   await expect(page.getByRole('heading', { name: 'Sam Lin' })).toBeVisible();
   await expect(page.getByText('sam@linhome.example')).toBeVisible();
-  await expect(page.getByText('Co-planning the Kyoto autumn trip and backyard cedar shed build.')).toBeVisible();
+  await expect(
+    page.getByText('Co-planning the Kyoto autumn trip and backyard cedar shed build.'),
+  ).toBeVisible();
   await expect(page.getByText('Confirm Kyoto guesthouse luggage drop-off')).toBeVisible();
   // Contact avatar colors hash random per-seed UUIDv7 IDs; stabilize them from
   // each contact's initials so back-to-back runs render identical colors.
@@ -210,20 +222,30 @@ async function setupAppearancePage(
   const appearanceHeading = page.getByRole('heading', { name: 'Appearance', exact: true });
   await expect(appearanceHeading).toBeVisible();
   const modeLabel = expectedTheme.mode === 'dark' ? 'Dark' : 'Light';
-  await expect(page.getByRole('group', { name: 'Color mode' }).getByRole('radio', { name: modeLabel, exact: true }))
-    .toBeChecked();
+  await expect(
+    page
+      .getByRole('group', { name: 'Color mode' })
+      .getByRole('radio', { name: modeLabel, exact: true }),
+  ).toBeChecked();
   const paletteLabel = expectedTheme.palette === 'tokyo-night' ? 'Tokyo Night' : 'Graphite';
-  await expect(page.getByRole('group', { name: 'Palette' }).getByRole('radio', { name: paletteLabel, exact: true }))
-    .toBeChecked();
-  await expect.poll(() => page.evaluate(() => ({
-    theme: document.documentElement.dataset.theme,
-    mode: document.documentElement.dataset.mode,
-    surface: document.documentElement.dataset.surface,
-  }))).toEqual({
-    theme: expectedTheme.palette,
-    mode: expectedTheme.mode,
-    surface: expectedTheme.surface,
-  });
+  await expect(
+    page
+      .getByRole('group', { name: 'Palette' })
+      .getByRole('radio', { name: paletteLabel, exact: true }),
+  ).toBeChecked();
+  await expect
+    .poll(() =>
+      page.evaluate(() => ({
+        theme: document.documentElement.dataset.theme,
+        mode: document.documentElement.dataset.mode,
+        surface: document.documentElement.dataset.surface,
+      })),
+    )
+    .toEqual({
+      theme: expectedTheme.palette,
+      mode: expectedTheme.mode,
+      surface: expectedTheme.surface,
+    });
   if (options?.scrollToAppearance) {
     await appearanceHeading.evaluate((el) => {
       const card = el.closest('section, article, [class*="card"]') ?? el;
@@ -248,10 +270,14 @@ async function setupDriveLightbox(page: Page): Promise<void> {
   await photosRegion.getByRole('link', { name: 'Higashiyama-Sunset.svg', exact: true }).click();
   const lightbox = page.getByTestId('drive-lightbox');
   await expect(lightbox).toBeVisible();
-  await expect(lightbox.getByRole('heading', { name: 'Higashiyama-Sunset.svg', exact: true })).toBeVisible();
+  await expect(
+    lightbox.getByRole('heading', { name: 'Higashiyama-Sunset.svg', exact: true }),
+  ).toBeVisible();
   const img = lightbox.locator('img').first();
   await expect(img).toBeVisible();
-  await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
+  await expect
+    .poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0))
+    .toBe(true);
 }
 
 async function setupMailCompose(page: Page): Promise<void> {
@@ -266,8 +292,9 @@ async function setupMailCompose(page: Page): Promise<void> {
   const suggestion = sheet.getByRole('option', { name: /elena@northwind\.example/i }).first();
   await expect(suggestion).toBeVisible();
   await suggestion.click();
-  await expect(sheet.getByRole('list', { name: 'To recipients', exact: true }))
-    .toContainText('Elena Rostova <elena@northwind.example>');
+  await expect(sheet.getByRole('list', { name: 'To recipients', exact: true })).toContainText(
+    'Elena Rostova <elena@northwind.example>',
+  );
   const editor = sheet.locator('[contenteditable="true"], textarea').first();
   await expect(editor).toBeVisible();
   await editor.click();
@@ -298,7 +325,8 @@ async function cleanupMailCompose(page: Page): Promise<void> {
   const discardButton = sheet.getByRole('button', { name: 'Discard draft' });
   if (await discardButton.isVisible().catch(() => false)) {
     await discardButton.click();
-    const confirm = page.getByRole('alertdialog', { name: 'Discard your changes?' })
+    const confirm = page
+      .getByRole('alertdialog', { name: 'Discard your changes?' })
       .getByRole('button', { name: 'Discard changes' });
     if (await confirm.isVisible().catch(() => false)) {
       await confirm.click();
@@ -315,7 +343,9 @@ async function setupSearchPalette(page: Page): Promise<void> {
   const dropdown = page.getByTestId('header-search-dropdown');
   await expect(dropdown).toBeVisible();
   await expect(dropdown.getByText('Download offline Kyoto maps')).toBeVisible();
-  await expect(dropdown.getByText('Kyoto guesthouse confirmation & walking map').first()).toBeVisible();
+  await expect(
+    dropdown.getByText('Kyoto guesthouse confirmation & walking map').first(),
+  ).toBeVisible();
   await expect(dropdown.getByTestId('header-search-scopes')).toBeVisible();
 }
 
@@ -519,7 +549,11 @@ function getOutputDirs(): OutputDirs {
 
 type SessionCookie = { name: string; value: string };
 
-async function loginSessionCookie(origin: string, email: string, password: string): Promise<SessionCookie> {
+async function loginSessionCookie(
+  origin: string,
+  email: string,
+  password: string,
+): Promise<SessionCookie> {
   const response = await fetch(origin + '/api/v1/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: origin },
@@ -528,7 +562,8 @@ async function loginSessionCookie(origin: string, email: string, password: strin
   if (!response.ok) {
     throw new Error(`Showcase login failed (${response.status}): ${await response.text()}`);
   }
-  const setCookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [];
+  const setCookies =
+    typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [];
   for (const header of setCookies) {
     const match = /^((?:__Host-)?outpost_session)=([^;]+)/.exec(header);
     if (match?.[1] && match[2]) return { name: match[1], value: match[2] };
@@ -536,7 +571,11 @@ async function loginSessionCookie(origin: string, email: string, password: strin
   throw new Error('Showcase login returned no session cookie');
 }
 
-async function patchPreferences(origin: string, sessionCookie: SessionCookie, prefs: Record<string, unknown>): Promise<void> {
+async function patchPreferences(
+  origin: string,
+  sessionCookie: SessionCookie,
+  prefs: Record<string, unknown>,
+): Promise<void> {
   const response = await fetch(origin + '/api/v1/me/preferences', {
     method: 'PATCH',
     headers: {
@@ -547,7 +586,9 @@ async function patchPreferences(origin: string, sessionCookie: SessionCookie, pr
     body: JSON.stringify(prefs),
   });
   if (!response.ok) {
-    throw new Error(`Updating showcase preferences failed (${response.status}): ${await response.text()}`);
+    throw new Error(
+      `Updating showcase preferences failed (${response.status}): ${await response.text()}`,
+    );
   }
 }
 
@@ -558,7 +599,7 @@ async function installStabilizers(context: BrowserContext, instance: DocsInstanc
       await route.fulfill({ response });
       return;
     }
-    const data = await response.json() as SystemOverviewLike;
+    const data = (await response.json()) as SystemOverviewLike;
     await route.fulfill({
       response,
       json: stabilizeAdminOverview(data, instance.dataDir, instance.seed.anchor),
@@ -571,7 +612,7 @@ async function installStabilizers(context: BrowserContext, instance: DocsInstanc
       await route.fulfill({ response });
       return;
     }
-    const data = await response.json() as SystemReadingsPayloadLike;
+    const data = (await response.json()) as SystemReadingsPayloadLike;
     await route.fulfill({
       response,
       json: stabilizeAdminReadings(data, instance.seed.anchor),
@@ -584,7 +625,7 @@ async function installStabilizers(context: BrowserContext, instance: DocsInstanc
       await route.fulfill({ response });
       return;
     }
-    const data = await response.json() as DAVSetupLike;
+    const data = (await response.json()) as DAVSetupLike;
     await route.fulfill({
       response,
       json: stabilizeDAVSetup(data),
@@ -601,7 +642,7 @@ async function installStabilizers(context: BrowserContext, instance: DocsInstanc
       await route.fulfill({ response });
       return;
     }
-    const data = await response.json() as ShareLinksPayloadLike;
+    const data = (await response.json()) as ShareLinksPayloadLike;
     if (!Array.isArray(data.items)) {
       await route.fulfill({ response });
       return;
@@ -635,17 +676,26 @@ if (!process.env.VITEST) {
       const oxipngBin = resolveOxipngBin();
       optimizeFile = oxipngBin ? (filePath) => optimizePNGFile(filePath, oxipngBin) : undefined;
       instance = await startShowcaseInstance();
-      sessionCookie = await loginSessionCookie(instance.origin, instance.seed.email, instance.seed.password);
+      sessionCookie = await loginSessionCookie(
+        instance.origin,
+        instance.seed.email,
+        instance.seed.password,
+      );
       // Confirm Master Key backup so the setup banner does not appear over workspace shots.
-      const backupConfirm = await fetch(instance.origin + '/api/v1/admin/master-key/backup-notice/confirm', {
-        method: 'POST',
-        headers: {
-          Origin: instance.origin,
-          Cookie: `${sessionCookie.name}=${sessionCookie.value}`,
+      const backupConfirm = await fetch(
+        instance.origin + '/api/v1/admin/master-key/backup-notice/confirm',
+        {
+          method: 'POST',
+          headers: {
+            Origin: instance.origin,
+            Cookie: `${sessionCookie.name}=${sessionCookie.value}`,
+          },
         },
-      });
+      );
       if (!backupConfirm.ok) {
-        throw new Error(`Confirming Master Key backup failed (${backupConfirm.status}): ${await backupConfirm.text()}`);
+        throw new Error(
+          `Confirming Master Key backup failed (${backupConfirm.status}): ${await backupConfirm.text()}`,
+        );
       }
       // Keep opening the Kyoto thread from racing with short_pause auto-mark-read.
       await patchPreferences(instance.origin, sessionCookie, {
@@ -689,28 +739,34 @@ if (!process.env.VITEST) {
         });
 
         try {
-          await context.addCookies([{
-            name: sessionCookie.name,
-            value: sessionCookie.value,
-            url: instance.origin,
-            httpOnly: true,
-            sameSite: 'Lax',
-            secure: instance.origin.startsWith('https:'),
-          }]);
+          await context.addCookies([
+            {
+              name: sessionCookie.name,
+              value: sessionCookie.value,
+              url: instance.origin,
+              httpOnly: true,
+              sameSite: 'Lax',
+              secure: instance.origin.startsWith('https:'),
+            },
+          ]);
           await installStabilizers(context, instance);
 
           const page = await context.newPage();
           await page.clock.setFixedTime(new Date(instance.seed.anchor));
           await page.goto(shot.route);
-          await expect.poll(() => page.evaluate(() => ({
-            theme: document.documentElement.dataset.theme,
-            mode: document.documentElement.dataset.mode,
-            surface: document.documentElement.dataset.surface,
-          }))).toEqual({
-            theme: shot.theme.palette,
-            mode: shot.theme.mode,
-            surface: shot.theme.surface,
-          });
+          await expect
+            .poll(() =>
+              page.evaluate(() => ({
+                theme: document.documentElement.dataset.theme,
+                mode: document.documentElement.dataset.mode,
+                surface: document.documentElement.dataset.surface,
+              })),
+            )
+            .toEqual({
+              theme: shot.theme.palette,
+              mode: shot.theme.mode,
+              surface: shot.theme.surface,
+            });
           await shot.setup(page);
           // Park the cursor in the bottom-right gutter so no button keeps a hover style.
           await page.mouse.move(1439, 899);

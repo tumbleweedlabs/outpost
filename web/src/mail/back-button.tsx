@@ -8,7 +8,10 @@ export function MailBackButton({ to, onClick }: { to: string; onClick: () => voi
   return (
     <button type="button" className="secondary-button mail-back-button" onClick={onClick}>
       <ChevronLeft size={18} aria-hidden="true" />
-      <span><span className="mail-back-prefix">Back to </span>{to}</span>
+      <span>
+        <span className="mail-back-prefix">Back to </span>
+        {to}
+      </span>
     </button>
   );
 }

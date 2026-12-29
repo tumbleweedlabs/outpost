@@ -3,9 +3,20 @@ import { describe, expect, it } from 'vitest';
 import { createUserCacheStore } from '../cache/idb-store';
 import { createFakeIndexedDB } from '../cache/test-idb';
 import type { SearchPillar } from './search-entries';
-import { buildHighlightedText, clearLocalSearchSessionCache, searchLocalCache } from './local-search';
+import {
+  buildHighlightedText,
+  clearLocalSearchSessionCache,
+  searchLocalCache,
+} from './local-search';
 
-const ALL_PILLARS: readonly SearchPillar[] = ['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes'];
+const ALL_PILLARS: readonly SearchPillar[] = [
+  'mail',
+  'calendar',
+  'contacts',
+  'tasks',
+  'drive',
+  'notes',
+];
 const USER_ID = 'usr_local_search_1';
 
 function makeStore(disabled = false) {
@@ -265,42 +276,51 @@ describe('searchLocalCache', () => {
     const queryClient = new QueryClient();
 
     queryClient.setQueryData(['mail', USER_ID, 'conversations', '', '', 'all_inboxes'], {
-      pages: [{
-        items: [{
-          id: 'thr_ram',
-          account_id: 'acc_1',
-          latest_message_id: 'msg_ram',
-          subject: 'Shared device email',
-          snippet: 'RAM fallback works cleanly',
-          from: { name: 'Alex', address: 'alex@example.test' },
-          participants: [],
-          has_attachments: false,
-          is_flagged: false,
-          is_pinned: false,
-          is_read: true,
-          latest_at: '2026-12-24T00:00:00Z',
-          sort_at: '2026-12-24T00:00:00Z',
-          message_count: 1,
-          unread_count: 0,
-        }],
-      }],
+      pages: [
+        {
+          items: [
+            {
+              id: 'thr_ram',
+              account_id: 'acc_1',
+              latest_message_id: 'msg_ram',
+              subject: 'Shared device email',
+              snippet: 'RAM fallback works cleanly',
+              from: { name: 'Alex', address: 'alex@example.test' },
+              participants: [],
+              has_attachments: false,
+              is_flagged: false,
+              is_pinned: false,
+              is_read: true,
+              latest_at: '2026-12-24T00:00:00Z',
+              sort_at: '2026-12-24T00:00:00Z',
+              message_count: 1,
+              unread_count: 0,
+            },
+          ],
+        },
+      ],
       pageParams: [undefined],
     });
-    queryClient.setQueryData(['tasks', USER_ID, 'list', 'board', 'UTC'], [{
-      id: 'tsk_ram',
-      task_number: 7,
-      ref: 'T-07',
-      column_id: 'col_1',
-      title: 'Shared device task',
-      description: '',
-      priority: 'none',
-      has_recurrence: false,
-      position: 'a',
-      created_at: '2026-12-24T00:00:00Z',
-      updated_at: '2026-12-24T00:00:00Z',
-      version: 1,
-      etag: 'e',
-    }]);
+    queryClient.setQueryData(
+      ['tasks', USER_ID, 'list', 'board', 'UTC'],
+      [
+        {
+          id: 'tsk_ram',
+          task_number: 7,
+          ref: 'T-07',
+          column_id: 'col_1',
+          title: 'Shared device task',
+          description: '',
+          priority: 'none',
+          has_recurrence: false,
+          position: 'a',
+          created_at: '2026-12-24T00:00:00Z',
+          updated_at: '2026-12-24T00:00:00Z',
+          version: 1,
+          etag: 'e',
+        },
+      ],
+    );
     queryClient.setQueryData(['notes', USER_ID, 'note', 'itm_ram_note'], {
       id: 'itm_ram_note',
       title: 'Shared device note',
@@ -308,20 +328,27 @@ describe('searchLocalCache', () => {
       note_folder_id: 'fld_n',
       content: 'In-memory note content',
     });
-    queryClient.setQueryData(['drive', USER_ID, null, false, { sort: 'name', order: 'asc', show_hidden: false }], {
-      pages: [{
-        items: [{
-          id: 'itm_ram_drive',
-          kind: 'file',
-          name: 'Shared device spec.txt',
-          path: 'Files/Shared device spec.txt',
-          hidden: false,
-          starred: false,
-          size_bytes: 42,
-        }],
-      }],
-      pageParams: [undefined],
-    });
+    queryClient.setQueryData(
+      ['drive', USER_ID, null, false, { sort: 'name', order: 'asc', show_hidden: false }],
+      {
+        pages: [
+          {
+            items: [
+              {
+                id: 'itm_ram_drive',
+                kind: 'file',
+                name: 'Shared device spec.txt',
+                path: 'Files/Shared device spec.txt',
+                hidden: false,
+                starred: false,
+                size_bytes: 42,
+              },
+            ],
+          },
+        ],
+        pageParams: [undefined],
+      },
+    );
     queryClient.setQueryData(['contacts', USER_ID, 'card', 'cnt_ram'], {
       card: {
         id: 'cnt_ram',
@@ -334,18 +361,23 @@ describe('searchLocalCache', () => {
         etag: 'e',
       },
     });
-    queryClient.setQueryData(['calendar', USER_ID, 'occurrences', '2026-06-01', '2027-06-01', 'UTC'], {
-      items: [{
-        id: 'evt_ram',
-        calendar_id: 'cal_1',
-        summary: 'Shared device standup',
-        start: '2026-12-25T09:00:00Z',
-        end: '2026-12-25T09:30:00Z',
-        recurring: false,
-        editable_start: true,
-        etag: 'e',
-      }],
-    });
+    queryClient.setQueryData(
+      ['calendar', USER_ID, 'occurrences', '2026-06-01', '2027-06-01', 'UTC'],
+      {
+        items: [
+          {
+            id: 'evt_ram',
+            calendar_id: 'cal_1',
+            summary: 'Shared device standup',
+            start: '2026-12-25T09:00:00Z',
+            end: '2026-12-25T09:30:00Z',
+            recurring: false,
+            editable_start: true,
+            etag: 'e',
+          },
+        ],
+      },
+    );
 
     const res = await searchLocalCache({
       userID: USER_ID,
@@ -614,49 +646,68 @@ describe('searchLocalCache', () => {
     ]);
 
     // User edits all three items in-session -> TanStack Query holds the fresh copies.
-    queryClient.setQueryData(['tasks', USER_ID, 'list', 'board', 'UTC'], [{
-      id: 'tsk_edit',
-      task_number: 5,
-      ref: 'T-05',
-      column_id: 'col_1',
-      title: 'Paint gate',
-      description: '',
-      priority: 'none',
-      has_recurrence: false,
-      position: 'a',
-      created_at: '2026-12-01T00:00:00Z',
-      updated_at: '2026-12-24T12:00:00Z',
-      version: 2,
-      etag: 'e2',
-    }]);
-    queryClient.setQueryData(['drive', USER_ID, null, false, { sort: 'name', order: 'asc', show_hidden: false }], {
-      pages: [{
-        items: [{
-          id: 'itm_edit',
-          kind: 'file',
-          name: 'RenamedGate.pdf',
-          path: 'Files/RenamedGate.pdf',
-          hidden: false,
-          starred: false,
-          size_bytes: 100,
-        }],
-      }],
-      pageParams: [undefined],
-    });
-    queryClient.setQueryData(['contacts', USER_ID, 'list', 'ab_1', 'window', 'first', '', '', 'after'], {
-      pages: [{
-        items: [{
-          id: 'cnt_edit',
-          address_book_id: 'ab_1',
-          display_name: 'Gate Keeper',
-          first_name: 'Gate',
-          last_name: 'Keeper',
-          organization: '',
-          etag: 'c2',
-        }],
-      }],
-      pageParams: [undefined],
-    });
+    queryClient.setQueryData(
+      ['tasks', USER_ID, 'list', 'board', 'UTC'],
+      [
+        {
+          id: 'tsk_edit',
+          task_number: 5,
+          ref: 'T-05',
+          column_id: 'col_1',
+          title: 'Paint gate',
+          description: '',
+          priority: 'none',
+          has_recurrence: false,
+          position: 'a',
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-24T12:00:00Z',
+          version: 2,
+          etag: 'e2',
+        },
+      ],
+    );
+    queryClient.setQueryData(
+      ['drive', USER_ID, null, false, { sort: 'name', order: 'asc', show_hidden: false }],
+      {
+        pages: [
+          {
+            items: [
+              {
+                id: 'itm_edit',
+                kind: 'file',
+                name: 'RenamedGate.pdf',
+                path: 'Files/RenamedGate.pdf',
+                hidden: false,
+                starred: false,
+                size_bytes: 100,
+              },
+            ],
+          },
+        ],
+        pageParams: [undefined],
+      },
+    );
+    queryClient.setQueryData(
+      ['contacts', USER_ID, 'list', 'ab_1', 'window', 'first', '', '', 'after'],
+      {
+        pages: [
+          {
+            items: [
+              {
+                id: 'cnt_edit',
+                address_book_id: 'ab_1',
+                display_name: 'Gate Keeper',
+                first_name: 'Gate',
+                last_name: 'Keeper',
+                organization: '',
+                etag: 'c2',
+              },
+            ],
+          },
+        ],
+        pageParams: [undefined],
+      },
+    );
 
     const newMatch = await searchLocalCache({
       userID: USER_ID,
@@ -692,55 +743,66 @@ describe('searchLocalCache', () => {
     const store = makeStore();
     await store.open();
     const queryClient = new QueryClient();
-    queryClient.setQueryData(['mail', USER_ID, 'folders'], [
-      { id: 'fld_inbox', display_name: 'Inbox', role: 'inbox' },
-      { id: 'fld_trash', display_name: 'Trash', role: 'trash' },
-    ]);
+    queryClient.setQueryData(
+      ['mail', USER_ID, 'folders'],
+      [
+        { id: 'fld_inbox', display_name: 'Inbox', role: 'inbox' },
+        { id: 'fld_trash', display_name: 'Trash', role: 'trash' },
+      ],
+    );
     queryClient.setQueryData(['mail', USER_ID, 'conversations', '', 'fld_trash', ''], {
-      pages: [{
-        items: [{
-          id: 'thr_trash',
-          account_id: 'acc_1',
-          latest_message_id: 'msg_trash',
-          subject: 'Trashed invoice',
-          snippet: 'Should not appear in ordinary search',
-          from: { name: 'Billing', address: 'billing@example.test' },
-          participants: [{ name: 'Billing', address: 'billing@example.test' }],
-          has_attachments: false,
-          is_flagged: false,
-          is_pinned: false,
-          is_read: true,
-          latest_at: '2026-12-20T00:00:00Z',
-          sort_at: '2026-12-20T00:00:00Z',
-          message_count: 1,
-          unread_count: 0,
-        }],
-      }],
+      pages: [
+        {
+          items: [
+            {
+              id: 'thr_trash',
+              account_id: 'acc_1',
+              latest_message_id: 'msg_trash',
+              subject: 'Trashed invoice',
+              snippet: 'Should not appear in ordinary search',
+              from: { name: 'Billing', address: 'billing@example.test' },
+              participants: [{ name: 'Billing', address: 'billing@example.test' }],
+              has_attachments: false,
+              is_flagged: false,
+              is_pinned: false,
+              is_read: true,
+              latest_at: '2026-12-20T00:00:00Z',
+              sort_at: '2026-12-20T00:00:00Z',
+              message_count: 1,
+              unread_count: 0,
+            },
+          ],
+        },
+      ],
       pageParams: [undefined],
     });
     queryClient.setQueryData(['mail', USER_ID, 'conversations', '', 'fld_inbox', ''], {
-      pages: [{
-        items: [{
-          id: 'thr_inbox',
-          account_id: 'acc_1',
-          latest_message_id: 'msg_inbox',
-          subject: 'Active invoice',
-          snippet: 'Thread with Ann and Bob',
-          from: { name: 'Ann', address: 'ann@example.test' },
-          participants: [
-            { name: 'Ann', address: 'ann@example.test' },
-            { name: 'Bob', address: 'bob@example.test' },
+      pages: [
+        {
+          items: [
+            {
+              id: 'thr_inbox',
+              account_id: 'acc_1',
+              latest_message_id: 'msg_inbox',
+              subject: 'Active invoice',
+              snippet: 'Thread with Ann and Bob',
+              from: { name: 'Ann', address: 'ann@example.test' },
+              participants: [
+                { name: 'Ann', address: 'ann@example.test' },
+                { name: 'Bob', address: 'bob@example.test' },
+              ],
+              has_attachments: false,
+              is_flagged: false,
+              is_pinned: false,
+              is_read: false,
+              latest_at: '2026-12-21T00:00:00Z',
+              sort_at: '2026-12-21T00:00:00Z',
+              message_count: 2,
+              unread_count: 1,
+            },
           ],
-          has_attachments: false,
-          is_flagged: false,
-          is_pinned: false,
-          is_read: false,
-          latest_at: '2026-12-21T00:00:00Z',
-          sort_at: '2026-12-21T00:00:00Z',
-          message_count: 2,
-          unread_count: 1,
-        }],
-      }],
+        },
+      ],
       pageParams: [undefined],
     });
 

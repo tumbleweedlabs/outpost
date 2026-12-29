@@ -46,7 +46,11 @@ describe('parseQuickAddInput', () => {
     expect(res.title).toBe('Call plumber');
     expect(res.tags).toEqual(['home', 'work/q2']);
     expect(res.tokenOnly).toBe(false);
-    expect(res.chips.filter((c) => c.kind === 'tag').map((c) => c.tag)).toEqual(['home', 'work/q2', 'home']);
+    expect(res.chips.filter((c) => c.kind === 'tag').map((c) => c.tag)).toEqual([
+      'home',
+      'work/q2',
+      'home',
+    ]);
   });
 
   it('does not treat C#, mid-word hashes, URL fragments, or numeric #123 as tags', () => {
@@ -71,7 +75,9 @@ describe('parseQuickAddInput', () => {
       tokenOnly: false,
     });
 
-    expect(parseQuickAddInput('Submit invoice tomorrow at 9:30 am #finance', { today: TODAY })).toMatchObject({
+    expect(
+      parseQuickAddInput('Submit invoice tomorrow at 9:30 am #finance', { today: TODAY }),
+    ).toMatchObject({
       title: 'Submit invoice',
       tags: ['finance'],
       dueDate: '2026-12-07',
@@ -263,7 +269,12 @@ describe('parseQuickAddInput', () => {
     expect(unknownOnly.dueDate).toBe('2026-12-07');
 
     // Token-only @contact and [[link]] inputs are rejected cleanly.
-    for (const raw of ['@Alice', '@Dana Whitfield', '[[Launch Plan]]', '@Alice [[Launch Plan]] #home']) {
+    for (const raw of [
+      '@Alice',
+      '@Dana Whitfield',
+      '[[Launch Plan]]',
+      '@Alice [[Launch Plan]] #home',
+    ]) {
       const res = parseQuickAddInput(raw, { today: TODAY, extensions });
       expect(res.title, `input ${raw}`).toBe('');
       expect(res.tokenOnly, `input ${raw}`).toBe(true);
@@ -289,8 +300,16 @@ describe('parseQuickAddInput', () => {
 describe('active # trigger & suggestion application', () => {
   it('detects bare # and partial nested prefixes at caret', () => {
     expect(findActiveHashTrigger('Buy milk #', 10)).toEqual({ start: 9, end: 10, prefix: '' });
-    expect(findActiveHashTrigger('Buy milk #out', 13)).toEqual({ start: 9, end: 13, prefix: 'out' });
-    expect(findActiveHashTrigger('#work/q2 tomorrow', 8)).toEqual({ start: 0, end: 8, prefix: 'work/q2' });
+    expect(findActiveHashTrigger('Buy milk #out', 13)).toEqual({
+      start: 9,
+      end: 13,
+      prefix: 'out',
+    });
+    expect(findActiveHashTrigger('#work/q2 tomorrow', 8)).toEqual({
+      start: 0,
+      end: 8,
+      prefix: 'work/q2',
+    });
     expect(findActiveHashTrigger('Fix C#', 6)).toBeNull();
     expect(findActiveHashTrigger('Plain text', 5)).toBeNull();
   });
@@ -309,7 +328,11 @@ describe('active @ mention and [[ link triggers (#596)', () => {
   it('detects bare @ and partial prefixes while ignoring email addresses', () => {
     expect(findActiveMentionTrigger('Call @', 6)).toEqual({ start: 5, end: 6, prefix: '' });
     expect(findActiveMentionTrigger('Call @dan', 9)).toEqual({ start: 5, end: 9, prefix: 'dan' });
-    expect(findActiveMentionTrigger('@alice tomorrow', 6)).toEqual({ start: 0, end: 6, prefix: 'alice' });
+    expect(findActiveMentionTrigger('@alice tomorrow', 6)).toEqual({
+      start: 0,
+      end: 6,
+      prefix: 'alice',
+    });
     expect(findActiveMentionTrigger('Email dana@example.com', 15)).toBeNull();
     expect(findActiveMentionTrigger('Call @Dana Whitfield ', 21)).toBeNull();
   });

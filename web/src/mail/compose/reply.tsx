@@ -11,7 +11,13 @@ import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { IconButton } from '../../components/ui/icon-button';
 import { LazyBoundary, lazyComponent } from '../../components/ui/lazy-boundary';
 import { fromAddress, getReplySeed } from './drafts';
-import { hasInlineHost, openCompose, registerInlineHost, useCompose, type ReplyKind } from './store';
+import {
+  hasInlineHost,
+  openCompose,
+  registerInlineHost,
+  useCompose,
+  type ReplyKind,
+} from './store';
 import '../conversation-reader.css';
 import '../mail.css';
 
@@ -41,23 +47,30 @@ export async function openReply(
   timezone?: string,
 ) {
   const seed = await getReplySeed(message.id, kind, timezone);
-  return openCompose({
-    accountID: seed.account_id,
-    identityID: seed.identity_id,
-    // The identity's reply signature, above the quote, when one is configured.
-    replySignatureID: seed.reply_signature_id || undefined,
-    bodyHTML: seed.body_html,
-    bodyText: seed.body_text,
-    to: (seed.to ?? []).map(fromAddress),
-    cc: (seed.cc ?? []).map(fromAddress),
-    subject: seed.subject,
-    quoteHTML: seed.quote_html,
-    // A forward starts with the original's files, which the User can remove.
-    attachments: (seed.attachments ?? []).map((file) => ({
-      id: '', sourcePartID: file.part_id, filename: file.filename, contentType: file.content_type, sizeBytes: file.size_bytes,
-    })),
-    reply: { messageID: seed.source_message_id, kind, threadID },
-  }, !isPhoneViewport() && stillHere() ? 'inline' : 'docked');
+  return openCompose(
+    {
+      accountID: seed.account_id,
+      identityID: seed.identity_id,
+      // The identity's reply signature, above the quote, when one is configured.
+      replySignatureID: seed.reply_signature_id || undefined,
+      bodyHTML: seed.body_html,
+      bodyText: seed.body_text,
+      to: (seed.to ?? []).map(fromAddress),
+      cc: (seed.cc ?? []).map(fromAddress),
+      subject: seed.subject,
+      quoteHTML: seed.quote_html,
+      // A forward starts with the original's files, which the User can remove.
+      attachments: (seed.attachments ?? []).map((file) => ({
+        id: '',
+        sourcePartID: file.part_id,
+        filename: file.filename,
+        contentType: file.content_type,
+        sizeBytes: file.size_bytes,
+      })),
+      reply: { messageID: seed.source_message_id, kind, threadID },
+    },
+    !isPhoneViewport() && stillHere() ? 'inline' : 'docked',
+  );
 }
 
 // The message Reply answers: the newest one that is not an unsent draft.
@@ -76,23 +89,30 @@ export function useReplyStarter(userID: string, threadID: string) {
   const shownThread = useRef<string | null>(threadID);
   useEffect(() => {
     shownThread.current = threadID;
-    return () => { shownThread.current = null; };
+    return () => {
+      shownThread.current = null;
+    };
   }, [threadID]);
-  const start = useCallback((kind: ReplyKind, target: ReplySource) => {
-    if (opening) return;
-    setOpening(true);
-    setFailed(false);
-    openReply(target, kind, threadID, () => shownThread.current === threadID, timezone)
-      .catch(() => setFailed(true))
-      .finally(() => setOpening(false));
-  }, [opening, threadID, timezone]);
+  const start = useCallback(
+    (kind: ReplyKind, target: ReplySource) => {
+      if (opening) return;
+      setOpening(true);
+      setFailed(false);
+      openReply(target, kind, threadID, () => shownThread.current === threadID, timezone)
+        .catch(() => setFailed(true))
+        .finally(() => setOpening(false));
+    },
+    [opening, threadID, timezone],
+  );
   const explanation = accounts !== undefined && !canSend ? 'No account can send mail' : '';
   return { canSend, opening, failed, start, explanation };
 }
 
 // R, A and F for the open conversation: they answer its newest message.
 export function ReplyShortcuts({
-  userID, threadID, messages,
+  userID,
+  threadID,
+  messages,
 }: {
   userID: string;
   threadID: string;
@@ -101,21 +121,32 @@ export function ReplyShortcuts({
   const { canSend, start, failed } = useReplyStarter(userID, threadID);
   const target = replyTarget(messages);
   const { data: prefs } = useQuery(preferencesQuery(userID));
-  const definitions = useMemo(() => configuredShortcuts(prefs?.shortcuts)
-    .filter(({ id }) => id in replyShortcuts), [prefs?.shortcuts]);
-  const onAction = useCallback((action: ShortcutActionId) => {
-    const kind = replyShortcuts[action];
-    if (kind && canSend && target) start(kind, target);
-  }, [canSend, start, target]);
+  const definitions = useMemo(
+    () => configuredShortcuts(prefs?.shortcuts).filter(({ id }) => id in replyShortcuts),
+    [prefs?.shortcuts],
+  );
+  const onAction = useCallback(
+    (action: ShortcutActionId) => {
+      const kind = replyShortcuts[action];
+      if (kind && canSend && target) start(kind, target);
+    },
+    [canSend, start, target],
+  );
   useShortcuts(onAction, false, definitions);
-  return failed ? <span role="alert" className="mail-reply-note">Could not start the reply. Try again.</span> : null;
+  return failed ? (
+    <span role="alert" className="mail-reply-note">
+      Could not start the reply. Try again.
+    </span>
+  ) : null;
 }
 
 // Reply, Reply all and Forward on one message, so it is clear which message
 // a reply answers. Reply shows its name; the others are icons. With no
 // account that can send, they are off and say why.
 export function MessageReplyButtons({
-  userID, threadID, message,
+  userID,
+  threadID,
+  message,
 }: {
   userID: string;
   threadID: string;
@@ -124,8 +155,15 @@ export function MessageReplyButtons({
   const noteID = useId();
   const { canSend, opening, failed, start, explanation } = useReplyStarter(userID, threadID);
   const { data: prefs } = useQuery(preferencesQuery(userID));
-  const bindings = useMemo(() => Object.fromEntries(configuredShortcuts(prefs?.shortcuts)
-    .filter(({ id }) => id in replyShortcuts).map(({ id, binding }) => [id, binding])), [prefs?.shortcuts]);
+  const bindings = useMemo(
+    () =>
+      Object.fromEntries(
+        configuredShortcuts(prefs?.shortcuts)
+          .filter(({ id }) => id in replyShortcuts)
+          .map(({ id, binding }) => [id, binding]),
+      ),
+    [prefs?.shortcuts],
+  );
   if (message.is_draft) return null;
   const enabled = canSend && !opening;
   const buttons: { kind: ReplyKind; id: ShortcutActionId; label: string; icon: typeof Reply }[] = [
@@ -135,8 +173,16 @@ export function MessageReplyButtons({
   ];
   return (
     <div className="mail-message-reply" role="group" aria-label="Reply">
-      {explanation && <span id={noteID} className="mail-reply-note">{explanation}</span>}
-      {failed && <span role="alert" className="mail-reply-note">Could not start the reply. Try again.</span>}
+      {explanation && (
+        <span id={noteID} className="mail-reply-note">
+          {explanation}
+        </span>
+      )}
+      {failed && (
+        <span role="alert" className="mail-reply-note">
+          Could not start the reply. Try again.
+        </span>
+      )}
       {buttons.map(({ kind, id, label, icon }) => (
         <IconButton
           key={kind}
@@ -161,7 +207,11 @@ export function useInlineHost(threadID: string) {
 // The message in this conversation a reply opened here answers, whether the
 // reply is inline or was docked when the User left. Null when there is none.
 export function useInlineReplyFor(threadID: string) {
-  return useCompose((s) => (threadID && s.session?.seed.reply?.threadID === threadID ? s.session.seed.reply.messageID : null));
+  return useCompose((s) =>
+    threadID && s.session?.seed.reply?.threadID === threadID
+      ? s.session.seed.reply.messageID
+      : null,
+  );
 }
 
 // The reply being written to this conversation, inline above the message it
@@ -189,9 +239,9 @@ export function InlineReply({ userID, threadID }: { userID: string; threadID: st
       const state = useCompose.getState();
       const current = state.session;
       if (
-        current?.placement === 'inline'
-        && current.seed.reply?.threadID === threadID
-        && !hasInlineHost(threadID)
+        current?.placement === 'inline' &&
+        current.seed.reply?.threadID === threadID &&
+        !hasInlineHost(threadID)
       ) {
         state.dock(current.key, state.capture?.() ?? current.seed);
       }
@@ -200,14 +250,26 @@ export function InlineReply({ userID, threadID }: { userID: string; threadID: st
   useEffect(() => {
     if (!isPhone && activityVisible && view === 'docked') undock(threadID);
   }, [activityVisible, isPhone, threadID, undock, view]);
-  if (!activityVisible || isPhone || session?.placement !== 'inline' || session.seed.reply?.threadID !== threadID) return null;
+  if (
+    !activityVisible ||
+    isPhone ||
+    session?.placement !== 'inline' ||
+    session.seed.reply?.threadID !== threadID
+  )
+    return null;
   return (
     <LazyBoundary
       label="Email composer"
       resetKey={session.key}
       onError={() => useCompose.getState().close(session.key)}
     >
-      <LazyComposeSheet key={session.key} userID={userID} session={session} mode="inline" onInlineMount={handleInlineMount} />
+      <LazyComposeSheet
+        key={session.key}
+        userID={userID}
+        session={session}
+        mode="inline"
+        onInlineMount={handleInlineMount}
+      />
     </LazyBoundary>
   );
 }

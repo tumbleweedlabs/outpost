@@ -5,7 +5,12 @@ import { expect, post, test } from './instance';
 const account = { email: 'admin@example.test', password: 'outpost smoke admin password' };
 test.use({ driveSeed: account, timezoneId: 'Pacific/Auckland' });
 
-test('configures Markdown templates, creates and inserts them, and omits Daily Notes controls', async ({ page, context, origin, dataDir }) => {
+test('configures Markdown templates, creates and inserts them, and omits Daily Notes controls', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const notes = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
   await mkdir(join(notes, 'Templates'));
   const source = '# {{title}}\r\n\r\nOn {{date}} at {{time}}.\r\n';
@@ -13,10 +18,15 @@ test('configures Markdown templates, creates and inserts them, and omits Daily N
   await writeFile(starter, source);
   const existingDatedNote = join(notes, '2026-11-01.md');
   await writeFile(existingDatedNote, '# Existing daily note\r\n');
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await post(context, origin, '/drive/rescan');
   await page.goto('/settings/notes');
-  const notesLink = page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Notes', exact: true });
+  const notesLink = page
+    .getByRole('navigation', { name: 'Workspace navigation' })
+    .getByRole('link', { name: 'Notes', exact: true });
 
   await expect(page.getByRole('heading', { name: 'Templates', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Choose Daily Note folder' })).toHaveCount(0);
@@ -47,7 +57,9 @@ test('configures Markdown templates, creates and inserts them, and omits Daily N
   await page.getByRole('button', { name: 'New from Template' }).click();
   const create = page.getByRole('dialog', { name: 'New from Template' });
   await create.getByLabel('Note title').fill('Project log');
-  await create.getByRole('combobox', { name: 'Template', exact: true }).selectOption({ label: 'Starter.md' });
+  await create
+    .getByRole('combobox', { name: 'Template', exact: true })
+    .selectOption({ label: 'Starter.md' });
   await create.getByRole('button', { name: 'Create note' }).click();
   const editor = page.getByRole('textbox', { name: 'Note editor' });
   await expect(editor).toContainText('Project log');
@@ -60,10 +72,14 @@ test('configures Markdown templates, creates and inserts them, and omits Daily N
   await expect(page.getByRole('option', { name: 'Template', exact: true })).toBeVisible();
   await page.keyboard.press('Enter');
   const insert = page.getByRole('dialog', { name: 'Insert Template' });
-  await insert.getByRole('combobox', { name: 'Template', exact: true }).selectOption({ label: 'Starter.md' });
+  await insert
+    .getByRole('combobox', { name: 'Template', exact: true })
+    .selectOption({ label: 'Starter.md' });
   await insert.getByRole('button', { name: 'Insert template' }).click();
   await expect(insert).toHaveCount(0);
-  await expect.poll(() => readFile(createdPath, 'utf8')).toMatch(/^# Project log\r\n\r\nOn .*\r\n# Project log\r\n\r\nOn .*\r\n$/);
+  await expect
+    .poll(() => readFile(createdPath, 'utf8'))
+    .toMatch(/^# Project log\r\n\r\nOn .*\r\n# Project log\r\n\r\nOn .*\r\n$/);
   await editor.press('ControlOrMeta+z');
   await expect(editor).toContainText('/template');
 

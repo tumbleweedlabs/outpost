@@ -1,6 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { closeNotificationsByTags, mailNotificationTag, useReportOpenNotificationTarget } from '../notifications/web-push';
+import {
+  closeNotificationsByTags,
+  mailNotificationTag,
+  useReportOpenNotificationTarget,
+} from '../notifications/web-push';
 import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
@@ -30,8 +34,12 @@ export type MailRuleMatchMode = MailRule['match_mode'];
 export type MailRuleConditionField = MailRuleCondition['field'];
 export type MailRuleConditionOperator = MailRuleCondition['operator'];
 export type MailRuleActionType = MailRuleAction['type'];
-export type MailView = NonNullable<NonNullable<operations['listMailConversations']['parameters']['query']>['view']>;
-export type MailMessageSort = NonNullable<NonNullable<operations['listMailMessages']['parameters']['query']>['sort']>;
+export type MailView = NonNullable<
+  NonNullable<operations['listMailConversations']['parameters']['query']>['view']
+>;
+export type MailMessageSort = NonNullable<
+  NonNullable<operations['listMailMessages']['parameters']['query']>['sort']
+>;
 
 export interface MailMessageFilter {
   accountID?: string;
@@ -46,20 +54,46 @@ export const mailFolderRolesKey = (userID: string, accountID: string) =>
   ['mail', userID, 'folder-roles', accountID] as const;
 export const mailMessagesKey = (userID: string, filter: MailMessageFilter) =>
   filter.sort === 'newest'
-    ? (['mail', userID, 'messages', filter.accountID ?? '', filter.folderID ?? '', filter.view ?? '', 'newest'] as const)
-    : (['mail', userID, 'messages', filter.accountID ?? '', filter.folderID ?? '', filter.view ?? ''] as const);
+    ? ([
+        'mail',
+        userID,
+        'messages',
+        filter.accountID ?? '',
+        filter.folderID ?? '',
+        filter.view ?? '',
+        'newest',
+      ] as const)
+    : ([
+        'mail',
+        userID,
+        'messages',
+        filter.accountID ?? '',
+        filter.folderID ?? '',
+        filter.view ?? '',
+      ] as const);
 export const mailConversationsKey = (userID: string, filter: MailMessageFilter) =>
-  ['mail', userID, 'conversations', filter.accountID ?? '', filter.folderID ?? '', filter.view ?? ''] as const;
+  [
+    'mail',
+    userID,
+    'conversations',
+    filter.accountID ?? '',
+    filter.folderID ?? '',
+    filter.view ?? '',
+  ] as const;
 export const mailConversationKey = (userID: string, threadID: string, includeTrash: boolean) =>
-  ['mail', userID, 'conversation', threadID, includeTrash ? 'with-trash' : 'without-trash'] as const;
+  [
+    'mail',
+    userID,
+    'conversation',
+    threadID,
+    includeTrash ? 'with-trash' : 'without-trash',
+  ] as const;
 export const mailMessageKey = (userID: string, messageID: string) =>
   ['mail', userID, 'message', messageID] as const;
 export const mailMessageSourceKey = (userID: string, messageID: string) =>
   ['mail', userID, 'message-source', messageID] as const;
-export const mailSignaturesKey = (userID: string) =>
-  ['mail-signatures', userID] as const;
-export const mailRulesKey = (userID: string) =>
-  ['mail', userID, 'rules'] as const;
+export const mailSignaturesKey = (userID: string) => ['mail-signatures', userID] as const;
+export const mailRulesKey = (userID: string) => ['mail', userID, 'rules'] as const;
 
 export function useMailFolders(userID: string) {
   return useQuery({
@@ -174,7 +208,11 @@ export function useMailConversations(userID: string, filter: MailMessageFilter, 
 }
 
 /** Every message of one conversation, newest first. */
-export function useMailConversation(userID: string, threadID: string | null, includeTrash: boolean) {
+export function useMailConversation(
+  userID: string,
+  threadID: string | null,
+  includeTrash: boolean,
+) {
   return useQuery({
     queryKey: mailConversationKey(userID, threadID ?? '', includeTrash),
     enabled: !!threadID,
@@ -232,7 +270,8 @@ export function useUpdateMailMessagesRead(userID: string) {
     },
     onSettled: (updated, _error, variables) => {
       if (updated && updated.length > 0) {
-        for (const message of updated) queryClient.setQueryData(mailMessageKey(userID, message.id), message);
+        for (const message of updated)
+          queryClient.setQueryData(mailMessageKey(userID, message.id), message);
         patchCachedConversationReadState(queryClient, userID, variables.ids, variables.isRead);
       }
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversations'] });
@@ -594,7 +633,13 @@ export function useReorderMailRules(userID: string) {
 export function useRunMailRule(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ id, dryRun }: { id: string; dryRun: boolean }): Promise<MailRuleRunResult> => {
+    mutationFn: async ({
+      id,
+      dryRun,
+    }: {
+      id: string;
+      dryRun: boolean;
+    }): Promise<MailRuleRunResult> => {
       return requireData(
         await apiClient.POST('/api/v1/mail/rules/{id}/run', {
           params: { path: { id } },

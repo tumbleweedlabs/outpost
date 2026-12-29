@@ -16,7 +16,15 @@ import {
   type Transaction,
   type TransactionSpec,
 } from '@codemirror/state';
-import { Decoration, EditorView, keymap, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import {
+  Decoration,
+  EditorView,
+  keymap,
+  ViewPlugin,
+  WidgetType,
+  type DecorationSet,
+  type ViewUpdate,
+} from '@codemirror/view';
 import { itemLinkHostAdapter } from './item-links';
 import { frontmatterEnd } from './obsidian-syntax';
 import { TableCellItemLinkPicker } from './table-cell-item-link';
@@ -72,7 +80,10 @@ export const tableToggleModeFacet = Facet.define<() => void, (() => void) | unde
  */
 export type TableWikilinkHandler = (target: string, label: string) => Promise<void> | void;
 
-export const tableWikilinkHandler = Facet.define<TableWikilinkHandler, TableWikilinkHandler | undefined>({
+export const tableWikilinkHandler = Facet.define<
+  TableWikilinkHandler,
+  TableWikilinkHandler | undefined
+>({
   combine: (values) => values[0],
 });
 
@@ -262,9 +273,10 @@ export function applyInlineFormatToCellText(
   const marker = kind === 'bold' ? '**' : '*';
   const markerLen = marker.length;
 
-  const isSurrounded = kind === 'bold'
-    ? before.endsWith('**') && after.startsWith('**')
-    : countTrailingChar(before, '*') % 2 === 1 && countLeadingChar(after, '*') % 2 === 1;
+  const isSurrounded =
+    kind === 'bold'
+      ? before.endsWith('**') && after.startsWith('**')
+      : countTrailingChar(before, '*') % 2 === 1 && countLeadingChar(after, '*') % 2 === 1;
 
   if (start === end) {
     if (isSurrounded) {
@@ -281,10 +293,13 @@ export function applyInlineFormatToCellText(
     };
   }
 
-  const isSelfWrapped = kind === 'bold'
-    ? selected.startsWith('**') && selected.endsWith('**') && selected.length >= 4
-    : selected.startsWith('*') && selected.endsWith('*') && selected.length >= 2
-      && !(selected.startsWith('**') && selected.endsWith('**') && selected.length >= 4);
+  const isSelfWrapped =
+    kind === 'bold'
+      ? selected.startsWith('**') && selected.endsWith('**') && selected.length >= 4
+      : selected.startsWith('*') &&
+        selected.endsWith('*') &&
+        selected.length >= 2 &&
+        !(selected.startsWith('**') && selected.endsWith('**') && selected.length >= 4);
 
   if (isSelfWrapped) {
     const inner = selected.slice(markerLen, -markerLen);
@@ -317,7 +332,11 @@ export function buildCellEditTransactionSpec(
   row: number,
   col: number,
   rawText: string,
-  options: { isolateBefore?: boolean; isolateFull?: boolean; kind?: 'cell-input' | 'cell-commit' } = {},
+  options: {
+    isolateBefore?: boolean;
+    isolateFull?: boolean;
+    kind?: 'cell-input' | 'cell-commit';
+  } = {},
 ): TransactionSpec | null {
   if (state.readOnly) return null;
   const nextModel = updateTableCell(entry.model, row, col, rawText);
@@ -432,7 +451,13 @@ export function buildInsertRowAboveTransactionSpec(
   row: number,
   col: number,
 ): TableStructureResult | null {
-  return buildTableStructureTransactionSpec(state, entry, insertTableRowAbove(entry.model, row), row, col);
+  return buildTableStructureTransactionSpec(
+    state,
+    entry,
+    insertTableRowAbove(entry.model, row),
+    row,
+    col,
+  );
 }
 
 /** Builds an atomic TransactionSpec to insert an empty body row below `row` (`row >= 0`). */
@@ -442,7 +467,13 @@ export function buildInsertRowBelowTransactionSpec(
   row: number,
   col: number,
 ): TableStructureResult | null {
-  return buildTableStructureTransactionSpec(state, entry, insertTableRowBelow(entry.model, row), row + 1, col);
+  return buildTableStructureTransactionSpec(
+    state,
+    entry,
+    insertTableRowBelow(entry.model, row),
+    row + 1,
+    col,
+  );
 }
 
 /** Builds an atomic TransactionSpec to delete body row `row` (`row >= 1`). */
@@ -469,7 +500,13 @@ export function buildInsertColumnLeftTransactionSpec(
   row: number,
   col: number,
 ): TableStructureResult | null {
-  return buildTableStructureTransactionSpec(state, entry, insertTableColumnLeft(entry.model, col), row, col);
+  return buildTableStructureTransactionSpec(
+    state,
+    entry,
+    insertTableColumnLeft(entry.model, col),
+    row,
+    col,
+  );
 }
 
 /** Builds an atomic TransactionSpec to insert an empty column to the right of `col`. */
@@ -479,7 +516,13 @@ export function buildInsertColumnRightTransactionSpec(
   row: number,
   col: number,
 ): TableStructureResult | null {
-  return buildTableStructureTransactionSpec(state, entry, insertTableColumnRight(entry.model, col), row, col + 1);
+  return buildTableStructureTransactionSpec(
+    state,
+    entry,
+    insertTableColumnRight(entry.model, col),
+    row,
+    col + 1,
+  );
 }
 
 /** Builds an atomic TransactionSpec to delete column `col` (only when `columnCount > 1`). */
@@ -548,7 +591,11 @@ export function buildDeleteTableTransactionSpec(
     deleteTo = doc.line(endLine.number + 1).to + 1;
   } else if (hasLineAfter) {
     deleteTo = endLine.to + 1;
-  } else if (prevLineBlank && startLine.number > 2 && doc.line(startLine.number - 2).from >= minPos) {
+  } else if (
+    prevLineBlank &&
+    startLine.number > 2 &&
+    doc.line(startLine.number - 2).from >= minPos
+  ) {
     // Table was at EOF preceded by blank line + prose: leave clean prose without trailing blank line.
     deleteFrom = doc.line(startLine.number - 2).to;
   } else if (hasLineBefore) {
@@ -650,9 +697,10 @@ export function buildExitTableTransactionSpec(
     };
   }
 
-  const targetPos = nextLine.text.trim() === '' && endLine.number + 2 <= state.doc.lines
-    ? state.doc.line(endLine.number + 2).from
-    : nextLine.from;
+  const targetPos =
+    nextLine.text.trim() === '' && endLine.number + 2 <= state.doc.lines
+      ? state.doc.line(endLine.number + 2).from
+      : nextLine.from;
   return {
     selection: EditorSelection.cursor(targetPos),
     scrollIntoView: true,
@@ -667,9 +715,7 @@ function isMacPlatform(doc: Document): boolean {
 }
 
 function isPrimaryMod(event: KeyboardEvent, doc: Document): boolean {
-  return isMacPlatform(doc)
-    ? event.metaKey && !event.ctrlKey
-    : event.ctrlKey && !event.metaKey;
+  return isMacPlatform(doc) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
 }
 
 function setCellEditableAttribute(el: HTMLElement, readOnly: boolean): void {
@@ -728,11 +774,12 @@ function placeCellCaret(el: HTMLElement, position: 'start' | 'end' | 'all' | num
     return;
   }
 
-  const targetOffset = position === 'start'
-    ? 0
-    : position === 'end'
-      ? text.length
-      : Math.max(0, Math.min(position, text.length));
+  const targetOffset =
+    position === 'start'
+      ? 0
+      : position === 'end'
+        ? text.length
+        : Math.max(0, Math.min(position, text.length));
 
   const walker = doc.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */);
   let remaining = targetOffset;
@@ -756,7 +803,10 @@ function placeCellCaret(el: HTMLElement, position: 'start' | 'end' | 'all' | num
   sel.addRange(range);
 }
 
-function resolveCellTextPosition(el: HTMLElement, offset: number): { node: Node; offset: number } | null {
+function resolveCellTextPosition(
+  el: HTMLElement,
+  offset: number,
+): { node: Node; offset: number } | null {
   const doc = el.ownerDocument;
   const walker = doc.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */);
   let remaining = Math.max(0, offset);
@@ -838,9 +888,9 @@ function computeMinimalTableChange(
   let suffix = 0;
   const maxSuffix = Math.min(oldInternal.length - prefix, newInternal.length - prefix);
   while (
-    suffix < maxSuffix
-    && oldInternal.charCodeAt(oldInternal.length - 1 - suffix)
-      === newInternal.charCodeAt(newInternal.length - 1 - suffix)
+    suffix < maxSuffix &&
+    oldInternal.charCodeAt(oldInternal.length - 1 - suffix) ===
+      newInternal.charCodeAt(newInternal.length - 1 - suffix)
   ) {
     suffix++;
   }
@@ -979,7 +1029,9 @@ export interface ActiveTableCellTarget {
  * selection offsets before a toolbar menu (such as the compact Insert menu)
  * moves focus out of the cell.
  */
-export function captureActiveTableCellTarget(view: EditorView | null): ActiveTableCellTarget | null {
+export function captureActiveTableCellTarget(
+  view: EditorView | null,
+): ActiveTableCellTarget | null {
   if (!view) return null;
   const controllers = viewControllers.get(view);
   if (!controllers) return null;
@@ -1069,7 +1121,10 @@ export function flushActiveTableEditor(view: EditorView): boolean {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-type ControlIconDef = readonly [tag: 'path' | 'rect' | 'line', attrs: Readonly<Record<string, string>>];
+type ControlIconDef = readonly [
+  tag: 'path' | 'rect' | 'line',
+  attrs: Readonly<Record<string, string>>,
+];
 
 const CONTROL_ICONS: Record<TableStructureAction, readonly ControlIconDef[]> = {
   'insert-row-above': [
@@ -1127,9 +1182,10 @@ const CONTROL_ICONS: Record<TableStructureAction, readonly ControlIconDef[]> = {
 };
 
 function createControlIcon(doc: Document, action: TableStructureAction): SVGElement | HTMLElement {
-  const createSVG = typeof doc.createElementNS === 'function'
-    ? (tag: string) => doc.createElementNS(SVG_NS, tag)
-    : (tag: string) => doc.createElement(tag);
+  const createSVG =
+    typeof doc.createElementNS === 'function'
+      ? (tag: string) => doc.createElementNS(SVG_NS, tag)
+      : (tag: string) => doc.createElement(tag);
   const svg = createSVG('svg');
   svg.setAttribute('class', 'cm-table-control-icon');
   svg.setAttribute('viewBox', '0 0 24 24');
@@ -1184,9 +1240,7 @@ const CONTROL_GROUPS: ReadonlyArray<{ label: string; buttons: readonly ControlBu
   },
   {
     label: 'Table',
-    buttons: [
-      { action: 'delete-table', label: 'Delete table', danger: true },
-    ],
+    buttons: [{ action: 'delete-table', label: 'Delete table', danger: true }],
   },
 ];
 
@@ -1219,11 +1273,20 @@ function installLocalToolbarNavigation(toolbar: HTMLElement): () => void {
     const rtl = getComputedStyle(toolbar).direction === 'rtl';
     let next: number;
     switch (event.key) {
-      case 'Home': next = 0; break;
-      case 'End': next = buttons.length - 1; break;
-      case 'ArrowRight': next = current + (rtl ? -1 : 1); break;
-      case 'ArrowLeft': next = current + (rtl ? 1 : -1); break;
-      default: return;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = buttons.length - 1;
+        break;
+      case 'ArrowRight':
+        next = current + (rtl ? -1 : 1);
+        break;
+      case 'ArrowLeft':
+        next = current + (rtl ? 1 : -1);
+        break;
+      default:
+        return;
     }
     event.preventDefault();
     buttons[(next + buttons.length) % buttons.length]?.focus();
@@ -1265,7 +1328,10 @@ class TableDOMController {
   private isComposing = false;
   private committingCell: { row: number; col: number } | null = null;
 
-  constructor(readonly view: EditorView, widget: TableEditorWidget) {
+  constructor(
+    readonly view: EditorView,
+    widget: TableEditorWidget,
+  ) {
     this.tableID = widget.tableID;
     this.from = widget.from;
     this.to = widget.to;
@@ -1322,18 +1388,20 @@ class TableDOMController {
 
   isActive(activeElement: Element | null): boolean {
     return Boolean(
-      this.editingCell
-      || this.isTableActive
-      || (activeElement instanceof HTMLElement && this.dom.contains(activeElement)),
+      this.editingCell ||
+      this.isTableActive ||
+      (activeElement instanceof HTMLElement && this.dom.contains(activeElement)),
     );
   }
 
   hasActiveCell(activeElement: Element | null): boolean {
     if (this.readOnly || this.view.state.readOnly) return false;
     if (this.editingCell) return true;
-    return activeElement instanceof HTMLElement
-      && this.tableEl.contains(activeElement)
-      && activeElement.classList.contains('cm-table-cell-editor');
+    return (
+      activeElement instanceof HTMLElement &&
+      this.tableEl.contains(activeElement) &&
+      activeElement.classList.contains('cm-table-cell-editor')
+    );
   }
 
   applyInlineFormat(kind: TableCellInlineFormat): boolean {
@@ -1495,7 +1563,11 @@ class TableDOMController {
       queueMicrotask(() => {
         if (this.view.dom.isConnected && !this.view.hasFocus) {
           const currentActive = this.view.root.activeElement;
-          if (!currentActive || currentActive === this.view.dom.ownerDocument.body || !this.view.dom.contains(currentActive)) {
+          if (
+            !currentActive ||
+            currentActive === this.view.dom.ownerDocument.body ||
+            !this.view.dom.contains(currentActive)
+          ) {
             this.view.focus();
           }
         }
@@ -1504,8 +1576,9 @@ class TableDOMController {
   }
 
   syncFromWidget(widget: TableEditorWidget): void {
-    const scopesChanged = this.wikilinksActive !== widget.wikilinksActive
-      || this.itemLinksActive !== widget.itemLinksActive;
+    const scopesChanged =
+      this.wikilinksActive !== widget.wikilinksActive ||
+      this.itemLinksActive !== widget.itemLinksActive;
 
     // Fast path: when prose changed above the table, only `from`/`to` shifted.
     if (this.source === widget.source && this.readOnly === widget.readOnly && !scopesChanged) {
@@ -1562,8 +1635,9 @@ class TableDOMController {
         const nextCol = Math.max(0, Math.min(previousFocused.col, maxCol));
         this.focusCell(nextRow, nextCol, 'end');
       } else {
-        const isLocalCommit = this.committingCell?.row === previousFocused.row
-          && this.committingCell?.col === previousFocused.col;
+        const isLocalCommit =
+          this.committingCell?.row === previousFocused.row &&
+          this.committingCell?.col === previousFocused.col;
         if (!isLocalCommit) {
           const cellEl = this.getCellEditorElement(previousFocused.row, previousFocused.col);
           if (cellEl && (cellEl.textContent ?? '') !== prevActiveDomText) {
@@ -1603,7 +1677,12 @@ class TableDOMController {
     if (!coords) return;
 
     const cellEl = this.getCellEditorElement(coords.row, coords.col);
-    if (cellEl && !this.readOnly && this.editingCell?.row === coords.row && this.editingCell?.col === coords.col) {
+    if (
+      cellEl &&
+      !this.readOnly &&
+      this.editingCell?.row === coords.row &&
+      this.editingCell?.col === coords.col
+    ) {
       this.isComposing = false;
       this.commitCellEdit(coords.row, coords.col, cellEl.textContent ?? '', true);
     }
@@ -1618,7 +1697,10 @@ class TableDOMController {
     const clampedRow = Math.max(0, Math.min(row, tableRowCount(latest.model) - 1));
     const clampedCol = Math.max(0, Math.min(col, tableColumnCount(latest.model) - 1));
     const relOffset = getCellMarkdownOffset(latest.model, clampedRow, clampedCol, 1);
-    const targetPos = Math.max(latest.from, Math.min(latest.from + relOffset, this.view.state.doc.length));
+    const targetPos = Math.max(
+      latest.from,
+      Math.min(latest.from + relOffset, this.view.state.doc.length),
+    );
     const main = this.view.state.selection.main;
     if (!main.empty || main.head !== targetPos) {
       this.view.dispatch({
@@ -1688,7 +1770,8 @@ class TableDOMController {
     const customWiki = this.view.state.facet(tableWikilinkHandler);
 
     const openItemLink = itemAdapter
-      ? (parsed: Parameters<typeof itemAdapter.open>[0], label: string) => itemAdapter.open(parsed, label)
+      ? (parsed: Parameters<typeof itemAdapter.open>[0], label: string) =>
+          itemAdapter.open(parsed, label)
       : undefined;
 
     let openWikilink: TableCellPreviewHandlers['openWikilink'];
@@ -1708,7 +1791,8 @@ class TableDOMController {
         }
         try {
           const data = await wikiAdapter.resolveNote(target);
-          const allowDownloads = wikiAdapter.allowNonNoteDownloads ?? Boolean(wikiAdapter.downloadHref);
+          const allowDownloads =
+            wikiAdapter.allowNonNoteDownloads ?? Boolean(wikiAdapter.downloadHref);
           if (data?.target) {
             if (data.target.in_note_folder) {
               wikiAdapter.announce?.('');
@@ -1723,14 +1807,23 @@ class TableDOMController {
               return;
             }
           }
-          if (data?.creatable && wikiAdapter.canCreate && wikiAdapter.createNote && !this.readOnly) {
+          if (
+            data?.creatable &&
+            wikiAdapter.canCreate &&
+            wikiAdapter.createNote &&
+            !this.readOnly
+          ) {
             wikiAdapter.announce?.('');
             try {
               const created = await wikiAdapter.createNote(target);
               if (this.dom.isConnected) wikiAdapter.openNote(created.id);
             } catch (error) {
-              const isConflict = wikiAdapter.isConflictError
-                ?? ((err: unknown) => typeof err === 'object' && err !== null && (err as { status?: unknown }).status === 409);
+              const isConflict =
+                wikiAdapter.isConflictError ??
+                ((err: unknown) =>
+                  typeof err === 'object' &&
+                  err !== null &&
+                  (err as { status?: unknown }).status === 409);
               if (isConflict(error)) {
                 const latest = await (wikiAdapter.refetchNote
                   ? wikiAdapter.refetchNote(target)
@@ -1741,9 +1834,13 @@ class TableDOMController {
                 }
               }
               if (this.dom.isConnected) {
-                const formatError = wikiAdapter.formatError
-                  ?? ((err: unknown, fallback: string) =>
-                    typeof err === 'object' && err !== null && typeof (err as { message?: unknown }).message === 'string' && (err as { message: string }).message
+                const formatError =
+                  wikiAdapter.formatError ??
+                  ((err: unknown, fallback: string) =>
+                    typeof err === 'object' &&
+                    err !== null &&
+                    typeof (err as { message?: unknown }).message === 'string' &&
+                    (err as { message: string }).message
                       ? (err as { message: string }).message
                       : fallback);
                 wikiAdapter.announce?.(formatError(error, 'Could not create the linked Note.'));
@@ -1781,9 +1878,10 @@ class TableDOMController {
     if (!editor) return;
 
     const rawText = getTableCellText(this.model, row, col);
-    const alreadyPlainText = editor.dataset.formatted !== 'true'
-      && editor.childElementCount === 0
-      && (editor.textContent ?? '') === rawText;
+    const alreadyPlainText =
+      editor.dataset.formatted !== 'true' &&
+      editor.childElementCount === 0 &&
+      (editor.textContent ?? '') === rawText;
 
     setCellEditableAttribute(editor, false);
     editor.dataset.editing = 'true';
@@ -1803,7 +1901,13 @@ class TableDOMController {
 
   private exitCellEditMode(row: number, col: number, commit: boolean): void {
     const editor = this.getCellEditorElement(row, col);
-    if (commit && editor && !this.readOnly && this.editingCell?.row === row && this.editingCell?.col === col) {
+    if (
+      commit &&
+      editor &&
+      !this.readOnly &&
+      this.editingCell?.row === row &&
+      this.editingCell?.col === col
+    ) {
       this.isComposing = false;
       this.commitCellEdit(row, col, editor.textContent ?? '', true);
     }
@@ -1878,7 +1982,11 @@ class TableDOMController {
     });
 
     bar.addEventListener('mousedown', (event) => {
-      if (event.button === 0 && event.target instanceof HTMLElement && event.target.closest('button')) {
+      if (
+        event.button === 0 &&
+        event.target instanceof HTMLElement &&
+        event.target.closest('button')
+      ) {
         event.preventDefault();
       }
     });
@@ -1911,7 +2019,14 @@ class TableDOMController {
         }
         return;
       }
-      if (!isMacPlatform(doc) && event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && lowerKey === 'y') {
+      if (
+        !isMacPlatform(doc) &&
+        event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        !event.altKey &&
+        lowerKey === 'y'
+      ) {
         event.preventDefault();
         event.stopPropagation();
         this.runRedo();
@@ -1968,8 +2083,9 @@ class TableDOMController {
   private focusControls(): boolean {
     if (this.readOnly || !this.controlsEl) return false;
     this.flushActiveCellDraft();
-    const button = this.controlsEl.querySelector<HTMLButtonElement>('button[tabindex="0"]')
-      ?? this.controlsEl.querySelector<HTMLButtonElement>('button');
+    const button =
+      this.controlsEl.querySelector<HTMLButtonElement>('button[tabindex="0"]') ??
+      this.controlsEl.querySelector<HTMLButtonElement>('button');
     if (!button) return false;
     this.setTableActive(true);
     this.syncControlStates();
@@ -1986,7 +2102,10 @@ class TableDOMController {
     this.commitCellEdit(row, col, editor.textContent ?? '', true);
   }
 
-  private runStructuralAction(action: TableStructureAction, triggeredFromToolbarFocus: boolean): void {
+  private runStructuralAction(
+    action: TableStructureAction,
+    triggeredFromToolbarFocus: boolean,
+  ): void {
     if (this.readOnly || this.view.state.readOnly) return;
     this.itemLinkPicker.close();
 
@@ -2108,9 +2227,7 @@ class TableDOMController {
   }
 
   private getCellEditorElement(row: number, col: number): HTMLElement | null {
-    const tr = row === 0
-      ? this.theadEl.rows[0]
-      : this.tbodyEl.rows[row - 1];
+    const tr = row === 0 ? this.theadEl.rows[0] : this.tbodyEl.rows[row - 1];
     const cell = tr?.cells[col];
     return cell?.querySelector<HTMLElement>('.cm-table-cell-editor') ?? null;
   }
@@ -2206,21 +2323,24 @@ class TableDOMController {
       editor.dataset.row = String(rowIndex);
       editor.dataset.col = String(col);
 
-      const isEditingThisCell = !this.readOnly
-        && this.editingCell?.row === rowIndex
-        && this.editingCell?.col === col;
+      const isEditingThisCell =
+        !this.readOnly && this.editingCell?.row === rowIndex && this.editingCell?.col === col;
 
       if (isEditingThisCell) {
         setCellEditableAttribute(editor, false);
         editor.dataset.editing = 'true';
-        const isLocallyCommitting = this.committingCell?.row === rowIndex && this.committingCell?.col === col;
+        const isLocallyCommitting =
+          this.committingCell?.row === rowIndex && this.committingCell?.col === col;
         if (!isLocallyCommitting) {
           const expectedText = getTableCellText(this.model, rowIndex, col);
           const currentDomText = editor.textContent ?? '';
           const isFocusedCell = this.view.root.activeElement === editor;
           // Preserve mid-typing leading/trailing spaces in the focused cell when
           // an external update touched a different part of the document.
-          if (currentDomText !== expectedText && !(isFocusedCell && sanitizeTableCellText(currentDomText).trim() === expectedText)) {
+          if (
+            currentDomText !== expectedText &&
+            !(isFocusedCell && sanitizeTableCellText(currentDomText).trim() === expectedText)
+          ) {
             editor.textContent = expectedText;
           }
         }
@@ -2275,7 +2395,7 @@ class TableDOMController {
     }
 
     this.hasEditedSinceFocus = !options.isolateFull;
-    this.committingCell = (forceNormalizeDom && !options.preserveDomSelection) ? null : { row, col };
+    this.committingCell = forceNormalizeDom && !options.preserveDomSelection ? null : { row, col };
     try {
       this.view.dispatch(spec);
     } finally {
@@ -2333,7 +2453,9 @@ class TableDOMController {
     this.setTableActive(false);
     this.hasEditedSinceFocus = false;
 
-    this.view.dispatch(buildExitTableTransactionSpec(this.view.state, tableFrom, tableTo, direction));
+    this.view.dispatch(
+      buildExitTableTransactionSpec(this.view.state, tableFrom, tableTo, direction),
+    );
     this.view.focus();
   }
 
@@ -2393,7 +2515,8 @@ class TableDOMController {
       }
       const coords = readCellCoords(target);
       if (!coords || this.readOnly) return;
-      const alreadyEditing = this.editingCell?.row === coords.row && this.editingCell?.col === coords.col;
+      const alreadyEditing =
+        this.editingCell?.row === coords.row && this.editingCell?.col === coords.col;
       if (!alreadyEditing) {
         this.hasEditedSinceFocus = false;
         this.enterCellEditMode(coords.row, coords.col);
@@ -2411,7 +2534,11 @@ class TableDOMController {
     this.dom.addEventListener('focusout', (event) => {
       this.itemLinkPicker.close();
       const target = event.target;
-      if (target instanceof HTMLElement && target.classList.contains('cm-table-cell-editor') && this.tableEl.contains(target)) {
+      if (
+        target instanceof HTMLElement &&
+        target.classList.contains('cm-table-cell-editor') &&
+        this.tableEl.contains(target)
+      ) {
         const coords = readCellCoords(target);
         if (coords) {
           this.exitCellEditMode(coords.row, coords.col, true);
@@ -2498,7 +2625,11 @@ class TableDOMController {
 
     this.tableEl.addEventListener('keydown', (event) => {
       const target = event.target;
-      if (!(target instanceof HTMLElement) || !target.classList.contains('cm-table-cell-editor') || !this.tableEl.contains(target)) {
+      if (
+        !(target instanceof HTMLElement) ||
+        !target.classList.contains('cm-table-cell-editor') ||
+        !this.tableEl.contains(target)
+      ) {
         return;
       }
       const editor = target;
@@ -2530,7 +2661,14 @@ class TableDOMController {
         }
         return;
       }
-      if (!isMacPlatform(doc) && event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && lowerKey === 'y') {
+      if (
+        !isMacPlatform(doc) &&
+        event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        !event.altKey &&
+        lowerKey === 'y'
+      ) {
         event.preventDefault();
         event.stopPropagation();
         this.runRedo();
@@ -2566,7 +2704,13 @@ class TableDOMController {
       }
 
       // Move keyboard focus directly into this table's inline controls toolbar (matching Alt+F10 in styled-actions).
-      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === 'F10') {
+      if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        event.key === 'F10'
+      ) {
         if (!this.readOnly && this.focusControls()) {
           event.preventDefault();
           event.stopPropagation();
@@ -2579,9 +2723,8 @@ class TableDOMController {
       const rows = tableRowCount(this.model);
       const cols = tableColumnCount(this.model);
       const { row, col } = coords;
-      const caret = event.key === 'ArrowLeft' || event.key === 'ArrowRight'
-        ? getCellCaretInfo(editor)
-        : null;
+      const caret =
+        event.key === 'ArrowLeft' || event.key === 'ArrowRight' ? getCellCaretInfo(editor) : null;
 
       const action = resolveTableKeyAction({
         key: event.key,
@@ -2626,13 +2769,15 @@ export class TableEditorWidget extends WidgetType {
   }
 
   eq(other: TableEditorWidget): boolean {
-    return this.tableID === other.tableID
-      && this.from === other.from
-      && this.to === other.to
-      && this.readOnly === other.readOnly
-      && this.wikilinksActive === other.wikilinksActive
-      && this.itemLinksActive === other.itemLinksActive
-      && this.source === other.source;
+    return (
+      this.tableID === other.tableID &&
+      this.from === other.from &&
+      this.to === other.to &&
+      this.readOnly === other.readOnly &&
+      this.wikilinksActive === other.wikilinksActive &&
+      this.itemLinksActive === other.itemLinksActive &&
+      this.source === other.source
+    );
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -2641,7 +2786,11 @@ export class TableEditorWidget extends WidgetType {
   }
 
   updateDOM(dom: HTMLElement, _view: EditorView, prevWidget?: WidgetType): boolean {
-    if (prevWidget && prevWidget instanceof TableEditorWidget && prevWidget.tableID !== this.tableID) {
+    if (
+      prevWidget &&
+      prevWidget instanceof TableEditorWidget &&
+      prevWidget.tableID !== this.tableID
+    ) {
       return false;
     }
     const controller = domControllers.get(dom);
@@ -2687,9 +2836,10 @@ function buildTableEditorState(
   const lineEnding: '\r\n' | '\n' = state.lineBreak === '\r\n' ? '\r\n' : '\n';
   const rawFound: Array<{ from: number; to: number; source: string; model: TableModel }> = [];
 
-  const tree = state.doc.length <= 100_000 && !syntaxTreeAvailable(state, state.doc.length)
-    ? (ensureSyntaxTree(state, state.doc.length, 500) ?? syntaxTree(state))
-    : syntaxTree(state);
+  const tree =
+    state.doc.length <= 100_000 && !syntaxTreeAvailable(state, state.doc.length)
+      ? (ensureSyntaxTree(state, state.doc.length, 500) ?? syntaxTree(state))
+      : syntaxTree(state);
   tree.iterate({
     from: markdownStart,
     enter({ name, from, to, node }) {
@@ -2758,7 +2908,8 @@ function buildTableEditorState(
       if (usedIDs.has(prev.id)) continue;
       const mappedFrom = changes ? changes.mapPos(prev.from, 1) : prev.from;
       const mappedTo = changes ? changes.mapPos(prev.to, -1) : prev.to;
-      if (mappedTo <= tree.length || mappedFrom >= mappedTo || mappedTo > state.doc.length) continue;
+      if (mappedTo <= tree.length || mappedFrom >= mappedTo || mappedTo > state.doc.length)
+        continue;
       if (tables.some((entry) => mappedFrom < entry.to && mappedTo > entry.from)) continue;
       if (state.doc.sliceString(mappedFrom, mappedTo, '\n') !== prev.source) continue;
       usedIDs.add(prev.id);
@@ -2776,7 +2927,9 @@ function buildTableEditorState(
     }
   }
 
-  const wikilinksActive = Boolean(state.facet(wikilinkHostAdapter) || state.facet(tableWikilinkHandler));
+  const wikilinksActive = Boolean(
+    state.facet(wikilinkHostAdapter) || state.facet(tableWikilinkHandler),
+  );
   const itemLinksActive = Boolean(state.facet(itemLinkHostAdapter));
 
   const ranges: Range<Decoration>[] = tables.map((entry) =>
@@ -2813,74 +2966,92 @@ export const tableEditorField = StateField.define<TableEditorFieldState>({
   },
   update(value, transaction) {
     const wikilinksChanged =
-      Boolean(transaction.startState.facet(wikilinkHostAdapter) || transaction.startState.facet(tableWikilinkHandler))
-      !== Boolean(transaction.state.facet(wikilinkHostAdapter) || transaction.state.facet(tableWikilinkHandler));
+      Boolean(
+        transaction.startState.facet(wikilinkHostAdapter) ||
+        transaction.startState.facet(tableWikilinkHandler),
+      ) !==
+      Boolean(
+        transaction.state.facet(wikilinkHostAdapter) ||
+        transaction.state.facet(tableWikilinkHandler),
+      );
     const itemLinksChanged =
-      Boolean(transaction.startState.facet(itemLinkHostAdapter))
-      !== Boolean(transaction.state.facet(itemLinkHostAdapter));
+      Boolean(transaction.startState.facet(itemLinkHostAdapter)) !==
+      Boolean(transaction.state.facet(itemLinkHostAdapter));
 
     if (
-      transaction.docChanged
-      || syntaxTree(transaction.startState) !== syntaxTree(transaction.state)
-      || transaction.startState.readOnly !== transaction.state.readOnly
-      || wikilinksChanged
-      || itemLinksChanged
+      transaction.docChanged ||
+      syntaxTree(transaction.startState) !== syntaxTree(transaction.state) ||
+      transaction.startState.readOnly !== transaction.state.readOnly ||
+      wikilinksChanged ||
+      itemLinksChanged
     ) {
-      return buildTableEditorState(transaction.state, value.tables, transaction.changes, value.nextID);
+      return buildTableEditorState(
+        transaction.state,
+        value.tables,
+        transaction.changes,
+        value.nextID,
+      );
     }
     return value;
   },
   provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
 });
 
-const tableEditorFocusPlugin = ViewPlugin.fromClass(class {
-  update(update: ViewUpdate) {
-    let request: TableFocusRequest | null = null;
-    for (const tr of update.transactions) {
-      for (const effect of tr.effects) {
-        if (effect.is(focusTableCellEffect)) {
-          request = effect.value;
-        }
-      }
-    }
-    if (!request) return;
-    const target = request;
-    const targetDoc = update.state.doc;
-
-    const tryFocus = (): boolean => {
-      if (!update.view.dom.isConnected) return false;
-      const controllers = viewControllers.get(update.view);
-      if (!controllers) return false;
-      for (const controller of controllers) {
-        const matchByID = target.tableID !== undefined && controller.tableID === target.tableID;
-        const matchByPos = target.tablePos !== undefined
-          && target.tablePos >= controller.from
-          && target.tablePos <= controller.to;
-        if (matchByID || matchByPos) {
-          return controller.focusCell(target.row, target.col, target.caret ?? 'start');
-        }
-      }
-      return false;
-    };
-
-    queueMicrotask(() => {
-      tryFocus();
-      // When triggered from a collapsing overflow menu (Workbench / phone),
-      // the menu's teardown focus restoration can steal focus back to
-      // `view.contentDOM` or `document.body` on the same tick. Re-focus once
-      // on the next frame if nothing in the document changed.
-      if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(() => {
-          if (!update.view.dom.isConnected || update.view.state.doc !== targetDoc) return;
-          const active = update.view.root.activeElement;
-          if (!active || active === update.view.contentDOM || active === update.view.dom.ownerDocument.body) {
-            tryFocus();
+const tableEditorFocusPlugin = ViewPlugin.fromClass(
+  class {
+    update(update: ViewUpdate) {
+      let request: TableFocusRequest | null = null;
+      for (const tr of update.transactions) {
+        for (const effect of tr.effects) {
+          if (effect.is(focusTableCellEffect)) {
+            request = effect.value;
           }
-        });
+        }
       }
-    });
-  }
-});
+      if (!request) return;
+      const target = request;
+      const targetDoc = update.state.doc;
+
+      const tryFocus = (): boolean => {
+        if (!update.view.dom.isConnected) return false;
+        const controllers = viewControllers.get(update.view);
+        if (!controllers) return false;
+        for (const controller of controllers) {
+          const matchByID = target.tableID !== undefined && controller.tableID === target.tableID;
+          const matchByPos =
+            target.tablePos !== undefined &&
+            target.tablePos >= controller.from &&
+            target.tablePos <= controller.to;
+          if (matchByID || matchByPos) {
+            return controller.focusCell(target.row, target.col, target.caret ?? 'start');
+          }
+        }
+        return false;
+      };
+
+      queueMicrotask(() => {
+        tryFocus();
+        // When triggered from a collapsing overflow menu (Workbench / phone),
+        // the menu's teardown focus restoration can steal focus back to
+        // `view.contentDOM` or `document.body` on the same tick. Re-focus once
+        // on the next frame if nothing in the document changed.
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            if (!update.view.dom.isConnected || update.view.state.doc !== targetDoc) return;
+            const active = update.view.root.activeElement;
+            if (
+              !active ||
+              active === update.view.contentDOM ||
+              active === update.view.dom.ownerDocument.body
+            ) {
+              tryFocus();
+            }
+          });
+        }
+      });
+    }
+  },
+);
 
 /**
  * Prevents bare CodeMirror typing at a table's start/end edge (or inside a
@@ -2891,10 +3062,10 @@ const tableEditorFocusPlugin = ViewPlugin.fromClass(class {
  */
 const tableEdgeInputGuard = State.transactionFilter.of((tr: Transaction) => {
   if (
-    !tr.docChanged
-    || tr.state.readOnly
-    || !tr.isUserEvent('input.type')
-    || tr.annotation(tableEditAnnotation)
+    !tr.docChanged ||
+    tr.state.readOnly ||
+    !tr.isUserEvent('input.type') ||
+    tr.annotation(tableEditAnnotation)
   ) {
     return tr;
   }
@@ -2951,7 +3122,13 @@ const tableEdgeInputGuard = State.transactionFilter.of((tr: Transaction) => {
   };
 });
 
-function focusTableControllerCell(view: EditorView, tableID: number, row: number, col: number, caret: 'start' | 'end'): boolean {
+function focusTableControllerCell(
+  view: EditorView,
+  tableID: number,
+  row: number,
+  col: number,
+  caret: 'start' | 'end',
+): boolean {
   const controllers = viewControllers.get(view);
   if (!controllers) return false;
   for (const controller of controllers) {
@@ -2962,85 +3139,97 @@ function focusTableControllerCell(view: EditorView, tableID: number, row: number
   return false;
 }
 
-const tableBoundaryKeymap = Prec.high(keymap.of([
-  {
-    key: 'ArrowDown',
-    run(view) {
-      const { state } = view;
-      if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
-      const tables = state.field(tableEditorField, false)?.tables;
-      if (!tables?.length) return false;
-      const head = state.selection.main.head;
-      const line = state.doc.lineAt(head);
-      for (const table of tables) {
-        const startLine = state.doc.lineAt(table.from);
-        if (head === table.from || line.number + 1 === startLine.number) {
-          return focusTableControllerCell(view, table.id, 0, 0, 'start');
+const tableBoundaryKeymap = Prec.high(
+  keymap.of([
+    {
+      key: 'ArrowDown',
+      run(view) {
+        const { state } = view;
+        if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
+        const tables = state.field(tableEditorField, false)?.tables;
+        if (!tables?.length) return false;
+        const head = state.selection.main.head;
+        const line = state.doc.lineAt(head);
+        for (const table of tables) {
+          const startLine = state.doc.lineAt(table.from);
+          if (head === table.from || line.number + 1 === startLine.number) {
+            return focusTableControllerCell(view, table.id, 0, 0, 'start');
+          }
         }
-      }
-      return false;
+        return false;
+      },
     },
-  },
-  {
-    key: 'ArrowUp',
-    run(view) {
-      const { state } = view;
-      if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
-      const tables = state.field(tableEditorField, false)?.tables;
-      if (!tables?.length) return false;
-      const head = state.selection.main.head;
-      const line = state.doc.lineAt(head);
-      for (const table of tables) {
-        const endLine = state.doc.lineAt(table.to);
-        if (head === table.to || line.number === endLine.number + 1) {
-          return focusTableControllerCell(view, table.id, tableRowCount(table.model) - 1, 0, 'end');
+    {
+      key: 'ArrowUp',
+      run(view) {
+        const { state } = view;
+        if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
+        const tables = state.field(tableEditorField, false)?.tables;
+        if (!tables?.length) return false;
+        const head = state.selection.main.head;
+        const line = state.doc.lineAt(head);
+        for (const table of tables) {
+          const endLine = state.doc.lineAt(table.to);
+          if (head === table.to || line.number === endLine.number + 1) {
+            return focusTableControllerCell(
+              view,
+              table.id,
+              tableRowCount(table.model) - 1,
+              0,
+              'end',
+            );
+          }
         }
-      }
-      return false;
+        return false;
+      },
     },
-  },
-  {
-    key: 'Backspace',
-    run(view) {
-      const { state } = view;
-      if (state.readOnly || state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
-      const tables = state.field(tableEditorField, false)?.tables;
-      if (!tables?.length) return false;
-      const head = state.selection.main.head;
-      const line = state.doc.lineAt(head);
-      for (const table of tables) {
-        const endLine = state.doc.lineAt(table.to);
-        // Never glue the line after a table onto its closing pipe row.
-        if (head === table.to || (line.number === endLine.number + 1 && head === line.from)) {
-          return focusTableControllerCell(
-            view,
-            table.id,
-            tableRowCount(table.model) - 1,
-            tableColumnCount(table.model) - 1,
-            'end',
-          ) || true;
+    {
+      key: 'Backspace',
+      run(view) {
+        const { state } = view;
+        if (state.readOnly || state.selection.ranges.length !== 1 || !state.selection.main.empty)
+          return false;
+        const tables = state.field(tableEditorField, false)?.tables;
+        if (!tables?.length) return false;
+        const head = state.selection.main.head;
+        const line = state.doc.lineAt(head);
+        for (const table of tables) {
+          const endLine = state.doc.lineAt(table.to);
+          // Never glue the line after a table onto its closing pipe row.
+          if (head === table.to || (line.number === endLine.number + 1 && head === line.from)) {
+            return (
+              focusTableControllerCell(
+                view,
+                table.id,
+                tableRowCount(table.model) - 1,
+                tableColumnCount(table.model) - 1,
+                'end',
+              ) || true
+            );
+          }
         }
-      }
-      return false;
+        return false;
+      },
     },
-  },
-  {
-    key: 'Delete',
-    run(view) {
-      const { state } = view;
-      if (state.readOnly || state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
-      const tables = state.field(tableEditorField, false)?.tables;
-      if (!tables?.length) return false;
-      const head = state.selection.main.head;
-      for (const table of tables) {
-        if (head === table.from) {
-          return focusTableControllerCell(view, table.id, 0, 0, 'start') || true;
+    {
+      key: 'Delete',
+      run(view) {
+        const { state } = view;
+        if (state.readOnly || state.selection.ranges.length !== 1 || !state.selection.main.empty)
+          return false;
+        const tables = state.field(tableEditorField, false)?.tables;
+        if (!tables?.length) return false;
+        const head = state.selection.main.head;
+        for (const table of tables) {
+          if (head === table.from) {
+            return focusTableControllerCell(view, table.id, 0, 0, 'start') || true;
+          }
         }
-      }
-      return false;
+        return false;
+      },
     },
-  },
-]));
+  ]),
+);
 
 /** Complete Styled Table Editor extension for Notes, Drive Markdown, and Scratchpad. */
 export const styledTableEditor: Extension = [
@@ -3049,5 +3238,7 @@ export const styledTableEditor: Extension = [
   tableEditorFocusPlugin,
   tableEdgeInputGuard,
   tableBoundaryKeymap,
-  EditorView.atomicRanges.of((view) => view.state.field(tableEditorField, false)?.decorations ?? Decoration.none),
+  EditorView.atomicRanges.of(
+    (view) => view.state.field(tableEditorField, false)?.decorations ?? Decoration.none,
+  ),
 ];

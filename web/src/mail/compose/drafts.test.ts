@@ -90,7 +90,9 @@ class FakeElement extends FakeNode {
 
   get innerHTML(): string {
     return this.childNodes
-      .map((child) => (child instanceof FakeElement ? child.serialize() : (child.textContent ?? '')))
+      .map((child) =>
+        child instanceof FakeElement ? child.serialize() : (child.textContent ?? ''),
+      )
       .join('');
   }
 }
@@ -226,7 +228,8 @@ describe('isBlank and withoutSignatureHTML', () => {
 
   it('ignores images inside an untouched signature while preserving body images', () => {
     const signatureImageOnly = emptyFields({
-      bodyHTML: '<p></p><div data-signature=""><p><img src="https://example.test/logo.png" alt="Logo"><br>Alice</p></div>',
+      bodyHTML:
+        '<p></p><div data-signature=""><p><img src="https://example.test/logo.png" alt="Logo"><br>Alice</p></div>',
     });
     expect(isBlank(signatureImageOnly, imageSignature)).toBe(true);
 
@@ -238,7 +241,8 @@ describe('isBlank and withoutSignatureHTML', () => {
     expect(isBlank(bodyImageWithSignature, imageSignature)).toBe(false);
 
     const replacedSignatureImage = emptyFields({
-      bodyHTML: '<p></p><div data-signature=""><p><img src="https://example.test/other.png" alt="Logo"><br>Alice</p></div>',
+      bodyHTML:
+        '<p></p><div data-signature=""><p><img src="https://example.test/other.png" alt="Logo"><br>Alice</p></div>',
     });
     expect(isBlank(replacedSignatureImage, imageSignature)).toBe(false);
   });
@@ -246,63 +250,74 @@ describe('isBlank and withoutSignatureHTML', () => {
 
 describe('isDiscardableNewDraft', () => {
   it('returns true for a brand new empty compose session', () => {
-    expect(isDiscardableNewDraft({
-      isReopenedDraft: false,
-      isReplyOrForward: false,
-      fields: emptyFields(),
-      hasUncommittedRecipients: false,
-      hasUploads: false,
-    })).toBe(true);
+    expect(
+      isDiscardableNewDraft({
+        isReopenedDraft: false,
+        isReplyOrForward: false,
+        fields: emptyFields(),
+        hasUncommittedRecipients: false,
+        hasUploads: false,
+      }),
+    ).toBe(true);
   });
 
   it('returns true when only the untouched default plain-text or HTML signature is present', () => {
-    expect(isDiscardableNewDraft({
-      isReopenedDraft: false,
-      isReplyOrForward: false,
-      fields: emptyFields({
-        plainText: true,
-        bodyText: '\n\n-- \nBest,\nAlice',
+    expect(
+      isDiscardableNewDraft({
+        isReopenedDraft: false,
+        isReplyOrForward: false,
+        fields: emptyFields({
+          plainText: true,
+          bodyText: '\n\n-- \nBest,\nAlice',
+        }),
+        signature,
+        hasUncommittedRecipients: false,
+        hasUploads: false,
       }),
-      signature,
-      hasUncommittedRecipients: false,
-      hasUploads: false,
-    })).toBe(true);
+    ).toBe(true);
 
-    expect(isDiscardableNewDraft({
-      isReopenedDraft: false,
-      isReplyOrForward: false,
-      fields: emptyFields({
-        bodyHTML: '<p><br class="ProseMirror-trailingBreak"></p><div data-signature=""><p>Best,<br>Alice<br class="ProseMirror-trailingBreak"></p></div>',
+    expect(
+      isDiscardableNewDraft({
+        isReopenedDraft: false,
+        isReplyOrForward: false,
+        fields: emptyFields({
+          bodyHTML:
+            '<p><br class="ProseMirror-trailingBreak"></p><div data-signature=""><p>Best,<br>Alice<br class="ProseMirror-trailingBreak"></p></div>',
+        }),
+        signature,
+        hasUncommittedRecipients: false,
+        hasUploads: false,
       }),
-      signature,
-      hasUncommittedRecipients: false,
-      hasUploads: false,
-    })).toBe(true);
+    ).toBe(true);
   });
 
   it('returns false when the default signature has been edited', () => {
-    expect(isDiscardableNewDraft({
-      isReopenedDraft: false,
-      isReplyOrForward: false,
-      fields: emptyFields({
-        plainText: true,
-        bodyText: 'Hi!\n\n-- \nBest,\nAlice',
+    expect(
+      isDiscardableNewDraft({
+        isReopenedDraft: false,
+        isReplyOrForward: false,
+        fields: emptyFields({
+          plainText: true,
+          bodyText: 'Hi!\n\n-- \nBest,\nAlice',
+        }),
+        signature,
+        hasUncommittedRecipients: false,
+        hasUploads: false,
       }),
-      signature,
-      hasUncommittedRecipients: false,
-      hasUploads: false,
-    })).toBe(false);
+    ).toBe(false);
 
-    expect(isDiscardableNewDraft({
-      isReopenedDraft: false,
-      isReplyOrForward: false,
-      fields: emptyFields({
-        bodyHTML: '<p></p><div data-signature=""><p>Cheers,<br>Alice</p></div>',
+    expect(
+      isDiscardableNewDraft({
+        isReopenedDraft: false,
+        isReplyOrForward: false,
+        fields: emptyFields({
+          bodyHTML: '<p></p><div data-signature=""><p>Cheers,<br>Alice</p></div>',
+        }),
+        signature,
+        hasUncommittedRecipients: false,
+        hasUploads: false,
       }),
-      signature,
-      hasUncommittedRecipients: false,
-      hasUploads: false,
-    })).toBe(false);
+    ).toBe(false);
   });
 
   it('returns false when text, recipients, attachments, uploads, or uncommitted recipients exist', () => {
@@ -313,20 +328,55 @@ describe('isDiscardableNewDraft', () => {
       hasUploads: false,
     };
     expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ subject: 'Hi' }) })).toBe(false);
-    expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ bodyHTML: '<p>Hello</p>' }) })).toBe(false);
-    expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ plainText: true, bodyText: 'Hello' }) })).toBe(false);
-    expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ to: ['bob@example.test'] }) })).toBe(false);
-    expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ cc: ['bob@example.test'] }) })).toBe(false);
-    expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ bcc: ['bob@example.test'] }) })).toBe(false);
-    expect(isDiscardableNewDraft({
-      ...base,
-      fields: emptyFields({
-        attachments: [{ id: 'att-1', sourcePartID: '', filename: 'a.txt', contentType: 'text/plain', sizeBytes: 12 }],
+    expect(
+      isDiscardableNewDraft({ ...base, fields: emptyFields({ bodyHTML: '<p>Hello</p>' }) }),
+    ).toBe(false);
+    expect(
+      isDiscardableNewDraft({
+        ...base,
+        fields: emptyFields({ plainText: true, bodyText: 'Hello' }),
       }),
-    })).toBe(false);
-    expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ bodyHTML: '<p><img src="/img.png"></p>' }) })).toBe(false);
-    expect(isDiscardableNewDraft({ ...base, fields: emptyFields({ quoteHTML: '<blockquote>Earlier</blockquote>' }) })).toBe(false);
-    expect(isDiscardableNewDraft({ ...base, fields: emptyFields(), hasUncommittedRecipients: true })).toBe(false);
+    ).toBe(false);
+    expect(
+      isDiscardableNewDraft({ ...base, fields: emptyFields({ to: ['bob@example.test'] }) }),
+    ).toBe(false);
+    expect(
+      isDiscardableNewDraft({ ...base, fields: emptyFields({ cc: ['bob@example.test'] }) }),
+    ).toBe(false);
+    expect(
+      isDiscardableNewDraft({ ...base, fields: emptyFields({ bcc: ['bob@example.test'] }) }),
+    ).toBe(false);
+    expect(
+      isDiscardableNewDraft({
+        ...base,
+        fields: emptyFields({
+          attachments: [
+            {
+              id: 'att-1',
+              sourcePartID: '',
+              filename: 'a.txt',
+              contentType: 'text/plain',
+              sizeBytes: 12,
+            },
+          ],
+        }),
+      }),
+    ).toBe(false);
+    expect(
+      isDiscardableNewDraft({
+        ...base,
+        fields: emptyFields({ bodyHTML: '<p><img src="/img.png"></p>' }),
+      }),
+    ).toBe(false);
+    expect(
+      isDiscardableNewDraft({
+        ...base,
+        fields: emptyFields({ quoteHTML: '<blockquote>Earlier</blockquote>' }),
+      }),
+    ).toBe(false);
+    expect(
+      isDiscardableNewDraft({ ...base, fields: emptyFields(), hasUncommittedRecipients: true }),
+    ).toBe(false);
     expect(isDiscardableNewDraft({ ...base, fields: emptyFields(), hasUploads: true })).toBe(false);
   });
 
@@ -339,8 +389,12 @@ describe('isDiscardableNewDraft', () => {
       hasUncommittedRecipients: false,
       hasUploads: false,
     };
-    expect(isDiscardableNewDraft({ ...base, isReopenedDraft: true, isReplyOrForward: false })).toBe(false);
-    expect(isDiscardableNewDraft({ ...base, isReopenedDraft: false, isReplyOrForward: true })).toBe(false);
+    expect(isDiscardableNewDraft({ ...base, isReopenedDraft: true, isReplyOrForward: false })).toBe(
+      false,
+    );
+    expect(isDiscardableNewDraft({ ...base, isReopenedDraft: false, isReplyOrForward: true })).toBe(
+      false,
+    );
   });
 
   it('treats a draft with a calendarInvite as non-blank and non-discardable', () => {
@@ -354,14 +408,16 @@ describe('isDiscardableNewDraft', () => {
       },
     });
     expect(isBlank(fields, signature)).toBe(false);
-    expect(isDiscardableNewDraft({
-      isReopenedDraft: false,
-      isReplyOrForward: false,
-      fields,
-      signature,
-      hasUncommittedRecipients: false,
-      hasUploads: false,
-    })).toBe(false);
+    expect(
+      isDiscardableNewDraft({
+        isReopenedDraft: false,
+        isReplyOrForward: false,
+        fields,
+        signature,
+        hasUncommittedRecipients: false,
+        hasUploads: false,
+      }),
+    ).toBe(false);
   });
 });
 
@@ -373,18 +429,20 @@ describe('calendar_invite draft serialization and restoration', () => {
   });
 
   it('serializes timed and all-day calendar invites cleanly and strips none recurrence', () => {
-    const timed = draftBody(emptyFields({
-      calendarInvite: {
-        calendar_id: ' cal_1 ',
-        start: '2026-12-15T10:00:00',
-        end: '2026-12-15T11:00:00',
-        all_day: false,
-        timezone: 'America/New_York',
-        location: ' Room 4B ',
-        conference_url: ' https://meet.example/abc ',
-        recurrence: { frequency: 'none' },
-      },
-    }));
+    const timed = draftBody(
+      emptyFields({
+        calendarInvite: {
+          calendar_id: ' cal_1 ',
+          start: '2026-12-15T10:00:00',
+          end: '2026-12-15T11:00:00',
+          all_day: false,
+          timezone: 'America/New_York',
+          location: ' Room 4B ',
+          conference_url: ' https://meet.example/abc ',
+          recurrence: { frequency: 'none' },
+        },
+      }),
+    );
     expect(timed.calendar_invite).toEqual({
       calendar_id: 'cal_1',
       start: '2026-12-15T10:00:00',
@@ -413,20 +471,22 @@ describe('calendar_invite draft serialization and restoration', () => {
 
     // Unfinished/invalid sub-fields (half-typed URL, inverted end, invalid recurrence)
     // are omitted during draft save so autosave never fails and drops body/subject edits.
-    const partial = draftBody(emptyFields({
-      subject: 'Draft in progress',
-      bodyHTML: '<p>Important notes</p>',
-      calendarInvite: {
-        calendar_id: 'cal_1',
-        start: '2026-12-15T14:00:00',
-        end: '2026-12-15T13:00:00',
-        all_day: false,
-        timezone: 'America/New_York',
-        location: 'Room 2A',
-        conference_url: 'https:/',
-        recurrence: { frequency: 'daily', interval: 0 },
-      },
-    }));
+    const partial = draftBody(
+      emptyFields({
+        subject: 'Draft in progress',
+        bodyHTML: '<p>Important notes</p>',
+        calendarInvite: {
+          calendar_id: 'cal_1',
+          start: '2026-12-15T14:00:00',
+          end: '2026-12-15T13:00:00',
+          all_day: false,
+          timezone: 'America/New_York',
+          location: 'Room 2A',
+          conference_url: 'https:/',
+          recurrence: { frequency: 'daily', interval: 0 },
+        },
+      }),
+    );
     expect(partial.subject).toBe('Draft in progress');
     expect(partial.calendar_invite).toEqual({
       calendar_id: 'cal_1',
@@ -536,7 +596,9 @@ describe('calendar_invite draft serialization and restoration', () => {
 
   it('round-trips follow_up spec in fieldsFromDraft, draftBody, and isBlank', () => {
     expect(draftBody(emptyFields({ followUp: null })).follow_up).toBeNull();
-    expect(draftBody(emptyFields({ followUp: { preset: '3d' } })).follow_up).toEqual({ preset: '3d' });
+    expect(draftBody(emptyFields({ followUp: { preset: '3d' } })).follow_up).toEqual({
+      preset: '3d',
+    });
     expect(isBlank(emptyFields({ followUp: { preset: '2d' } }))).toBe(false);
 
     const draftWithFollowUp: MailDraft = {
@@ -585,69 +647,91 @@ describe('calendar_invite draft serialization and restoration', () => {
   });
 
   it('decides force-save on phone Back only for explicit persistOnClose drafts (mailto:), keeping desktop, untouched Contacts-prefilled, and reply drafts quiet', () => {
-    expect(shouldForceSaveDraftOnClose({
-      isPhone: true,
-      isReopenedDraft: false,
-      isReplyOrForward: false,
-      persistOnClose: true,
-      fields: emptyFields(),
-    })).toBe(false);
+    expect(
+      shouldForceSaveDraftOnClose({
+        isPhone: true,
+        isReopenedDraft: false,
+        isReplyOrForward: false,
+        persistOnClose: true,
+        fields: emptyFields(),
+      }),
+    ).toBe(false);
 
     // Desktop closes never force-save untouched mailto: drafts.
-    expect(shouldForceSaveDraftOnClose({
-      isPhone: false,
-      isReopenedDraft: false,
-      isReplyOrForward: false,
-      persistOnClose: true,
-      fields: emptyFields({ to: ['alex@example.com'], subject: 'Hello' }),
-    })).toBe(false);
+    expect(
+      shouldForceSaveDraftOnClose({
+        isPhone: false,
+        isReopenedDraft: false,
+        isReplyOrForward: false,
+        persistOnClose: true,
+        fields: emptyFields({ to: ['alex@example.com'], subject: 'Hello' }),
+      }),
+    ).toBe(false);
 
     // Untouched Contacts "Email" prefilled draft (persistOnClose omitted/false) must NOT force-save.
-    expect(shouldForceSaveDraftOnClose({
-      isPhone: true,
-      isReopenedDraft: false,
-      isReplyOrForward: false,
-      fields: emptyFields({ to: ['alex@example.com'] }),
-    })).toBe(false);
+    expect(
+      shouldForceSaveDraftOnClose({
+        isPhone: true,
+        isReopenedDraft: false,
+        isReplyOrForward: false,
+        fields: emptyFields({ to: ['alex@example.com'] }),
+      }),
+    ).toBe(false);
 
     // Mailto-prefilled new draft (persistOnClose: true) is non-blank even before extra edits, so phone Back saves it.
-    expect(shouldForceSaveDraftOnClose({
-      isPhone: true,
-      isReopenedDraft: false,
-      isReplyOrForward: false,
-      persistOnClose: true,
-      fields: emptyFields({ to: ['alex@example.com'], subject: 'Hello' }),
-    })).toBe(true);
+    expect(
+      shouldForceSaveDraftOnClose({
+        isPhone: true,
+        isReopenedDraft: false,
+        isReplyOrForward: false,
+        persistOnClose: true,
+        fields: emptyFields({ to: ['alex@example.com'], subject: 'Hello' }),
+      }),
+    ).toBe(true);
 
     // Untouched reply must not force-save; edited replies already differ from openedWith.
-    expect(shouldForceSaveDraftOnClose({
-      isPhone: true,
-      isReopenedDraft: false,
-      isReplyOrForward: true,
-      persistOnClose: true,
-      fields: emptyFields({
-        to: ['alex@example.com'],
-        subject: 'Re: Hello',
-        quoteHTML: '<blockquote>Earlier</blockquote>',
-        source: { messageID: 'msg_1', kind: 'reply' },
+    expect(
+      shouldForceSaveDraftOnClose({
+        isPhone: true,
+        isReopenedDraft: false,
+        isReplyOrForward: true,
+        persistOnClose: true,
+        fields: emptyFields({
+          to: ['alex@example.com'],
+          subject: 'Re: Hello',
+          quoteHTML: '<blockquote>Earlier</blockquote>',
+          source: { messageID: 'msg_1', kind: 'reply' },
+        }),
       }),
-    })).toBe(false);
+    ).toBe(false);
 
     // Reopened drafts already have a server ref so force-save is unnecessary.
-    expect(shouldForceSaveDraftOnClose({
-      isPhone: true,
-      isReopenedDraft: true,
-      isReplyOrForward: false,
-      persistOnClose: true,
-      fields: emptyFields({ subject: 'Existing draft' }),
-    })).toBe(false);
+    expect(
+      shouldForceSaveDraftOnClose({
+        isPhone: true,
+        isReopenedDraft: true,
+        isReplyOrForward: false,
+        persistOnClose: true,
+        fields: emptyFields({ subject: 'Existing draft' }),
+      }),
+    ).toBe(false);
   });
 
   it('shows the phone Draft saved toast only when a non-blank draft was saved on phone', () => {
-    expect(shouldShowPhoneDraftSavedToast({ isPhone: true, discarded: false, savedDraftID: 'drf_1' })).toBe(true);
-    expect(shouldShowPhoneDraftSavedToast({ isPhone: false, discarded: false, savedDraftID: 'drf_1' })).toBe(false);
-    expect(shouldShowPhoneDraftSavedToast({ isPhone: true, discarded: true, savedDraftID: 'drf_1' })).toBe(false);
-    expect(shouldShowPhoneDraftSavedToast({ isPhone: true, discarded: false, savedDraftID: null })).toBe(false);
-    expect(shouldShowPhoneDraftSavedToast({ isPhone: true, discarded: false, savedDraftID: '' })).toBe(false);
+    expect(
+      shouldShowPhoneDraftSavedToast({ isPhone: true, discarded: false, savedDraftID: 'drf_1' }),
+    ).toBe(true);
+    expect(
+      shouldShowPhoneDraftSavedToast({ isPhone: false, discarded: false, savedDraftID: 'drf_1' }),
+    ).toBe(false);
+    expect(
+      shouldShowPhoneDraftSavedToast({ isPhone: true, discarded: true, savedDraftID: 'drf_1' }),
+    ).toBe(false);
+    expect(
+      shouldShowPhoneDraftSavedToast({ isPhone: true, discarded: false, savedDraftID: null }),
+    ).toBe(false);
+    expect(
+      shouldShowPhoneDraftSavedToast({ isPhone: true, discarded: false, savedDraftID: '' }),
+    ).toBe(false);
   });
 });

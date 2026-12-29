@@ -1,17 +1,16 @@
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
-import {
-  MAX_TAG_FILTER_TAGS,
-  normalizeCanonicalTag,
-  toggleTagSelection,
-} from '../lib/tags';
+import { MAX_TAG_FILTER_TAGS, normalizeCanonicalTag, toggleTagSelection } from '../lib/tags';
 
 type SearchQuery = NonNullable<operations['searchNotes']['parameters']['query']>;
 export type NoteSearchSort = NonNullable<SearchQuery['sort']>;
 export type NoteSearchResults = components['schemas']['NoteSearchResults'];
 
-export async function searchNotesRequest(query: SearchQuery, signal: AbortSignal): Promise<NoteSearchResults> {
+export async function searchNotesRequest(
+  query: SearchQuery,
+  signal: AbortSignal,
+): Promise<NoteSearchResults> {
   return requireData(await apiClient.GET('/api/v1/notes/search', { signal, params: { query } }));
 }
 
@@ -48,9 +47,17 @@ export function validateNoteSearch(search: Record<string, unknown>): NoteSearchP
   const out: NoteSearchParams = {};
   if (typeof search.q === 'string' && search.q.trim()) out.q = search.q;
   const rawTags: unknown[] = [
-    ...(Array.isArray(search.tags) ? search.tags : typeof search.tags === 'string' ? [search.tags] : []),
+    ...(Array.isArray(search.tags)
+      ? search.tags
+      : typeof search.tags === 'string'
+        ? [search.tags]
+        : []),
     // Keep legacy singular `tag` URL param backward-compatible.
-    ...(Array.isArray(search.tag) ? search.tag : typeof search.tag === 'string' ? [search.tag] : []),
+    ...(Array.isArray(search.tag)
+      ? search.tag
+      : typeof search.tag === 'string'
+        ? [search.tag]
+        : []),
   ];
   const tags: string[] = [];
   for (const item of rawTags) {
@@ -62,8 +69,14 @@ export function validateNoteSearch(search: Record<string, unknown>): NoteSearchP
     }
   }
   if (tags.length > 0) out.tags = tags;
-  if (typeof search.folder === 'string' && search.folder && !isVirtualInView(search.folder)) out.folder = search.folder;
-  if (search.sort === 'relevance' || search.sort === 'newest' || search.sort === 'oldest' || search.sort === 'name') {
+  if (typeof search.folder === 'string' && search.folder && !isVirtualInView(search.folder))
+    out.folder = search.folder;
+  if (
+    search.sort === 'relevance' ||
+    search.sort === 'newest' ||
+    search.sort === 'oldest' ||
+    search.sort === 'name'
+  ) {
     out.sort = search.sort;
   }
   if (typeof search.in === 'string' && search.in) out.in = search.in;
@@ -71,7 +84,10 @@ export function validateNoteSearch(search: Record<string, unknown>): NoteSearchP
   return out;
 }
 
-export function toggleNoteSearchTag(current: readonly string[] | undefined, tag: string): string[] | undefined {
+export function toggleNoteSearchTag(
+  current: readonly string[] | undefined,
+  tag: string,
+): string[] | undefined {
   return toggleTagSelection(current, tag, MAX_NOTE_SEARCH_TAGS);
 }
 

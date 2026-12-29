@@ -157,7 +157,10 @@ export function throwIfAborted(signal: AbortSignal): void {
  * entry for `queryKey` or has an active non-invalidated fetch in flight so
  * warm-up never duplicates data the active App is already loading on frame 1.
  */
-export function hasFreshCachedQuery(queryClient: QueryClient, queryKey: readonly unknown[]): boolean {
+export function hasFreshCachedQuery(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+): boolean {
   const query = queryClient.getQueryCache().find({ queryKey, exact: true });
   if (!query || query.state.isInvalidated) return false;
   if (query.state.fetchStatus === 'fetching') return true;

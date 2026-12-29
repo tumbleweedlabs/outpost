@@ -1,4 +1,12 @@
-import { addRecipient, connectSendingAccount, expect, pickDate, pickTime, setPreferences, test } from './instance';
+import {
+  addRecipient,
+  connectSendingAccount,
+  expect,
+  pickDate,
+  pickTime,
+  setPreferences,
+  test,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -18,7 +26,9 @@ test('schedules a send, lists it in Scheduled with a count, reschedules, turns b
   await connectSendingAccount(context, origin, fakeMail, { undoSendSeconds: null });
   await page.goto('/mail');
 
-  const unified = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  const unified = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Unified views' });
   const scheduledNav = unified.getByRole('button', { name: /^Scheduled/ });
   const sheet = page.getByTestId('compose-sheet');
 
@@ -48,7 +58,9 @@ test('schedules a send, lists it in Scheduled with a count, reschedules, turns b
   const scheduledView = page.getByTestId('mail-scheduled-view');
   await expect(scheduledView).toBeVisible();
   await expect(scheduledView.getByTestId('mail-scheduled-count')).toHaveText('1');
-  const firstRow = scheduledView.getByTestId('mail-scheduled-row').filter({ hasText: 'Tomorrow brief' });
+  const firstRow = scheduledView
+    .getByTestId('mail-scheduled-row')
+    .filter({ hasText: 'Tomorrow brief' });
   await expect(firstRow).toContainText('To samira@studio.example');
   const firstTime = firstRow.locator('.scheduled-row-when time');
   await expect(firstTime).toContainText('Scheduled for');
@@ -56,7 +68,11 @@ test('schedules a send, lists it in Scheduled with a count, reschedules, turns b
 
   // 3) Reschedule to a custom date and time.
   await firstRow.getByTestId('mail-scheduled-reschedule').click();
-  await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: /^Pick a date and time/ }).click();
+  await page
+    .getByRole('menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: /^Pick a date and time/ })
+    .click();
   const rescheduleDialog = page.getByRole('dialog', { name: 'Reschedule send' });
   await expect(rescheduleDialog.locator('input[type="datetime-local"]')).toHaveCount(0);
   await pickDate(rescheduleDialog.getByTestId('mail-schedule-custom-date'), dateDaysFromNow(4));
@@ -74,7 +90,11 @@ test('schedules a send, lists it in Scheduled with a count, reschedules, turns b
   await page.keyboard.type('Custom scheduled body.');
 
   await sheet.getByTestId('compose-schedule-send').click();
-  await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: /^Pick a date and time/ }).click();
+  await page
+    .getByRole('menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: /^Pick a date and time/ })
+    .click();
   const scheduleDialog = page.getByRole('dialog', { name: 'Schedule send' });
   await expect(scheduleDialog.locator('input[type="datetime-local"]')).toHaveCount(0);
   const scheduleTimeInput = scheduleDialog.getByTestId('mail-schedule-custom-time');
@@ -96,14 +116,18 @@ test('schedules a send, lists it in Scheduled with a count, reschedules, turns b
   await firstRow.getByRole('button', { name: 'Back to draft' }).click();
   await expect(sheet).toBeVisible();
   await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Tomorrow brief');
-  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText('samira@studio.example');
+  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText(
+    'samira@studio.example',
+  );
   await expect(sheet.getByTestId('compose-body')).toContainText('Sending this in the morning.');
   await expect(scheduledNav).toHaveAccessibleName(/^Scheduled\s*1$/);
   await sheet.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(sheet).toHaveCount(0);
 
   // 6) Send the remaining scheduled message now and confirm SMTP receives only it.
-  const secondRow = scheduledView.getByTestId('mail-scheduled-row').filter({ hasText: 'Next week note' });
+  const secondRow = scheduledView
+    .getByTestId('mail-scheduled-row')
+    .filter({ hasText: 'Next week note' });
   await secondRow.getByRole('button', { name: 'Send now' }).click();
   await expect(secondRow).toHaveCount(0);
   await expect(scheduledNav).toHaveAccessibleName(/^Scheduled$/);
@@ -126,7 +150,9 @@ test('schedules a Mail-first meeting invite, restores invite on Back to draft, a
   await setPreferences(context, origin, { calendar_timezone: 'America/New_York' });
   await page.goto('/mail');
 
-  const unified = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  const unified = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Unified views' });
   const scheduledNav = unified.getByRole('button', { name: /^Scheduled/ });
   const sheet = page.getByTestId('compose-sheet');
   const strip = sheet.getByTestId('compose-invite-strip');
@@ -144,10 +170,16 @@ test('schedules a Mail-first meeting invite, restores invite on Back to draft, a
   await pickDate(strip.getByTestId('compose-invite-end-date'), '2027-05-14');
   await pickTime(strip.getByTestId('compose-invite-end-time'), '14:00');
   await strip.getByLabel('Location', { exact: true }).fill('North Hall');
-  await strip.getByLabel('Video meeting link', { exact: true }).fill('https://meet.google.com/sch-edul-edd');
+  await strip
+    .getByLabel('Video meeting link', { exact: true })
+    .fill('https://meet.google.com/sch-edul-edd');
 
   await sheet.getByTestId('compose-schedule-send').click();
-  await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: /^Tomorrow/ }).click();
+  await page
+    .getByRole('menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: /^Tomorrow/ })
+    .click();
   await expect(sheet).toHaveCount(0);
   await expect(scheduledNav).toHaveAccessibleName(/^Scheduled\s*1$/);
 
@@ -158,32 +190,53 @@ test('schedules a Mail-first meeting invite, restores invite on Back to draft, a
   );
   await expect(beforeRes).toBeOK();
   const beforeBody = (await beforeRes.json()) as { items: { summary: string }[] };
-  expect(beforeBody.items.find((item) => item.summary === 'Scheduled roadmap review')).toBeUndefined();
+  expect(
+    beforeBody.items.find((item) => item.summary === 'Scheduled roadmap review'),
+  ).toBeUndefined();
 
   // 2) Turn back to draft and confirm invite fields come back intact.
   await scheduledNav.click();
   const scheduledView = page.getByTestId('mail-scheduled-view');
-  const row = scheduledView.getByTestId('mail-scheduled-row').filter({ hasText: 'Scheduled roadmap review' });
+  const row = scheduledView
+    .getByTestId('mail-scheduled-row')
+    .filter({ hasText: 'Scheduled roadmap review' });
   await expect(row).toBeVisible();
   await row.getByRole('button', { name: 'Back to draft' }).click();
 
   await expect(sheet).toBeVisible();
   await expect(strip).toBeVisible();
-  await expect(strip.getByTestId('compose-invite-start-date')).toHaveAttribute('data-value', '2027-05-14');
-  await expect(strip.getByTestId('compose-invite-start-time')).toHaveAttribute('data-value', '13:00');
-  await expect(strip.getByTestId('compose-invite-end-date')).toHaveAttribute('data-value', '2027-05-14');
+  await expect(strip.getByTestId('compose-invite-start-date')).toHaveAttribute(
+    'data-value',
+    '2027-05-14',
+  );
+  await expect(strip.getByTestId('compose-invite-start-time')).toHaveAttribute(
+    'data-value',
+    '13:00',
+  );
+  await expect(strip.getByTestId('compose-invite-end-date')).toHaveAttribute(
+    'data-value',
+    '2027-05-14',
+  );
   await expect(strip.getByTestId('compose-invite-end-time')).toHaveAttribute('data-value', '14:00');
   await expect(strip.getByLabel('Location', { exact: true })).toHaveValue('North Hall');
-  await expect(strip.getByLabel('Video meeting link', { exact: true })).toHaveValue('https://meet.google.com/sch-edul-edd');
+  await expect(strip.getByLabel('Video meeting link', { exact: true })).toHaveValue(
+    'https://meet.google.com/sch-edul-edd',
+  );
 
   // 3) Re-schedule and click Send now -> email sends AND Calendar event is created on delivery.
   await sheet.getByTestId('compose-schedule-send').click();
-  await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: /^Tomorrow/ }).click();
+  await page
+    .getByRole('menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: /^Tomorrow/ })
+    .click();
   await expect(sheet).toHaveCount(0);
   await expect(row).toBeVisible();
   await row.getByRole('button', { name: 'Send now' }).click();
 
-  await expect(page.getByTestId('compose-notice')).toContainText('Message sent and added to your Calendar');
+  await expect(page.getByTestId('compose-notice')).toContainText(
+    'Message sent and added to your Calendar',
+  );
   await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
   const [sent] = await fakeMail.smtpMessages();
   expect(sent!.data).toContain('text/calendar');
@@ -229,10 +282,13 @@ test('auto-loads more scheduled messages on scroll without a Show more button, a
           });
           await expect(createRes).toBeOK();
           const draft = (await createRes.json()) as { id: string };
-          const sendRes = await context.request.post(`${origin}/api/v1/mail/drafts/${draft.id}/send`, {
-            headers: { Origin: origin },
-            data: { deliver_at: deliverAt },
-          });
+          const sendRes = await context.request.post(
+            `${origin}/api/v1/mail/drafts/${draft.id}/send`,
+            {
+              headers: { Origin: origin },
+              data: { deliver_at: deliverAt },
+            },
+          );
           await expect(sendRes).toBeOK();
         })(),
       );
@@ -241,7 +297,9 @@ test('auto-loads more scheduled messages on scroll without a Show more button, a
   }
 
   await page.goto('/mail');
-  const unified = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  const unified = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Unified views' });
   await unified.getByRole('button', { name: /^Scheduled\b/u }).click();
 
   const scheduledView = page.getByTestId('mail-scheduled-view');

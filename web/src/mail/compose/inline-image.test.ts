@@ -30,7 +30,11 @@ type Preferences = components['schemas']['Preferences'];
 const schema = getSchema([messageFormatting(), InlineImage, Signature]);
 
 function docOf(...lines: string[]) {
-  return schema.node('doc', null, lines.map((line) => schema.node('paragraph', null, line ? [schema.text(line)] : [])));
+  return schema.node(
+    'doc',
+    null,
+    lines.map((line) => schema.node('paragraph', null, line ? [schema.text(line)] : [])),
+  );
 }
 
 // typeOn presses Enter at the end of the first line and types a second one,
@@ -149,7 +153,9 @@ describe('inline image width parsing and schema rendering', () => {
   });
 
   it('parses inline style pixel widths and lets later non-pixel width clear them', () => {
-    expect(parseInlineImageStyleWidth('display:block;width:350px;max-width:100%;height:auto')).toBe(350);
+    expect(parseInlineImageStyleWidth('display:block;width:350px;max-width:100%;height:auto')).toBe(
+      350,
+    );
     expect(parseInlineImageStyleWidth('width: 480.4px !important')).toBe(480);
     expect(parseInlineImageStyleWidth('width: 320px; width: 100%')).toBeNull();
     expect(parseInlineImageStyleWidth('width: 320px; width: auto')).toBeNull();
@@ -175,10 +181,7 @@ describe('inline image width parsing and schema rendering', () => {
       node: original,
       HTMLAttributes: {},
     });
-    expect(originalSpec).toEqual([
-      'img',
-      { class: 'compose-inline-image', src, alt: '' },
-    ]);
+    expect(originalSpec).toEqual(['img', { class: 'compose-inline-image', src, alt: '' }]);
   });
 });
 
@@ -193,8 +196,18 @@ describe('preset selection, non-upscaling, and keyboard stepping', () => {
   });
 
   it('disables presets wider than naturalWidth and never disables Original', () => {
-    expect(enabledPresetsForWidth(1200).map((p) => p.key)).toEqual(['small', 'medium', 'large', 'original']);
-    expect(enabledPresetsForWidth(640).map((p) => p.key)).toEqual(['small', 'medium', 'large', 'original']);
+    expect(enabledPresetsForWidth(1200).map((p) => p.key)).toEqual([
+      'small',
+      'medium',
+      'large',
+      'original',
+    ]);
+    expect(enabledPresetsForWidth(640).map((p) => p.key)).toEqual([
+      'small',
+      'medium',
+      'large',
+      'original',
+    ]);
     expect(enabledPresetsForWidth(500).map((p) => p.key)).toEqual(['small', 'medium', 'original']);
     expect(enabledPresetsForWidth(300).map((p) => p.key)).toEqual(['small', 'original']);
     expect(enabledPresetsForWidth(200).map((p) => p.key)).toEqual(['original']);
@@ -232,10 +245,7 @@ describe('preset selection, non-upscaling, and keyboard stepping', () => {
     const src = '/api/v1/mail/drafts/drf_1/attachments/att_1';
     const bodyImg = schema.nodes.inlineImage!.create({ src, alt: '', width: 640 });
     const sigImg = schema.nodes.inlineImage!.create({ src, alt: 'Logo', width: null });
-    const doc = schema.node('doc', null, [
-      bodyImg,
-      schema.node('signature', null, [sigImg]),
-    ]);
+    const doc = schema.node('doc', null, [bodyImg, schema.node('signature', null, [sigImg])]);
     // pos 0 is bodyImg (size 1); pos 1 opens signature, pos 2 is sigImg.
     expect(isInsideSignature(doc, 0)).toBe(false);
     expect(isInsideSignature(doc, 2)).toBe(true);
@@ -268,14 +278,38 @@ describe('target dimensions and pixel-area payload estimation', () => {
     expect(estimatedInlineImageBytes(midPhoto, 480)).toEqual({ bytes: 460_800, estimated: true });
 
     // GIFs and animated WebP/PNG stay exact even when resized
-    const gif = { sizeBytes: 800_000, contentType: 'image/gif', width: 2000, height: 1500, animated: false };
+    const gif = {
+      sizeBytes: 800_000,
+      contentType: 'image/gif',
+      width: 2000,
+      height: 1500,
+      animated: false,
+    };
     expect(estimatedInlineImageBytes(gif, 240)).toEqual({ bytes: 800_000, estimated: false });
-    const animatedWebP = { sizeBytes: 800_000, contentType: 'image/webp', width: 2000, height: 1500, animated: true };
-    expect(estimatedInlineImageBytes(animatedWebP, 240)).toEqual({ bytes: 800_000, estimated: false });
+    const animatedWebP = {
+      sizeBytes: 800_000,
+      contentType: 'image/webp',
+      width: 2000,
+      height: 1500,
+      animated: true,
+    };
+    expect(estimatedInlineImageBytes(animatedWebP, 240)).toEqual({
+      bytes: 800_000,
+      estimated: false,
+    });
 
     // Images above the server's 50 MP decode cap are not downscaled and stay exact
-    const hugePhoto = { sizeBytes: 15_000_000, contentType: 'image/jpeg', width: 8000, height: 7000, animated: false };
-    expect(estimatedInlineImageBytes(hugePhoto, 240)).toEqual({ bytes: 15_000_000, estimated: false });
+    const hugePhoto = {
+      sizeBytes: 15_000_000,
+      contentType: 'image/jpeg',
+      width: 8000,
+      height: 7000,
+      animated: false,
+    };
+    expect(estimatedInlineImageBytes(hugePhoto, 240)).toEqual({
+      bytes: 15_000_000,
+      estimated: false,
+    });
   });
 
   it('resolves effective width targets from HTML with largest-width and Original-wins rules', () => {
@@ -301,8 +335,22 @@ describe('target dimensions and pixel-area payload estimation', () => {
     const result = estimateComposeMessageBytes({
       attachments: [{ sizeBytes: 1000 }],
       inlineImages: [
-        { url: staticURL, sizeBytes: 1_000_000, contentType: 'image/jpeg', width: 2000, height: 1500, animated: false },
-        { url: gifURL, sizeBytes: 200_000, contentType: 'image/gif', width: 2000, height: 1500, animated: true },
+        {
+          url: staticURL,
+          sizeBytes: 1_000_000,
+          contentType: 'image/jpeg',
+          width: 2000,
+          height: 1500,
+          animated: false,
+        },
+        {
+          url: gifURL,
+          sizeBytes: 200_000,
+          contentType: 'image/gif',
+          width: 2000,
+          height: 1500,
+          animated: true,
+        },
       ],
       uploads: [],
       plain: false,
@@ -320,7 +368,14 @@ describe('target dimensions and pixel-area payload estimation', () => {
     const plainResult = estimateComposeMessageBytes({
       attachments: [{ sizeBytes: 1000 }],
       inlineImages: [
-        { url: staticURL, sizeBytes: 1_000_000, contentType: 'image/jpeg', width: 2000, height: 1500, animated: false },
+        {
+          url: staticURL,
+          sizeBytes: 1_000_000,
+          contentType: 'image/jpeg',
+          width: 2000,
+          height: 1500,
+          animated: false,
+        },
       ],
       uploads: [],
       plain: true,
@@ -340,35 +395,54 @@ describe('persistInlineImageSize', () => {
     const queryClient = new QueryClient();
     const userID = 'usr_1';
     const { queryKey } = preferencesQuery(userID);
-    queryClient.setQueryData(queryKey, makePreferences({ mail_inline_image_size: 'large', etag: '"prefs-1"' }));
+    queryClient.setQueryData(
+      queryKey,
+      makePreferences({ mail_inline_image_size: 'large', etag: '"prefs-1"' }),
+    );
 
     let resolveFirst!: (res: { response: Response; data?: Preferences }) => void;
     const calls: { ifMatch?: string; size: string }[] = [];
-    const patchPreferences = vi.fn(({ ifMatch, size }: { ifMatch?: string; size: 'small' | 'medium' | 'large' | 'original' }) => {
-      calls.push({ ifMatch, size });
-      if (calls.length === 1) {
-        return new Promise<{ response: Response; data?: Preferences }>((resolve) => {
-          resolveFirst = resolve;
+    const patchPreferences = vi.fn(
+      ({
+        ifMatch,
+        size,
+      }: {
+        ifMatch?: string;
+        size: 'small' | 'medium' | 'large' | 'original';
+      }) => {
+        calls.push({ ifMatch, size });
+        if (calls.length === 1) {
+          return new Promise<{ response: Response; data?: Preferences }>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        if (calls.length === 2) {
+          return Promise.resolve({ response: new Response(null, { status: 412 }) });
+        }
+        // During the 412 retry, the cache must keep the optimistic 'small' pick rather than reverting to 'medium'.
+        expect(queryClient.getQueryData<Preferences>(queryKey)?.mail_inline_image_size).toBe(
+          'small',
+        );
+        return Promise.resolve({
+          response: new Response(null, { status: 200 }),
+          data: makePreferences({ mail_inline_image_size: size, etag: '"prefs-3"' }),
         });
-      }
-      if (calls.length === 2) {
-        return Promise.resolve({ response: new Response(null, { status: 412 }) });
-      }
-      // During the 412 retry, the cache must keep the optimistic 'small' pick rather than reverting to 'medium'.
-      expect(queryClient.getQueryData<Preferences>(queryKey)?.mail_inline_image_size).toBe('small');
-      return Promise.resolve({
-        response: new Response(null, { status: 200 }),
-        data: makePreferences({ mail_inline_image_size: size, etag: '"prefs-3"' }),
-      });
-    });
+      },
+    );
     const getPreferences = vi.fn(async () => ({
       response: new Response(null, { status: 200 }),
       data: makePreferences({ mail_inline_image_size: 'medium', etag: '"prefs-2b"' }),
     }));
 
-    const firstPromise = persistInlineImageSize(queryClient, userID, 'medium', { getPreferences, patchPreferences });
+    const firstPromise = persistInlineImageSize(queryClient, userID, 'medium', {
+      getPreferences,
+      patchPreferences,
+    });
     // Two more rapid picks while the first PATCH is still in flight -> coalesces to 'small'.
-    void persistInlineImageSize(queryClient, userID, 'original', { getPreferences, patchPreferences });
+    void persistInlineImageSize(queryClient, userID, 'original', {
+      getPreferences,
+      patchPreferences,
+    });
     void persistInlineImageSize(queryClient, userID, 'small', { getPreferences, patchPreferences });
 
     expect(queryClient.getQueryData<Preferences>(queryKey)?.mail_inline_image_size).toBe('small');
@@ -394,8 +468,12 @@ describe('persistInlineImageSize', () => {
     queryClient.setQueryData(preferencesQuery(userID).queryKey, makePreferences());
     await expect(
       persistInlineImageSize(queryClient, userID, 'small', {
-        getPreferences: async () => { throw new Error('offline'); },
-        patchPreferences: async () => { throw new Error('offline'); },
+        getPreferences: async () => {
+          throw new Error('offline');
+        },
+        patchPreferences: async () => {
+          throw new Error('offline');
+        },
       }),
     ).resolves.toBeUndefined();
   });

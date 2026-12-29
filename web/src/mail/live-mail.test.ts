@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../api/client';
-import { isOpenNotificationTarget, registerOpenNotificationTarget } from '../notifications/web-push';
+import {
+  isOpenNotificationTarget,
+  registerOpenNotificationTarget,
+} from '../notifications/web-push';
 import { fetchNewestAllInboxes, NEWEST_MAIL_WINDOW } from './live-mail';
 
 describe('fetchNewestAllInboxes', () => {

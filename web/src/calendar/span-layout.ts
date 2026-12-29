@@ -1,6 +1,14 @@
 import {
-  addDays, birthdaysCalendar, isScheduledTask, tasksCalendar, wallMinutes,
-  type BirthdayOccurrence, type CalendarEvent, type CalendarResource, type CalendarTask, type ScheduleItem,
+  addDays,
+  birthdaysCalendar,
+  isScheduledTask,
+  tasksCalendar,
+  wallMinutes,
+  type BirthdayOccurrence,
+  type CalendarEvent,
+  type CalendarResource,
+  type CalendarTask,
+  type ScheduleItem,
 } from './dates';
 
 const minutesPerDay = 24 * 60;
@@ -12,7 +20,10 @@ function isTaskDoneOn(task: CalendarTask, today: string): boolean {
   return true;
 }
 
-function completedDayInZone(completedAt: string | undefined, project: (value: string) => string): string {
+function completedDayInZone(
+  completedAt: string | undefined,
+  project: (value: string) => string,
+): string {
   if (!completedAt) return '';
   const parsed = new Date(completedAt);
   if (Number.isNaN(parsed.getTime())) return '';
@@ -20,10 +31,16 @@ function completedDayInZone(completedAt: string | undefined, project: (value: st
 }
 
 export function scheduleEvents(
-  events: CalendarEvent[], calendars: CalendarResource[], project: (value: string) => string,
-  birthdays: BirthdayOccurrence[] = [], tasks: CalendarTask[] = [], today = '',
+  events: CalendarEvent[],
+  calendars: CalendarResource[],
+  project: (value: string) => string,
+  birthdays: BirthdayOccurrence[] = [],
+  tasks: CalendarTask[] = [],
+  today = '',
 ) {
-  const visible = new Map(calendars.filter((calendar) => !calendar.hidden).map((calendar) => [calendar.id, calendar]));
+  const visible = new Map(
+    calendars.filter((calendar) => !calendar.hidden).map((calendar) => [calendar.id, calendar]),
+  );
   const scheduled = events.flatMap((event): ScheduleItem[] => {
     const calendar = visible.get(event.calendar_id);
     if (!calendar) return [];
@@ -36,12 +53,28 @@ export function scheduleEvents(
     // occupies its start day, including when it starts at midnight.
     const endsAtDayBoundary = allDay || end.slice(11) === '00:00:00';
     const lastDay = endDay > firstDay && endsAtDayBoundary ? addDays(endDay, -1) : endDay;
-    return [{ event, calendar, start, end, firstDay, lastDay: lastDay < firstDay ? firstDay : lastDay, allDay }];
+    return [
+      {
+        event,
+        calendar,
+        start,
+        end,
+        firstDay,
+        lastDay: lastDay < firstDay ? firstDay : lastDay,
+        allDay,
+      },
+    ];
   });
   for (const { contact_id: contactID, summary, date: start } of birthdays) {
     scheduled.push({
-      contactID, event: { id: contactID, summary, start }, calendar: birthdaysCalendar,
-      start, end: addDays(start, 1), firstDay: start, lastDay: start, allDay: true,
+      contactID,
+      event: { id: contactID, summary, start },
+      calendar: birthdaysCalendar,
+      start,
+      end: addDays(start, 1),
+      firstDay: start,
+      lastDay: start,
+      allDay: true,
     });
   }
   for (const task of tasks) {
@@ -71,7 +104,9 @@ export function scheduleEvents(
       overdue,
     });
   }
-  return scheduled.sort((a, b) => a.start.localeCompare(b.start) || a.event.start.localeCompare(b.event.start));
+  return scheduled.sort(
+    (a, b) => a.start.localeCompare(b.start) || a.event.start.localeCompare(b.event.start),
+  );
 }
 
 export function layoutTimedEvents<T extends ScheduleItem>(events: T[]) {
@@ -80,14 +115,24 @@ export function layoutTimedEvents<T extends ScheduleItem>(events: T[]) {
     const start = wallMinutes(item.start);
     const end = item.firstDay === item.end.slice(0, 10) ? wallMinutes(item.end) : minutesPerDay;
     // A minimum card height keeps short and zero-duration events legible.
-    return { item, start, end: Math.min(minutesPerDay, Math.max(start + 30, end)), column: 0, columns: 1, indent: 0, group: { columns: 1 } as Group };
+    return {
+      item,
+      start,
+      end: Math.min(minutesPerDay, Math.max(start + 30, end)),
+      column: 0,
+      columns: 1,
+      indent: 0,
+      group: { columns: 1 } as Group,
+    };
   });
   for (const [index, block] of blocks.entries()) {
     const active = blocks.slice(0, index).filter((prior) => prior.end > block.start);
     const close = active.filter((prior) => block.start - prior.start < sideBySideMinutes);
     if (close.length) {
       const { group, indent } = close[0]!;
-      const taken = new Set(active.filter((prior) => prior.group === group).map(({ column }) => column));
+      const taken = new Set(
+        active.filter((prior) => prior.group === group).map(({ column }) => column),
+      );
       let column = 0;
       while (taken.has(column)) column++;
       block.group = group;
@@ -145,14 +190,16 @@ export function layoutSpanningLanes(
     const after = days.findIndex((day) => day > item.lastDay);
     const end = (after === -1 ? days.length : after) - 1;
     if (start === -1 || end < start) return [];
-    return [{
-      item,
-      start,
-      end,
-      continuesStart: item.firstDay < firstVisible,
-      continuesEnd: item.lastDay > lastVisible,
-      order,
-    }];
+    return [
+      {
+        item,
+        start,
+        end,
+        continuesStart: item.firstDay < firstVisible,
+        continuesEnd: item.lastDay > lastVisible,
+        order,
+      },
+    ];
   });
 
   candidates.sort((a, b) => {
@@ -167,7 +214,7 @@ export function layoutSpanningLanes(
         return prefA - prefB;
       }
     }
-    const spanDiff = (b.end - b.start) - (a.end - a.start);
+    const spanDiff = b.end - b.start - (a.end - a.start);
     if (spanDiff !== 0) return spanDiff;
     const firstDiff = a.item.firstDay.localeCompare(b.item.firstDay);
     if (firstDiff !== 0) return firstDiff;
@@ -231,7 +278,8 @@ export function layoutMonthWeeks(
     const weekLast = weekDays.at(-1)!;
 
     const multiDay = events.filter(
-      (item) => item.firstDay !== item.lastDay && item.firstDay <= weekLast && item.lastDay >= weekFirst,
+      (item) =>
+        item.firstDay !== item.lastDay && item.firstDay <= weekLast && item.lastDay >= weekFirst,
     );
     const allSegments = layoutSpanningLanes(multiDay, weekDays, {
       preferredRows: previousRows,

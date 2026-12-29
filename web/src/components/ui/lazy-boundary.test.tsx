@@ -1,7 +1,11 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { LazyBoundary, lazyComponent } from './lazy-boundary';
-import { CHUNK_RELOAD_STORAGE_KEY, clearChunkReloadGuard, isChunkLoadError } from '../../routing/chunk-reload';
+import {
+  CHUNK_RELOAD_STORAGE_KEY,
+  clearChunkReloadGuard,
+  isChunkLoadError,
+} from '../../routing/chunk-reload';
 import { unloadGuardRegistry } from '../../shell/unload-guard';
 
 vi.mock('./toast', () => ({
@@ -33,7 +37,9 @@ describe('LazyBoundary and lazyComponent', () => {
       onError,
       children: null,
     });
-    const chunkErr = new TypeError('Failed to fetch dynamically imported module: https://example/assets/item-picker.js');
+    const chunkErr = new TypeError(
+      'Failed to fetch dynamically imported module: https://example/assets/item-picker.js',
+    );
 
     try {
       boundary.componentDidCatch(chunkErr, { componentStack: '' });
@@ -96,7 +102,9 @@ describe('LazyBoundary and lazyComponent', () => {
     });
 
     const Comp = lazyComponent(loader);
-    const firstElement = Comp({}) as unknown as { type: { _init: (p: unknown) => unknown; _payload: unknown } };
+    const firstElement = Comp({}) as unknown as {
+      type: { _init: (p: unknown) => unknown; _payload: unknown };
+    };
     try {
       firstElement.type._init(firstElement.type._payload);
     } catch (thrown) {
@@ -105,7 +113,9 @@ describe('LazyBoundary and lazyComponent', () => {
 
     // After the first failure, the wrapper replaced its internal React.lazy instance
     // so a subsequent render triggers a fresh import attempt.
-    const secondElement = Comp({}) as unknown as { type: { _init: (p: unknown) => unknown; _payload: unknown } };
+    const secondElement = Comp({}) as unknown as {
+      type: { _init: (p: unknown) => unknown; _payload: unknown };
+    };
     expect(secondElement.type).not.toBe(firstElement.type);
     try {
       secondElement.type._init(secondElement.type._payload);

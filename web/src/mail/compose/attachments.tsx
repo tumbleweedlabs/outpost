@@ -33,19 +33,38 @@ const nearLimitShare = 0.8;
 
 function ChipIcon({ type }: { type: string }) {
   const props = { size: 16, 'aria-hidden': true } as const;
-  return type.toLowerCase().startsWith('image/') ? <FileImage {...props} /> : <FileIcon {...props} />;
+  return type.toLowerCase().startsWith('image/') ? (
+    <FileImage {...props} />
+  ) : (
+    <FileIcon {...props} />
+  );
 }
 
 // The file name with its extension kept in view when it is cut short.
 function ChipName({ name }: { name: string }) {
   const dot = name.lastIndexOf('.');
-  if (dot <= 0) return <span className="compose-attachment-name"><span>{name}</span></span>;
-  return <span className="compose-attachment-name"><span>{name.slice(0, dot)}</span>{name.slice(dot)}</span>;
+  if (dot <= 0)
+    return (
+      <span className="compose-attachment-name">
+        <span>{name}</span>
+      </span>
+    );
+  return (
+    <span className="compose-attachment-name">
+      <span>{name.slice(0, dot)}</span>
+      {name.slice(dot)}
+    </span>
+  );
 }
 
 // The files on the message, each with its size and a remove button, and the
 // uploads still on their way.
-export function AttachmentChips({ attachments, uploads, onRemove, onDismissUpload }: {
+export function AttachmentChips({
+  attachments,
+  uploads,
+  onRemove,
+  onDismissUpload,
+}: {
   attachments: readonly ComposeAttachment[];
   uploads: readonly PendingUpload[];
   onRemove: (index: number) => void;
@@ -55,33 +74,56 @@ export function AttachmentChips({ attachments, uploads, onRemove, onDismissUploa
   return (
     <ul className="compose-attachments" aria-label="Attachments" data-testid="compose-attachments">
       {attachments.map((attachment, index) => (
-        <li key={attachment.id || `part-${attachment.sourcePartID}`} className="compose-attachment"
-          data-testid="compose-attachment">
+        <li
+          key={attachment.id || `part-${attachment.sourcePartID}`}
+          className="compose-attachment"
+          data-testid="compose-attachment"
+        >
           <ChipIcon type={attachment.contentType} />
           <ChipName name={attachment.filename || 'Untitled attachment'} />
           <span className="compose-attachment-size">{formatSize(attachment.sizeBytes)}</span>
-          <button type="button" className="icon-button compose-attachment-remove"
-            aria-label={`Remove ${attachment.filename || 'attachment'}`} title="Remove"
-            onClick={() => onRemove(index)}>
+          <button
+            type="button"
+            className="icon-button compose-attachment-remove"
+            aria-label={`Remove ${attachment.filename || 'attachment'}`}
+            title="Remove"
+            onClick={() => onRemove(index)}
+          >
             <X size={14} aria-hidden="true" />
           </button>
         </li>
       ))}
       {uploads.map((upload) => (
-        <li key={upload.key} className="compose-attachment" data-pending="" data-error={upload.error ? '' : undefined}
-          data-testid="compose-upload">
+        <li
+          key={upload.key}
+          className="compose-attachment"
+          data-pending=""
+          data-error={upload.error ? '' : undefined}
+          data-testid="compose-upload"
+        >
           <ChipIcon type="" />
           <ChipName name={upload.filename} />
           {upload.error ? (
-            <span className="compose-attachment-error" role="alert">{upload.error}</span>
+            <span className="compose-attachment-error" role="alert">
+              {upload.error}
+            </span>
           ) : (
-            <progress className="compose-attachment-progress" max={Math.max(upload.sizeBytes, 1)} value={upload.loaded}
-              aria-label={`Uploading ${upload.filename}`} />
+            <progress
+              className="compose-attachment-progress"
+              max={Math.max(upload.sizeBytes, 1)}
+              value={upload.loaded}
+              aria-label={`Uploading ${upload.filename}`}
+            />
           )}
           <span className="compose-attachment-size">{formatSize(upload.sizeBytes)}</span>
           {upload.error && (
-            <button type="button" className="icon-button compose-attachment-remove"
-              aria-label={`Dismiss ${upload.filename}`} title="Dismiss" onClick={() => onDismissUpload(upload.key)}>
+            <button
+              type="button"
+              className="icon-button compose-attachment-remove"
+              aria-label={`Dismiss ${upload.filename}`}
+              title="Dismiss"
+              onClick={() => onDismissUpload(upload.key)}
+            >
               <X size={14} aria-hidden="true" />
             </button>
           )}
@@ -114,7 +156,12 @@ export function SizeWarning({
   if (!over && messageBytes < limitBytes * nearLimitShare) return null;
   const sizeLabel = estimated ? `about ${formatSize(messageBytes)}` : formatSize(messageBytes);
   return (
-    <p className="compose-size-warning" data-over={over ? '' : undefined} role="status" data-testid="compose-size-warning">
+    <p
+      className="compose-size-warning"
+      data-over={over ? '' : undefined}
+      role="status"
+      data-testid="compose-size-warning"
+    >
       <TriangleAlert size={14} aria-hidden="true" />
       <span>
         {overRawCap && messageBytes <= limitBytes
@@ -143,14 +190,27 @@ export function AttachButton({
   const input = inputRef ?? localInput;
   return (
     <>
-      <input ref={input} id={inputID} type="file" multiple hidden data-testid="compose-attach-input"
+      <input
+        ref={input}
+        id={inputID}
+        type="file"
+        multiple
+        hidden
+        data-testid="compose-attach-input"
         onChange={(event) => {
           const files = Array.from(event.currentTarget.files ?? []);
           event.currentTarget.value = '';
           if (files.length > 0) onFiles(files);
-        }} />
-      <button type="button" className="icon-button" aria-label="Attach files" title="Attach files" disabled={disabled}
-        onClick={() => input.current?.click()}>
+        }}
+      />
+      <button
+        type="button"
+        className="icon-button"
+        aria-label="Attach files"
+        title="Attach files"
+        disabled={disabled}
+        onClick={() => input.current?.click()}
+      >
         <Paperclip size={15} aria-hidden="true" />
       </button>
     </>
@@ -182,13 +242,16 @@ export function useFileDrop(onFiles: (files: File[]) => void) {
     depth.current = Math.max(0, depth.current - 1);
     if (depth.current === 0) setOver(false);
   }, []);
-  const onDrop = useCallback((event: DragEvent) => {
-    depth.current = 0;
-    setOver(false);
-    if (event.defaultPrevented || !hasFiles(event)) return;
-    event.preventDefault();
-    const files = Array.from(event.dataTransfer.files);
-    if (files.length > 0) onFiles(files);
-  }, [onFiles]);
+  const onDrop = useCallback(
+    (event: DragEvent) => {
+      depth.current = 0;
+      setOver(false);
+      if (event.defaultPrevented || !hasFiles(event)) return;
+      event.preventDefault();
+      const files = Array.from(event.dataTransfer.files);
+      if (files.length > 0) onFiles(files);
+    },
+    [onFiles],
+  );
   return { over, handlers: { onDragEnter, onDragOver, onDragLeave, onDrop } };
 }

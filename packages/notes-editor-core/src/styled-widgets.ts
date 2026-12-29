@@ -26,12 +26,20 @@ export class CommentWidget extends WidgetType {
 }
 
 export class TaskWidget extends WidgetType {
-  constructor(readonly position: number, readonly checked: boolean, readonly label: string) {
+  constructor(
+    readonly position: number,
+    readonly checked: boolean,
+    readonly label: string,
+  ) {
     super();
   }
 
   eq(other: TaskWidget) {
-    return this.position === other.position && this.checked === other.checked && this.label === other.label;
+    return (
+      this.position === other.position &&
+      this.checked === other.checked &&
+      this.label === other.label
+    );
   }
 
   toDOM(view: EditorView) {
@@ -101,11 +109,13 @@ export class TableWidget extends WidgetType {
   }
 
   eq(other: TableWidget) {
-    return this.header.from === other.header.from
-      && this.alignments.join() === other.alignments.join()
-      && sameRow(this.header, other.header)
-      && this.rows.length === other.rows.length
-      && this.rows.every((row, index) => sameRow(row, other.rows[index]!));
+    return (
+      this.header.from === other.header.from &&
+      this.alignments.join() === other.alignments.join() &&
+      sameRow(this.header, other.header) &&
+      this.rows.length === other.rows.length &&
+      this.rows.every((row, index) => sameRow(row, other.rows[index]!))
+    );
   }
 
   toDOM(view: EditorView) {
@@ -155,7 +165,11 @@ export class TableWidget extends WidgetType {
 }
 
 function sameRow(a: TableRow, b: TableRow) {
-  return a.from === b.from && a.cells.length === b.cells.length && a.cells.every((cell, index) => cell === b.cells[index]);
+  return (
+    a.from === b.from &&
+    a.cells.length === b.cells.length &&
+    a.cells.every((cell, index) => cell === b.cells[index])
+  );
 }
 
 function keepSelection(event: MouseEvent) {
@@ -217,7 +231,10 @@ export class ListMarkWidget extends WidgetType {
 
   toDOM(view: EditorView) {
     const mark = view.dom.ownerDocument.createElement('span');
-    mark.className = this.text === '•' ? 'cm-styled-list-mark cm-styled-bullet' : 'cm-styled-list-mark cm-styled-number';
+    mark.className =
+      this.text === '•'
+        ? 'cm-styled-list-mark cm-styled-bullet'
+        : 'cm-styled-list-mark cm-styled-number';
     mark.textContent = this.text;
     return mark;
   }

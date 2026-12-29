@@ -15,7 +15,9 @@ const photoSize = 512;
 
 /** The crop dialog hands over a JPEG data URI; the Instance wants the bytes. */
 function jpegFromDataURI(uri: string): Blob {
-  const bytes = Uint8Array.from(atob(uri.slice(uri.indexOf(',') + 1)), (char) => char.charCodeAt(0));
+  const bytes = Uint8Array.from(atob(uri.slice(uri.indexOf(',') + 1)), (char) =>
+    char.charCodeAt(0),
+  );
   return new Blob([bytes], { type: 'image/jpeg' });
 }
 
@@ -37,17 +39,21 @@ export function ProfilePhoto({ user }: { user: User }) {
     // An older profile read must not put the old photo back, and a reply that
     // lands after sign-out must not bring the profile back.
     await queryClient.cancelQueries({ queryKey: profileQuery.queryKey });
-    queryClient.setQueryData(profileQuery.queryKey, (current) => current && current.id === userID
-      ? { ...current, photo_etag: photoETag }
-      : current);
+    queryClient.setQueryData(profileQuery.queryKey, (current) =>
+      current && current.id === userID ? { ...current, photo_etag: photoETag } : current,
+    );
   }
   const upload = useMutation({
     mutationFn: async (photo: string) => {
       const body = jpegFromDataURI(photo);
-      return requireData(await apiClient.PUT('/api/v1/me/photo', {
-        // The body is the photo itself, not JSON.
-        body: '', bodySerializer: () => body, headers: { 'Content-Type': body.type },
-      }));
+      return requireData(
+        await apiClient.PUT('/api/v1/me/photo', {
+          // The body is the photo itself, not JSON.
+          body: '',
+          bodySerializer: () => body,
+          headers: { 'Content-Type': body.type },
+        }),
+      );
     },
     async onSuccess(updated) {
       await showPhoto(updated.id, updated.photo_etag);
@@ -78,10 +84,19 @@ export function ProfilePhoto({ user }: { user: User }) {
     <>
       <div className="profile-photo" aria-busy={busy || undefined}>
         <label className="profile-photo-pick" htmlFor={inputID}>
-          <UserAvatar name={user.display_name || user.username} photoETag={user.photo_etag} label="Profile photo" />
+          <UserAvatar
+            name={user.display_name || user.username}
+            photoETag={user.photo_etag}
+            label="Profile photo"
+          />
           <span>{upload.isPending ? 'Saving…' : hasPhoto ? 'Replace photo' : 'Add photo'}</span>
-          <input id={inputID} type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png" disabled={busy}
-            aria-invalid={error ? true : undefined} aria-describedby={error ? errorID : undefined}
+          <input
+            id={inputID}
+            type="file"
+            accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+            disabled={busy}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? errorID : undefined}
             onChange={(event) => {
               const input = event.currentTarget;
               const selected = input.files?.[0];
@@ -92,18 +107,36 @@ export function ProfilePhoto({ user }: { user: User }) {
                 setFile(selected);
                 setPick((n) => n + 1);
               }
-            }} />
+            }}
+          />
         </label>
         {hasPhoto && (
-          <button type="button" disabled={busy} onClick={() => { clearError(); remove.mutate(); }}>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              clearError();
+              remove.mutate();
+            }}
+          >
             {remove.isPending ? 'Removing…' : 'Remove photo'}
           </button>
         )}
       </div>
-      {error && <p id={errorID} role="alert" className="inline-error profile-photo-error">{error}</p>}
+      {error && (
+        <p id={errorID} role="alert" className="inline-error profile-photo-error">
+          {error}
+        </p>
+      )}
       {file && (
-        <PhotoCrop key={pick} file={file} size={photoSize} onClose={() => setFile(undefined)}
-          onUse={upload.mutate} onError={setPickError} />
+        <PhotoCrop
+          key={pick}
+          file={file}
+          size={photoSize}
+          onClose={() => setFile(undefined)}
+          onUse={upload.mutate}
+          onError={setPickError}
+        />
       )}
     </>
   );

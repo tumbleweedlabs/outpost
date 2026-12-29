@@ -48,8 +48,8 @@ export function doesTaskCompleteRemoveRow(
   context: TaskSwipeSurface,
 ): boolean {
   const isUpcomingSurface =
-    context.surface === 'upcoming'
-    || (context.surface === 'workbench' && context.scope === 'upcoming');
+    context.surface === 'upcoming' ||
+    (context.surface === 'workbench' && context.scope === 'upcoming');
 
   if (isTaskEffectivelyDone(task as Task, today)) {
     if (isUpcomingSurface) {
@@ -88,10 +88,7 @@ export function isTaskSwipeEnabled(
   return !selectionDisablesSwipe && !isOptimisticTaskID(task.id);
 }
 
-export function taskSwipeResetKey(
-  scopeKey: string,
-  task: Pick<Task, 'id'>,
-): string {
+export function taskSwipeResetKey(scopeKey: string, task: Pick<Task, 'id'>): string {
   return `${scopeKey}:${task.id}`;
 }
 

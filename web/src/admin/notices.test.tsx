@@ -16,7 +16,9 @@ const baseDiagnostic: HTTPSProxyDiagnostic = {
 describe('HTTPSProxyDiagnosticNotice', () => {
   it('renders nothing when diagnostic is absent or warning is false', () => {
     expect(renderToStaticMarkup(<HTTPSProxyDiagnosticNotice diagnostic={null} />)).toBe('');
-    expect(renderToStaticMarkup(<HTTPSProxyDiagnosticNotice diagnostic={baseDiagnostic} />)).toBe('');
+    expect(renderToStaticMarkup(<HTTPSProxyDiagnosticNotice diagnostic={baseDiagnostic} />)).toBe(
+      '',
+    );
   });
 
   it('renders untrusted_proxy warning with OUTPOST_TRUSTED_PROXIES fix', () => {
@@ -29,7 +31,8 @@ describe('HTTPSProxyDiagnosticNotice', () => {
           trusted_proxies_count: 0,
           untrusted_proxy_detected: true,
           request_secure: false,
-          message: 'This request arrived through a reverse proxy that is not listed in OUTPOST_TRUSTED_PROXIES, so Outpost sees plain HTTP.',
+          message:
+            'This request arrived through a reverse proxy that is not listed in OUTPOST_TRUSTED_PROXIES, so Outpost sees plain HTTP.',
           fix: 'Set OUTPOST_TRUSTED_PROXIES to your reverse proxy IP or CIDR (and forward X-Forwarded-Proto: https).',
         }}
       />,

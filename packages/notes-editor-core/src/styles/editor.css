@@ -364,7 +364,8 @@
     color: var(--text-primary);
   }
 
-  .notes-editor-host :is(.cm-styled-comment-widget, .cm-styled-task, .cm-styled-table-edit):focus-visible {
+  .notes-editor-host
+    :is(.cm-styled-comment-widget, .cm-styled-task, .cm-styled-table-edit):focus-visible {
     outline: 2px solid var(--accent-text);
     outline-offset: 2px;
   }

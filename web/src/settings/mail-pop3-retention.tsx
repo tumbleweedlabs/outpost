@@ -40,8 +40,11 @@ export function MailPOP3Retention({ userID, account }: { userID: string; account
     };
     const parsedDays = Number(body.days);
     const validDays = Number.isInteger(parsedDays) && parsedDays >= 1 && parsedDays <= 3650;
-    if (body.retention === savedRetention && body.deleteOnEmptyTrash === savedDeleteOnEmptyTrash &&
-      (body.retention !== 'days' || parsedDays === savedDays)) {
+    if (
+      body.retention === savedRetention &&
+      body.deleteOnEmptyTrash === savedDeleteOnEmptyTrash &&
+      (body.retention !== 'days' || parsedDays === savedDays)
+    ) {
       return;
     }
     void action.run(async () => {
@@ -84,15 +87,31 @@ export function MailPOP3Retention({ userID, account }: { userID: string; account
     <details className="mail-advanced-disclosure mail-pop3-retention" data-account={account.id}>
       <summary id={headingID}>Mail left on the server</summary>
       <div className="mail-pop3-retention-body" role="group" aria-labelledby={headingID}>
-        <fieldset className="mail-pop3-retention-choices" disabled={action.pending} aria-describedby={`${headingID}-help`}>
+        <fieldset
+          className="mail-pop3-retention-choices"
+          disabled={action.pending}
+          aria-describedby={`${headingID}-help`}
+        >
           <legend className="sr-only">After Outpost downloads a message</legend>
           <label className="mail-pop3-retention-choice">
-            <input type="radio" name={name} value="keep" checked={retention === 'keep'} onChange={() => choose('keep')} />
+            <input
+              type="radio"
+              name={name}
+              value="keep"
+              checked={retention === 'keep'}
+              onChange={() => choose('keep')}
+            />
             <span>Leave it on the server</span>
           </label>
           <div className="mail-pop3-retention-choice">
-            <input type="radio" id={`${daysID}-radio`} name={name} value="days" checked={retention === 'days'}
-              onChange={() => choose('days')} />
+            <input
+              type="radio"
+              id={`${daysID}-radio`}
+              name={name}
+              value="days"
+              checked={retention === 'days'}
+              onChange={() => choose('days')}
+            />
             <label htmlFor={`${daysID}-radio`}>Delete it from the server after</label>
             <input
               id={daysID}
@@ -103,8 +122,13 @@ export function MailPOP3Retention({ userID, account }: { userID: string; account
               pattern="[0-9]{1,4}"
               aria-label="Days to keep mail on the server"
               value={days}
-              onChange={(e) => { setDays(e.currentTarget.value); setRetention('days'); }}
-              onBlur={() => { if (retention === 'days') save({}); }}
+              onChange={(e) => {
+                setDays(e.currentTarget.value);
+                setRetention('days');
+              }}
+              onBlur={() => {
+                if (retention === 'days') save({});
+              }}
               onKeyDown={(e) => {
                 if (e.key !== 'Enter') return;
                 e.preventDefault();
@@ -115,8 +139,13 @@ export function MailPOP3Retention({ userID, account }: { userID: string; account
             <span>days</span>
           </div>
           <label className="mail-pop3-retention-choice">
-            <input type="radio" name={name} value="immediate" checked={retention === 'immediate'}
-              onChange={() => choose('immediate')} />
+            <input
+              type="radio"
+              name={name}
+              value="immediate"
+              checked={retention === 'immediate'}
+              onChange={() => choose('immediate')}
+            />
             <span>Delete it from the server once downloaded</span>
           </label>
         </fieldset>
@@ -135,8 +164,8 @@ export function MailPOP3Retention({ userID, account }: { userID: string; account
           <span>Also delete it from the server when I empty Trash</span>
         </label>
         <p id={`${headingID}-help`} className="muted">
-          Outpost keeps its own copy of every message either way. Leaving mail on the server lets another mail app
-          download it too.
+          Outpost keeps its own copy of every message either way. Leaving mail on the server lets
+          another mail app download it too.
         </p>
         <SavedMark count={saves} />
         <ActionError error={action.error} />

@@ -20,9 +20,5 @@ export function messageFormatting() {
 }
 
 export function createMailComposerExtensions(options?: InlineImageExtensionOptions) {
-  return [
-    messageFormatting(),
-    createInlineImageExtension(options),
-    Signature,
-  ];
+  return [messageFormatting(), createInlineImageExtension(options), Signature];
 }

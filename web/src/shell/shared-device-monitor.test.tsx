@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSharedDeviceActivityMiddleware, HEADER_ACTIVITY, HEADER_TAB_ID } from '../api/shared-device-middleware';
+import {
+  createSharedDeviceActivityMiddleware,
+  HEADER_ACTIVITY,
+  HEADER_TAB_ID,
+} from '../api/shared-device-middleware';
 import type { BroadcastChannelLike } from '../cache/active-store';
 import {
   createSharedDeviceSessionController,
@@ -9,7 +13,10 @@ import {
 } from './shared-device-monitor';
 
 function createChannelBus() {
-  const channels = new Map<string, Set<{ onmessage: ((ev: MessageEvent<unknown>) => void) | null }>>();
+  const channels = new Map<
+    string,
+    Set<{ onmessage: ((ev: MessageEvent<unknown>) => void) | null }>
+  >();
   return (name: string): BroadcastChannelLike => {
     let set = channels.get(name);
     if (!set) {
@@ -40,7 +47,10 @@ function createFakeEventTarget() {
   return {
     addEventListener(type: string, fn: EventListenerOrEventListenerObject) {
       let set = listeners.get(type);
-      if (!set) { set = new Set(); listeners.set(type, set); }
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
       set.add(fn);
     },
     removeEventListener(type: string, fn: EventListenerOrEventListenerObject) {
@@ -86,8 +96,14 @@ describe('Shared Device Session lifecycle controller', () => {
     const bus = createChannelBus();
     const winA = createFakeEventTarget();
     const winB = createFakeEventTarget();
-    const docA = { ...createFakeEventTarget(), visibilityState: 'visible' as DocumentVisibilityState };
-    const docB = { ...createFakeEventTarget(), visibilityState: 'visible' as DocumentVisibilityState };
+    const docA = {
+      ...createFakeEventTarget(),
+      visibilityState: 'visible' as DocumentVisibilityState,
+    };
+    const docB = {
+      ...createFakeEventTarget(),
+      visibilityState: 'visible' as DocumentVisibilityState,
+    };
 
     const statesA: SharedDeviceMonitorState[] = [];
     const statesB: SharedDeviceMonitorState[] = [];
@@ -155,7 +171,10 @@ describe('Shared Device Session lifecycle controller', () => {
 
   it('tracks real interactive activity before the warning and slides via POST /shared-session/activity', async () => {
     const win = createFakeEventTarget();
-    const doc = { ...createFakeEventTarget(), visibilityState: 'visible' as DocumentVisibilityState };
+    const doc = {
+      ...createFakeEventTarget(),
+      visibilityState: 'visible' as DocumentVisibilityState,
+    };
     const touchActivity = vi.fn(async () => makeSession(Date.now(), 1800));
     const ctrl = createSharedDeviceSessionController({
       userID: 'usr_1',
@@ -190,7 +209,10 @@ describe('Shared Device Session lifecycle controller', () => {
 
   it('verifies expiry via non-sliding checkSession and triggers onExpired when server confirms expiry', async () => {
     const win = createFakeEventTarget();
-    const doc = { ...createFakeEventTarget(), visibilityState: 'visible' as DocumentVisibilityState };
+    const doc = {
+      ...createFakeEventTarget(),
+      visibilityState: 'visible' as DocumentVisibilityState,
+    };
     const onExpired = vi.fn();
     const checkSession = vi.fn(async () => null);
     const ctrl = createSharedDeviceSessionController({
@@ -218,8 +240,14 @@ describe('Shared Device Session lifecycle controller', () => {
     const bus = createChannelBus();
     const winA = createFakeEventTarget();
     const winB = createFakeEventTarget();
-    const docA = { ...createFakeEventTarget(), visibilityState: 'visible' as DocumentVisibilityState };
-    const docB = { ...createFakeEventTarget(), visibilityState: 'visible' as DocumentVisibilityState };
+    const docA = {
+      ...createFakeEventTarget(),
+      visibilityState: 'visible' as DocumentVisibilityState,
+    };
+    const docB = {
+      ...createFakeEventTarget(),
+      visibilityState: 'visible' as DocumentVisibilityState,
+    };
     const beaconA = vi.fn();
     const beaconB = vi.fn();
     const checkA = vi.fn(async () => makeSession(Date.now(), 1800));
@@ -279,7 +307,10 @@ describe('Shared Device Session lifecycle controller', () => {
       sendCloseBeacon: vi.fn(),
       onExpired: vi.fn(),
       windowTarget: createFakeEventTarget() as unknown as Window,
-      documentTarget: { ...createFakeEventTarget(), visibilityState: 'visible' } as unknown as Document,
+      documentTarget: {
+        ...createFakeEventTarget(),
+        visibilityState: 'visible',
+      } as unknown as Document,
     });
     ctrl.start();
     expect(ctrl.getState().warningVisible).toBe(true);
@@ -291,8 +322,14 @@ describe('Shared Device Session lifecycle controller', () => {
     const bus = createChannelBus();
     const winA = createFakeEventTarget();
     const winB = createFakeEventTarget();
-    const docA = { ...createFakeEventTarget(), visibilityState: 'visible' as DocumentVisibilityState };
-    const docB = { ...createFakeEventTarget(), visibilityState: 'visible' as DocumentVisibilityState };
+    const docA = {
+      ...createFakeEventTarget(),
+      visibilityState: 'visible' as DocumentVisibilityState,
+    };
+    const docB = {
+      ...createFakeEventTarget(),
+      visibilityState: 'visible' as DocumentVisibilityState,
+    };
     const expiredB = vi.fn();
 
     // Skew client clock +10 minutes ahead of server; serverClockOffsetMs (-600_000) prevents false immediate expiry.
@@ -304,7 +341,9 @@ describe('Shared Device Session lifecycle controller', () => {
     const touchB = vi.fn(() => {
       touchCount += 1;
       if (touchCount === 1) {
-        return new Promise<SharedSessionStatus>((resolve) => { resolveFirstTouch = resolve; });
+        return new Promise<SharedSessionStatus>((resolve) => {
+          resolveFirstTouch = resolve;
+        });
       }
       return Promise.resolve(makeSession(Date.now() - 10 * 60 * 1000, 1800));
     });
@@ -329,7 +368,9 @@ describe('Shared Device Session lifecycle controller', () => {
       serverClockOffsetMs: -10 * 60 * 1000,
       createBroadcastChannel: bus,
       touchActivity: touchB,
-      checkSession: vi.fn(async () => { throw new Error('503 temporary'); }),
+      checkSession: vi.fn(async () => {
+        throw new Error('503 temporary');
+      }),
       sendCloseBeacon: vi.fn(),
       onExpired: expiredB,
       windowTarget: winB as unknown as Window,
@@ -361,7 +402,9 @@ describe('Shared Device Session lifecycle controller', () => {
     expect(ctrlB.getState().warningVisible).toBe(false);
 
     // Passive sync failure backs off instead of hammering on every keystroke.
-    const failTouch = vi.fn(async () => { throw new Error('network'); });
+    const failTouch = vi.fn(async () => {
+      throw new Error('network');
+    });
     const winC = createFakeEventTarget();
     const ctrlC = createSharedDeviceSessionController({
       userID: 'usr_1',
@@ -373,7 +416,10 @@ describe('Shared Device Session lifecycle controller', () => {
       sendCloseBeacon: vi.fn(),
       onExpired: vi.fn(),
       windowTarget: winC as unknown as Window,
-      documentTarget: { ...createFakeEventTarget(), visibilityState: 'visible' } as unknown as Document,
+      documentTarget: {
+        ...createFakeEventTarget(),
+        visibilityState: 'visible',
+      } as unknown as Document,
     });
     ctrlC.start();
     await vi.advanceTimersByTimeAsync(65_000);
@@ -433,7 +479,9 @@ describe('createSharedDeviceActivityMiddleware', () => {
     expect(idleGet.headers.get(HEADER_ACTIVITY)).toBe('background');
 
     // Untagged background POST outside recent interaction window -> explicitly tagged background so it never slides.
-    const idlePost = new Request('https://outpost.test/api/v1/me/push-subscriptions', { method: 'POST' });
+    const idlePost = new Request('https://outpost.test/api/v1/me/push-subscriptions', {
+      method: 'POST',
+    });
     await mw.onRequest!({
       request: idlePost,
       schemaPath: '/api/v1/me/push-subscriptions',
@@ -472,7 +520,9 @@ describe('createSharedDeviceActivityMiddleware', () => {
     expect(warmupBatch.headers.get(HEADER_TAB_ID)).toBe('tab_shared');
 
     // Close beacon is never tagged interactive.
-    const closing = new Request('https://outpost.test/api/v1/auth/shared-session/closing', { method: 'POST' });
+    const closing = new Request('https://outpost.test/api/v1/auth/shared-session/closing', {
+      method: 'POST',
+    });
     await mw.onRequest!({
       request: closing,
       schemaPath: '/api/v1/auth/shared-session/closing',

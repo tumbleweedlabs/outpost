@@ -45,7 +45,9 @@ export function summarizeMailRuleAction(
   switch (action.type) {
     case 'move_to_folder': {
       const folder = action.folder_id ? foldersByID.get(action.folder_id) : undefined;
-      return folder ? `Move to ${folder.display_name || folder.imap_name}` : 'Move to missing folder';
+      return folder
+        ? `Move to ${folder.display_name || folder.imap_name}`
+        : 'Move to missing folder';
     }
     case 'archive':
       return 'Archive';
@@ -67,9 +69,7 @@ export function summarizeMailRuleActions(
   return actions.map((action) => summarizeMailRuleAction(action, foldersByID)).join(', ');
 }
 
-export function effectiveMailRuleViewName(
-  rule: Pick<MailRule, 'name' | 'view_name'>,
-): string {
+export function effectiveMailRuleViewName(rule: Pick<MailRule, 'name' | 'view_name'>): string {
   const custom = rule.view_name?.trim();
   return custom ? custom : rule.name;
 }

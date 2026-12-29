@@ -27,7 +27,10 @@ function renderSwipeSetting(prefs?: Partial<Preferences>): string {
 
 describe('MailSwipeActionsSetting', () => {
   it('renders Swipe actions pickers, all canonical options, defaults, and helper note', () => {
-    const html = renderSwipeSetting({ mail_swipe_left: 'archive', mail_swipe_right: 'toggle_read' });
+    const html = renderSwipeSetting({
+      mail_swipe_left: 'archive',
+      mail_swipe_right: 'toggle_read',
+    });
     expect(html).toContain('Swipe actions');
     expect(html).toContain('Applies on touch devices and the Outpost mobile app.');
     expect(html).toContain('data-testid="mail-swipe-left-select"');

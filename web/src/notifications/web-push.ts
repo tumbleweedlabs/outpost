@@ -51,7 +51,10 @@ export function taskNotificationTag(taskID: string | null | undefined): string |
 }
 
 /** Builds the open-target key for a Calendar event (scoped to an occurrence when recurring). */
-export function calendarNotificationTarget(eventID: string | null | undefined, occurrence?: string | null): string | null {
+export function calendarNotificationTarget(
+  eventID: string | null | undefined,
+  occurrence?: string | null,
+): string | null {
   const id = eventID?.trim();
   if (!id) return null;
   const occ = occurrence?.trim();
@@ -59,7 +62,10 @@ export function calendarNotificationTarget(eventID: string | null | undefined, o
 }
 
 /** Builds the service worker notification tag matching `/api/v1/push/notifications/{id}` for a Calendar event. */
-export function calendarNotificationTag(eventID: string | null | undefined, occurrence?: string | null): string | null {
+export function calendarNotificationTag(
+  eventID: string | null | undefined,
+  occurrence?: string | null,
+): string | null {
   const id = eventID?.trim();
   if (!id) return null;
   const occ = occurrence?.trim();
@@ -75,11 +81,14 @@ export type ParsedOSNotificationTag =
 const MAIL_TAG_RE = /^outpost-mail-(msg_[0-9a-z-]+)$/i;
 const MAIL_FOLLOWUP_TAG_RE = /^outpost-mail-followup-(mfu_[0-9a-z-]+)$/i;
 const TASK_TAG_RE = /^outpost-task-(tsk_[0-9a-z-]+)$/i;
-const CALENDAR_UUID_TAG_RE = /^outpost-calendar-(evt_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:-(.+))?$/i;
+const CALENDAR_UUID_TAG_RE =
+  /^outpost-calendar-(evt_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:-(.+))?$/i;
 const CALENDAR_SIMPLE_TAG_RE = /^outpost-calendar-(evt_[^-]+)(?:-(.+))?$/i;
 
 /** Parses a known Outpost OS notification tag into its resource kind and identifier. */
-export function parseOSNotificationTag(tag: string | null | undefined): ParsedOSNotificationTag | null {
+export function parseOSNotificationTag(
+  tag: string | null | undefined,
+): ParsedOSNotificationTag | null {
   const trimmed = tag?.trim() ?? '';
   if (!trimmed) return null;
   const mailMatch = MAIL_TAG_RE.exec(trimmed);
@@ -136,7 +145,10 @@ export function trackTabNotification(
 }
 
 /** Closes any active in-tab Web Notifications matching `tags` (scoped to `userID` when provided). */
-export function closeTabNotifications(tags: Iterable<string | null | undefined>, userID?: string): void {
+export function closeTabNotifications(
+  tags: Iterable<string | null | undefined>,
+  userID?: string,
+): void {
   for (const raw of tags) {
     const tag = raw?.trim();
     if (!tag) continue;
@@ -175,14 +187,16 @@ export async function closeServiceWorkerNotifications(
   try {
     const registration = await navigator.serviceWorker.getRegistration('/');
     if (!registration || typeof registration.getNotifications !== 'function') return;
-    await Promise.all([...uniqueTags].map(async (tag) => {
-      const notifications = await registration.getNotifications({ tag });
-      for (const n of notifications) {
-        const ownerID = readNotificationUserID(n);
-        if (userID && ownerID && ownerID !== userID) continue;
-        n.close();
-      }
-    }));
+    await Promise.all(
+      [...uniqueTags].map(async (tag) => {
+        const notifications = await registration.getNotifications({ tag });
+        for (const n of notifications) {
+          const ownerID = readNotificationUserID(n);
+          if (userID && ownerID && ownerID !== userID) continue;
+          n.close();
+        }
+      }),
+    );
   } catch {
     // Ignore when service workers are blocked or unsupported.
   }
@@ -240,7 +254,11 @@ function readNotificationShownAt(n: Notification, fallbackShownAt?: number): num
   if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
     return ts;
   }
-  if (typeof fallbackShownAt === 'number' && Number.isFinite(fallbackShownAt) && fallbackShownAt > 0) {
+  if (
+    typeof fallbackShownAt === 'number' &&
+    Number.isFinite(fallbackShownAt) &&
+    fallbackShownAt > 0
+  ) {
     return fallbackShownAt;
   }
   return null;
@@ -328,7 +346,15 @@ export async function sweepStaleOSNotifications({
   if (byTag.size === 0) return;
 
   const allowKind = (k: OSSweepKind) => !kinds || kinds.includes(k);
-  const checks = new Map<string, { type: 'mail' | 'mail_followup' | 'calendar_reminder' | 'task_reminder'; id: string; occurrence?: string; tags: string[] }>();
+  const checks = new Map<
+    string,
+    {
+      type: 'mail' | 'mail_followup' | 'calendar_reminder' | 'task_reminder';
+      id: string;
+      occurrence?: string;
+      tags: string[];
+    }
+  >();
 
   for (const tag of byTag.keys()) {
     const parsed = parseOSNotificationTag(tag);
@@ -352,35 +378,43 @@ export async function sweepStaleOSNotifications({
       const key = `calendar_reminder:${parsed.eventID}:${parsed.occurrence ?? ''}`;
       const existing = checks.get(key);
       if (existing) existing.tags.push(tag);
-      else checks.set(key, { type: 'calendar_reminder', id: parsed.eventID, occurrence: parsed.occurrence, tags: [tag] });
+      else
+        checks.set(key, {
+          type: 'calendar_reminder',
+          id: parsed.eventID,
+          occurrence: parsed.occurrence,
+          tags: [tag],
+        });
     }
   }
 
   const jobs: Promise<void>[] = [];
   for (const check of checks.values()) {
-    jobs.push((async () => {
-      try {
-        const res = await apiClient.GET('/api/v1/push/notifications/{id}', {
-          params: {
-            path: { id: check.id },
-            query: {
-              type: check.type,
-              ...(check.occurrence ? { occurrence: check.occurrence } : {}),
+    jobs.push(
+      (async () => {
+        try {
+          const res = await apiClient.GET('/api/v1/push/notifications/{id}', {
+            params: {
+              path: { id: check.id },
+              query: {
+                type: check.type,
+                ...(check.occurrence ? { occurrence: check.occurrence } : {}),
+              },
             },
-          },
-        });
-        if (res.response.status === 404 || res.data?.resolved === true) {
-          for (const tag of check.tags) {
-            const candidates = byTag.get(tag);
-            if (!candidates) continue;
-            byTag.delete(tag);
-            for (const c of candidates) closeCandidate(c);
+          });
+          if (res.response.status === 404 || res.data?.resolved === true) {
+            for (const tag of check.tags) {
+              const candidates = byTag.get(tag);
+              if (!candidates) continue;
+              byTag.delete(tag);
+              for (const c of candidates) closeCandidate(c);
+            }
           }
+        } catch {
+          // Keep notification open on transient network failures.
         }
-      } catch {
-        // Keep notification open on transient network failures.
-      }
-    })());
+      })(),
+    );
   }
 
   if (jobs.length > 0) {
@@ -412,16 +446,21 @@ export function useReportOpenNotificationTarget(id: string | null | undefined) {
 let openTargetResponderRefs = 0;
 
 function onOpenTargetCheckMessage(event: MessageEvent) {
-  const data = event.data as { type?: string; id?: string; target_id?: string; occurrence?: string } | null;
+  const data = event.data as {
+    type?: string;
+    id?: string;
+    target_id?: string;
+    occurrence?: string;
+  } | null;
   if (data?.type !== 'outpost:check-open-target') return;
   const port = event.ports?.[0];
   if (!port) return;
   const occ = typeof data.occurrence === 'string' ? data.occurrence.trim() : '';
   const open = occ
     ? isOpenNotificationTarget(
-      calendarNotificationTarget(data.id, occ),
-      calendarNotificationTarget(data.target_id, occ),
-    )
+        calendarNotificationTarget(data.id, occ),
+        calendarNotificationTarget(data.target_id, occ),
+      )
     : isOpenNotificationTarget(data.id, data.target_id);
   port.postMessage({ open });
 }
@@ -456,7 +495,8 @@ export function pushSubscriptionsQueryKey(userID: string) {
 export function pushSubscriptionsQuery(userID: string) {
   return queryOptions({
     queryKey: pushSubscriptionsQueryKey(userID),
-    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/push/subscriptions', { signal })),
+    queryFn: async ({ signal }) =>
+      requireData(await apiClient.GET('/api/v1/push/subscriptions', { signal })),
   });
 }
 
@@ -467,7 +507,8 @@ export function pushDevicesQueryKey(userID: string) {
 export function pushDevicesQuery(userID: string) {
   return queryOptions({
     queryKey: pushDevicesQueryKey(userID),
-    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/push/devices', { signal })),
+    queryFn: async ({ signal }) =>
+      requireData(await apiClient.GET('/api/v1/push/devices', { signal })),
   });
 }
 
@@ -528,7 +569,10 @@ export function isWebPushSupported(): boolean {
  * duplicate `new Notification(...)` right before `/api/v1/push/subscriptions`
  * resolves.
  */
-export function useWebPushState(userID: string, pillar: WebPushPillar): { active: boolean; ready: boolean } {
+export function useWebPushState(
+  userID: string,
+  pillar: WebPushPillar,
+): { active: boolean; ready: boolean } {
   const { data: capabilities, isPending: capabilitiesPending } = useCapabilities(userID);
   const enabled = serverPushTriggers[pillar] && capabilities?.features.web_push === true;
   const { data, isPending: subsPending } = useQuery({
@@ -684,15 +728,17 @@ export async function subscribeCurrentBrowser(): Promise<PushSubscriptionItem> {
   // `calendar_timezone` is left on "Browser auto-detect"; the server always
   // prioritizes `calendar_timezone` over subscription time zones when set.
   const browserTimezone = getBrowserTimeZone();
-  return requireData(await apiClient.POST('/api/v1/push/subscriptions', {
-    headers: browserTimezone ? { 'X-Outpost-Timezone': browserTimezone } : undefined,
-    body: {
-      endpoint: subscription.endpoint,
-      p256dh,
-      auth,
-      device_label: deviceName(navigator.userAgent),
-    },
-  }));
+  return requireData(
+    await apiClient.POST('/api/v1/push/subscriptions', {
+      headers: browserTimezone ? { 'X-Outpost-Timezone': browserTimezone } : undefined,
+      body: {
+        endpoint: subscription.endpoint,
+        p256dh,
+        auth,
+        device_label: deviceName(navigator.userAgent),
+      },
+    }),
+  );
 }
 
 /** Best-effort unsubscribe of this browser's PushManager subscription. */

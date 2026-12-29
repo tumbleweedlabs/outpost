@@ -19,8 +19,10 @@ export function dedupePreviewChips(chips: readonly QuickAddParsedChip[]): QuickA
   for (const chip of chips) {
     let dedupeKey: string | null = null;
     if (chip.kind === 'tag' && chip.tag) dedupeKey = `tag:${chip.tag}`;
-    else if (chip.kind === 'contact') dedupeKey = `contact:${chip.contactId ?? chip.label.toLowerCase()}`;
-    else if (chip.kind === 'link') dedupeKey = `link:${chip.linkTarget ?? chip.label.toLowerCase()}`;
+    else if (chip.kind === 'contact')
+      dedupeKey = `contact:${chip.contactId ?? chip.label.toLowerCase()}`;
+    else if (chip.kind === 'link')
+      dedupeKey = `link:${chip.linkTarget ?? chip.label.toLowerCase()}`;
     if (dedupeKey) {
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
@@ -107,7 +109,8 @@ export function QuickAddChipsStrip({
         </span>
       )}
       {prefilledWaitingOn.map((item) => {
-        const label = item.kind === 'contact' ? `Waiting on @${item.label}` : `Waiting on ${item.label}`;
+        const label =
+          item.kind === 'contact' ? `Waiting on @${item.label}` : `Waiting on ${item.label}`;
         return (
           <span
             key={`waiting:${item.kind}:${item.targetID}`}
@@ -140,7 +143,9 @@ export function QuickAddChipsStrip({
           data-testid={`tasks-quick-add-link-${link.kind}-${link.targetID}`}
         >
           <TaskLinkIcon kind={link.kind} size={11} />
-          <span className="tasks-quick-add-chip-label" title={link.title}>{link.title}</span>
+          <span className="tasks-quick-add-chip-label" title={link.title}>
+            {link.title}
+          </span>
           <button
             type="button"
             className="task-chip-remove"
@@ -155,7 +160,11 @@ export function QuickAddChipsStrip({
       {visibleExtraChips.map((chip) => {
         if (chip.render) {
           return (
-            <span key={`extra:${chip.id}`} className="tasks-quick-add-extra-chip" data-extra-chip={chip.id}>
+            <span
+              key={`extra:${chip.id}`}
+              className="tasks-quick-add-extra-chip"
+              data-extra-chip={chip.id}
+            >
               {chip.render()}
             </span>
           );
@@ -163,7 +172,8 @@ export function QuickAddChipsStrip({
         const activeValue = chip.options?.length
           ? (selectedExtraChipOptions[chip.id] ?? chip.defaultOptionValue ?? chip.options[0]!.value)
           : undefined;
-        const activeOption = chip.options?.find((opt) => opt.value === activeValue) ?? chip.options?.[0];
+        const activeOption =
+          chip.options?.find((opt) => opt.value === activeValue) ?? chip.options?.[0];
         const displayLabel = activeOption?.label ?? chip.label;
         return (
           <span
@@ -213,7 +223,11 @@ export function QuickAddChipsStrip({
         return (
           <span
             key={`${chip.kind}:${chip.start}:${chip.label}`}
-            className={chip.kind === 'tag' ? 'tag-pill task-chip tasks-quick-add-chip' : 'task-chip tasks-quick-add-chip'}
+            className={
+              chip.kind === 'tag'
+                ? 'tag-pill task-chip tasks-quick-add-chip'
+                : 'task-chip tasks-quick-add-chip'
+            }
             data-kind={chip.kind}
           >
             {chip.kind === 'due' && <Calendar size={11} aria-hidden="true" />}

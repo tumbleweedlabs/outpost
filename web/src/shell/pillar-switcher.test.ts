@@ -41,15 +41,17 @@ function keyEvent(
   };
 }
 
-function createHarness(options: {
-  pathname?: string;
-  binding?: string;
-  initialOrder?: readonly string[];
-  blockingDialog?: boolean;
-  recordingShortcut?: boolean;
-  hasOtherShortcutMatch?: (event: SwitcherKeyEvent) => boolean;
-  layout?: Record<string, string>;
-} = {}) {
+function createHarness(
+  options: {
+    pathname?: string;
+    binding?: string;
+    initialOrder?: readonly string[];
+    blockingDialog?: boolean;
+    recordingShortcut?: boolean;
+    hasOtherShortcutMatch?: (event: SwitcherKeyEvent) => boolean;
+    layout?: Record<string, string>;
+  } = {},
+) {
   let blockingDialog = options.blockingDialog ?? false;
   let recordingShortcut = options.recordingShortcut ?? false;
   const navigated: PillarPath[] = [];
@@ -68,7 +70,9 @@ function createHarness(options: {
       hasBlockingDialog: () => blockingDialog,
       isRecordingShortcut: () => recordingShortcut,
       hasOtherShortcutMatch: options.hasOtherShortcutMatch,
-      getLayout: options.layout ? () => ({ get: (code: string) => options.layout![code] }) : undefined,
+      getLayout: options.layout
+        ? () => ({ get: (code: string) => options.layout![code] })
+        : undefined,
       persistOrder: (order) => persisted.push([...order]),
     },
   );
@@ -78,8 +82,12 @@ function createHarness(options: {
     navigated,
     persisted,
     onOpen,
-    setBlockingDialog: (value: boolean) => { blockingDialog = value; },
-    setRecordingShortcut: (value: boolean) => { recordingShortcut = value; },
+    setBlockingDialog: (value: boolean) => {
+      blockingDialog = value;
+    },
+    setRecordingShortcut: (value: boolean) => {
+      recordingShortcut = value;
+    },
   };
 }
 
@@ -113,14 +121,9 @@ describe('Pillar switcher MRU ordering', () => {
     ]);
 
     // Unknown or non-Pillar paths (e.g. /settings, /admin) are stripped and never appear.
-    expect(normalizePillarOrder(['/settings', '/notes', '/admin', '/notes', '/tasks'], null)).toEqual([
-      '/notes',
-      '/tasks',
-      '/mail',
-      '/calendar',
-      '/contacts',
-      '/drive',
-    ]);
+    expect(
+      normalizePillarOrder(['/settings', '/notes', '/admin', '/notes', '/tasks'], null),
+    ).toEqual(['/notes', '/tasks', '/mail', '/calendar', '/contacts', '/drive']);
 
     // Promoting visits keeps relative MRU order of all other Pillars.
     const afterNotes = promotePillar(DEFAULT_PILLAR_ORDER, '/notes');
@@ -159,71 +162,124 @@ describe('Pillar switcher controller', () => {
     ]);
 
     // Forward open inside Drive pre-selects index 1 (Notes).
-    expect(h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled,
+    ).toBe(true);
     expect(h.controller.getState().open).toBe(true);
     expect(h.controller.getState().selectedIndex).toBe(1);
     expect(h.controller.getState().order[1]).toBe('/notes');
 
     // Repeat tap while holding Ctrl advances to Mail (index 2).
-    expect(h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled,
+    ).toBe(true);
     expect(h.controller.getState().selectedIndex).toBe(2);
 
     // Adding Shift (`~` on US Backquote) steps backward to Notes (index 1).
-    expect(h.controller.handleKeyDown(keyEvent('~', 'Backquote', { ctrl: true, shift: true }), 'none').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('~', 'Backquote', { ctrl: true, shift: true }), 'none')
+        .handled,
+    ).toBe(true);
     expect(h.controller.getState().selectedIndex).toBe(1);
 
     // Releasing Shift or Backquote while Ctrl is still held keeps the switcher open.
-    expect(h.controller.handleKeyUp({ key: 'Shift', ctrlKey: true, altKey: false, metaKey: false })).toBe(false);
-    expect(h.controller.handleKeyUp({ key: '`', ctrlKey: true, altKey: false, metaKey: false })).toBe(false);
+    expect(
+      h.controller.handleKeyUp({ key: 'Shift', ctrlKey: true, altKey: false, metaKey: false }),
+    ).toBe(false);
+    expect(
+      h.controller.handleKeyUp({ key: '`', ctrlKey: true, altKey: false, metaKey: false }),
+    ).toBe(false);
     expect(h.controller.getState().open).toBe(true);
 
     // Stepping backward twice wraps around from 1 -> 0 -> 5 (Tasks).
-    expect(h.controller.handleKeyDown(keyEvent('ArrowLeft', 'ArrowLeft', { ctrl: true }), 'none').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('ArrowLeft', 'ArrowLeft', { ctrl: true }), 'none')
+        .handled,
+    ).toBe(true);
     expect(h.controller.getState().selectedIndex).toBe(0);
-    expect(h.controller.handleKeyDown(keyEvent('ArrowLeft', 'ArrowLeft', { ctrl: true }), 'none').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('ArrowLeft', 'ArrowLeft', { ctrl: true }), 'none')
+        .handled,
+    ).toBe(true);
     expect(h.controller.getState().selectedIndex).toBe(5);
     expect(h.controller.getState().order[5]).toBe('/tasks');
 
     // ArrowRight wraps back to 0 (Drive), then 1 (Notes).
-    expect(h.controller.handleKeyDown(keyEvent('ArrowRight', 'ArrowRight', { ctrl: true }), 'none').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('ArrowRight', 'ArrowRight', { ctrl: true }), 'none')
+        .handled,
+    ).toBe(true);
     expect(h.controller.getState().selectedIndex).toBe(0);
-    expect(h.controller.handleKeyDown(keyEvent('ArrowRight', 'ArrowRight', { ctrl: true }), 'none').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('ArrowRight', 'ArrowRight', { ctrl: true }), 'none')
+        .handled,
+    ).toBe(true);
     expect(h.controller.getState().selectedIndex).toBe(1);
 
     // Releasing Control commits Notes immediately.
-    expect(h.controller.handleKeyUp({ key: 'Control', ctrlKey: false, altKey: false, metaKey: false })).toBe(true);
+    expect(
+      h.controller.handleKeyUp({ key: 'Control', ctrlKey: false, altKey: false, metaKey: false }),
+    ).toBe(true);
     expect(h.controller.getState().open).toBe(false);
     expect(h.navigated).toEqual(['/notes']);
 
     // Once router updates to /notes, a quick Ctrl+` tap-and-release bounces straight back to Drive.
     h.controller.syncPathname('/notes');
-    expect(h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled,
+    ).toBe(true);
     expect(h.controller.getState().order[1]).toBe('/drive');
-    expect(h.controller.handleKeyUp({ key: 'Control', ctrlKey: false, altKey: false, metaKey: false })).toBe(true);
+    expect(
+      h.controller.handleKeyUp({ key: 'Control', ctrlKey: false, altKey: false, metaKey: false }),
+    ).toBe(true);
     expect(h.navigated).toEqual(['/notes', '/drive']);
   });
 
   it('pre-selects index 0 (MRU Pillar or Mail) forward and index 5 reverse when outside a Pillar', () => {
     // Fresh session starting on /settings -> MRU defaults to rail order (Mail at 0).
     const fresh = createHarness({ pathname: '/settings' });
-    expect(fresh.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled).toBe(true);
+    expect(
+      fresh.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled,
+    ).toBe(true);
     expect(fresh.controller.getState().selectedIndex).toBe(0);
     expect(fresh.controller.getState().order[0]).toBe('/mail');
-    expect(fresh.controller.handleKeyUp({ key: 'Control', ctrlKey: false, altKey: false, metaKey: false })).toBe(true);
+    expect(
+      fresh.controller.handleKeyUp({
+        key: 'Control',
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+      }),
+    ).toBe(true);
     expect(fresh.navigated).toEqual(['/mail']);
 
     // After visiting Calendar then navigating to /admin, forward selects Calendar (0) and Shift-reverse selects last (5).
     const afterVisit = createHarness({ pathname: '/calendar' });
     afterVisit.controller.syncPathname('/admin');
-    expect(afterVisit.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled).toBe(true);
+    expect(
+      afterVisit.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none')
+        .handled,
+    ).toBe(true);
     expect(afterVisit.controller.getState().selectedIndex).toBe(0);
     expect(afterVisit.controller.getState().order[0]).toBe('/calendar');
     afterVisit.controller.cancel();
 
-    expect(afterVisit.controller.handleKeyDown(keyEvent('~', 'Backquote', { ctrl: true, shift: true }), 'none').handled).toBe(true);
+    expect(
+      afterVisit.controller.handleKeyDown(
+        keyEvent('~', 'Backquote', { ctrl: true, shift: true }),
+        'none',
+      ).handled,
+    ).toBe(true);
     expect(afterVisit.controller.getState().selectedIndex).toBe(5);
     expect(afterVisit.controller.getState().order[5]).toBe('/notes');
-    expect(afterVisit.controller.handleKeyUp({ key: 'Control', ctrlKey: false, altKey: false, metaKey: false })).toBe(true);
+    expect(
+      afterVisit.controller.handleKeyUp({
+        key: 'Control',
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+      }),
+    ).toBe(true);
     expect(afterVisit.navigated).toEqual(['/notes']);
   });
 
@@ -232,28 +288,45 @@ describe('Pillar switcher controller', () => {
     h.controller.syncPathname('/contacts');
 
     // Escape cancels without navigating.
-    expect(h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled).toBe(true);
-    expect(h.controller.handleKeyDown(keyEvent('Escape', 'Escape', { ctrl: true }), 'none').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled,
+    ).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('Escape', 'Escape', { ctrl: true }), 'none').handled,
+    ).toBe(true);
     expect(h.controller.getState().open).toBe(false);
-    expect(h.controller.handleKeyUp({ key: 'Control', ctrlKey: false, altKey: false, metaKey: false })).toBe(false);
+    expect(
+      h.controller.handleKeyUp({ key: 'Control', ctrlKey: false, altKey: false, metaKey: false }),
+    ).toBe(false);
     expect(h.navigated).toEqual([]);
 
     // blur / visibilitychange calls cancel() cleanly without navigating.
-    expect(h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled,
+    ).toBe(true);
     h.controller.cancel();
     expect(h.controller.getState().open).toBe(false);
     expect(h.navigated).toEqual([]);
 
     // Releasing Ctrl while index 0 (already active Pillar) is selected closes without redundant navigation.
-    expect(h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled).toBe(true);
-    expect(h.controller.handleKeyDown(keyEvent('ArrowLeft', 'ArrowLeft', { ctrl: true }), 'none').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled,
+    ).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('ArrowLeft', 'ArrowLeft', { ctrl: true }), 'none')
+        .handled,
+    ).toBe(true);
     expect(h.controller.getState().selectedIndex).toBe(0);
-    expect(h.controller.handleKeyUp({ key: 'Control', ctrlKey: false, altKey: false, metaKey: false })).toBe(true);
+    expect(
+      h.controller.handleKeyUp({ key: 'Control', ctrlKey: false, altKey: false, metaKey: false }),
+    ).toBe(true);
     expect(h.controller.getState().open).toBe(false);
     expect(h.navigated).toEqual([]);
 
     // Clicking any Pillar switches immediately.
-    expect(h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled,
+    ).toBe(true);
     h.controller.commit('/drive');
     expect(h.controller.getState().open).toBe(false);
     expect(h.navigated).toEqual(['/drive']);
@@ -263,26 +336,52 @@ describe('Pillar switcher controller', () => {
     const h = createHarness({ pathname: '/mail' });
 
     // Ignored during IME composition, AltGraph, defaultPrevented, repeat, recording, or open modal dialogs.
-    expect(h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true, isComposing: true }), 'none').handled).toBe(false);
-    expect(h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true, alt: true, altGraph: true }), 'none').handled).toBe(false);
-    expect(h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true, defaultPrevented: true }), 'none').handled).toBe(false);
-    expect(h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true, repeat: true }), 'none').handled).toBe(false);
+    expect(
+      h.controller.handleKeyDown(
+        keyEvent('`', 'Backquote', { ctrl: true, isComposing: true }),
+        'none',
+      ).handled,
+    ).toBe(false);
+    expect(
+      h.controller.handleKeyDown(
+        keyEvent('`', 'Backquote', { ctrl: true, alt: true, altGraph: true }),
+        'none',
+      ).handled,
+    ).toBe(false);
+    expect(
+      h.controller.handleKeyDown(
+        keyEvent('`', 'Backquote', { ctrl: true, defaultPrevented: true }),
+        'none',
+      ).handled,
+    ).toBe(false);
+    expect(
+      h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true, repeat: true }), 'none')
+        .handled,
+    ).toBe(false);
 
     h.setRecordingShortcut(true);
-    expect(h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled).toBe(false);
+    expect(
+      h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled,
+    ).toBe(false);
     h.setRecordingShortcut(false);
 
     h.setBlockingDialog(true);
-    expect(h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled).toBe(false);
+    expect(
+      h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'none').handled,
+    ).toBe(false);
     h.setBlockingDialog(false);
     expect(h.onOpen).not.toHaveBeenCalled();
 
     // Works inside text inputs and <select> when bound with a non-Shift modifier, and calls onOpen (? card handoff).
-    expect(h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'text').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'text').handled,
+    ).toBe(true);
     expect(h.onOpen).toHaveBeenCalledTimes(1);
     h.controller.cancel();
 
-    expect(h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'select').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('`', 'Backquote', { ctrl: true }), 'select').handled,
+    ).toBe(true);
     expect(h.onOpen).toHaveBeenCalledTimes(2);
     h.controller.cancel();
   });
@@ -292,27 +391,48 @@ describe('Pillar switcher controller', () => {
 
     // Plain Tab and Shift+Tab never trigger the switcher when closed.
     expect(h.controller.handleKeyDown(keyEvent('Tab', 'Tab'), 'none').handled).toBe(false);
-    expect(h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { shift: true }), 'none').handled).toBe(false);
-    expect(h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { alt: true }), 'none').handled).toBe(false);
-    expect(h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { meta: true }), 'none').handled).toBe(false);
-    expect(h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { ctrl: true, alt: true }), 'none').handled).toBe(false);
+    expect(
+      h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { shift: true }), 'none').handled,
+    ).toBe(false);
+    expect(h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { alt: true }), 'none').handled).toBe(
+      false,
+    );
+    expect(h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { meta: true }), 'none').handled).toBe(
+      false,
+    );
+    expect(
+      h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { ctrl: true, alt: true }), 'none').handled,
+    ).toBe(false);
 
     // Ctrl+Tab opens forward and selects index 1 (Calendar).
-    expect(h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { ctrl: true }), 'text').handled).toBe(true);
+    expect(h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { ctrl: true }), 'text').handled).toBe(
+      true,
+    );
     expect(h.controller.getState().open).toBe(true);
     expect(h.controller.getState().selectedIndex).toBe(1);
 
     // Ctrl+Shift+Tab while open steps backward to index 0, then wraps to 5 (Notes).
-    expect(h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { ctrl: true, shift: true }), 'text').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { ctrl: true, shift: true }), 'text')
+        .handled,
+    ).toBe(true);
     expect(h.controller.getState().selectedIndex).toBe(0);
-    expect(h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { ctrl: true, shift: true }), 'text').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { ctrl: true, shift: true }), 'text')
+        .handled,
+    ).toBe(true);
     expect(h.controller.getState().selectedIndex).toBe(5);
-    expect(h.controller.handleKeyUp({ key: 'Control', ctrlKey: false, altKey: false, metaKey: false })).toBe(true);
+    expect(
+      h.controller.handleKeyUp({ key: 'Control', ctrlKey: false, altKey: false, metaKey: false }),
+    ).toBe(true);
     expect(h.navigated).toEqual(['/notes']);
 
     // Opening directly with Ctrl+Shift+Tab pre-selects index 5 (last Pillar).
     h.controller.syncPathname('/notes');
-    expect(h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { ctrl: true, shift: true }), 'none').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('Tab', 'Tab', { ctrl: true, shift: true }), 'none')
+        .handled,
+    ).toBe(true);
     expect(h.controller.getState().selectedIndex).toBe(5);
     expect(h.controller.getState().order[5]).toBe('/drive');
   });
@@ -320,20 +440,43 @@ describe('Pillar switcher controller', () => {
   it('supports non-US keyboard layouts, customized Alt/Meta bindings, and rebound non-modifier keys (arrows/Tab/Enter/Escape)', () => {
     // German layout: Backquote prints ^ (Dead) forward and ° on Shift.
     const germanLayout = { Backquote: '^' };
-    expect(matchPillarSwitcherTrigger(keyEvent('Dead', 'Backquote', { ctrl: true }), 'ctrl+`', { get: (c) => germanLayout[c as keyof typeof germanLayout] }))
-      .toEqual({ direction: 'forward', holdModifiers: ['Control'], hasNonShiftModifier: true });
-    expect(matchPillarSwitcherTrigger(keyEvent('°', 'Backquote', { ctrl: true, shift: true }), 'ctrl+`', { get: (c) => germanLayout[c as keyof typeof germanLayout] }))
-      .toEqual({ direction: 'backward', holdModifiers: ['Control'], hasNonShiftModifier: true, isShiftReverse: true });
+    expect(
+      matchPillarSwitcherTrigger(keyEvent('Dead', 'Backquote', { ctrl: true }), 'ctrl+`', {
+        get: (c) => germanLayout[c as keyof typeof germanLayout],
+      }),
+    ).toEqual({ direction: 'forward', holdModifiers: ['Control'], hasNonShiftModifier: true });
+    expect(
+      matchPillarSwitcherTrigger(
+        keyEvent('°', 'Backquote', { ctrl: true, shift: true }),
+        'ctrl+`',
+        { get: (c) => germanLayout[c as keyof typeof germanLayout] },
+      ),
+    ).toEqual({
+      direction: 'backward',
+      holdModifiers: ['Control'],
+      hasNonShiftModifier: true,
+      isShiftReverse: true,
+    });
 
     // Customized Alt+Q holds Alt and commits on Alt release; Option+Shift+Q reverses.
     const altH = createHarness({ pathname: '/mail', binding: 'alt+q' });
-    expect(altH.controller.handleKeyDown(keyEvent('œ', 'KeyQ', { alt: true }), 'text').handled).toBe(true);
+    expect(
+      altH.controller.handleKeyDown(keyEvent('œ', 'KeyQ', { alt: true }), 'text').handled,
+    ).toBe(true);
     expect(altH.controller.getState().holdModifiers).toEqual(['Alt']);
     expect(altH.controller.getState().selectedIndex).toBe(1);
-    expect(altH.controller.handleKeyDown(keyEvent('Œ', 'KeyQ', { alt: true, shift: true }), 'text').handled).toBe(true);
+    expect(
+      altH.controller.handleKeyDown(keyEvent('Œ', 'KeyQ', { alt: true, shift: true }), 'text')
+        .handled,
+    ).toBe(true);
     expect(altH.controller.getState().selectedIndex).toBe(0);
-    expect(altH.controller.handleKeyDown(keyEvent('ArrowRight', 'ArrowRight', { alt: true }), 'text').handled).toBe(true);
-    expect(altH.controller.handleKeyUp({ key: 'Alt', ctrlKey: false, altKey: false, metaKey: false })).toBe(true);
+    expect(
+      altH.controller.handleKeyDown(keyEvent('ArrowRight', 'ArrowRight', { alt: true }), 'text')
+        .handled,
+    ).toBe(true);
+    expect(
+      altH.controller.handleKeyUp({ key: 'Alt', ctrlKey: false, altKey: false, metaKey: false }),
+    ).toBe(true);
     expect(altH.navigated).toEqual(['/calendar']);
 
     // Rebound to a key without a holdable modifier (`q`): blocked in text inputs,
@@ -348,9 +491,13 @@ describe('Pillar switcher controller', () => {
     // Tab advances, Shift+Tab steps backward, Enter commits.
     expect(plainH.controller.handleKeyDown(keyEvent('Tab', 'Tab'), 'none').handled).toBe(true);
     expect(plainH.controller.getState().selectedIndex).toBe(2);
-    expect(plainH.controller.handleKeyDown(keyEvent('Tab', 'Tab', { shift: true }), 'none').handled).toBe(true);
+    expect(
+      plainH.controller.handleKeyDown(keyEvent('Tab', 'Tab', { shift: true }), 'none').handled,
+    ).toBe(true);
     expect(plainH.controller.getState().selectedIndex).toBe(1);
-    expect(plainH.controller.handleKeyDown(keyEvent('ArrowRight', 'ArrowRight'), 'none').handled).toBe(true);
+    expect(
+      plainH.controller.handleKeyDown(keyEvent('ArrowRight', 'ArrowRight'), 'none').handled,
+    ).toBe(true);
     expect(plainH.controller.getState().selectedIndex).toBe(2);
     expect(plainH.controller.handleKeyDown(keyEvent('Enter', 'Enter'), 'none').handled).toBe(true);
     expect(plainH.controller.getState().open).toBe(false);
@@ -359,7 +506,9 @@ describe('Pillar switcher controller', () => {
     // Two-key chord rebound via openManual opens in non-holdable mode and cancels on Escape.
     plainH.controller.openManual();
     expect(plainH.controller.getState().open).toBe(true);
-    expect(plainH.controller.handleKeyDown(keyEvent('Escape', 'Escape'), 'none').handled).toBe(true);
+    expect(plainH.controller.handleKeyDown(keyEvent('Escape', 'Escape'), 'none').handled).toBe(
+      true,
+    );
     expect(plainH.controller.getState().open).toBe(false);
   });
 
@@ -380,24 +529,35 @@ describe('Pillar switcher controller', () => {
     });
 
     // While closed, Alt+Shift+M yields to Go to Mail.
-    expect(h.controller.handleKeyDown(keyEvent('M', 'KeyM', { alt: true, shift: true }), 'none').handled).toBe(false);
+    expect(
+      h.controller.handleKeyDown(keyEvent('M', 'KeyM', { alt: true, shift: true }), 'none').handled,
+    ).toBe(false);
     expect(h.controller.getState().open).toBe(false);
 
     // Alt+M opens forward (index 1), and Alt+Shift+M while open reverses back to index 0.
-    expect(h.controller.handleKeyDown(keyEvent('m', 'KeyM', { alt: true }), 'none').handled).toBe(true);
+    expect(h.controller.handleKeyDown(keyEvent('m', 'KeyM', { alt: true }), 'none').handled).toBe(
+      true,
+    );
     expect(h.controller.getState().open).toBe(true);
     expect(h.controller.getState().selectedIndex).toBe(1);
-    expect(h.controller.handleKeyDown(keyEvent('M', 'KeyM', { alt: true, shift: true }), 'none').handled).toBe(true);
+    expect(
+      h.controller.handleKeyDown(keyEvent('M', 'KeyM', { alt: true, shift: true }), 'none').handled,
+    ).toBe(true);
     expect(h.controller.getState().selectedIndex).toBe(0);
 
     // While open, unhandled non-modifier keys (e.g. Delete, e) are swallowed so Drive/Pillar handlers
     // underneath never execute, while modifier-only keys (Shift) remain unblocked.
-    expect(h.controller.handleKeyDown(keyEvent('Shift', 'ShiftLeft', { alt: true, shift: true }), 'none').handled).toBe(false);
-    expect(h.controller.handleKeyDown(keyEvent('Delete', 'Delete', { alt: true }), 'none')).toEqual({
-      handled: true,
-      preventDefault: true,
-      stopPropagation: true,
-    });
+    expect(
+      h.controller.handleKeyDown(keyEvent('Shift', 'ShiftLeft', { alt: true, shift: true }), 'none')
+        .handled,
+    ).toBe(false);
+    expect(h.controller.handleKeyDown(keyEvent('Delete', 'Delete', { alt: true }), 'none')).toEqual(
+      {
+        handled: true,
+        preventDefault: true,
+        stopPropagation: true,
+      },
+    );
     expect(h.controller.handleKeyDown(keyEvent('e', 'KeyE', { alt: true }), 'none')).toEqual({
       handled: true,
       preventDefault: true,

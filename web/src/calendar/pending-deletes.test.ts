@@ -75,9 +75,24 @@ describe('Calendar ETag-chaining delete queue', () => {
       deleteEventKeepalive: vi.fn(),
     });
 
-    const occ1: PendingDelete = { id: 'series-1', etag: '"v1"', scope: 'occurrence', recurrenceID: '2027-03-15' };
-    const occ2: PendingDelete = { id: 'series-1', etag: '"v1"', scope: 'occurrence', recurrenceID: '2027-03-16' };
-    const occ3: PendingDelete = { id: 'series-1', etag: '"v1"', scope: 'occurrence', recurrenceID: '2027-03-17' };
+    const occ1: PendingDelete = {
+      id: 'series-1',
+      etag: '"v1"',
+      scope: 'occurrence',
+      recurrenceID: '2027-03-15',
+    };
+    const occ2: PendingDelete = {
+      id: 'series-1',
+      etag: '"v1"',
+      scope: 'occurrence',
+      recurrenceID: '2027-03-16',
+    };
+    const occ3: PendingDelete = {
+      id: 'series-1',
+      etag: '"v1"',
+      scope: 'occurrence',
+      recurrenceID: '2027-03-17',
+    };
 
     const p1 = queue.send(occ1);
     const p2 = queue.send(occ2);
@@ -89,11 +104,7 @@ describe('Calendar ETag-chaining delete queue', () => {
     firstDelete.resolve();
     await p1;
     await secondDeleteStarted.promise;
-    expect(log).toEqual([
-      'delete:2027-03-15:"v1"',
-      'get:series-1->"v2"',
-      'delete:2027-03-16:"v2"',
-    ]);
+    expect(log).toEqual(['delete:2027-03-15:"v1"', 'get:series-1->"v2"', 'delete:2027-03-16:"v2"']);
 
     secondDelete.resolve();
     await Promise.all([p2, p3]);
@@ -110,7 +121,10 @@ describe('Calendar ETag-chaining delete queue', () => {
     // Once the queue drains, a later delete on the same event starts fresh without calling getEventETag.
     await queue.send({ id: 'series-1', etag: '"v4"', scope: 'series' });
     expect(getEventETag).toHaveBeenCalledTimes(2);
-    expect(deleteEvent).toHaveBeenLastCalledWith({ id: 'series-1', etag: '"v4"', scope: 'series' }, '"v4"');
+    expect(deleteEvent).toHaveBeenLastCalledWith(
+      { id: 'series-1', etag: '"v4"', scope: 'series' },
+      '"v4"',
+    );
   });
 
   it('keeps the original ETag and skips getEventETag when the preceding delete in the series fails', async () => {
@@ -129,8 +143,18 @@ describe('Calendar ETag-chaining delete queue', () => {
       deleteEventKeepalive: vi.fn(),
     });
 
-    const p1 = queue.send({ id: 'series-1', etag: '"v1"', scope: 'occurrence', recurrenceID: '2027-03-15' });
-    const p2 = queue.send({ id: 'series-1', etag: '"v1"', scope: 'occurrence', recurrenceID: '2027-03-16' });
+    const p1 = queue.send({
+      id: 'series-1',
+      etag: '"v1"',
+      scope: 'occurrence',
+      recurrenceID: '2027-03-15',
+    });
+    const p2 = queue.send({
+      id: 'series-1',
+      etag: '"v1"',
+      scope: 'occurrence',
+      recurrenceID: '2027-03-16',
+    });
 
     firstDelete.resolve();
     await expect(p1).rejects.toThrow('500 failed');
@@ -212,8 +236,18 @@ describe('Calendar ETag-chaining delete queue', () => {
     });
 
     const settled = vi.fn();
-    deleteWithUndo({ id: 'series-x', etag: '"v1"', scope: 'occurrence', recurrenceID: '2027-04-01' }, settled, coordinator, queue);
-    deleteWithUndo({ id: 'series-x', etag: '"v1"', scope: 'occurrence', recurrenceID: '2027-04-02' }, settled, coordinator, queue);
+    deleteWithUndo(
+      { id: 'series-x', etag: '"v1"', scope: 'occurrence', recurrenceID: '2027-04-01' },
+      settled,
+      coordinator,
+      queue,
+    );
+    deleteWithUndo(
+      { id: 'series-x', etag: '"v1"', scope: 'occurrence', recurrenceID: '2027-04-02' },
+      settled,
+      coordinator,
+      queue,
+    );
 
     await coordinator.flush();
     expect(usedETags).toEqual(['"v1"', '"v2"']);
@@ -255,20 +289,39 @@ describe('Calendar ETag-chaining delete queue', () => {
     );
 
     expect(deletePending([occ], { id: 'evt/1', recurrence_id: '2027-03-16T10:00:00Z' })).toBe(true);
-    expect(deletePending([occ], { id: 'evt/1', recurrence_id: '2027-03-17T10:00:00Z' })).toBe(false);
+    expect(deletePending([occ], { id: 'evt/1', recurrence_id: '2027-03-17T10:00:00Z' })).toBe(
+      false,
+    );
 
-    const following: PendingDelete = { id: 'evt/1', etag: '"e1"', scope: 'following', recurrenceID: '2027-03-16' };
+    const following: PendingDelete = {
+      id: 'evt/1',
+      etag: '"e1"',
+      scope: 'following',
+      recurrenceID: '2027-03-16',
+    };
     expect(deletePending([following], { id: 'evt/1', recurrence_id: '2027-03-15' })).toBe(false);
     expect(deletePending([following], { id: 'evt/1', recurrence_id: '2027-03-16' })).toBe(true);
     expect(deletePending([following], { id: 'evt/1', recurrence_id: '2027-03-18' })).toBe(true);
 
     const withKeep: PendingDelete = { id: 'evt-2', etag: '"e2"', followingTasksAction: 'keep' };
     expect(calendarDeleteQuery(withKeep)).toEqual({ following_tasks_action: 'keep' });
-    expect(calendarDeleteURL(withKeep)).toBe('/api/v1/calendar/events/evt-2?following_tasks_action=keep');
+    expect(calendarDeleteURL(withKeep)).toBe(
+      '/api/v1/calendar/events/evt-2?following_tasks_action=keep',
+    );
 
-    const withDelete: PendingDelete = { id: 'evt-3', etag: '"e3"', scope: 'series', followingTasksAction: 'delete' };
-    expect(calendarDeleteQuery(withDelete)).toEqual({ scope: 'series', following_tasks_action: 'delete' });
-    expect(calendarDeleteURL(withDelete)).toBe('/api/v1/calendar/events/evt-3?scope=series&following_tasks_action=delete');
+    const withDelete: PendingDelete = {
+      id: 'evt-3',
+      etag: '"e3"',
+      scope: 'series',
+      followingTasksAction: 'delete',
+    };
+    expect(calendarDeleteQuery(withDelete)).toEqual({
+      scope: 'series',
+      following_tasks_action: 'delete',
+    });
+    expect(calendarDeleteURL(withDelete)).toBe(
+      '/api/v1/calendar/events/evt-3?scope=series&following_tasks_action=delete',
+    );
   });
 
   it('holds cancellation deletes behind Undo with Trash copy so Undo prevents sending cancellation emails', async () => {
@@ -291,7 +344,13 @@ describe('Calendar ETag-chaining delete queue', () => {
     });
 
     deleteWithUndo(
-      { id: 'evt-cancel', etag: '"c1"', title: 'Design review', sendFrom: 'acc_1', sendTo: ['guest@example.test'] },
+      {
+        id: 'evt-cancel',
+        etag: '"c1"',
+        title: 'Design review',
+        sendFrom: 'acc_1',
+        sendTo: ['guest@example.test'],
+      },
       () => {},
       coordinator,
       queue,
@@ -313,7 +372,14 @@ describe('Calendar ETag-chaining delete queue', () => {
     expect(deleteEvent).not.toHaveBeenCalled();
 
     deleteWithUndo(
-      { id: 'series-cancel', etag: '"s1"', title: 'Weekly sync', scope: 'series', sendFrom: 'acc_1', sendTo: ['guest@example.test'] },
+      {
+        id: 'series-cancel',
+        etag: '"s1"',
+        title: 'Weekly sync',
+        scope: 'series',
+        sendFrom: 'acc_1',
+        sendTo: ['guest@example.test'],
+      },
       () => {},
       coordinator,
       queue,
@@ -367,20 +433,26 @@ describe('Calendar ETag-chaining delete queue', () => {
 
   it('builds optional decline request bodies for Received Invitation deletes', () => {
     expect(calendarDeleteBody({ id: 'e1', etag: '"v1"' })).toBeUndefined();
-    expect(calendarDeleteBody({
-      id: 'e1',
-      etag: '"v1"',
-      decline: { notify: true },
-    })).toEqual({ notify: true });
-    expect(calendarDeleteBody({
-      id: 'e1',
-      etag: '"v1"',
-      decline: { notify: true, comment: '  Conflict with another meeting  ' },
-    })).toEqual({ notify: true, comment: 'Conflict with another meeting' });
-    expect(calendarDeleteBody({
-      id: 'e1',
-      etag: '"v1"',
-      decline: { notify: false, comment: 'Ignored when silent' },
-    })).toEqual({ notify: false });
+    expect(
+      calendarDeleteBody({
+        id: 'e1',
+        etag: '"v1"',
+        decline: { notify: true },
+      }),
+    ).toEqual({ notify: true });
+    expect(
+      calendarDeleteBody({
+        id: 'e1',
+        etag: '"v1"',
+        decline: { notify: true, comment: '  Conflict with another meeting  ' },
+      }),
+    ).toEqual({ notify: true, comment: 'Conflict with another meeting' });
+    expect(
+      calendarDeleteBody({
+        id: 'e1',
+        etag: '"v1"',
+        decline: { notify: false, comment: 'Ignored when silent' },
+      }),
+    ).toEqual({ notify: false });
   });
 });

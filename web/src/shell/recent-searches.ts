@@ -136,7 +136,10 @@ function writeRecentSearches(userID: string, entries: RecentSearchEntry[]) {
 export function recordRecentSearch(userID: string, query: string, scope?: SearchPillar) {
   const current = readRecentSearches(userID);
   const next = addRecentSearchEntry(current, query, scope);
-  if (next.length === current.length && next.every((item, i) => item.query === current[i]?.query && item.scope === current[i]?.scope)) {
+  if (
+    next.length === current.length &&
+    next.every((item, i) => item.query === current[i]?.query && item.scope === current[i]?.scope)
+  ) {
     return;
   }
   writeRecentSearches(userID, next);

@@ -55,7 +55,10 @@
   }
 
   :root[data-surface="phone"] .mail-folder-dialog.phone-overlay-sheet .mail-move-picker-input,
-  :root[data-surface="phone"] .mail-folder-dialog.phone-overlay-sheet .mail-folder-dialog-field input {
+  :root[data-surface="phone"]
+    .mail-folder-dialog.phone-overlay-sheet
+    .mail-folder-dialog-field
+    input {
     min-block-size: var(--phone-row-min-height);
     font-size: max(1rem, 1em);
   }

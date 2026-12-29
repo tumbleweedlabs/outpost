@@ -70,7 +70,9 @@ export function TasksRailBadge({
 
   const count = data?.today_count ?? 0;
   if (!active || count <= 0) {
-    return <span className="tasks-rail-slot" data-testid="tasks-rail-badge-slot" aria-hidden="true" />;
+    return (
+      <span className="tasks-rail-slot" data-testid="tasks-rail-badge-slot" aria-hidden="true" />
+    );
   }
 
   if (badgeMode === 'dot') {

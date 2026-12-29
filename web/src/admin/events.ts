@@ -7,10 +7,7 @@ import {
   type BroadcastChannelFactory,
   type BroadcastChannelLike,
 } from '../cache/active-store';
-import {
-  adminMobilePushKey,
-  type AdminMobilePushStatus,
-} from './mobile-push-queries';
+import { adminMobilePushKey, type AdminMobilePushStatus } from './mobile-push-queries';
 import {
   adminInstanceUsageKey,
   applyAdminInstanceUsagePatch,
@@ -238,26 +235,29 @@ export function subscribeAdminAIStatus(
   handlers: AdminAIStatusSubscription,
   connect: EventStreamConnect = connectAdminEvents,
 ): () => void {
-  return startAdminEventStream({
-    status(streamStatus) {
-      handlers.onStreamStatus?.(streamStatus);
+  return startAdminEventStream(
+    {
+      status(streamStatus) {
+        handlers.onStreamStatus?.(streamStatus);
+      },
+      opened(reconnected) {
+        if (reconnected) {
+          handlers.onReconnected?.();
+        }
+      },
+      event(ev) {
+        if (ev.event !== ADMIN_AI_STATUS_EVENT) return;
+        const payload = parseAdminAIStatusEvent(ev.data);
+        if (payload) {
+          handlers.onStatus(payload);
+        }
+      },
+      ended() {
+        handlers.onEnded?.();
+      },
     },
-    opened(reconnected) {
-      if (reconnected) {
-        handlers.onReconnected?.();
-      }
-    },
-    event(ev) {
-      if (ev.event !== ADMIN_AI_STATUS_EVENT) return;
-      const payload = parseAdminAIStatusEvent(ev.data);
-      if (payload) {
-        handlers.onStatus(payload);
-      }
-    },
-    ended() {
-      handlers.onEnded?.();
-    },
-  }, connect);
+    connect,
+  );
 }
 
 /** Parses one `mobile_push.updated` SSE data frame into a typed AdminStatus payload, or null if malformed. */
@@ -267,20 +267,20 @@ export function parseAdminMobilePushUpdatedEvent(raw: string): AdminMobilePushSt
     if (!parsed || typeof parsed !== 'object') return null;
     const record = parsed as Record<string, unknown>;
     if (
-      record.status !== 'disabled'
-      && record.status !== 'enabled'
-      && record.status !== 'revoked'
+      record.status !== 'disabled' &&
+      record.status !== 'enabled' &&
+      record.status !== 'revoked'
     ) {
       return null;
     }
     if (!Array.isArray(record.notices)) return null;
     const validNotices = record.notices.every(
       (item) =>
-        Boolean(item)
-        && typeof item === 'object'
-        && typeof (item as Record<string, unknown>).id === 'string'
-        && typeof (item as Record<string, unknown>).text === 'string'
-        && typeof (item as Record<string, unknown>).published_at === 'string',
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as Record<string, unknown>).id === 'string' &&
+        typeof (item as Record<string, unknown>).text === 'string' &&
+        typeof (item as Record<string, unknown>).published_at === 'string',
     );
     if (!validNotices) return null;
     return parsed as AdminMobilePushStatus;
@@ -305,46 +305,54 @@ export function subscribeAdminMobilePushUpdated(
   handlers: AdminMobilePushSubscription,
   connect: EventStreamConnect = connectAdminEvents,
 ): () => void {
-  return startAdminEventStream({
-    status(streamStatus) {
-      handlers.onStreamStatus?.(streamStatus);
+  return startAdminEventStream(
+    {
+      status(streamStatus) {
+        handlers.onStreamStatus?.(streamStatus);
+      },
+      opened(reconnected) {
+        if (reconnected) {
+          handlers.onReconnected?.();
+        }
+      },
+      event(ev) {
+        if (ev.event !== ADMIN_MOBILE_PUSH_UPDATED_EVENT) return;
+        const payload = parseAdminMobilePushUpdatedEvent(ev.data);
+        if (payload) {
+          handlers.onUpdated(payload);
+        }
+      },
+      ended() {
+        handlers.onEnded?.();
+      },
     },
-    opened(reconnected) {
-      if (reconnected) {
-        handlers.onReconnected?.();
-      }
-    },
-    event(ev) {
-      if (ev.event !== ADMIN_MOBILE_PUSH_UPDATED_EVENT) return;
-      const payload = parseAdminMobilePushUpdatedEvent(ev.data);
-      if (payload) {
-        handlers.onUpdated(payload);
-      }
-    },
-    ended() {
-      handlers.onEnded?.();
-    },
-  }, connect);
+    connect,
+  );
 }
 
 /** Parses one `storage.usage_changed` Admin SSE data frame, or null if malformed. */
-export function parseAdminStorageUsageChangedEvent(raw: string): AdminStorageUsageChangedEvent | null {
+export function parseAdminStorageUsageChangedEvent(
+  raw: string,
+): AdminStorageUsageChangedEvent | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const record = parsed as Record<string, unknown>;
     if (
-      typeof record.total_bytes !== 'number'
-      || !Number.isFinite(record.total_bytes)
-      || typeof record.warning_workspaces !== 'number'
-      || !Number.isFinite(record.warning_workspaces)
-      || typeof record.exceeded_workspaces !== 'number'
-      || !Number.isFinite(record.exceeded_workspaces)
+      typeof record.total_bytes !== 'number' ||
+      !Number.isFinite(record.total_bytes) ||
+      typeof record.warning_workspaces !== 'number' ||
+      !Number.isFinite(record.warning_workspaces) ||
+      typeof record.exceeded_workspaces !== 'number' ||
+      !Number.isFinite(record.exceeded_workspaces)
     ) {
       return null;
     }
     if (record.user_ids !== undefined) {
-      if (!Array.isArray(record.user_ids) || !record.user_ids.every((id) => typeof id === 'string')) {
+      if (
+        !Array.isArray(record.user_ids) ||
+        !record.user_ids.every((id) => typeof id === 'string')
+      ) {
         return null;
       }
     }
@@ -378,26 +386,29 @@ export function subscribeAdminStorageUsage(
   handlers: AdminStorageUsageSubscription,
   connect: EventStreamConnect = connectAdminEvents,
 ): () => void {
-  return startAdminEventStream({
-    status(streamStatus) {
-      handlers.onStreamStatus?.(streamStatus);
+  return startAdminEventStream(
+    {
+      status(streamStatus) {
+        handlers.onStreamStatus?.(streamStatus);
+      },
+      opened(reconnected) {
+        if (reconnected) {
+          handlers.onReconnected?.();
+        }
+      },
+      event(ev) {
+        if (ev.event !== ADMIN_STORAGE_USAGE_CHANGED_EVENT) return;
+        const payload = parseAdminStorageUsageChangedEvent(ev.data);
+        if (payload) {
+          handlers.onUsageChanged(payload);
+        }
+      },
+      ended() {
+        handlers.onEnded?.();
+      },
     },
-    opened(reconnected) {
-      if (reconnected) {
-        handlers.onReconnected?.();
-      }
-    },
-    event(ev) {
-      if (ev.event !== ADMIN_STORAGE_USAGE_CHANGED_EVENT) return;
-      const payload = parseAdminStorageUsageChangedEvent(ev.data);
-      if (payload) {
-        handlers.onUsageChanged(payload);
-      }
-    },
-    ended() {
-      handlers.onEnded?.();
-    },
-  }, connect);
+    connect,
+  );
 }
 
 /**
@@ -416,7 +427,10 @@ export function applyAdminStorageUsageEvent(
     void queryClient.invalidateQueries({ queryKey: instanceKey, refetchType: 'active' });
   }
   if (payload.policy_changed) {
-    void queryClient.invalidateQueries({ queryKey: ['admin', 'storage-threshold', adminID], refetchType: 'active' });
+    void queryClient.invalidateQueries({
+      queryKey: ['admin', 'storage-threshold', adminID],
+      refetchType: 'active',
+    });
   }
   const affectedUsers = payload.user_ids;
   void queryClient.invalidateQueries({
@@ -431,8 +445,16 @@ export function applyAdminStorageUsageEvent(
 }
 
 type AdminOperationalBroadcast =
-  | { readonly type: 'storage.usage_changed'; readonly tabID: string; readonly payload: AdminStorageUsageChangedEvent }
-  | { readonly type: 'mobile_push.updated'; readonly tabID: string; readonly payload: AdminMobilePushStatus }
+  | {
+      readonly type: 'storage.usage_changed';
+      readonly tabID: string;
+      readonly payload: AdminStorageUsageChangedEvent;
+    }
+  | {
+      readonly type: 'mobile_push.updated';
+      readonly tabID: string;
+      readonly payload: AdminMobilePushStatus;
+    }
   | { readonly type: 'reconnected'; readonly tabID: string };
 
 export interface SubscribeAdminOperationalEventsOptions {
@@ -458,14 +480,26 @@ function applyAdminMobilePushEvent(
   const key = adminMobilePushKey(adminID);
   void queryClient.cancelQueries({ queryKey: key });
   queryClient.setQueryData(key, updated);
-  void queryClient.invalidateQueries({ queryKey: ['admin', 'general', adminID], refetchType: 'active' });
+  void queryClient.invalidateQueries({
+    queryKey: ['admin', 'general', adminID],
+    refetchType: 'active',
+  });
   void queryClient.invalidateQueries({ queryKey: ['capabilities'], refetchType: 'active' });
 }
 
 function invalidateAdminOperationalOnReconnect(queryClient: QueryClient, adminID: string): void {
-  void queryClient.invalidateQueries({ queryKey: ['admin', 'storage-usage'], refetchType: 'active' });
-  void queryClient.invalidateQueries({ queryKey: ['admin', 'storage-threshold', adminID], refetchType: 'active' });
-  void queryClient.invalidateQueries({ queryKey: adminMobilePushKey(adminID), refetchType: 'active' });
+  void queryClient.invalidateQueries({
+    queryKey: ['admin', 'storage-usage'],
+    refetchType: 'active',
+  });
+  void queryClient.invalidateQueries({
+    queryKey: ['admin', 'storage-threshold', adminID],
+    refetchType: 'active',
+  });
+  void queryClient.invalidateQueries({
+    queryKey: adminMobilePushKey(adminID),
+    refetchType: 'active',
+  });
 }
 
 function startAdminOperationalSubscription(
@@ -598,15 +632,15 @@ export function subscribeAdminOperationalEvents(
   const options: SubscribeAdminOperationalEventsOptions =
     typeof optionsOrConnect === 'function' ? { connect: optionsOrConnect } : optionsOrConnect;
   const useShared =
-    options.connect === undefined
-    && options.createBroadcastChannel === undefined
-    && options.tabID === undefined;
+    options.connect === undefined &&
+    options.createBroadcastChannel === undefined &&
+    options.tabID === undefined;
 
   if (!useShared) {
     return startAdminOperationalSubscription(queryClient, adminID, options);
   }
 
-  const key = `${adminID}:${options.isLeader ?? true ? 'leader' : 'follower'}`;
+  const key = `${adminID}:${(options.isLeader ?? true) ? 'leader' : 'follower'}`;
   let byAdmin = sharedOperationalHandles.get(queryClient);
   if (!byAdmin) {
     byAdmin = new Map();

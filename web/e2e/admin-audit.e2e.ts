@@ -2,9 +2,22 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { BrowserContext } from '@playwright/test';
-import { admin, expect, newTestContext, pickDate, post, regularUser, setPreferences, test } from './instance';
+import {
+  admin,
+  expect,
+  newTestContext,
+  pickDate,
+  post,
+  regularUser,
+  setPreferences,
+  test,
+} from './instance';
 
-async function seedAuditEntries(context: BrowserContext, browser: import('@playwright/test').Browser, origin: string) {
+async function seedAuditEntries(
+  context: BrowserContext,
+  browser: import('@playwright/test').Browser,
+  origin: string,
+) {
   await post(context, origin, '/auth/setup', admin);
   await post(context, origin, '/auth/step-up', { password: admin.password });
   // Two actors: the Admin, and a regular User who signs in.
@@ -17,7 +30,10 @@ async function seedAuditEntries(context: BrowserContext, browser: import('@playw
   await post(context, origin, '/admin/invites', { email: 'invited@example.test' });
   const userContext = await newTestContext(browser);
   try {
-    await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
+    await post(userContext, origin, '/auth/login', {
+      identifier: regularUser.email,
+      password: regularUser.password,
+    });
   } finally {
     await userContext.close();
   }
@@ -34,7 +50,10 @@ test.describe('Audit log at desktop size', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
   test('reads in plain words, opens for the raw record, and filters as the filters change', async ({
-    page, context, browser, origin,
+    page,
+    context,
+    browser,
+    origin,
   }) => {
     const user = await seedAuditEntries(context, browser, origin);
     await setPreferences(context, origin, {
@@ -84,17 +103,25 @@ test.describe('Audit log at desktop size', () => {
     ]);
     expect(jsonDownload.suggestedFilename()).toBe('outpost-audit-log.json');
     await expect(audit.getByRole('status')).toContainText('as JSON');
-    const exportedJSON = JSON.parse(await readFile((await jsonDownload.path())!, 'utf8')) as Array<{ action: string; actor_email?: string }>;
+    const exportedJSON = JSON.parse(await readFile((await jsonDownload.path())!, 'utf8')) as Array<{
+      action: string;
+      actor_email?: string;
+    }>;
     expect(exportedJSON).toHaveLength(1);
     expect(exportedJSON[0]?.action).toBe('admin.invite_created');
     expect(exportedJSON[0]?.actor_email).toBe(admin.email);
 
     const exportCSV = audit.getByRole('button', { name: 'Export CSV' });
     await exportCSV.focus();
-    const [csvDownload] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Enter')]);
+    const [csvDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.keyboard.press('Enter'),
+    ]);
     expect(csvDownload.suggestedFilename()).toBe('outpost-audit-log.csv');
     const csvLines = (await readFile((await csvDownload.path())!, 'utf8')).trim().split(/\r?\n/);
-    expect(csvLines[0]).toBe('id,created_at,actor_type,actor_id,actor_email,actor_username,action,target_type,target_id,client_ip,metadata');
+    expect(csvLines[0]).toBe(
+      'id,created_at,actor_type,actor_id,actor_email,actor_username,action,target_type,target_id,client_ip,metadata',
+    );
     expect(csvLines).toHaveLength(2);
     expect(csvLines[1]).toContain('admin.invite_created');
 
@@ -123,7 +150,9 @@ test.describe('Audit log at desktop size', () => {
     // DatePicker honors weekStart (Monday first) and date_format (DMY) preferences.
     await fromPicker.click();
     const fromPickerId = await fromPicker.getAttribute('data-date-picker-id');
-    const fromPopover = page.locator(`[data-date-picker-popover="true"][data-date-picker-id=${JSON.stringify(fromPickerId)}]`);
+    const fromPopover = page.locator(
+      `[data-date-picker-popover="true"][data-date-picker-id=${JSON.stringify(fromPickerId)}]`,
+    );
     await expect(fromPopover.locator('thead th').first()).toHaveAttribute('aria-label', 'Monday');
     await page.keyboard.press('Escape');
     await expect(fromPopover).toBeHidden();
@@ -134,7 +163,11 @@ test.describe('Audit log at desktop size', () => {
     await expect(audit.getByText('Nothing matches these filters.')).toBeVisible();
 
     const [rangeRequest] = await Promise.all([
-      page.waitForRequest((r) => r.url().includes('/api/v1/admin/audit-log?') && new URL(r.url()).searchParams.get('to') === futureTo),
+      page.waitForRequest(
+        (r) =>
+          r.url().includes('/api/v1/admin/audit-log?') &&
+          new URL(r.url()).searchParams.get('to') === futureTo,
+      ),
       pickDate(toPicker, futureTo),
     ]);
     const rangeParams = new URL(rangeRequest.url()).searchParams;
@@ -153,7 +186,9 @@ test.describe('Audit log at desktop size', () => {
     await expect(entry('Created a user')).toBeVisible();
 
     // A deleted User still shows, as "Deleted user", with its ID in the record.
-    const removed = await context.request.delete(`${origin}/api/v1/admin/users/${user.id}`, { headers: { Origin: origin } });
+    const removed = await context.request.delete(`${origin}/api/v1/admin/users/${user.id}`, {
+      headers: { Origin: origin },
+    });
     expect(removed.ok()).toBe(true);
     await page.reload();
     await expect(entry('Deleted a user')).toContainText('→ Deleted user');
@@ -187,7 +222,9 @@ test('Audit log auto-loads subsequent pages on scroll without a Show more button
       const ts = new Date(Date.UTC(2026, 0, 1, 12, 0, i)).toISOString();
       insert.run(id, ts);
     }
-    const row = database.prepare('SELECT COUNT(*) AS count FROM audit_logs').get() as { count: number };
+    const row = database.prepare('SELECT COUNT(*) AS count FROM audit_logs').get() as {
+      count: number;
+    };
     totalCount = row.count;
     database.exec('COMMIT');
   } finally {

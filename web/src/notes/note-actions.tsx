@@ -8,7 +8,14 @@ import {
   type ContextMenuSelection,
 } from '../components/ui/context-menu';
 import { IconButton } from '../components/ui/icon-button';
-import { Menu, MenuRadioGroup, MenuRadioIndicator, MenuRadioItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import {
+  Menu,
+  MenuRadioGroup,
+  MenuRadioIndicator,
+  MenuRadioItem,
+  MenuSeparator,
+  MenuTrigger,
+} from '../components/ui/menu';
 import type { ShareableItem } from '../drive/shares';
 
 /** Drive item metadata a Note carries into the shared DriveShareDialog. */
@@ -18,7 +25,10 @@ export interface ShareableNote {
 }
 
 /** Whether a Note menu may offer Share (hidden in Trash and when Admin has paused sharing). */
-export function canShareNote({ sharingEnabled, deleted = false }: {
+export function canShareNote({
+  sharingEnabled,
+  deleted = false,
+}: {
   sharingEnabled: boolean;
   deleted?: boolean;
 }): boolean {
@@ -121,27 +131,49 @@ export const noteMenuActionTable = defineContextMenuActions<NoteMenuActions>([
 ]);
 
 /** The menu's items, under a muted line naming the note they act on. */
-export function NoteMenuItems({ title, actions, count = 1 }: {
+export function NoteMenuItems({
+  title,
+  actions,
+  count = 1,
+}: {
   title?: string;
   actions: NoteMenuActions;
   count?: number;
 }) {
   const { mode } = actions;
-  return <>
-    {title && <div className="notes-menu-heading" aria-hidden="true"><bdi>{title}</bdi></div>}
-    {mode && <>
-      <MenuRadioGroup value={mode.value}>
-        {(['styled', 'raw'] as const).map((value) => (
-          <MenuRadioItem key={value} value={value} className="menu-item" closeOnClick onClick={() => mode.set(value)}>
-            <span className="menu-check"><MenuRadioIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></MenuRadioIndicator></span>
-            {value === 'styled' ? 'Styled' : 'Raw Markdown'}
-          </MenuRadioItem>
-        ))}
-      </MenuRadioGroup>
-      <MenuSeparator className="menu-separator" />
-    </>}
-    <ContextMenuActionList entries={noteMenuActionTable} context={{ target: actions, count }} />
-  </>;
+  return (
+    <>
+      {title && (
+        <div className="notes-menu-heading" aria-hidden="true">
+          <bdi>{title}</bdi>
+        </div>
+      )}
+      {mode && (
+        <>
+          <MenuRadioGroup value={mode.value}>
+            {(['styled', 'raw'] as const).map((value) => (
+              <MenuRadioItem
+                key={value}
+                value={value}
+                className="menu-item"
+                closeOnClick
+                onClick={() => mode.set(value)}
+              >
+                <span className="menu-check">
+                  <MenuRadioIndicator>
+                    <Check size={14} strokeWidth={1.75} aria-hidden="true" />
+                  </MenuRadioIndicator>
+                </span>
+                {value === 'styled' ? 'Styled' : 'Raw Markdown'}
+              </MenuRadioItem>
+            ))}
+          </MenuRadioGroup>
+          <MenuSeparator className="menu-separator" />
+        </>
+      )}
+      <ContextMenuActionList entries={noteMenuActionTable} context={{ target: actions, count }} />
+    </>
+  );
 }
 
 /**
@@ -150,7 +182,14 @@ export function NoteMenuItems({ title, actions, count = 1 }: {
  */
 function useRenameOnClose(actions: NoteMenuActions | undefined) {
   const pending = useRef<() => void>(null);
-  const deferred = actions?.rename ? { ...actions, rename: () => { pending.current = actions.rename!; } } : actions;
+  const deferred = actions?.rename
+    ? {
+        ...actions,
+        rename: () => {
+          pending.current = actions.rename!;
+        },
+      }
+    : actions;
   const finalFocus = (fallback: () => boolean | HTMLElement | null) => () => {
     const rename = pending.current;
     if (!rename) return fallback();
@@ -166,16 +205,44 @@ function useRenameOnClose(actions: NoteMenuActions | undefined) {
  * that the menu opens below, such as the list row it acts on, so the menu
  * leaves that row's outline in view.
  */
-export function NoteMenuButton({ title, actions, className, onOpenChange, row }: {
-  title: string; actions: NoteMenuActions; className?: string; onOpenChange?: (open: boolean) => void; row?: string;
+export function NoteMenuButton({
+  title,
+  actions,
+  className,
+  onOpenChange,
+  row,
+}: {
+  title: string;
+  actions: NoteMenuActions;
+  className?: string;
+  onOpenChange?: (open: boolean) => void;
+  row?: string;
 }) {
   const label = `Actions for ${title}`;
   const { deferred, finalFocus } = useRenameOnClose(actions);
   const trigger = useRef<HTMLButtonElement>(null);
   return (
-    <Menu side="bottom" label={label} onOpenChange={onOpenChange} finalFocus={finalFocus(() => true)}
-      sideOffset={row ? 4 : undefined} anchor={row ? () => trigger.current?.closest(row) ?? trigger.current : undefined}
-      trigger={<MenuTrigger ref={trigger} render={<IconButton icon={Ellipsis} label="More actions" aria-label={label} className={className} />} />}>
+    <Menu
+      side="bottom"
+      label={label}
+      onOpenChange={onOpenChange}
+      finalFocus={finalFocus(() => true)}
+      sideOffset={row ? 4 : undefined}
+      anchor={row ? () => trigger.current?.closest(row) ?? trigger.current : undefined}
+      trigger={
+        <MenuTrigger
+          ref={trigger}
+          render={
+            <IconButton
+              icon={Ellipsis}
+              label="More actions"
+              aria-label={label}
+              className={className}
+            />
+          }
+        />
+      }
+    >
       <NoteMenuItems title={title} actions={deferred!} />
     </Menu>
   );
@@ -186,8 +253,15 @@ export function NoteMenuButton({ title, actions, className, onOpenChange, row }:
  * shared selection-aware ContextMenu. Shift+right-click and editable text
  * fields keep the browser's own context menu.
  */
-export function NoteContextMenu({ actionsFor, selection, children }: {
-  actionsFor: (id: string, count: number) => { title: string; actions: NoteMenuActions } | undefined;
+export function NoteContextMenu({
+  actionsFor,
+  selection,
+  children,
+}: {
+  actionsFor: (
+    id: string,
+    count: number,
+  ) => { title: string; actions: NoteMenuActions } | undefined;
   selection?: ContextMenuSelection;
   children: ReactNode;
 }) {
@@ -202,11 +276,14 @@ export function NoteContextMenu({ actionsFor, selection, children }: {
       label={(state) => (state ? `Actions for ${state.target.title}` : 'Note actions')}
       resolveTarget={(event) => {
         const target = event.target;
-        const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+        const el =
+          target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
         const row = el?.closest<HTMLElement>('[data-note-id]') ?? null;
         const id = row?.dataset.noteId;
         if (!row || !id) return null;
-        const count = selection ? resolveContextSelection(id, selection.selectedIds).effectiveCount : 1;
+        const count = selection
+          ? resolveContextSelection(id, selection.selectedIds).effectiveCount
+          : 1;
         const found = actionsFor(id, count);
         return found ? { id, element: row, target: found } : null;
       }}
@@ -220,7 +297,9 @@ export function NoteContextMenu({ actionsFor, selection, children }: {
         })()
       }
       renderMenu={(state) =>
-        deferred ? <NoteMenuItems title={state.target.title} actions={deferred} count={state.count} /> : null
+        deferred ? (
+          <NoteMenuItems title={state.target.title} actions={deferred} count={state.count} />
+        ) : null
       }
     >
       {children}

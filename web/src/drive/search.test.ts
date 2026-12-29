@@ -32,7 +32,9 @@ describe('Drive search helpers', () => {
   });
 
   it('validates tags array, legacy singular tag param, normalization, deduping, and 20-tag cap', () => {
-    expect(validateDriveSearch({ tags: ['#Finance', 'work/Q2', 'finance', '828', 'bad!tag'] })).toEqual({
+    expect(
+      validateDriveSearch({ tags: ['#Finance', 'work/Q2', 'finance', '828', 'bad!tag'] }),
+    ).toEqual({
       tags: ['finance', 'work/q2'],
     });
     expect(validateDriveSearch({ tag: '#Legacy/Tag' })).toEqual({

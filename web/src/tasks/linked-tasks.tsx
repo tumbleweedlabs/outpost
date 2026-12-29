@@ -100,9 +100,7 @@ function LinkedTaskRow({
             <span className="linked-tasks-row-parent"> · {task.parent_title}</span>
           )}
         </span>
-        {blocked && (
-          <Hourglass size={12} className="linked-tasks-row-icon" aria-label="Blocked" />
-        )}
+        {blocked && <Hourglass size={12} className="linked-tasks-row-icon" aria-label="Blocked" />}
         {task.has_recurrence && (
           <Repeat size={12} className="linked-tasks-row-icon" aria-label="Repeats" />
         )}

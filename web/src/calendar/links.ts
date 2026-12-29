@@ -18,13 +18,17 @@ export interface MeetingLink {
 }
 
 const urlCandidatePattern = /https?:\/\/[^\s<>"'`]+/gi;
-const forbiddenSchemePrefix = /(?:^|[^A-Za-z0-9+.-])(?:javascript|vbscript|data|file|blob|mailto|tel|ftp|about|chrome|edge):$/i;
+const forbiddenSchemePrefix =
+  /(?:^|[^A-Za-z0-9+.-])(?:javascript|vbscript|data|file|blob|mailto|tel|ftp|about|chrome|edge):$/i;
 const trailingPunctuation = /[.,;:!?'"’”»›。，；：！？]/;
 
-const zoomPathPattern = /^\/(?:(?:j|s|w|my)\/[^/]+|wc\/(?:join\/[^/]+|[^/]+\/join)|meeting\/[^/]+)/i;
-const googleMeetPathPattern = /^\/(?:[a-z]{3}-[a-z]{4}-[a-z]{3}(?:\/|$)|lookup\/[^/]+|_meet\/[^/]+)/i;
+const zoomPathPattern =
+  /^\/(?:(?:j|s|w|my)\/[^/]+|wc\/(?:join\/[^/]+|[^/]+\/join)|meeting\/[^/]+)/i;
+const googleMeetPathPattern =
+  /^\/(?:[a-z]{3}-[a-z]{4}-[a-z]{3}(?:\/|$)|lookup\/[^/]+|_meet\/[^/]+)/i;
 const teamsPathPattern = /^\/(?:l\/meetup-join\/[^/]+|meet\/[^/]+|dl\/launcher\/[^/]+)/i;
-const webexPathPattern = /^\/(?:(?:meet|join|m)\/[^/]+|[^/]+\/(?:j|e)\.php|[^/]+\/onstage\/g\.php|wbxmjs\/joinservice\/[^/]+|webappng\/sites\/[^/]+\/meeting\/[^/]+)/i;
+const webexPathPattern =
+  /^\/(?:(?:meet|join|m)\/[^/]+|[^/]+\/(?:j|e)\.php|[^/]+\/onstage\/g\.php|wbxmjs\/joinservice\/[^/]+|webappng\/sites\/[^/]+\/meeting\/[^/]+)/i;
 const jitsiRoomPathPattern = /^\/[^/]+/;
 const jaasRoomPathPattern = /^\/[^/]+\/[^/]+/;
 
@@ -132,7 +136,9 @@ export function meetingProvider(raw?: string): MeetingProvider | undefined {
   const path = parsed.pathname;
 
   if (
-    (hostMatches(host, 'zoom.us') || hostMatches(host, 'zoom.com') || hostMatches(host, 'zoomgov.com')) &&
+    (hostMatches(host, 'zoom.us') ||
+      hostMatches(host, 'zoom.com') ||
+      hostMatches(host, 'zoomgov.com')) &&
     zoomPathPattern.test(path)
   ) {
     return 'zoom';

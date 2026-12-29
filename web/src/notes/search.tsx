@@ -1,4 +1,9 @@
-import { keepPreviousData, useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  type InfiniteData,
+  type QueryKey,
+} from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -9,10 +14,19 @@ import { TagPillList } from '../components/ui/tag-pill-list';
 import { isIndexing } from '../drive/listing';
 import { useContainerKeyDown } from '../lib/use-container-key-down';
 import { registerSearchFocusFirstResult } from '../shell/search-adapter';
-import { formatOperatorChipLabel, parseQueryOperators, removeOperatorToken } from '../shell/search-operators';
+import {
+  formatOperatorChipLabel,
+  parseQueryOperators,
+  removeOperatorToken,
+} from '../shell/search-operators';
 import { useShellState } from '../shell/state';
 import { buildNoteRowSwipeActions } from './notes-swipe';
-import { searchNotesRequest, type NoteSearchParams, type NoteSearchResults, type NoteSearchSort } from './search-query';
+import {
+  searchNotesRequest,
+  type NoteSearchParams,
+  type NoteSearchResults,
+  type NoteSearchSort,
+} from './search-query';
 import '../drive/drive.css';
 
 export type NoteSearchHit = NonNullable<NoteSearchResults['items']>[number];
@@ -28,7 +42,9 @@ export {
 
 /** Moves focus between the Workspace Header search bar and the result links with the arrow keys. */
 export function focusSearchHit(from: Element | null, step: 1 | -1): boolean {
-  const links = [...document.querySelectorAll<HTMLAnchorElement>('#notes-search-hits .notes-search-title')];
+  const links = [
+    ...document.querySelectorAll<HTMLAnchorElement>('#notes-search-hits .notes-search-title'),
+  ];
   if (links.length === 0) return false;
   const index = from instanceof HTMLAnchorElement ? links.indexOf(from) : -1;
   const next = index + step;
@@ -37,7 +53,19 @@ export function focusSearchHit(from: Element | null, step: 1 | -1): boolean {
   return true;
 }
 
-export function NoteSearchResultList({ userID, params, folder, noteID, canDelete = false, isPinned, onPin, onTrash, onChange, onSort, onClear }: {
+export function NoteSearchResultList({
+  userID,
+  params,
+  folder,
+  noteID,
+  canDelete = false,
+  isPinned,
+  onPin,
+  onTrash,
+  onChange,
+  onSort,
+  onClear,
+}: {
   userID: string;
   params: NoteSearchParams;
   /** The folder the list shows; offers the "This folder" scope while searching. */
@@ -65,57 +93,91 @@ export function NoteSearchResultList({ userID, params, folder, noteID, canDelete
     return () => window.clearTimeout(timer);
   }, [q, settledQ]);
 
-  const query = useInfiniteQuery<NoteSearchResults, Error, InfiniteData<NoteSearchResults>, QueryKey, string | undefined>({
+  const query = useInfiniteQuery<
+    NoteSearchResults,
+    Error,
+    InfiniteData<NoteSearchResults>,
+    QueryKey,
+    string | undefined
+  >({
     queryKey: ['notes', userID, 'search', settledQ, activeTags, scopedFolder, sort],
     initialPageParam: undefined,
     // Keep the last results on screen while the next keystroke's results load.
     placeholderData: keepPreviousData,
     retry: (count, error) => !isIndexing(error) && count < 1,
-    refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
+    refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: ({ signal, pageParam }) => searchNotesRequest({
-      q: settledQ,
-      tag: activeTags.length > 0 ? activeTags : undefined,
-      folder_id: scopedFolder,
-      sort,
-      cursor: pageParam,
-    }, signal),
+    queryFn: ({ signal, pageParam }) =>
+      searchNotesRequest(
+        {
+          q: settledQ,
+          tag: activeTags.length > 0 ? activeTags : undefined,
+          folder_id: scopedFolder,
+          sort,
+          cursor: pageParam,
+        },
+        signal,
+      ),
   });
   const items = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   const count = query.data?.pages[0]?.total_count ?? 0;
   const indexing = isIndexing(query.error);
   const scoped = Boolean(scopedFolder);
   const scopeFolder = scoped ? undefined : folder?.id;
-  const typedOperators = useMemo(
-    () => parseQueryOperators(q ?? '', ['notes']).operators,
-    [q],
-  );
+  const typedOperators = useMemo(() => parseQueryOperators(q ?? '', ['notes']).operators, [q]);
 
   const sectionRef = useContainerKeyDown<HTMLElement>((event) => {
     if (event.key === 'Escape') {
       event.preventDefault();
       onClear();
-    } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && event.target instanceof HTMLAnchorElement
-      && focusSearchHit(event.target, event.key === 'ArrowDown' ? 1 : -1)) {
+    } else if (
+      (event.key === 'ArrowDown' || event.key === 'ArrowUp') &&
+      event.target instanceof HTMLAnchorElement &&
+      focusSearchHit(event.target, event.key === 'ArrowDown' ? 1 : -1)
+    ) {
       event.preventDefault();
     }
   });
 
   return (
-    <section ref={sectionRef} className="notes-search-results" aria-labelledby="notes-search-heading" data-stale={query.isPlaceholderData || undefined}>
-      <h2 id="notes-search-heading" className="sr-only">Notes search results</h2>
+    <section
+      ref={sectionRef}
+      className="notes-search-results"
+      aria-labelledby="notes-search-heading"
+      data-stale={query.isPlaceholderData || undefined}
+    >
+      <h2 id="notes-search-heading" className="sr-only">
+        Notes search results
+      </h2>
       {(folder || scoped || activeTags.length > 0 || typedOperators.length > 0) && (
-        <div className="drive-search-chips notes-search-scope" role="group" aria-label="Notes search filters" data-testid="notes-search-chips">
+        <div
+          className="drive-search-chips notes-search-scope"
+          role="group"
+          aria-label="Notes search filters"
+          data-testid="notes-search-chips"
+        >
           {(folder || scoped) && (
             <div className="notes-scope-switch" role="group" aria-label="Search in">
-              <button type="button" aria-pressed={!scoped} onClick={() => {
-                if (scoped) onChange({ ...params, folder: undefined }, true);
-              }}>All notes</button>
-              <button type="button" aria-pressed={scoped} disabled={!scoped && !folder}
+              <button
+                type="button"
+                aria-pressed={!scoped}
+                onClick={() => {
+                  if (scoped) onChange({ ...params, folder: undefined }, true);
+                }}
+              >
+                All notes
+              </button>
+              <button
+                type="button"
+                aria-pressed={scoped}
+                disabled={!scoped && !folder}
                 title={folder && (!scoped || scopedFolder === folder.id) ? folder.name : undefined}
                 onClick={() => {
                   if (!scoped && scopeFolder) onChange({ ...params, folder: scopeFolder }, true);
-                }}>This folder</button>
+                }}
+              >
+                This folder
+              </button>
             </div>
           )}
           {activeTags.map((tag) => (
@@ -130,7 +192,8 @@ export function NoteSearchResultList({ userID, params, folder, noteID, canDelete
                 onChange({ ...params, tags: nextTags.length > 0 ? nextTags : undefined });
               }}
             >
-              <bdi>#{tag}</bdi><X aria-hidden="true" size={13} />
+              <bdi>#{tag}</bdi>
+              <X aria-hidden="true" size={13} />
             </button>
           ))}
           {activeTags.length > 0 && (
@@ -160,7 +223,8 @@ export function NoteSearchResultList({ userID, params, folder, noteID, canDelete
                   onChange({ ...params, q: nextQ }, true);
                 }}
               >
-                <bdi>{label}</bdi><X aria-hidden="true" size={13} />
+                <bdi>{label}</bdi>
+                <X aria-hidden="true" size={13} />
               </button>
             );
           })}
@@ -168,21 +232,36 @@ export function NoteSearchResultList({ userID, params, folder, noteID, canDelete
       )}
       <div className="notes-search-bar">
         <p className="notes-search-summary" role="status">
-          {indexing ? 'Indexing notes…' : query.isPending ? 'Searching Notes…' : query.data
-            ? (count === 0 ? 'No matching notes.' : `${count} ${count === 1 ? 'result' : 'results'}`) : ''}
+          {indexing
+            ? 'Indexing notes…'
+            : query.isPending
+              ? 'Searching Notes…'
+              : query.data
+                ? count === 0
+                  ? 'No matching notes.'
+                  : `${count} ${count === 1 ? 'result' : 'results'}`
+                : ''}
         </p>
-        <select className="notes-search-sort" value={sort} aria-label="Sort results"
-          onChange={(event) => onSort(event.currentTarget.value as NoteSearchSort)}>
+        <select
+          className="notes-search-sort"
+          value={sort}
+          aria-label="Sort results"
+          onChange={(event) => onSort(event.currentTarget.value as NoteSearchSort)}
+        >
           <option value="relevance">Relevance</option>
           <option value="newest">Newest</option>
           <option value="oldest">Oldest</option>
           <option value="name">Name</option>
         </select>
       </div>
-      {query.isError && !query.data && !indexing && <div className="drive-search-error">
-        <p role="alert">{query.error.message || 'Could not search Notes.'}</p>
-        <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Try again</button>
-      </div>}
+      {query.isError && !query.data && !indexing && (
+        <div className="drive-search-error">
+          <p role="alert">{query.error.message || 'Could not search Notes.'}</p>
+          <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
+            Try again
+          </button>
+        </div>
+      )}
       <SwipeableListProvider>
         <ul className="notes-search-hits" id="notes-search-hits">
           {items.map((hit) => {
@@ -210,12 +289,35 @@ export function NoteSearchResultList({ userID, params, folder, noteID, canDelete
                 rightActions={swipe.rightActions}
                 enabled={swipe.enabled}
               >
-                <Link to="/notes/$noteId" params={{ noteId: hit.id }} search={params} className="notes-search-title"
-                  aria-current={hit.id === noteID ? 'page' : undefined}>
-                  <bdi><HighlightedTextView value={hit.title_highlight} markClassName="notes-search-mark" /></bdi>
+                <Link
+                  to="/notes/$noteId"
+                  params={{ noteId: hit.id }}
+                  search={params}
+                  className="notes-search-title"
+                  aria-current={hit.id === noteID ? 'page' : undefined}
+                >
+                  <bdi>
+                    <HighlightedTextView
+                      value={hit.title_highlight}
+                      markClassName="notes-search-mark"
+                    />
+                  </bdi>
                 </Link>
-                <p className="notes-search-path"><bdi><HighlightedTextView value={hit.path_highlight} markClassName="notes-search-mark" /></bdi></p>
-                {hit.snippet && <p className="notes-search-snippet"><bdi><HighlightedTextView value={hit.snippet} markClassName="notes-search-mark" /></bdi></p>}
+                <p className="notes-search-path">
+                  <bdi>
+                    <HighlightedTextView
+                      value={hit.path_highlight}
+                      markClassName="notes-search-mark"
+                    />
+                  </bdi>
+                </p>
+                {hit.snippet && (
+                  <p className="notes-search-snippet">
+                    <bdi>
+                      <HighlightedTextView value={hit.snippet} markClassName="notes-search-mark" />
+                    </bdi>
+                  </p>
+                )}
                 {hit.tags && hit.tags.length > 0 && (
                   <TagPillList
                     tags={hit.tags}
@@ -229,15 +331,20 @@ export function NoteSearchResultList({ userID, params, folder, noteID, canDelete
           })}
         </ul>
       </SwipeableListProvider>
-      {query.data && !query.isPlaceholderData && (items.length > 0 || query.hasNextPage || query.isFetchingNextPage || query.isFetchNextPageError) && (
-        <ListEnd
-          list={query}
-          loading="Loading more results…"
-          error="Could not load more results."
-          end={query.data.pages.length > 1 ? 'No more results' : undefined}
-          testID="notes-search-list-end"
-        />
-      )}
+      {query.data &&
+        !query.isPlaceholderData &&
+        (items.length > 0 ||
+          query.hasNextPage ||
+          query.isFetchingNextPage ||
+          query.isFetchNextPageError) && (
+          <ListEnd
+            list={query}
+            loading="Loading more results…"
+            error="Could not load more results."
+            end={query.data.pages.length > 1 ? 'No more results' : undefined}
+            testID="notes-search-list-end"
+          />
+        )}
     </section>
   );
 }

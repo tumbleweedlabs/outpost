@@ -26,21 +26,24 @@ type LastSuggestions = {
 };
 
 function normalizeForMatch(value: string): string {
-  return value.normalize('NFKD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+  return value
+    .normalize('NFKD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase();
 }
 
 // suggestionMatchesQuery checks whether a carried-over suggestion still matches
 // every typed word in name, address, organization, or aliases, so non-matching
 // items drop out immediately while a newer search is in flight.
 export function suggestionMatchesQuery(item: RecipientSuggestion, query: string): boolean {
-  const words = normalizeForMatch(query).trim().split(/[^\p{L}\p{N}@]+/u).filter(Boolean);
+  const words = normalizeForMatch(query)
+    .trim()
+    .split(/[^\p{L}\p{N}@]+/u)
+    .filter(Boolean);
   if (words.length === 0) return false;
-  const haystack = normalizeForMatch([
-    item.name,
-    item.address,
-    item.organization ?? '',
-    ...(item.aliases ?? []),
-  ].join(' '));
+  const haystack = normalizeForMatch(
+    [item.name, item.address, item.organization ?? '', ...(item.aliases ?? [])].join(' '),
+  );
   return words.every((word) => haystack.includes(word));
 }
 
@@ -81,12 +84,18 @@ export function useRecipientSuggestions(
   const [last, setLast] = useState<LastSuggestions | null>(null);
   const results = useQuery({
     queryKey: ['mail', userID, 'recipient-suggestions', q],
-    queryFn: q !== '' ? async ({ signal }) => {
-      const page = requireData(await apiClient.GET('/api/v1/mail/recipient-suggestions', {
-        params: { query: { q, limit: fetchLimit } }, signal,
-      }));
-      return page.items;
-    } : skipToken,
+    queryFn:
+      q !== ''
+        ? async ({ signal }) => {
+            const page = requireData(
+              await apiClient.GET('/api/v1/mail/recipient-suggestions', {
+                params: { query: { q, limit: fetchLimit } },
+                signal,
+              }),
+            );
+            return page.items;
+          }
+        : skipToken,
     staleTime: 30_000,
   });
 
@@ -101,7 +110,9 @@ export function useRecipientSuggestions(
       setLast({ userID, items: freshData });
     }
     return {
-      items: freshData.filter(({ address }) => !taken.has(address.toLowerCase())).slice(0, suggestionLimit),
+      items: freshData
+        .filter(({ address }) => !taken.has(address.toLowerCase()))
+        .slice(0, suggestionLimit),
       isFresh: true,
     };
   }
@@ -126,7 +137,14 @@ export function suggestionOptionID(listID: string, index: number) {
 // RecipientSuggestions is the listbox half of the recipient combobox. The
 // input keeps focus and moves the highlight; this list only shows the options
 // and takes pointer picks.
-export function RecipientSuggestions({ listID, label, items, active, onHover, onPick }: {
+export function RecipientSuggestions({
+  listID,
+  label,
+  items,
+  active,
+  onHover,
+  onPick,
+}: {
   listID: string;
   label: string;
   items: RecipientSuggestion[];
@@ -135,15 +153,25 @@ export function RecipientSuggestions({ listID, label, items, active, onHover, on
   onPick: (item: RecipientSuggestion) => void;
 }) {
   return (
-    <div id={listID} role="listbox" aria-label={`${label} suggestions`} className="compose-suggestions"
-      hidden={items.length === 0}>
+    <div
+      id={listID}
+      role="listbox"
+      aria-label={`${label} suggestions`}
+      className="compose-suggestions"
+      hidden={items.length === 0}
+    >
       {items.map((item, index) => {
         const Icon = item.source === 'contact' ? BookUser : Clock;
         return (
           // The input keeps focus, so the option only needs pointer handling;
           // keyboard users move through the list from the input.
-          <div key={item.address} id={suggestionOptionID(listID, index)} role="option" tabIndex={-1}
-            aria-selected={index === active} className="compose-suggestion"
+          <div
+            key={item.address}
+            id={suggestionOptionID(listID, index)}
+            role="option"
+            tabIndex={-1}
+            aria-selected={index === active}
+            className="compose-suggestion"
             data-source={item.source}
             onPointerMove={() => onHover(index)}
             // Keep focus in the input, so picking does not first commit the
@@ -155,7 +183,8 @@ export function RecipientSuggestions({ listID, label, items, active, onHover, on
                 event.preventDefault();
                 onPick(item);
               }
-            }}>
+            }}
+          >
             <Icon size={14} aria-hidden="true" className="compose-suggestion-icon" />
             <span className="compose-suggestion-text">
               {item.name && <span className="compose-suggestion-name">{item.name}</span>}

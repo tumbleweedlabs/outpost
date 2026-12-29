@@ -4,17 +4,25 @@ import { admin, expect, pickDate, post, test } from './instance';
 
 test.use({ preSeedAdmin: true });
 
-test('Task dialog fixed size, autosave (title restore & footer dates), stepping across Columns, x check-off, and selection retention', async ({ page, context, origin }) => {
+test('Task dialog fixed size, autosave (title restore & footer dates), stepping across Columns, x check-off, and selection retention', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
   await expect(colsRes).toBeOK();
-  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
   const todoCol = cols.find((c) => c.name === 'To Do')!;
 
-  const longDescription = Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of detailed task notes.`).join('\n\n');
+  const longDescription = Array.from(
+    { length: 40 },
+    (_, i) => `Line ${i + 1} of detailed task notes.`,
+  ).join('\n\n');
   const first = (await post(context, origin, '/tasks', {
     title: 'Short inbox task',
     column_id: inboxCol.id,
@@ -67,11 +75,13 @@ test('Task dialog fixed size, autosave (title restore & footer dates), stepping 
   await titleInput.blur();
 
   await dialog.getByTestId('task-dialog-priority').selectOption('high');
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/${first.ref}`);
-    const body = (await res.json()) as { title: string; description: string; priority: string };
-    return `${body.title}|${body.description}|${body.priority}`;
-  }).toBe('Updated inbox task|Notes with #plain and @alice|high');
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/${first.ref}`);
+      const body = (await res.json()) as { title: string; description: string; priority: string };
+      return `${body.title}|${body.description}|${body.priority}`;
+    })
+    .toBe('Updated inbox task|Notes with #plain and @alice|high');
 
   // Story 39: clearing title and closing restores previous saved title.
   await titleInput.fill('   ');
@@ -131,11 +141,18 @@ test('Task dialog fixed size, autosave (title restore & footer dates), stepping 
   await expect(page.getByTestId('task-card-T-02')).toHaveAttribute('data-selected', 'true');
 });
 
-test('Subtasks inside Task dialog: + Add subtask, in-place breadcrumb, sibling stepping, and Esc returning to parent first', async ({ page, context, origin }) => {
+test('Subtasks inside Task dialog: + Add subtask, in-place breadcrumb, sibling stepping, and Esc returning to parent first', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
-  const parent = (await post(context, origin, '/tasks', { title: 'Plan trip' })) as { id: string; ref: string };
+  const parent = (await post(context, origin, '/tasks', { title: 'Plan trip' })) as {
+    id: string;
+    ref: string;
+  };
   expect(parent.ref).toBe('T-01');
 
   // Story 36: deep link /tasks/T-01 opens dialog directly over the Board.
@@ -183,7 +200,12 @@ test('Subtasks inside Task dialog: + Add subtask, in-place breadcrumb, sibling s
 test.describe('Description [[ wikilinks with Notes & Tasks', () => {
   test.use({ driveSeed: admin });
 
-  test('[[ in task description autocompletes Notes (including alias) and Tasks as clickable links while keeping # and @ plain text', async ({ page, context, origin, dataDir }) => {
+  test('[[ in task description autocompletes Notes (including alias) and Tasks as clickable links while keeping # and @ plain text', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const notesDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
     await mkdir(notesDir, { recursive: true });
@@ -191,11 +213,18 @@ test.describe('Description [[ wikilinks with Notes & Tasks', () => {
       join(notesDir, 'Lisbon.md'),
       '---\naliases: [Portugal]\n---\n\n# Lisbon\n\nPasteis de nata.\n',
     );
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
-    const t1 = (await post(context, origin, '/tasks', { title: 'Prepare itinerary' })) as { ref: string };
-    const t2 = (await post(context, origin, '/tasks', { title: 'Pack adapter' })) as { ref: string };
+    const t1 = (await post(context, origin, '/tasks', { title: 'Prepare itinerary' })) as {
+      ref: string;
+    };
+    const t2 = (await post(context, origin, '/tasks', { title: 'Pack adapter' })) as {
+      ref: string;
+    };
     expect(t1.ref).toBe('T-01');
     expect(t2.ref).toBe('T-02');
 
@@ -229,10 +258,12 @@ test.describe('Description [[ wikilinks with Notes & Tasks', () => {
     await dialog.getByTestId('task-dialog-title').focus();
     await dialog.getByTestId('task-dialog-title').blur();
 
-    await expect.poll(async () => {
-      const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
-      return ((await res.json()) as { description: string }).description;
-    }).toBe('Tag #travel and @dana. See [[T-02]] and [[Lisbon|Portugal]] done.');
+    await expect
+      .poll(async () => {
+        const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
+        return ((await res.json()) as { description: string }).description;
+      })
+      .toBe('Tag #travel and @dana. See [[T-02]] and [[Lisbon|Portugal]] done.');
 
     // Both rendered wikilinks are clickable links: clicking T-02 opens T-02 in-place.
     const taskLink = editor.getByRole('link', { name: 'T-02' });
@@ -248,7 +279,9 @@ test.describe('Description [[ wikilinks with Notes & Tasks', () => {
     // and click the Note wikilink to open Lisbon.md in Notes.
     await dialog.getByTestId('task-dialog-next').click();
     await expect(page).toHaveURL(/\/tasks\/T-01$/);
-    const noteLinkAgain = dialog.getByRole('textbox', { name: 'Description' }).getByRole('link', { name: 'Portugal' });
+    const noteLinkAgain = dialog
+      .getByRole('textbox', { name: 'Description' })
+      .getByRole('link', { name: 'Portugal' });
     await expect(noteLinkAgain).toBeVisible();
     await noteLinkAgain.click();
     await expect(page).toHaveURL(/\/notes\//);
@@ -263,7 +296,11 @@ test.describe('Description [[ wikilinks with Notes & Tasks', () => {
   });
 });
 
-test('Phone viewport (<768px) shows List view only and opens Task dialog full screen', async ({ page, context, origin }) => {
+test('Phone viewport (<768px) shows List view only and opens Task dialog full screen', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await post(context, origin, '/auth/setup', admin);
   await post(context, origin, '/tasks', { title: 'Mobile checklist item' });
@@ -297,11 +334,15 @@ test('Phone viewport (<768px) shows List view only and opens Task dialog full sc
 
   const tasksRes = await context.request.get(origin + '/api/v1/tasks?view=board');
   await expect(tasksRes).toBeOK();
-  const list = (await tasksRes.json() as { items: { ref: string }[] }).items;
+  const list = ((await tasksRes.json()) as { items: { ref: string }[] }).items;
   expect(list.map((t) => t.ref)).toEqual(['T-01']);
 });
 
-test('Subtask deep link followed immediately by Esc stays open on parent, and 412 conflict warns instead of overwriting', async ({ page, context, origin }) => {
+test('Subtask deep link followed immediately by Esc stays open on parent, and 412 conflict warns instead of overwriting', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
@@ -318,7 +359,9 @@ test('Subtask deep link followed immediately by Esc stays open on parent, and 41
   await page.goto(`/tasks/${sub.ref}`);
   const dialog = page.getByTestId('task-dialog');
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByTestId('task-dialog-parent-crumb')).toHaveText(`${parent.ref} Parent project`);
+  await expect(dialog.getByTestId('task-dialog-parent-crumb')).toHaveText(
+    `${parent.ref} Parent project`,
+  );
 
   await page.keyboard.press('Escape');
   await expect(page).toHaveURL(new RegExp(`/tasks/${parent.ref}$`));
@@ -341,7 +384,11 @@ test('Subtask deep link followed immediately by Esc stays open on parent, and 41
       await route.fulfill({
         status: 412,
         contentType: 'application/problem+json',
-        body: JSON.stringify({ title: 'Precondition Failed', status: 412, detail: 'Task version mismatch' }),
+        body: JSON.stringify({
+          title: 'Precondition Failed',
+          status: 412,
+          detail: 'Task version mismatch',
+        }),
       });
       return;
     }
@@ -354,7 +401,9 @@ test('Subtask deep link followed immediately by Esc stays open on parent, and 41
 
   // Conflict banner appears, and the other device's description was NOT overwritten.
   await expect(dialog.getByTestId('task-dialog-conflict')).toBeVisible();
-  const afterConflict = await (await context.request.get(`${origin}/api/v1/tasks/${parent.ref}`)).json() as {
+  const afterConflict = (await (
+    await context.request.get(`${origin}/api/v1/tasks/${parent.ref}`)
+  ).json()) as {
     title: string;
     description: string;
   };
@@ -366,16 +415,23 @@ test('Subtask deep link followed immediately by Esc stays open on parent, and 41
   await dialog.getByTestId('task-dialog-reload').click();
   await expect(dialog.getByTestId('task-dialog-conflict')).toHaveCount(0);
   await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Parent project');
-  await expect(dialog.getByRole('textbox', { name: 'Description' })).toContainText('Edited on another device');
+  await expect(dialog.getByRole('textbox', { name: 'Description' })).toContainText(
+    'Edited on another device',
+  );
 });
 
-test('Multi-selection (click, Cmd/Ctrl-click, Shift-click) and bulk bar Move, Priority, and Due date with Undo', async ({ page, context, origin }) => {
+test('Multi-selection (click, Cmd/Ctrl-click, Shift-click) and bulk bar Move, Priority, and Due date with Undo', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
   await expect(colsRes).toBeOK();
-  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
 
   // Create 3 tasks in Inbox (newest created lands at top: T-03, T-02, T-01).
@@ -430,14 +486,22 @@ test('Multi-selection (click, Cmd/Ctrl-click, Shift-click) and bulk bar Move, Pr
 
   // Bulk Due date -> custom date 2027-01-15 via shared DatePicker on T-03 and T-01.
   await pickDate(bulkBar.getByTestId('tasks-bulk-due'), '2027-01-15');
-  await expect.poll(async () => {
-    const [r1, r2, r3] = await Promise.all([
-      context.request.get(`${origin}/api/v1/tasks/T-01`).then((r) => r.json() as Promise<{ due_date?: string }>),
-      context.request.get(`${origin}/api/v1/tasks/T-02`).then((r) => r.json() as Promise<{ due_date?: string }>),
-      context.request.get(`${origin}/api/v1/tasks/T-03`).then((r) => r.json() as Promise<{ due_date?: string }>),
-    ]);
-    return `${r1.due_date ?? ''}|${r2.due_date ?? ''}|${r3.due_date ?? ''}`;
-  }).toBe('2027-01-15||2027-01-15');
+  await expect
+    .poll(async () => {
+      const [r1, r2, r3] = await Promise.all([
+        context.request
+          .get(`${origin}/api/v1/tasks/T-01`)
+          .then((r) => r.json() as Promise<{ due_date?: string }>),
+        context.request
+          .get(`${origin}/api/v1/tasks/T-02`)
+          .then((r) => r.json() as Promise<{ due_date?: string }>),
+        context.request
+          .get(`${origin}/api/v1/tasks/T-03`)
+          .then((r) => r.json() as Promise<{ due_date?: string }>),
+      ]);
+      return `${r1.due_date ?? ''}|${r2.due_date ?? ''}|${r3.due_date ?? ''}`;
+    })
+    .toBe('2027-01-15||2027-01-15');
 
   // Bulk Move -> To Do on T-03 and T-01, with Undo toast restoring them to Inbox.
   await bulkBar.getByTestId('tasks-bulk-move').click();
@@ -467,13 +531,18 @@ test('Multi-selection (click, Cmd/Ctrl-click, Shift-click) and bulk bar Move, Pr
   await expect(page.getByTestId('tasks-bulk-bar')).toContainText('2 selected');
 });
 
-test('Right-click context menu on Cards (single & multi-selection) and shared Task dialog menu', async ({ page, context, origin }) => {
+test('Right-click context menu on Cards (single & multi-selection) and shared Task dialog menu', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
   await expect(colsRes).toBeOK();
-  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
 
   await post(context, origin, '/tasks', { title: 'Context Alpha', column_id: inboxCol.id });
@@ -541,17 +610,25 @@ test('Right-click context menu on Cards (single & multi-selection) and shared Ta
 
   // Right-click Move to Trash moves T-02 to Trash.
   await card2.click({ button: 'right' });
-  await page.getByRole('menu', { name: 'Actions for T-02' }).getByRole('menuitem', { name: 'Move to Trash' }).click();
+  await page
+    .getByRole('menu', { name: 'Actions for T-02' })
+    .getByRole('menuitem', { name: 'Move to Trash' })
+    .click();
   await expect(page.getByTestId('task-card-T-02')).toHaveCount(0);
 });
 
-test('Page-load keyboard navigation across Columns, x check-off keeping selection, and customizable Tasks shortcuts', async ({ page, context, origin }) => {
+test('Page-load keyboard navigation across Columns, x check-off keeping selection, and customizable Tasks shortcuts', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
   await expect(colsRes).toBeOK();
-  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
   const doingCol = cols.find((c) => c.name === 'In Progress')!;
 
@@ -622,7 +699,11 @@ test('Page-load keyboard navigation across Columns, x check-off keeping selectio
   await expect(page.getByTestId('tasks-column-done').getByTestId('task-card-T-02')).toBeVisible();
 });
 
-test('Single Escape inside task-dialog-description closes dialog (stepping Subtask to parent first) and returns focus to Card or Workbench row', async ({ page, context, origin }) => {
+test('Single Escape inside task-dialog-description closes dialog (stepping Subtask to parent first) and returns focus to Card or Workbench row', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
@@ -659,11 +740,13 @@ test('Single Escape inside task-dialog-description closes dialog (stepping Subta
   await expect(parentCard).toHaveAttribute('data-selected', 'true');
 
   // Verify the typed description flushed cleanly on close.
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/${parent.ref}`);
-    const body = (await res.json()) as { description: string };
-    return body.description;
-  }).toContain('extra desc');
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/${parent.ref}`);
+      const body = (await res.json()) as { description: string };
+      return body.description;
+    })
+    .toContain('extra desc');
 
   // 2. Open Subtask from parent dialog, type in Subtask description -> 1st Escape steps back to parent, 2nd closes and returns focus to parent Card.
   await page.keyboard.press('Enter');
@@ -724,13 +807,18 @@ test('Single Escape inside task-dialog-description closes dialog (stepping Subta
   await expect(wbRow).toBeFocused();
 });
 
-test('Task dialog keeps Task intact on Enter in title followed by Backspace, while # and Delete still move it to Trash', async ({ page, context, origin }) => {
+test('Task dialog keeps Task intact on Enter in title followed by Backspace, while # and Delete still move it to Trash', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
   const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
   await expect(colsRes).toBeOK();
-  const cols = (await colsRes.json() as { items: { id: string; name: string; role?: string }[] }).items;
+  const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] })
+    .items;
   const inboxCol = cols.find((c) => c.role === 'inbox')!;
 
   const task = (await post(context, origin, '/tasks', {
@@ -757,7 +845,9 @@ test('Task dialog keeps Task intact on Enter in title followed by Backspace, whi
   await page.keyboard.press('Backspace');
   await expect(dialog).toBeVisible();
   await expect(titleInput).toHaveValue('Updated title before Backspace');
-  await expect(page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: /Trash/ })).toHaveCount(0);
+  await expect(
+    page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: /Trash/ }),
+  ).toHaveCount(0);
 
   // Verify backend still has the Task active (not deleted).
   const checkRes = await context.request.get(`${origin}/api/v1/tasks/${task.ref}`);
@@ -770,7 +860,9 @@ test('Task dialog keeps Task intact on Enter in title followed by Backspace, whi
   await page.keyboard.press('Delete');
   await expect(dialog).toBeHidden();
   await expect(card).toHaveCount(0);
-  const deleteToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: /Moved .* to Trash/ });
+  const deleteToast = page
+    .locator('[data-testid="toast"]:not([data-ending-style])')
+    .filter({ hasText: /Moved .* to Trash/ });
   await expect(deleteToast).toBeVisible();
   await deleteToast.getByRole('button', { name: 'Undo' }).click();
   await expect(card).toBeVisible();
@@ -784,7 +876,11 @@ test('Task dialog keeps Task intact on Enter in title followed by Backspace, whi
   await expect(card).toHaveCount(0);
 });
 
-test('Task dialog and New task dialog expose shared Styled Markdown formatting bar with full toolset minus Attach and @ item link', async ({ page, context, origin }) => {
+test('Task dialog and New task dialog expose shared Styled Markdown formatting bar with full toolset minus Attach and @ item link', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
@@ -821,7 +917,10 @@ test('Task dialog and New task dialog expose shared Styled Markdown formatting b
   const styleMenu = page.getByRole('menu', { name: 'Text style' });
   await expect(styleMenu).toBeVisible();
   await page.keyboard.press('x');
-  await expect(dialog.getByTestId(`task-check-${task.ref}`)).not.toHaveAttribute('data-done', 'true');
+  await expect(dialog.getByTestId(`task-check-${task.ref}`)).not.toHaveAttribute(
+    'data-done',
+    'true',
+  );
   await page.keyboard.press('Escape');
   await expect(styleMenu).toHaveCount(0);
   await expect(dialog).toBeVisible();
@@ -872,19 +971,27 @@ test('Task dialog and New task dialog expose shared Styled Markdown formatting b
   await dialog.getByTestId('task-dialog-title').focus();
   await dialog.getByTestId('task-dialog-title').blur();
 
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/${task.ref}`);
-    return ((await res.json()) as { description: string }).description;
-  }).toContain('## Plan');
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/${task.ref}`);
+      return ((await res.json()) as { description: string }).description;
+    })
+    .toContain('## Plan');
 
-  const saved = (await (await context.request.get(`${origin}/api/v1/tasks/${task.ref}`)).json()) as { description: string };
+  const saved = (await (
+    await context.request.get(`${origin}/api/v1/tasks/${task.ref}`)
+  ).json()) as { description: string };
   expect(saved.description).toContain('- [ ] Ship **toolbar**🚀');
   expect(saved.description).toContain('| Column A | Column B |');
   expect(saved.description).toContain('---');
   await expect(dialog.locator('[data-testid="task-dialog-description"] table')).toBeVisible();
 });
 
-test('Task dialog formatting bar adapts to compact Insert menu on phone look and renders cleanly on desktop', async ({ page, context, origin }) => {
+test('Task dialog formatting bar adapts to compact Insert menu on phone look and renders cleanly on desktop', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
   const task = (await post(context, origin, '/tasks', {
@@ -954,10 +1061,12 @@ test('Task dialog formatting bar adapts to compact Insert menu on phone look and
 
   await dialog.getByTestId('task-dialog-title').focus();
   await dialog.getByTestId('task-dialog-title').blur();
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/${task.ref}`);
-    return ((await res.json()) as { description: string }).description;
-  }).toContain('---');
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/${task.ref}`);
+      return ((await res.json()) as { description: string }).description;
+    })
+    .toContain('---');
 
   // Verify New task dialog (NewTaskDialogBody) also renders the shared formatting bar and saves formatted drafts.
   await dialog.getByTestId('task-dialog-close').click();
@@ -979,11 +1088,12 @@ test('Task dialog formatting bar adapts to compact Insert menu on phone look and
   await dialog.getByTestId('task-dialog-save').click();
   await expect(dialog).toBeHidden();
 
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
-    if (!res.ok()) return '';
-    const body = (await res.json()) as { title: string; description: string };
-    return `${body.title}|${body.description}`;
-  }).toBe('Draft formatted task|*Draft note*');
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
+      if (!res.ok()) return '';
+      const body = (await res.json()) as { title: string; description: string };
+      return `${body.title}|${body.description}`;
+    })
+    .toBe('Draft formatted task|*Draft note*');
 });
-

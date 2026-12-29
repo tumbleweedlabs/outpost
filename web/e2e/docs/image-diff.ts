@@ -92,7 +92,9 @@ export interface ImageDiffOptions {
  * small real UI edits such as version bumps, badge count changes, copy edits,
  * or subtle palette tweaks on 2880x1800 screenshots.
  */
-export const DEFAULT_IMAGE_DIFF_OPTIONS: Required<Pick<ImageDiffOptions, 'threshold' | 'maxDiffPixels'>> = {
+export const DEFAULT_IMAGE_DIFF_OPTIONS: Required<
+  Pick<ImageDiffOptions, 'threshold' | 'maxDiffPixels'>
+> = {
   threshold: 0.08,
   maxDiffPixels: 150,
 };
@@ -133,7 +135,9 @@ export function comparePNGs(
   const diff = pngComparator(next, existing, {
     threshold: options.threshold ?? DEFAULT_IMAGE_DIFF_OPTIONS.threshold,
     maxDiffPixels: options.maxDiffPixels ?? DEFAULT_IMAGE_DIFF_OPTIONS.maxDiffPixels,
-    ...(options.maxDiffPixelRatio !== undefined ? { maxDiffPixelRatio: options.maxDiffPixelRatio } : {}),
+    ...(options.maxDiffPixelRatio !== undefined
+      ? { maxDiffPixelRatio: options.maxDiffPixelRatio }
+      : {}),
   });
   if (diff === null) {
     return { changed: false, reason: 'identical' };
@@ -166,7 +170,10 @@ async function writeFileAtomic(
 ): Promise<void> {
   const dir = dirname(filePath);
   await mkdir(dir, { recursive: true });
-  const tempPath = join(dir, `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.png`);
+  const tempPath = join(
+    dir,
+    `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.png`,
+  );
   try {
     await writeFile(tempPath, content);
     if (optimizeFile) {
@@ -216,7 +223,10 @@ export interface ShotWriteResult extends WriteImageResult {
   destination: ShotDestination;
 }
 
-export function formatShotSummary(results: readonly ShotWriteResult[], skippedWikiCount: number): string {
+export function formatShotSummary(
+  results: readonly ShotWriteResult[],
+  skippedWikiCount: number,
+): string {
   const created = results.filter((r) => r.status === 'created');
   const updated = results.filter((r) => r.status === 'updated');
   const unchanged = results.filter((r) => r.status === 'unchanged');
@@ -247,6 +257,8 @@ export function formatShotSummary(results: readonly ShotWriteResult[], skippedWi
     lines.push(`Skipped (${skippedWikiCount} wiki shots: WIKI_DIR not set)`);
   }
   const changedCount = created.length + updated.length;
-  lines.push(`Totals: ${changedCount} changed, ${unchanged.length} unchanged (${created.length} created, ${updated.length} updated)`);
+  lines.push(
+    `Totals: ${changedCount} changed, ${unchanged.length} unchanged (${created.length} created, ${updated.length} updated)`,
+  );
   return lines.join('\n');
 }

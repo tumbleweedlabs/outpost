@@ -25,7 +25,7 @@ export const contactNameFieldKeys = [
   'department',
 ] as const;
 
-export type ContactNameField = typeof contactNameFieldKeys[number];
+export type ContactNameField = (typeof contactNameFieldKeys)[number];
 
 const addressFieldKeys = [
   'street',
@@ -121,13 +121,25 @@ export function ensureBlankGrowingRows(
   picked: Set<number>,
 ): ContactDraftRow[] {
   let out = rows.map((row) =>
-    (contactGrowingKinds as readonly string[]).includes(row.kind) && isBlankGrowingRow(row) && !picked.has(row.key)
+    (contactGrowingKinds as readonly string[]).includes(row.kind) &&
+    isBlankGrowingRow(row) &&
+    !picked.has(row.key)
       ? { ...row, label: nextLabelForKind(row.kind, rows) }
       : row,
   );
   for (const kind of contactGrowingKinds) {
     if (!out.some((row) => row.kind === kind && isBlankGrowingRow(row))) {
-      out = [...out, { kind, line: -1, label: nextLabelForKind(kind, out), value: '', key: allocKey(), removed: false }];
+      out = [
+        ...out,
+        {
+          kind,
+          line: -1,
+          label: nextLabelForKind(kind, out),
+          value: '',
+          key: allocKey(),
+          removed: false,
+        },
+      ];
     }
   }
   return out;
@@ -143,13 +155,23 @@ export function createContactDraftFields(
   const names = Object.fromEntries(
     contactNameFieldKeys.map((field) => [
       field,
-      card?.[field] ?? (field === 'first_name' || field === 'last_name' ? initial?.[field] ?? '' : ''),
+      card?.[field] ??
+        (field === 'first_name' || field === 'last_name' ? (initial?.[field] ?? '') : ''),
     ]),
   ) as Record<ContactNameField, string>;
   const initialRows: ContactDraftRow[] = [
     ...(card?.details ?? []).map((detail) => ({ ...detail, key: allocKey(), removed: false })),
     ...(!card && initial?.email
-      ? [{ kind: 'EMAIL' as const, line: -1, label: defaultLabels.EMAIL ?? '', value: initial.email, key: allocKey(), removed: false }]
+      ? [
+          {
+            kind: 'EMAIL' as const,
+            line: -1,
+            label: defaultLabels.EMAIL ?? '',
+            value: initial.email,
+            key: allocKey(),
+            removed: false,
+          },
+        ]
       : []),
   ];
   const rows = ensureBlankGrowingRows(initialRows, allocKey, picked);
@@ -202,7 +224,13 @@ export interface ContactDraftValidationError {
   field: 'first_name' | number;
 }
 
-const personalNameKeys = ['name_prefix', 'first_name', 'middle_name', 'last_name', 'name_suffix'] as const;
+const personalNameKeys = [
+  'name_prefix',
+  'first_name',
+  'middle_name',
+  'last_name',
+  'name_suffix',
+] as const;
 
 export interface ContactDateValidationOptions {
   /** Rejects yearless `--MMDD` dates (matches Go `extendedDate`: vCard 3.0, `X-ANNIVERSARY`, `X-ABDATE`). */
@@ -272,13 +300,18 @@ export function validateContactDraft(
   );
 
   if (!hasPersonalName && !hasOrg && !hasNickname) {
-    const originalHadPersonalName = Boolean(original && personalNameKeys.some((key) => (original[key] ?? '').trim() !== ''));
+    const originalHadPersonalName = Boolean(
+      original && personalNameKeys.some((key) => (original[key] ?? '').trim() !== ''),
+    );
     const originalHadOrg = Boolean(original?.organization?.trim());
     const originalHadNickname = Boolean(
       original?.details?.some((detail) => detail.kind === 'NICKNAME' && detail.value.trim() !== ''),
     );
     const preservesImportedDisplayName = Boolean(
-      original?.display_name?.trim() && !originalHadPersonalName && !originalHadOrg && !originalHadNickname,
+      original?.display_name?.trim() &&
+      !originalHadPersonalName &&
+      !originalHadOrg &&
+      !originalHadNickname,
     );
     if (!preservesImportedDisplayName) {
       return { message: 'Enter a name, nickname, or organization.', field: 'first_name' };
@@ -352,29 +385,33 @@ interface ContactDraftState {
 
 export const useContactDraft = create<ContactDraftState>((set) => ({
   session: null,
-  setSession: (session) => set({
-    session: {
-      ...session,
-      dirty: isContactDraftDirty(session.original, session.fields),
-    },
-  }),
-  updateFields: (userID, fields) => set((state) => {
-    if (!state.session || state.session.userID !== userID) return state;
-    return {
+  setSession: (session) =>
+    set({
       session: {
-        ...state.session,
-        fields,
-        dirty: isContactDraftDirty(state.session.original, fields),
+        ...session,
+        dirty: isContactDraftDirty(session.original, session.fields),
       },
-    };
-  }),
-  clear: (userID) => set((state) => {
-    if (!state.session) return state;
-    if (userID !== undefined && state.session.userID !== userID) return state;
-    return { session: null };
-  }),
-  clearIfClean: (userID) => set((state) => {
-    if (!state.session || state.session.userID !== userID || state.session.dirty) return state;
-    return { session: null };
-  }),
+    }),
+  updateFields: (userID, fields) =>
+    set((state) => {
+      if (!state.session || state.session.userID !== userID) return state;
+      return {
+        session: {
+          ...state.session,
+          fields,
+          dirty: isContactDraftDirty(state.session.original, fields),
+        },
+      };
+    }),
+  clear: (userID) =>
+    set((state) => {
+      if (!state.session) return state;
+      if (userID !== undefined && state.session.userID !== userID) return state;
+      return { session: null };
+    }),
+  clearIfClean: (userID) =>
+    set((state) => {
+      if (!state.session || state.session.userID !== userID || state.session.dirty) return state;
+      return { session: null };
+    }),
 }));

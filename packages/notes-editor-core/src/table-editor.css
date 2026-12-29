@@ -112,7 +112,8 @@
       color: var(--text-primary);
     }
 
-    .outpost-cm-styled .cm-table-control-button[aria-pressed="true"]:not([aria-disabled="true"]):hover {
+    .outpost-cm-styled
+      .cm-table-control-button[aria-pressed="true"]:not([aria-disabled="true"]):hover {
       background: var(--selection-bg);
       color: var(--accent-text);
     }
@@ -227,21 +228,36 @@
     cursor: default;
   }
 
-  .outpost-cm-styled .cm-table-editor[data-active="true"] .cm-table-editor-table thead th[data-active-col="true"] {
+  .outpost-cm-styled
+    .cm-table-editor[data-active="true"]
+    .cm-table-editor-table
+    thead
+    th[data-active-col="true"] {
     box-shadow: inset 0 -2px 0 var(--accent-text);
   }
 
-  .outpost-cm-styled .cm-table-editor[data-active="true"] .cm-table-editor-table tbody tr[data-active-row="true"] > td {
+  .outpost-cm-styled
+    .cm-table-editor[data-active="true"]
+    .cm-table-editor-table
+    tbody
+    tr[data-active-row="true"]
+    > td {
     background: color-mix(in oklab, var(--selection-bg) 35%, transparent);
   }
 
   @media (hover: hover) {
-    .outpost-cm-styled .cm-table-editor[data-readonly="false"] .cm-table-editor-table tbody td:hover {
+    .outpost-cm-styled
+      .cm-table-editor[data-readonly="false"]
+      .cm-table-editor-table
+      tbody
+      td:hover {
       background: var(--bg-hover);
     }
   }
 
-  .outpost-cm-styled .cm-table-editor-table :is(th, td):has(> .cm-table-cell-editor:is(:focus, [data-editing="true"])) {
+  .outpost-cm-styled
+    .cm-table-editor-table
+    :is(th, td):has(> .cm-table-cell-editor:is(:focus, [data-editing="true"])) {
     background: var(--selection-bg);
     box-shadow: inset 0 0 0 2px var(--accent-text);
   }
@@ -296,7 +312,10 @@
 
     .outpost-cm-styled .cm-table-control-button,
     .outpost-cm-styled .cm-table-editor-table :is(th, td) {
-      transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+      transition:
+        background-color 110ms ease,
+        color 110ms ease,
+        border-color 110ms ease;
     }
   }
 
@@ -351,7 +370,9 @@
       border-color: CanvasText;
     }
 
-    .outpost-cm-styled .cm-table-editor-table :is(th, td):has(> .cm-table-cell-editor:is(:focus, [data-editing="true"])) {
+    .outpost-cm-styled
+      .cm-table-editor-table
+      :is(th, td):has(> .cm-table-cell-editor:is(:focus, [data-editing="true"])) {
       box-shadow: none;
       outline: 2px solid Highlight;
       outline-offset: -2px;

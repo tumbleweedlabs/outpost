@@ -1,7 +1,16 @@
 import { create } from 'zustand';
 import { isPhoneViewport } from '../../lib/phone';
 import { holdDraftKeeperDiscard, markDraftKeeperDiscarded } from './autosave';
-import { fieldsFromDraft, getDraft, type ComposeAttachment, type ComposeInlineImage, type DraftRef, type MailDraft, type MailDraftCalendarInvite, type MailFollowUpSpec } from './drafts';
+import {
+  fieldsFromDraft,
+  getDraft,
+  type ComposeAttachment,
+  type ComposeInlineImage,
+  type DraftRef,
+  type MailDraft,
+  type MailDraftCalendarInvite,
+  type MailFollowUpSpec,
+} from './drafts';
 import { clearAllSessionDismissals, clearSessionDismissals } from './send-check-dismissals';
 
 export type ComposeView = 'docked' | 'minimized' | 'expanded';
@@ -242,9 +251,24 @@ export const useCompose = create<ComposeState>((set, get) => ({
   },
   undock: (threadID) => {
     const { session, capture, view } = get();
-    if (!session || session.placement !== 'docked' || view !== 'docked' || !threadID || session.seed.reply?.threadID !== threadID) return;
+    if (
+      !session ||
+      session.placement !== 'docked' ||
+      view !== 'docked' ||
+      !threadID ||
+      session.seed.reply?.threadID !== threadID
+    )
+      return;
     if (!hasInlineHost(threadID)) return;
-    set({ session: { key: session.key, seed: capture?.() ?? session.seed, placement: 'inline', movedFromInline: false }, capture: null });
+    set({
+      session: {
+        key: session.key,
+        seed: capture?.() ?? session.seed,
+        placement: 'inline',
+        movedFromInline: false,
+      },
+      capture: null,
+    });
   },
   setActiveDraftID: (key, draftID) => {
     const state = get();
@@ -282,7 +306,15 @@ export const useCompose = create<ComposeState>((set, get) => ({
   close: (key) => {
     if (get().session?.key === key) {
       clearSessionDismissals(key);
-      set({ session: null, view: 'docked', expandedHeight: null, activeDraftID: null, hasDraft: false, hasUnsavedChanges: false, flush: null });
+      set({
+        session: null,
+        view: 'docked',
+        expandedHeight: null,
+        activeDraftID: null,
+        hasDraft: false,
+        hasUnsavedChanges: false,
+        flush: null,
+      });
     }
   },
   reset: () => {
@@ -338,8 +370,12 @@ export async function openDraft(id: string) {
 
 // A popped-out window tells the tab that opened it when it sends, so the
 // send toast shows where the user is.
-const sentChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('outpost-compose-sent');
-const discardedChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('outpost-compose-discarded');
+const sentChannel =
+  typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('outpost-compose-sent');
+const discardedChannel =
+  typeof BroadcastChannel === 'undefined'
+    ? null
+    : new BroadcastChannel('outpost-compose-discarded');
 
 // beginDiscardOpenDrafts pauses autosave and suppresses 404 conflicts on the
 // open compose session while a bulk-discard or Empty Drafts request targeting
@@ -363,7 +399,8 @@ export function beginDiscardOpenDrafts(targets: {
     (openDraftID !== null || openMessageID !== null) &&
     (!targets.accountID || openAccountID === targets.accountID);
   const matchedDraft = openDraftID !== null && Boolean(targets.draftIDs?.includes(openDraftID));
-  const matchedMessage = openMessageID !== null && Boolean(targets.messageIDs?.includes(openMessageID));
+  const matchedMessage =
+    openMessageID !== null && Boolean(targets.messageIDs?.includes(openMessageID));
   if (!matchedAll && !matchedDraft && !matchedMessage) return () => undefined;
   return holdDraftKeeperDiscard(session.key);
 }
@@ -377,13 +414,19 @@ export function closeDiscardedCompose(targets: DiscardedDraftTargets) {
   });
 }
 
-export function subscribeDiscardedDrafts(listener: (targets: DiscardedDraftTargets) => void): () => void {
+export function subscribeDiscardedDrafts(
+  listener: (targets: DiscardedDraftTargets) => void,
+): () => void {
   if (!discardedChannel) return () => undefined;
   const onMessage = (event: MessageEvent<unknown>) => {
     if (!event.data || typeof event.data !== 'object') return;
     const data = event.data as { draftIDs?: unknown; messageIDs?: unknown };
-    const draftIDs = Array.isArray(data.draftIDs) ? data.draftIDs.filter((v): v is string => typeof v === 'string') : [];
-    const messageIDs = Array.isArray(data.messageIDs) ? data.messageIDs.filter((v): v is string => typeof v === 'string') : [];
+    const draftIDs = Array.isArray(data.draftIDs)
+      ? data.draftIDs.filter((v): v is string => typeof v === 'string')
+      : [];
+    const messageIDs = Array.isArray(data.messageIDs)
+      ? data.messageIDs.filter((v): v is string => typeof v === 'string')
+      : [];
     if (draftIDs.length > 0 || messageIDs.length > 0) listener({ draftIDs, messageIDs });
   };
   discardedChannel.addEventListener('message', onMessage);
@@ -393,8 +436,12 @@ export function subscribeDiscardedDrafts(listener: (targets: DiscardedDraftTarge
 discardedChannel?.addEventListener('message', (event: MessageEvent<unknown>) => {
   if (!event.data || typeof event.data !== 'object') return;
   const data = event.data as { draftIDs?: unknown; messageIDs?: unknown };
-  const draftIDs = Array.isArray(data.draftIDs) ? data.draftIDs.filter((v): v is string => typeof v === 'string') : [];
-  const messageIDs = Array.isArray(data.messageIDs) ? data.messageIDs.filter((v): v is string => typeof v === 'string') : [];
+  const draftIDs = Array.isArray(data.draftIDs)
+    ? data.draftIDs.filter((v): v is string => typeof v === 'string')
+    : [];
+  const messageIDs = Array.isArray(data.messageIDs)
+    ? data.messageIDs.filter((v): v is string => typeof v === 'string')
+    : [];
   if (draftIDs.length > 0 || messageIDs.length > 0) {
     useCompose.getState().discardOpenDrafts({ draftIDs, messageIDs });
   }
@@ -415,6 +462,10 @@ sentChannel?.addEventListener('message', (event: MessageEvent<unknown>) => {
     'deliverAt' in event.data &&
     typeof event.data.deliverAt === 'string'
   ) {
-    useCompose.getState().setSending({ kind: 'scheduled', outboxID: event.data.outboxID, deliverAt: event.data.deliverAt });
+    useCompose.getState().setSending({
+      kind: 'scheduled',
+      outboxID: event.data.outboxID,
+      deliverAt: event.data.deliverAt,
+    });
   }
 });

@@ -1,5 +1,18 @@
 import type { Page } from '@playwright/test';
-import { addRecipient, admin, connectLocalBridgeMailAccount, connectSendingAccount, expect, hoursAgo, pickDate, pickTime, post, setPreferences, test, type FakeMailServer } from './instance';
+import {
+  addRecipient,
+  admin,
+  connectLocalBridgeMailAccount,
+  connectSendingAccount,
+  expect,
+  hoursAgo,
+  pickDate,
+  pickTime,
+  post,
+  setPreferences,
+  test,
+  type FakeMailServer,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -31,7 +44,10 @@ test('E then Z puts the message back in the Inbox, unread and open; Ctrl+Z and t
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
   await seed(fakeMail, subjects);
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
 
@@ -56,7 +72,7 @@ test('E then Z puts the message back in the Inbox, unread and open; Ctrl+Z and t
   await expect(archivedToast).toHaveCSS('opacity', '1');
   const viewport = page.viewportSize()!;
   const notice = (await archivedToast.boundingBox())!;
-  expect(Math.abs((notice.x + notice.width / 2) - viewport.width / 2)).toBeLessThanOrEqual(2);
+  expect(Math.abs(notice.x + notice.width / 2 - viewport.width / 2)).toBeLessThanOrEqual(2);
   expect(notice.y + notice.height).toBeLessThanOrEqual(viewport.height);
   expect(viewport.height - (notice.y + notice.height)).toBeLessThanOrEqual(32);
 
@@ -82,15 +98,23 @@ test('E then Z puts the message back in the Inbox, unread and open; Ctrl+Z and t
 
   // The Undo button undoes a snooze of the middle message: it is back, and
   // nothing is snoozed.
-  const unified = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  const unified = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Unified views' });
   await row('Beech notes').click();
   await expect(openRow).toContainText('Beech notes');
   await page.keyboard.press('b');
-  await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: /^Tomorrow/ }).click();
+  await page
+    .getByRole('menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: /^Tomorrow/ })
+    .click();
   await expect(row('Beech notes')).toHaveCount(0);
   const snoozedToast = toast(/Snoozed 1 message until/);
   await expect(snoozedToast).toBeVisible();
-  await expect(unified.getByRole('button', { name: /^Snoozed/ })).toHaveAccessibleName(/^Snoozed\s*1$/);
+  await expect(unified.getByRole('button', { name: /^Snoozed/ })).toHaveAccessibleName(
+    /^Snoozed\s*1$/,
+  );
   await snoozedToast.getByRole('button', { name: 'Undo' }).click();
   await expect(openRow).toContainText('Beech notes');
   await expect(rows).toHaveCount(3);
@@ -99,7 +123,9 @@ test('E then Z puts the message back in the Inbox, unread and open; Ctrl+Z and t
   await expect(rows.nth(1)).toContainText('Beech notes');
 
   // Nothing is left in Archive or Trash.
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
   await accountNav.getByRole('button', { name: /^Archive\b/ }).click();
   await expect(rows).toHaveCount(0);
   await accountNav.getByRole('button', { name: /^Trash\b/ }).click();
@@ -113,7 +139,10 @@ test('undoing a bulk archive in All Inboxes puts each message back in its own ac
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
   const work = { username: 'work@example.test', password: 'work-secret-pw' };
   await fakeMail.addAccount(work.username, work.password);
   await fakeMail.createMailbox('Archive', { username: work.username, specialUse: ['\\Archive'] });
@@ -130,7 +159,9 @@ test('undoing a bulk archive in All Inboxes puts each message back in its own ac
   await page.goto('/mail');
   const listPane = page.getByTestId('mail-list-pane');
   const rows = listPane.locator('.mail-message-row');
-  const unified = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  const unified = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Unified views' });
   await unified.getByRole('button', { name: /^All Inboxes\b/ }).click();
   await expect(rows).toHaveCount(6);
 
@@ -149,15 +180,21 @@ test('undoing a bulk archive in All Inboxes puts each message back in its own ac
   for (const row of await rows.all()) await expect(row).toHaveAttribute('data-unread', 'true');
 
   // Each account's Inbox has its own three again, and Archive is empty.
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
   const personal = accountNav.locator('.mail-account-group', { hasText: 'Personal' });
   const workNav = accountNav.locator('.mail-account-group', { hasText: 'Work' });
-  for (const [nav, mine] of [[personal, subjects], [workNav, ['Dogwood estimate', 'Elm schedule', 'Fir budget']]] as const) {
+  for (const [nav, mine] of [
+    [personal, subjects],
+    [workNav, ['Dogwood estimate', 'Elm schedule', 'Fir budget']],
+  ] as const) {
     const toggle = nav.locator('> .mail-account-toggle[aria-expanded="false"]');
     if ((await toggle.count()) > 0) await toggle.click();
     await nav.getByRole('button', { name: /^Inbox\b/ }).click();
     await expect(rows).toHaveCount(3);
-    for (const subject of mine) await expect(listPane.locator('.mail-message-row', { hasText: subject })).toBeVisible();
+    for (const subject of mine)
+      await expect(listPane.locator('.mail-message-row', { hasText: subject })).toBeVisible();
     await nav.getByRole('button', { name: /^Archive\b/ }).click();
     await expect(rows).toHaveCount(0);
   }
@@ -188,7 +225,9 @@ test('Undo Send on a Mail-first meeting invite restores invite fields with zero 
   await pickDate(strip.getByTestId('compose-invite-end-date'), '2027-04-12');
   await pickTime(strip.getByTestId('compose-invite-end-time'), '11:00');
   await strip.getByLabel('Location', { exact: true }).fill('Studio B');
-  await strip.getByLabel('Video meeting link', { exact: true }).fill('https://meet.google.com/xyz-abcd-efg');
+  await strip
+    .getByLabel('Video meeting link', { exact: true })
+    .fill('https://meet.google.com/xyz-abcd-efg');
   await strip.getByRole('combobox', { name: 'Repeat', exact: true }).selectOption('daily');
 
   await sheet.getByRole('button', { name: 'Send', exact: true }).click();
@@ -202,12 +241,23 @@ test('Undo Send on a Mail-first meeting invite restores invite fields with zero 
   await expect(sheet).toBeVisible();
   await expect(strip).toBeVisible();
   await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Undoable sync');
-  await expect(strip.getByTestId('compose-invite-start-date')).toHaveAttribute('data-value', '2027-04-12');
-  await expect(strip.getByTestId('compose-invite-start-time')).toHaveAttribute('data-value', '10:00');
-  await expect(strip.getByTestId('compose-invite-end-date')).toHaveAttribute('data-value', '2027-04-12');
+  await expect(strip.getByTestId('compose-invite-start-date')).toHaveAttribute(
+    'data-value',
+    '2027-04-12',
+  );
+  await expect(strip.getByTestId('compose-invite-start-time')).toHaveAttribute(
+    'data-value',
+    '10:00',
+  );
+  await expect(strip.getByTestId('compose-invite-end-date')).toHaveAttribute(
+    'data-value',
+    '2027-04-12',
+  );
   await expect(strip.getByTestId('compose-invite-end-time')).toHaveAttribute('data-value', '11:00');
   await expect(strip.getByLabel('Location', { exact: true })).toHaveValue('Studio B');
-  await expect(strip.getByLabel('Video meeting link', { exact: true })).toHaveValue('https://meet.google.com/xyz-abcd-efg');
+  await expect(strip.getByLabel('Video meeting link', { exact: true })).toHaveValue(
+    'https://meet.google.com/xyz-abcd-efg',
+  );
   await expect(strip.getByRole('combobox', { name: 'Repeat', exact: true })).toHaveValue('daily');
 
   // Zero emails sent and zero orphan Calendar events created.
@@ -229,9 +279,14 @@ test('Undo Send on a Mail-first meeting invite restores invite fields with zero 
   await expect(sheet).toHaveCount(0);
 
   await page.reload();
-  const unified = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  const unified = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Unified views' });
   await unified.getByRole('button', { name: /^Drafts/u }).click();
-  await page.getByTestId('mail-drafts-view').getByRole('button', { name: /Undoable sync/ }).click();
+  await page
+    .getByTestId('mail-drafts-view')
+    .getByRole('button', { name: /Undoable sync/ })
+    .click();
   await expect(sheet).toBeVisible();
   await expect(sheet.getByTestId('compose-invite-strip')).toHaveCount(0);
   await expect(sheet.getByTestId('compose-invite-toggle')).toHaveAttribute('aria-pressed', 'false');
@@ -278,8 +333,8 @@ test('stacks action toasts cleanly above bottom-center Undo send on desktop and 
   const desktop = page.viewportSize()!;
   const sendBox = (await sendNotice.boundingBox())!;
   const toastBox = (await archivedToast.boundingBox())!;
-  expect(Math.abs((sendBox.x + sendBox.width / 2) - desktop.width / 2)).toBeLessThanOrEqual(2);
-  expect(Math.abs((toastBox.x + toastBox.width / 2) - desktop.width / 2)).toBeLessThanOrEqual(2);
+  expect(Math.abs(sendBox.x + sendBox.width / 2 - desktop.width / 2)).toBeLessThanOrEqual(2);
+  expect(Math.abs(toastBox.x + toastBox.width / 2 - desktop.width / 2)).toBeLessThanOrEqual(2);
   expect(toastBox.y + toastBox.height).toBeLessThanOrEqual(sendBox.y);
 
   // On phone both clear the bottom tab bar and remain centered and stacked.
@@ -288,20 +343,22 @@ test('stacks action toasts cleanly above bottom-center Undo send on desktop and 
   await page.locator('.mail-back-button').click();
   const tabBar = page.getByRole('navigation', { name: 'Workspace navigation' });
   await expect(tabBar).toBeVisible();
-  await expect.poll(async () => {
-    const [tabBox, sBox, tBox] = await Promise.all([
-      tabBar.boundingBox(),
-      sendNotice.boundingBox(),
-      archivedToast.boundingBox(),
-    ]);
-    if (!tabBox || !sBox || !tBox) return false;
-    return (
-      Math.abs((sBox.x + sBox.width / 2) - phone.width / 2) <= 2
-      && Math.abs((tBox.x + tBox.width / 2) - phone.width / 2) <= 2
-      && sBox.y + sBox.height <= tabBox.y
-      && tBox.y + tBox.height <= sBox.y
-    );
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      const [tabBox, sBox, tBox] = await Promise.all([
+        tabBar.boundingBox(),
+        sendNotice.boundingBox(),
+        archivedToast.boundingBox(),
+      ]);
+      if (!tabBox || !sBox || !tBox) return false;
+      return (
+        Math.abs(sBox.x + sBox.width / 2 - phone.width / 2) <= 2 &&
+        Math.abs(tBox.x + tBox.width / 2 - phone.width / 2) <= 2 &&
+        sBox.y + sBox.height <= tabBox.y &&
+        tBox.y + tBox.height <= sBox.y
+      );
+    })
+    .toBe(true);
 });
 
 test('names single Trash toasts with fixed-width subject ellipsis, subjectless fallback, bulk Undo, and rapid stacking', async ({
@@ -344,7 +401,10 @@ test('names single Trash toasts with fixed-width subject ellipsis, subjectless f
   const toastViewport = page.getByTestId('toast-viewport');
   await expect(rows).toHaveCount(5);
 
-  async function expectSingleLineTruncatedToast(toastLoc: ReturnType<typeof liveToast>, expectedWidth?: number) {
+  async function expectSingleLineTruncatedToast(
+    toastLoc: ReturnType<typeof liveToast>,
+    expectedWidth?: number,
+  ) {
     const [tBox, vpBox, prefixBox, subjectBox, suffixBox, undoBox] = await Promise.all([
       toastLoc.boundingBox(),
       toastViewport.boundingBox(),
@@ -355,13 +415,14 @@ test('names single Trash toasts with fixed-width subject ellipsis, subjectless f
     ]);
     if (!tBox || !vpBox || !prefixBox || !subjectBox || !suffixBox || !undoBox) return false;
     const widthMatchesViewport = Math.abs(tBox.width - vpBox.width) <= 1;
-    const widthMatchesExpected = expectedWidth === undefined || Math.abs(tBox.width - expectedWidth) <= 1;
+    const widthMatchesExpected =
+      expectedWidth === undefined || Math.abs(tBox.width - expectedWidth) <= 1;
     const suffixInsideToast = suffixBox.x + suffixBox.width <= tBox.x + tBox.width + 1;
     const undoInsideToast = undoBox.x + undoBox.width <= tBox.x + tBox.width + 1;
     const onOneLine =
-      Math.abs(prefixBox.y - suffixBox.y) <= 2
-      && Math.abs(subjectBox.y - suffixBox.y) <= 2
-      && Math.abs((prefixBox.y + prefixBox.height / 2) - (undoBox.y + undoBox.height / 2)) <= 6;
+      Math.abs(prefixBox.y - suffixBox.y) <= 2 &&
+      Math.abs(subjectBox.y - suffixBox.y) <= 2 &&
+      Math.abs(prefixBox.y + prefixBox.height / 2 - (undoBox.y + undoBox.height / 2)) <= 6;
     const truncationMetrics = await toastLoc.evaluate((el) => {
       const subj = el.querySelector('.toast-title-truncate') as HTMLElement | null;
       const affixes = Array.from(el.querySelectorAll('.toast-title-affix')) as HTMLElement[];
@@ -369,19 +430,23 @@ test('names single Trash toasts with fixed-width subject ellipsis, subjectless f
       const style = getComputedStyle(subj);
       return {
         truncated: subj.scrollWidth > subj.clientWidth,
-        ellipsis: style.textOverflow === 'ellipsis' && style.overflow === 'hidden' && style.whiteSpace === 'nowrap' && style.minWidth === '0px',
+        ellipsis:
+          style.textOverflow === 'ellipsis' &&
+          style.overflow === 'hidden' &&
+          style.whiteSpace === 'nowrap' &&
+          style.minWidth === '0px',
         affixesUnclipped: affixes.every((a) => a.scrollWidth <= a.clientWidth + 1),
       };
     });
     return Boolean(
-      widthMatchesViewport
-      && widthMatchesExpected
-      && suffixInsideToast
-      && undoInsideToast
-      && onOneLine
-      && truncationMetrics?.truncated
-      && truncationMetrics?.ellipsis
-      && truncationMetrics?.affixesUnclipped,
+      widthMatchesViewport &&
+      widthMatchesExpected &&
+      suffixInsideToast &&
+      undoInsideToast &&
+      onOneLine &&
+      truncationMetrics?.truncated &&
+      truncationMetrics?.ellipsis &&
+      truncationMetrics?.affixesUnclipped,
     );
   }
 
@@ -418,14 +483,16 @@ test('names single Trash toasts with fixed-width subject ellipsis, subjectless f
   const composeSheet = page.getByTestId('compose-sheet');
   await expect(composeSheet).toBeVisible();
   await longToast.hover();
-  await expect.poll(async () => {
-    const [ok, tBox, cBox] = await Promise.all([
-      expectSingleLineTruncatedToast(longToast),
-      longToast.boundingBox(),
-      composeSheet.boundingBox(),
-    ]);
-    return Boolean(ok && tBox && cBox && tBox.x + tBox.width <= cBox.x + 1);
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      const [ok, tBox, cBox] = await Promise.all([
+        expectSingleLineTruncatedToast(longToast),
+        longToast.boundingBox(),
+        composeSheet.boundingBox(),
+      ]);
+      return Boolean(ok && tBox && cBox && tBox.x + tBox.width <= cBox.x + 1);
+    })
+    .toBe(true);
   await composeSheet.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(composeSheet).toHaveCount(0);
 
@@ -434,28 +501,32 @@ test('names single Trash toasts with fixed-width subject ellipsis, subjectless f
   const workbench = page.getByTestId('workbench-drawer');
   await expect(workbench).toBeVisible();
   await longToast.hover();
-  await expect.poll(async () => {
-    const [ok, tBox, wbBox] = await Promise.all([
-      expectSingleLineTruncatedToast(longToast),
-      longToast.boundingBox(),
-      workbench.boundingBox(),
-    ]);
-    return Boolean(ok && tBox && wbBox && tBox.x + tBox.width <= wbBox.x + 1);
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      const [ok, tBox, wbBox] = await Promise.all([
+        expectSingleLineTruncatedToast(longToast),
+        longToast.boundingBox(),
+        workbench.boundingBox(),
+      ]);
+      return Boolean(ok && tBox && wbBox && tBox.x + tBox.width <= wbBox.x + 1);
+    })
+    .toBe(true);
   await page.getByTestId('workbench-toggle').click();
   await expect(workbench).toHaveCount(0);
 
   // Adapts cleanly on narrow phone screens without horizontal overflow.
   await page.setViewportSize({ width: 390, height: 844 });
   await longToast.hover();
-  await expect.poll(async () => {
-    const [ok, tBox, overflow] = await Promise.all([
-      expectSingleLineTruncatedToast(longToast),
-      longToast.boundingBox(),
-      page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
-    ]);
-    return Boolean(ok && tBox && tBox.width <= 390 - 30 && !overflow);
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      const [ok, tBox, overflow] = await Promise.all([
+        expectSingleLineTruncatedToast(longToast),
+        longToast.boundingBox(),
+        page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
+      ]);
+      return Boolean(ok && tBox && tBox.width <= 390 - 30 && !overflow);
+    })
+    .toBe(true);
   await page.setViewportSize({ width: 1440, height: 900 });
 
   await longToast.getByRole('button', { name: 'Undo' }).click();
@@ -563,13 +634,18 @@ test('Delete and Backspace move Inbox mail to Trash with Undo, stay no-ops in Tr
     date: hoursAgo(5),
   });
   await connectSendingAccount(context, origin, fakeMail);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
 
   await page.goto('/mail');
   const listPane = page.getByTestId('mail-list-pane');
   const rows = listPane.locator('.mail-message-row');
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
 
   await expect(rows).toHaveCount(2);
   await row('Alder report').click();
@@ -578,7 +654,15 @@ test('Delete and Backspace move Inbox mail to Trash with Undo, stay no-ops in Tr
   // Repeated key-hold Delete / Backspace events are ignored.
   await page.evaluate(() => {
     for (const key of ['Delete', 'Backspace']) {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, repeat: true, bubbles: true, cancelable: true }));
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key,
+          code: key,
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
     }
   });
   await expect(row('Alder report')).toBeVisible();

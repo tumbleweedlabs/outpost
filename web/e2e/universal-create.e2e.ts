@@ -45,9 +45,17 @@ function dispatchKey(
 test.describe('Universal Create (Split + New)', () => {
   test.use({ driveSeed: admin });
 
-  test('renders 36px Split + New in the Workspace Header with sorted menus, removes scattered buttons, and supports cross-Pillar creation', async ({ page, context, origin, fakeMail }) => {
+  test('renders 36px Split + New in the Workspace Header with sorted menus, removes scattered buttons, and supports cross-Pillar creation', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
 
     const header = page.getByTestId('workspace-header');
@@ -63,8 +71,12 @@ test.describe('Universal Create (Split + New)', () => {
     const chevronBox = (await chevron.boundingBox())!;
     expect(primaryBox.height).toBe(36);
     expect(chevronBox.height).toBe(36);
-    await expect(page.getByTestId('mail-sidebar').getByRole('button', { name: 'Compose' })).toHaveCount(0);
-    await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: 'Compose' })).toHaveCount(0);
+    await expect(
+      page.getByTestId('mail-sidebar').getByRole('button', { name: 'Compose' }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByTestId('mail-list-pane').getByRole('button', { name: 'Compose' }),
+    ).toHaveCount(0);
 
     await primary.click();
     await expect(page.getByTestId('compose-sheet')).toBeVisible();
@@ -76,9 +88,13 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(menu).toBeVisible();
     const menuBox = (await menu.boundingBox())!;
     expect(menuBox.width).toBeGreaterThanOrEqual(250);
-    expect(await menu.getByRole('menuitem').evaluateAll((items) =>
-      items.map((el) => el.getAttribute('aria-label') ?? el.textContent?.trim() ?? ''),
-    )).toEqual([
+    expect(
+      await menu
+        .getByRole('menuitem')
+        .evaluateAll((items) =>
+          items.map((el) => el.getAttribute('aria-label') ?? el.textContent?.trim() ?? ''),
+        ),
+    ).toEqual([
       'Compose',
       'Meeting invite',
       'New event',
@@ -91,7 +107,10 @@ test.describe('Universal Create (Split + New)', () => {
     const inviteSheet = page.getByTestId('compose-sheet');
     await expect(inviteSheet).toBeVisible();
     await expect(inviteSheet.getByTestId('compose-invite-strip')).toBeVisible();
-    await expect(inviteSheet.getByTestId('compose-invite-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await expect(inviteSheet.getByTestId('compose-invite-toggle')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
     await inviteSheet.getByRole('button', { name: 'Discard draft' }).click();
     await expect(inviteSheet).toHaveCount(0);
 
@@ -99,16 +118,27 @@ test.describe('Universal Create (Split + New)', () => {
     //    (never "New Note Folder"), horizontal rule, and unfocused Pillars in Navigation Rail order.
     await page.goto('/notes');
     await expect(primary).toHaveAccessibleName('New note');
-    await expect(page.getByTestId('notes-list-pane').locator('.notes-list-actions').getByRole('button', { name: 'New note' })).toHaveCount(0);
+    await expect(
+      page
+        .getByTestId('notes-list-pane')
+        .locator('.notes-list-actions')
+        .getByRole('button', { name: 'New note' }),
+    ).toHaveCount(0);
     // Quiet sidebar inline "New folder" stays intact.
-    await expect(page.getByTestId('notes-folders-pane').getByRole('button', { name: 'New folder', exact: true })).toBeVisible();
+    await expect(
+      page
+        .getByTestId('notes-folders-pane')
+        .getByRole('button', { name: 'New folder', exact: true }),
+    ).toBeVisible();
 
     await chevron.click();
     await expect(menu).toBeVisible();
     await expect(menu.getByTestId('header-new-separator')).toBeVisible();
-    const notesMenuItems = await menu.getByRole('menuitem').evaluateAll((items) =>
-      items.map((el) => el.getAttribute('aria-label') ?? el.textContent?.trim() ?? ''),
-    );
+    const notesMenuItems = await menu
+      .getByRole('menuitem')
+      .evaluateAll((items) =>
+        items.map((el) => el.getAttribute('aria-label') ?? el.textContent?.trim() ?? ''),
+      );
     expect(notesMenuItems).toEqual([
       'New note',
       'New folder',
@@ -133,9 +163,13 @@ test.describe('Universal Create (Split + New)', () => {
     await chevron.click();
     await expect(menu).toBeVisible();
     await expect(menu.getByTestId('header-new-separator')).toBeVisible();
-    expect(await menu.getByRole('menuitem').evaluateAll((items) =>
-      items.map((el) => el.getAttribute('aria-label') ?? el.textContent?.trim() ?? ''),
-    )).toEqual([
+    expect(
+      await menu
+        .getByRole('menuitem')
+        .evaluateAll((items) =>
+          items.map((el) => el.getAttribute('aria-label') ?? el.textContent?.trim() ?? ''),
+        ),
+    ).toEqual([
       'Upload files',
       'Upload folder',
       'New folder',
@@ -156,8 +190,16 @@ test.describe('Universal Create (Split + New)', () => {
 
     // 4. Calendar: New event left button, toolbar New event button removed, sidebar + New calendar stays intact.
     await expect(primary).toHaveAccessibleName('New event');
-    await expect(visibleApp(page).locator('.pillar-bar-top').getByRole('button', { name: 'New event', exact: true })).toHaveCount(0);
-    await expect(visibleApp(page).getByTestId('pillar-sidebar').getByRole('button', { name: 'New calendar', exact: true })).toBeVisible();
+    await expect(
+      visibleApp(page)
+        .locator('.pillar-bar-top')
+        .getByRole('button', { name: 'New event', exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      visibleApp(page)
+        .getByTestId('pillar-sidebar')
+        .getByRole('button', { name: 'New calendar', exact: true }),
+    ).toBeVisible();
 
     // Cross-Pillar create: pick New contact from Calendar -> switches to Contacts and opens New contact form.
     await chevron.click();
@@ -171,9 +213,20 @@ test.describe('Universal Create (Split + New)', () => {
 
     // 5. Contacts: New contact left button, toolbar New contact button removed, sidebar + New address book & empty state stay intact.
     await expect(primary).toHaveAccessibleName('New contact');
-    await expect(page.locator('.contacts-list-bar').getByRole('button', { name: 'New contact', exact: true })).toHaveCount(0);
-    await expect(visibleApp(page).getByTestId('pillar-sidebar').getByRole('button', { name: 'New address book', exact: true })).toBeVisible();
-    await expect(page.locator('.contacts-empty').getByRole('button', { name: 'New contact', exact: true }).first()).toBeVisible();
+    await expect(
+      page.locator('.contacts-list-bar').getByRole('button', { name: 'New contact', exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      visibleApp(page)
+        .getByTestId('pillar-sidebar')
+        .getByRole('button', { name: 'New address book', exact: true }),
+    ).toBeVisible();
+    await expect(
+      page
+        .locator('.contacts-empty')
+        .getByRole('button', { name: 'New contact', exact: true })
+        .first(),
+    ).toBeVisible();
 
     // Choosing New task from + New in another Pillar opens Workbench on the Tasks tab
     // with quick-add focused without navigating away from Contacts.
@@ -195,15 +248,27 @@ test.describe('Universal Create (Split + New)', () => {
     await chevron.click();
     await expect(menu).toBeVisible();
     await expect(menu.getByTestId('header-new-separator')).toHaveCount(0);
-    expect(await menu.getByRole('menuitem').evaluateAll((items) =>
-      items.map((el) => el.getAttribute('aria-label') ?? el.textContent?.trim() ?? ''),
-    )).toEqual(['Compose', 'New event', 'New contact', 'New task', 'Upload files', 'New note']);
+    expect(
+      await menu
+        .getByRole('menuitem')
+        .evaluateAll((items) =>
+          items.map((el) => el.getAttribute('aria-label') ?? el.textContent?.trim() ?? ''),
+        ),
+    ).toEqual(['Compose', 'New event', 'New contact', 'New task', 'Upload files', 'New note']);
     await page.keyboard.press('Escape');
   });
 
-  test('prompts for a destination folder when uploading from Drive Recent, Starred, Shared, or Trash', async ({ page, context, origin, dataDir }) => {
+  test('prompts for a destination folder when uploading from Drive Recent, Starred, Shared, or Trash', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
 
     const header = page.getByTestId('workspace-header');
     const uploadButton = header.getByRole('button', { name: 'Upload', exact: true });
@@ -229,23 +294,40 @@ test.describe('Universal Create (Split + New)', () => {
         // Pick Files -> Reports and upload a real file into Reports.
         await picker.getByRole('button', { name: 'Files', exact: true }).click();
         await picker.getByRole('button', { name: 'Reports', exact: true }).click();
-        await expect(picker.getByRole('heading', { level: 3 })).toHaveText('Drive / Files / Reports');
+        await expect(picker.getByRole('heading', { level: 3 })).toHaveText(
+          'Drive / Files / Reports',
+        );
         const chooser = page.waitForEvent('filechooser');
         await picker.getByRole('button', { name: 'Choose files…', exact: true }).click();
-        await (await chooser).setFiles({
+        await (
+          await chooser
+        ).setFiles({
           name: 'FromRecent.txt',
           mimeType: 'text/plain',
           buffer: Buffer.from('uploaded from recent view'),
         });
         await expect(picker).toHaveCount(0);
         const tray = page.getByRole('complementary', { name: 'Activity and uploads' });
-        await expect.poll(async () => {
-          try {
-            return await readFile(join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports', 'FromRecent.txt'), 'utf8');
-          } catch {
-            return '';
-          }
-        }).toBe('uploaded from recent view');
+        await expect
+          .poll(async () => {
+            try {
+              return await readFile(
+                join(
+                  dataDir,
+                  'storage',
+                  'users',
+                  'drive-smoke',
+                  'Files',
+                  'Reports',
+                  'FromRecent.txt',
+                ),
+                'utf8',
+              );
+            } catch {
+              return '';
+            }
+          })
+          .toBe('uploaded from recent view');
         await expect(tray.getByRole('listitem')).toHaveCount(0);
       } else {
         await picker.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -254,10 +336,18 @@ test.describe('Universal Create (Split + New)', () => {
     }
   });
 
-  test('supports Ctrl+Alt+N from text fields (with AltGraph guard and macOS dead key), unified c across all five Pillars, and quiet n', async ({ page, context, origin, fakeMail }) => {
+  test('supports Ctrl+Alt+N from text fields (with AltGraph guard and macOS dead key), unified c across all five Pillars, and quiet n', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+  }) => {
     await runOn(page, 'Linux x86_64');
     await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
 
     const menu = page.getByTestId('header-new-menu');
@@ -269,7 +359,15 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(searchInput).toBeFocused();
 
     // AltGr+N (Polish ń) is ignored by the shortcut guard.
-    expect(await dispatchKey(searchInput, { key: 'ń', code: 'KeyN', ctrlKey: true, altKey: true, altGraph: true })).toBe(false);
+    expect(
+      await dispatchKey(searchInput, {
+        key: 'ń',
+        code: 'KeyN',
+        ctrlKey: true,
+        altKey: true,
+        altGraph: true,
+      }),
+    ).toBe(false);
     await expect(menu).toHaveCount(0);
 
     // Real Ctrl+Alt+N opens the + New menu from inside the text input.
@@ -306,7 +404,9 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(page.getByTestId('note-title-input')).toBeFocused();
     await page.getByTestId('note-title-input').fill('Created with C');
     await page.getByTestId('note-title-input').press('Enter');
-    await expect(page.getByTestId('notes-list').getByRole('link', { name: 'Created with C' })).toBeVisible();
+    await expect(
+      page.getByTestId('notes-list').getByRole('link', { name: 'Created with C' }),
+    ).toBeVisible();
 
     await page.locator('h1').first().click();
     await page.keyboard.press('n');
@@ -348,8 +448,15 @@ test.describe('Universal Create (Split + New)', () => {
   test.describe('on phones (< 768px)', () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-    test('collapses Split + New to + with no sideways overflow and replaces Calendar FAB', async ({ page, context, origin }) => {
-      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    test('collapses Split + New to + with no sideways overflow and replaces Calendar FAB', async ({
+      page,
+      context,
+      origin,
+    }) => {
+      await post(context, origin, '/auth/login', {
+        identifier: admin.email,
+        password: admin.password,
+      });
 
       await page.goto('/calendar');
       await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
@@ -360,7 +467,9 @@ test.describe('Universal Create (Split + New)', () => {
       await expect(primary).toBeVisible();
       await expect(primary).toHaveAccessibleName('New event');
       await expect(primary.locator('.header-new-label')).toBeHidden();
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        390,
+      );
 
       // Tapping + in Calendar opens the phone quick-create sheet.
       await primary.tap();
@@ -382,19 +491,28 @@ test.describe('Universal Create (Split + New)', () => {
   test.describe('phone bottom sheets and Back history (390×800)', () => {
     test.use({ viewport: { width: 390, height: 800 }, hasTouch: true });
 
-    test('opens + New, User menu, and Notifications as full-width bottom sheets and closes overlays cleanly on Back', async ({ page, context, origin }) => {
-      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    test('opens + New, User menu, and Notifications as full-width bottom sheets and closes overlays cleanly on Back', async ({
+      page,
+      context,
+      origin,
+    }) => {
+      await post(context, origin, '/auth/login', {
+        identifier: admin.email,
+        password: admin.password,
+      });
 
       const expectBottomSheet = async (locator: Locator) => {
-        await expect.poll(async () => {
-          const box = await locator.boundingBox();
-          return Boolean(
-            box &&
-            Math.round(box.x) === 0 &&
-            Math.round(box.width) === 390 &&
-            Math.abs(Math.round(box.y + box.height) - 800) <= 2,
-          );
-        }).toBe(true);
+        await expect
+          .poll(async () => {
+            const box = await locator.boundingBox();
+            return Boolean(
+              box &&
+              Math.round(box.x) === 0 &&
+              Math.round(box.width) === 390 &&
+              Math.abs(Math.round(box.y + box.height) - 800) <= 2,
+            );
+          })
+          .toBe(true);
       };
 
       // Visit /contacts first, then navigate to /calendar so there is a real previous route in history.
@@ -403,7 +521,9 @@ test.describe('Universal Create (Split + New)', () => {
       await page.getByTestId('nav-calendar').click();
       await expect(page).toHaveURL(/\/calendar$/);
       await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
-      await expect.poll(() => page.evaluate(() => document.documentElement.dataset.surface)).toBe('phone');
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.dataset.surface))
+        .toBe('phone');
 
       // 1. + New opens as a full-width, bottom-anchored phone bottom sheet and closes on Back.
       await page.getByTestId('header-new-chevron').tap();
@@ -451,7 +571,10 @@ test.describe('Universal Create (Split + New)', () => {
       await expect(page.getByTestId('header-search')).toHaveAttribute('data-phone-open', 'true');
       await expect(page.getByTestId('header-search-input')).toBeVisible();
       await page.goBack();
-      await expect(page.getByTestId('header-search')).not.toHaveAttribute('data-phone-open', 'true');
+      await expect(page.getByTestId('header-search')).not.toHaveAttribute(
+        'data-phone-open',
+        'true',
+      );
       await expect(page).toHaveURL(/\/calendar$/);
 
       // One more Back returns cleanly to /contacts (no stale overlay history entries left behind).
@@ -460,9 +583,17 @@ test.describe('Universal Create (Split + New)', () => {
     });
   });
 
-  test('supports position-0 create: autocomplete matching Split + New and pre-fills across Pillars without auto-sending, auto-inviting, or auto-uploading', async ({ page, context, origin, fakeMail }) => {
+  test('supports position-0 create: autocomplete matching Split + New and pre-fills across Pillars without auto-sending, auto-inviting, or auto-uploading', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
 
     const searchInput = page.getByTestId('header-search-input');
@@ -477,13 +608,11 @@ test.describe('Universal Create (Split + New)', () => {
         searchRequests.push(url.pathname + url.search);
       }
       if (
-        req.method() === 'POST'
-        && (
-          url.pathname.includes('/mail/send')
-          || url.pathname.includes('/mail/outbox')
-          || url.pathname === '/api/v1/calendar/events'
-          || url.pathname.includes('/drive/uploads')
-        )
+        req.method() === 'POST' &&
+        (url.pathname.includes('/mail/send') ||
+          url.pathname.includes('/mail/outbox') ||
+          url.pathname === '/api/v1/calendar/events' ||
+          url.pathname.includes('/drive/uploads'))
       ) {
         unsafeWrites.push(`${req.method()} ${url.pathname}`);
       }
@@ -509,7 +638,9 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(dropdown.getByRole('group', { name: 'Filters', exact: true })).toHaveCount(0);
     await expect(dropdown.getByTestId('header-search-see-all-notes')).toHaveCount(0);
 
-    const createLabels = await createGroup.locator('.header-search-item-text > bdi:first-child').allTextContents();
+    const createLabels = await createGroup
+      .locator('.header-search-item-text > bdi:first-child')
+      .allTextContents();
     expect(createLabels).toEqual([
       'New note',
       'New folder',
@@ -558,7 +689,9 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(searchInput).toHaveValue('');
     await expect(page).toHaveURL(/\/notes\/itm_/);
     await expect(page.getByTestId('note-title-input')).toHaveValue('Q3 roadmap');
-    await expect(page.getByTestId('notes-list').getByRole('link', { name: 'Q3 roadmap' })).toBeVisible();
+    await expect(
+      page.getByTestId('notes-list').getByRole('link', { name: 'Q3 roadmap' }),
+    ).toBeVisible();
 
     // 3. Cross-Pillar `create:event Design review` opens Calendar New event pre-filled without auto-saving/inviting.
     await page.keyboard.press('ControlOrMeta+k');
@@ -600,13 +733,18 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(contactForm.getByLabel('First name')).toHaveValue('Ada');
     await expect(contactForm.getByLabel('Last name')).toHaveValue('Lovelace');
     await contactForm.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await page.getByRole('alertdialog', { name: 'Discard your changes?' }).getByRole('button', { name: 'Discard changes' }).click();
+    await page
+      .getByRole('alertdialog', { name: 'Discard your changes?' })
+      .getByRole('button', { name: 'Discard changes' })
+      .click();
     await expect(contactForm).toHaveCount(0);
 
     // Same-Pillar Contacts `create:addressbook Clients` pre-fills New address book dialog without saving.
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('create:addressbook Clients');
-    await expect(dropdown.getByTestId('header-search-create-contacts.newAddressBook')).toBeVisible();
+    await expect(
+      dropdown.getByTestId('header-search-create-contacts.newAddressBook'),
+    ).toBeVisible();
     await searchInput.press('Enter');
     const bookDialog = page.getByTestId('address-book-dialog');
     await expect(bookDialog).toBeVisible();
@@ -652,14 +790,21 @@ test.describe('Universal Create (Split + New)', () => {
     await expect(page.getByRole('table', { name: 'All files list' })).toBeVisible();
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('create:folder Archive');
-    await expect(dropdown.getByTestId('header-search-create-drive.newFolder')).toHaveAttribute('data-highlighted', '');
+    await expect(dropdown.getByTestId('header-search-create-drive.newFolder')).toHaveAttribute(
+      'data-highlighted',
+      '',
+    );
     await searchInput.press('Enter');
 
     const driveFolderInput = page.getByRole('textbox', { name: 'New folder name' });
     await expect(driveFolderInput).toBeVisible();
     await expect(driveFolderInput).toHaveValue('Archive');
     await driveFolderInput.press('Enter');
-    await expect(page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Archive', exact: true })).toBeVisible();
+    await expect(
+      page
+        .getByRole('table', { name: 'All files list' })
+        .getByRole('link', { name: 'Archive', exact: true }),
+    ).toBeVisible();
 
     // 8. Cross-Pillar `create:task Call plumber` opens Workbench quick-add pre-filled without leaving Drive or auto-creating.
     await page.keyboard.press('ControlOrMeta+k');

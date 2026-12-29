@@ -1,4 +1,11 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  post,
+  setPreferences,
+  test,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -20,7 +27,13 @@ test('opens on All Inboxes with two accounts, marks each row with its account, a
     flags: ['\\Flagged'],
     date: '2026-11-30T08:00:00Z',
   });
-  await fakeMail.deliverMessage({ mailbox: 'Sent', subject: 'Re: Dentist time', body: 'Personal sent.', flags: ['\\Seen'], date: '2026-11-30T08:30:00Z' });
+  await fakeMail.deliverMessage({
+    mailbox: 'Sent',
+    subject: 'Re: Dentist time',
+    body: 'Personal sent.',
+    flags: ['\\Seen'],
+    date: '2026-11-30T08:30:00Z',
+  });
   await fakeMail.deliverMessage({
     username: work.username,
     subject: 'Quarterly numbers',
@@ -37,7 +50,10 @@ test('opens on All Inboxes with two accounts, marks each row with its account, a
     date: '2026-11-30T09:30:00Z',
   });
 
-  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal', color: '#3b82f6' });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    color: '#3b82f6',
+  });
   const workAccount = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'Work',
     email: work.username,
@@ -52,7 +68,10 @@ test('opens on All Inboxes with two accounts, marks each row with its account, a
   const sidebar = page.getByTestId('mail-sidebar');
   const unified = sidebar.getByRole('navigation', { name: 'Unified views' });
   const listPane = page.getByTestId('mail-list-pane');
-  await expect(unified.getByRole('button', { name: /^All Inboxes/ })).toHaveAttribute('aria-current', 'page');
+  await expect(unified.getByRole('button', { name: /^All Inboxes/ })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
   await expect(listPane.getByRole('heading', { name: 'All Inboxes', level: 2 })).toBeVisible();
   const workRow = listPane.getByRole('button', { name: /Quarterly numbers/ });
   const personalRow = listPane.getByRole('button', { name: /Cabin weekend plan/ });
@@ -160,10 +179,17 @@ test('opens on All Inboxes with two accounts, marks each row with its account, a
   await unified.getByRole('button', { name: /^All Inboxes/ }).click();
   await expect(listPane.getByRole('button', { name: /Quarterly numbers/ })).toBeVisible();
   await page.getByTestId('mail-settings-link').click();
-  await page.getByRole('list', { name: 'Mail accounts' }).getByRole('link', { name: /^Work/ }).click();
-  const workSwitch = page.getByTestId(`mail-account-${workAccount.id}`).getByRole('switch', { name: 'Include in All Inboxes' });
+  await page
+    .getByRole('list', { name: 'Mail accounts' })
+    .getByRole('link', { name: /^Work/ })
+    .click();
+  const workSwitch = page
+    .getByTestId(`mail-account-${workAccount.id}`)
+    .getByRole('switch', { name: 'Include in All Inboxes' });
   await expect(workSwitch).toBeChecked();
-  const saved = page.waitForResponse((r) => r.url().endsWith(`/mail/accounts/${workAccount.id}`) && r.request().method() === 'PATCH');
+  const saved = page.waitForResponse(
+    (r) => r.url().endsWith(`/mail/accounts/${workAccount.id}`) && r.request().method() === 'PATCH',
+  );
   await workSwitch.uncheck();
   expect((await saved).ok()).toBe(true);
 
@@ -181,5 +207,9 @@ test('opens on All Inboxes with two accounts, marks each row with its account, a
 
   // The setting is saved.
   await page.goto(`/settings/mail/${workAccount.id}`);
-  await expect(page.getByTestId(`mail-account-${workAccount.id}`).getByRole('switch', { name: 'Include in All Inboxes' })).not.toBeChecked();
+  await expect(
+    page
+      .getByTestId(`mail-account-${workAccount.id}`)
+      .getByRole('switch', { name: 'Include in All Inboxes' }),
+  ).not.toBeChecked();
 });

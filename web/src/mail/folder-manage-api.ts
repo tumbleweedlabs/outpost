@@ -18,11 +18,15 @@ export const MAIL_ROWS_DRAG_TYPE = 'application/x-outpost-mail-rows';
  * server checks the same and answers 409 folder_protected.
  */
 export function folderIsProtected(folder: MailFolder, all: MailFolder[]): boolean {
-  if (folder.imap_name.toUpperCase() === 'INBOX' || folder.role || folder.detected_role) return true;
+  if (folder.imap_name.toUpperCase() === 'INBOX' || folder.role || folder.detected_role)
+    return true;
   if (!folder.delimiter) return false;
   const prefix = folder.imap_name + folder.delimiter;
   return all.some(
-    (f) => f.account_id === folder.account_id && f.imap_name.startsWith(prefix) && (f.role || f.detected_role),
+    (f) =>
+      f.account_id === folder.account_id &&
+      f.imap_name.startsWith(prefix) &&
+      (f.role || f.detected_role),
   );
 }
 
@@ -47,7 +51,11 @@ export function useCreateMailFolder(userID: string) {
       requireData(
         await apiClient.POST('/api/v1/mail/folders', {
           params: { header: { 'Idempotency-Key': req.retryKey } },
-          body: { account_id: req.accountID, name: req.name, parent_folder_id: req.parentFolderID || undefined },
+          body: {
+            account_id: req.accountID,
+            name: req.name,
+            parent_folder_id: req.parentFolderID || undefined,
+          },
         }),
       ),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) }),
@@ -58,7 +66,12 @@ export function useRenameMailFolder(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async ({ id, name }: { id: string; name: string }): Promise<MailFolder> =>
-      requireData(await apiClient.PATCH('/api/v1/mail/folders/{id}', { params: { path: { id } }, body: { name } })),
+      requireData(
+        await apiClient.PATCH('/api/v1/mail/folders/{id}', {
+          params: { path: { id } },
+          body: { name },
+        }),
+      ),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) }),
   });
 }
@@ -67,7 +80,9 @@ export function useDeleteMailFolder(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (id: string) => {
-      checkResponse(await apiClient.DELETE('/api/v1/mail/folders/{id}', { params: { path: { id } } }));
+      checkResponse(
+        await apiClient.DELETE('/api/v1/mail/folders/{id}', { params: { path: { id } } }),
+      );
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
@@ -80,13 +95,17 @@ export function useEmptyMailFolder(userID: string, onEmptied?: (folder: MailFold
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (id: string): Promise<EmptyMailFolderResult> => {
-      const folder = queryClient.getQueryData<MailFolder[]>(mailFoldersKey(userID))?.find((f) => f.id === id);
+      const folder = queryClient
+        .getQueryData<MailFolder[]>(mailFoldersKey(userID))
+        ?.find((f) => f.id === id);
       const release =
         folder?.role === 'drafts'
           ? beginDiscardOpenDrafts({ all: true, accountID: folder.account_id })
           : () => undefined;
       try {
-        const result = requireData(await apiClient.POST('/api/v1/mail/folders/{id}/empty', { params: { path: { id } } }));
+        const result = requireData(
+          await apiClient.POST('/api/v1/mail/folders/{id}/empty', { params: { path: { id } } }),
+        );
         if (result.folder.role === 'drafts') {
           closeDiscardedCompose({
             draftIDs: result.discarded_draft_ids,

@@ -124,8 +124,8 @@ export function MailViewsNav({
         </Link>
       </div>
 
-      {expanded && (
-        views.length === 0 ? (
+      {expanded &&
+        (views.length === 0 ? (
           <p className="mail-views-empty" id="mail-views-list" data-testid="mail-views-empty">
             All views hidden
           </p>
@@ -152,9 +152,14 @@ export function MailViewsNav({
                       if (verdict.status === 'noop') return;
                       e.preventDefault();
                       const d = dropDepth.current;
-                      dropDepth.current = { id: view.id, depth: d.id === view.id ? d.depth + 1 : 1 };
+                      dropDepth.current = {
+                        id: view.id,
+                        depth: d.id === view.id ? d.depth + 1 : 1,
+                      };
                       const state: MailDropState = verdict.status === 'valid' ? 'true' : 'invalid';
-                      setDropTarget((cur) => (cur?.id === view.id && cur.state === state ? cur : { id: view.id, state }));
+                      setDropTarget((cur) =>
+                        cur?.id === view.id && cur.state === state ? cur : { id: view.id, state },
+                      );
                     }}
                     onDragOver={(e) => {
                       if (!drop || !isMailRowsDrag(e)) return;
@@ -169,10 +174,16 @@ export function MailViewsNav({
                       // onDrop to display the refusal explanation toast (matches folder-tree.tsx).
                       e.dataTransfer.dropEffect = 'copy';
                       const state: MailDropState = verdict.status === 'valid' ? 'true' : 'invalid';
-                      setDropTarget((cur) => (cur?.id === view.id && cur.state === state ? cur : { id: view.id, state }));
+                      setDropTarget((cur) =>
+                        cur?.id === view.id && cur.state === state ? cur : { id: view.id, state },
+                      );
                     }}
                     onDragLeave={(e) => {
-                      if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+                      if (
+                        e.relatedTarget instanceof Node &&
+                        e.currentTarget.contains(e.relatedTarget)
+                      )
+                        return;
                       const d = dropDepth.current;
                       if (d.id === view.id && d.depth > 1) {
                         d.depth -= 1;
@@ -216,8 +227,7 @@ export function MailViewsNav({
               );
             })}
           </ul>
-        )
-      )}
+        ))}
     </nav>
   );
 }

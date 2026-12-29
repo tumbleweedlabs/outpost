@@ -106,7 +106,12 @@ describe('date-time preference normalization and snapshot store', () => {
     const unsub = subscribeDateTimePreferences(listener);
     expect(getDateTimePreferences()).toEqual(DEFAULT_DATE_TIME_PREFERENCES);
 
-    setDateTimePreferences({ timezone: 'Europe/Paris', timeFormat: '24h', dateFormat: 'dmy', weekStart: 'monday' });
+    setDateTimePreferences({
+      timezone: 'Europe/Paris',
+      timeFormat: '24h',
+      dateFormat: 'dmy',
+      weekStart: 'monday',
+    });
     expect(listener).toHaveBeenCalledTimes(1);
     expect(getDateTimePreferences()).toEqual({
       timezone: 'Europe/Paris',
@@ -116,7 +121,12 @@ describe('date-time preference normalization and snapshot store', () => {
     });
 
     // Identical update does not trigger extra notifications.
-    setDateTimePreferences({ timezone: 'Europe/Paris', timeFormat: '24h', dateFormat: 'dmy', weekStart: 'monday' });
+    setDateTimePreferences({
+      timezone: 'Europe/Paris',
+      timeFormat: '24h',
+      dateFormat: 'dmy',
+      weekStart: 'monday',
+    });
     expect(listener).toHaveBeenCalledTimes(1);
 
     // Accepting API Preferences shape works too.
@@ -166,15 +176,25 @@ describe('timezone projection and civil date handling', () => {
     expect(toDayKey(instant, { timezone: 'Asia/Tokyo' })).toBe('2026-12-10');
 
     // DST spring forward in New York: 2027-03-14 06:30Z = 01:30 EST, 07:30Z = 03:30 EDT.
-    expect(toWallClock('2027-03-14T06:30:00Z', { timezone: 'America/New_York' })).toBe('2027-03-14T01:30:00');
-    expect(toWallClock('2027-03-14T07:30:00Z', { timezone: 'America/New_York' })).toBe('2027-03-14T03:30:00');
+    expect(toWallClock('2027-03-14T06:30:00Z', { timezone: 'America/New_York' })).toBe(
+      '2027-03-14T01:30:00',
+    );
+    expect(toWallClock('2027-03-14T07:30:00Z', { timezone: 'America/New_York' })).toBe(
+      '2027-03-14T03:30:00',
+    );
 
     // dayOfWeek & isSameDay respect configured timezone.
     expect(dayOfWeek(instant, { timezone: 'America/New_York' })).toBe(3); // Wednesday Dec 9
     expect(dayOfWeek(instant, { timezone: 'UTC' })).toBe(4); // Thursday Dec 10
-    expect(isSameDay('2026-12-09T23:00:00Z', '2026-12-10T02:30:00Z', { timezone: 'America/New_York' })).toBe(true);
-    expect(isSameDay('2026-12-09T23:00:00Z', '2026-12-10T02:30:00Z', { timezone: 'UTC' })).toBe(false);
-    expect(todayKey({ timezone: 'Asia/Tokyo' }, new Date('2026-12-09T16:00:00Z'))).toBe('2026-12-10');
+    expect(
+      isSameDay('2026-12-09T23:00:00Z', '2026-12-10T02:30:00Z', { timezone: 'America/New_York' }),
+    ).toBe(true);
+    expect(isSameDay('2026-12-09T23:00:00Z', '2026-12-10T02:30:00Z', { timezone: 'UTC' })).toBe(
+      false,
+    );
+    expect(todayKey({ timezone: 'Asia/Tokyo' }, new Date('2026-12-09T16:00:00Z'))).toBe(
+      '2026-12-10',
+    );
   });
 
   it('keeps civil dates and floating wall-clock strings unshifted across time zones', () => {
@@ -217,37 +237,83 @@ describe('date formatting modes (auto, mdy, dmy, ymd)', () => {
 
   it('formats short, medium, long, full, and weekday dates for every dateFormat', () => {
     expect(formatShortDate(sample, { dateFormat: 'mdy', locale: 'en-US' })).toBe('Dec 9');
-    expect(formatShortDate(sample, { dateFormat: 'mdy', locale: 'en-US' }, { includeYear: true })).toBe('Dec 9, 2026');
+    expect(
+      formatShortDate(sample, { dateFormat: 'mdy', locale: 'en-US' }, { includeYear: true }),
+    ).toBe('Dec 9, 2026');
     expect(formatMediumDate(sample, { dateFormat: 'mdy', locale: 'en-US' })).toBe('Dec 9, 2026');
     expect(formatLongDate(sample, { dateFormat: 'mdy', locale: 'en-US' })).toBe('December 9, 2026');
-    expect(formatFullDate(sample, { dateFormat: 'mdy', locale: 'en-US' })).toBe('Wednesday, December 9, 2026');
-    expect(formatWeekdayDate(sample, { dateFormat: 'mdy', locale: 'en-US' })).toBe('Wednesday, December 9');
-    expect(formatWeekdayDate(sample, { dateFormat: 'mdy', locale: 'en-US' }, { weekday: 'short', month: 'short' })).toBe('Wed, Dec 9');
+    expect(formatFullDate(sample, { dateFormat: 'mdy', locale: 'en-US' })).toBe(
+      'Wednesday, December 9, 2026',
+    );
+    expect(formatWeekdayDate(sample, { dateFormat: 'mdy', locale: 'en-US' })).toBe(
+      'Wednesday, December 9',
+    );
+    expect(
+      formatWeekdayDate(
+        sample,
+        { dateFormat: 'mdy', locale: 'en-US' },
+        { weekday: 'short', month: 'short' },
+      ),
+    ).toBe('Wed, Dec 9');
 
     expect(formatShortDate(sample, { dateFormat: 'dmy', locale: 'en-US' })).toBe('9 Dec');
-    expect(formatShortDate(sample, { dateFormat: 'dmy', locale: 'en-US' }, { includeYear: true })).toBe('9 Dec 2026');
+    expect(
+      formatShortDate(sample, { dateFormat: 'dmy', locale: 'en-US' }, { includeYear: true }),
+    ).toBe('9 Dec 2026');
     expect(formatMediumDate(sample, { dateFormat: 'dmy', locale: 'en-US' })).toBe('9 Dec 2026');
     expect(formatLongDate(sample, { dateFormat: 'dmy', locale: 'en-US' })).toBe('9 December 2026');
-    expect(formatFullDate(sample, { dateFormat: 'dmy', locale: 'en-US' })).toBe('Wednesday, 9 December 2026');
-    expect(formatWeekdayDate(sample, { dateFormat: 'dmy', locale: 'en-US' })).toBe('Wednesday, 9 December');
+    expect(formatFullDate(sample, { dateFormat: 'dmy', locale: 'en-US' })).toBe(
+      'Wednesday, 9 December 2026',
+    );
+    expect(formatWeekdayDate(sample, { dateFormat: 'dmy', locale: 'en-US' })).toBe(
+      'Wednesday, 9 December',
+    );
 
     expect(formatShortDate(sample, { dateFormat: 'ymd', locale: 'en-US' })).toBe('2026-12-09');
     expect(formatMediumDate(sample, { dateFormat: 'ymd', locale: 'en-US' })).toBe('2026-12-09');
     expect(formatLongDate(sample, { dateFormat: 'ymd', locale: 'en-US' })).toBe('2026-12-09');
-    expect(formatFullDate(sample, { dateFormat: 'ymd', locale: 'en-US' })).toBe('Wednesday, 2026-12-09');
-    expect(formatWeekdayDate(sample, { dateFormat: 'ymd', locale: 'en-US' })).toBe('Wednesday, 2026-12-09');
+    expect(formatFullDate(sample, { dateFormat: 'ymd', locale: 'en-US' })).toBe(
+      'Wednesday, 2026-12-09',
+    );
+    expect(formatWeekdayDate(sample, { dateFormat: 'ymd', locale: 'en-US' })).toBe(
+      'Wednesday, 2026-12-09',
+    );
 
     expect(formatShortDate(sample, { dateFormat: 'auto', locale: 'en-US' })).toBe('Dec 9');
     expect(formatShortDate(sample, { dateFormat: 'auto', locale: 'en-GB' })).toBe('9 Dec');
-    expect(formatFullDate(sample, { dateFormat: 'auto', locale: 'en-US' })).toBe('Wednesday, December 9, 2026');
+    expect(formatFullDate(sample, { dateFormat: 'auto', locale: 'en-US' })).toBe(
+      'Wednesday, December 9, 2026',
+    );
   });
 
   it('formats times, clock strings, minutes of day, and combined date+time', () => {
-    expect(formatTime(sampleInstant, { timezone: 'UTC', timeFormat: '12h', locale: 'en-US' })).toBe('2:30 PM');
-    expect(formatTime(sampleInstant, { timezone: 'UTC', timeFormat: '24h', locale: 'en-US' })).toBe('14:30');
-    expect(formatTime(sampleInstant, { timezone: 'UTC', timeFormat: '24h', locale: 'en-US' }, { seconds: true })).toBe('14:30:05');
-    expect(formatTime(sampleInstant, { timezone: 'America/New_York', timeFormat: '12h', locale: 'en-US' })).toBe('9:30 AM');
-    expect(formatTime(sampleInstant, { timezone: 'America/New_York', timeFormat: '24h', locale: 'en-US' })).toBe('09:30');
+    expect(formatTime(sampleInstant, { timezone: 'UTC', timeFormat: '12h', locale: 'en-US' })).toBe(
+      '2:30 PM',
+    );
+    expect(formatTime(sampleInstant, { timezone: 'UTC', timeFormat: '24h', locale: 'en-US' })).toBe(
+      '14:30',
+    );
+    expect(
+      formatTime(
+        sampleInstant,
+        { timezone: 'UTC', timeFormat: '24h', locale: 'en-US' },
+        { seconds: true },
+      ),
+    ).toBe('14:30:05');
+    expect(
+      formatTime(sampleInstant, {
+        timezone: 'America/New_York',
+        timeFormat: '12h',
+        locale: 'en-US',
+      }),
+    ).toBe('9:30 AM');
+    expect(
+      formatTime(sampleInstant, {
+        timezone: 'America/New_York',
+        timeFormat: '24h',
+        locale: 'en-US',
+      }),
+    ).toBe('09:30');
 
     expect(formatMinutesOfDay(0, { timeFormat: '12h', locale: 'en-US' })).toBe('12:00 AM');
     expect(formatMinutesOfDay(0, { timeFormat: '24h', locale: 'en-US' })).toBe('00:00');
@@ -258,19 +324,37 @@ describe('date formatting modes (auto, mdy, dmy, ymd)', () => {
     expect(formatClockTime('09:05', { timeFormat: '12h', locale: 'en-US' })).toBe('9:05 AM');
     expect(formatClockTime('09:05', { timeFormat: '24h', locale: 'en-US' })).toBe('09:05');
     expect(formatClockTime('00:00', { timeFormat: '24h', locale: 'en-US' })).toBe('00:00');
-    expect(formatClockTime('14:30:15', { timeFormat: '24h', locale: 'en-US' }, { seconds: true })).toBe('14:30:15');
+    expect(
+      formatClockTime('14:30:15', { timeFormat: '24h', locale: 'en-US' }, { seconds: true }),
+    ).toBe('14:30:15');
 
     expect(
-      formatDateTime(sampleInstant, { timezone: 'UTC', dateFormat: 'mdy', timeFormat: '12h', locale: 'en-US' }, { style: 'short' }),
+      formatDateTime(
+        sampleInstant,
+        { timezone: 'UTC', dateFormat: 'mdy', timeFormat: '12h', locale: 'en-US' },
+        { style: 'short' },
+      ),
     ).toBe('Dec 9, 2:30 PM');
     expect(
-      formatDateTime(sampleInstant, { timezone: 'UTC', dateFormat: 'dmy', timeFormat: '24h', locale: 'en-US' }, { style: 'medium' }),
+      formatDateTime(
+        sampleInstant,
+        { timezone: 'UTC', dateFormat: 'dmy', timeFormat: '24h', locale: 'en-US' },
+        { style: 'medium' },
+      ),
     ).toBe('9 Dec 2026, 14:30');
     expect(
-      formatDateTime(sampleInstant, { timezone: 'UTC', dateFormat: 'ymd', timeFormat: '24h', locale: 'en-US' }, { style: 'numeric' }),
+      formatDateTime(
+        sampleInstant,
+        { timezone: 'UTC', dateFormat: 'ymd', timeFormat: '24h', locale: 'en-US' },
+        { style: 'numeric' },
+      ),
     ).toBe('2026-12-09, 14:30');
     expect(
-      formatDateTime(sampleInstant, { timezone: 'UTC', dateFormat: 'mdy', timeFormat: '12h', locale: 'en-US' }, { style: 'numeric' }),
+      formatDateTime(
+        sampleInstant,
+        { timezone: 'UTC', dateFormat: 'mdy', timeFormat: '12h', locale: 'en-US' },
+        { style: 'numeric' },
+      ),
     ).toBe('12/09/2026, 2:30 PM');
   });
 
@@ -280,13 +364,26 @@ describe('date formatting modes (auto, mdy, dmy, ymd)', () => {
     expect(formatWeekday(sample, { locale: 'en-US' }, 'long')).toBe('Wednesday');
     expect(formatWeekday(sample, { locale: 'en-US' }, 'short')).toBe('Wed');
 
-    expect(formatDateRange('2026-11-29', '2026-12-05', { dateFormat: 'mdy', locale: 'en-US' })).toBe('Nov 29 – Dec 5');
-    expect(formatDateRange('2026-11-29', '2026-12-05', { dateFormat: 'dmy', locale: 'en-US' })).toBe('29 Nov – 5 Dec');
-    expect(formatDateRange('2026-11-29', '2026-12-05', { dateFormat: 'ymd', locale: 'en-US' })).toBe('2026-11-29 – 2026-12-05');
-    expect(formatDateRange('2026-12-09', '2026-12-09', { dateFormat: 'mdy', locale: 'en-US' })).toBe('Dec 9');
+    expect(
+      formatDateRange('2026-11-29', '2026-12-05', { dateFormat: 'mdy', locale: 'en-US' }),
+    ).toBe('Nov 29 – Dec 5');
+    expect(
+      formatDateRange('2026-11-29', '2026-12-05', { dateFormat: 'dmy', locale: 'en-US' }),
+    ).toBe('29 Nov – 5 Dec');
+    expect(
+      formatDateRange('2026-11-29', '2026-12-05', { dateFormat: 'ymd', locale: 'en-US' }),
+    ).toBe('2026-11-29 – 2026-12-05');
+    expect(
+      formatDateRange('2026-12-09', '2026-12-09', { dateFormat: 'mdy', locale: 'en-US' }),
+    ).toBe('Dec 9');
 
     const now = new Date('2026-12-09T18:00:00Z');
-    const prefs = { timezone: 'UTC', dateFormat: 'dmy' as const, timeFormat: '24h' as const, locale: 'en-US' };
+    const prefs = {
+      timezone: 'UTC',
+      dateFormat: 'dmy' as const,
+      timeFormat: '24h' as const,
+      locale: 'en-US',
+    };
     expect(formatCompactTimestamp('2026-12-09T09:15:00Z', prefs, now)).toBe('09:15');
     expect(formatCompactTimestamp('2026-11-04T09:15:00Z', prefs, now)).toBe('4 Nov');
     expect(formatCompactTimestamp('2025-11-04T09:15:00Z', prefs, now)).toBe('4 Nov 2025');
@@ -304,8 +401,12 @@ describe('calendar dates & time-zone integration', () => {
     expect(formatDate('2026-12-09', { month: 'short', day: 'numeric' }, 'mdy')).toBe('Dec 9');
     expect(formatDate('2026-12-09', { month: 'short', day: 'numeric' }, 'dmy')).toBe('9 Dec');
     expect(formatDate('2026-12-09', { month: 'short', day: 'numeric' }, 'ymd')).toBe('2026-12-09');
-    expect(formatDate('2026-12-09', { month: 'long', day: 'numeric', year: 'numeric' }, 'dmy')).toBe('9 December 2026');
-    expect(formatDate('2026-12-09', { month: 'long', day: 'numeric', year: 'numeric' }, 'ymd')).toBe('2026-12-09');
+    expect(
+      formatDate('2026-12-09', { month: 'long', day: 'numeric', year: 'numeric' }, 'dmy'),
+    ).toBe('9 December 2026');
+    expect(
+      formatDate('2026-12-09', { month: 'long', day: 'numeric', year: 'numeric' }, 'ymd'),
+    ).toBe('2026-12-09');
 
     expect(eventRange('2027-03-09', '2027-03-12', '12h', 'dmy')).toEqual({
       day: 'Tuesday, 9 March – Thursday, 11 March',
@@ -327,7 +428,9 @@ describe('calendar dates & time-zone integration', () => {
 
   it('matches IANA zone IDs with underscores as well as city names', () => {
     const zones = ['America/New_York', 'America/Los_Angeles', 'Asia/Tokyo', 'UTC'];
-    expect(matchZones(zones, 'America/New_York').map(({ zone }) => zone)).toEqual(['America/New_York']);
+    expect(matchZones(zones, 'America/New_York').map(({ zone }) => zone)).toEqual([
+      'America/New_York',
+    ]);
     expect(matchZones(zones, 'Asia/Tokyo').map(({ zone }) => zone)).toEqual(['Asia/Tokyo']);
   });
 

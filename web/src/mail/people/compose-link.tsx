@@ -7,7 +7,13 @@ import './people.css';
 // every pillar writes mail the same way instead of handing off to mailto:.
 // Inside a modal dialog, pass onOpen to close it: the composer outside a
 // modal dialog cannot take focus while the dialog is open.
-export function ComposeLink({ address, name = '', className = 'compose-link', onOpen, children }: {
+export function ComposeLink({
+  address,
+  name = '',
+  className = 'compose-link',
+  onOpen,
+  children,
+}: {
   address: string;
   name?: string;
   className?: string;
@@ -15,11 +21,15 @@ export function ComposeLink({ address, name = '', className = 'compose-link', on
   children?: ReactNode;
 }) {
   return (
-    <button type="button" className={className} title={`Write to ${address}`}
+    <button
+      type="button"
+      className={className}
+      title={`Write to ${address}`}
       onClick={() => {
         onOpen?.();
         void openCompose({ to: [formatRecipient({ name, address })] });
-      }}>
+      }}
+    >
       {children ?? address}
     </button>
   );

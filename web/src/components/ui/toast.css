@@ -14,10 +14,8 @@
     position: fixed;
     z-index: 60;
     inset-block-end: calc(
-      var(--toast-bottom)
-      + var(--toast-compose-offset)
-      + var(--toast-calendar-offset)
-      + var(--toast-task-offset)
+      var(--toast-bottom) + var(--toast-compose-offset) + var(--toast-calendar-offset) +
+        var(--toast-task-offset)
     );
     inset-inline: 1rem calc(1rem + var(--workbench-offset, 0px) + var(--toast-end));
     margin-inline: auto;
@@ -28,7 +26,9 @@
     pointer-events: none;
   }
 
-  .toast-viewport:empty { display: none; }
+  .toast-viewport:empty {
+    display: none;
+  }
 
   /* Stack above Undo send (.compose-notice) and open reminder popovers so
      transient toasts are never hidden behind top-layer trays. */
@@ -53,17 +53,18 @@
       inset-block-end: max(
         calc(anchor(top) + 0.5rem),
         calc(
-          var(--toast-bottom)
-          + var(--toast-compose-offset)
-          + var(--toast-calendar-offset)
-          + var(--toast-task-offset)
+          var(--toast-bottom) + var(--toast-compose-offset) + var(--toast-calendar-offset) +
+            var(--toast-task-offset)
         )
       );
     }
   }
 
   /* Stay clear of the docked compose sheet in the bottom-right corner on tablet/desktop. */
-  :root:not([data-surface="phone"]):has(.compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"])) .toast-viewport {
+  :root:not([data-surface="phone"]):has(
+      .compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"])
+    )
+    .toast-viewport {
     --toast-end: calc(min(36rem, 100vw - 2rem - var(--workbench-offset, 0px)) + 1rem);
   }
 
@@ -76,17 +77,30 @@
     background: var(--bg-elevated);
     color: var(--text-primary);
     box-shadow: var(--overlay-shadow);
-    transition: opacity 0.2s, translate 0.2s;
+    transition:
+      opacity 0.2s,
+      translate 0.2s;
   }
 
-  .toast[data-starting-style], .toast[data-ending-style] { opacity: 0; translate: 0 0.5rem; }
-  .toast[data-limited] { display: none; }
+  .toast[data-starting-style],
+  .toast[data-ending-style] {
+    opacity: 0;
+    translate: 0 0.5rem;
+  }
+  .toast[data-limited] {
+    display: none;
+  }
 
   @media (prefers-reduced-motion: reduce) {
-    .toast { transition: none; }
+    .toast {
+      transition: none;
+    }
   }
 
-  .toast-content { @apply flex min-h-11 items-center gap-2 py-1.5 ps-3 pe-1.5; min-inline-size: 0; }
+  .toast-content {
+    @apply flex min-h-11 items-center gap-2 py-1.5 ps-3 pe-1.5;
+    min-inline-size: 0;
+  }
   .toast-content[data-multi-action="true"] {
     @apply flex-col items-stretch gap-2 py-2.5 ps-3 pe-2;
   }
@@ -97,12 +111,18 @@
   .toast-actions {
     @apply flex flex-wrap items-center gap-1.5;
   }
-  .toast-icon { flex: none; color: var(--status-err); }
+  .toast-icon {
+    flex: none;
+    color: var(--status-err);
+  }
   .toast-text {
     @apply grid min-w-0 flex-1 gap-0.5;
     grid-template-columns: minmax(0, 1fr);
   }
-  .toast-title { @apply text-sm font-medium; overflow-wrap: anywhere; }
+  .toast-title {
+    @apply text-sm font-medium;
+    overflow-wrap: anywhere;
+  }
   .toast-title[data-truncated] {
     display: flex;
     align-items: baseline;
@@ -121,13 +141,22 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .toast-detail { @apply text-xs; color: var(--text-secondary); overflow-wrap: anywhere; }
+  .toast-detail {
+    @apply text-xs;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+  }
   .toast-action {
     @apply min-h-8 shrink-0 rounded-md px-2.5 text-sm font-semibold;
     color: var(--accent-text);
   }
-  .toast-action:hover:not(:disabled) { background: var(--bg-hover); }
-  .toast-action:disabled { opacity: 0.55; cursor: progress; }
+  .toast-action:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+  .toast-action:disabled {
+    opacity: 0.55;
+    cursor: progress;
+  }
   .toast-actions .toast-action {
     border: 1px solid var(--border-hairline);
     border-radius: var(--overlay-radius, 0.375rem);
@@ -145,7 +174,9 @@
     background: var(--bg-hover);
     color: var(--text-primary);
   }
-  .toast-close { @apply size-7; }
+  .toast-close {
+    @apply size-7;
+  }
 
   :root[data-surface="phone"] .toast-viewport {
     /* Above the bottom tab bar (3rem entries plus padding and the safe area). */
@@ -157,6 +188,8 @@
   }
 
   @media (forced-colors: active) {
-    .toast { border-color: CanvasText; }
+    .toast {
+      border-color: CanvasText;
+    }
   }
 }

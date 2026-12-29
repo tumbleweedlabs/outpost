@@ -46,7 +46,9 @@ async function openMail(
     ...extraPrefs,
   });
   await seedMessages(fakeMail, count);
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
   await page.goto('/mail');
   return account;
 }
@@ -62,7 +64,8 @@ test.describe('phone upright (390x844)', () => {
   }) => {
     await openMail(page, context, origin, fakeMail, 16);
     const listPane = page.getByTestId('mail-list-pane');
-    const rowItem = (subject: string) => listPane.locator(`li.mail-row-item:has-text("${subject}")`);
+    const rowItem = (subject: string) =>
+      listPane.locator(`li.mail-row-item:has-text("${subject}")`);
     const swipeRow = (subject: string) => rowItem(subject).locator('.swipeable-row');
     await expect(rowItem('Swipe note 01')).toBeVisible();
 
@@ -76,9 +79,15 @@ test.describe('phone upright (390x844)', () => {
     await touchSwipe(page, rowItem('Swipe note 01'), { startX: 310, dx: -120 });
     await expect(swipeRow('Swipe note 01')).toHaveAttribute('data-swipe-open', 'left');
     await expect(swipeRow('Swipe note 01').locator('.swipeable-row-action')).toHaveCount(3);
-    await expect(swipeRow('Swipe note 01').getByRole('button', { name: 'Archive Swipe note 01' })).toBeVisible();
-    await expect(swipeRow('Swipe note 01').getByRole('button', { name: 'Move Swipe note 01 to Trash' })).toBeVisible();
-    await expect(swipeRow('Swipe note 01').getByRole('button', { name: 'Snooze Swipe note 01' })).toBeVisible();
+    await expect(
+      swipeRow('Swipe note 01').getByRole('button', { name: 'Archive Swipe note 01' }),
+    ).toBeVisible();
+    await expect(
+      swipeRow('Swipe note 01').getByRole('button', { name: 'Move Swipe note 01 to Trash' }),
+    ).toBeVisible();
+    await expect(
+      swipeRow('Swipe note 01').getByRole('button', { name: 'Snooze Swipe note 01' }),
+    ).toBeVisible();
 
     // Tapping the foreground of an open row closes its tray without opening the message.
     const row1Box = await waitForBox(rowItem('Swipe note 01'));
@@ -101,8 +110,12 @@ test.describe('phone upright (390x844)', () => {
     // Partial left swipe -> tap Trash -> moves to Trash with canonical Undo toast -> Undo restores it.
     await touchSwipe(page, rowItem('Swipe note 01'), { startX: 310, dx: -120 });
     await expect(swipeRow('Swipe note 01')).toHaveAttribute('data-swipe-open', 'left');
-    await swipeRow('Swipe note 01').getByRole('button', { name: 'Move Swipe note 01 to Trash' }).click();
-    const trashToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Swipe note 01' });
+    await swipeRow('Swipe note 01')
+      .getByRole('button', { name: 'Move Swipe note 01 to Trash' })
+      .click();
+    const trashToast = page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Swipe note 01' });
     await expect(trashToast).toBeVisible();
     await expect(trashToast).toContainText('Trash');
     await expect(rowItem('Swipe note 01')).toHaveCount(0);
@@ -110,10 +123,15 @@ test.describe('phone upright (390x844)', () => {
     await expect(rowItem('Swipe note 01')).toBeVisible();
 
     // Right swipe: partial opens Mark read / Pin / Star.
-    await expect(rowItem('Swipe note 01').locator('.mail-message-row')).toHaveAttribute('data-unread', 'true');
+    await expect(rowItem('Swipe note 01').locator('.mail-message-row')).toHaveAttribute(
+      'data-unread',
+      'true',
+    );
     await touchSwipe(page, rowItem('Swipe note 01'), { startX: 80, dx: 120 });
     await expect(swipeRow('Swipe note 01')).toHaveAttribute('data-swipe-open', 'right');
-    await expect(swipeRow('Swipe note 01').getByRole('button', { name: 'Mark read Swipe note 01' })).toBeVisible();
+    await expect(
+      swipeRow('Swipe note 01').getByRole('button', { name: 'Mark read Swipe note 01' }),
+    ).toBeVisible();
 
     // Dragging the open foreground back closes the tray without triggering actions.
     await touchSwipe(page, rowItem('Swipe note 01'), { startX: 300, dx: -120 });
@@ -121,7 +139,10 @@ test.describe('phone upright (390x844)', () => {
 
     // Full right swipe from closed marks read in-place without removing the row.
     await touchSwipe(page, rowItem('Swipe note 01'), { startX: 60, dx: 290 });
-    await expect(rowItem('Swipe note 01').locator('.mail-message-row')).toHaveAttribute('data-unread', 'false');
+    await expect(rowItem('Swipe note 01').locator('.mail-message-row')).toHaveAttribute(
+      'data-unread',
+      'false',
+    );
     await expect(swipeRow('Swipe note 01')).not.toHaveAttribute('data-swipe-open', /.*/);
   });
 
@@ -139,7 +160,8 @@ test.describe('phone upright (390x844)', () => {
     await expect(createDraftRes).toBeOK();
 
     const listPane = page.getByTestId('mail-list-pane');
-    const rowItem = (subject: string) => listPane.locator(`li.mail-row-item:has-text("${subject}")`);
+    const rowItem = (subject: string) =>
+      listPane.locator(`li.mail-row-item:has-text("${subject}")`);
     const swipeRow = (subject: string) => rowItem(subject).locator('.swipeable-row');
     await expect(listPane.locator('.mail-message-row')).toHaveCount(3);
 
@@ -149,17 +171,25 @@ test.describe('phone upright (390x844)', () => {
 
     // Partial left swipe + Trash moves Swipe note 02 to Trash.
     await touchSwipe(page, rowItem('Swipe note 02'), { startX: 310, dx: -120 });
-    await swipeRow('Swipe note 02').getByRole('button', { name: 'Move Swipe note 02 to Trash' }).click();
+    await swipeRow('Swipe note 02')
+      .getByRole('button', { name: 'Move Swipe note 02 to Trash' })
+      .click();
     await expect(rowItem('Swipe note 02')).toHaveCount(0);
 
     // Archive folder adapts left swipe Archive -> Move to Inbox.
     await listPane.getByRole('button', { name: 'Mailboxes' }).click();
-    const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+    const accountNav = page
+      .getByTestId('mail-sidebar')
+      .getByRole('navigation', { name: 'Mail Accounts' });
     await accountNav.getByRole('button', { name: /^Archive\b/ }).click();
     await expect(rowItem('Swipe note 01')).toBeVisible();
     await touchSwipe(page, rowItem('Swipe note 01'), { startX: 310, dx: -120 });
-    await expect(swipeRow('Swipe note 01').getByRole('button', { name: 'Move Swipe note 01 to Inbox' })).toBeVisible();
-    await swipeRow('Swipe note 01').getByRole('button', { name: 'Move Swipe note 01 to Inbox' }).click();
+    await expect(
+      swipeRow('Swipe note 01').getByRole('button', { name: 'Move Swipe note 01 to Inbox' }),
+    ).toBeVisible();
+    await swipeRow('Swipe note 01')
+      .getByRole('button', { name: 'Move Swipe note 01 to Inbox' })
+      .click();
     await expect(rowItem('Swipe note 01')).toHaveCount(0);
 
     // Trash folder adapts left swipe to Delete permanently with confirmation; cancelling keeps row intact.
@@ -177,7 +207,9 @@ test.describe('phone upright (390x844)', () => {
     await listPane.getByRole('button', { name: 'Mailboxes' }).click();
     await accountNav.getByRole('button', { name: /^Inbox\b/ }).click();
     await searchIn(page, 'mail', 'Swipe note 01');
-    const searchRow = page.getByTestId('mail-search-results').locator('li.mail-row-item:has-text("Swipe note 01")');
+    const searchRow = page
+      .getByTestId('mail-search-results')
+      .locator('li.mail-row-item:has-text("Swipe note 01")');
     await expect(searchRow).toBeVisible();
     await touchSwipe(page, searchRow, { startX: 310, dx: -120 });
     await expect(searchRow.locator('.swipeable-row')).toHaveAttribute('data-swipe-open', 'left');
@@ -190,7 +222,11 @@ test.describe('phone upright (390x844)', () => {
 
     // Drafts view supports left-swipe Discard only (no right swipe).
     await listPane.getByRole('button', { name: 'Mailboxes' }).click();
-    await page.getByTestId('mail-sidebar').getByRole('button', { name: /^Drafts\b/ }).first().click();
+    await page
+      .getByTestId('mail-sidebar')
+      .getByRole('button', { name: /^Drafts\b/ })
+      .first()
+      .click();
     const draftsView = page.getByTestId('mail-drafts-view');
     const draftRow = draftsView.locator('li.drafts-row:has-text("Swipe draft 01")');
     await expect(draftRow).toBeVisible();
@@ -219,7 +255,9 @@ test.describe('phone upright (390x844)', () => {
 
     const swipeSection = page.getByTestId('mail-swipe-actions-setting');
     await expect(swipeSection).toBeVisible();
-    await expect(swipeSection).toContainText('Applies on touch devices and the Outpost mobile app.');
+    await expect(swipeSection).toContainText(
+      'Applies on touch devices and the Outpost mobile app.',
+    );
 
     const leftSelect = page.getByTestId('mail-swipe-left-select');
     const rightSelect = page.getByTestId('mail-swipe-right-select');
@@ -227,13 +265,19 @@ test.describe('phone upright (390x844)', () => {
     await expect(rightSelect).toHaveValue('toggle_read');
 
     const patchLeft = page.waitForResponse(
-      (res) => res.url().includes('/api/v1/me/preferences') && res.request().method() === 'PATCH' && res.ok(),
+      (res) =>
+        res.url().includes('/api/v1/me/preferences') &&
+        res.request().method() === 'PATCH' &&
+        res.ok(),
     );
     await leftSelect.selectOption('trash');
     await patchLeft;
 
     const patchRight = page.waitForResponse(
-      (res) => res.url().includes('/api/v1/me/preferences') && res.request().method() === 'PATCH' && res.ok(),
+      (res) =>
+        res.url().includes('/api/v1/me/preferences') &&
+        res.request().method() === 'PATCH' &&
+        res.ok(),
     );
     await rightSelect.selectOption('none');
     await patchRight;
@@ -254,7 +298,9 @@ test.describe('phone upright (390x844)', () => {
 
     await touchSwipe(page, row1, { startX: 330, dx: -290 });
     await expect(row1).toHaveCount(0);
-    await expect(page.getByTestId('toast').filter({ hasText: 'Moved "Swipe note 01" to Trash' })).toBeVisible();
+    await expect(
+      page.getByTestId('toast').filter({ hasText: 'Moved "Swipe note 01" to Trash' }),
+    ).toBeVisible();
   });
 });
 
@@ -283,9 +329,16 @@ test.describe('compact narrow phone (<380px)', () => {
 test.describe('phone sideways (844x390)', () => {
   test.use({ viewport: { width: 844, height: 390 }, hasTouch: true });
 
-  test('supports touch row swipes in landscape Phone look', async ({ page, context, origin, fakeMail }) => {
+  test('supports touch row swipes in landscape Phone look', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+  }) => {
     await openMail(page, context, origin, fakeMail, 2);
-    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.surface)).toBe('phone');
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.surface))
+      .toBe('phone');
     const listPane = page.getByTestId('mail-list-pane');
     const row1 = listPane.locator('li.mail-row-item:has-text("Swipe note 01")');
     await expect(row1).toBeVisible();
@@ -319,7 +372,10 @@ test.describe('touch tablet (1024x768) across Surface styles and themes', () => 
     await expect(row1.locator('.swipeable-row')).not.toHaveAttribute('data-swipe-open', /.*/);
 
     // Touch swipe works cleanly across all three tablet Surface styles in Light and Dark modes.
-    const combinations: readonly { surface: 'inset' | 'hybrid' | 'flat'; mode: 'light' | 'dark' }[] = [
+    const combinations: readonly {
+      surface: 'inset' | 'hybrid' | 'flat';
+      mode: 'light' | 'dark';
+    }[] = [
       { surface: 'inset', mode: 'light' },
       { surface: 'inset', mode: 'dark' },
       { surface: 'hybrid', mode: 'light' },
@@ -337,7 +393,9 @@ test.describe('touch tablet (1024x768) across Surface styles and themes', () => 
       await touchSwipe(page, row1, { startX: rowBox.x + rowBox.width - 40, dx: -110 });
       await expect(row1.locator('.swipeable-row')).toHaveAttribute('data-swipe-open', 'left');
       await expect(row1.locator('.swipeable-row-action')).toHaveCount(expectedButtons);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      ).toBe(true);
 
       // Tap outside closes cleanly.
       await page.locator('li.mail-row-item:has-text("Swipe note 02")').tap();

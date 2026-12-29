@@ -11,7 +11,10 @@ export interface CustomExpiryValue {
   time: string;
 }
 
-export const EMPTY_CUSTOM_EXPIRY: Readonly<CustomExpiryValue> = Object.freeze({ date: '', time: '' });
+export const EMPTY_CUSTOM_EXPIRY: Readonly<CustomExpiryValue> = Object.freeze({
+  date: '',
+  time: '',
+});
 
 export type CustomExpiryInvalidField = 'date' | 'time' | 'both';
 

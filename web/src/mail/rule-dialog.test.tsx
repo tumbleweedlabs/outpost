@@ -25,15 +25,7 @@ vi.mock('../components/ui/confirm-dialog', () => ({
 }));
 
 vi.mock('../components/ui/dialog', () => ({
-  Dialog: ({
-    title,
-    testID,
-    children,
-  }: {
-    title: string;
-    testID: string;
-    children: ReactNode;
-  }) => (
+  Dialog: ({ title, testID, children }: { title: string; testID: string; children: ReactNode }) => (
     <div role="dialog" data-testid={testID} aria-label={title}>
       <h2>{title}</h2>
       {children}
@@ -278,9 +270,7 @@ describe('handleAfterMailRuleSave', () => {
 
 describe('MailRuleDialog and MailRuleRunDialog markup', () => {
   it('hides the apply-existing checkbox until an Inbox action is selected, and defaults it unchecked on Create and Edit', () => {
-    const emptyCreateHtml = renderWithQuery(
-      <MailRuleDialog userID="usr_1" close={() => {}} />,
-    );
+    const emptyCreateHtml = renderWithQuery(<MailRuleDialog userID="usr_1" close={() => {}} />);
     expect(emptyCreateHtml).toContain('data-testid="mail-rule-dialog"');
     expect(emptyCreateHtml).toContain('Create rule');
     expect(emptyCreateHtml).not.toContain('data-testid="mail-rule-apply-existing"');

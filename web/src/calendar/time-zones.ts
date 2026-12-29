@@ -5,7 +5,10 @@ export type ZoneOption = { zone: string; label: string; search: string };
 
 function genericName(zone: string) {
   try {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'longGeneric' }).formatToParts(new Date());
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone,
+      timeZoneName: 'longGeneric',
+    }).formatToParts(new Date());
     return parts.find(({ type }) => type === 'timeZoneName')?.value ?? '';
   } catch {
     return '';
@@ -22,7 +25,9 @@ export function zoneLabel(zone: string) {
   const name = genericName(zone);
   const city = zoneCity(zone);
   // Zones without a regional name come back as an offset such as "GMT+03:00".
-  return name && !/^GMT[+-]/.test(name) && name !== city ? `${name} — ${city}` : `${city} (${name || zone})`;
+  return name && !/^GMT[+-]/.test(name) && name !== city
+    ? `${name} — ${city}`
+    : `${city} (${name || zone})`;
 }
 
 const cache = new Map<string, ZoneOption>();
@@ -31,7 +36,11 @@ export function zoneOption(zone: string): ZoneOption {
   let option = cache.get(zone);
   if (!option) {
     const label = zoneLabel(zone);
-    option = { zone, label, search: (label + ' ' + zone + ' ' + zone.replaceAll('_', ' ')).toLowerCase() };
+    option = {
+      zone,
+      label,
+      search: (label + ' ' + zone + ' ' + zone.replaceAll('_', ' ')).toLowerCase(),
+    };
     cache.set(zone, option);
   }
   return option;
@@ -55,7 +64,11 @@ const commonZones = [
  * Initial suggestions shown when a time zone field opens without a typed query:
  * the current zone first, then common zones, then remaining zones up to `limit`.
  */
-export function defaultZoneOptions(zones: readonly string[], current?: string, limit = 50): string[] {
+export function defaultZoneOptions(
+  zones: readonly string[],
+  current?: string,
+  limit = 50,
+): string[] {
   const available = new Set(zones);
   const result: string[] = [];
   const seen = new Set<string>();
@@ -109,7 +122,9 @@ export function wallToInstant(wall: string, zone: string) {
 /** A time from the API as a clock time in the viewer's zone. Dates and floating times stay as written. */
 export function viewerWall(value: string, zone: string) {
   if (value.length === 10) return value;
-  return /(Z|[+-]\d\d:\d\d)$/i.test(value) ? instantToWall(Date.parse(value), zone) : value.slice(0, 19);
+  return /(Z|[+-]\d\d:\d\d)$/i.test(value)
+    ? instantToWall(Date.parse(value), zone)
+    : value.slice(0, 19);
 }
 
 /** A clock time moved from one zone to another. Empty zones are floating and keep the clock time. */

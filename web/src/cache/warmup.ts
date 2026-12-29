@@ -123,14 +123,7 @@ function taskPriorityTuple(
   activeApp: CoreWarmupApp | null,
 ): readonly [number, number, number] {
   const isActive = task.app === activeApp;
-  const tier =
-    task.kind === 'metadata'
-      ? isActive
-        ? 0
-        : 1
-      : isActive
-        ? 2
-        : 3;
+  const tier = task.kind === 'metadata' ? (isActive ? 0 : 1) : isActive ? 2 : 3;
   return [tier, appPriorityRank(task.app, activeApp), task.order];
 }
 
@@ -197,10 +190,12 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
   };
 
   const getCapabilities = (): CapabilitiesData | undefined =>
-    options.getCapabilities?.() ?? queryClient.getQueryData<CapabilitiesData>(['capabilities', userID]);
+    options.getCapabilities?.() ??
+    queryClient.getQueryData<CapabilitiesData>(['capabilities', userID]);
 
   const getPreferences = (): PreferencesData | undefined =>
-    options.getPreferences?.() ?? queryClient.getQueryData<PreferencesData>(['settings', 'preferences', userID]);
+    options.getPreferences?.() ??
+    queryClient.getQueryData<PreferencesData>(['settings', 'preferences', userID]);
 
   const isBodyPrewarmAllowed = (): boolean => !isConstrainedNetwork(nav);
 
@@ -216,7 +211,9 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
   let idleId: number | null = null;
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
   let waitingForFrame1 = true;
-  let bootMetaEnsured = Boolean(options.initialTasks || (options.getCapabilities && options.getPreferences));
+  let bootMetaEnsured = Boolean(
+    options.initialTasks || (options.getCapabilities && options.getPreferences),
+  );
   let bootMetaRunning = false;
 
   // Monotonic invalidation tracker so warm-up never writes stale pre-invalidation
@@ -277,7 +274,9 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
       warmedHashesByApp.clear();
       return;
     }
-    const batch = [...warmedHashesByApp.entries()].map(([app, hashes]) => [app, [...hashes]] as const);
+    const batch = [...warmedHashesByApp.entries()].map(
+      ([app, hashes]) => [app, [...hashes]] as const,
+    );
     warmedHashesByApp.clear();
 
     const store = getStore();
@@ -320,7 +319,8 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
   }
 
   function resolveIdleIfDone(): void {
-    if (inFlightTasks > 0 || inFlightRequests > 0 || pendingBroadcastFlushes > 0 || bootMetaRunning) return;
+    if (inFlightTasks > 0 || inFlightRequests > 0 || pendingBroadcastFlushes > 0 || bootMetaRunning)
+      return;
     if (rafId !== null || idleId !== null || timeoutId !== null || retryTimers.size > 0) return;
     if (!stopped && started && checkLeader() && hasRunnablePendingTask()) return;
     for (const resolve of [...idleResolvers]) {
@@ -419,7 +419,12 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
 
   function enqueueTask(task: WarmupTask): void {
     if (stopped) return;
-    if (completed.has(task.id) || failed.has(task.id) || runningTasks.has(task.id) || pending.has(task.id)) {
+    if (
+      completed.has(task.id) ||
+      failed.has(task.id) ||
+      runningTasks.has(task.id) ||
+      pending.has(task.id)
+    ) {
       return;
     }
     pending.set(task.id, task);
@@ -465,10 +470,12 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
           const joined = await awaitInFlightQuery(['capabilities', userID]);
           if (!joined && !getCapabilities() && !signal.aborted && runEpoch === epoch) {
             const caps = await runGatedRequest(signal, async (reqSignal) =>
-              requireData(await apiClient.GET('/api/v1/me/capabilities', {
-                signal: reqSignal,
-                headers: { 'X-Outpost-Activity': 'background' },
-              })),
+              requireData(
+                await apiClient.GET('/api/v1/me/capabilities', {
+                  signal: reqSignal,
+                  headers: { 'X-Outpost-Activity': 'background' },
+                }),
+              ),
             );
             if (!signal.aborted && runEpoch === epoch) {
               queryClient.setQueryData(['capabilities', userID], caps);
@@ -562,18 +569,18 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
         // Guard 2: compare server X-Outpost-Latest-Seq against existing query seq
         // and any newer store sync_seq observed during this fetch.
         const respSeq =
-          commitOpts?.responseSeq
-          ?? parseLatestSeq(commitOpts?.response?.headers.get('X-Outpost-Latest-Seq') ?? null);
+          commitOpts?.responseSeq ??
+          parseLatestSeq(commitOpts?.response?.headers.get('X-Outpost-Latest-Seq') ?? null);
         const existingSeq = getQuerySeq(queryClient, qHash);
         if (existingSeq !== undefined && respSeq !== undefined && respSeq < existingSeq) {
           return false;
         }
         const currentStoreSeq = getStore()?.getStats().syncSeq;
         if (
-          currentStoreSeq !== undefined
-          && respSeq !== undefined
-          && respSeq < currentStoreSeq
-          && (taskStartStoreSeq === undefined || currentStoreSeq > taskStartStoreSeq)
+          currentStoreSeq !== undefined &&
+          respSeq !== undefined &&
+          respSeq < currentStoreSeq &&
+          (taskStartStoreSeq === undefined || currentStoreSeq > taskStartStoreSeq)
         ) {
           return false;
         }
@@ -615,11 +622,18 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
           }
           runningTasks.delete(task.id);
           const status =
-            error !== null && typeof error === 'object' && 'status' in error && typeof (error as { status?: unknown }).status === 'number'
+            error !== null &&
+            typeof error === 'object' &&
+            'status' in error &&
+            typeof (error as { status?: unknown }).status === 'number'
               ? (error as { status: number }).status
               : undefined;
           const nonRetryableClientError =
-            status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429;
+            status !== undefined &&
+            status >= 400 &&
+            status < 500 &&
+            status !== 408 &&
+            status !== 429;
           const attempts = (failureCounts.get(task.id) ?? 0) + 1;
           failureCounts.set(task.id, attempts);
           if (!nonRetryableClientError && attempts <= MAX_TRANSIENT_RETRIES && !stopped) {
@@ -724,10 +738,13 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
     } else if (waitFrame1) {
       waitingForFrame1 = true;
       if (win) {
-        timeoutId = win.setTimeout(() => {
-          timeoutId = null;
-          scheduleIdleSlot();
-        }, isHidden ? 0 : IDLE_FALLBACK_DELAY_MS);
+        timeoutId = win.setTimeout(
+          () => {
+            timeoutId = null;
+            scheduleIdleSlot();
+          },
+          isHidden ? 0 : IDLE_FALLBACK_DELAY_MS,
+        );
       } else {
         scheduleIdleSlot();
       }
@@ -807,7 +824,8 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
           invalidatedTickByHash.set(event.query.queryHash, invalidationTick);
         }
       });
-      const subscribeRole = options.subscribeRole ?? (dispatcher ? dispatcher.subscribeRole.bind(dispatcher) : null);
+      const subscribeRole =
+        options.subscribeRole ?? (dispatcher ? dispatcher.subscribeRole.bind(dispatcher) : null);
       if (subscribeRole) {
         unsubRole = subscribeRole(onRoleChange);
       }
@@ -888,15 +906,15 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
     },
     whenIdle(): Promise<void> {
       if (
-        inFlightTasks === 0
-        && inFlightRequests === 0
-        && pendingBroadcastFlushes === 0
-        && !bootMetaRunning
-        && rafId === null
-        && idleId === null
-        && timeoutId === null
-        && retryTimers.size === 0
-        && (stopped || !started || !checkLeader() || !hasRunnablePendingTask())
+        inFlightTasks === 0 &&
+        inFlightRequests === 0 &&
+        pendingBroadcastFlushes === 0 &&
+        !bootMetaRunning &&
+        rafId === null &&
+        idleId === null &&
+        timeoutId === null &&
+        retryTimers.size === 0 &&
+        (stopped || !started || !checkLeader() || !hasRunnablePendingTask())
       ) {
         return Promise.resolve();
       }

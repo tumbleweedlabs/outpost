@@ -23,7 +23,9 @@ import { NotesViewMenu, type useNotesPreferences } from './preferences';
 
 vi.mock('../components/ui/relative-time', () => ({
   RelativeTime: ({ value, className }: { value: string; className?: string }) => (
-    <time dateTime={value} className={className} data-testid="relative-time">{value}</time>
+    <time dateTime={value} className={className} data-testid="relative-time">
+      {value}
+    </time>
   ),
 }));
 
@@ -37,11 +39,21 @@ vi.mock('../components/ui/menu', async (importOriginal) => {
         <div role="menu">{children}</div>
       </div>
     ),
-    MenuRadioGroup: ({ children, 'aria-label': ariaLabel }: { children: ReactNode; 'aria-label'?: string }) => (
-      <div role="group" aria-label={ariaLabel}>{children}</div>
+    MenuRadioGroup: ({
+      children,
+      'aria-label': ariaLabel,
+    }: {
+      children: ReactNode;
+      'aria-label'?: string;
+    }) => (
+      <div role="group" aria-label={ariaLabel}>
+        {children}
+      </div>
     ),
     MenuRadioItem: ({ children, value }: { children: ReactNode; value: string }) => (
-      <div role="menuitemradio" aria-checked={false} data-value={value}>{children}</div>
+      <div role="menuitemradio" aria-checked={false} data-value={value}>
+        {children}
+      </div>
     ),
     MenuRadioIndicator: ({ children }: { children: ReactNode }) => <span>{children}</span>,
     MenuTrigger: ({ render }: { render: ReactNode }) => <>{render}</>,
@@ -73,7 +85,9 @@ vi.mock('@tanstack/react-router', () => ({
   ),
 }));
 
-function makeListedNote(overrides: Partial<ListedNote> & Pick<ListedNote, 'id' | 'title' | 'modified_at'>): ListedNote {
+function makeListedNote(
+  overrides: Partial<ListedNote> & Pick<ListedNote, 'id' | 'title' | 'modified_at'>,
+): ListedNote {
   return {
     name: `${overrides.title}.md`,
     path: `Notes/${overrides.title}.md`,
@@ -93,31 +107,72 @@ describe('serverSupportsNotesRecentView (ADR-0037 capability gate)', () => {
     expect(NOTES_RECENT_VIEW_CAPABILITY).toBe('notes_recent_view');
     expect(serverSupportsNotesRecentView(undefined)).toBe(false);
     expect(serverSupportsNotesRecentView({})).toBe(false);
-    expect(serverSupportsNotesRecentView({ capabilities: ['drive_folder_summary', 'mobile_push'] })).toBe(false);
-    expect(serverSupportsNotesRecentView({ capabilities: ['drive_folder_summary', 'notes_recent_view'] })).toBe(true);
+    expect(
+      serverSupportsNotesRecentView({ capabilities: ['drive_folder_summary', 'mobile_push'] }),
+    ).toBe(false);
+    expect(
+      serverSupportsNotesRecentView({
+        capabilities: ['drive_folder_summary', 'notes_recent_view'],
+      }),
+    ).toBe(true);
   });
 
   it('defers only Recent list queries while capabilities are pending, and unblocks once settled', () => {
     expect(
-      isNotesListQueryEnabled({ hasRoot: true, deletedView: false, viewKind: 'recent', capabilitiesPending: true }),
+      isNotesListQueryEnabled({
+        hasRoot: true,
+        deletedView: false,
+        viewKind: 'recent',
+        capabilitiesPending: true,
+      }),
     ).toBe(false);
     expect(
-      isNotesListQueryEnabled({ hasRoot: true, deletedView: false, viewKind: 'recent', capabilitiesPending: false }),
+      isNotesListQueryEnabled({
+        hasRoot: true,
+        deletedView: false,
+        viewKind: 'recent',
+        capabilitiesPending: false,
+      }),
     ).toBe(true);
     expect(
-      isNotesListQueryEnabled({ hasRoot: true, deletedView: false, viewKind: 'all', capabilitiesPending: true }),
+      isNotesListQueryEnabled({
+        hasRoot: true,
+        deletedView: false,
+        viewKind: 'all',
+        capabilitiesPending: true,
+      }),
     ).toBe(true);
     expect(
-      isNotesListQueryEnabled({ hasRoot: true, deletedView: false, viewKind: 'pinned', capabilitiesPending: true }),
+      isNotesListQueryEnabled({
+        hasRoot: true,
+        deletedView: false,
+        viewKind: 'pinned',
+        capabilitiesPending: true,
+      }),
     ).toBe(true);
     expect(
-      isNotesListQueryEnabled({ hasRoot: true, deletedView: false, viewKind: 'folder', capabilitiesPending: true }),
+      isNotesListQueryEnabled({
+        hasRoot: true,
+        deletedView: false,
+        viewKind: 'folder',
+        capabilitiesPending: true,
+      }),
     ).toBe(true);
     expect(
-      isNotesListQueryEnabled({ hasRoot: false, deletedView: false, viewKind: 'recent', capabilitiesPending: false }),
+      isNotesListQueryEnabled({
+        hasRoot: false,
+        deletedView: false,
+        viewKind: 'recent',
+        capabilitiesPending: false,
+      }),
     ).toBe(false);
     expect(
-      isNotesListQueryEnabled({ hasRoot: true, deletedView: true, viewKind: 'recent', capabilitiesPending: false }),
+      isNotesListQueryEnabled({
+        hasRoot: true,
+        deletedView: true,
+        viewKind: 'recent',
+        capabilitiesPending: false,
+      }),
     ).toBe(false);
   });
 });
@@ -218,16 +273,36 @@ describe('notesListInfiniteQueryOptions pagination and capability fallback', () 
   it('pages GET /api/v1/notes?view=recent across cursors when server advertises notes_recent_view', async () => {
     const page1: NoteList = {
       items: [
-        makeListedNote({ id: 'n_newest', title: 'Newest Unpinned', modified_at: '2026-06-01T14:00:00Z', pinned: false }),
-        makeListedNote({ id: 'n_pinned_mid', title: 'Pinned Mid', modified_at: '2026-06-01T13:00:00Z', pinned: true }),
+        makeListedNote({
+          id: 'n_newest',
+          title: 'Newest Unpinned',
+          modified_at: '2026-06-01T14:00:00Z',
+          pinned: false,
+        }),
+        makeListedNote({
+          id: 'n_pinned_mid',
+          title: 'Pinned Mid',
+          modified_at: '2026-06-01T13:00:00Z',
+          pinned: true,
+        }),
       ],
       has_more: true,
       next_cursor: 'cursor_p2',
     };
     const page2: NoteList = {
       items: [
-        makeListedNote({ id: 'n_older_pinned', title: 'Older Pinned', modified_at: '2026-06-01T12:00:00Z', pinned: true }),
-        makeListedNote({ id: 'n_oldest', title: 'Oldest Unpinned', modified_at: '2026-06-01T11:00:00Z', pinned: false }),
+        makeListedNote({
+          id: 'n_older_pinned',
+          title: 'Older Pinned',
+          modified_at: '2026-06-01T12:00:00Z',
+          pinned: true,
+        }),
+        makeListedNote({
+          id: 'n_oldest',
+          title: 'Oldest Unpinned',
+          modified_at: '2026-06-01T11:00:00Z',
+          pinned: false,
+        }),
       ],
       has_more: false,
       next_cursor: null,
@@ -235,8 +310,14 @@ describe('notesListInfiniteQueryOptions pagination and capability fallback', () 
 
     const getSpy = vi
       .spyOn(apiClient, 'GET')
-      .mockResolvedValueOnce({ data: page1, response: new Response(null, { status: 200 }) } as never)
-      .mockResolvedValueOnce({ data: page2, response: new Response(null, { status: 200 }) } as never);
+      .mockResolvedValueOnce({
+        data: page1,
+        response: new Response(null, { status: 200 }),
+      } as never)
+      .mockResolvedValueOnce({
+        data: page2,
+        response: new Response(null, { status: 200 }),
+      } as never);
 
     const options = notesListInfiniteQueryOptions('usr_1', {
       view: 'recent',
@@ -278,14 +359,24 @@ describe('notesListInfiniteQueryOptions pagination and capability fallback', () 
   it('never sends view=recent on older servers lacking notes_recent_view and paginates cleanly', async () => {
     const page1: NoteList = {
       items: [
-        makeListedNote({ id: 'n_old_pinned', title: 'Old Pinned', modified_at: '2026-06-01T10:00:00Z', pinned: true }),
+        makeListedNote({
+          id: 'n_old_pinned',
+          title: 'Old Pinned',
+          modified_at: '2026-06-01T10:00:00Z',
+          pinned: true,
+        }),
       ],
       has_more: true,
       next_cursor: 'legacy_cur_2',
     };
     const page2: NoteList = {
       items: [
-        makeListedNote({ id: 'n_new_unpinned', title: 'New Unpinned', modified_at: '2026-06-01T15:00:00Z', pinned: false }),
+        makeListedNote({
+          id: 'n_new_unpinned',
+          title: 'New Unpinned',
+          modified_at: '2026-06-01T15:00:00Z',
+          pinned: false,
+        }),
       ],
       has_more: false,
       next_cursor: null,
@@ -293,8 +384,14 @@ describe('notesListInfiniteQueryOptions pagination and capability fallback', () 
 
     const getSpy = vi
       .spyOn(apiClient, 'GET')
-      .mockResolvedValueOnce({ data: page1, response: new Response(null, { status: 200 }) } as never)
-      .mockResolvedValueOnce({ data: page2, response: new Response(null, { status: 200 }) } as never);
+      .mockResolvedValueOnce({
+        data: page1,
+        response: new Response(null, { status: 200 }),
+      } as never)
+      .mockResolvedValueOnce({
+        data: page2,
+        response: new Response(null, { status: 200 }),
+      } as never);
 
     const options = notesListInfiniteQueryOptions('usr_1', {
       view: 'recent',
@@ -311,7 +408,8 @@ describe('notesListInfiniteQueryOptions pagination and capability fallback', () 
 
     expect(getSpy).toHaveBeenCalledTimes(2);
     for (const call of getSpy.mock.calls) {
-      const sentQuery = (call[1] as { params?: { query?: Record<string, unknown> } })?.params?.query;
+      const sentQuery = (call[1] as { params?: { query?: Record<string, unknown> } })?.params
+        ?.query;
       expect(sentQuery).not.toHaveProperty('view');
       expect(sentQuery?.sort).toBe('modified');
     }
@@ -391,9 +489,24 @@ describe('orderNotesForView and compareNotesByRecent', () => {
 
   it('preserves server order verbatim when serverRecent=true without re-bucketing pinned notes', () => {
     const serverOrdered = [
-      makeListedNote({ id: 'n1', title: 'Newest Unpinned', modified_at: '2026-06-01T14:00:00Z', pinned: false }),
-      makeListedNote({ id: 'n2', title: 'Pinned Note', modified_at: '2026-06-01T13:00:00Z', pinned: true }),
-      makeListedNote({ id: 'n3', title: 'Older Unpinned', modified_at: '2026-06-01T12:00:00Z', pinned: false }),
+      makeListedNote({
+        id: 'n1',
+        title: 'Newest Unpinned',
+        modified_at: '2026-06-01T14:00:00Z',
+        pinned: false,
+      }),
+      makeListedNote({
+        id: 'n2',
+        title: 'Pinned Note',
+        modified_at: '2026-06-01T13:00:00Z',
+        pinned: true,
+      }),
+      makeListedNote({
+        id: 'n3',
+        title: 'Older Unpinned',
+        modified_at: '2026-06-01T12:00:00Z',
+        pinned: false,
+      }),
     ];
 
     const result = orderNotesForView(serverOrdered, 'recent', true);
@@ -402,8 +515,18 @@ describe('orderNotesForView and compareNotesByRecent', () => {
   });
 
   it('breaks identical timestamp and title ties by id ASC matching SQLite', () => {
-    const a = makeListedNote({ id: 'itm_01', title: 'Same', modified_at: '2026-06-01T12:00:00Z', pinned: false });
-    const b = makeListedNote({ id: 'itm_02', title: 'Same', modified_at: '2026-06-01T12:00:00Z', pinned: true });
+    const a = makeListedNote({
+      id: 'itm_01',
+      title: 'Same',
+      modified_at: '2026-06-01T12:00:00Z',
+      pinned: false,
+    });
+    const b = makeListedNote({
+      id: 'itm_02',
+      title: 'Same',
+      modified_at: '2026-06-01T12:00:00Z',
+      pinned: true,
+    });
     expect(compareNotesByRecent(a, b)).toBeLessThan(0);
     expect(compareNotesByRecent(b, a)).toBeGreaterThan(0);
   });

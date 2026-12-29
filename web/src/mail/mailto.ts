@@ -90,7 +90,8 @@ function sliceSafe(text: string, maxLength: number): string {
 
 function isValidAddrSpec(addr: string): boolean {
   if (!addr || addr.length > 254) return false;
-  if (UNSAFE_CONTROL_RE.test(addr) || addr.search(BIDI_CONTROL_RE) !== -1 || /\s/u.test(addr)) return false;
+  if (UNSAFE_CONTROL_RE.test(addr) || addr.search(BIDI_CONTROL_RE) !== -1 || /\s/u.test(addr))
+    return false;
   const at = addr.indexOf('@');
   if (at <= 0 || at !== addr.lastIndexOf('@')) return false;
   const local = addr.slice(0, at);

@@ -298,16 +298,17 @@ export function createEmojiShortcodeExtension(
         }
         if (effect.is(setEmojiActiveIndex)) {
           if (next.items.length === 0) continue;
-          const clamped = ((effect.value % next.items.length) + next.items.length) % next.items.length;
+          const clamped =
+            ((effect.value % next.items.length) + next.items.length) % next.items.length;
           next = { ...next, activeIndex: clamped };
         }
         if (effect.is(setEmojiMatches)) {
           const { from, query, items, skinTone } = effect.value;
           if (
-            next.trigger
-            && next.trigger.from === from
-            && next.trigger.query === query
-            && next.dismissedFrom !== from
+            next.trigger &&
+            next.trigger.from === from &&
+            next.trigger.query === query &&
+            next.dismissedFrom !== from
           ) {
             next = {
               ...next,
@@ -320,7 +321,11 @@ export function createEmojiShortcodeExtension(
         }
       }
 
-      if (!tr.docChanged && !tr.selection && completionStatus(tr.state) === completionStatus(tr.startState)) {
+      if (
+        !tr.docChanged &&
+        !tr.selection &&
+        completionStatus(tr.state) === completionStatus(tr.startState)
+      ) {
         return next;
       }
 
@@ -378,9 +383,7 @@ export function createEmojiShortcodeExtension(
         recentHexcodes,
       });
       const sameQuery = sameTriggerSession && next.trigger?.query === trigger.query;
-      const activeIndex = sameQuery
-        ? Math.min(next.activeIndex, Math.max(0, items.length - 1))
-        : 0;
+      const activeIndex = sameQuery ? Math.min(next.activeIndex, Math.max(0, items.length - 1)) : 0;
 
       return {
         trigger,
@@ -396,7 +399,11 @@ export function createEmojiShortcodeExtension(
       showTooltip.from(field, (state) => state.tooltip),
       EditorView.contentAttributes.compute([field], (state): Record<string, string> => {
         const current = state.field(field);
-        if (!current.trigger || current.items.length === 0 || current.dismissedFrom === current.trigger.from) {
+        if (
+          !current.trigger ||
+          current.items.length === 0 ||
+          current.dismissedFrom === current.trigger.from
+        ) {
           return EMPTY_ATTRS;
         }
         return {
@@ -431,9 +438,9 @@ export function createEmojiShortcodeExtension(
             if (this.destroyed || !this.view.dom.isConnected) return;
             const latest = this.view.state.field(emojiShortcodeField);
             if (
-              !latest.trigger
-              || latest.trigger.from !== expectedFrom
-              || latest.dismissedFrom === expectedFrom
+              !latest.trigger ||
+              latest.trigger.from !== expectedFrom ||
+              latest.dismissedFrom === expectedFrom
             ) {
               return;
             }
@@ -472,7 +479,11 @@ export function createEmojiShortcodeExtension(
   function handleKeydown(event: KeyboardEvent, view: EditorView): boolean {
     if (event.isComposing) return false;
     const current = view.state.field(emojiShortcodeField);
-    if (!current.trigger || current.items.length === 0 || current.dismissedFrom === current.trigger.from) {
+    if (
+      !current.trigger ||
+      current.items.length === 0 ||
+      current.dismissedFrom === current.trigger.from
+    ) {
       return false;
     }
 

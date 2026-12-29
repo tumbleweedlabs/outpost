@@ -12,9 +12,9 @@ describe('notePreviewText', () => {
   });
 
   it('skips YAML frontmatter including BOM, CRLF, and ellipsis closers', () => {
-    expect(notePreviewText('---\ntags: [work]\n---\n\n# Sprint\n\nReady for review.\n', 'Sprint')).toBe(
-      'Ready for review.',
-    );
+    expect(
+      notePreviewText('---\ntags: [work]\n---\n\n# Sprint\n\nReady for review.\n', 'Sprint'),
+    ).toBe('Ready for review.');
     expect(notePreviewText('\uFEFF---\r\ntitle: "Seed"\r\n...\r\n\r\n## Agenda\r\n', 'Seed')).toBe(
       'Agenda',
     );
@@ -32,12 +32,12 @@ describe('notePreviewText', () => {
   });
 
   it('extracts unordered lists, ordered lists, and GFM checklists cleanly', () => {
-    expect(notePreviewText('# Tasks\n\n- [ ] Ship release\n- [x] Update changelog\n', 'Tasks')).toBe(
-      'Ship release · Update changelog',
-    );
-    expect(notePreviewText('- [ ] **Draft** spec\n- [X] Share with [team](https://example.com)\n')).toBe(
-      'Draft spec · Share with team',
-    );
+    expect(
+      notePreviewText('# Tasks\n\n- [ ] Ship release\n- [x] Update changelog\n', 'Tasks'),
+    ).toBe('Ship release · Update changelog');
+    expect(
+      notePreviewText('- [ ] **Draft** spec\n- [X] Share with [team](https://example.com)\n'),
+    ).toBe('Draft spec · Share with team');
     expect(notePreviewText('- Milk\n- Eggs\n- Bread\n')).toBe('Milk · Eggs · Bread');
     expect(notePreviewText('1. First step\n2. Second step\n')).toBe('First step · Second step');
     expect(notePreviewText('- Parent item\n  - Child item\n')).toBe('Parent item · Child item');
@@ -60,7 +60,9 @@ describe('notePreviewText', () => {
         'Visit [Outpost](https://outpost.test "Home"), see [[Project Plan|the plan]], [[Notes/Spec]], ==key==, ~~old~~, `make dev`, and \\*literal\\*.',
       ),
     ).toBe('Visit Outpost, see the plan, Notes/Spec, key, old, make dev, and *literal*.');
-    expect(notePreviewText('Keep <https://outpost.test> readable.')).toBe('Keep https://outpost.test readable.');
+    expect(notePreviewText('Keep <https://outpost.test> readable.')).toBe(
+      'Keep https://outpost.test readable.',
+    );
     expect(notePreviewText('Before %%hidden comment%% after <!-- also hidden --> end.')).toBe(
       'Before after end.',
     );
@@ -73,9 +75,7 @@ describe('notePreviewText', () => {
     expect(notePreviewText('***\n\n[ref]: https://example.com\n\n## \n\nActual content.\n')).toBe(
       'Actual content.',
     );
-    expect(notePreviewText('# Title\n\n---\n\nActual content.\n', 'Title')).toBe(
-      'Actual content.',
-    );
+    expect(notePreviewText('# Title\n\n---\n\nActual content.\n', 'Title')).toBe('Actual content.');
   });
 
   it('returns empty string when a note is truly empty or contains no readable body', () => {
@@ -98,7 +98,9 @@ describe('notePreviewText', () => {
 
   it('preserves canonical #tags as text in notePreviewText and as structured tag tokens in notePreviewTokens', () => {
     const markdown = '# Plan\n\nShip #work/q2 and `#code` with [[#heading]] and #123.\n';
-    expect(notePreviewText(markdown, 'Plan')).toBe('Ship #work/q2 and #code with #heading and #123.');
+    expect(notePreviewText(markdown, 'Plan')).toBe(
+      'Ship #work/q2 and #code with #heading and #123.',
+    );
     expect(notePreviewTokens(markdown, 'Plan')).toEqual([
       { kind: 'text', text: 'Ship ' },
       { kind: 'tag', raw: '#work/q2', tag: 'work/q2' },

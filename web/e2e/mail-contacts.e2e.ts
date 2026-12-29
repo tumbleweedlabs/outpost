@@ -1,13 +1,28 @@
 import type { BrowserContext, Page } from '@playwright/test';
-import { admin, composeRecipients, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import {
+  admin,
+  composeRecipients,
+  connectLocalBridgeMailAccount,
+  expect,
+  post,
+  test,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
 type Item = { id: string; etag: string };
 
-async function addContact(context: BrowserContext, origin: string, bookID: string, first: string, last: string, email: string) {
+async function addContact(
+  context: BrowserContext,
+  origin: string,
+  bookID: string,
+  first: string,
+  last: string,
+  email: string,
+) {
   return post<Item>(context, origin, `/address-books/${bookID}/contacts`, {
-    first_name: first, last_name: last,
+    first_name: first,
+    last_name: last,
     details: [{ line: -1, kind: 'EMAIL', label: '', value: email }],
   });
 }
@@ -18,7 +33,12 @@ async function discardCompose(page: Page) {
   await expect(sheet).toHaveCount(0);
 }
 
-test('adds a sender to Contacts and suggests Contacts before recent correspondents', async ({ page, context, origin, fakeMail }) => {
+test('adds a sender to Contacts and suggests Contacts before recent correspondents', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const friends = await post<Item>(context, origin, '/address-books', { name: 'Friends' });
   await post(context, origin, '/address-books', { name: 'Work' });
@@ -38,16 +58,25 @@ test('adds a sender to Contacts and suggests Contacts before recent corresponden
     date: '2026-11-21T09:00:00Z',
   });
   await connectLocalBridgeMailAccount(context, origin, fakeMail, {
-    name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge',
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
   });
 
   await page.goto('/mail');
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Trail map/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Trail map/ })
+    .click();
   const reading = page.getByTestId('mail-reading-pane');
   // The message details list everyone; the sender's menu opens the New
   // contact form, filled from the message.
   await reading.getByRole('button', { name: /^to me/ }).click();
-  await page.getByTestId('mail-message-details').getByRole('button', { name: 'Quinn Harper <quinn@harper.example>', exact: true }).click();
+  await page
+    .getByTestId('mail-message-details')
+    .getByRole('button', { name: 'Quinn Harper <quinn@harper.example>', exact: true })
+    .click();
   await page.getByRole('menuitem', { name: 'Add to Contacts…' }).click();
   const form = page.getByRole('form', { name: 'New contact' });
   await expect(form.getByLabel('First name')).toHaveValue('Quinn');
@@ -55,23 +84,34 @@ test('adds a sender to Contacts and suggests Contacts before recent corresponden
   await expect(page.getByTestId('mail-message-details')).toHaveCount(0);
   await expect(page.getByRole('menu')).toHaveCount(0);
   await expect(form.getByLabel('Last name')).toHaveValue('Harper');
-  await expect(form.getByLabel('Email', { exact: true }).first()).toHaveValue('quinn@harper.example');
+  await expect(form.getByLabel('Email', { exact: true }).first()).toHaveValue(
+    'quinn@harper.example',
+  );
   // Labels start from a default, and blank rows say what they are for.
   await expect(form.getByLabel('Email label').first()).toHaveValue('Home');
-  await expect(form.getByLabel('Phone', { exact: true }).first()).toHaveAttribute('placeholder', 'Phone');
+  await expect(form.getByLabel('Phone', { exact: true }).first()).toHaveAttribute(
+    'placeholder',
+    'Phone',
+  );
   await expect(form.getByLabel('Phone label').first()).toHaveValue('Mobile');
   await form.getByLabel('Company').fill('Harper Maps');
   await form.getByLabel('Address Book').selectOption({ label: 'Work' });
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(form).toHaveCount(0);
-  const added = page.getByTestId('toast').filter({ hasText: 'Added Quinn Harper to Contacts' }).last();
+  const added = page
+    .getByTestId('toast')
+    .filter({ hasText: 'Added Quinn Harper to Contacts' })
+    .last();
   await expect(added).toBeVisible();
   // Mail stays on the message.
   await expect(reading).toContainText('Trail map');
 
   // The same menu writes to the sender.
   await reading.getByRole('button', { name: /^to me/ }).click();
-  await page.getByTestId('mail-message-details').getByRole('button', { name: 'Quinn Harper <quinn@harper.example>', exact: true }).click();
+  await page
+    .getByTestId('mail-message-details')
+    .getByRole('button', { name: 'Quinn Harper <quinn@harper.example>', exact: true })
+    .click();
   await page.getByRole('menuitem', { name: 'Write email' }).click();
   await expect(composeRecipients(page, 'To')).toContainText('quinn@harper.example');
   await discardCompose(page);
@@ -107,16 +147,24 @@ test('adds a sender to Contacts and suggests Contacts before recent corresponden
   await discardCompose(page);
 });
 
-test('emails a Contact, a Contact Group in Bcc, and Calendar attendees from the composer', async ({ page, context, origin }) => {
+test('emails a Contact, a Contact Group in Bcc, and Calendar attendees from the composer', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const home = await post<Item>(context, origin, '/address-books', { name: 'Home' });
   const ada = await addContact(context, origin, home.id, 'Ada', 'Lovelace', 'ada@example.test');
   const grace = await addContact(context, origin, home.id, 'Grace', 'Hopper', 'grace@example.test');
-  const group = await post<Item>(context, origin, `/address-books/${home.id}/groups`, { name: 'Neighbors' });
-  await expect(await context.request.patch(`${origin}/api/v1/contact-groups/${group.id}`, {
-    headers: { Origin: origin, 'If-Match': group.etag },
-    data: { add_contact_ids: [ada.id, grace.id] },
-  })).toBeOK();
+  const group = await post<Item>(context, origin, `/address-books/${home.id}/groups`, {
+    name: 'Neighbors',
+  });
+  await expect(
+    await context.request.patch(`${origin}/api/v1/contact-groups/${group.id}`, {
+      headers: { Origin: origin, 'If-Match': group.etag },
+      data: { add_contact_ids: [ada.id, grace.id] },
+    }),
+  ).toBeOK();
 
   await page.goto(`/contacts?contact=${ada.id}`);
   await page.getByRole('button', { name: 'ada@example.test', exact: true }).click();
@@ -127,28 +175,42 @@ test('emails a Contact, a Contact Group in Bcc, and Calendar attendees from the 
   await page.getByRole('menuitem', { name: 'Email group' }).click();
   await expect(composeRecipients(page, 'Bcc')).toContainText('ada@example.test');
   await expect(composeRecipients(page, 'Bcc')).toContainText('grace@example.test');
-  await expect(composeRecipients(page, 'To').getByRole('button', { name: /^Remove / })).toHaveCount(0);
+  await expect(composeRecipients(page, 'To').getByRole('button', { name: /^Remove / })).toHaveCount(
+    0,
+  );
   await discardCompose(page);
 
   const calendar = await post<Item>(context, origin, '/calendars', { name: 'Personal' });
   const invite = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Outpost//e2e//EN',
-    'BEGIN:VEVENT', 'UID:mail-contacts-invite@example.test', 'DTSTAMP:20270101T000000Z',
-    'DTSTART:20270314T170000Z', 'DTEND:20270314T180000Z', 'SUMMARY:Garden plan',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Outpost//e2e//EN',
+    'BEGIN:VEVENT',
+    'UID:mail-contacts-invite@example.test',
+    'DTSTAMP:20270101T000000Z',
+    'DTSTART:20270314T170000Z',
+    'DTEND:20270314T180000Z',
+    'SUMMARY:Garden plan',
     'ORGANIZER;CN=Olive Organizer:mailto:olive@example.test',
     'ATTENDEE;CN=Pat:mailto:pat@example.test',
     'ATTENDEE;CN=Lee:mailto:lee@example.test',
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
   const imported = await context.request.post(`${origin}/api/v1/calendar/imports`, {
     headers: { Origin: origin, 'Idempotency-Key': crypto.randomUUID() },
     data: { calendar_id: calendar.id, icalendar: invite },
   });
   await expect(imported).toBeOK();
-  await expect.poll(async () => {
-    const response = await context.request.get(`${origin}/api/v1/calendar/events`);
-    return ((await response.json()) as { items: { summary: string }[] }).items.map(({ summary }) => summary);
-  }).toContain('Garden plan');
+  await expect
+    .poll(async () => {
+      const response = await context.request.get(`${origin}/api/v1/calendar/events`);
+      return ((await response.json()) as { items: { summary: string }[] }).items.map(
+        ({ summary }) => summary,
+      );
+    })
+    .toContain('Garden plan');
 
   await page.goto('/calendar?view=agenda&date=2027-03-14');
   await page.getByRole('button', { name: 'Garden plan', exact: true }).click();
@@ -160,15 +222,23 @@ test('emails a Contact, a Contact Group in Bcc, and Calendar attendees from the 
   await discardCompose(page);
 });
 
-test('shows recent mail with a Contact on the card, each opening in Mail', async ({ page, context, origin, fakeMail }) => {
+test('shows recent mail with a Contact on the card, each opening in Mail', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   // Contacts opens on the Address Book the Workspace starts with.
-  const books = await (await context.request.get(origin + '/api/v1/address-books')).json() as { items: Item[] };
+  const books = (await (await context.request.get(origin + '/api/v1/address-books')).json()) as {
+    items: Item[];
+  };
   const friends = books.items[0]!;
   // A second, malformed email is left out of the search rather than
   // searched as words.
   const quinn = await post<Item>(context, origin, `/address-books/${friends.id}/contacts`, {
-    first_name: 'Quinn', last_name: 'Harper',
+    first_name: 'Quinn',
+    last_name: 'Harper',
     details: [
       { line: -1, kind: 'EMAIL', label: '', value: 'Quinn@Harper.example' },
       { line: -1, kind: 'EMAIL', label: '', value: 'map' },
@@ -176,28 +246,65 @@ test('shows recent mail with a Contact on the card, each opening in Mail', async
   });
   await addContact(context, origin, friends.id, 'Nobody', 'Writes', 'nobody@quiet.example');
   for (const [from, to, subject, date, cc] of [
-    ['Quinn Harper <quinn@harper.example>', 'alice@example.test', 'Trail map', '2026-11-20T09:00:00Z'],
+    [
+      'Quinn Harper <quinn@harper.example>',
+      'alice@example.test',
+      'Trail map',
+      '2026-11-20T09:00:00Z',
+    ],
     ['Alice <alice@example.test>', 'quinn@harper.example', 'Re: Trail map', '2026-11-21T09:00:00Z'],
-    ['Quinn Harper <quinn@harper.example>', 'alice@example.test', 'Picnic Saturday', '2026-11-22T09:00:00Z'],
+    [
+      'Quinn Harper <quinn@harper.example>',
+      'alice@example.test',
+      'Picnic Saturday',
+      '2026-11-22T09:00:00Z',
+    ],
     // Only mentions the address, so it is not mail with Quinn.
-    ['Dana Reed <dana@corp.example>', 'alice@example.test', 'Forwarding quinn@harper.example', '2026-11-23T09:00:00Z'],
+    [
+      'Dana Reed <dana@corp.example>',
+      'alice@example.test',
+      'Forwarding quinn@harper.example',
+      '2026-11-23T09:00:00Z',
+    ],
     // Quinn is only copied, which still counts.
-    ['Dana Reed <dana@corp.example>', 'alice@example.test', 'Garden committee', '2026-11-24T09:00:00Z', 'Quinn Harper <quinn@harper.example>'],
+    [
+      'Dana Reed <dana@corp.example>',
+      'alice@example.test',
+      'Garden committee',
+      '2026-11-24T09:00:00Z',
+      'Quinn Harper <quinn@harper.example>',
+    ],
   ] as const) {
-    await fakeMail.deliverMessage({ from, to: [to], subject, body: 'Hello.', date, headers: cc ? { Cc: cc } : undefined });
+    await fakeMail.deliverMessage({
+      from,
+      to: [to],
+      subject,
+      body: 'Hello.',
+      date,
+      headers: cc ? { Cc: cc } : undefined,
+    });
   }
   await connectLocalBridgeMailAccount(context, origin, fakeMail, {
-    name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge',
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
   });
   // Wait for the mailbox to sync before opening the card.
   await page.goto('/mail');
-  await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Garden committee/ })).toBeVisible();
+  await expect(
+    page.getByTestId('mail-list-pane').getByRole('button', { name: /Garden committee/ }),
+  ).toBeVisible();
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/contacts?contact=' + quinn.id);
   const recent = page.getByRole('region', { name: 'Recent mail' });
-  await expect(recent.getByRole('link').filter({ hasNotText: 'Show all in Mail' }))
-    .toHaveText([/^Garden committee/, /^Picnic Saturday/, /^Re: Trail map/, /^Trail map/]);
+  await expect(recent.getByRole('link').filter({ hasNotText: 'Show all in Mail' })).toHaveText([
+    /^Garden committee/,
+    /^Picnic Saturday/,
+    /^Re: Trail map/,
+    /^Trail map/,
+  ]);
   await recent.getByRole('link', { name: /^Re: Trail map/ }).click();
   await expect(page).toHaveURL(/\/mail/);
   await expect(page.getByTestId('mail-reading-pane')).toContainText('Re: Trail map');
@@ -209,13 +316,22 @@ test('shows recent mail with a Contact on the card, each opening in Mail', async
   await expect(page.getByTestId('header-search-filter')).toHaveText(['with:quinn@harper.example']);
   await expect(page.getByTestId('header-search-input')).toHaveValue('');
   // Mail lists the same messages as the card.
-  await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Garden committee/ })).toBeVisible();
-  await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Forwarding quinn/ })).toHaveCount(0);
+  await expect(
+    page.getByTestId('mail-list-pane').getByRole('button', { name: /Garden committee/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId('mail-list-pane').getByRole('button', { name: /Forwarding quinn/ }),
+  ).toHaveCount(0);
 
   // Someone with no mail says so.
   await page.goto('/contacts');
-  await page.locator('.contacts-list-scroll').getByRole('button', { name: 'Nobody Writes' }).click();
-  await expect(page.getByRole('region', { name: 'Recent mail' })).toContainText('No mail with Nobody Writes yet.');
+  await page
+    .locator('.contacts-list-scroll')
+    .getByRole('button', { name: 'Nobody Writes' })
+    .click();
+  await expect(page.getByRole('region', { name: 'Recent mail' })).toContainText(
+    'No mail with Nobody Writes yet.',
+  );
 });
 
 // Valid 1x1 square PNG for testing Outpost Contacts avatars.
@@ -229,7 +345,9 @@ test('switches between Compact and Comfortable row density and shows Contacts ph
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  const books = (await (await context.request.get(origin + '/api/v1/address-books')).json()) as { items: Item[] };
+  const books = (await (await context.request.get(origin + '/api/v1/address-books')).json()) as {
+    items: Item[];
+  };
   const book = books.items[0]!;
 
   // Contact with a photo and Contact without a photo.
@@ -268,7 +386,9 @@ test('switches between Compact and Comfortable row density and shows Contacts ph
   const senderPhotoPayloads: { addresses?: string[]; message_ids?: string[] }[] = [];
   page.on('request', (req) => {
     if (req.url().includes('/api/v1/mail/sender-photos') && req.method() === 'POST') {
-      senderPhotoPayloads.push((req.postDataJSON() as { addresses?: string[]; message_ids?: string[] } | null) ?? {});
+      senderPhotoPayloads.push(
+        (req.postDataJSON() as { addresses?: string[]; message_ids?: string[] } | null) ?? {},
+      );
     }
   });
 
@@ -302,29 +422,53 @@ test('switches between Compact and Comfortable row density and shows Contacts ph
   // (a coalesced SSE initial-open invalidation on ['mail', userID] may refetch the same batch).
   expect(senderPhotoPayloads.length).toBeGreaterThanOrEqual(1);
   for (const payload of senderPhotoPayloads) {
-    expect(payload.addresses).toEqual(['dana@corp.example', 'nophoto@example.test', 'quinn@harper.example']);
+    expect(payload.addresses).toEqual([
+      'dana@corp.example',
+      'nophoto@example.test',
+      'quinn@harper.example',
+    ]);
   }
 
   // Quinn renders their Outpost Contact photo; others fall back to coloured initials.
-  const quinnAvatar = listPane.getByRole('button', { name: /Trail map/ }).getByTestId('mail-sender-avatar');
+  const quinnAvatar = listPane
+    .getByRole('button', { name: /Trail map/ })
+    .getByTestId('mail-sender-avatar');
   await expect(quinnAvatar).toHaveAttribute('data-avatar-source', 'contact');
   const quinnImg = quinnAvatar.locator('img');
   await expect(quinnImg).toBeVisible();
   await expect(quinnImg).toHaveAttribute('src', `/api/v1/contacts/${quinn.id}/photo?v=1`);
-  await expect.poll(() => quinnImg.evaluate((el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0)).toBe(true);
+  await expect
+    .poll(() =>
+      quinnImg.evaluate(
+        (el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0,
+      ),
+    )
+    .toBe(true);
 
-  const noPhotoAvatar = listPane.getByRole('button', { name: /Lunch note/ }).getByTestId('mail-sender-avatar');
+  const noPhotoAvatar = listPane
+    .getByRole('button', { name: /Lunch note/ })
+    .getByTestId('mail-sender-avatar');
   await expect(noPhotoAvatar).toHaveAttribute('data-avatar-source', 'initials');
   await expect(noPhotoAvatar).toHaveText('NP');
 
-  const danaAvatar = listPane.getByRole('button', { name: /Quarterly update/ }).getByTestId('mail-sender-avatar');
+  const danaAvatar = listPane
+    .getByRole('button', { name: /Quarterly update/ })
+    .getByTestId('mail-sender-avatar');
   await expect(danaAvatar).toHaveAttribute('data-avatar-source', 'initials');
   await expect(danaAvatar).toHaveText('DR');
 
   // Density persists across reloads and syncs with User Settings → Mail.
   await page.reload();
-  await expect(page.getByTestId('mail-list-pane').locator('ul.mail-message-list')).toHaveAttribute('data-density', 'comfortable');
-  await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Trail map/ }).getByTestId('mail-sender-avatar')).toHaveAttribute('data-avatar-source', 'contact');
+  await expect(page.getByTestId('mail-list-pane').locator('ul.mail-message-list')).toHaveAttribute(
+    'data-density',
+    'comfortable',
+  );
+  await expect(
+    page
+      .getByTestId('mail-list-pane')
+      .getByRole('button', { name: /Trail map/ })
+      .getByTestId('mail-sender-avatar'),
+  ).toHaveAttribute('data-avatar-source', 'contact');
 
   await page.getByTestId('mail-settings-link').click();
   const densitySelect = page.getByTestId('mail-density-select');
@@ -336,7 +480,10 @@ test('switches between Compact and Comfortable row density and shows Contacts ph
   expect((await savedCompact).ok()).toBe(true);
 
   await page.getByTestId('nav-mail').click();
-  await expect(page.getByTestId('mail-list-pane').locator('ul.mail-message-list')).toHaveAttribute('data-density', 'compact');
+  await expect(page.getByTestId('mail-list-pane').locator('ul.mail-message-list')).toHaveAttribute(
+    'data-density',
+    'compact',
+  );
   await expect(page.getByTestId('mail-list-pane').getByTestId('mail-sender-avatar')).toHaveCount(0);
 });
 
@@ -358,18 +505,21 @@ test('keeps compose recipient suggestions visible across keystrokes without stal
   });
 
   // Deterministic per-query gates so we can inspect in-flight UI state without sleeps.
-  const gates = new Map<string, {
-    markRequested: () => void;
-    requested: Promise<void>;
-    release: () => void;
-    released: Promise<void>;
-    overrideItems?: Array<{
-      name: string;
-      address: string;
-      source: 'contact' | 'correspondent';
-      address_book?: string;
-    }>;
-  }>();
+  const gates = new Map<
+    string,
+    {
+      markRequested: () => void;
+      requested: Promise<void>;
+      release: () => void;
+      released: Promise<void>;
+      overrideItems?: Array<{
+        name: string;
+        address: string;
+        source: 'contact' | 'correspondent';
+        address_book?: string;
+      }>;
+    }
+  >();
   function addGate(
     query: string,
     overrideItems?: Array<{
@@ -396,10 +546,20 @@ test('keeps compose recipient suggestions visible across keystrokes without stal
   const dazGate = addGate('daz');
   const corReorderGate = addGate('cor', [
     { name: 'Dana Reed', address: 'dana@corp.example', source: 'contact', address_book: 'Friends' },
-    { name: 'Daniel Contact', address: 'daniel@corp.example', source: 'contact', address_book: 'Friends' },
+    {
+      name: 'Daniel Contact',
+      address: 'daniel@corp.example',
+      source: 'contact',
+      address_book: 'Friends',
+    },
   ]);
   const coDisappearGate = addGate('corp', [
-    { name: 'Daniel Contact', address: 'daniel@corp.example', source: 'contact', address_book: 'Friends' },
+    {
+      name: 'Daniel Contact',
+      address: 'daniel@corp.example',
+      source: 'contact',
+      address_book: 'Friends',
+    },
   ]);
 
   await page.route('**/api/v1/mail/recipient-suggestions*', async (route) => {
@@ -412,11 +572,13 @@ test('keeps compose recipient suggestions visible across keystrokes without stal
     gate.markRequested();
     await gate.released;
     if (gate.overrideItems) {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ items: gate.overrideItems }),
-      }).catch(() => {});
+      await route
+        .fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ items: gate.overrideItems }),
+        })
+        .catch(() => {});
       return;
     }
     await route.continue().catch(() => {});
@@ -473,11 +635,31 @@ test('keeps compose recipient suggestions visible across keystrokes without stal
     const initialFirst = (await list.getByRole('option').nth(0).textContent()) ?? '';
     const firstIsDaniel = initialFirst.includes('daniel@corp.example');
     const firstItem = firstIsDaniel
-      ? { name: 'Daniel Contact', address: 'daniel@corp.example', source: 'contact' as const, address_book: 'Friends' }
-      : { name: 'Dana Reed', address: 'dana@corp.example', source: 'contact' as const, address_book: 'Friends' };
+      ? {
+          name: 'Daniel Contact',
+          address: 'daniel@corp.example',
+          source: 'contact' as const,
+          address_book: 'Friends',
+        }
+      : {
+          name: 'Dana Reed',
+          address: 'dana@corp.example',
+          source: 'contact' as const,
+          address_book: 'Friends',
+        };
     const secondItem = firstIsDaniel
-      ? { name: 'Dana Reed', address: 'dana@corp.example', source: 'contact' as const, address_book: 'Friends' }
-      : { name: 'Daniel Contact', address: 'daniel@corp.example', source: 'contact' as const, address_book: 'Friends' };
+      ? {
+          name: 'Dana Reed',
+          address: 'dana@corp.example',
+          source: 'contact' as const,
+          address_book: 'Friends',
+        }
+      : {
+          name: 'Daniel Contact',
+          address: 'daniel@corp.example',
+          source: 'contact' as const,
+          address_book: 'Friends',
+        };
     // Guarantee the refreshed list flips order so the highlighted item moves 1 -> 0.
     corReorderGate.overrideItems = [secondItem, firstItem];
 
@@ -495,7 +677,11 @@ test('keeps compose recipient suggestions visible across keystrokes without stal
     await expect(composeRecipients(page, 'To')).toContainText(secondItem.address);
     await expect(to).toHaveValue('');
     await expect(list).toBeHidden();
-    await sheet.getByRole('button', { name: new RegExp(`^Remove .*${secondItem.address.replace('.', '\\.')}`) }).click();
+    await sheet
+      .getByRole('button', {
+        name: new RegExp(`^Remove .*${secondItem.address.replace('.', '\\.')}`),
+      })
+      .click();
 
     // 4. Highlighted address disappears on refresh: navigation resets so Tab
     // does not pick a different person who shifted into the old slot.
@@ -504,7 +690,11 @@ test('keeps compose recipient suggestions visible across keystrokes without stal
     await to.fill('corp');
     await coDisappearGate.requested;
     // Highlight dana@corp.example explicitly, then let 'corp' resolve without it.
-    const danaIndex = (await list.getByRole('option').nth(0).textContent())?.includes('dana@corp.example') ? 0 : 1;
+    const danaIndex = (await list.getByRole('option').nth(0).textContent())?.includes(
+      'dana@corp.example',
+    )
+      ? 0
+      : 1;
     if (danaIndex === 1) {
       await to.press('ArrowDown');
     } else {
@@ -561,12 +751,15 @@ test('keeps Contacts matched by organization or alias visible and highlighted ac
     smtp_security: 'local_bridge',
   });
 
-  const gates = new Map<string, {
-    markRequested: () => void;
-    requested: Promise<void>;
-    release: () => void;
-    released: Promise<void>;
-  }>();
+  const gates = new Map<
+    string,
+    {
+      markRequested: () => void;
+      requested: Promise<void>;
+      release: () => void;
+      released: Promise<void>;
+    }
+  >();
   function addGate(query: string) {
     let markRequested!: () => void;
     let release!: () => void;
@@ -610,7 +803,9 @@ test('keeps Contacts matched by organization or alias visible and highlighted ac
     await expect(list.getByRole('option')).toHaveCount(2);
 
     const acmeResponse = page.waitForResponse(
-      (r) => r.url().includes('/api/v1/mail/recipient-suggestions') && new URL(r.url()).searchParams.get('q') === 'acme',
+      (r) =>
+        r.url().includes('/api/v1/mail/recipient-suggestions') &&
+        new URL(r.url()).searchParams.get('q') === 'acme',
     );
     await to.fill('acme');
     await acmeGate.requested;
@@ -618,7 +813,9 @@ test('keeps Contacts matched by organization or alias visible and highlighted ac
     await expect(list.getByRole('option')).toHaveCount(2);
     await expect(list.getByRole('option').nth(0)).toHaveAttribute('aria-selected', 'true');
     const secondText = (await list.getByRole('option').nth(1).textContent()) ?? '';
-    const secondAddress = secondText.includes('jane@example.test') ? 'jane@example.test' : 'alex@example.test';
+    const secondAddress = secondText.includes('jane@example.test')
+      ? 'jane@example.test'
+      : 'alex@example.test';
     await to.press('ArrowDown');
     await expect(list.getByRole('option').nth(1)).toHaveAttribute('aria-selected', 'true');
     await expect(list.getByRole('option').nth(1)).toContainText(secondAddress);
@@ -634,7 +831,9 @@ test('keeps Contacts matched by organization or alias visible and highlighted ac
     await expect(list.getByRole('option').nth(0)).toContainText('jane@example.test');
 
     const skylarkResponse = page.waitForResponse(
-      (r) => r.url().includes('/api/v1/mail/recipient-suggestions') && new URL(r.url()).searchParams.get('q') === 'skylark',
+      (r) =>
+        r.url().includes('/api/v1/mail/recipient-suggestions') &&
+        new URL(r.url()).searchParams.get('q') === 'skylark',
     );
     await to.fill('skylark');
     await skylarkGate.requested;

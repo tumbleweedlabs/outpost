@@ -1,4 +1,13 @@
-import { admin, expect, expectOpaqueBackground, post, setPreferences, test, touchSwipe, waitForBox } from './instance';
+import {
+  admin,
+  expect,
+  expectOpaqueBackground,
+  post,
+  setPreferences,
+  test,
+  touchSwipe,
+  waitForBox,
+} from './instance';
 import { expectAppearanceInPage, setAppearanceInPage } from './surface-helpers';
 
 test.describe.configure({ mode: 'parallel' });
@@ -19,7 +28,10 @@ async function getColumns(context: Parameters<typeof post>[0], origin: string) {
   return ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }).items;
 }
 
-const ALL_SURFACE_MODES: readonly { surface: 'inset' | 'hybrid' | 'flat'; mode: 'light' | 'dark' }[] = [
+const ALL_SURFACE_MODES: readonly {
+  surface: 'inset' | 'hybrid' | 'flat';
+  mode: 'light' | 'dark';
+}[] = [
   { surface: 'inset', mode: 'light' },
   { surface: 'inset', mode: 'dark' },
   { surface: 'hybrid', mode: 'light' },
@@ -70,9 +82,12 @@ test.describe('Tasks phone touch swipes (390x844)', () => {
       title: 'Old archived task',
       column_id: inboxCol.id,
     })) as { id: string; ref: string };
-    const archiveRes = await context.request.post(`${origin}/api/v1/tasks/${archivedTask.id}/archive`, {
-      headers: { Origin: origin },
-    });
+    const archiveRes = await context.request.post(
+      `${origin}/api/v1/tasks/${archivedTask.id}/archive`,
+      {
+        headers: { Origin: origin },
+      },
+    );
     await expect(archiveRes).toBeOK();
 
     const trashedTask = (await post(context, origin, '/tasks', {
@@ -127,14 +142,20 @@ test.describe('Tasks phone touch swipes (390x844)', () => {
     const deleteURL = (url: URL) => url.pathname === `/api/v1/tasks/${t1.id}`;
     await page.route(deleteURL, async (route) => {
       if (route.request().method() === 'DELETE') {
-        await route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' });
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: '{"error":"boom"}',
+        });
         return;
       }
       await route.continue();
     });
     try {
       await touchSwipe(page, row(t1.ref), { startX: 340, dx: -290 });
-      await expect(page.getByTestId('toast').filter({ hasText: 'Could not delete task' })).toBeVisible();
+      await expect(
+        page.getByTestId('toast').filter({ hasText: 'Could not delete task' }),
+      ).toBeVisible();
       await expect(row(t1.ref)).toBeVisible();
       await expect(row(t1.ref)).toHaveAttribute('data-swipe-state', 'idle');
       await expect(row(t1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
@@ -156,13 +177,17 @@ test.describe('Tasks phone touch swipes (390x844)', () => {
     await touchSwipe(page, row(t1.ref), { startX: 50, dx: 290 });
     await expect(row(t1.ref)).toHaveCount(0);
     await expect(
-      page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: `Checked off ${t1.ref}` }),
+      page
+        .locator('[data-testid="toast"]:not([data-ending-style])')
+        .filter({ hasText: `Checked off ${t1.ref}` }),
     ).toBeVisible();
 
     await touchSwipe(page, row(recurring.ref), { startX: 50, dx: 290 });
     await expect(row(recurring.ref)).toHaveCount(0);
     await expect(
-      page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: `Checked off ${recurring.ref}` }),
+      page
+        .locator('[data-testid="toast"]:not([data-ending-style])')
+        .filter({ hasText: `Checked off ${recurring.ref}` }),
     ).toBeVisible();
 
     // Expand Done -> both completed tasks appear (recurring shows "Back ..."); right swipe Reopen works in-place.
@@ -170,7 +195,9 @@ test.describe('Tasks phone touch swipes (390x844)', () => {
     await expect(row(t1.ref)).toBeVisible();
     await expect(row(t1.ref)).toHaveAttribute('data-done', 'true');
     await expect(row(recurring.ref)).toBeVisible();
-    await expect(row(recurring.ref).getByTestId(`task-back-${recurring.ref}`)).toContainText('Back ');
+    await expect(row(recurring.ref).getByTestId(`task-back-${recurring.ref}`)).toContainText(
+      'Back ',
+    );
 
     await touchSwipe(page, row(t1.ref), { startX: 50, dx: 290 });
     await expect(row(t1.ref)).toBeVisible();
@@ -347,7 +374,9 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
       await expect(row).toHaveAttribute('data-swipe-open', 'left');
       await expect(row.locator('.swipeable-row-action')).toHaveCount(2);
       await expectOpaqueBackground(foreground);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      ).toBe(true);
 
       // Tap foreground closes cleanly.
       const fgBox = await waitForBox(row);
@@ -430,14 +459,20 @@ test.describe('Touch tablet (1024x768) Tasks + Workbench swipes, Surface styles,
 
     // Outside tap closes an open Workbench row without activating the tapped row.
     const wb1ReopenBox = await waitForBox(wbRow(wb1.ref));
-    await touchSwipe(page, wbRow(wb1.ref), { startX: wb1ReopenBox.x + wb1ReopenBox.width - 40, dx: -110 });
+    await touchSwipe(page, wbRow(wb1.ref), {
+      startX: wb1ReopenBox.x + wb1ReopenBox.width - 40,
+      dx: -110,
+    });
     await expect(wbSwipe(wb1.ref)).toHaveAttribute('data-swipe-open', 'left');
     await drawer.getByTestId('workbench-tasks-scope-label').tap();
     await expect(wbSwipe(wb1.ref)).not.toHaveAttribute('data-swipe-open', /.*/);
 
     // Full left swipe commits outer-edge Trash with canonical Undo toast -> Undo restores it.
     const row2TrashBox = await waitForBox(wbRow(wb2.ref));
-    await touchSwipe(page, wbRow(wb2.ref), { startX: row2TrashBox.x + row2TrashBox.width - 36, dx: -260 });
+    await touchSwipe(page, wbRow(wb2.ref), {
+      startX: row2TrashBox.x + row2TrashBox.width - 36,
+      dx: -260,
+    });
     await expect(wbRow(wb2.ref)).toHaveCount(0);
     const wbTrashToast = page
       .locator('[data-testid="toast"]:not([data-ending-style])')

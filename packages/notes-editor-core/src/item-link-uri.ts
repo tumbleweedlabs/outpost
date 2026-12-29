@@ -38,10 +38,10 @@ function validateCivilDate(raw: string): string | undefined {
   const [y, m, d] = value.split('-').map(Number) as [number, number, number];
   const dt = new Date(Date.UTC(y, m - 1, d));
   if (
-    Number.isNaN(dt.getTime())
-    || dt.getUTCFullYear() !== y
-    || dt.getUTCMonth() + 1 !== m
-    || dt.getUTCDate() !== d
+    Number.isNaN(dt.getTime()) ||
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() + 1 !== m ||
+    dt.getUTCDate() !== d
   ) {
     return undefined;
   }
@@ -94,7 +94,12 @@ export function parseItemLinkURI(
   if (options.unescapeMarkdown && candidate.startsWith('<') && candidate.endsWith('>')) {
     candidate = candidate.slice(1, -1).trim();
   }
-  if (!candidate || candidate.includes('<') || candidate.includes('>') || hasAsciiControlChar(candidate)) {
+  if (
+    !candidate ||
+    candidate.includes('<') ||
+    candidate.includes('>') ||
+    hasAsciiControlChar(candidate)
+  ) {
     return null;
   }
 
@@ -131,7 +136,13 @@ export function parseItemLinkURI(
   } catch {
     return null;
   }
-  if (!targetID || targetID.length > 128 || targetID.includes('/') || WHITESPACE_RE.test(targetID) || hasAsciiControlChar(targetID)) {
+  if (
+    !targetID ||
+    targetID.length > 128 ||
+    targetID.includes('/') ||
+    WHITESPACE_RE.test(targetID) ||
+    hasAsciiControlChar(targetID)
+  ) {
     return null;
   }
 

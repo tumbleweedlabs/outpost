@@ -33,10 +33,13 @@ export async function searchTasksUnscopedRequest(
   return { items: data.tasks };
 }
 
-function formatTaskDueLabel(dueDate: string | undefined, dueTime: string | undefined): string | undefined {
+function formatTaskDueLabel(
+  dueDate: string | undefined,
+  dueTime: string | undefined,
+): string | undefined {
   if (!dueDate) return undefined;
   const dateLabel = formatShortDate(dueDate) || dueDate;
-  const timeLabel = dueTime ? (formatClockTime(dueTime) || dueTime) : '';
+  const timeLabel = dueTime ? formatClockTime(dueTime) || dueTime : '';
   return timeLabel ? `Due ${dateLabel} ${timeLabel}` : `Due ${dateLabel}`;
 }
 
@@ -83,41 +86,44 @@ export function createTasksSearchAdapter(
       return searchScopedFn({ q: query, limit, timezone }, signal);
     },
     formatError: () => 'Could not search Tasks.',
-    mapHits: (hits, { navigate }) => hits.map((hit) => {
-      const parentSummary = hit.parent_ref || hit.parent_title
-        ? `Subtask of ${[hit.parent_ref, hit.parent_title].filter(Boolean).join(' ')}`
-        : undefined;
-      const locationLabel = hit.deleted_at
-        ? 'Trash'
-        : hit.archived_at
-          ? 'Archive'
-          : hit.column_name;
-      const dueLabel = formatTaskDueLabel(hit.due_date, hit.due_time);
-      const path = [hit.ref, parentSummary, locationLabel, dueLabel].filter(Boolean).join(' · ');
-      const targetRef = hit.parent_ref || hit.ref;
-      const targetSearch: TasksSearchParams = hit.deleted_at
-        ? { view: 'trash' }
-        : hit.archived_at
-          ? { view: 'archive' }
-          : {};
-      return {
-        id: 'task-' + hit.id,
-        label: hit.title,
-        kind: 'result',
-        pillar: 'tasks',
-        icon: SquareCheckBig,
-        path,
-        highlight: hit.title_highlight.text ? hit.title_highlight : undefined,
-        snippet: hit.excerpt,
-        pinned: Boolean(hit.pinned),
-        tags: hit.tags && hit.tags.length > 0 ? hit.tags : undefined,
-        run: () => navigate({
-          to: '/tasks/$taskRef',
-          params: { taskRef: targetRef },
-          search: targetSearch,
-        }),
-      };
-    }),
+    mapHits: (hits, { navigate }) =>
+      hits.map((hit) => {
+        const parentSummary =
+          hit.parent_ref || hit.parent_title
+            ? `Subtask of ${[hit.parent_ref, hit.parent_title].filter(Boolean).join(' ')}`
+            : undefined;
+        const locationLabel = hit.deleted_at
+          ? 'Trash'
+          : hit.archived_at
+            ? 'Archive'
+            : hit.column_name;
+        const dueLabel = formatTaskDueLabel(hit.due_date, hit.due_time);
+        const path = [hit.ref, parentSummary, locationLabel, dueLabel].filter(Boolean).join(' · ');
+        const targetRef = hit.parent_ref || hit.ref;
+        const targetSearch: TasksSearchParams = hit.deleted_at
+          ? { view: 'trash' }
+          : hit.archived_at
+            ? { view: 'archive' }
+            : {};
+        return {
+          id: 'task-' + hit.id,
+          label: hit.title,
+          kind: 'result',
+          pillar: 'tasks',
+          icon: SquareCheckBig,
+          path,
+          highlight: hit.title_highlight.text ? hit.title_highlight : undefined,
+          snippet: hit.excerpt,
+          pinned: Boolean(hit.pinned),
+          tags: hit.tags && hit.tags.length > 0 ? hit.tags : undefined,
+          run: () =>
+            navigate({
+              to: '/tasks/$taskRef',
+              params: { taskRef: targetRef },
+              search: targetSearch,
+            }),
+        };
+      }),
   };
 }
 

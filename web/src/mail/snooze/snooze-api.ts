@@ -1,4 +1,10 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query';
 import { apiClient } from '../../api/client';
 import { requireData } from '../../api/result';
 import { mailFoldersKey, type MailFolder, type MailView } from '../api';
@@ -6,7 +12,12 @@ import type { MovedMessage } from '../undo';
 
 /** Folder roles whose mail can be snoozed: not Sent, Drafts, Trash or Spam. */
 export function snoozeAllowed(folderRole: string | undefined): boolean {
-  return folderRole !== 'sent' && folderRole !== 'drafts' && folderRole !== 'trash' && folderRole !== 'spam';
+  return (
+    folderRole !== 'sent' &&
+    folderRole !== 'drafts' &&
+    folderRole !== 'trash' &&
+    folderRole !== 'spam'
+  );
 }
 
 export interface SnoozeRequest {
@@ -32,12 +43,21 @@ function splitRows(rowIDs: string[]) {
 
 function batches(rowIDs: string[]): string[][] {
   const out: string[][] = [];
-  for (let start = 0; start < rowIDs.length; start += MAX_IDS) out.push(rowIDs.slice(start, start + MAX_IDS));
+  for (let start = 0; start < rowIDs.length; start += MAX_IDS)
+    out.push(rowIDs.slice(start, start + MAX_IDS));
   return out;
 }
 
 function refreshMail(queryClient: QueryClient, userID: string) {
-  for (const kind of ['conversations', 'conversation', 'messages', 'message', 'search', 'snooze-counts', 'views']) {
+  for (const kind of [
+    'conversations',
+    'conversation',
+    'messages',
+    'message',
+    'search',
+    'snooze-counts',
+    'views',
+  ]) {
     void queryClient.invalidateQueries({ queryKey: ['mail', userID, kind] });
   }
   void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
@@ -89,7 +109,9 @@ export function useMailUnsnooze(userID: string) {
  * the Snoozed folders' live counts change, as when mail wakes.
  */
 export function useSnoozedCount(userID: string, folders: MailFolder[], grouping: boolean): number {
-  const snoozedTotal = folders.filter((f) => f.role === 'snoozed').reduce((sum, f) => sum + f.total_count, 0);
+  const snoozedTotal = folders
+    .filter((f) => f.role === 'snoozed')
+    .reduce((sum, f) => sum + f.total_count, 0);
   const query = useQuery({
     queryKey: ['mail', userID, 'snooze-counts', snoozedTotal],
     queryFn: async () => requireData(await apiClient.GET('/api/v1/mail/snoozes/counts')),

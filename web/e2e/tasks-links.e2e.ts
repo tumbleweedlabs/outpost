@@ -53,7 +53,10 @@ test.describe('Tasks Links picker, recent items, In Trash/Deleted chips & quick-
       'Q2 budget numbers and line items.\n',
     );
 
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     // Wait for Drive/Notes indexing after rescan so both seeded items are searchable.
@@ -106,11 +109,16 @@ test.describe('Tasks Links picker, recent items, In Trash/Deleted chips & quick-
       last_name: 'Whitfield',
       details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'dana@example.test' }],
     });
-    const alice = await post<{ id: string }>(context, origin, `/address-books/${book.id}/contacts`, {
-      first_name: 'Alice',
-      last_name: 'Mercer',
-      details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'alice@example.test' }],
-    });
+    const alice = await post<{ id: string }>(
+      context,
+      origin,
+      `/address-books/${book.id}/contacts`,
+      {
+        first_name: 'Alice',
+        last_name: 'Mercer',
+        details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'alice@example.test' }],
+      },
+    );
 
     // Seed two Tasks so we can test Task-to-Task links and resolve-on-click in-place navigation.
     const t1 = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
@@ -155,21 +163,29 @@ test.describe('Tasks Links picker, recent items, In Trash/Deleted chips & quick-
     await dialog.getByTestId('task-link-picker-input').fill('Q2 Planning');
     await expect(dialog.getByTestId('task-link-group-event')).toContainText('Q2 Planning Sync');
     await dialog.getByTestId(`task-link-option-event-${event.id}`).click();
-    await expect(dialog.getByTestId(`task-link-event-${event.id}`)).toContainText('Q2 Planning Sync');
+    await expect(dialog.getByTestId(`task-link-event-${event.id}`)).toContainText(
+      'Q2 Planning Sync',
+    );
 
     await dialog.getByTestId('task-add-link-button').click();
     await dialog.getByTestId('task-link-kind-contact').click();
     await dialog.getByTestId('task-link-picker-input').fill('Dana');
     await expect(dialog.getByTestId('task-link-group-contact')).toContainText('Dana Whitfield');
     await dialog.getByTestId(`task-link-option-contact-${dana.id}`).click();
-    await expect(dialog.getByTestId(`task-link-contact-${dana.id}`)).toContainText('Dana Whitfield');
+    await expect(dialog.getByTestId(`task-link-contact-${dana.id}`)).toContainText(
+      'Dana Whitfield',
+    );
 
     await dialog.getByTestId('task-add-link-button').click();
     await dialog.getByTestId('task-link-kind-task').click();
     await dialog.getByTestId('task-link-picker-input').fill(t2.ref);
-    await expect(dialog.getByTestId('task-link-group-task')).toContainText('Finalize press release');
+    await expect(dialog.getByTestId('task-link-group-task')).toContainText(
+      'Finalize press release',
+    );
     await dialog.getByTestId(`task-link-option-task-${t2.id}`).click();
-    await expect(dialog.getByTestId(`task-link-task-${t2.id}`)).toContainText('Finalize press release');
+    await expect(dialog.getByTestId(`task-link-task-${t2.id}`)).toContainText(
+      'Finalize press release',
+    );
 
     // 5. Open + Add link -> click "Browse Drive…", verify dismissing Browse Drive keeps Task dialog open, then pick Docs/budget-report.txt.
     await dialog.getByTestId('task-add-link-button').click();
@@ -197,7 +213,9 @@ test.describe('Tasks Links picker, recent items, In Trash/Deleted chips & quick-
     await card1.dblclick();
     await expect(dialog).toBeVisible();
     const resolveTaskPromise = page.waitForResponse(
-      (res) => res.url().includes(`/api/v1/tasks/${t1.id}/resolve-link`) && res.request().method() === 'POST',
+      (res) =>
+        res.url().includes(`/api/v1/tasks/${t1.id}/resolve-link`) &&
+        res.request().method() === 'POST',
     );
     await dialog.getByTestId(`task-link-open-task-${t2.id}`).click();
     expect((await resolveTaskPromise).ok()).toBe(true);
@@ -208,7 +226,9 @@ test.describe('Tasks Links picker, recent items, In Trash/Deleted chips & quick-
     await page.goto(`/tasks/${t1.ref}`);
     await expect(dialog).toBeVisible();
     const resolveNotePromise = page.waitForResponse(
-      (res) => res.url().includes(`/api/v1/tasks/${t1.id}/resolve-link`) && res.request().method() === 'POST',
+      (res) =>
+        res.url().includes(`/api/v1/tasks/${t1.id}/resolve-link`) &&
+        res.request().method() === 'POST',
     );
     await dialog.getByTestId(`task-link-open-note-${noteID}`).click();
     expect((await resolveNotePromise).ok()).toBe(true);
@@ -277,14 +297,20 @@ test.describe('Tasks Links picker, recent items, In Trash/Deleted chips & quick-
     await expect(inboxCol.locator('.task-card')).toHaveCount(2);
 
     // Unknown @text stays plain text and never creates a Contact.
-    const contactsBefore = (await (await context.request.get(`${origin}/api/v1/contacts/search?q=nobodyhere`)).json()).items?.length ?? 0;
+    const contactsBefore =
+      (await (await context.request.get(`${origin}/api/v1/contacts/search?q=nobodyhere`)).json())
+        .items?.length ?? 0;
     await quickAdd.fill('Email @nobodyhere about invoice');
     await quickAdd.press('Enter');
     const plainCard = inboxCol.getByTestId('task-card-T-03');
     await expect(plainCard).toBeVisible();
-    await expect(plainCard.locator('.task-card-title')).toHaveText('Email @nobodyhere about invoice');
+    await expect(plainCard.locator('.task-card-title')).toHaveText(
+      'Email @nobodyhere about invoice',
+    );
     await expect(plainCard.getByTestId('task-links-indicator-T-03')).toHaveCount(0);
-    const contactsAfter = (await (await context.request.get(`${origin}/api/v1/contacts/search?q=nobodyhere`)).json()).items?.length ?? 0;
+    const contactsAfter =
+      (await (await context.request.get(`${origin}/api/v1/contacts/search?q=nobodyhere`)).json())
+        .items?.length ?? 0;
     expect(contactsAfter).toBe(contactsBefore);
 
     // Autocomplete [[Launch Plan]] and @Alice Mercer, verify preview chips, submit, and verify persisted links.
@@ -335,7 +361,10 @@ test.describe('Tasks Email links lifecycle (resolve-on-click, In Trash, Deleted 
       headers: { 'Message-ID': '<invoice-dana-596@example.test>' },
       date: '2026-12-03T15:04:00Z',
     });
-    await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal', color: '#3b82f6' });
+    await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+      name: 'Personal',
+      color: '#3b82f6',
+    });
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/mail');
@@ -365,19 +394,25 @@ test.describe('Tasks Email links lifecycle (resolve-on-click, In Trash, Deleted 
     await dialog.getByTestId('task-add-link-button').click();
     await dialog.getByTestId('task-link-kind-email').click();
     await dialog.getByTestId('task-link-picker-input').fill('Invoice');
-    await expect(dialog.getByTestId('task-link-group-email')).toContainText('Re: Invoice from Dana');
+    await expect(dialog.getByTestId('task-link-group-email')).toContainText(
+      'Re: Invoice from Dana',
+    );
     await dialog.getByTestId(`task-link-option-email-${msgID}`).click();
     const emailRow = dialog.getByTestId(`task-link-email-${msgID}`);
     await expect(emailRow).toContainText('Re: Invoice from Dana');
 
     // Click the email link -> resolve-on-click navigates to /mail and opens the message.
     const resolvePromise = page.waitForResponse(
-      (res) => res.url().includes(`/api/v1/tasks/${task.id}/resolve-link`) && res.request().method() === 'POST',
+      (res) =>
+        res.url().includes(`/api/v1/tasks/${task.id}/resolve-link`) &&
+        res.request().method() === 'POST',
     );
     await dialog.getByTestId(`task-link-open-email-${msgID}`).click();
     expect((await resolvePromise).ok()).toBe(true);
     await expect(page).toHaveURL(/\/mail/);
-    await expect(page.getByTestId('mail-message-body')).toContainText('Please review the attached invoice before Friday.');
+    await expect(page.getByTestId('mail-message-body')).toContainText(
+      'Please review the attached invoice before Friday.',
+    );
 
     // Move message to Trash -> link shows "In Trash".
     const trashRes = await context.request.post(`${origin}/api/v1/mail/messages/actions`, {
@@ -439,7 +474,10 @@ test.describe('Tasks Email links lifecycle (resolve-on-click, In Trash, Deleted 
       },
       date: '2026-12-05T15:00:00Z',
     });
-    await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal', color: '#3b82f6' });
+    await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+      name: 'Personal',
+      color: '#3b82f6',
+    });
 
     // Seed an existing task to link via "Add to a task…".
     const existingTask = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
@@ -481,7 +519,9 @@ test.describe('Tasks Email links lifecycle (resolve-on-click, In Trash, Deleted 
     // Conversation header linked-tasks list immediately shows the new task (T-02).
     const mailLinked = readingPane.getByTestId('mail-linked-tasks');
     await expect(mailLinked).toBeVisible();
-    await expect(mailLinked.getByTestId('linked-task-row-T-02')).toContainText('Follow up on kickoff notes');
+    await expect(mailLinked.getByTestId('linked-task-row-T-02')).toContainText(
+      'Follow up on kickoff notes',
+    );
 
     // 2. Conversation toolbar Add to Tasks -> Add to a task… + Undo removes link cleanly.
     await readingPane.getByTestId('mail-add-to-tasks').click();
@@ -502,11 +542,17 @@ test.describe('Tasks Email links lifecycle (resolve-on-click, In Trash, Deleted 
     // 3. Live check-off + Undo and click-to-open Task dialog over Mail without navigating away.
     const checkBox = mailLinked.getByTestId('linked-task-row-T-02').getByTestId('task-check-T-02');
     await checkBox.click();
-    await expect(mailLinked.getByTestId('linked-task-row-T-02')).toHaveAttribute('data-done', 'true');
+    await expect(mailLinked.getByTestId('linked-task-row-T-02')).toHaveAttribute(
+      'data-done',
+      'true',
+    );
     const checkToast = page.getByTestId('toast').filter({ hasText: 'Checked off T-02' });
     await expect(checkToast).toBeVisible();
     await checkToast.getByRole('button', { name: 'Undo' }).click();
-    await expect(mailLinked.getByTestId('linked-task-row-T-02')).not.toHaveAttribute('data-done', 'true');
+    await expect(mailLinked.getByTestId('linked-task-row-T-02')).not.toHaveAttribute(
+      'data-done',
+      'true',
+    );
 
     await mailLinked.getByTestId('linked-task-open-T-02').click();
     const taskDialog = page.getByTestId('task-dialog');
@@ -517,10 +563,13 @@ test.describe('Tasks Email links lifecycle (resolve-on-click, In Trash, Deleted 
     await expect(taskDialog).toBeHidden();
 
     // 4. Mark the older message read so it would normally stay collapsed on open.
-    const markReadRes = await context.request.patch(`${origin}/api/v1/mail/messages/${olderMsgID}`, {
-      headers: { Origin: origin },
-      data: { is_read: true },
-    });
+    const markReadRes = await context.request.patch(
+      `${origin}/api/v1/mail/messages/${olderMsgID}`,
+      {
+        headers: { Origin: origin },
+        data: { is_read: true },
+      },
+    );
     expect(markReadRes.ok()).toBe(true);
 
     // Navigate to /tasks/T-02 and click the email link -> opens the conversation with the older message expanded & focused.
@@ -529,7 +578,9 @@ test.describe('Tasks Email links lifecycle (resolve-on-click, In Trash, Deleted 
     await taskDialog.getByTestId(`task-link-open-email-${olderMsgID}`).click();
     await expect(page).toHaveURL(/\/mail/);
 
-    const focusedOlder = page.locator(`details.mail-conversation-message[data-message-id="${olderMsgID}"]`);
+    const focusedOlder = page.locator(
+      `details.mail-conversation-message[data-message-id="${olderMsgID}"]`,
+    );
     await expect(focusedOlder).toBeVisible();
     await expect(focusedOlder).toHaveAttribute('data-focused-message', 'true');
     await expect(focusedOlder).toHaveAttribute('open', '');
@@ -558,7 +609,10 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
       'Q3 revenue forecast and assumptions.\n',
     );
 
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     // Wait for seeded Note and Drive file indexing.
@@ -633,12 +687,20 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
     const recentTask = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
       title: 'Quarterly deck review',
     });
-    const archivedTask = await post<{ id: string; ref: string; etag: string }>(context, origin, '/tasks', {
-      title: 'Archived legacy task',
-    });
-    const archiveRes = await context.request.post(`${origin}/api/v1/tasks/${archivedTask.id}/archive`, {
-      headers: { Origin: origin, 'If-Match': archivedTask.etag },
-    });
+    const archivedTask = await post<{ id: string; ref: string; etag: string }>(
+      context,
+      origin,
+      '/tasks',
+      {
+        title: 'Archived legacy task',
+      },
+    );
+    const archiveRes = await context.request.post(
+      `${origin}/api/v1/tasks/${archivedTask.id}/archive`,
+      {
+        headers: { Origin: origin, 'If-Match': archivedTask.etag },
+      },
+    );
     expect(archiveRes.ok()).toBe(true);
 
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -674,7 +736,10 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
 
     // Check off T-04 live from Note info, then undo (clicking Undo on the toast closes the popover, so reopen Note info to verify).
     await noteLinked.getByTestId('linked-task-row-T-04').getByTestId('task-check-T-04').click();
-    await expect(noteLinked.getByTestId('linked-task-row-T-04')).toHaveAttribute('data-done', 'true');
+    await expect(noteLinked.getByTestId('linked-task-row-T-04')).toHaveAttribute(
+      'data-done',
+      'true',
+    );
     const noteUndoToast = page.getByTestId('toast').filter({ hasText: 'Checked off T-04' });
     await expect(noteUndoToast).toBeVisible();
     await noteUndoToast.getByRole('button', { name: 'Undo' }).click();
@@ -682,7 +747,10 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
     await expect(noteInfo).toBeHidden();
     await page.getByRole('button', { name: 'Note info' }).click();
     await expect(noteInfo).toBeVisible();
-    await expect(noteLinked.getByTestId('linked-task-row-T-04')).not.toHaveAttribute('data-done', 'true');
+    await expect(noteLinked.getByTestId('linked-task-row-T-04')).not.toHaveAttribute(
+      'data-done',
+      'true',
+    );
 
     // Click T-04 to open Task dialog over Notes without navigating away.
     await noteLinked.getByTestId('linked-task-open-T-04').click();
@@ -706,14 +774,19 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
     const linkToast = page.getByTestId('toast').filter({ hasText: `Linked to ${recentTask.ref}` });
     await expect(linkToast).toBeVisible();
     const undoLinkPatch = page.waitForResponse(
-      (res) => res.url().includes(`/api/v1/tasks/${recentTask.id}`) && res.request().method() === 'PATCH',
+      (res) =>
+        res.url().includes(`/api/v1/tasks/${recentTask.id}`) && res.request().method() === 'PATCH',
     );
     await linkToast.getByRole('button', { name: 'Undo' }).click();
     expect((await undoLinkPatch).ok()).toBe(true);
 
     await page.getByRole('button', { name: 'Note info' }).click();
-    await expect(page.getByTestId('note-linked-tasks').getByTestId('linked-task-row-T-04')).toBeVisible();
-    await expect(page.getByTestId('note-linked-tasks').getByTestId(`linked-task-row-${recentTask.ref}`)).toHaveCount(0);
+    await expect(
+      page.getByTestId('note-linked-tasks').getByTestId('linked-task-row-T-04'),
+    ).toBeVisible();
+    await expect(
+      page.getByTestId('note-linked-tasks').getByTestId(`linked-task-row-${recentTask.ref}`),
+    ).toHaveCount(0);
     await page.keyboard.press('Escape');
 
     // 2. DRIVE: File context/row menu Add to a task…, Details aside LinkedTasksList, and Lightbox Add to Tasks + Details.
@@ -727,13 +800,17 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
     await expect(picker).toBeVisible();
     await picker.getByTestId(`add-to-task-option-${todayTask.ref}`).click();
     await expect(picker).toBeHidden();
-    await expect(page.getByTestId('toast').filter({ hasText: `Linked to ${todayTask.ref}` })).toBeVisible();
+    await expect(
+      page.getByTestId('toast').filter({ hasText: `Linked to ${todayTask.ref}` }),
+    ).toBeVisible();
 
     // Open Drive Details aside and verify LinkedTasksList shows T-01 and opens dialog over Drive.
     await fileRow.getByRole('cell').nth(1).click();
     await page.getByRole('button', { name: 'Details', exact: true }).click();
     const driveDetailsLinked = page.getByTestId('drive-details-linked-tasks');
-    await expect(driveDetailsLinked.getByTestId(`linked-task-row-${todayTask.ref}`)).toContainText('Daily triage');
+    await expect(driveDetailsLinked.getByTestId(`linked-task-row-${todayTask.ref}`)).toContainText(
+      'Daily triage',
+    );
 
     // Open Drive Lightbox -> verify Details aside shows T-01, live check-off + Undo works inside Lightbox,
     // Add to a task… + Undo works inside Lightbox, then click Lightbox Add to Tasks -> New task.
@@ -745,12 +822,20 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
     await expect(lightboxLinked.getByTestId(`linked-task-row-${todayTask.ref}`)).toBeVisible();
 
     // Live check-off + Undo inside Lightbox top-layer notice.
-    await lightboxLinked.getByTestId(`linked-task-row-${todayTask.ref}`).getByTestId(`task-check-${todayTask.ref}`).click();
-    await expect(lightboxLinked.getByTestId(`linked-task-row-${todayTask.ref}`)).toHaveAttribute('data-done', 'true');
+    await lightboxLinked
+      .getByTestId(`linked-task-row-${todayTask.ref}`)
+      .getByTestId(`task-check-${todayTask.ref}`)
+      .click();
+    await expect(lightboxLinked.getByTestId(`linked-task-row-${todayTask.ref}`)).toHaveAttribute(
+      'data-done',
+      'true',
+    );
     const lightboxNotice = lightbox.getByTestId('drive-lightbox-task-notice');
     await expect(lightboxNotice).toContainText(`Checked off ${todayTask.ref}`);
     await lightboxNotice.getByRole('button', { name: 'Undo' }).click();
-    await expect(lightboxLinked.getByTestId(`linked-task-row-${todayTask.ref}`)).not.toHaveAttribute('data-done', 'true');
+    await expect(
+      lightboxLinked.getByTestId(`linked-task-row-${todayTask.ref}`),
+    ).not.toHaveAttribute('data-done', 'true');
 
     // Add to a task… + Undo inside Lightbox top-layer notice.
     await lightbox.getByTestId('drive-lightbox-add-to-tasks').click();
@@ -773,7 +858,9 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
     await expect(floatInput).toHaveValue('');
     await page.getByTestId('workbench-close').click();
     await expect(page.getByTestId('workbench-drawer')).toHaveCount(0);
-    await expect(driveDetailsLinked.getByTestId('linked-task-row-T-05')).toContainText('q3-forecast.txt');
+    await expect(driveDetailsLinked.getByTestId('linked-task-row-T-05')).toContainText(
+      'q3-forecast.txt',
+    );
 
     // 3. CALENDAR: Event popover & Birthday popover Add to Tasks + LinkedTasksList.
     await page.goto('/calendar?view=agenda&date=2026-12-15');
@@ -794,7 +881,9 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
     // Reopen event popover -> verify linked task appears and opens dialog over Calendar.
     await page.getByRole('button', { name: 'Quarterly Review', exact: true }).click();
     const eventLinked = eventPopover.getByTestId('calendar-event-linked-tasks');
-    await expect(eventLinked.getByTestId('linked-task-row-T-06')).toContainText('Prepare quarterly review slides');
+    await expect(eventLinked.getByTestId('linked-task-row-T-06')).toContainText(
+      'Prepare quarterly review slides',
+    );
     await eventLinked.getByTestId('linked-task-open-T-06').click();
     await expect(taskDialog).toBeVisible();
     await expect(page).toHaveURL(/\/calendar/);
@@ -802,7 +891,10 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
     await expect(taskDialog).toBeHidden();
 
     // Birthday popover -> Add to Tasks -> New task links to the Contact (not Waiting On) and shows on Birthday popover.
-    const birthdayBtn = page.getByRole('button', { name: 'Dana Whitfield’s birthday', exact: true });
+    const birthdayBtn = page.getByRole('button', {
+      name: 'Dana Whitfield’s birthday',
+      exact: true,
+    });
     await expect(birthdayBtn).toBeVisible();
     await birthdayBtn.click();
     const birthdayPopover = page.getByTestId('calendar-birthday-popover');
@@ -820,7 +912,9 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
 
     await birthdayBtn.click();
     await expect(
-      birthdayPopover.getByTestId('calendar-birthday-linked-tasks').getByTestId('linked-task-row-T-07'),
+      birthdayPopover
+        .getByTestId('calendar-birthday-linked-tasks')
+        .getByTestId('linked-task-row-T-07'),
     ).toContainText('Buy birthday gift for Dana');
     await page.keyboard.press('Escape');
 
@@ -841,7 +935,9 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
     const contactTasks = page.getByTestId('contact-linked-tasks');
     const waitingGroup = contactTasks.getByTestId('contact-waiting-on-tasks');
     await expect(waitingGroup).toBeVisible();
-    await expect(waitingGroup.getByTestId('linked-task-row-T-08')).toContainText('Waiting on Dana Whitfield');
+    await expect(waitingGroup.getByTestId('linked-task-row-T-08')).toContainText(
+      'Waiting on Dana Whitfield',
+    );
 
     // Add to a task… on Contact adds Contact as a link in Linked tasks group.
     await page.getByTestId('contact-add-to-tasks').click();
@@ -851,14 +947,20 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
     await expect(picker).toBeHidden();
 
     const linkedGroup = contactTasks.getByTestId('linked-tasks-list');
-    await expect(linkedGroup.getByTestId(`linked-task-row-${todayTask.ref}`)).toContainText('Daily triage');
-    await expect(linkedGroup.getByTestId('linked-task-row-T-07')).toContainText('Buy birthday gift for Dana');
+    await expect(linkedGroup.getByTestId(`linked-task-row-${todayTask.ref}`)).toContainText(
+      'Daily triage',
+    );
+    await expect(linkedGroup.getByTestId('linked-task-row-T-07')).toContainText(
+      'Buy birthday gift for Dana',
+    );
 
     // Clicking the Waiting On task opens TaskDialogHost over Contacts without navigating away.
     await waitingGroup.getByTestId('linked-task-open-T-08').click();
     await expect(taskDialog).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/contacts\\?contact=${dana.id}$`));
-    await expect(taskDialog.getByTestId('task-dialog-title')).toHaveValue('Waiting on Dana Whitfield');
+    await expect(taskDialog.getByTestId('task-dialog-title')).toHaveValue(
+      'Waiting on Dana Whitfield',
+    );
     await taskDialog.getByTestId('task-dialog-close').click();
     await expect(taskDialog).toBeHidden();
   });

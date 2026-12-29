@@ -33,7 +33,9 @@
   }
 
   :root[data-surface="inset"] .drafts-row[data-selected="true"] {
-    --swipe-row-bg: linear-gradient(var(--selection-bg), var(--selection-bg)), var(--bg-elevated, var(--bg-canvas));
+    --swipe-row-bg:
+      linear-gradient(var(--selection-bg), var(--selection-bg)),
+      var(--bg-elevated, var(--bg-canvas));
   }
 
   @media (hover: hover) {
@@ -59,7 +61,9 @@
     outline-offset: -2px;
   }
 
-  .drafts-row-top { @apply flex min-w-0 items-center gap-2; }
+  .drafts-row-top {
+    @apply flex min-w-0 items-center gap-2;
+  }
 
   .drafts-row-to {
     @apply min-w-0 flex-1 truncate text-sm;
@@ -81,7 +85,9 @@
     color: var(--text-secondary);
   }
 
-  .drafts-row-snippet[data-error] { color: var(--status-err); }
+  .drafts-row-snippet[data-error] {
+    color: var(--status-err);
+  }
 
   .drafts-empty-button {
     @apply shrink-0 px-2.5 text-xs;

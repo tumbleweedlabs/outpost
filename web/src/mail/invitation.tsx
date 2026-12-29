@@ -23,7 +23,8 @@ import {
   showMailDeclineTrashToast,
 } from './invitation-rsvp';
 
-const invitationKey = (userID: string, messageID: string) => ['mail', userID, 'invitation', messageID] as const;
+const invitationKey = (userID: string, messageID: string) =>
+  ['mail', userID, 'invitation', messageID] as const;
 
 /** The invite card above a message that carries a calendar invitation. */
 export function MailInvitation({ userID, messageID }: { userID: string; messageID: string }) {
@@ -39,7 +40,10 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
     queryKey: invitationKey(userID, messageID),
     queryFn: async ({ signal }) =>
       requireData(
-        await apiClient.GET('/api/v1/mail/messages/{id}/invitation', { signal, params: { path: { id: messageID } } }),
+        await apiClient.GET('/api/v1/mail/messages/{id}/invitation', {
+          signal,
+          params: { path: { id: messageID } },
+        }),
       ).invitation ?? null,
   });
   const view = invitation.data;
@@ -70,13 +74,20 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
     : undefined;
   const isCalDAVSynced = Boolean(
     syncedSaved &&
-      savedCalendar?.sync_connection_id &&
-      syncConnections.data?.some(
-        (connection) => connection.id === savedCalendar.sync_connection_id && connection.kind === 'caldav',
-      ),
+    savedCalendar?.sync_connection_id &&
+    syncConnections.data?.some(
+      (connection) =>
+        connection.id === savedCalendar.sync_connection_id && connection.kind === 'caldav',
+    ),
   );
-  const [picked, setPicked] = useState<{ messageID: string; calendarID: string }>({ messageID, calendarID: '' });
-  const [statusNotice, setStatusNotice] = useState<{ messageID: string; text: string }>({ messageID, text: '' });
+  const [picked, setPicked] = useState<{ messageID: string; calendarID: string }>({
+    messageID,
+    calendarID: '',
+  });
+  const [statusNotice, setStatusNotice] = useState<{ messageID: string; text: string }>({
+    messageID,
+    text: '',
+  });
   const activePicked = picked.messageID === messageID ? picked.calendarID : '';
   const activeStatus = statusNotice.messageID === messageID ? statusNotice.text : '';
   const calendarID = resolveInvitationCalendarID(calendars.data ?? [], {
@@ -97,7 +108,11 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
   };
 
   const refreshOnConflict = (error: Error) => {
-    if (error instanceof APIError && error.status === 409 && (error.code === 'counter_outdated' || error.code === 'counter_already_handled')) {
+    if (
+      error instanceof APIError &&
+      error.status === 409 &&
+      (error.code === 'counter_outdated' || error.code === 'counter_already_handled')
+    ) {
       void queryClient.invalidateQueries({ queryKey: invitationKey(userID, messageID) });
     }
   };
@@ -106,7 +121,11 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
     mutationFn: async (
       input: MailInviteResponseRequest & { priorEventID?: string; wasAlreadyTrashed?: boolean },
     ) => {
-      const { priorEventID: _priorEventID, wasAlreadyTrashed: _wasAlreadyTrashed, ...request } = input;
+      const {
+        priorEventID: _priorEventID,
+        wasAlreadyTrashed: _wasAlreadyTrashed,
+        ...request
+      } = input;
       const body = buildMailInvitationResponseBody(request, {
         calendarID: choosing && calendarID ? calendarID : undefined,
       });
@@ -122,7 +141,9 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
       const headerTrashID = res.response.headers.get('X-Outpost-Trash-Id')?.trim() || undefined;
       return {
         invitation: data.invitation,
-        trashID: headerTrashID || (data.invitation?.saved?.trashed ? data.invitation.saved.event_id : undefined),
+        trashID:
+          headerTrashID ||
+          (data.invitation?.saved?.trashed ? data.invitation.saved.event_id : undefined),
       };
     },
     onSuccess: ({ invitation: next, trashID }, input) => {
@@ -138,12 +159,19 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
       }
       if (input.status !== 'declined') {
         if (priorEventID) dismissDeclineTrashToast(priorEventID);
-        if (targetEventID && targetEventID !== priorEventID) dismissDeclineTrashToast(targetEventID);
+        if (targetEventID && targetEventID !== priorEventID)
+          dismissDeclineTrashToast(targetEventID);
       }
       settle(next);
-      if (input.status === 'declined' && next?.saved?.trashed && (trashID || input.wasAlreadyTrashed)) {
+      if (
+        input.status === 'declined' &&
+        next?.saved?.trashed &&
+        (trashID || input.wasAlreadyTrashed)
+      ) {
         const title = next.summary || view?.summary || 'Untitled event';
-        const isRecurringSeries = Boolean((next.recurrence_summary || view?.recurrence_summary) && !next.occurrence);
+        const isRecurringSeries = Boolean(
+          (next.recurrence_summary || view?.recurrence_summary) && !next.occurrence,
+        );
         showMailDeclineTrashToast({
           title,
           isRecurringSeries,
@@ -166,7 +194,9 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
   const apply = useMutation({
     mutationFn: async () =>
       requireData(
-        await apiClient.POST('/api/v1/mail/messages/{id}/invitation/apply', { params: { path: { id: messageID } } }),
+        await apiClient.POST('/api/v1/mail/messages/{id}/invitation/apply', {
+          params: { path: { id: messageID } },
+        }),
       ).invitation,
     onSuccess: settle,
   });
@@ -218,7 +248,8 @@ export function MailInvitation({ userID, messageID }: { userID: string; messageI
   };
 
   if (!view) return null;
-  const failure = respond.error ?? apply.error ?? counter.error ?? acceptCounter.error ?? declineCounter.error;
+  const failure =
+    respond.error ?? apply.error ?? counter.error ?? acceptCounter.error ?? declineCounter.error;
   return (
     <InviteCard
       key={messageID}

@@ -107,13 +107,7 @@ describe('Web Email Reader cid: server-inlining and oversized fallback (#1396)',
     const fetchSpy = vi.fn<typeof fetch>();
 
     const controller = new AbortController();
-    const result = await fetchMailMessageHTML(
-      'msg_1',
-      false,
-      true,
-      controller.signal,
-      fetchSpy,
-    );
+    const result = await fetchMailMessageHTML('msg_1', false, true, controller.signal, fetchSpy);
 
     expect(getSpy).toHaveBeenCalledWith(
       '/api/v1/mail/messages/{id}/html',
@@ -139,13 +133,7 @@ describe('Web Email Reader cid: server-inlining and oversized fallback (#1396)',
     );
     const fetchSpy = vi.fn<typeof fetch>();
 
-    await fetchMailMessageHTML(
-      'msg_remote',
-      true,
-      true,
-      new AbortController().signal,
-      fetchSpy,
-    );
+    await fetchMailMessageHTML('msg_remote', true, true, new AbortController().signal, fetchSpy);
 
     expect(getSpy).toHaveBeenCalledWith(
       '/api/v1/mail/messages/{id}/html',
@@ -174,9 +162,11 @@ describe('Web Email Reader cid: server-inlining and oversized fallback (#1396)',
     });
 
     const bigBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
-    const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(bigBytes, { status: 200, headers: { 'Content-Type': 'image/png' } }),
-    );
+    const fetchSpy = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        new Response(bigBytes, { status: 200, headers: { 'Content-Type': 'image/png' } }),
+      );
     stubFileReader();
 
     const outHTML = await resolveInlineImages(doc, new AbortController().signal, fetchSpy);
@@ -338,7 +328,10 @@ describe('Web Email Reader frame-1 safe-HTML paint and remote-image upgrade stab
     const attrs = new Map<string, string>([
       ['src', 'https://photos.example/hero.png'],
       ['background', 'https://photos.example/bg.png'],
-      ['style', `background: #fff url("https://photos.example/css.png") no-repeat; background-image: url("${SMALL_PNG_DATA_URL}")`],
+      [
+        'style',
+        `background: #fff url("https://photos.example/css.png") no-repeat; background-image: url("${SMALL_PNG_DATA_URL}")`,
+      ],
     ]);
     const inlineImgAttrs = new Map<string, string>([['src', SMALL_PNG_DATA_URL]]);
     const metaAttrs = new Map<string, string>([
@@ -455,7 +448,10 @@ describe('Web Email Reader frame-1 safe-HTML paint and remote-image upgrade stab
     // Case 4: Multi-message thread where an email below the viewport updates
     // (stageTopInScroll 1500 > scrollTop 200) -> does NOT disturb the user's viewport scroll.
     expect(
-      computePreservedScrollTop({ scrollTop: 200, stageTopInScroll: 1500, minStageHeight: 800 }, 1464),
+      computePreservedScrollTop(
+        { scrollTop: 200, stageTopInScroll: 1500, minStageHeight: 800 },
+        1464,
+      ),
     ).toBe(200);
 
     // Pending image detection inside iframe documents.

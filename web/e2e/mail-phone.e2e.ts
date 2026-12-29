@@ -1,5 +1,16 @@
 import type { Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, searchIn, setPreferences, test, visibleApp, type FakeMailServer } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  hoursAgo,
+  post,
+  searchIn,
+  setPreferences,
+  test,
+  visibleApp,
+  type FakeMailServer,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -21,9 +32,18 @@ async function seed(fakeMail: FakeMailServer, count: number) {
   }
 }
 
-async function openMail(page: Page, context: Parameters<typeof post>[0], origin: string, fakeMail: FakeMailServer, count: number) {
+async function openMail(
+  page: Page,
+  context: Parameters<typeof post>[0],
+  origin: string,
+  fakeMail: FakeMailServer,
+  count: number,
+) {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
   await seed(fakeMail, count);
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
   await page.goto('/mail');
@@ -38,13 +58,20 @@ async function touch(page: Page, selector: string) {
   const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   const point = (dx: number, dy: number) => [{ x: at.x + dx, y: at.y + dy, id: 1 }];
   return {
-    down: () => cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: point(0, 0) }),
-    move: (dx: number, dy = 0) => cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: point(dx, dy) }),
+    down: () =>
+      cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: point(0, 0) }),
+    move: (dx: number, dy = 0) =>
+      cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: point(dx, dy) }),
     up: () => cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }),
   };
 }
 
-test('goes Mailboxes, list, message and back, keeping the list where it was', async ({ page, context, origin, fakeMail }) => {
+test('goes Mailboxes, list, message and back, keeping the list where it was', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await openMail(page, context, origin, fakeMail, 30);
   const sidebar = visibleApp(page).getByTestId('pillar-sidebar');
   const listPane = page.getByTestId('mail-list-pane');
@@ -66,7 +93,9 @@ test('goes Mailboxes, list, message and back, keeping the list where it was', as
   await expect(sidebar).toBeHidden();
   await expect(listPane).toBeVisible();
   await listPane.getByRole('button', { name: 'Mailboxes' }).click();
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
   await accountNav.getByRole('button', { name: /^Inbox\b/ }).click();
   await expect(sidebar).toBeHidden();
   await expect(listPane.getByRole('heading', { name: 'Inbox' })).toBeVisible();
@@ -78,19 +107,25 @@ test('goes Mailboxes, list, message and back, keeping the list where it was', as
   for (let y = 300; y <= 3600; y += 300) {
     if ((await far.count()) > 0) break;
     await page.evaluate((top) => window.scrollTo(0, top), y);
-    await expect.poll(async () => {
-      const maxPos = await listPane.locator('li.mail-row-item').evaluateAll((els) =>
-        Math.max(0, ...els.map((el) => Number(el.getAttribute('aria-posinset') ?? '0'))),
-      );
-      return (await far.count()) > 0 || maxPos > Math.min(30, Math.floor(y / 90));
-    }).toBe(true);
+    await expect
+      .poll(async () => {
+        const maxPos = await listPane
+          .locator('li.mail-row-item')
+          .evaluateAll((els) =>
+            Math.max(0, ...els.map((el) => Number(el.getAttribute('aria-posinset') ?? '0'))),
+          );
+        return (await far.count()) > 0 || maxPos > Math.min(30, Math.floor(y / 90));
+      })
+      .toBe(true);
   }
   await expect(far).toBeAttached();
   await far.scrollIntoViewIfNeeded();
   const scrolled = await scrollY();
   expect(scrolled).toBeGreaterThan(0);
   await far.click();
-  await expect(readingPane.getByRole('heading', { name: 'Trail note 24', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Trail note 24', exact: true }),
+  ).toBeVisible();
   await expect(listPane).toBeHidden();
   await expect(tabBar).toBeHidden();
   const bar = readingPane.getByTestId('mail-thread-bar');
@@ -113,13 +148,20 @@ test('goes Mailboxes, list, message and back, keeping the list where it was', as
 
   // So does the arrow at the top of the message.
   await far.click();
-  await expect(readingPane.getByRole('heading', { name: 'Trail note 24', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Trail note 24', exact: true }),
+  ).toBeVisible();
   await readingPane.getByRole('button', { name: /^Back to / }).click();
   await expect(listPane).toBeVisible();
   await expect.poll(scrollY).toBe(scrolled);
 });
 
-test('search opens in the Workspace Header and stays as it was after reading a result', async ({ page, context, origin, fakeMail }) => {
+test('search opens in the Workspace Header and stays as it was after reading a result', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await openMail(page, context, origin, fakeMail, 4);
   const listPane = page.getByTestId('mail-list-pane');
   const readingPane = page.getByTestId('mail-reading-pane');
@@ -133,7 +175,9 @@ test('search opens in the Workspace Header and stays as it was after reading a r
   await expect(hits).toHaveCount(1);
 
   await hits.first().click();
-  await expect(readingPane.getByRole('heading', { name: 'Trail note 03', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Trail note 03', exact: true }),
+  ).toBeVisible();
   await page.goBack();
   await expect(search).toHaveValue('note 03');
   await expect(hits).toHaveCount(1);
@@ -155,7 +199,12 @@ test('search opens in the Workspace Header and stays as it was after reading a r
   await expect(listPane.locator('.mail-message-row')).toHaveCount(4);
 });
 
-test('the bottom bar archives the open message, and More holds View source and the rest', async ({ page, context, origin, fakeMail }) => {
+test('the bottom bar archives the open message, and More holds View source and the rest', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await openMail(page, context, origin, fakeMail, 3);
   const listPane = page.getByTestId('mail-list-pane');
   const readingPane = page.getByTestId('mail-reading-pane');
@@ -168,7 +217,16 @@ test('the bottom bar archives the open message, and More holds View source and t
   await expect(bar.getByRole('button', { name: 'Move to Inbox', exact: true })).toHaveCount(0);
   await bar.getByRole('button', { name: 'More actions' }).click();
   const menu = page.getByRole('menu').filter({ visible: true });
-  for (const name of ['Reply all', 'Forward', 'Move to folder', 'Star', 'Mark read', 'Spam', 'View source', 'Print']) {
+  for (const name of [
+    'Reply all',
+    'Forward',
+    'Move to folder',
+    'Star',
+    'Mark read',
+    'Spam',
+    'View source',
+    'Print',
+  ]) {
     await expect(menu.getByRole('menuitem', { name, exact: true })).toBeVisible();
   }
   await expect(menu.getByRole('menuitem', { name: 'Move to Inbox', exact: true })).toHaveCount(0);
@@ -193,20 +251,29 @@ test('the bottom bar archives the open message, and More holds View source and t
 
   // In Archive on a phone, Move to Inbox replaces Archive on the bottom bar and supports Undo.
   await listPane.getByRole('button', { name: 'Mailboxes' }).click();
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
   await accountNav.getByRole('button', { name: /^Archive\b/ }).click();
   await expect(rows.filter({ hasText: 'Trail note 02' })).toBeVisible();
   await rows.filter({ hasText: 'Trail note 02' }).click();
   await expect(bar.getByRole('button', { name: 'Move to Inbox', exact: true })).toBeVisible();
   await bar.getByRole('button', { name: 'Move to Inbox', exact: true }).click();
-  const movedToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Moved 1 message to Inbox' });
+  const movedToast = page
+    .locator('[data-testid="toast"]:not([data-ending-style])')
+    .filter({ hasText: 'Moved 1 message to Inbox' });
   await expect(movedToast).toBeVisible();
   await expect(rows.filter({ hasText: 'Trail note 02' })).toHaveCount(0);
   await movedToast.getByRole('button', { name: 'Undo' }).click();
   await expect(rows.filter({ hasText: 'Trail note 02' })).toBeVisible();
 });
 
-test('swiping a row left reveals actions on partial swipe and archives on full swipe; a tiny swipe springs back', async ({ page, context, origin, fakeMail }) => {
+test('swiping a row left reveals actions on partial swipe and archives on full swipe; a tiny swipe springs back', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await openMail(page, context, origin, fakeMail, 3);
   const listPane = page.getByTestId('mail-list-pane');
   const rows = listPane.locator('.mail-message-row');
@@ -230,7 +297,9 @@ test('swiping a row left reveals actions on partial swipe and archives on full s
   await partial.move(-110);
   await partial.up();
   await expect(swipeRow('Trail note 01')).toHaveAttribute('data-swipe-open', 'left');
-  await expect(swipeRow('Trail note 01').getByRole('button', { name: /Archive Trail note 01/ })).toBeVisible();
+  await expect(
+    swipeRow('Trail note 01').getByRole('button', { name: /Archive Trail note 01/ }),
+  ).toBeVisible();
   await expect(rows).toHaveCount(3);
 
   // Tapping another row closes the open tray without opening that message.
@@ -250,7 +319,12 @@ test('swiping a row left reveals actions on partial swipe and archives on full s
   await expect(page.getByTestId('mail-reading-pane')).toBeHidden();
 });
 
-test('pressing and holding a row enters touch multi-select with Done; scroll cancels long-press', async ({ page, context, origin, fakeMail }) => {
+test('pressing and holding a row enters touch multi-select with Done; scroll cancels long-press', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await page.clock.install();
   await openMail(page, context, origin, fakeMail, 3);
   const listPane = page.getByTestId('mail-list-pane');
@@ -302,7 +376,12 @@ test('pressing and holding a row enters touch multi-select with Done; scroll can
   await expect(listPane.locator('.mail-message-row')).toHaveCount(1);
 });
 
-test('a message header keeps a long address on one line, and Back names the list', async ({ page, context, origin, fakeMail }) => {
+test('a message header keeps a long address on one line, and Back names the list', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const address = 'devon.ortiz.workshop-bench-orders@workshop-collective.example';
   await fakeMail.deliverMessage({
@@ -330,7 +409,9 @@ test('a message header keeps a long address on one line, and Back names the list
   const nameBox = (await name.boundingBox())!;
   const addressBox = (await shown.boundingBox())!;
   expect(addressBox.height).toBeLessThan(nameBox.height * 1.5);
-  expect(Math.abs(addressBox.y + addressBox.height / 2 - (nameBox.y + nameBox.height / 2))).toBeLessThanOrEqual(4);
+  expect(
+    Math.abs(addressBox.y + addressBox.height / 2 - (nameBox.y + nameBox.height / 2)),
+  ).toBeLessThanOrEqual(4);
   // Cut short, it loses the end of the name before the @, so the domain
   // still starts in view.
   const local = shown.locator('.mail-sender-local');
@@ -360,7 +441,12 @@ test('a message header keeps a long address on one line, and Back names the list
   await expect(listPane).toBeVisible();
 });
 
-test('a reply on a phone fits the screen: one scrolling format row and Plain text in full', async ({ page, context, origin, fakeMail }) => {
+test('a reply on a phone fits the screen: one scrolling format row and Plain text in full', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await fakeMail.deliverMessage({
     from: 'Devon Ortiz <devon.ortiz.workshop-bench-orders@workshop-collective.example>',
@@ -368,7 +454,11 @@ test('a reply on a phone fits the screen: one scrolling format row and Plain tex
     subject: 'Workshop bench',
     body: 'The bench is 180 cm long.',
   });
-  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+  });
 
   await page.goto('/mail');
   const listPane = page.getByTestId('mail-list-pane');
@@ -379,7 +469,9 @@ test('a reply on a phone fits the screen: one scrolling format row and Plain tex
   await expect(page.getByTestId('compose-body')).toBeVisible();
 
   // A long address in To never pushes the page sideways.
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
   const sheet = page.getByTestId('compose-sheet').or(reading.locator('.compose-sheet')).first();
   const sheetBox = (await sheet.boundingBox())!;
 
@@ -388,7 +480,9 @@ test('a reply on a phone fits the screen: one scrolling format row and Plain tex
 
   // The formatting buttons stay on one row, which scrolls.
   const toolbar = sheet.getByRole('toolbar', { name: 'Formatting' });
-  const tops = await toolbar.getByRole('button').evaluateAll((buttons) => buttons.map((b) => Math.round(b.getBoundingClientRect().top)));
+  const tops = await toolbar
+    .getByRole('button')
+    .evaluateAll((buttons) => buttons.map((b) => Math.round(b.getBoundingClientRect().top)));
   expect(new Set(tops).size).toBe(1);
 
   // Plain text shows in full inside the reply.
@@ -399,12 +493,23 @@ test('a reply on a phone fits the screen: one scrolling format row and Plain tex
   expect(await plain.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
-test('flat reader runs edge to edge with 16px gutter, keeps embedded cards hairline-bordered without shadows, and preserves list density', async ({ page, context, origin, fakeMail }) => {
+test('flat reader runs edge to edge with 16px gutter, keeps embedded cards hairline-bordered without shadows, and preserves list density', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: true });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: true,
+  });
 
   const ics = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'METHOD:REQUEST',
     'BEGIN:VEVENT',
     'UID:phone-reader-invite@example.com',
     'SEQUENCE:0',
@@ -416,7 +521,9 @@ test('flat reader runs edge to edge with 16px gutter, keeps embedded cards hairl
     'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
     'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
     `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${fakeMail.username}`,
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
 
   await fakeMail.deliverMessage({
@@ -469,7 +576,9 @@ test('flat reader runs edge to edge with 16px gutter, keeps embedded cards hairl
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
   await page.goto('/mail');
 
-  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.surface)).toBe('phone');
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.dataset.surface))
+    .toBe('phone');
 
   const listPane = page.getByTestId('mail-list-pane');
   const firstRow = listPane.locator('.mail-message-row').first();
@@ -500,7 +609,10 @@ test('flat reader runs edge to edge with 16px gutter, keeps embedded cards hairl
   await expect(densityMenu).toBeVisible();
   await expect(densityMenu).toHaveAttribute('data-phone-form', 'sheet');
   await densityMenu.getByRole('menuitemradio', { name: 'Comfortable' }).click();
-  await expect(listPane.locator('.mail-message-list')).toHaveAttribute('data-density', 'comfortable');
+  await expect(listPane.locator('.mail-message-list')).toHaveAttribute(
+    'data-density',
+    'comfortable',
+  );
   await expect(firstRow.locator('.mail-row-avatar')).toBeVisible();
 
   // Open the conversation and verify flat edge-to-edge message layout.
@@ -546,21 +658,31 @@ test('flat reader runs edge to edge with 16px gutter, keeps embedded cards hairl
 
   // Embedded objects keep a crisp 1px hairline border and zero shadow.
   for (const selector of ['.mail-invite-card', '.mail-attachment-row']) {
-    const cardStyles = await reading.locator(selector).first().evaluate((el) => {
-      const cs = getComputedStyle(el);
-      return {
-        borderTopWidth: cs.borderTopWidth,
-        boxShadow: cs.boxShadow,
-      };
-    });
+    const cardStyles = await reading
+      .locator(selector)
+      .first()
+      .evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return {
+          borderTopWidth: cs.borderTopWidth,
+          boxShadow: cs.boxShadow,
+        };
+      });
     expect(cardStyles.borderTopWidth).toBe('1px');
     expect(cardStyles.boxShadow).toBe('none');
   }
 
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
 });
 
-test('More actions, Move to folder, and Snooze open as phone bottom sheets and Back closes each sheet before leaving the message', async ({ page, context, origin, fakeMail }) => {
+test('More actions, Move to folder, and Snooze open as phone bottom sheets and Back closes each sheet before leaving the message', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await openMail(page, context, origin, fakeMail, 3);
   const listPane = page.getByTestId('mail-list-pane');
   const reading = page.getByTestId('mail-reading-pane');
@@ -597,7 +719,11 @@ test('More actions, Move to folder, and Snooze open as phone bottom sheets and B
 
   // 2) Move to folder opens as a bottom sheet; Back closes ONLY the picker, staying on the message.
   await bar.getByRole('button', { name: 'More actions' }).click();
-  await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: 'Move to folder', exact: true }).click();
+  await page
+    .getByRole('menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: 'Move to folder', exact: true })
+    .click();
   const movePicker = page.getByTestId('mail-move-picker');
   await expectBottomSheet(movePicker);
   await expect(movePicker.getByTestId('mail-move-picker-handle')).toBeVisible();

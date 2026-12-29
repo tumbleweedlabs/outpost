@@ -25,7 +25,9 @@
   .shortcut-group-title {
     @apply text-base font-semibold tracking-tight;
   }
-  :root:is([data-surface="hybrid"], [data-surface="flat"]) .shortcut-settings-header + .shortcut-group {
+  :root:is([data-surface="hybrid"], [data-surface="flat"])
+    .shortcut-settings-header
+    + .shortcut-group {
     padding-block-start: 1.25rem;
     border-block-start: 1px solid var(--border-hairline);
   }
@@ -38,23 +40,53 @@
     border: 1px solid var(--border-hairline);
     color: var(--text-secondary);
   }
-  .shortcut-filter:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .shortcut-filter input { @apply min-w-0 flex-1 bg-transparent text-sm; border: 0; outline: 0; color: var(--text-primary); }
+  .shortcut-filter:focus-within {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .shortcut-filter input {
+    @apply min-w-0 flex-1 bg-transparent text-sm;
+    border: 0;
+    outline: 0;
+    color: var(--text-primary);
+  }
 
-  .shortcut-table { @apply w-full text-sm; border-collapse: collapse; }
-  .shortcut-table + .shortcut-table { margin-block-start: 0.75rem; }
+  .shortcut-table {
+    @apply w-full text-sm;
+    border-collapse: collapse;
+  }
+  .shortcut-table + .shortcut-table {
+    margin-block-start: 0.75rem;
+  }
   .shortcut-table caption:not(.sr-only) {
     @apply pb-1 text-start text-xs font-semibold uppercase;
     letter-spacing: 0.04em;
     color: var(--text-secondary);
   }
-  .shortcut-table tr { border-block-start: 1px solid var(--border-hairline); }
-  .shortcut-table th { @apply py-2 pr-3 text-left font-normal; }
-  .shortcut-table th > span { @apply block font-medium; }
-  .shortcut-table th > small { @apply block text-xs; }
-  .shortcut-table .shortcut-error { color: var(--status-err); }
-  .shortcut-keys-cell { @apply py-1 text-right; inline-size: 1%; white-space: nowrap; }
-  .shortcut-reset-cell { @apply py-1; inline-size: 2.25rem; }
+  .shortcut-table tr {
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .shortcut-table th {
+    @apply py-2 pr-3 text-left font-normal;
+  }
+  .shortcut-table th > span {
+    @apply block font-medium;
+  }
+  .shortcut-table th > small {
+    @apply block text-xs;
+  }
+  .shortcut-table .shortcut-error {
+    color: var(--status-err);
+  }
+  .shortcut-keys-cell {
+    @apply py-1 text-right;
+    inline-size: 1%;
+    white-space: nowrap;
+  }
+  .shortcut-reset-cell {
+    @apply py-1;
+    inline-size: 2.25rem;
+  }
 
   .shortcut-keys {
     @apply inline-flex items-center justify-end gap-1.5 rounded-lg px-2.5;
@@ -63,9 +95,19 @@
     border: 1px solid transparent;
     cursor: pointer;
   }
-  .shortcut-keys:hover { border-color: var(--border-hairline); background: var(--bg-hover); }
-  .shortcut-keys[data-listening] { border-color: var(--accent); background: var(--accent-soft); }
-  .shortcut-listening { @apply text-sm; color: var(--text-secondary); white-space: nowrap; }
+  .shortcut-keys:hover {
+    border-color: var(--border-hairline);
+    background: var(--bg-hover);
+  }
+  .shortcut-keys[data-listening] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .shortcut-listening {
+    @apply text-sm;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
   /* Bigger chips than the inline ones in menus and tooltips, so the keys read at a glance. */
   .shortcut-keys .key-chips kbd {
     min-inline-size: 1.875rem;
@@ -75,11 +117,17 @@
     font-size: 0.8125rem;
     color: var(--text-primary);
   }
-  .shortcut-keys .key-chips-then { font-size: 0.8125rem; }
+  .shortcut-keys .key-chips-then {
+    font-size: 0.8125rem;
+  }
 
   /* Phones and touch screens: recording a shortcut needs a hardware keyboard. */
-  .shortcut-keyboard-note { display: none; }
-  :root[data-surface="phone"] .shortcut-settings-header { max-inline-size: none; }
+  .shortcut-keyboard-note {
+    display: none;
+  }
+  :root[data-surface="phone"] .shortcut-settings-header {
+    max-inline-size: none;
+  }
   :root[data-surface="phone"] .shortcut-settings-header + .shortcut-group {
     padding-block-start: 1.25rem;
     border-block-start: 1px solid var(--border-hairline);
@@ -93,7 +141,9 @@
     border-block: 1px solid var(--border-hairline);
     color: var(--text-secondary);
   }
-  :root[data-surface="phone"] .shortcut-keyboard-note > svg { @apply mt-0.5 shrink-0; }
+  :root[data-surface="phone"] .shortcut-keyboard-note > svg {
+    @apply mt-0.5 shrink-0;
+  }
   @media (pointer: coarse) {
     :root:not([data-surface="phone"]) .shortcut-keyboard-note {
       @apply flex items-start gap-2 rounded-md p-3 text-sm;
@@ -101,10 +151,14 @@
       border: 1px solid var(--border-hairline);
       color: var(--text-secondary);
     }
-    :root:not([data-surface="phone"]) .shortcut-keyboard-note > svg { @apply mt-0.5 shrink-0; }
+    :root:not([data-surface="phone"]) .shortcut-keyboard-note > svg {
+      @apply mt-0.5 shrink-0;
+    }
   }
 
   @container (max-width: 30rem) {
-    .shortcut-table th > small:not(.shortcut-error) { display: none; }
+    .shortcut-table th > small:not(.shortcut-error) {
+      display: none;
+    }
   }
 }

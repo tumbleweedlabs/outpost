@@ -1,6 +1,12 @@
 import { useId } from 'react';
 import { useMailAccounts, type MailAccount } from '../mail/accounts-query';
-import { cannotSendReason, identityLabel, useMailIdentities, useOwnName, type MailIdentity } from '../mail/identities';
+import {
+  cannotSendReason,
+  identityLabel,
+  useMailIdentities,
+  useOwnName,
+  type MailIdentity,
+} from '../mail/identities';
 import { attendeeKey, selfAttendeeKey } from './attendees';
 import './invitations.css';
 
@@ -15,7 +21,11 @@ export interface InvitationPlan {
   cancel: string[];
 }
 
-export function invitationPlan(before: string[], after: string[], { changed, deleting }: { changed: boolean; deleting: boolean }): InvitationPlan {
+export function invitationPlan(
+  before: string[],
+  after: string[],
+  { changed, deleting }: { changed: boolean; deleting: boolean },
+): InvitationPlan {
   if (deleting) return { invite: [], update: [], cancel: before };
   const had = new Set(before.map(attendeeKey));
   const has = new Set(after.map(attendeeKey));
@@ -35,7 +45,10 @@ export function planIsEmpty(plan: InvitationPlan) {
 // organizer goes out from that address only, since attendees turn away
 // updates from any other. senders is undefined until they load, and failed
 // says they couldn't.
-export function useInvitationSenders(userID: string, organizer?: string): {
+export function useInvitationSenders(
+  userID: string,
+  organizer?: string,
+): {
   senders?: MailIdentity[];
   ownEmails?: string[];
   accounts?: MailAccount[];
@@ -53,10 +66,14 @@ export function useInvitationSenders(userID: string, organizer?: string): {
       failed: accounts.isError || identities.isError,
     };
   }
-  const sending = new Set(accounts.data.filter((account) => cannotSendReason(account) === '').map(({ id }) => id));
+  const sending = new Set(
+    accounts.data.filter((account) => cannotSendReason(account) === '').map(({ id }) => id),
+  );
   const senders = identities.data.filter(({ account_id }) => sending.has(account_id));
   return {
-    senders: organizer ? senders.filter(({ email }) => selfAttendeeKey(email) === selfAttendeeKey(organizer)) : senders,
+    senders: organizer
+      ? senders.filter(({ email }) => selfAttendeeKey(email) === selfAttendeeKey(organizer))
+      : senders,
     ownEmails,
     accounts: accounts.data,
     identities: identities.data,
@@ -76,12 +93,23 @@ export function planRecipients(plan: InvitationPlan) {
 
 function Recipients({ label, emails }: { label: string; emails: string[] }) {
   if (emails.length === 0) return null;
-  return <><dt>{label}</dt><dd>{emails.join(', ')}</dd></>;
+  return (
+    <>
+      <dt>{label}</dt>
+      <dd>{emails.join(', ')}</dd>
+    </>
+  );
 }
 
 // The question asked before an event with attendees is saved or deleted:
 // email them, and from which address. "Don't send" still saves the event.
-export function InvitationStep({ plan, senders, failed, senderID, onSender }: {
+export function InvitationStep({
+  plan,
+  senders,
+  failed,
+  senderID,
+  onSender,
+}: {
   plan: InvitationPlan;
   senders?: MailIdentity[];
   failed: boolean;
@@ -98,17 +126,36 @@ export function InvitationStep({ plan, senders, failed, senderID, onSender }: {
         <Recipients label="Update" emails={plan.update} />
         <Recipients label="Cancellation" emails={plan.cancel} />
       </dl>
-      {!senders ? <p role="status">{failed ? "Couldn't load your sending addresses. Save without emailing, or go back and try again."
-        : 'Loading your sending addresses…'}</p>
-        : senders.length === 0 ? <p role="status">None of your Mail Accounts can send from the address that invited these attendees.</p>
-          : <>
-            <label htmlFor={id}>Send from</label>
-            {senders.length === 1 && senders[0]
-              ? <output id={id}>{identityLabel(senders[0], ownName)}</output>
-              : <select id={id} value={senderID} onChange={(change) => onSender(change.currentTarget.value)}>
-                {senders.map((sender) => <option key={sender.id} value={sender.id}>{identityLabel(sender, ownName)}</option>)}
-              </select>}
-          </>}
+      {!senders ? (
+        <p role="status">
+          {failed
+            ? "Couldn't load your sending addresses. Save without emailing, or go back and try again."
+            : 'Loading your sending addresses…'}
+        </p>
+      ) : senders.length === 0 ? (
+        <p role="status">
+          None of your Mail Accounts can send from the address that invited these attendees.
+        </p>
+      ) : (
+        <>
+          <label htmlFor={id}>Send from</label>
+          {senders.length === 1 && senders[0] ? (
+            <output id={id}>{identityLabel(senders[0], ownName)}</output>
+          ) : (
+            <select
+              id={id}
+              value={senderID}
+              onChange={(change) => onSender(change.currentTarget.value)}
+            >
+              {senders.map((sender) => (
+                <option key={sender.id} value={sender.id}>
+                  {identityLabel(sender, ownName)}
+                </option>
+              ))}
+            </select>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -116,7 +163,9 @@ export function InvitationStep({ plan, senders, failed, senderID, onSender }: {
 // Shown in the editor when the event has attendees but no Mail Account can
 // send: the event saves as usual and nobody is emailed.
 export function NoSenderNotice() {
-  return <small className="calendar-invitation-notice" role="note">
-    No Mail Account can send mail, so attendees won't be emailed. Add one in Settings → Mail.
-  </small>;
+  return (
+    <small className="calendar-invitation-notice" role="note">
+      No Mail Account can send mail, so attendees won't be emailed. Add one in Settings → Mail.
+    </small>
+  );
 }

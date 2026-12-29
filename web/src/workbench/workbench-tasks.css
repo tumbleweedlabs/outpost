@@ -177,7 +177,9 @@
     font-size: 0.75rem;
     font-weight: 500;
     color: var(--text-secondary);
-    transition: background-color 120ms ease, color 120ms ease;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
   }
 
   .workbench-filter-scope-btn:hover {
@@ -189,7 +191,8 @@
     background: var(--bg-elevated);
     color: var(--text-primary);
     font-weight: 600;
-    box-shadow: 0 1px 2px light-dark(rgba(15, 23, 42, 0.08), rgba(0, 0, 0, 0.35)),
+    box-shadow:
+      0 1px 2px light-dark(rgba(15, 23, 42, 0.08), rgba(0, 0, 0, 0.35)),
       0 0 0 1px var(--border-hairline);
   }
 
@@ -516,7 +519,9 @@
     font-size: 0.75rem;
     font-weight: 500;
     color: var(--text-muted);
-    transition: background-color 120ms ease, color 120ms ease;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
   }
 
   .workbench-section-add:hover {

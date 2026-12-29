@@ -1,8 +1,4 @@
-import {
-  formatCompactTimestamp,
-  formatDateTime,
-  type DateTimePrefsInput,
-} from '../lib/date-time';
+import { formatCompactTimestamp, formatDateTime, type DateTimePrefsInput } from '../lib/date-time';
 import type { MailAddress } from './api';
 
 export function formatAddressDisplay(addr?: MailAddress | null): string {

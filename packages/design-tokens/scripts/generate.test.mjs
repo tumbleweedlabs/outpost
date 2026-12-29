@@ -44,7 +44,10 @@ test('normalizeCssColor converts CSS Color 4 rgb(r g b / a%) to rgba(r, g, b, a)
   assert.equal(normalizeCssColor('rgb(15 23 42 / 0.14)'), 'rgba(15, 23, 42, 0.14)');
   assert.equal(normalizeCssColor('rgb(15 23 42)'), 'rgb(15, 23, 42)');
   assert.equal(normalizeCssColor('#ABCDEF'), '#abcdef');
-  assert.throws(() => normalizeCssColor('oklch(0.5 0.2 240)'), /Unsupported or unrecognized CSS color/);
+  assert.throws(
+    () => normalizeCssColor('oklch(0.5 0.2 240)'),
+    /Unsupported or unrecognized CSS color/,
+  );
 });
 
 test('decomposeShadow splits drop shadow and hairline ring into structured RN tokens', () => {
@@ -130,7 +133,10 @@ test('parsePalettesCss accepts single quotes, double quotes, and multiline forma
   const multilineDoubleQuotes = palettesCss
     .replaceAll(':root, [data-palette-preview]', ':root,\n[data-palette-preview]')
     .replace(/(:root\[data-theme="[^"]+"\])\s*,\s*(\[data-palette-preview="[^"]+"\])/g, '$1,\n$2')
-    .replace(/(--shadow-(?:sheet|overlay):)\s*([^;]+);/g, (_, prop, val) => `${prop}\n    ${val.replace(', 0 0 0', ',\n    0 0 0')};`);
+    .replace(
+      /(--shadow-(?:sheet|overlay):)\s*([^;]+);/g,
+      (_, prop, val) => `${prop}\n    ${val.replace(', 0 0 0', ',\n    0 0 0')};`,
+    );
   assert.deepEqual(parsePalettesCss(multilineDoubleQuotes, themeTs), baseline);
 
   // Single-quoted multiline selectors.
@@ -141,7 +147,10 @@ test('parsePalettesCss accepts single quotes, double quotes, and multiline forma
   assert.deepEqual(parsePalettesCss(multilineSingleQuotes, themeTs), baseline);
 
   // Mismatched quotes remain rejected rather than silently parsed.
-  const mismatchedQuotes = palettesCss.replace(':root[data-theme="cobalt"]', ':root[data-theme="cobalt\']');
+  const mismatchedQuotes = palettesCss.replace(
+    ':root[data-theme="cobalt"]',
+    ':root[data-theme="cobalt\']',
+  );
   assert.throws(
     () => parsePalettesCss(mismatchedQuotes, themeTs),
     /missing in palettes\.css: cobalt/,

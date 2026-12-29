@@ -52,7 +52,7 @@ export interface TasksListVirtualModel {
 
 export function listGroupSlug(group: ListGroup): string {
   return group.column
-    ? (group.column.role || group.column.name.toLowerCase().replace(/\s+/g, '-'))
+    ? group.column.role || group.column.name.toLowerCase().replace(/\s+/g, '-')
     : group.key;
 }
 
@@ -207,7 +207,8 @@ export function collectBoardPinnedIndices(options: {
   draggingCardID: string | null;
   draggingSubtaskParentID: string | null;
 }): number[] {
-  const { cards, activeID, anySelected, firstID, draggingCardID, draggingSubtaskParentID } = options;
+  const { cards, activeID, anySelected, firstID, draggingCardID, draggingSubtaskParentID } =
+    options;
   if (cards.length === 0) return [];
   const wanted = new Set<string>();
   if (activeID) wanted.add(activeID);

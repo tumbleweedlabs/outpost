@@ -20,14 +20,20 @@ export interface LineMarker {
 function inExcludedAncestor(node: SyntaxNode | null, allowCodeBlock: boolean): boolean {
   for (let current = node; current; current = current.parent) {
     if (current.name === 'Frontmatter' || current.name === 'ObsidianComment') return true;
-    if (!allowCodeBlock && (current.name === 'FencedCode' || current.name === 'CodeBlock')) return true;
+    if (!allowCodeBlock && (current.name === 'FencedCode' || current.name === 'CodeBlock'))
+      return true;
   }
   return false;
 }
 
 export function isInsideCodeBlock(state: EditorState, pos: number): boolean {
-  const tree = ensureSyntaxTree(state, Math.min(state.doc.length, pos + 1), 50) ?? syntaxTree(state);
-  for (let current: SyntaxNode | null = tree.resolveInner(pos, -1); current; current = current.parent) {
+  const tree =
+    ensureSyntaxTree(state, Math.min(state.doc.length, pos + 1), 50) ?? syntaxTree(state);
+  for (
+    let current: SyntaxNode | null = tree.resolveInner(pos, -1);
+    current;
+    current = current.parent
+  ) {
     if (current.name === 'FencedCode' || current.name === 'CodeBlock') return true;
   }
   return false;
@@ -108,7 +114,10 @@ export function concealedLineMarkers(state: EditorState, line: Line): LineMarker
         });
         break;
       }
-      if (!node.parent?.getChild('Task') && /^(Bullet|Ordered)List$/.test(node.parent?.parent?.name ?? '')) {
+      if (
+        !node.parent?.getChild('Task') &&
+        /^(Bullet|Ordered)List$/.test(node.parent?.parent?.name ?? '')
+      ) {
         const space = /[ \t]/.test(state.sliceDoc(node.to, node.to + 1)) ? 1 : 0;
         const end = node.to + space;
         markers.push({
@@ -158,7 +167,11 @@ export function isOnlyConcealedInlineMarks(state: EditorState, from: number, to:
  * Advances `pos` past any contiguous concealed inline formatting delimiters
  * (`**`, `*`, `~~`, `` ` ``, `==`) up to `limit`.
  */
-export function advancePastConcealedInlineMarks(state: EditorState, pos: number, limit: number): number {
+export function advancePastConcealedInlineMarks(
+  state: EditorState,
+  pos: number,
+  limit: number,
+): number {
   if (pos >= limit) return pos;
   const tree = ensureSyntaxTree(state, limit, 50) ?? syntaxTree(state);
   let current = pos;
@@ -178,7 +191,11 @@ export function advancePastConcealedInlineMarks(state: EditorState, pos: number,
  * that closing mark, returns `line.to` so copy/cut includes and removes the
  * closing mark too. Otherwise returns null.
  */
-export function concealedClosingHeadingEnd(state: EditorState, line: Line, selectionTo: number): number | null {
+export function concealedClosingHeadingEnd(
+  state: EditorState,
+  line: Line,
+  selectionTo: number,
+): number | null {
   if (selectionTo >= line.to || line.from < frontmatterEnd(state)) return null;
   const tree = ensureSyntaxTree(state, line.to, 50) ?? syntaxTree(state);
   const rest = state.sliceDoc(selectionTo, line.to);
@@ -186,7 +203,11 @@ export function concealedClosingHeadingEnd(state: EditorState, line: Line, selec
   const candidate = selectionTo + leadingSpaces;
   if (candidate >= line.to) return null;
   const node = tree.resolveInner(candidate, 1);
-  if (node.name !== 'HeaderMark' || node.from !== candidate || !node.parent?.name.startsWith('ATXHeading')) {
+  if (
+    node.name !== 'HeaderMark' ||
+    node.from !== candidate ||
+    !node.parent?.name.startsWith('ATXHeading')
+  ) {
     return null;
   }
   const trailing = state.sliceDoc(node.to, line.to);

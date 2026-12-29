@@ -1,4 +1,13 @@
-import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  hoursAgo,
+  post,
+  setPreferences,
+  test,
+  type FakeMailServer,
+} from './instance';
 import type { Locator, Page } from '@playwright/test';
 
 test.use({ preSeedAdmin: true });
@@ -21,7 +30,9 @@ function sidebar(page: Page) {
   const unified = root.getByRole('navigation', { name: 'Unified views' });
   const nav = root.getByRole('navigation', { name: 'Mail Accounts' });
   const accountGroup = (accountName: string) =>
-    nav.locator('.mail-account-group', { has: page.locator('.mail-account-label > span', { hasText: new RegExp(`^${accountName}$`) }) });
+    nav.locator('.mail-account-group', {
+      has: page.locator('.mail-account-label > span', { hasText: new RegExp(`^${accountName}$`) }),
+    });
   return {
     unified,
     unifiedItem: (name: string) => unified.getByRole('button', { name: new RegExp(`^${name}\\b`) }),
@@ -96,7 +107,12 @@ async function dragOnto(
   }
 }
 
-test('creates, renames and deletes folders from the sidebar', async ({ page, context, origin, fakeMail }) => {
+test('creates, renames and deletes folders from the sidebar', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await fakeMail.createMailbox('Projects');
   await fakeMail.deliverMessage({
@@ -121,7 +137,7 @@ test('creates, renames and deletes folders from the sidebar', async ({ page, con
       display: getComputedStyle(btn).display,
       iconRight: icon.right,
       labelLeft: label.left,
-      centerDelta: Math.abs((icon.top + icon.height / 2) - (label.top + label.height / 2)),
+      centerDelta: Math.abs(icon.top + icon.height / 2 - (label.top + label.height / 2)),
     };
   });
   expect(newFolderLayout.display).toBe('flex');
@@ -148,7 +164,11 @@ test('creates, renames and deletes folders from the sidebar', async ({ page, con
   await expect(dialog).toHaveCount(0);
 
   // A folder inside it, from the folder's own menu.
-  await (await side.actions('Receipts')).getByRole('menuitem', { name: 'New folder inside' }).click();
+  await (
+    await side.actions('Receipts')
+  )
+    .getByRole('menuitem', { name: 'New folder inside' })
+    .click();
   await expect(dialog.getByRole('heading', { name: 'New folder in “Receipts”' })).toBeVisible();
   await expect(name).toBeFocused();
   await name.fill('2026');
@@ -173,7 +193,9 @@ test('creates, renames and deletes folders from the sidebar', async ({ page, con
   await expect(dialog).toHaveAttribute('role', 'alertdialog');
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await dialog.getByRole('button', { name: 'Delete folder permanently' }).click();
-  await expect(dialog.getByRole('alert')).toHaveText('This folder has folders inside it. Delete or move those first.');
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'This folder has folders inside it. Delete or move those first.',
+  );
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await (await side.actions('2026')).getByRole('menuitem', { name: 'Delete permanently' }).click();
   await dialog.getByRole('button', { name: 'Delete folder permanently' }).click();
@@ -184,7 +206,11 @@ test('creates, renames and deletes folders from the sidebar', async ({ page, con
   await expect(side.folder('Bills')).toHaveCount(0);
 
   // A folder that holds mail explains instead of offering Delete.
-  await (await side.actions('Projects')).getByRole('menuitem', { name: 'Delete permanently' }).click();
+  await (
+    await side.actions('Projects')
+  )
+    .getByRole('menuitem', { name: 'Delete permanently' })
+    .click();
   await expect(dialog).toContainText('This folder has 1 message.');
   await expect(dialog.getByRole('button', { name: 'Delete folder permanently' })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Close' }).click();
@@ -280,7 +306,9 @@ test('moves messages by dragging them onto a folder, with the V picker and from 
   await row('Alder report').click();
   await row('Beech notes').click({ modifiers: ['ControlOrMeta'] });
   // The folder they are in does not offer to take them back.
-  await expect((await side.actions('Projects')).getByRole('menuitem', { name: /selected here/ })).toHaveCount(0);
+  await expect(
+    (await side.actions('Projects')).getByRole('menuitem', { name: /selected here/ }),
+  ).toHaveCount(0);
   await page.keyboard.press('Escape');
   await side.nav.getByRole('button', { name: 'Folder actions for Receipts', exact: true }).focus();
   await page.keyboard.press('Enter');
@@ -304,7 +332,10 @@ test('the Move picker offers only real targets, puts the last folder used first,
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
   await fakeMail.createMailbox('Projects');
   await fakeMail.createMailbox('Receipts');
   await fakeMail.deliverMessage({
@@ -363,7 +394,9 @@ test('the Move picker offers only real targets, puts the last folder used first,
   // The folder used last leads the list, under Recent.
   await row('Beech notes').click();
   await page.keyboard.press('v');
-  await expect(picker.getByRole('group', { name: 'Recent' }).getByRole('option')).toHaveText(['Receipts']);
+  await expect(picker.getByRole('group', { name: 'Recent' }).getByRole('option')).toHaveText([
+    'Receipts',
+  ]);
   await expect(picker.getByRole('option').first()).toHaveText('Receipts');
   await expect(picker.getByRole('option').first()).toHaveAttribute('aria-selected', 'true');
 
@@ -398,8 +431,16 @@ test('places folder chevrons on the left aligned with the account chevron and to
   await fakeMail.createMailbox('Projects/2026');
   await fakeMail.createMailbox('Projects/2026/Q1');
   await fakeMail.deliverMessage({ mailbox: 'INBOX', subject: 'Welcome inbox', body: 'Hello.' });
-  await fakeMail.deliverMessage({ mailbox: 'Projects', subject: 'Project overview', body: 'Overview.' });
-  await fakeMail.deliverMessage({ mailbox: 'Projects/2026', subject: 'Annual roadmap', body: 'Plan.' });
+  await fakeMail.deliverMessage({
+    mailbox: 'Projects',
+    subject: 'Project overview',
+    body: 'Overview.',
+  });
+  await fakeMail.deliverMessage({
+    mailbox: 'Projects/2026',
+    subject: 'Annual roadmap',
+    body: 'Plan.',
+  });
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
 
   await page.goto('/mail');
@@ -479,7 +520,9 @@ test('places folder chevrons on the left aligned with the account chevron and to
 
   // Double-clicking Inbox expands and collapses its subfolder too.
   await inboxBtn.dblclick();
-  await expect(side.nav.getByRole('button', { name: 'Collapse Inbox', exact: true })).toHaveAttribute('aria-expanded', 'true');
+  await expect(
+    side.nav.getByRole('button', { name: 'Collapse Inbox', exact: true }),
+  ).toHaveAttribute('aria-expanded', 'true');
   await expect(side.folder('VIP')).toBeVisible();
   await inboxBtn.dblclick();
   await expect(expandInbox).toHaveAttribute('aria-expanded', 'false');
@@ -509,15 +552,21 @@ test('opens the shared folder actions on right-click with protected guards and S
   await expect(rows).toHaveCount(2);
 
   const projectsBtn = side.folder('Projects');
-  const projectsRow = page.getByTestId('mail-sidebar').locator('.mail-folder-row', { hasText: 'Projects' });
+  const projectsRow = page
+    .getByTestId('mail-sidebar')
+    .locator('.mail-folder-row', { hasText: 'Projects' });
   await expect(projectsBtn).toBeVisible();
 
   // Shift+right-click lets the browser's native context menu through without opening Outpost's menu.
   await projectsBtn.click({ button: 'right', modifiers: ['Shift'] });
-  await expect(page.getByRole('menu', { name: 'Folder actions for Projects', exact: true })).toHaveCount(0);
+  await expect(
+    page.getByRole('menu', { name: 'Folder actions for Projects', exact: true }),
+  ).toHaveCount(0);
   expect(
     await projectsBtn.evaluate((el) =>
-      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true })),
+      el.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true }),
+      ),
     ),
   ).toBe(true);
 
@@ -545,8 +594,14 @@ test('opens the shared folder actions on right-click with protected guards and S
     await expect(menu).toBeHidden();
   }
   const emptyTrashCtx = await side.contextActions('Trash');
-  await expect(emptyTrashCtx.getByRole('menuitem')).toHaveText(['New folder inside', 'Empty Trash']);
-  await expect(emptyTrashCtx.getByRole('menuitem', { name: 'Empty Trash' })).toHaveAttribute('aria-disabled', 'true');
+  await expect(emptyTrashCtx.getByRole('menuitem')).toHaveText([
+    'New folder inside',
+    'Empty Trash',
+  ]);
+  await expect(emptyTrashCtx.getByRole('menuitem', { name: 'Empty Trash' })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
   await page.keyboard.press('Escape');
   await expect(emptyTrashCtx).toBeHidden();
 
@@ -554,7 +609,11 @@ test('opens the shared folder actions on right-click with protected guards and S
   const dialog = page.getByTestId('mail-folder-dialog');
   const name = dialog.getByRole('textbox', { name: 'Folder name' });
 
-  await (await side.contextActions('Projects')).getByRole('menuitem', { name: 'New folder inside' }).click();
+  await (
+    await side.contextActions('Projects')
+  )
+    .getByRole('menuitem', { name: 'New folder inside' })
+    .click();
   await expect(dialog.getByRole('heading', { name: 'New folder in “Projects”' })).toBeVisible();
   await expect(name).toBeFocused();
   await name.fill('Specs');
@@ -576,7 +635,9 @@ test('opens the shared folder actions on right-click with protected guards and S
   await side.folder('Inbox').click();
   await expect(rows).toHaveCount(2);
   await listPane.locator('.mail-message-row', { hasText: 'Oak memo' }).click();
-  await listPane.locator('.mail-message-row', { hasText: 'Pine memo' }).click({ modifiers: ['ControlOrMeta'] });
+  await listPane
+    .locator('.mail-message-row', { hasText: 'Pine memo' })
+    .click({ modifiers: ['ControlOrMeta'] });
   const receiptsMenu = await side.contextActions('Receipts');
   await receiptsMenu.getByRole('menuitem', { name: 'Move 2 selected here' }).click();
   await expect(receiptsMenu).toBeHidden();
@@ -597,7 +658,11 @@ test('empties Trash and Spam from the folder view button, ⋯ menu, and right-cl
     mail_conversation_grouping: false,
   });
   await fakeMail.createMailbox('Junk', { specialUse: ['\\Junk'] });
-  await fakeMail.deliverMessage({ mailbox: 'INBOX', subject: 'Keep inbox mail', body: 'Inbox stays.' });
+  await fakeMail.deliverMessage({
+    mailbox: 'INBOX',
+    subject: 'Keep inbox mail',
+    body: 'Inbox stays.',
+  });
   await fakeMail.deliverMessage({ mailbox: 'Trash', subject: 'Trashed memo 1', body: 'Trash 1.' });
   await fakeMail.deliverMessage({ mailbox: 'Trash', subject: 'Trashed memo 2', body: 'Trash 2.' });
   await fakeMail.deliverMessage({ mailbox: 'Junk', subject: 'Spam pitch 1', body: 'Spam 1.' });
@@ -643,10 +708,16 @@ test('empties Trash and Spam from the folder view button, ⋯ menu, and right-cl
 
   // Empty Spam is now disabled in both ⋯ and right-click menus.
   const spamDot = await side.actions('Spam');
-  await expect(spamDot.getByRole('menuitem', { name: 'Empty Spam' })).toHaveAttribute('aria-disabled', 'true');
+  await expect(spamDot.getByRole('menuitem', { name: 'Empty Spam' })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
   await page.keyboard.press('Escape');
   const spamCtx = await side.contextActions('Spam');
-  await expect(spamCtx.getByRole('menuitem', { name: 'Empty Spam' })).toHaveAttribute('aria-disabled', 'true');
+  await expect(spamCtx.getByRole('menuitem', { name: 'Empty Spam' })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
   await page.keyboard.press('Escape');
 
   // Trash still holds only its original 2 messages (Empty Spam never moved Spam to Trash).
@@ -656,7 +727,10 @@ test('empties Trash and Spam from the folder view button, ⋯ menu, and right-cl
 
   // 2. Empty Trash from its right-click context menu.
   const trashCtx = await side.contextActions('Trash');
-  await expect(trashCtx.getByRole('menuitem', { name: 'Empty Trash' })).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(trashCtx.getByRole('menuitem', { name: 'Empty Trash' })).not.toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
   await trashCtx.getByRole('menuitem', { name: 'Empty Trash' }).click();
   await expect(dialog.getByRole('heading', { name: 'Empty Trash?' })).toBeVisible();
   await expect(dialog).toContainText('Permanently delete all 2 messages in Trash?');
@@ -666,7 +740,11 @@ test('empties Trash and Spam from the folder view button, ⋯ menu, and right-cl
   await expect(emptyBar).toHaveCount(0);
 
   // 3. Deliver 1 new message to Trash, sync, and empty it via the ⋯ menu.
-  await fakeMail.deliverMessage({ mailbox: 'Trash', subject: 'Late arrival', body: 'Arrived after empty.' });
+  await fakeMail.deliverMessage({
+    mailbox: 'Trash',
+    subject: 'Late arrival',
+    body: 'Arrived after empty.',
+  });
   await listPane.getByRole('button', { name: 'Sync now' }).click();
   await expect(rows).toHaveCount(1);
   await expect(listPane.getByRole('button', { name: /Late arrival/ })).toBeVisible();
@@ -761,8 +839,14 @@ test('drags mail onto Starred, Spam, Trash, and folders across accounts with mix
   // With two accounts connected, Mail opens in All Inboxes showing all 7 messages;
   // expand both accounts so their folders are drop targets.
   await expect(rows).toHaveCount(7);
-  await side.nav.locator('.mail-account-group', { hasText: 'Personal' }).locator('> .mail-account-toggle').click();
-  await side.nav.locator('.mail-account-group', { hasText: 'Work' }).locator('> .mail-account-toggle').click();
+  await side.nav
+    .locator('.mail-account-group', { hasText: 'Personal' })
+    .locator('> .mail-account-toggle')
+    .click();
+  await side.nav
+    .locator('.mail-account-group', { hasText: 'Work' })
+    .locator('> .mail-account-toggle')
+    .click();
   await expect(personalProjects).toBeVisible();
   await expect(personalSpam).toBeVisible();
   await expect(workSpam).toBeVisible();
@@ -779,7 +863,10 @@ test('drags mail onto Starred, Spam, Trash, and folders across accounts with mix
   await expect(row('Personal report')).toBeVisible();
   await expect(row('Work brief')).toBeVisible();
   // Already in Starred: hovering Starred is a no-op.
-  await dragOnto(page, row('Personal report'), flaggedNav, { dropHost: flaggedNav, expectedDrop: null });
+  await dragOnto(page, row('Personal report'), flaggedNav, {
+    dropHost: flaggedNav,
+    expectedDrop: null,
+  });
 
   // Return to All Inboxes.
   await side.unifiedItem('All Inboxes').click();
@@ -788,9 +875,14 @@ test('drags mail onto Starred, Spam, Trash, and folders across accounts with mix
   // 2. Mixed-account selection dropped on a regular folder is refused as a whole with an invalid cue and toast.
   await row('Personal report').click();
   await row('Work brief').click({ modifiers: ['ControlOrMeta'] });
-  await dragOnto(page, row('Personal report'), personalProjects, { expectedDrop: 'invalid', drop: true });
+  await dragOnto(page, row('Personal report'), personalProjects, {
+    expectedDrop: 'invalid',
+    drop: true,
+  });
   const mixedToast = page.getByTestId('toast').filter({ hasText: 'Can’t move to Projects' });
-  await expect(mixedToast).toContainText('These messages are from different accounts. Projects only takes mail from Personal.');
+  await expect(mixedToast).toContainText(
+    'These messages are from different accounts. Projects only takes mail from Personal.',
+  );
   // Unrelated multi-line error/detail toasts keep normal wrapping rather than single-line truncation.
   await expect(mixedToast).not.toHaveAttribute('data-structured-title');
   await expect(mixedToast.locator('.toast-title')).not.toHaveAttribute('data-truncated');
@@ -801,7 +893,9 @@ test('drags mail onto Starred, Spam, Trash, and folders across accounts with mix
 
   // 3. Dragging an unselected single message from another account onto Personal's Projects is also refused.
   await dragOnto(page, row('Work spam'), personalProjects, { expectedDrop: 'invalid', drop: true });
-  const crossToast = page.getByTestId('toast').filter({ hasText: 'Mail can’t move between accounts.' });
+  const crossToast = page
+    .getByTestId('toast')
+    .filter({ hasText: 'Mail can’t move between accounts.' });
   await expect(crossToast).toContainText('Projects only takes mail from Personal.');
   await crossToast.locator('.toast-close').click();
   await expect(crossToast).toHaveCount(0);
@@ -881,7 +975,9 @@ test('drags mail onto Starred, Spam, Trash, and folders across accounts with mix
   await expect(rows).toHaveCount(2);
   await dragOnto(page, row('Personal report'), personalTrash);
   await expect(row('Personal report')).toHaveCount(0);
-  const singleTrashToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Moved "Personal report" to Trash' });
+  const singleTrashToast = page
+    .locator('[data-testid="toast"]:not([data-ending-style])')
+    .filter({ hasText: 'Moved "Personal report" to Trash' });
   await expect(singleTrashToast).toBeVisible();
   await singleTrashToast.getByRole('button', { name: 'Undo' }).click();
   await expect(row('Personal report')).toBeVisible();
@@ -996,10 +1092,18 @@ test('ranks Suggested custom folders with reason tags, syncs Recent across reloa
   await page.keyboard.press('v');
   const suggestedGroup = picker.getByRole('group', { name: 'Suggested' });
   await expect(suggestedGroup.getByRole('option')).toHaveCount(2);
-  await expect(suggestedGroup.locator('.mail-move-picker-name')).toHaveText(['Roadmap', 'Engineering']);
-  await expect(suggestedGroup.locator('.mail-move-picker-reason')).toHaveText(['Same subject', 'Mailing list']);
+  await expect(suggestedGroup.locator('.mail-move-picker-name')).toHaveText([
+    'Roadmap',
+    'Engineering',
+  ]);
+  await expect(suggestedGroup.locator('.mail-move-picker-reason')).toHaveText([
+    'Same subject',
+    'Mailing list',
+  ]);
   await expect(picker.getByRole('option').first()).toHaveAttribute('aria-selected', 'true');
-  await expect(picker.getByRole('option').first().locator('.mail-move-picker-name')).toHaveText('Roadmap');
+  await expect(picker.getByRole('option').first().locator('.mail-move-picker-name')).toHaveText(
+    'Roadmap',
+  );
   await combo.press('Enter');
   await expect(picker).toHaveCount(0);
   await expect(row('Re: Q4 Launch Plan')).toHaveCount(0);
@@ -1056,12 +1160,16 @@ test('ranks Suggested custom folders with reason tags, syncs Recent across reloa
   await expect(recentGroup.locator('.mail-move-picker-name')).toHaveText(['Billing', 'Roadmap']);
   // Press ArrowDown off index 0 (Billing) onto Roadmap before suggestions resolve.
   await combo.press('ArrowDown');
-  await expect(picker.locator('[role="option"][aria-selected="true"] .mail-move-picker-name')).toHaveText('Roadmap');
+  await expect(
+    picker.locator('[role="option"][aria-selected="true"] .mail-move-picker-name'),
+  ).toHaveText('Roadmap');
 
   // Release suggestions: Billing moves into Suggested at index 0, but highlight stays pinned on Roadmap!
   releaseSuggestions!();
   await expect(suggestedGroup.locator('.mail-move-picker-name')).toHaveText(['Billing']);
-  await expect(picker.locator('[role="option"][aria-selected="true"] .mail-move-picker-name')).toHaveText('Roadmap');
+  await expect(
+    picker.locator('[role="option"][aria-selected="true"] .mail-move-picker-name'),
+  ).toHaveText('Roadmap');
   await page.unroute('**/api/v1/mail/folders/suggestions');
   await page.keyboard.press('Escape');
   await expect(picker).toHaveCount(0);
@@ -1071,7 +1179,9 @@ test('ranks Suggested custom folders with reason tags, syncs Recent across reloa
   await page.keyboard.press('v');
   await picker.getByRole('option', { name: 'Vendors' }).click();
   await expect(row('Undo test email')).toHaveCount(0);
-  const movedToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Moved 1 message to Vendors' });
+  const movedToast = page
+    .locator('[data-testid="toast"]:not([data-ending-style])')
+    .filter({ hasText: 'Moved 1 message to Vendors' });
   await expect(movedToast).toBeVisible();
   await movedToast.getByRole('button', { name: 'Undo' }).click();
   await expect(row('Undo test email')).toBeVisible();

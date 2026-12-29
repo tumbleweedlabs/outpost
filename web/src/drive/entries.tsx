@@ -42,7 +42,11 @@ import type { DropTargetProps } from './transfer';
 import type { Layout } from './view-state';
 import { defaultOrder, listTime, sizeLabel } from './views';
 
-export type DropTarget = (folder?: string, ancestors?: readonly string[], scope?: string) => DropTargetProps;
+export type DropTarget = (
+  folder?: string,
+  ancestors?: readonly string[],
+  scope?: string,
+) => DropTargetProps;
 export type { DriveEntriesHandle };
 
 export type DriveEntrySelection = Pick<
@@ -52,13 +56,19 @@ export type DriveEntrySelection = Pick<
 
 type EntryProps = {
   selection: DriveEntrySelection;
-  items: Item[]; label: string; layout: Layout; sort: DriveSort; order: DriveOrder;
+  items: Item[];
+  label: string;
+  layout: Layout;
+  sort: DriveSort;
+  order: DriveOrder;
   view?: DriveView;
   contextActions: ReactNode;
   toggleStar: (item: Item) => void | boolean | Promise<void | boolean>;
   onTrash?: (item: Item) => void | boolean | Promise<void | boolean>;
-  startDrag: (event: DragEvent, item: Item) => void; endDrag: () => void;
-  dropTarget: DropTarget; ancestors: readonly string[];
+  startDrag: (event: DragEvent, item: Item) => void;
+  endDrag: () => void;
+  dropTarget: DropTarget;
+  ancestors: readonly string[];
   readOnly?: boolean;
   canDelete?: boolean;
   renderName: (item: Item) => ReactNode;
@@ -87,7 +97,13 @@ const DRIVE_PHONE_GRID_TOP_OFFSET_PX = 8;
  * Opening it selects the row, since the actions work on the selection. With
  * `release`, a row the menu selected is let go again as the menu closes.
  */
-export function DriveRowMenu({ item, selectedIds, setSingle, actions, release }: {
+export function DriveRowMenu({
+  item,
+  selectedIds,
+  setSingle,
+  actions,
+  release,
+}: {
   item: Item;
   selectedIds: DriveEntrySelection['selectedIds'];
   setSingle: DriveEntrySelection['setSingle'];
@@ -96,7 +112,10 @@ export function DriveRowMenu({ item, selectedIds, setSingle, actions, release }:
 }) {
   const selectedByMenu = useRef(false);
   return (
-    <Menu side="bottom" label={'Actions for ' + item.name} finalFocus={nameEditorFocus}
+    <Menu
+      side="bottom"
+      label={'Actions for ' + item.name}
+      finalFocus={nameEditorFocus}
       popupProps={{ 'data-testid': 'drive-row-menu' }}
       onOpenChange={(open) => {
         if (open) {
@@ -107,8 +126,19 @@ export function DriveRowMenu({ item, selectedIds, setSingle, actions, release }:
           release?.(item.id);
         }
       }}
-      trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More actions" aria-label={'Actions for ' + item.name}
-        className="drive-row-menu" />} />}>
+      trigger={
+        <MenuTrigger
+          render={
+            <IconButton
+              icon={Ellipsis}
+              label="More actions"
+              aria-label={'Actions for ' + item.name}
+              className="drive-row-menu"
+            />
+          }
+        />
+      }
+    >
       {actions}
     </Menu>
   );
@@ -139,24 +169,29 @@ export function DriveEntries(props: EntryProps) {
 
   const entryProps = useCallback(
     (item: Item) => {
-      const folderTarget = item.kind === 'folder' && !readOnly
-        ? (item.hidden ? { onDragOver: rejectDrop, onDrop: rejectDrop } : dropTarget(item.id, ancestors))
-        : {};
+      const folderTarget =
+        item.kind === 'folder' && !readOnly
+          ? item.hidden
+            ? { onDragOver: rejectDrop, onDrop: rejectDrop }
+            : dropTarget(item.id, ancestors)
+          : {};
       return {
         ...folderTarget,
         draggable: !compact && !readOnly && !item.hidden && item.id !== editingID,
         'data-drive-item': item.id,
         ...selection.getItemProps(item),
-        ...(readOnly ? {} : {
-          onDragStart: (event: DragEvent) => {
-            setDraggingID(item.id);
-            startDrag(event, item);
-          },
-          onDragEnd: () => {
-            setDraggingID(null);
-            endDrag();
-          },
-        }),
+        ...(readOnly
+          ? {}
+          : {
+              onDragStart: (event: DragEvent) => {
+                setDraggingID(item.id);
+                startDrag(event, item);
+              },
+              onDragEnd: () => {
+                setDraggingID(null);
+                endDrag();
+              },
+            }),
       };
     },
     [ancestors, compact, dropTarget, editingID, endDrag, readOnly, selection, startDrag],
@@ -165,8 +200,13 @@ export function DriveEntries(props: EntryProps) {
   const star = useCallback(
     (item: Item) => (
       <Tip label={item.starred ? 'Unstar' : 'Star'}>
-        <button type="button" className="icon-button drive-star" aria-label={'Star ' + item.name}
-          aria-pressed={item.starred} onClick={() => toggleStar(item)}>
+        <button
+          type="button"
+          className="icon-button drive-star"
+          aria-label={'Star ' + item.name}
+          aria-pressed={item.starred}
+          onClick={() => toggleStar(item)}
+        >
           <Star size={16} strokeWidth={1.5} aria-hidden="true" />
         </button>
       </Tip>
@@ -238,10 +278,7 @@ function VirtualizedDriveTable({
   const [focusedID, setFocusedID] = useState<string | null>(null);
   const pendingFocusIDRef = useRef<string | null>(null);
 
-  const model = useMemo(
-    () => buildDriveTableVirtualModel(items, Boolean(draft)),
-    [draft, items],
-  );
+  const model = useMemo(() => buildDriveTableVirtualModel(items, Boolean(draft)), [draft, items]);
 
   const scrollMargin = useWindowScrollMargin(tbodyRef, true);
   const scrollPaddingStart = compact ? 96 : 104;
@@ -261,7 +298,8 @@ function VirtualizedDriveTable({
   }, [draft, draggingID, editingID, focusedID, model.indexByItemID]);
 
   const rangeExtractor = useMemo(
-    () => buildStickyRangeExtractor({ stickyIndices: [], pinnedIndices, count: model.items.length }),
+    () =>
+      buildStickyRangeExtractor({ stickyIndices: [], pinnedIndices, count: model.items.length }),
     [model.items.length, pinnedIndices],
   );
 
@@ -341,17 +379,30 @@ function VirtualizedDriveTable({
   }, []);
 
   function sortState(column: DriveSort) {
-    if (sort === column) return order === 'asc' ? 'ascending' as const : 'descending' as const;
+    if (sort === column) return order === 'asc' ? ('ascending' as const) : ('descending' as const);
   }
 
   function header(column: DriveSort, text: string) {
     return (
       <th scope="col" aria-sort={sortState(column)} className="drive-sort-header">
-        <button type="button" aria-describedby={sortableDescID}
-          onClick={() => setSort(column, sort === column ? (order === 'asc' ? 'desc' : 'asc') : defaultOrder(column))}>
+        <button
+          type="button"
+          aria-describedby={sortableDescID}
+          onClick={() =>
+            setSort(
+              column,
+              sort === column ? (order === 'asc' ? 'desc' : 'asc') : defaultOrder(column),
+            )
+          }
+        >
           {text}
           <span className="drive-sort-icon" aria-hidden="true">
-            {sort === column && (order === 'asc' ? <ArrowUp size={14} strokeWidth={1.75} /> : <ArrowDown size={14} strokeWidth={1.75} />)}
+            {sort === column &&
+              (order === 'asc' ? (
+                <ArrowUp size={14} strokeWidth={1.75} />
+              ) : (
+                <ArrowDown size={14} strokeWidth={1.75} />
+              ))}
           </span>
         </button>
       </th>
@@ -361,7 +412,9 @@ function VirtualizedDriveTable({
   return (
     <SwipeableListProvider>
       <div className="drive-table-scroll" role="region" aria-label={label + ' contents'}>
-        <span id={sortableDescID} className="sr-only">Sortable</span>
+        <span id={sortableDescID} className="sr-only">
+          Sortable
+        </span>
         <table
           className="drive-table"
           aria-label={label + ' list'}
@@ -375,7 +428,9 @@ function VirtualizedDriveTable({
             {compact ? (
               <tr aria-rowindex={1}>
                 <th scope="col">Name</th>
-                <th scope="col"><span className="sr-only">Actions</span></th>
+                <th scope="col">
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             ) : (
               <tr aria-rowindex={1}>
@@ -383,14 +438,13 @@ function VirtualizedDriveTable({
                 {header('type', 'Kind')}
                 {header('size', 'Size')}
                 {header('modified', 'Modified')}
-                <th scope="col"><span className="sr-only">Actions</span></th>
+                <th scope="col">
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             )}
           </thead>
-          <tbody
-            ref={tbodyRef}
-            style={{ height: `${totalSize}px` }}
-          >
+          <tbody ref={tbodyRef} style={{ height: `${totalSize}px` }}>
             {virtualItems.map((vItem) => {
               const entry = model.items[vItem.index];
               if (!entry) return null;
@@ -407,7 +461,9 @@ function VirtualizedDriveTable({
                     style={{ transform: `translateY(${offsetY}px)` }}
                   >
                     <td className="drive-compact-cell">{draft}</td>
-                    <td className="drive-compact-end"><span className="sr-only">No actions</span></td>
+                    <td className="drive-compact-end">
+                      <span className="sr-only">No actions</span>
+                    </td>
                   </tr>
                 ) : (
                   <tr
@@ -420,9 +476,15 @@ function VirtualizedDriveTable({
                   >
                     <td>{draft}</td>
                     <td className="drive-kind-cell">{fileKindLabel('folder')}</td>
-                    <td><span className="sr-only">No size</span></td>
-                    <td><span className="sr-only">Not yet saved</span></td>
-                    <td><span className="sr-only">No actions</span></td>
+                    <td>
+                      <span className="sr-only">No size</span>
+                    </td>
+                    <td>
+                      <span className="sr-only">Not yet saved</span>
+                    </td>
+                    <td>
+                      <span className="sr-only">No actions</span>
+                    </td>
                   </tr>
                 );
               }
@@ -466,7 +528,8 @@ function VirtualizedDriveTable({
                     <td className="drive-compact-cell">
                       {renderName(item)}
                       <span className="drive-row-meta">
-                        {sizeLabel(item)}{sizeLabel(item) && item.modified_at && ' · '}
+                        {sizeLabel(item)}
+                        {sizeLabel(item) && item.modified_at && ' · '}
                         {listTime(item.modified_at)}
                       </span>
                       {item.id !== editingID && item.tags && item.tags.length > 0 && (
@@ -480,7 +543,13 @@ function VirtualizedDriveTable({
                       )}
                     </td>
                     <td className="drive-compact-end">
-                      <DriveRowMenu item={item} selectedIds={selection.selectedIds} setSingle={selection.setSingle} actions={contextActions} release={releaseAfterMenu} />
+                      <DriveRowMenu
+                        item={item}
+                        selectedIds={selection.selectedIds}
+                        setSingle={selection.setSingle}
+                        actions={contextActions}
+                        release={releaseAfterMenu}
+                      />
                     </td>
                   </SwipeableRow>
                 );
@@ -525,7 +594,12 @@ function VirtualizedDriveTable({
                   <td>
                     <div className="drive-row-end">
                       {star(item)}
-                      <DriveRowMenu item={item} selectedIds={selection.selectedIds} setSingle={selection.setSingle} actions={contextActions} />
+                      <DriveRowMenu
+                        item={item}
+                        selectedIds={selection.selectedIds}
+                        setSingle={selection.setSingle}
+                        actions={contextActions}
+                      />
                     </div>
                   </td>
                 </SwipeableRow>
@@ -566,11 +640,14 @@ function VirtualizedDriveGrid({
     if (!el || typeof window === 'undefined') return;
     const updateColumns = (inlineWidth?: number) => {
       const style = window.getComputedStyle(el);
-      const padInline = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
-      const rawWidth = inlineWidth !== undefined ? inlineWidth : el.getBoundingClientRect().width - padInline;
+      const padInline =
+        (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+      const rawWidth =
+        inlineWidth !== undefined ? inlineWidth : el.getBoundingClientRect().width - padInline;
       // Ignore 0px collapses under `<Activity mode="hidden">` or jsdom layout.
       if (rawWidth <= 0) return;
-      const rootFontSize = Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16;
+      const rootFontSize =
+        Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16;
       const next = computeDriveGridColumns(rawWidth, { compact, rootFontSize });
       setColumnCount((prev) => (prev === next ? prev : next));
     };
@@ -728,7 +805,9 @@ function VirtualizedDriveGrid({
           >
             {row.cells.map((cell) =>
               cell.kind === 'draft' ? (
-                <div key={cell.key} role="listitem" className="drive-card drive-draft">{draft}</div>
+                <div key={cell.key} role="listitem" className="drive-card drive-draft">
+                  {draft}
+                </div>
               ) : (
                 <div
                   key={cell.item.id}
@@ -740,7 +819,13 @@ function VirtualizedDriveGrid({
                 >
                   <div className="drive-card-actions">
                     {star(cell.item)}
-                    <DriveRowMenu item={cell.item} selectedIds={selection.selectedIds} setSingle={selection.setSingle} actions={contextActions} release={releaseAfterMenu} />
+                    <DriveRowMenu
+                      item={cell.item}
+                      selectedIds={selection.selectedIds}
+                      setSingle={selection.setSingle}
+                      actions={contextActions}
+                      release={releaseAfterMenu}
+                    />
                   </div>
                   {renderName(cell.item)}
                   {cell.item.id !== editingID && cell.item.tags && cell.item.tags.length > 0 && (
@@ -768,7 +853,13 @@ function VirtualizedDriveGrid({
  * keep the browser's own context menu. Touch long-press is owned by the shared
  * selection controller, so touch context opens are cancelled.
  */
-export function DriveEntryContextMenu({ selectedIds, setSingle, actions, children, suppressTouch = false }: {
+export function DriveEntryContextMenu({
+  selectedIds,
+  setSingle,
+  actions,
+  children,
+  suppressTouch = false,
+}: {
   selectedIds: DriveEntrySelection['selectedIds'];
   setSingle: DriveEntrySelection['setSingle'];
   actions: ReactNode;
@@ -791,7 +882,8 @@ export function DriveEntryContextMenu({ selectedIds, setSingle, actions, childre
       }}
       resolveTarget={(event) => {
         const target = event.target;
-        const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+        const el =
+          target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
         const row = el?.closest<HTMLElement>('[data-drive-item]') ?? null;
         const id = row?.dataset.driveItem;
         return row && id ? { id, element: row, target: id } : null;

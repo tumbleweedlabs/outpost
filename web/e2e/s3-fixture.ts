@@ -5,7 +5,11 @@ import type { AddressInfo } from 'node:net';
 type S3Entry = { data: Buffer; modTime: Date; etag: string; mutation?: string };
 
 function xmlEscape(value: string) {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
 }
 
 export class FakeS3Fixture {
@@ -19,7 +23,9 @@ export class FakeS3Fixture {
 
   constructor() {
     this.server = createServer((req, res) => {
-      void this.handle(req, res).catch(() => { res.writeHead(500).end(); });
+      void this.handle(req, res).catch(() => {
+        res.writeHead(500).end();
+      });
     });
   }
 
@@ -47,7 +53,9 @@ export class FakeS3Fixture {
     const auth = req.headers.authorization ?? '';
     if (!auth.startsWith(`AWS4-HMAC-SHA256 Credential=${this.accessKey}/`)) {
       res.writeHead(403, { 'Content-Type': 'application/xml' });
-      res.end('<Error><Code>InvalidAccessKeyId</Code><Message>Invalid access key</Message></Error>');
+      res.end(
+        '<Error><Code>InvalidAccessKeyId</Code><Message>Invalid access key</Message></Error>',
+      );
       return;
     }
 
@@ -65,22 +73,29 @@ export class FakeS3Fixture {
 
     if (req.method === 'GET' && key === '' && url.searchParams.get('list-type') === '2') {
       const prefix = url.searchParams.get('prefix') ?? '';
-      const keys = Array.from(this.objects.keys()).filter((k) => k.startsWith(prefix)).sort();
+      const keys = Array.from(this.objects.keys())
+        .filter((k) => k.startsWith(prefix))
+        .sort();
       const delimiter = url.searchParams.get('delimiter');
       const folders = new Set<string>();
-      const contents = keys.map((k) => {
-        const split = delimiter ? k.indexOf(delimiter, prefix.length) : -1;
-        if (split >= 0) {
-          folders.add(k.slice(0, split + 1));
-          return '';
-        }
-        const entry = this.objects.get(k)!;
-        return `<Contents><Key>${xmlEscape(k)}</Key><LastModified>${entry.modTime.toISOString()}</LastModified><ETag>&quot;${entry.etag}&quot;</ETag><Size>${entry.data.length}</Size></Contents>`;
-      }).join('');
-      const common = [...folders].map((folder) =>
-        `<CommonPrefixes><Prefix>${xmlEscape(folder)}</Prefix></CommonPrefixes>`).join('');
+      const contents = keys
+        .map((k) => {
+          const split = delimiter ? k.indexOf(delimiter, prefix.length) : -1;
+          if (split >= 0) {
+            folders.add(k.slice(0, split + 1));
+            return '';
+          }
+          const entry = this.objects.get(k)!;
+          return `<Contents><Key>${xmlEscape(k)}</Key><LastModified>${entry.modTime.toISOString()}</LastModified><ETag>&quot;${entry.etag}&quot;</ETag><Size>${entry.data.length}</Size></Contents>`;
+        })
+        .join('');
+      const common = [...folders]
+        .map((folder) => `<CommonPrefixes><Prefix>${xmlEscape(folder)}</Prefix></CommonPrefixes>`)
+        .join('');
       res.writeHead(200, { 'Content-Type': 'application/xml' });
-      res.end(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><IsTruncated>false</IsTruncated>${contents}${common}</ListBucketResult>`);
+      res.end(
+        `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><IsTruncated>false</IsTruncated>${contents}${common}</ListBucketResult>`,
+      );
       return;
     }
 
@@ -90,7 +105,10 @@ export class FakeS3Fixture {
       for await (const chunk of req) chunks.push(Buffer.from(chunk));
       const data = Buffer.concat(chunks);
       const match = req.headers['if-match'];
-      if ((match && match !== `"${entry?.etag}"`) || (entry && req.headers['if-none-match'] === '*')) {
+      if (
+        (match && match !== `"${entry?.etag}"`) ||
+        (entry && req.headers['if-none-match'] === '*')
+      ) {
         res.writeHead(412).end('<Error><Code>PreconditionFailed</Code></Error>');
         return;
       }
@@ -105,7 +123,12 @@ export class FakeS3Fixture {
       }
       const etag = createHash('md5').update(data).digest('hex');
       const mutation = req.headers['x-amz-meta-outpost-mutation'];
-      this.objects.set(key, { data, etag, modTime: new Date(), mutation: typeof mutation === 'string' ? mutation : undefined });
+      this.objects.set(key, {
+        data,
+        etag,
+        modTime: new Date(),
+        mutation: typeof mutation === 'string' ? mutation : undefined,
+      });
       res.writeHead(200, { ETag: `"${etag}"` }).end();
       return;
     }

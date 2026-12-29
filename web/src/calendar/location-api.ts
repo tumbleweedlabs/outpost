@@ -3,9 +3,12 @@ import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 
 export type CalendarLocationSuggestion = components['schemas']['CalendarLocationSuggestion'];
-export type CalendarLocationSuggestionsResponse = components['schemas']['CalendarLocationSuggestionsResponse'];
-export type CalendarLocationRetrieveRequest = components['schemas']['CalendarLocationRetrieveRequest'];
-export type CalendarLocationRetrieveResponse = components['schemas']['CalendarLocationRetrieveResponse'];
+export type CalendarLocationSuggestionsResponse =
+  components['schemas']['CalendarLocationSuggestionsResponse'];
+export type CalendarLocationRetrieveRequest =
+  components['schemas']['CalendarLocationRetrieveRequest'];
+export type CalendarLocationRetrieveResponse =
+  components['schemas']['CalendarLocationRetrieveResponse'];
 export type CalendarLocationAttribution = components['schemas']['CalendarLocationAttribution'];
 export type CalendarTitleLocationResponse = components['schemas']['CalendarTitleLocationResponse'];
 

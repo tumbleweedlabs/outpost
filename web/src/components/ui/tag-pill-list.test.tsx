@@ -37,7 +37,11 @@ describe('TagPillList', () => {
 
   it('deduplicates tags and strips leading hashes', () => {
     const html = renderToStaticMarkup(
-      <TagPillList tags={['#alpha', 'alpha', '  beta  ', '']} maxVisible={5} pillTestIDPrefix="p-" />,
+      <TagPillList
+        tags={['#alpha', 'alpha', '  beta  ', '']}
+        maxVisible={5}
+        pillTestIDPrefix="p-"
+      />,
     );
     expect(html.match(/data-testid="p-alpha"/g)).toHaveLength(1);
     expect(html).toContain('data-testid="p-beta"');
@@ -56,7 +60,11 @@ describe('TagPillList', () => {
       />,
     );
 
-    expect(html).toContain('<button type="button" class="tag-pill tag-pill-list-item" data-size="compact" data-interactive="" data-testid="click-finance"');
-    expect(html).toContain('<button type="button" class="tag-pill tag-pill-list-item" data-size="compact" data-interactive="" data-testid="click-legal"');
+    expect(html).toContain(
+      '<button type="button" class="tag-pill tag-pill-list-item" data-size="compact" data-interactive="" data-testid="click-finance"',
+    );
+    expect(html).toContain(
+      '<button type="button" class="tag-pill tag-pill-list-item" data-size="compact" data-interactive="" data-testid="click-legal"',
+    );
   });
 });

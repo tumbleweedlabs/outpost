@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDraftKeeperFlagsForTest, registerDraftKeeperForTest } from './autosave';
-import { beginDiscardOpenDrafts, registerInlineHost, resolveComposeMinimized, useCompose } from './store';
+import {
+  beginDiscardOpenDrafts,
+  registerInlineHost,
+  resolveComposeMinimized,
+  useCompose,
+} from './store';
 
 describe('useCompose discardOpenDrafts coordination', () => {
   beforeEach(() => {
@@ -67,20 +72,32 @@ describe('useCompose discardOpenDrafts coordination', () => {
     registerDraftKeeperForTest(session.key, { id: 'drf_hold1', etag: '"drf_hold1-1"' });
 
     const release = beginDiscardOpenDrafts({ draftIDs: ['drf_hold1'] });
-    expect(getDraftKeeperFlagsForTest(session.key)).toEqual({ discarded: false, discardPending: 1 });
+    expect(getDraftKeeperFlagsForTest(session.key)).toEqual({
+      discarded: false,
+      discardPending: 1,
+    });
 
     // Releasing without calling discardOpenDrafts (e.g. failed POST) restores normal saving.
     release();
-    expect(getDraftKeeperFlagsForTest(session.key)).toEqual({ discarded: false, discardPending: 0 });
+    expect(getDraftKeeperFlagsForTest(session.key)).toEqual({
+      discarded: false,
+      discardPending: 0,
+    });
     expect(useCompose.getState().session).not.toBeNull();
 
     // Holding for account-scoped Empty Drafts (`all: true`) matches the open draft's account.
     const releaseOtherAcct = beginDiscardOpenDrafts({ all: true, accountID: 'acct_other' });
-    expect(getDraftKeeperFlagsForTest(session.key)).toEqual({ discarded: false, discardPending: 0 });
+    expect(getDraftKeeperFlagsForTest(session.key)).toEqual({
+      discarded: false,
+      discardPending: 0,
+    });
     releaseOtherAcct();
 
     const releaseSameAcct = beginDiscardOpenDrafts({ all: true, accountID: 'acct_1' });
-    expect(getDraftKeeperFlagsForTest(session.key)).toEqual({ discarded: false, discardPending: 1 });
+    expect(getDraftKeeperFlagsForTest(session.key)).toEqual({
+      discarded: false,
+      discardPending: 1,
+    });
     useCompose.getState().discardOpenDrafts({ draftIDs: ['drf_hold1'] });
     releaseSameAcct();
     expect(getDraftKeeperFlagsForTest(session.key)).toEqual({ discarded: true, discardPending: 0 });

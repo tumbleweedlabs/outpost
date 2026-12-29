@@ -68,7 +68,12 @@ import {
   type MailVirtualItem,
   type MailVirtualModel,
 } from './mail-virtual-items';
-import { MailDensityMenu, MailLayoutPicker, type useMailDensity, type useMailLayout } from './reading-layout';
+import {
+  MailDensityMenu,
+  MailLayoutPicker,
+  type useMailDensity,
+  type useMailLayout,
+} from './reading-layout';
 import {
   formatPOP3StorageBytes,
   resolveAccountPOP3TrashUsage,
@@ -194,7 +199,8 @@ export function MailListPane({
   const isVIPView = !search.active && selection.kind === 'mail_view' && selection.id === 'vip';
 
   const senderPhotoTargets = useMemo(
-    () => visibleRows.map((row) => ({ email: row.primarySender?.address, messageID: row.messageID })),
+    () =>
+      visibleRows.map((row) => ({ email: row.primarySender?.address, messageID: row.messageID })),
     [visibleRows],
   );
   // Pause automatic pagination while every date section is collapsed so
@@ -236,7 +242,9 @@ export function MailListPane({
         folderRole,
         rowWidth: listWidth,
       });
-      const onExecute = (actionKind: MailSwipeResolvedKind): void | boolean | Promise<void | boolean> => {
+      const onExecute = (
+        actionKind: MailSwipeResolvedKind,
+      ): void | boolean | Promise<void | boolean> => {
         if (actionKind === 'snooze') {
           triage.setSnoozeRows([row]);
           return;
@@ -322,22 +330,30 @@ export function MailListPane({
       return null;
     }
     const acct = accountsByID.get(selectedFolder.account_id);
-    return resolveAccountPOP3TrashUsage(acct, foldersByAccount.get(selectedFolder.account_id) ?? [], selectedFolder);
+    return resolveAccountPOP3TrashUsage(
+      acct,
+      foldersByAccount.get(selectedFolder.account_id) ?? [],
+      selectedFolder,
+    );
   }, [selectedFolder, accountsByID, foldersByAccount]);
   const selectedFolderCoveredByPOP3Banner = Boolean(
     selectedFolder &&
-      pop3TrashBanners.some(
-        (banner) =>
-          banner.account.id === selectedFolder.account_id &&
-          ((selectedFolder.role === 'trash' && banner.canEmptyTrash) ||
-            (selectedFolder.role === 'spam' && banner.canEmptySpam)),
-      ),
+    pop3TrashBanners.some(
+      (banner) =>
+        banner.account.id === selectedFolder.account_id &&
+        ((selectedFolder.role === 'trash' && banner.canEmptyTrash) ||
+          (selectedFolder.role === 'spam' && banner.canEmptySpam)),
+    ),
   );
 
   function startContextReply(row: ListRow, kind: ReplyKind) {
     skipContextFinalFocusRef.current = true;
-    void openReply({ id: row.messageID }, kind, row.id, () => reading.selectedMessageIDRef.current === row.id)
-      .catch(() => showToast({ message: 'Could not start the reply. Try again.', tone: 'error' }));
+    void openReply(
+      { id: row.messageID },
+      kind,
+      row.id,
+      () => reading.selectedMessageIDRef.current === row.id,
+    ).catch(() => showToast({ message: 'Could not start the reply. Try again.', tone: 'error' }));
   }
 
   function buildContextMenuTarget(row: ListRow, count: number): MailContextMenuActions {
@@ -352,8 +368,14 @@ export function MailListPane({
       id: row.messageID,
       title: row.subject || '(No subject)',
     };
-    const vipTargets = resolveVIPTargetAddresses(rows, triage.actionScopeRole, ownAddresses, vipEmailSet);
-    const allVIP = vipTargets.length > 0 && vipTargets.every((addr) => isAddressVIP(vipEmailSet, addr));
+    const vipTargets = resolveVIPTargetAddresses(
+      rows,
+      triage.actionScopeRole,
+      ownAddresses,
+      vipEmailSet,
+    );
+    const allVIP =
+      vipTargets.length > 0 && vipTargets.every((addr) => isAddressVIP(vipEmailSet, addr));
     return {
       canSend,
       canReply: isNonDraftSingle,
@@ -379,15 +401,21 @@ export function MailListPane({
       onForward: () => startContextReply(row, 'forward'),
       onArchive: () => triage.runAction('archive', rows, allowed),
       onMoveToInbox: () => triage.runAction('move_to_inbox', rows, allowed),
-      onPin: () => triage.runAction(rows.every((entry) => entry.isPinned) ? 'unpin' : 'pin', rows, allowed),
-      onFlag: () => triage.runAction(rows.every((entry) => entry.isFlagged) ? 'unflag' : 'flag', rows, allowed),
+      onPin: () =>
+        triage.runAction(rows.every((entry) => entry.isPinned) ? 'unpin' : 'pin', rows, allowed),
+      onFlag: () =>
+        triage.runAction(rows.every((entry) => entry.isFlagged) ? 'unflag' : 'flag', rows, allowed),
       onToggleRead: () => {
         if (isOpenSingle && reading.readingConversation && conversationToggleReadRef.current) {
           conversationToggleReadRef.current();
         } else if (isOpenSingle && (!grouping || search.active) && reading.activeMessage) {
           reading.handleToggleRead();
         } else {
-          triage.runAction(rows.some((entry) => !entry.isRead) ? 'mark_read' : 'mark_unread', rows, allowed);
+          triage.runAction(
+            rows.some((entry) => !entry.isRead) ? 'mark_read' : 'mark_unread',
+            rows,
+            allowed,
+          );
         }
       },
       onSnooze: () => {
@@ -501,9 +529,15 @@ export function MailListPane({
       ) : null;
       const rowMeta = (
         <span className="mail-row-meta">
-          {row.isPinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
-          {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Starred" />}
-          {row.hasAttachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
+          {row.isPinned && (
+            <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />
+          )}
+          {row.isFlagged && (
+            <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Starred" />
+          )}
+          {row.hasAttachments && (
+            <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />
+          )}
           {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
           <time dateTime={displayTime}>{formatShortDate(displayTime, dateTimePrefs)}</time>
         </span>
@@ -575,7 +609,10 @@ export function MailListPane({
                 </span>
                 <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
                 {displaySnippet && (
-                  <span className="mail-row-snippet" data-draft-snippet={hasDraftSnippet ? 'true' : undefined}>
+                  <span
+                    className="mail-row-snippet"
+                    data-draft-snippet={hasDraftSnippet ? 'true' : undefined}
+                  >
                     {displaySnippet}
                   </span>
                 )}
@@ -596,7 +633,10 @@ export function MailListPane({
               </span>
               <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
               {displaySnippet && (
-                <span className="mail-row-snippet" data-draft-snippet={hasDraftSnippet ? 'true' : undefined}>
+                <span
+                  className="mail-row-snippet"
+                  data-draft-snippet={hasDraftSnippet ? 'true' : undefined}
+                >
                   {displaySnippet}
                 </span>
               )}
@@ -621,17 +661,23 @@ export function MailListPane({
   );
 
   return (
-    <section ref={listPaneRef} tabIndex={-1} className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
-      <PillarBar
-        className="mail-list-header"
-        replaced={selecting}
-      >
+    <section
+      ref={listPaneRef}
+      tabIndex={-1}
+      className="mail-list-pane"
+      aria-label="Message list"
+      data-testid="mail-list-pane"
+    >
+      <PillarBar className="mail-list-header" replaced={selecting}>
         {!readerSolePane && !selecting && <PillarBarLead hideOnPhone />}
         {mailboxesButton}
         <div className="mail-list-title">
           <h2 className="mail-list-heading">{listTitle}</h2>
           {(!search.active || filtersOnList) && headingUnread > 0 && (
-            <span className="mail-list-count">{headingUnread}<span className="sr-only"> unread</span></span>
+            <span className="mail-list-count">
+              {headingUnread}
+              <span className="sr-only"> unread</span>
+            </span>
           )}
         </div>
         <MailFilterButton value={filter} onChange={onFilterChange} />
@@ -648,7 +694,9 @@ export function MailListPane({
         {dateSectionCount >= 2 && (
           <IconButton
             icon={allDateSectionsCollapsed ? ChevronsUpDown : ChevronsDownUp}
-            label={allDateSectionsCollapsed ? 'Expand all date sections' : 'Collapse all date sections'}
+            label={
+              allDateSectionsCollapsed ? 'Expand all date sections' : 'Collapse all date sections'
+            }
             data-testid="mail-toggle-all-date-sections"
             onClick={onToggleAllDateSections}
           />
@@ -713,9 +761,15 @@ export function MailListPane({
                     }
                     data-tone={isExceeded ? 'danger' : undefined}
                     data-testid="mail-pop3-empty-trash"
-                    aria-label={showAccountPrefix ? `Empty Trash for ${banner.account.name}` : undefined}
+                    aria-label={
+                      showAccountPrefix ? `Empty Trash for ${banner.account.name}` : undefined
+                    }
                     onClick={() =>
-                      onOpenFolderDialog({ kind: 'empty', folder: banner.trashFolder!, accountName: dialogAccountName })
+                      onOpenFolderDialog({
+                        kind: 'empty',
+                        folder: banner.trashFolder!,
+                        accountName: dialogAccountName,
+                      })
                     }
                   >
                     Empty Trash
@@ -731,9 +785,15 @@ export function MailListPane({
                     }
                     data-tone={isExceeded ? 'danger' : undefined}
                     data-testid="mail-pop3-empty-spam"
-                    aria-label={showAccountPrefix ? `Empty Spam for ${banner.account.name}` : undefined}
+                    aria-label={
+                      showAccountPrefix ? `Empty Spam for ${banner.account.name}` : undefined
+                    }
                     onClick={() =>
-                      onOpenFolderDialog({ kind: 'empty', folder: banner.spamFolder!, accountName: dialogAccountName })
+                      onOpenFolderDialog({
+                        kind: 'empty',
+                        folder: banner.spamFolder!,
+                        accountName: dialogAccountName,
+                      })
                     }
                   >
                     Empty Spam
@@ -831,7 +891,12 @@ export function MailListPane({
         }}
         resolveTarget={(event) => {
           const target = event.target;
-          const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+          const el =
+            target instanceof Element
+              ? target
+              : target instanceof Node
+                ? target.parentElement
+                : null;
           const rowEl = el?.closest<HTMLElement>('li.mail-row-item[data-row-id]') ?? null;
           const id = rowEl?.dataset.rowId;
           if (!rowEl || !id || id.startsWith('drf_')) return null;
@@ -849,117 +914,130 @@ export function MailListPane({
         renderMenu={(state) => (
           <ContextMenuActionList
             entries={mailMessageContextActions}
-            context={{ target: buildContextMenuTarget(state.target, state.count), count: state.count }}
+            context={{
+              target: buildContextMenuTarget(state.target, state.count),
+              count: state.count,
+            }}
           />
         )}
       >
         <SwipeableListProvider>
-        {search.active ? (
-          <MailSearchResults
-            search={search}
-            scope={filtersOnList ? 'list' : filterOnly ? 'all mail' : 'all'}
-            phone={phone}
-            selectedID={reading.selectedSummary?.id ?? null}
-            selecting={selecting}
-            density={density}
-            showAccountTag={filtersOnList && showAccountTag}
-            accountsByID={accountsByID}
-            senderPhotos={senderPhotos}
-            listHandleRef={searchListHandleRef}
-            getRowProps={(hit) => {
-              const row = selectableRowsByID.get(hit.id);
-              if (!row) return {};
-              return {
-                ...rowSelection.getItemProps(row),
-                'data-dragging': triage.dragRowIDs.has(row.id) ? 'true' : undefined,
-                draggable: !phone,
-                onDragStart: (e) => triage.startMailDrag(e, row),
-                onDragEnd: triage.clearMailDrag,
-              };
-            }}
-            getRowSwipe={(hit) => {
-              const row = selectableRowsByID.get(hit.id);
-              if (!row) return null;
-              return getSwipePropsForRow(row, { searchActive: true });
-            }}
-            onSelect={(id) => {
-              // Keyboard Enter/Space (detail === 0) or Outpost drafts (drf_).
-              if (id.startsWith('drf_')) {
-                void openDraft(id).catch(() => undefined);
-                return;
-              }
-              if (rowSelection.touchMode) rowSelection.select(id, 'toggle');
-              else rowSelection.select(id, 'replace');
-            }}
-          />
-        ) : listQuery.isPending ? (
-          <div className="mail-list-empty" role="status">
-            <p>Loading messages…</p>
-          </div>
-        ) : listQuery.isError && !listQuery.data ? (
-          // Only with nothing loaded: when a later page fails, the
-          // rows stay and the end of the list offers Try again.
-          <div className="mail-list-empty" role="alert">
-            <p>Could not load messages.</p>
-          </div>
-        ) : !hasLoadedRows ? (
-          isVIPView && !mailViewFiltersActive ? (
-            <div className="mail-list-empty mail-vip-empty" role="status" data-testid="mail-vip-empty">
-              <div className="empty-state">
-                <span className="empty-icon">
-                  <Crown size={22} strokeWidth={1.5} aria-hidden="true" />
-                </span>
-                <h3>{mailVIPs.length === 0 ? 'No VIPs yet' : 'No messages from your VIPs yet'}</h3>
-                <p>
-                  {mailVIPs.length === 0
-                    ? 'Add contacts or email addresses as VIPs to see their messages here.'
-                    : 'Active emails from your VIP senders will appear here automatically.'}
-                </p>
-                <button
-                  type="button"
-                  className={mailVIPs.length === 0 ? 'primary-button' : 'secondary-button'}
-                  data-testid="mail-vip-empty-manage"
-                  onClick={onOpenManageVIPs}
-                >
-                  Manage VIPs
-                </button>
-              </div>
-            </div>
-          ) : (
+          {search.active ? (
+            <MailSearchResults
+              search={search}
+              scope={filtersOnList ? 'list' : filterOnly ? 'all mail' : 'all'}
+              phone={phone}
+              selectedID={reading.selectedSummary?.id ?? null}
+              selecting={selecting}
+              density={density}
+              showAccountTag={filtersOnList && showAccountTag}
+              accountsByID={accountsByID}
+              senderPhotos={senderPhotos}
+              listHandleRef={searchListHandleRef}
+              getRowProps={(hit) => {
+                const row = selectableRowsByID.get(hit.id);
+                if (!row) return {};
+                return {
+                  ...rowSelection.getItemProps(row),
+                  'data-dragging': triage.dragRowIDs.has(row.id) ? 'true' : undefined,
+                  draggable: !phone,
+                  onDragStart: (e) => triage.startMailDrag(e, row),
+                  onDragEnd: triage.clearMailDrag,
+                };
+              }}
+              getRowSwipe={(hit) => {
+                const row = selectableRowsByID.get(hit.id);
+                if (!row) return null;
+                return getSwipePropsForRow(row, { searchActive: true });
+              }}
+              onSelect={(id) => {
+                // Keyboard Enter/Space (detail === 0) or Outpost drafts (drf_).
+                if (id.startsWith('drf_')) {
+                  void openDraft(id).catch(() => undefined);
+                  return;
+                }
+                if (rowSelection.touchMode) rowSelection.select(id, 'toggle');
+                else rowSelection.select(id, 'replace');
+              }}
+            />
+          ) : listQuery.isPending ? (
             <div className="mail-list-empty" role="status">
-              <p>
-                {selection.kind === 'mail_view'
-                  ? mailViewFiltersActive
-                    ? 'No messages in this view match these filters.'
-                    : 'No messages in this view yet.'
-                  : 'No messages in this folder yet.'}
-              </p>
+              <p>Loading messages…</p>
             </div>
-          )
-        ) : (
-          <MailVirtualMessageList
-            key={phone ? 'window' : 'element'}
-            phone={phone}
-            model={virtualModel}
-            totalRowCount={visibleRows.length}
-            grouped={grouped}
-            density={density}
-            selecting={selecting}
-            rowSelection={rowSelection}
-            getSwipePropsForRow={getSwipePropsForRow}
-            triage={triage}
-            onToggleSection={onToggleSection}
-            renderRowContent={renderMailRowContent}
-            handleRef={mainListHandleRef}
-            footer={
-              <MailListEnd
-                list={pagedList}
-                loading="Loading older mail…"
-                end={!allDateSectionsCollapsed && (listQuery.data?.pages.length ?? 0) > 1 ? 'No more mail' : undefined}
-              />
-            }
-          />
-        )}
+          ) : listQuery.isError && !listQuery.data ? (
+            // Only with nothing loaded: when a later page fails, the
+            // rows stay and the end of the list offers Try again.
+            <div className="mail-list-empty" role="alert">
+              <p>Could not load messages.</p>
+            </div>
+          ) : !hasLoadedRows ? (
+            isVIPView && !mailViewFiltersActive ? (
+              <div
+                className="mail-list-empty mail-vip-empty"
+                role="status"
+                data-testid="mail-vip-empty"
+              >
+                <div className="empty-state">
+                  <span className="empty-icon">
+                    <Crown size={22} strokeWidth={1.5} aria-hidden="true" />
+                  </span>
+                  <h3>
+                    {mailVIPs.length === 0 ? 'No VIPs yet' : 'No messages from your VIPs yet'}
+                  </h3>
+                  <p>
+                    {mailVIPs.length === 0
+                      ? 'Add contacts or email addresses as VIPs to see their messages here.'
+                      : 'Active emails from your VIP senders will appear here automatically.'}
+                  </p>
+                  <button
+                    type="button"
+                    className={mailVIPs.length === 0 ? 'primary-button' : 'secondary-button'}
+                    data-testid="mail-vip-empty-manage"
+                    onClick={onOpenManageVIPs}
+                  >
+                    Manage VIPs
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="mail-list-empty" role="status">
+                <p>
+                  {selection.kind === 'mail_view'
+                    ? mailViewFiltersActive
+                      ? 'No messages in this view match these filters.'
+                      : 'No messages in this view yet.'
+                    : 'No messages in this folder yet.'}
+                </p>
+              </div>
+            )
+          ) : (
+            <MailVirtualMessageList
+              key={phone ? 'window' : 'element'}
+              phone={phone}
+              model={virtualModel}
+              totalRowCount={visibleRows.length}
+              grouped={grouped}
+              density={density}
+              selecting={selecting}
+              rowSelection={rowSelection}
+              getSwipePropsForRow={getSwipePropsForRow}
+              triage={triage}
+              onToggleSection={onToggleSection}
+              renderRowContent={renderMailRowContent}
+              handleRef={mainListHandleRef}
+              footer={
+                <MailListEnd
+                  list={pagedList}
+                  loading="Loading older mail…"
+                  end={
+                    !allDateSectionsCollapsed && (listQuery.data?.pages.length ?? 0) > 1
+                      ? 'No more mail'
+                      : undefined
+                  }
+                />
+              }
+            />
+          )}
         </SwipeableListProvider>
       </ContextMenu>
     </section>
@@ -1208,7 +1286,8 @@ function MailVirtualMessageListBody<TScrollElement extends Element | Window>({
       if (!stickyEl) return;
       const activeMeasurement = v.measurementsCache[nextActive];
       const activeStart = activeMeasurement?.start ?? 0;
-      const activeSize = activeMeasurement?.size ?? Math.round(stickyEl.getBoundingClientRect().height);
+      const activeSize =
+        activeMeasurement?.size ?? Math.round(stickyEl.getBoundingClientRect().height);
       const stuck = effOffset > activeStart;
       const push = computeStickyPush({
         activeStickyIndex: nextActive,
@@ -1315,12 +1394,27 @@ function MailVirtualMessageListBody<TScrollElement extends Element | Window>({
               onClick={() => onToggleSection(item.sectionKey)}
             >
               {item.collapsed ? (
-                <ChevronRight size={14} strokeWidth={1.75} className="mail-group-chevron" aria-hidden="true" />
+                <ChevronRight
+                  size={14}
+                  strokeWidth={1.75}
+                  className="mail-group-chevron"
+                  aria-hidden="true"
+                />
               ) : (
-                <ChevronDown size={14} strokeWidth={1.75} className="mail-group-chevron" aria-hidden="true" />
+                <ChevronDown
+                  size={14}
+                  strokeWidth={1.75}
+                  className="mail-group-chevron"
+                  aria-hidden="true"
+                />
               )}
               {item.sectionKind === 'pinned' && (
-                <Pin size={12} strokeWidth={1.75} className="mail-group-pin-icon" aria-hidden="true" />
+                <Pin
+                  size={12}
+                  strokeWidth={1.75}
+                  className="mail-group-pin-icon"
+                  aria-hidden="true"
+                />
               )}
               <span className="mail-group-label">{item.label}</span>
             </button>
@@ -1374,8 +1468,11 @@ function MailVirtualMessageListBody<TScrollElement extends Element | Window>({
     const ul = listRef.current;
     if (!ul) return;
     const onDragStart = (event: globalThis.DragEvent) => {
-      const id = (event.target as Element | null)?.closest<HTMLLIElement>('li[data-row-id]')?.dataset.rowId;
-      const entry = id ? dragStateRef.current.items.find((it) => it.kind === 'row' && it.row.id === id) : undefined;
+      const id = (event.target as Element | null)?.closest<HTMLLIElement>('li[data-row-id]')
+        ?.dataset.rowId;
+      const entry = id
+        ? dragStateRef.current.items.find((it) => it.kind === 'row' && it.row.id === id)
+        : undefined;
       if (entry?.kind === 'row') dragStateRef.current.triage.startMailDrag(event, entry.row);
     };
     const onDragEnd = () => dragStateRef.current.triage.clearMailDrag();

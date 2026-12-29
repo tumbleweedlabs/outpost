@@ -49,15 +49,21 @@ const DATE_REMINDER_OPTIONS: readonly { value: TasksDefaultDateReminder; label: 
 const CLOCK_TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 function parseAutoArchive(value: string): TasksAutoArchive {
-  return AUTO_ARCHIVE_OPTIONS.some((option) => option.value === value) ? (value as TasksAutoArchive) : '2w';
+  return AUTO_ARCHIVE_OPTIONS.some((option) => option.value === value)
+    ? (value as TasksAutoArchive)
+    : '2w';
 }
 
 function parseTimedReminder(value: string): TasksDefaultTimedReminder {
-  return TIMED_REMINDER_OPTIONS.some((option) => option.value === value) ? (value as TasksDefaultTimedReminder) : 'at_time';
+  return TIMED_REMINDER_OPTIONS.some((option) => option.value === value)
+    ? (value as TasksDefaultTimedReminder)
+    : 'at_time';
 }
 
 function parseDateReminder(value: string): TasksDefaultDateReminder {
-  return DATE_REMINDER_OPTIONS.some((option) => option.value === value) ? (value as TasksDefaultDateReminder) : 'none';
+  return DATE_REMINDER_OPTIONS.some((option) => option.value === value)
+    ? (value as TasksDefaultDateReminder)
+    : 'none';
 }
 
 export function TasksSettings({ userID }: { userID: string }) {
@@ -96,12 +102,14 @@ export function TasksSettings({ userID }: { userID: string }) {
     },
   });
 
-  const autoArchive: TasksAutoArchive = draft.tasks_auto_archive ?? prefs?.tasks_auto_archive ?? '2w';
+  const autoArchive: TasksAutoArchive =
+    draft.tasks_auto_archive ?? prefs?.tasks_auto_archive ?? '2w';
   const timedReminder: TasksDefaultTimedReminder =
     draft.tasks_default_timed_reminder ?? prefs?.tasks_default_timed_reminder ?? 'at_time';
   const dateReminder: TasksDefaultDateReminder =
     draft.tasks_default_date_reminder ?? prefs?.tasks_default_date_reminder ?? 'none';
-  const savedDateReminderTime = draft.tasks_date_reminder_time ?? prefs?.tasks_date_reminder_time ?? '09:00';
+  const savedDateReminderTime =
+    draft.tasks_date_reminder_time ?? prefs?.tasks_date_reminder_time ?? '09:00';
 
   const autoArchiveID = useId();
   const timedReminderID = useId();
@@ -109,15 +117,15 @@ export function TasksSettings({ userID }: { userID: string }) {
   const dateReminderTimeID = useId();
   const dateReminderTimeHelpID = useId();
 
-  const archiveSectionError = Boolean(change.error && change.variables && 'tasks_auto_archive' in change.variables);
+  const archiveSectionError = Boolean(
+    change.error && change.variables && 'tasks_auto_archive' in change.variables,
+  );
   const remindersSectionError = Boolean(
-    change.error
-      && change.variables
-      && (
-        'tasks_default_timed_reminder' in change.variables
-        || 'tasks_default_date_reminder' in change.variables
-        || 'tasks_date_reminder_time' in change.variables
-      ),
+    change.error &&
+    change.variables &&
+    ('tasks_default_timed_reminder' in change.variables ||
+      'tasks_default_date_reminder' in change.variables ||
+      'tasks_date_reminder_time' in change.variables),
   );
 
   function save(patch: TasksPreferencePatch) {
@@ -134,7 +142,11 @@ export function TasksSettings({ userID }: { userID: string }) {
 
   return (
     <>
-      <section className="settings-group" data-testid="tasks-settings-archive" aria-labelledby="settings-tasks-archive">
+      <section
+        className="settings-group"
+        data-testid="tasks-settings-archive"
+        aria-labelledby="settings-tasks-archive"
+      >
         <h2 id="settings-tasks-archive">Auto-archive</h2>
         {isError && <p role="alert">Could not load Tasks preferences.</p>}
         <div id="tasks-auto-archive" className="account-field">
@@ -146,27 +158,43 @@ export function TasksSettings({ userID }: { userID: string }) {
             data-testid="tasks-auto-archive-select"
             value={autoArchive}
             disabled={!prefs}
-            onChange={(event) => save({ tasks_auto_archive: parseAutoArchive(event.currentTarget.value) })}
+            onChange={(event) =>
+              save({ tasks_auto_archive: parseAutoArchive(event.currentTarget.value) })
+            }
           >
             {AUTO_ARCHIVE_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
             ))}
           </select>
           <p className="muted settings-help">
-            Finished tasks move from Done to Archive after this time. Repeating tasks are never auto-archived.
+            Finished tasks move from Done to Archive after this time. Repeating tasks are never
+            auto-archived.
           </p>
         </div>
-        {archiveSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
+        {archiveSectionError && change.error && (
+          <p className="inline-error" role="alert">
+            {change.error.message}
+          </p>
+        )}
       </section>
 
-      <section className="settings-group" data-testid="tasks-settings-reminders" aria-labelledby="settings-tasks-reminders">
+      <section
+        className="settings-group"
+        data-testid="tasks-settings-reminders"
+        aria-labelledby="settings-tasks-reminders"
+      >
         <h2 id="settings-tasks-reminders">Default reminders</h2>
         <p className="muted settings-help">
           Sets what a new task starts with. Each task can still change its own reminder.
         </p>
         <div className="tasks-settings-fields">
           <div id="tasks-default-timed-reminder" className="account-field">
-            <SettingName htmlFor={timedReminderID} saved={marks.count('tasks_default_timed_reminder')}>
+            <SettingName
+              htmlFor={timedReminderID}
+              saved={marks.count('tasks_default_timed_reminder')}
+            >
               Tasks with a time
             </SettingName>
             <select
@@ -174,15 +202,24 @@ export function TasksSettings({ userID }: { userID: string }) {
               data-testid="tasks-default-timed-reminder-select"
               value={timedReminder}
               disabled={!prefs}
-              onChange={(event) => save({ tasks_default_timed_reminder: parseTimedReminder(event.currentTarget.value) })}
+              onChange={(event) =>
+                save({
+                  tasks_default_timed_reminder: parseTimedReminder(event.currentTarget.value),
+                })
+              }
             >
               {TIMED_REMINDER_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
               ))}
             </select>
           </div>
           <div id="tasks-default-date-reminder" className="account-field">
-            <SettingName htmlFor={dateReminderID} saved={marks.count('tasks_default_date_reminder')}>
+            <SettingName
+              htmlFor={dateReminderID}
+              saved={marks.count('tasks_default_date_reminder')}
+            >
               Tasks with only a date
             </SettingName>
             <select
@@ -190,17 +227,24 @@ export function TasksSettings({ userID }: { userID: string }) {
               data-testid="tasks-default-date-reminder-select"
               value={dateReminder}
               disabled={!prefs}
-              onChange={(event) => save({ tasks_default_date_reminder: parseDateReminder(event.currentTarget.value) })}
+              onChange={(event) =>
+                save({ tasks_default_date_reminder: parseDateReminder(event.currentTarget.value) })
+              }
             >
               {DATE_REMINDER_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
               ))}
             </select>
           </div>
         </div>
         <div className="tasks-settings-fields">
           <div id="tasks-date-reminder-time" className="account-field tasks-settings-time">
-            <SettingName htmlFor={dateReminderTimeID} saved={marks.count('tasks_date_reminder_time')}>
+            <SettingName
+              htmlFor={dateReminderTimeID}
+              saved={marks.count('tasks_date_reminder_time')}
+            >
               Time of day for date-only reminders
             </SettingName>
             <TimeCombobox
@@ -219,11 +263,16 @@ export function TasksSettings({ userID }: { userID: string }) {
             </p>
           </div>
         </div>
-        {remindersSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
+        {remindersSectionError && change.error && (
+          <p className="inline-error" role="alert">
+            {change.error.message}
+          </p>
+        )}
       </section>
 
       <p className="muted settings-help tasks-settings-links">
-        Manage desktop task reminders and the Tasks badge in <Link to="/settings/notifications">Notifications</Link>.
+        Manage desktop task reminders and the Tasks badge in{' '}
+        <Link to="/settings/notifications">Notifications</Link>.
       </p>
     </>
   );

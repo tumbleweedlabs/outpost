@@ -32,15 +32,30 @@ export function CalendarColorChoice({
       <legend>Color</legend>
       {submitColor && <input type="hidden" name="color" value={effectiveColor} />}
       {calendarPalette.map((swatch) => (
-        <label key={swatch.color} className="calendar-color-swatch" title={swatch.name} style={calendarColor(swatch.color)}>
-          <input type="radio" name="color-swatch" value={swatch.color} aria-label={swatch.name}
+        <label
+          key={swatch.color}
+          className="calendar-color-swatch"
+          title={swatch.name}
+          style={calendarColor(swatch.color)}
+        >
+          <input
+            type="radio"
+            name="color-swatch"
+            value={swatch.color}
+            aria-label={swatch.name}
             checked={effectiveColor === swatch.color}
             onClick={() => pickSwatch(swatch.color)}
-            onChange={() => pickSwatch(swatch.color)} />
+            onChange={() => pickSwatch(swatch.color)}
+          />
         </label>
       ))}
       <label className="calendar-color-custom" data-checked={custom || undefined}>
-        <input type="color" aria-label="Custom color" value={effectiveColor} onChange={(event) => pickSwatch(event.currentTarget.value.toLowerCase())} />
+        <input
+          type="color"
+          aria-label="Custom color"
+          value={effectiveColor}
+          onChange={(event) => pickSwatch(event.currentTarget.value.toLowerCase())}
+        />
       </label>
     </fieldset>
   );

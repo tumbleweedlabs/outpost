@@ -1,10 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CalendarTitleLocationResponse } from './location-api';
-import {
-  createTitleLocationController,
-  TitleLocationChipView,
-} from './title-location-chip';
+import { createTitleLocationController, TitleLocationChipView } from './title-location-chip';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -185,11 +182,7 @@ describe('TitleLocationController', () => {
 describe('TitleLocationChipView markup', () => {
   it('renders accessible accept and dismiss buttons with exact copy', () => {
     const html = renderToStaticMarkup(
-      <TitleLocationChipView
-        place="Tamarind Tree"
-        onAccept={() => {}}
-        onDismiss={() => {}}
-      />,
+      <TitleLocationChipView place="Tamarind Tree" onAccept={() => {}} onDismiss={() => {}} />,
     );
     expect(html).toContain('Use &quot;Tamarind Tree&quot; as location?');
     expect(html).toContain('data-testid="calendar-title-location-chip"');

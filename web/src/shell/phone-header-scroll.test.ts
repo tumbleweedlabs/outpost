@@ -68,22 +68,17 @@ describe('stepPhoneHeaderScroll', () => {
   });
 
   it('ignores tiny downward jitters smaller than the hide threshold', () => {
-    const { history } = runSequence(
-      [
-        { rawScrollTop: 100 + PHONE_HEADER_HIDE_DELTA - 4 },
-      ],
-      { tracker: createScrollTracker(100, 1000) },
-    );
+    const { history } = runSequence([{ rawScrollTop: 100 + PHONE_HEADER_HIDE_DELTA - 4 }], {
+      tracker: createScrollTracker(100, 1000),
+    });
     expect(history.map((s) => s.hidden)).toEqual([false]);
   });
 
   it('ignores tiny upward jitters smaller than the reveal threshold', () => {
-    const { history } = runSequence(
-      [
-        { rawScrollTop: 200 },
-        { rawScrollTop: 200 - (PHONE_HEADER_REVEAL_DELTA - 4) },
-      ],
-    );
+    const { history } = runSequence([
+      { rawScrollTop: 200 },
+      { rawScrollTop: 200 - (PHONE_HEADER_REVEAL_DELTA - 4) },
+    ]);
     expect(history.map((s) => s.hidden)).toEqual([true, true]);
   });
 
@@ -119,12 +114,10 @@ describe('stepPhoneHeaderScroll', () => {
     ]);
 
     // If user is already at the bottom (300) and maxScroll clamps to 244, header stays hidden.
-    const clampAtBottom = runSequence(
-      [
-        { rawScrollTop: 300, maxScroll: 300, source: 'inner', minHideTop: 56 },
-        { rawScrollTop: 244, maxScroll: 244, source: 'inner', minHideTop: 56 },
-      ],
-    );
+    const clampAtBottom = runSequence([
+      { rawScrollTop: 300, maxScroll: 300, source: 'inner', minHideTop: 56 },
+      { rawScrollTop: 244, maxScroll: 244, source: 'inner', minHideTop: 56 },
+    ]);
     expect(clampAtBottom.history.map((s) => s.hidden)).toEqual([true, true]);
   });
 });
@@ -135,7 +128,8 @@ describe('isHeaderInteractionLocked', () => {
     let openSelectorMatch: string | null = null;
     const fakeHeader = {
       contains: () => focusedInside,
-      querySelector: (selector: string) => (openSelectorMatch && selector.includes(openSelectorMatch) ? ({} as Element) : null),
+      querySelector: (selector: string) =>
+        openSelectorMatch && selector.includes(openSelectorMatch) ? ({} as Element) : null,
     };
     const fakeNode = {} as Node;
 
@@ -147,7 +141,12 @@ describe('isHeaderInteractionLocked', () => {
     focusedInside = false;
     expect(isHeaderInteractionLocked(fakeHeader, fakeNode)).toBe(false);
 
-    for (const attr of ['aria-expanded="true"', '[data-popup-open]:not([aria-expanded="false"])', 'data-phone-open="true"', 'data-open="true"']) {
+    for (const attr of [
+      'aria-expanded="true"',
+      '[data-popup-open]:not([aria-expanded="false"])',
+      'data-phone-open="true"',
+      'data-open="true"',
+    ]) {
       openSelectorMatch = attr;
       expect(isHeaderInteractionLocked(fakeHeader, null), attr).toBe(true);
     }

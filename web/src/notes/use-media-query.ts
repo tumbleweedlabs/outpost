@@ -9,7 +9,10 @@ export function useMediaQuery(query: string): boolean {
       media.addEventListener('change', notify);
       return () => media.removeEventListener('change', notify);
     },
-    () => (typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(query).matches : false),
+    () =>
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia(query).matches
+        : false,
     () => false,
   );
 }

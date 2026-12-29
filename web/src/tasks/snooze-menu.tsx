@@ -25,7 +25,10 @@ import {
   type TimeFormat,
   type WeekStart,
 } from '../lib/date-time';
-import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../components/ui/use-phone-native-dialog';
+import {
+  PHONE_OVERLAY_CLASSES,
+  usePhoneNativeDialog,
+} from '../components/ui/use-phone-native-dialog';
 import { formatTaskTime, hhmmToMinutes, minutesToHHMM, normalizeTaskClockTime } from './api/format';
 import type { Task } from './api/types';
 import './dialog/dialog.css';
@@ -56,11 +59,14 @@ function nextMondayDate(todayISO: string): string {
   if (!y || !m || !d) return addDays(todayISO, 7);
   const weekday = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
   // Always 1..7 days ahead so on a Monday it lands on the Monday after.
-  const toMonday = ((8 - weekday) % 7) || 7;
+  const toMonday = (8 - weekday) % 7 || 7;
   return addDays(todayISO, toMonday);
 }
 
-function localTimeParts(now: Date, timeZone: string): { date: string; hour: number; minute: number; second: number } {
+function localTimeParts(
+  now: Date,
+  timeZone: string,
+): { date: string; hour: number; minute: number; second: number } {
   const wall = toWallClock(now, { timezone: timeZone });
   if (wall) {
     return {
@@ -84,11 +90,10 @@ function formatPresetHint(
   timeFormat: TimeFormat,
   dateFormat?: DateFormat,
 ): string {
-  const datePart = formatWeekdayDate(
-    isoDate,
-    dateFormat ? { dateFormat } : undefined,
-    { weekday: 'short', month: 'short' },
-  );
+  const datePart = formatWeekdayDate(isoDate, dateFormat ? { dateFormat } : undefined, {
+    weekday: 'short',
+    month: 'short',
+  });
   if (!dueTime) return datePart;
   return `${datePart}, ${formatTaskTime(dueTime, timeFormat)}`;
 }
@@ -239,7 +244,11 @@ export function TaskSnoozeSubmenu({
   );
 
   const [submenuOpen, setSubmenuOpen] = useState(false);
-  const { portalRef, portalContainer: resolvedContainer, inTopLayer } = useOverlayPortalTopLayer({
+  const {
+    portalRef,
+    portalContainer: resolvedContainer,
+    inTopLayer,
+  } = useOverlayPortalTopLayer({
     open: submenuOpen,
     resolveAnchor: () => portalContainer,
     anchorKey: portalContainer,
@@ -254,7 +263,10 @@ export function TaskSnoozeSubmenu({
         <span>Snooze</span>
         <ChevronRight size={14} aria-hidden="true" />
       </BaseMenu.SubmenuTrigger>
-      <BaseMenu.Portal ref={portalRef} container={resolvedContainer ?? portalContainer ?? undefined}>
+      <BaseMenu.Portal
+        ref={portalRef}
+        container={resolvedContainer ?? portalContainer ?? undefined}
+      >
         <BaseMenu.Positioner
           side="right"
           align="start"
@@ -396,13 +408,15 @@ export function TaskSnoozeDialog({
 
   const handlePresetListKeyDown = (event: KeyboardEvent) => {
     const buttons = Array.from(
-      listRef.current?.querySelectorAll<HTMLButtonElement>('[data-snooze-option]:not(:disabled)') ?? [],
+      listRef.current?.querySelectorAll<HTMLButtonElement>('[data-snooze-option]:not(:disabled)') ??
+        [],
     );
     if (buttons.length === 0) return;
     const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
     let next = -1;
     if (event.key === 'ArrowDown' || event.key === 'j') next = (idx + 1) % buttons.length;
-    else if (event.key === 'ArrowUp' || event.key === 'k') next = (idx - 1 + buttons.length) % buttons.length;
+    else if (event.key === 'ArrowUp' || event.key === 'k')
+      next = (idx - 1 + buttons.length) % buttons.length;
     else if (event.key === 'Home') next = 0;
     else if (event.key === 'End') next = buttons.length - 1;
     if (next >= 0) {
@@ -442,21 +456,13 @@ export function TaskSnoozeDialog({
           <h2 id={titleID}>
             {mode === 'presets' ? `Snooze ${task.ref}` : `Snooze ${task.ref} until`}
           </h2>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="Close"
-            onClick={onClose}
-          >
+          <button type="button" className="icon-button" aria-label="Close" onClick={onClose}>
             <X size={16} aria-hidden="true" />
           </button>
         </header>
 
         {mode === 'presets' ? (
-          <div
-            ref={setPresetListRef}
-            className="task-snooze-presets"
-          >
+          <div ref={setPresetListRef} className="task-snooze-presets">
             {presets.map((preset) => (
               <button
                 key={preset.id}
@@ -536,9 +542,7 @@ export function TaskSnoozeDialog({
                   }}
                 />
               </div>
-              <p className="task-snooze-zone">
-                Times are in {timezone.replaceAll('_', ' ')}.
-              </p>
+              <p className="task-snooze-zone">Times are in {timezone.replaceAll('_', ' ')}.</p>
             </div>
             <div className="task-snooze-actions">
               {initialMode === 'presets' && (
@@ -550,11 +554,7 @@ export function TaskSnoozeDialog({
                   Back
                 </button>
               )}
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={onClose}
-              >
+              <button type="button" className="secondary-button" onClick={onClose}>
                 Cancel
               </button>
               <button

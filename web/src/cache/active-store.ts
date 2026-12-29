@@ -45,7 +45,10 @@ export function setLocalTabID(next: string): void {
 
 let serverClockOffsetMs = 0;
 
-export function observeServerDateHeader(rawDate: string | null | undefined, nowMs = Date.now()): void {
+export function observeServerDateHeader(
+  rawDate: string | null | undefined,
+  nowMs = Date.now(),
+): void {
   if (!rawDate) return;
   const parsed = Date.parse(rawDate);
   if (Number.isFinite(parsed)) {
@@ -107,12 +110,16 @@ export function isPersistentBrowserStorageAllowed(userID?: string): boolean {
 
 export function registerLocalStorageClearHook(hook: (userID: string) => void): () => void {
   localStorageClearHooks.add(hook);
-  return () => { localStorageClearHooks.delete(hook); };
+  return () => {
+    localStorageClearHooks.delete(hook);
+  };
 }
 
 export function registerMemoryDraftClearHook(hook: (userID: string) => void): () => void {
   memoryDraftClearHooks.add(hook);
-  return () => { memoryDraftClearHooks.delete(hook); };
+  return () => {
+    memoryDraftClearHooks.delete(hook);
+  };
 }
 
 const SHARED_KEYS = new Set([
@@ -123,8 +130,16 @@ const SHARED_KEYS = new Set([
   'outpost.shell',
 ]);
 
-export function isUserIdentifyingStorageKey(key: string, userID: string, includeSharedKeys = true): boolean {
-  if (Boolean(userID) && (key.endsWith(`.${userID}`) || key.endsWith(`:${userID}`)) && (key.startsWith('outpost.') || key.startsWith('outpost:'))) {
+export function isUserIdentifyingStorageKey(
+  key: string,
+  userID: string,
+  includeSharedKeys = true,
+): boolean {
+  if (
+    Boolean(userID) &&
+    (key.endsWith(`.${userID}`) || key.endsWith(`:${userID}`)) &&
+    (key.startsWith('outpost.') || key.startsWith('outpost:'))
+  ) {
     return true;
   }
   if (!includeSharedKeys) return false;
@@ -139,25 +154,39 @@ export interface ClearUserLocalStorageOptions {
 }
 
 /** Removes user-identifying `localStorage` keys for `userID` and notifies in-memory mirrors. */
-export function clearUserLocalStorage(userID: string, options?: ClearUserLocalStorageOptions): void {
+export function clearUserLocalStorage(
+  userID: string,
+  options?: ClearUserLocalStorageOptions,
+): void {
   const includeSharedKeys = options?.includeSharedKeys ?? true;
   try {
     if (typeof localStorage !== 'undefined' && localStorage) {
       for (let i = localStorage.length - 1; i >= 0; i -= 1) {
         const k = localStorage.key(i);
-        if (k !== null && isUserIdentifyingStorageKey(k, userID, includeSharedKeys)) localStorage.removeItem(k);
+        if (k !== null && isUserIdentifyingStorageKey(k, userID, includeSharedKeys))
+          localStorage.removeItem(k);
       }
     }
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
   for (const hook of [...localStorageClearHooks]) {
     if (localStorageClearHooks.has(hook)) {
-      try { hook(userID); } catch { /* ignore */ }
+      try {
+        hook(userID);
+      } catch {
+        /* ignore */
+      }
     }
   }
   if (options?.clearMemoryDrafts) {
     for (const hook of [...memoryDraftClearHooks]) {
       if (memoryDraftClearHooks.has(hook)) {
-        try { hook(userID); } catch { /* ignore */ }
+        try {
+          hook(userID);
+        } catch {
+          /* ignore */
+        }
       }
     }
   }
@@ -176,12 +205,18 @@ export function consumePreOpenApiSeq(userID: string): bigint | undefined {
 
 export function registerExternalHandleCloser(closer: () => void): () => void {
   externalHandleClosers.add(closer);
-  return () => { externalHandleClosers.delete(closer); };
+  return () => {
+    externalHandleClosers.delete(closer);
+  };
 }
 
 export function closeExternalHandles(): void {
   for (const close of [...externalHandleClosers]) {
-    try { close(); } catch { /* ignore */ }
+    try {
+      close();
+    } catch {
+      /* ignore */
+    }
   }
 }
 
@@ -206,7 +241,9 @@ export function subscribeActiveUserCacheStore(
   listener: (store: UserCacheStore | null) => void,
 ): () => void {
   storeListeners.add(listener);
-  return () => { storeListeners.delete(listener); };
+  return () => {
+    storeListeners.delete(listener);
+  };
 }
 
 export function setSyncLeaderRole(

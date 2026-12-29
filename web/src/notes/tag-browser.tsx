@@ -1,25 +1,23 @@
 import { useMemo, useState } from 'react';
-import {
-  INITIAL_VISIBLE_TAGS,
-  TagBrowser as SharedTagBrowser,
-} from '../components/ui/tag-browser';
+import { INITIAL_VISIBLE_TAGS, TagBrowser as SharedTagBrowser } from '../components/ui/tag-browser';
 import { isIndexing } from '../drive/listing';
 import { useNoteTags } from './api';
 import { MAX_NOTE_SEARCH_TAGS } from './search-query';
 
 export { INITIAL_VISIBLE_TAGS };
 
-export function TagBrowser({ userID, selected, onToggle }: {
+export function TagBrowser({
+  userID,
+  selected,
+  onToggle,
+}: {
   userID: string;
   selected: readonly string[];
   onToggle: (path: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const tags = useNoteTags(userID, open || selected.length > 0, { sort: 'count' });
-  const items = useMemo(
-    () => tags.data?.pages.flatMap((page) => page.items ?? []),
-    [tags.data],
-  );
+  const items = useMemo(() => tags.data?.pages.flatMap((page) => page.items ?? []), [tags.data]);
   const indexing = isIndexing(tags.error);
 
   return (

@@ -32,7 +32,9 @@ test('Archive view month grouping, detail open, Unarchive with Undo, and Done "A
 
   const colsRes = await context.request.get(`${origin}/api/v1/tasks/columns`);
   await expect(colsRes).toBeOK();
-  const cols = (await colsRes.json() as { items: Array<{ id: string; name: string; role?: string }> }).items;
+  const cols = (
+    (await colsRes.json()) as { items: Array<{ id: string; name: string; role?: string }> }
+  ).items;
   const inboxID = cols.find((c) => c.role === 'inbox')!.id;
 
   const doneOne = (await post(context, origin, '/tasks', {
@@ -67,7 +69,9 @@ test('Archive view month grouping, detail open, Unarchive with Undo, and Done "A
 
   await expect(doneCol.getByTestId(`task-card-${doneOne.ref}`)).toHaveCount(0);
   await expect(doneCol.getByTestId(`task-card-${doneTwo.ref}`)).toHaveCount(0);
-  await expect(page.getByTestId('tasks-column-inbox').getByTestId(`task-card-${openTask.ref}`)).toBeVisible();
+  await expect(
+    page.getByTestId('tasks-column-inbox').getByTestId(`task-card-${openTask.ref}`),
+  ).toBeVisible();
 
   // Undo restores both archived tasks back to Done.
   await page
@@ -90,8 +94,12 @@ test('Archive view month grouping, detail open, Unarchive with Undo, and Done "A
   const group = page.getByTestId(`tasks-archive-group-${key}`);
   await expect(group).toBeVisible();
   await expect(group.locator('h2')).toContainText(`${label} · 2`);
-  await expect(group.getByTestId(`tasks-archive-row-${doneOne.ref}`)).toContainText('Ship release notes');
-  await expect(group.getByTestId(`tasks-archive-row-${doneTwo.ref}`)).toContainText('Verify backups');
+  await expect(group.getByTestId(`tasks-archive-row-${doneOne.ref}`)).toContainText(
+    'Ship release notes',
+  );
+  await expect(group.getByTestId(`tasks-archive-row-${doneTwo.ref}`)).toContainText(
+    'Verify backups',
+  );
 
   // Clicking an archived task opens its Task dialog with the archived banner and its archived subtasks.
   await page.getByTestId(`tasks-archive-open-${doneOne.ref}`).click();
@@ -99,7 +107,9 @@ test('Archive view month grouping, detail open, Unarchive with Undo, and Done "A
   await expect(dialog).toBeVisible();
   await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Ship release notes');
   await expect(dialog.getByTestId('task-dialog-archived-banner')).toBeVisible();
-  await expect(dialog.getByTestId(`task-dialog-subtask-${doneOneSub.ref}`)).toContainText('Draft changelog');
+  await expect(dialog.getByTestId(`task-dialog-subtask-${doneOneSub.ref}`)).toContainText(
+    'Draft changelog',
+  );
   await dialog.getByTestId('task-dialog-close').click();
   await expect(dialog).toBeHidden();
 
@@ -114,8 +124,13 @@ test('Archive view month grouping, detail open, Unarchive with Undo, and Done "A
 
   await page.getByTestId(`tasks-unarchive-${doneOne.ref}`).click();
   await expect(page.getByTestId(`tasks-archive-row-${doneOne.ref}`)).toHaveCount(0);
-  await page.getByTestId('tasks-sidebar').getByRole('button', { name: 'Board', exact: true }).click();
-  await expect(page.getByTestId('tasks-column-done').getByTestId(`task-card-${doneOne.ref}`)).toBeVisible();
+  await page
+    .getByTestId('tasks-sidebar')
+    .getByRole('button', { name: 'Board', exact: true })
+    .click();
+  await expect(
+    page.getByTestId('tasks-column-done').getByTestId(`task-card-${doneOne.ref}`),
+  ).toBeVisible();
 });
 
 async function createAndBulkTransitionTasks(
@@ -129,8 +144,9 @@ async function createAndBulkTransitionTasks(
   for (let batch = 0; batch < count; batch += 10) {
     const slice = Array.from({ length: Math.min(10, count - batch) }, (_, i) => batch + i + 1);
     const created = await Promise.all(
-      slice.map((n) =>
-        post(context, origin, '/tasks', { title: `${prefix} ${n}` }) as Promise<{ id: string }>,
+      slice.map(
+        (n) =>
+          post(context, origin, '/tasks', { title: `${prefix} ${n}` }) as Promise<{ id: string }>,
       ),
     );
     createdIDs.push(...created.map((t) => t.id));
@@ -171,9 +187,9 @@ test('Archive view auto-loads pages on scroll without Load more and recovers fro
 
   await page.route(
     (url) =>
-      url.pathname === '/api/v1/tasks'
-      && url.searchParams.get('view') === 'archive'
-      && url.searchParams.has('after'),
+      url.pathname === '/api/v1/tasks' &&
+      url.searchParams.get('view') === 'archive' &&
+      url.searchParams.has('after'),
     async (route) => {
       const after = new URL(route.request().url()).searchParams.get('after');
       if (page3Cursor === null) {
@@ -248,9 +264,9 @@ test('Trash view auto-loads pages on scroll without Load more and recovers from 
 
   await page.route(
     (url) =>
-      url.pathname === '/api/v1/tasks'
-      && url.searchParams.get('view') === 'trash'
-      && url.searchParams.has('after'),
+      url.pathname === '/api/v1/tasks' &&
+      url.searchParams.get('view') === 'trash' &&
+      url.searchParams.has('after'),
     async (route) => {
       const after = new URL(route.request().url()).searchParams.get('after');
       if (page3Cursor === null) {
@@ -305,13 +321,22 @@ test('Trash view shows standalone Subtask parent info, Restore with Undo, Delete
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
-  const parent = (await post(context, origin, '/tasks', { title: 'Annual audit' })) as { id: string; ref: string };
+  const parent = (await post(context, origin, '/tasks', { title: 'Annual audit' })) as {
+    id: string;
+    ref: string;
+  };
   const sub = (await post(context, origin, '/tasks', {
     title: 'Collect receipts',
     parent_id: parent.id,
   })) as { id: string; ref: string };
-  const taskA = (await post(context, origin, '/tasks', { title: 'Old draft task' })) as { id: string; ref: string };
-  const taskB = (await post(context, origin, '/tasks', { title: 'Temporary scratch task' })) as { id: string; ref: string };
+  const taskA = (await post(context, origin, '/tasks', { title: 'Old draft task' })) as {
+    id: string;
+    ref: string;
+  };
+  const taskB = (await post(context, origin, '/tasks', { title: 'Temporary scratch task' })) as {
+    id: string;
+    ref: string;
+  };
 
   // Trash standalone subtask + two top-level tasks.
   for (const id of [sub.id, taskA.id, taskB.id]) {
@@ -381,7 +406,10 @@ test('Trash view shows standalone Subtask parent info, Restore with Undo, Delete
   await expect(page.getByTestId('tasks-trash-empty')).toBeVisible();
 
   // Verify restored taskA is back on the Board.
-  await page.getByTestId('tasks-sidebar').getByRole('button', { name: 'Board', exact: true }).click();
+  await page
+    .getByTestId('tasks-sidebar')
+    .getByRole('button', { name: 'Board', exact: true })
+    .click();
   await expect(page.getByTestId(`task-card-${taskA.ref}`)).toBeVisible();
 });
 
@@ -394,9 +422,18 @@ test('Bulk bar Archive/Delete, context & dialog menus, and e/#/Delete shortcuts 
   await post(context, origin, '/auth/setup', admin);
 
   const today = localTodayISO();
-  const t1 = (await post(context, origin, '/tasks', { title: 'Alpha task', due_date: today })) as { id: string; ref: string };
-  const t2 = (await post(context, origin, '/tasks', { title: 'Beta task', due_date: today })) as { id: string; ref: string };
-  const t3 = (await post(context, origin, '/tasks', { title: 'Gamma task' })) as { id: string; ref: string };
+  const t1 = (await post(context, origin, '/tasks', { title: 'Alpha task', due_date: today })) as {
+    id: string;
+    ref: string;
+  };
+  const t2 = (await post(context, origin, '/tasks', { title: 'Beta task', due_date: today })) as {
+    id: string;
+    ref: string;
+  };
+  const t3 = (await post(context, origin, '/tasks', { title: 'Gamma task' })) as {
+    id: string;
+    ref: string;
+  };
 
   await page.goto('/tasks');
   const card1 = page.getByTestId(`task-card-${t1.ref}`);
@@ -493,7 +530,10 @@ test('Bulk bar Archive/Delete, context & dialog menus, and e/#/Delete shortcuts 
   await expect(todayRow1).toBeVisible();
 
   // Story 38 & 44: Dialog `⋯` menu Archive + Undo, and dialog `e` / `#` / `Delete` shortcuts + Undo.
-  await page.getByTestId('tasks-sidebar').getByRole('button', { name: 'Board', exact: true }).click();
+  await page
+    .getByTestId('tasks-sidebar')
+    .getByRole('button', { name: 'Board', exact: true })
+    .click();
   await card3.dblclick();
   const dialog = page.getByTestId('task-dialog');
   await expect(dialog).toBeVisible();
@@ -509,7 +549,10 @@ test('Bulk bar Archive/Delete, context & dialog menus, and e/#/Delete shortcuts 
 
   // Dialog `⋯` menu Archive closes dialog and offers Undo.
   await dialog.getByTestId('task-dialog-menu').click();
-  await dialog.getByRole('menu', { name: `Actions for ${t3.ref}` }).getByRole('menuitem', { name: 'Archive' }).click();
+  await dialog
+    .getByRole('menu', { name: `Actions for ${t3.ref}` })
+    .getByRole('menuitem', { name: 'Archive' })
+    .click();
   await expect(dialog).toBeHidden();
   await expect(card3).toHaveCount(0);
   await page

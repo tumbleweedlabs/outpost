@@ -35,7 +35,11 @@ const { PNG } = require('playwright-core/lib/utilsBundle') as {
   };
 };
 
-function solidPNG(width: number, height: number, rgba: readonly [number, number, number, number]): Buffer {
+function solidPNG(
+  width: number,
+  height: number,
+  rgba: readonly [number, number, number, number],
+): Buffer {
   const png = new PNG({ width, height });
   for (let i = 0; i < png.data.length; i += 4) {
     png.data[i] = rgba[0];
@@ -175,9 +179,25 @@ describe('image-diff', () => {
 
   it('formats a readable summary distinguishing changed and unchanged shots', () => {
     const results: ShotWriteResult[] = [
-      { fileName: 'outpost-workspace.png', destination: 'readme', filePath: '/repo/docs/images/outpost-workspace.png', status: 'unchanged' },
-      { fileName: 'outpost-themes.png', destination: 'readme', filePath: '/repo/docs/images/outpost-themes.png', status: 'updated', reason: 'pixels' },
-      { fileName: 'admin-overview.png', destination: 'wiki', filePath: '/wiki/images/admin-overview.png', status: 'created' },
+      {
+        fileName: 'outpost-workspace.png',
+        destination: 'readme',
+        filePath: '/repo/docs/images/outpost-workspace.png',
+        status: 'unchanged',
+      },
+      {
+        fileName: 'outpost-themes.png',
+        destination: 'readme',
+        filePath: '/repo/docs/images/outpost-themes.png',
+        status: 'updated',
+        reason: 'pixels',
+      },
+      {
+        fileName: 'admin-overview.png',
+        destination: 'wiki',
+        filePath: '/wiki/images/admin-overview.png',
+        status: 'created',
+      },
     ];
     const summary = formatShotSummary(results, 0);
     expect(summary).toContain('Created (1):');
@@ -192,16 +212,28 @@ describe('image-diff', () => {
   it('optimizes newly created and updated PNGs before rename and keeps comparePNGs idempotent on rerun', async () => {
     const dir = await makeTempDir();
     const target = join(dir, 'outpost-mail.png');
-    const raw = paintBlock(solidPNG(120, 120, [245, 245, 250, 255]), 10, 10, 40, 40, [40, 90, 210, 255]);
+    const raw = paintBlock(
+      solidPNG(120, 120, [245, 245, 250, 255]),
+      10,
+      10,
+      40,
+      40,
+      [40, 90, 210, 255],
+    );
     const calls: string[] = [];
 
     // Lossless re-encode with a different PNG filter/deflate setting so bytes differ while pixels stay identical.
     const losslessReencode = async (stagedPath: string) => {
       calls.push(stagedPath);
       const decoded = PNG.sync.read(await readFile(stagedPath));
-      const reencoded = (PNG.sync as unknown as {
-        write(png: { data: Buffer; width: number; height: number }, opts?: { deflateLevel?: number; filterType?: number }): Buffer;
-      }).write(decoded, { deflateLevel: 1, filterType: 0 });
+      const reencoded = (
+        PNG.sync as unknown as {
+          write(
+            png: { data: Buffer; width: number; height: number },
+            opts?: { deflateLevel?: number; filterType?: number },
+          ): Buffer;
+        }
+      ).write(decoded, { deflateLevel: 1, filterType: 0 });
       await writeFile(stagedPath, reencoded);
     };
 
@@ -241,7 +273,9 @@ describe('image-diff', () => {
     });
     expect(updated.status).toBe('updated');
     expect(calls).toHaveLength(2);
-    expect(comparePNGs(await readFile(target), visibleChange, { threshold: 0, maxDiffPixels: 0 })).toEqual({
+    expect(
+      comparePNGs(await readFile(target), visibleChange, { threshold: 0, maxDiffPixels: 0 }),
+    ).toEqual({
       changed: false,
       reason: 'identical',
     });
@@ -254,19 +288,23 @@ describe('image-diff', () => {
     await writeFile(target, original);
 
     const changed = paintBlock(original, 10, 10, 30, 30, [10, 80, 220, 255]);
-    await expect(writeImageIfChanged(target, changed, {
-      ...DEFAULT_IMAGE_DIFF_OPTIONS,
-      optimizeFile: async () => {
-        throw new Error('simulated optimizer crash');
-      },
-    })).rejects.toThrow('simulated optimizer crash');
+    await expect(
+      writeImageIfChanged(target, changed, {
+        ...DEFAULT_IMAGE_DIFF_OPTIONS,
+        optimizeFile: async () => {
+          throw new Error('simulated optimizer crash');
+        },
+      }),
+    ).rejects.toThrow('simulated optimizer crash');
 
     expect(await readFile(target)).toEqual(original);
     expect(await readdir(dir)).toEqual(['outpost-drive.png']);
   });
 
   it('resolves oxipng binary from OUTPOST_DOCS_OXIPNG before PATH fallback', () => {
-    expect(resolveOxipngBin({ OUTPOST_DOCS_OXIPNG: '/custom/oxipng' }, () => 'oxipng')).toBe('/custom/oxipng');
+    expect(resolveOxipngBin({ OUTPOST_DOCS_OXIPNG: '/custom/oxipng' }, () => 'oxipng')).toBe(
+      '/custom/oxipng',
+    );
     expect(resolveOxipngBin({ OUTPOST_DOCS_OXIPNG: '' }, () => 'oxipng')).toBeUndefined();
     expect(resolveOxipngBin({ OUTPOST_DOCS_OXIPNG: '   ' }, () => 'oxipng')).toBeUndefined();
     expect(resolveOxipngBin({}, () => 'oxipng')).toBe('oxipng');
@@ -290,47 +328,71 @@ describe('image-diff', () => {
     const failingBin = join(dir, 'failing-oxipng');
     await writeFile(failingBin, '#!/bin/sh\necho "bad png" >&2\nexit 2\n');
     await chmod(failingBin, 0o755);
-    await expect(optimizePNGFile(target, failingBin)).rejects.toThrow(`oxipng failed for ${target}`);
+    await expect(optimizePNGFile(target, failingBin)).rejects.toThrow(
+      `oxipng failed for ${target}`,
+    );
   });
 
   const realOxipng = resolveOxipngBin();
-  it.runIf(Boolean(realOxipng))('losslessly compresses PNGs with real oxipng and stays unchanged on rerun', async () => {
-    const dir = await makeTempDir();
-    const target = join(dir, 'real-oxipng.png');
-    const raw = paintBlock(solidPNG(200, 200, [245, 246, 250, 255]), 20, 20, 80, 80, [30, 100, 220, 255]);
-    const optimizeFile = (filePath: string) => optimizePNGFile(filePath, realOxipng!);
+  it.runIf(Boolean(realOxipng))(
+    'losslessly compresses PNGs with real oxipng and stays unchanged on rerun',
+    async () => {
+      const dir = await makeTempDir();
+      const target = join(dir, 'real-oxipng.png');
+      const raw = paintBlock(
+        solidPNG(200, 200, [245, 246, 250, 255]),
+        20,
+        20,
+        80,
+        80,
+        [30, 100, 220, 255],
+      );
+      const optimizeFile = (filePath: string) => optimizePNGFile(filePath, realOxipng!);
 
-    const created = await writeImageIfChanged(target, raw, { ...DEFAULT_IMAGE_DIFF_OPTIONS, optimizeFile });
-    expect(created.status).toBe('created');
-    const compressed = await readFile(target);
-    expect(compressed.length).toBeLessThan(raw.length);
-    expect(comparePNGs(compressed, raw, { threshold: 0, maxDiffPixels: 0 })).toEqual({
-      changed: false,
-      reason: 'identical',
-    });
+      const created = await writeImageIfChanged(target, raw, {
+        ...DEFAULT_IMAGE_DIFF_OPTIONS,
+        optimizeFile,
+      });
+      expect(created.status).toBe('created');
+      const compressed = await readFile(target);
+      expect(compressed.length).toBeLessThan(raw.length);
+      expect(comparePNGs(compressed, raw, { threshold: 0, maxDiffPixels: 0 })).toEqual({
+        changed: false,
+        reason: 'identical',
+      });
 
-    const rerun = await writeImageIfChanged(target, raw, { ...DEFAULT_IMAGE_DIFF_OPTIONS, optimizeFile });
-    expect(rerun.status).toBe('unchanged');
-  });
+      const rerun = await writeImageIfChanged(target, raw, {
+        ...DEFAULT_IMAGE_DIFF_OPTIONS,
+        optimizeFile,
+      });
+      expect(rerun.status).toBe('unchanged');
+    },
+  );
 });
 
 describe('paths', () => {
   it('resolves readme shots into readmeDir and wiki shots into wikiDir/images', () => {
-    expect(resolveShotOutputPath('readme', 'outpost-mail.png', {
-      readmeDir: '/repo/docs/images',
-      wikiDir: '/tmp/outpost.wiki',
-    })).toBe('/repo/docs/images/outpost-mail.png');
+    expect(
+      resolveShotOutputPath('readme', 'outpost-mail.png', {
+        readmeDir: '/repo/docs/images',
+        wikiDir: '/tmp/outpost.wiki',
+      }),
+    ).toBe('/repo/docs/images/outpost-mail.png');
 
-    expect(resolveShotOutputPath('wiki', 'admin-overview.png', {
-      readmeDir: '/repo/docs/images',
-      wikiDir: '/tmp/outpost.wiki',
-    })).toBe('/tmp/outpost.wiki/images/admin-overview.png');
+    expect(
+      resolveShotOutputPath('wiki', 'admin-overview.png', {
+        readmeDir: '/repo/docs/images',
+        wikiDir: '/tmp/outpost.wiki',
+      }),
+    ).toBe('/tmp/outpost.wiki/images/admin-overview.png');
   });
 
   it('skips wiki shots when wikiDir is omitted', () => {
-    expect(resolveShotOutputPath('wiki', 'admin-overview.png', {
-      readmeDir: '/repo/docs/images',
-    })).toBeNull();
+    expect(
+      resolveShotOutputPath('wiki', 'admin-overview.png', {
+        readmeDir: '/repo/docs/images',
+      }),
+    ).toBeNull();
   });
 });
 
@@ -350,30 +412,40 @@ describe('stabilize', () => {
   });
 
   it('normalizes volatile admin overview telemetry while preserving real version, status, and media tools', () => {
-    const stabilized = stabilizeAdminOverview({
-      status: 'healthy',
-      version: 'v1.0.1',
-      database_ok: true,
-      uptime_seconds: 3,
-      started_at: '2026-12-12T15:22:00Z',
-      goroutines: 41,
-      heap_alloc_bytes: 51_234_567,
-      database_bytes: 5_912_345,
-      backups_bytes: 0,
-      local_storage: { available: true, free_bytes: 12_345_678_901, total_bytes: 999_000_000_000 },
-      media_tools: [{ name: 'poppler', status: 'found', detail: 'ok' }],
-      storage_backends: [{
-        id: 'default',
-        name: 'Local default',
-        kind: 'local',
-        scope: 'default',
-        reachable: true,
-        latency_ms: 2,
-        target: '/tmp/outpost-docs-AbCdEf/storage',
-        detail: 'Writable',
-      }],
-      user_storage: [],
-    }, '/tmp/outpost-docs-AbCdEf', '2026-12-08T09:00:00-08:00');
+    const stabilized = stabilizeAdminOverview(
+      {
+        status: 'healthy',
+        version: 'v1.0.1',
+        database_ok: true,
+        uptime_seconds: 3,
+        started_at: '2026-12-12T15:22:00Z',
+        goroutines: 41,
+        heap_alloc_bytes: 51_234_567,
+        database_bytes: 5_912_345,
+        backups_bytes: 0,
+        local_storage: {
+          available: true,
+          free_bytes: 12_345_678_901,
+          total_bytes: 999_000_000_000,
+        },
+        media_tools: [{ name: 'poppler', status: 'found', detail: 'ok' }],
+        storage_backends: [
+          {
+            id: 'default',
+            name: 'Local default',
+            kind: 'local',
+            scope: 'default',
+            reachable: true,
+            latency_ms: 2,
+            target: '/tmp/outpost-docs-AbCdEf/storage',
+            detail: 'Writable',
+          },
+        ],
+        user_storage: [],
+      },
+      '/tmp/outpost-docs-AbCdEf',
+      '2026-12-08T09:00:00-08:00',
+    );
 
     expect(stabilized.version).toBe('v1.0.1');
     expect(stabilized.status).toBe('healthy');
@@ -384,38 +456,43 @@ describe('stabilize', () => {
   });
 
   it('normalizes startup system reading timestamp and telemetry deterministically', () => {
-    const stabilized = stabilizeAdminReadings({
-      started_at: '2026-12-12T15:22:00Z',
-      readings: [{
-        recorded_at: '2026-12-12T15:22:00Z',
-        interval_seconds: 0,
-        cpu_percent: 4.2,
-        rss_bytes: 63_000_000,
-        heap_alloc_bytes: 49_000_000,
-        goroutines: 39,
-        database_bytes: 6_111_000,
-        backups_bytes: 0,
-        local_storage_available: true,
-        local_free_bytes: 12_345_678_901,
-        local_total_bytes: 999_000_000_000,
-        requests_2xx: 12,
-        requests_3xx: 0,
-        requests_4xx: 0,
-        requests_5xx: 0,
-        requests_other: 0,
-        requests_per_min: 12,
-        bytes_in: 1234,
-        bytes_out: 5678,
-        bytes_in_per_min: 1234,
-        bytes_out_per_min: 5678,
-        sync_mail_items: 0,
-        sync_calendar_items: 0,
-        sync_contacts_items: 0,
-        sync_items: 0,
-        sync_items_per_min: 0,
-        sync_errors: 0,
-      }],
-    }, '2026-12-08T09:00:00-08:00');
+    const stabilized = stabilizeAdminReadings(
+      {
+        started_at: '2026-12-12T15:22:00Z',
+        readings: [
+          {
+            recorded_at: '2026-12-12T15:22:00Z',
+            interval_seconds: 0,
+            cpu_percent: 4.2,
+            rss_bytes: 63_000_000,
+            heap_alloc_bytes: 49_000_000,
+            goroutines: 39,
+            database_bytes: 6_111_000,
+            backups_bytes: 0,
+            local_storage_available: true,
+            local_free_bytes: 12_345_678_901,
+            local_total_bytes: 999_000_000_000,
+            requests_2xx: 12,
+            requests_3xx: 0,
+            requests_4xx: 0,
+            requests_5xx: 0,
+            requests_other: 0,
+            requests_per_min: 12,
+            bytes_in: 1234,
+            bytes_out: 5678,
+            bytes_in_per_min: 1234,
+            bytes_out_per_min: 5678,
+            sync_mail_items: 0,
+            sync_calendar_items: 0,
+            sync_contacts_items: 0,
+            sync_items: 0,
+            sync_items_per_min: 0,
+            sync_errors: 0,
+          },
+        ],
+      },
+      '2026-12-08T09:00:00-08:00',
+    );
 
     expect(stabilized.started_at).toBe('2026-12-08T09:00:00-08:00');
     expect(stabilized.readings).toHaveLength(1);
@@ -440,12 +517,14 @@ describe('stabilize', () => {
 
   it('replaces random Share Link token while preserving origin and link metadata', () => {
     const stabilized = stabilizeShareLinks({
-      items: [{
-        id: 'shr_01abc',
-        label: 'Kyoto walking itinerary (Sam & Elena)',
-        status: 'active',
-        url: 'http://127.0.0.1/s/randomToken9999999999',
-      }],
+      items: [
+        {
+          id: 'shr_01abc',
+          label: 'Kyoto walking itinerary (Sam & Elena)',
+          status: 'active',
+          url: 'http://127.0.0.1/s/randomToken9999999999',
+        },
+      ],
     });
     expect(stabilized.items[0]?.label).toBe('Kyoto walking itinerary (Sam & Elena)');
     expect(stabilized.items[0]?.url).toBe('http://127.0.0.1/s/nsTcJKFVs0JEgIkV8feNsA');
@@ -491,8 +570,12 @@ describe('checked-in shot list', () => {
   ].sort();
 
   it('covers all 8 README shots and all 14 wiki shots with unique filenames', () => {
-    const readme = SHOTS.filter((s) => s.destination === 'readme').map((s) => s.fileName).sort();
-    const wiki = SHOTS.filter((s) => s.destination === 'wiki').map((s) => s.fileName).sort();
+    const readme = SHOTS.filter((s) => s.destination === 'readme')
+      .map((s) => s.fileName)
+      .sort();
+    const wiki = SHOTS.filter((s) => s.destination === 'wiki')
+      .map((s) => s.fileName)
+      .sort();
 
     expect(readme).toEqual(expectedReadmeShots);
     expect(wiki).toEqual(expectedWikiShots);

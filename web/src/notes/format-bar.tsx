@@ -12,7 +12,20 @@
 import { markdownFormatBarCapabilities } from '@outpost/notes-editor-core';
 import type { EditorState, StateCommand } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { AtSign, Bold, CaseSensitive, Check, Italic, Link2, ListChecks, Minus, Plus, Smile, Table2, type LucideIcon } from 'lucide-react';
+import {
+  AtSign,
+  Bold,
+  CaseSensitive,
+  Check,
+  Italic,
+  Link2,
+  ListChecks,
+  Minus,
+  Plus,
+  Smile,
+  Table2,
+  type LucideIcon,
+} from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { insertEmojiInCodeMirror } from '../components/emoji/codemirror-emoji';
 import { EmojiPickerPopover } from '../components/emoji/emoji-picker';
@@ -62,10 +75,20 @@ export interface FormatState {
   block: BlockStyle;
 }
 
-export const emptyFormatState: FormatState = { bold: false, italic: false, strike: false, block: 'body' };
+export const emptyFormatState: FormatState = {
+  bold: false,
+  italic: false,
+  strike: false,
+  block: 'body',
+};
 
 export function readFormatState(state: EditorState): FormatState {
-  return { bold: inlineActive(state, 'bold'), italic: inlineActive(state, 'italic'), strike: inlineActive(state, 'strike'), block: activeBlockStyle(state) };
+  return {
+    bold: inlineActive(state, 'bold'),
+    italic: inlineActive(state, 'italic'),
+    strike: inlineActive(state, 'strike'),
+    block: activeBlockStyle(state),
+  };
 }
 
 export function sameFormatState(a: FormatState, b: FormatState) {
@@ -99,11 +122,24 @@ export interface FormatBarInsertAction {
   run: () => void;
 }
 
-const menuStyles: BlockStyle[] = ['title', 'heading', 'subheading', 'body', 'bullets', 'numbers', 'quote', 'code'];
+const menuStyles: BlockStyle[] = [
+  'title',
+  'heading',
+  'subheading',
+  'body',
+  'bullets',
+  'numbers',
+  'quote',
+  'code',
+];
 const PRIMARY_CONTROL_COUNT = 6;
 const OVERFLOW_HYSTERESIS_PX = 12;
 
-export function computeExpandedFormatBarWidth(primaryCount: number, insertCount: number, controlWidth = 32): number {
+export function computeExpandedFormatBarWidth(
+  primaryCount: number,
+  insertCount: number,
+  controlWidth = 32,
+): number {
   return (primaryCount + insertCount) * controlWidth + 44;
 }
 
@@ -144,11 +180,18 @@ function measureToolbarContentWidth(bar: HTMLElement): number {
   }
   if (!Number.isFinite(minLeft) || !Number.isFinite(maxRight)) return 0;
   const style = getComputedStyle(bar);
-  const paddingInline = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+  const paddingInline =
+    (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
   return Math.ceil(maxRight - minLeft + paddingInline);
 }
 
-export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraInsertActions }: {
+export function FormatBar({
+  viewRef,
+  active,
+  disabled,
+  surface = 'notes',
+  extraInsertActions,
+}: {
   viewRef: RefObject<EditorView | null>;
   active: FormatState;
   disabled?: boolean;
@@ -245,9 +288,17 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
       actions.push(...extraInsertActions);
     }
     return actions;
-  }, [capabilities.insertHorizontalRule, capabilities.insertItemLink, capabilities.insertTable, disabled, extraInsertActions, viewRef]);
+  }, [
+    capabilities.insertHorizontalRule,
+    capabilities.insertItemLink,
+    capabilities.insertTable,
+    disabled,
+    extraInsertActions,
+    viewRef,
+  ]);
 
-  const useInsertMenu = insertActions.length > 0 && (capabilities.compactInsert || isPhone || containerOverflow);
+  const useInsertMenu =
+    insertActions.length > 0 && (capabilities.compactInsert || isPhone || containerOverflow);
   const useInsertMenuRef = useRef(useInsertMenu);
   useInsertMenuRef.current = useInsertMenu;
 
@@ -268,8 +319,13 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
       const containerWidth = container.clientWidth;
       if (containerWidth <= 0) return;
       const firstButton = bar.querySelector<HTMLButtonElement>('button');
-      const controlWidth = firstButton && firstButton.offsetWidth > 0 ? firstButton.offsetWidth : 32;
-      const estimatedExpanded = computeExpandedFormatBarWidth(PRIMARY_CONTROL_COUNT, insertActions.length, controlWidth);
+      const controlWidth =
+        firstButton && firstButton.offsetWidth > 0 ? firstButton.offsetWidth : 32;
+      const estimatedExpanded = computeExpandedFormatBarWidth(
+        PRIMARY_CONTROL_COUNT,
+        insertActions.length,
+        controlWidth,
+      );
       if (!useInsertMenuRef.current) {
         const naturalWidth = measureToolbarContentWidth(bar);
         if (naturalWidth > 0) {
@@ -277,14 +333,16 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
         }
       }
       const requiredWidth = Math.max(estimatedExpanded, expandedWidthRef.current);
-      setContainerOverflow((current) => shouldCollapseFormatBarInsert({
-        insertCount: insertActions.length,
-        compactInsert: false,
-        isPhone: false,
-        containerWidth,
-        requiredWidth,
-        currentlyCollapsed: current,
-      }));
+      setContainerOverflow((current) =>
+        shouldCollapseFormatBarInsert({
+          insertCount: insertActions.length,
+          compactInsert: false,
+          isPhone: false,
+          containerWidth,
+          requiredWidth,
+          currentlyCollapsed: current,
+        }),
+      );
     };
 
     measure();
@@ -340,8 +398,12 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
   }
 
   // Keep the caret in the note: a click on a button must not take focus from the editor.
-  const keepFocus = (event: React.MouseEvent) => { if (event.button === 0) event.preventDefault(); };
-  const syncEditorFocus = () => { editorFocus.current = viewRef.current?.contentDOM ?? null; };
+  const keepFocus = (event: React.MouseEvent) => {
+    if (event.button === 0) event.preventDefault();
+  };
+  const syncEditorFocus = () => {
+    editorFocus.current = viewRef.current?.contentDOM ?? null;
+  };
   syncEditorFocus();
 
   return (
@@ -361,35 +423,90 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
         label="Text style"
         finalFocus={editorFocus}
         onOpenChange={syncEditorFocus}
-        trigger={<MenuTrigger render={<IconButton icon={CaseSensitive} label="Text style"
-          disabled={blockControlsDisabled} onMouseDown={keepFocus} />} />}
+        trigger={
+          <MenuTrigger
+            render={
+              <IconButton
+                icon={CaseSensitive}
+                label="Text style"
+                disabled={blockControlsDisabled}
+                onMouseDown={keepFocus}
+              />
+            }
+          />
+        }
       >
         <MenuRadioGroup value={menuStyles.includes(active.block) ? active.block : 'body'}>
           {menuStyles.map((style) => (
-            <MenuRadioItem key={style} value={style} className="menu-item notes-style-item" data-style={style}
-              closeOnClick onClick={() => run(setBlockStyle(style))}>
-              <span className="menu-check"><MenuRadioIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></MenuRadioIndicator></span>
+            <MenuRadioItem
+              key={style}
+              value={style}
+              className="menu-item notes-style-item"
+              data-style={style}
+              closeOnClick
+              onClick={() => run(setBlockStyle(style))}
+            >
+              <span className="menu-check">
+                <MenuRadioIndicator>
+                  <Check size={14} strokeWidth={1.75} aria-hidden="true" />
+                </MenuRadioIndicator>
+              </span>
               {blockStyles[style].label}
             </MenuRadioItem>
           ))}
         </MenuRadioGroup>
         <MenuSeparator className="menu-separator" />
-        <MenuCheckboxItem checked={active.strike} className="menu-item notes-style-item" data-style="strike"
-          closeOnClick onClick={() => run(formatSelection('strike'))}>
-          <span className="menu-check"><MenuCheckboxIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></MenuCheckboxIndicator></span>
+        <MenuCheckboxItem
+          checked={active.strike}
+          className="menu-item notes-style-item"
+          data-style="strike"
+          closeOnClick
+          onClick={() => run(formatSelection('strike'))}
+        >
+          <span className="menu-check">
+            <MenuCheckboxIndicator>
+              <Check size={14} strokeWidth={1.75} aria-hidden="true" />
+            </MenuCheckboxIndicator>
+          </span>
           <s>Strikethrough</s>
         </MenuCheckboxItem>
       </Menu>
       <span role="separator" aria-orientation="vertical" className="notes-format-separator" />
       <div role="group" aria-label="Inline formatting" className="notes-format-group">
-        <IconButton icon={Bold} label="Bold" shortcut="mod+b" aria-pressed={inTableCell ? false : active.bold} disabled={disabled}
-          onMouseDown={keepFocus} onClick={() => runInline('bold')} />
-        <IconButton icon={Italic} label="Italic" shortcut="mod+i" aria-pressed={inTableCell ? false : active.italic} disabled={disabled}
-          onMouseDown={keepFocus} onClick={() => runInline('italic')} />
-        <IconButton icon={ListChecks} label="Checklist" shortcut="mod+shift+l" aria-pressed={inTableCell ? false : active.block === 'checklist'}
-          disabled={blockControlsDisabled} onMouseDown={keepFocus} onClick={() => run(setBlockStyle('checklist'))} />
-        <IconButton icon={Link2} label="Link" disabled={disabled}
-          onMouseDown={keepFocus} onClick={runLink} />
+        <IconButton
+          icon={Bold}
+          label="Bold"
+          shortcut="mod+b"
+          aria-pressed={inTableCell ? false : active.bold}
+          disabled={disabled}
+          onMouseDown={keepFocus}
+          onClick={() => runInline('bold')}
+        />
+        <IconButton
+          icon={Italic}
+          label="Italic"
+          shortcut="mod+i"
+          aria-pressed={inTableCell ? false : active.italic}
+          disabled={disabled}
+          onMouseDown={keepFocus}
+          onClick={() => runInline('italic')}
+        />
+        <IconButton
+          icon={ListChecks}
+          label="Checklist"
+          shortcut="mod+shift+l"
+          aria-pressed={inTableCell ? false : active.block === 'checklist'}
+          disabled={blockControlsDisabled}
+          onMouseDown={keepFocus}
+          onClick={() => run(setBlockStyle('checklist'))}
+        />
+        <IconButton
+          icon={Link2}
+          label="Link"
+          disabled={disabled}
+          onMouseDown={keepFocus}
+          onClick={runLink}
+        />
         <EmojiPickerPopover
           label="Insert emoji"
           side="bottom"
@@ -404,7 +521,8 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
           onOpenChange={(open) => {
             if (open) {
               skipEmojiFinalFocusRef.current = false;
-              emojiTableCellRef.current = captureActiveTableCellTarget(viewRef.current) ?? emojiTableCellRef.current;
+              emojiTableCellRef.current =
+                captureActiveTableCellTarget(viewRef.current) ?? emojiTableCellRef.current;
             } else {
               emojiTableCellRef.current = null;
             }
@@ -455,7 +573,8 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
               onOpenChange={(open) => {
                 if (open) {
                   skipInsertFinalFocusRef.current = false;
-                  capturedTableCellRef.current = captureActiveTableCellTarget(viewRef.current) ?? capturedTableCellRef.current;
+                  capturedTableCellRef.current =
+                    captureActiveTableCellTarget(viewRef.current) ?? capturedTableCellRef.current;
                 } else {
                   capturedTableCellRef.current = null;
                 }
@@ -471,10 +590,14 @@ export function FormatBar({ viewRef, active, disabled, surface = 'notes', extraI
                       disabled={disabled}
                       onMouseDown={(event) => {
                         keepFocus(event);
-                        capturedTableCellRef.current = captureActiveTableCellTarget(viewRef.current);
+                        capturedTableCellRef.current = captureActiveTableCellTarget(
+                          viewRef.current,
+                        );
                       }}
                       onKeyDown={() => {
-                        capturedTableCellRef.current = captureActiveTableCellTarget(viewRef.current);
+                        capturedTableCellRef.current = captureActiveTableCellTarget(
+                          viewRef.current,
+                        );
                       }}
                       data-testid="notes-format-insert-trigger"
                     />

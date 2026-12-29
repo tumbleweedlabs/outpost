@@ -1,1 +1,5 @@
-export { expandStyledClipboardRange, handleStyledClipboard, styledClipboard } from '@outpost/notes-editor-core';
+export {
+  expandStyledClipboardRange,
+  handleStyledClipboard,
+  styledClipboard,
+} from '@outpost/notes-editor-core';

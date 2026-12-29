@@ -29,11 +29,7 @@ function buildPickerOptions(
     });
   }
   const normalized = normalizeTag(query);
-  if (
-    normalized &&
-    !excluded.has(normalized) &&
-    !items.some((item) => item.path === normalized)
-  ) {
+  if (normalized && !excluded.has(normalized) && !items.some((item) => item.path === normalized)) {
     options.push({
       key: `create:${normalized}`,
       path: normalized,
@@ -107,7 +103,9 @@ export function TaskTagEditor({
   };
 
   const popupVisible = open && !disabled && options.length > 0;
-  const activeOption = popupVisible ? options[Math.min(activeIndex, options.length - 1)] : undefined;
+  const activeOption = popupVisible
+    ? options[Math.min(activeIndex, options.length - 1)]
+    : undefined;
 
   return (
     <div className="task-tag-editor" data-testid="task-dialog-tag-editor">
@@ -170,7 +168,11 @@ export function TaskTagEditor({
                   setActiveIndex((idx) => (idx - 1 + options.length) % options.length);
                   return;
                 }
-                if (event.key === 'Enter' && activeOption && (query.trim().length > 0 || userNavigated)) {
+                if (
+                  event.key === 'Enter' &&
+                  activeOption &&
+                  (query.trim().length > 0 || userNavigated)
+                ) {
                   event.preventDefault();
                   event.stopPropagation();
                   addTag(activeOption.path);
@@ -355,12 +357,12 @@ export function TaskTagActionDialog({
   };
 
   const title =
-    targets.length === 1
-      ? `Add tag to ${targets[0]!.ref}`
-      : `Tag ${targets.length} selected tasks`;
+    targets.length === 1 ? `Add tag to ${targets[0]!.ref}` : `Tag ${targets.length} selected tasks`;
 
   const popupVisible = open && options.length > 0;
-  const activeOption = popupVisible ? options[Math.min(activeIndex, options.length - 1)] : undefined;
+  const activeOption = popupVisible
+    ? options[Math.min(activeIndex, options.length - 1)]
+    : undefined;
 
   const isDirty = pending || addTags.length > 0 || removeTags.length > 0 || query.trim().length > 0;
 
@@ -530,12 +532,7 @@ export function TaskTagActionDialog({
         )}
 
         <div className="confirm-dialog-actions">
-          <button
-            type="button"
-            className="secondary-button"
-            disabled={pending}
-            onClick={onClose}
-          >
+          <button type="button" className="secondary-button" disabled={pending} onClick={onClose}>
             Cancel
           </button>
           <button

@@ -305,7 +305,9 @@ describe('searchEmojis and searchEmojiShortcodes', () => {
       { A: 'alpha_star', B: 'beta_star' },
     );
     expect(searchEmojis(equalRankDataset, 'spark').map((e) => e.hexcode)).toEqual(['A', 'B']);
-    expect(searchEmojis(equalRankDataset, 'spark', { recentHexcodes: ['B'] }).map((e) => e.hexcode)).toEqual(['B', 'A']);
+    expect(
+      searchEmojis(equalRankDataset, 'spark', { recentHexcodes: ['B'] }).map((e) => e.hexcode),
+    ).toEqual(['B', 'A']);
   });
 
   it('respects limit and returns empty results for empty or colon-only queries', () => {
@@ -487,8 +489,12 @@ describe('lazy emojibase-data loading and module boundaries', () => {
         metaKey: Boolean(init.metaKey),
         altKey: Boolean(init.altKey),
         isComposing: Boolean(init.isComposing),
-        preventDefault: () => { prevented = true; },
-        stopPropagation: () => { stopped = true; },
+        preventDefault: () => {
+          prevented = true;
+        },
+        stopPropagation: () => {
+          stopped = true;
+        },
       } as unknown as KeyboardEvent;
       const handled = bundle.handleKeydown(event, fakeView);
       return { handled, prevented, stopped };
@@ -529,9 +535,21 @@ describe('lazy emojibase-data loading and module boundaries', () => {
     expect(aria['aria-activedescendant']).toBe(emojiShortcodeOptionId(aria['aria-controls']!, 0));
 
     // 4. Modified keys (Shift+Tab, Mod+Enter) and IME composition do NOT accept or hijack.
-    expect(fireKeydown({ key: 'Tab', shiftKey: true })).toEqual({ handled: false, prevented: false, stopped: false });
-    expect(fireKeydown({ key: 'Enter', metaKey: true })).toEqual({ handled: false, prevented: false, stopped: false });
-    expect(fireKeydown({ key: 'Enter', isComposing: true })).toEqual({ handled: false, prevented: false, stopped: false });
+    expect(fireKeydown({ key: 'Tab', shiftKey: true })).toEqual({
+      handled: false,
+      prevented: false,
+      stopped: false,
+    });
+    expect(fireKeydown({ key: 'Enter', metaKey: true })).toEqual({
+      handled: false,
+      prevented: false,
+      stopped: false,
+    });
+    expect(fireKeydown({ key: 'Enter', isComposing: true })).toEqual({
+      handled: false,
+      prevented: false,
+      stopped: false,
+    });
     expect(state.doc.toString()).toBe('go :rocket:');
 
     // 5. Blur closes the menu WITHOUT permanently suppressing it when user continues typing.
@@ -563,7 +581,11 @@ describe('lazy emojibase-data loading and module boundaries', () => {
       userEvent: 'input.type',
     }).state;
     expect(activeTooltips(state)).toHaveLength(1);
-    expect(fireKeydown({ key: 'Escape' })).toEqual({ handled: true, prevented: true, stopped: true });
+    expect(fireKeydown({ key: 'Escape' })).toEqual({
+      handled: true,
+      prevented: true,
+      stopped: true,
+    });
     expect(activeTooltips(state)).toHaveLength(0);
     // Continuing to type on the dismissed trigger keeps it dismissed.
     state = state.update({

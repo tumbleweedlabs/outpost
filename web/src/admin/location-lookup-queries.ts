@@ -11,7 +11,8 @@ export type LocationLookupTestRequest = components['schemas']['LocationLookupTes
 export type LocationLookupTestResult = components['schemas']['LocationLookupTestResult'];
 
 export const adminLocationLookupEndpoint = '/api/v1/admin/settings/location-lookup' as const;
-export const adminLocationLookupTestEndpoint = '/api/v1/admin/settings/location-lookup/test' as const;
+export const adminLocationLookupTestEndpoint =
+  '/api/v1/admin/settings/location-lookup/test' as const;
 
 export const LOCATION_LOOKUP_PROVIDERS: readonly {
   value: LocationLookupProvider;
@@ -44,7 +45,9 @@ export interface LocationLookupValidationError {
   message: string;
 }
 
-export function createLocationLookupDraft(settings: LocationLookupSettingsView): LocationLookupDraft {
+export function createLocationLookupDraft(
+  settings: LocationLookupSettingsView,
+): LocationLookupDraft {
   return {
     enabled: settings.enabled,
     provider: settings.provider,
@@ -70,7 +73,9 @@ export function isLocationFieldLocked(
   field: LocationLookupFieldName,
 ): boolean {
   const meta = settings.sources[field];
-  return Boolean(meta?.locked || meta?.managed_by_config || settings.managed_fields?.includes(field));
+  return Boolean(
+    meta?.locked || meta?.managed_by_config || settings.managed_fields?.includes(field),
+  );
 }
 
 /**
@@ -81,8 +86,8 @@ export function isLocationFieldLocked(
  */
 export function isLocationAPIKeyManaged(settings: LocationLookupSettingsView): boolean {
   return (
-    isLocationFieldLocked(settings, 'api_key')
-    || (isLocationFieldLocked(settings, 'provider') && providerRequiresAPIKey(settings.provider))
+    isLocationFieldLocked(settings, 'api_key') ||
+    (isLocationFieldLocked(settings, 'provider') && providerRequiresAPIKey(settings.provider))
   );
 }
 
@@ -90,7 +95,11 @@ export function hasSavedKeyForDraftProvider(
   settings: LocationLookupSettingsView,
   draft: LocationLookupDraft,
 ): boolean {
-  return settings.api_key_set && settings.provider === draft.provider && providerRequiresAPIKey(draft.provider);
+  return (
+    settings.api_key_set &&
+    settings.provider === draft.provider &&
+    providerRequiresAPIKey(draft.provider)
+  );
 }
 
 export function isSwitchingKeyProviderWithSavedKey(
@@ -98,10 +107,10 @@ export function isSwitchingKeyProviderWithSavedKey(
   draft: LocationLookupDraft,
 ): boolean {
   return (
-    settings.api_key_set
-    && providerRequiresAPIKey(settings.provider)
-    && providerRequiresAPIKey(draft.provider)
-    && settings.provider !== draft.provider
+    settings.api_key_set &&
+    providerRequiresAPIKey(settings.provider) &&
+    providerRequiresAPIKey(draft.provider) &&
+    settings.provider !== draft.provider
   );
 }
 
@@ -114,10 +123,10 @@ export function savedKeyRemovalProviderOnSwitch(
   draft: LocationLookupDraft,
 ): LocationLookupProvider | null {
   if (
-    settings.api_key_set
-    && providerRequiresAPIKey(settings.provider)
-    && !providerRequiresAPIKey(draft.provider)
-    && !isLocationFieldLocked(settings, 'api_key')
+    settings.api_key_set &&
+    providerRequiresAPIKey(settings.provider) &&
+    !providerRequiresAPIKey(draft.provider) &&
+    !isLocationFieldLocked(settings, 'api_key')
   ) {
     return settings.provider;
   }
@@ -128,19 +137,21 @@ export function hasLocationLookupChanges(
   settings: LocationLookupSettingsView,
   draft: LocationLookupDraft,
 ): boolean {
-  if (!isLocationFieldLocked(settings, 'enabled') && draft.enabled !== settings.enabled) return true;
-  if (!isLocationFieldLocked(settings, 'provider') && draft.provider !== settings.provider) return true;
+  if (!isLocationFieldLocked(settings, 'enabled') && draft.enabled !== settings.enabled)
+    return true;
+  if (!isLocationFieldLocked(settings, 'provider') && draft.provider !== settings.provider)
+    return true;
   if (
-    draft.provider === 'photon_self_hosted'
-    && !isLocationFieldLocked(settings, 'self_hosted_url')
-    && draft.selfHostedURL.trim() !== settings.self_hosted_url.trim()
+    draft.provider === 'photon_self_hosted' &&
+    !isLocationFieldLocked(settings, 'self_hosted_url') &&
+    draft.selfHostedURL.trim() !== settings.self_hosted_url.trim()
   ) {
     return true;
   }
   if (
-    providerRequiresAPIKey(draft.provider)
-    && !isLocationAPIKeyManaged(settings)
-    && (draft.apiKey.trim() !== '' || draft.clearAPIKey)
+    providerRequiresAPIKey(draft.provider) &&
+    !isLocationAPIKeyManaged(settings) &&
+    (draft.apiKey.trim() !== '' || draft.clearAPIKey)
   ) {
     return true;
   }
@@ -152,7 +163,8 @@ export function validateLocationLookupField(
   draft: LocationLookupDraft,
 ): LocationLookupValidationError | null {
   const hasEffectiveKey =
-    draft.apiKey.trim() !== '' || (hasSavedKeyForDraftProvider(settings, draft) && !draft.clearAPIKey);
+    draft.apiKey.trim() !== '' ||
+    (hasSavedKeyForDraftProvider(settings, draft) && !draft.clearAPIKey);
 
   if (draft.enabled) {
     if (draft.provider === 'photon_self_hosted' && !draft.selfHostedURL.trim()) {
@@ -185,7 +197,8 @@ export function validateLocationLookupField(
     if (isLocationAPIKeyManaged(settings)) {
       return {
         field: 'provider',
-        message: 'Cannot switch between Google Places and Mapbox while the API key is managed by config.',
+        message:
+          'Cannot switch between Google Places and Mapbox while the API key is managed by config.',
       };
     }
     if (draft.apiKey.trim() === '' && !draft.clearAPIKey) {
@@ -225,13 +238,17 @@ export function getLocationLookupTestDisabledReason(
   }
   if (providerRequiresAPIKey(draft.provider)) {
     const hasUsableKey =
-      draft.apiKey.trim() !== '' || (hasSavedKeyForDraftProvider(settings, draft) && !draft.clearAPIKey);
+      draft.apiKey.trim() !== '' ||
+      (hasSavedKeyForDraftProvider(settings, draft) && !draft.clearAPIKey);
     if (!hasUsableKey) {
       if (isLocationAPIKeyManaged(settings)) {
         if (isSwitchingKeyProviderWithSavedKey(settings, draft)) {
           return 'API key is managed by config for another provider. Update your server config file or environment variables before testing.';
         }
-        if (isLocationFieldLocked(settings, 'provider') && !isLocationFieldLocked(settings, 'api_key')) {
+        if (
+          isLocationFieldLocked(settings, 'provider') &&
+          !isLocationFieldLocked(settings, 'api_key')
+        ) {
           return 'Provider is managed by config, so the API key must also be set via OUTPOST_LOCATION_LOOKUP_API_KEY or outpost.toml before testing.';
         }
         return 'API key is managed by config and not set. Configure OUTPOST_LOCATION_LOOKUP_API_KEY or outpost.toml before testing.';
@@ -256,9 +273,9 @@ export function buildLocationLookupPatch(
     patch.provider = draft.provider;
   }
   if (
-    draft.provider === 'photon_self_hosted'
-    && !isLocationFieldLocked(settings, 'self_hosted_url')
-    && draft.selfHostedURL.trim() !== settings.self_hosted_url.trim()
+    draft.provider === 'photon_self_hosted' &&
+    !isLocationFieldLocked(settings, 'self_hosted_url') &&
+    draft.selfHostedURL.trim() !== settings.self_hosted_url.trim()
   ) {
     patch.self_hosted_url = draft.selfHostedURL.trim();
   }
@@ -301,7 +318,8 @@ export function useAdminLocationLookup(userID: string, enabled = true) {
   return useQuery({
     queryKey: adminLocationLookupKey(userID),
     enabled: enabled && Boolean(userID),
-    queryFn: async ({ signal }) => requireData(await apiClient.GET(adminLocationLookupEndpoint, { signal })),
+    queryFn: async ({ signal }) =>
+      requireData(await apiClient.GET(adminLocationLookupEndpoint, { signal })),
   });
 }
 
@@ -321,8 +339,8 @@ export async function saveLocationLookupWithStepUp({
   sendPatch?: (body: LocationLookupPatch) => Promise<LocationLookupSettingsView>;
 }): Promise<LocationLookupSettingsView | undefined> {
   const executePatch =
-    sendPatch
-    ?? (async (body: LocationLookupPatch) =>
+    sendPatch ??
+    (async (body: LocationLookupPatch) =>
       requireData(await apiClient.PATCH(adminLocationLookupEndpoint, { body })));
 
   let saved: LocationLookupSettingsView | undefined;
@@ -353,8 +371,8 @@ export async function runLocationLookupTestWithStepUp({
   sendTest?: (body: LocationLookupTestRequest) => Promise<LocationLookupTestResult>;
 }): Promise<LocationLookupTestResult | undefined> {
   const executeTest =
-    sendTest
-    ?? (async (body: LocationLookupTestRequest) =>
+    sendTest ??
+    (async (body: LocationLookupTestRequest) =>
       requireData(await apiClient.POST(adminLocationLookupTestEndpoint, { body })));
 
   let result: LocationLookupTestResult | undefined;
@@ -458,8 +476,8 @@ export function createLocationLookupController(
           testResult: null,
         });
       } else if (
-        nextSettings !== state.settings
-        || nextExternalLookupsEnabled !== state.externalLookupsEnabled
+        nextSettings !== state.settings ||
+        nextExternalLookupsEnabled !== state.externalLookupsEnabled
       ) {
         updateState({
           settings: nextSettings,
@@ -553,7 +571,10 @@ export function createLocationLookupController(
           updateState({
             draft: { ...state.draft, enabled: previousEnabled },
             savePending: false,
-            saveError: cause instanceof Error ? cause : new Error('Could not update outside location lookup.'),
+            saveError:
+              cause instanceof Error
+                ? cause
+                : new Error('Could not update outside location lookup.'),
           });
         }
         return;
@@ -616,7 +637,8 @@ export function createLocationLookupController(
         updateState({
           draft: { ...state.draft, enabled: previousEnabled },
           savePending: false,
-          saveError: cause instanceof Error ? cause : new Error('Could not enable outside location lookup.'),
+          saveError:
+            cause instanceof Error ? cause : new Error('Could not enable outside location lookup.'),
         });
       }
     },
@@ -667,7 +689,10 @@ export function createLocationLookupController(
       } catch (cause) {
         updateState({
           savePending: false,
-          saveError: cause instanceof Error ? cause : new Error('Could not save outside location lookup settings.'),
+          saveError:
+            cause instanceof Error
+              ? cause
+              : new Error('Could not save outside location lookup settings.'),
         });
       }
     },

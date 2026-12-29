@@ -249,10 +249,7 @@ const DEADLINE_WEEKDAY_RE = new RegExp(
   `\\b${DEADLINE_CUE}\\s+${OPTIONAL_TOD}${WEEKDAY_PATTERN}`,
   'iu',
 );
-const DEADLINE_TOMORROW_RE = new RegExp(
-  `\\b${DEADLINE_CUE}\\s+${OPTIONAL_TOD}tomorrow\\b`,
-  'iu',
-);
+const DEADLINE_TOMORROW_RE = new RegExp(`\\b${DEADLINE_CUE}\\s+${OPTIONAL_TOD}tomorrow\\b`, 'iu');
 const DEADLINE_EOW_RE = new RegExp(
   `\\b${DEADLINE_CUE}\\s+(?:the\\s+)?(?:end\\s+of\\s+(?:the\\s+)?week|eow)\\b`,
   'iu',
@@ -275,7 +272,12 @@ const EXPLICIT_REPLY_ASK_PATTERNS: readonly RegExp[] = [
   /\b(?:need|would\s+appreciate|appreciate)\s+your\s+(?:feedback|reply|response|confirmation|approval|input|sign-?off)\b/iu,
 ];
 
-function findMeetingSuggestion(text: string, today: YMD, now: Date, zone: string): FollowUpSuggestion | null {
+function findMeetingSuggestion(
+  text: string,
+  today: YMD,
+  now: Date,
+  zone: string,
+): FollowUpSuggestion | null {
   const tryDate = (ymd: YMD | null, matchedText: string): FollowUpSuggestion | null => {
     if (!ymd) return null;
     const remindAt = zonedInstant(ymd.year, ymd.month, ymd.day, DEFAULT_SUGGEST_HOUR, 0, zone);
@@ -322,7 +324,12 @@ function findMeetingSuggestion(text: string, today: YMD, now: Date, zone: string
   return null;
 }
 
-function findDeadlineSuggestion(text: string, today: YMD, now: Date, zone: string): FollowUpSuggestion | null {
+function findDeadlineSuggestion(
+  text: string,
+  today: YMD,
+  now: Date,
+  zone: string,
+): FollowUpSuggestion | null {
   const tryDeadline = (ymd: YMD | null, matchedText: string): FollowUpSuggestion | null => {
     if (!ymd) return null;
     const remindAt = nextBusinessDay9AM(ymd, zone);
@@ -377,7 +384,12 @@ function findDeadlineSuggestion(text: string, today: YMD, now: Date, zone: strin
   return null;
 }
 
-function findReplyAskSuggestion(text: string, today: YMD, now: Date, zone: string): FollowUpSuggestion | null {
+function findReplyAskSuggestion(
+  text: string,
+  today: YMD,
+  now: Date,
+  zone: string,
+): FollowUpSuggestion | null {
   for (const pattern of EXPLICIT_REPLY_ASK_PATTERNS) {
     const match = pattern.exec(text);
     if (match) {

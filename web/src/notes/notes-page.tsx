@@ -1,7 +1,26 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useRouter } from '@tanstack/react-router';
-import { BookOpen, ChevronDown, ChevronLeft, FolderInput, LayoutTemplate, Pin, SquarePen, Trash2, X } from 'lucide-react';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  BookOpen,
+  ChevronDown,
+  ChevronLeft,
+  FolderInput,
+  LayoutTemplate,
+  Pin,
+  SquarePen,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
 import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { preferencesQuery, useCapabilities } from '../api/queries';
@@ -29,7 +48,11 @@ import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
 import { useIsPhone } from '../lib/phone';
 import { useAppActivityContext, useAppActivitySlotLifecycle } from '../shell/app-activity-context';
-import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
+import {
+  registerCreateHandlers,
+  useCreateRegistry,
+  type CreateActionSeed,
+} from '../shell/create-actions';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { useShellState } from '../shell/state';
@@ -38,9 +61,17 @@ import { configuredShortcuts, shortcutBinding } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { useAddToTasksController } from '../tasks/add-to-tasks';
 import {
-  createNoteRequest, getNoteRequest, isNotesListQueryEnabled, orderNotesForView,
-  serverSupportsNotesRecentView, toMarkdownFilename, useNoteFolderStatus, useNotesList,
-  type ListedNote, type NoteDocument, type NoteFolder,
+  createNoteRequest,
+  getNoteRequest,
+  isNotesListQueryEnabled,
+  orderNotesForView,
+  serverSupportsNotesRecentView,
+  toMarkdownFilename,
+  useNoteFolderStatus,
+  useNotesList,
+  type ListedNote,
+  type NoteDocument,
+  type NoteFolder,
 } from './api';
 import {
   executeOptimisticNoteFolderRename,
@@ -51,7 +82,13 @@ import {
 import { canShareNote, noteToShareableItem, type NoteMenuActions } from './note-actions';
 import { NotesFolderPane } from './folder-pane';
 import { RecentlyDeletedList } from './recently-deleted';
-import { moveFolderWithUndo, moveNotesWithUndo, NoteMoveDialog, type MovableFolder, type MovableNote } from './move-dialog';
+import {
+  moveFolderWithUndo,
+  moveNotesWithUndo,
+  NoteMoveDialog,
+  type MovableFolder,
+  type MovableNote,
+} from './move-dialog';
 import { NoteRows, type FolderNavigation, type NotesView } from './navigation';
 import {
   resolveNeighborNoteID,
@@ -60,11 +97,22 @@ import {
 } from './notes-virtual-items';
 import { NoteEditorPane, type NoteEditorHandle } from './note-editor-pane';
 import { NotesViewMenu, useNotesPreferences } from './preferences';
-import { discardIfBlank, noteToResume, readLastNote, rememberLastNote, validateWarmNote } from './resume';
+import {
+  discardIfBlank,
+  noteToResume,
+  readLastNote,
+  rememberLastNote,
+  validateWarmNote,
+} from './resume';
 import { sharedNoteSessionRegistry } from './use-note-session';
 import { NotesScratchpadPane } from './scratchpad-pane';
 import { TagBrowser } from './tag-browser';
-import { isNoteSearchActive, NoteSearchResultList, type NoteSearchHit, type NoteSearchParams } from './search';
+import {
+  isNoteSearchActive,
+  NoteSearchResultList,
+  type NoteSearchHit,
+  type NoteSearchParams,
+} from './search';
 import { resolveSearchHitPinned } from './notes-swipe';
 import { isVirtualInView, toggleNoteSearchTag } from './search-query';
 import { NoteTemplateDialog } from './templates';
@@ -151,20 +199,25 @@ export function NotesPage({
   const activity = useAppActivityContext();
   const registerSlotResource = useAppActivitySlotLifecycle();
   const routeNoteID = noteId ?? activity?.params.noteId;
-  const openingLine = openingLineProp ?? (typeof activity?.search.line === 'number' ? activity.search.line : undefined);
+  const openingLine =
+    openingLineProp ??
+    (typeof activity?.search.line === 'number' ? activity.search.line : undefined);
   const { narrow: workspaceNarrow, ready: narrowReady } = useWorkspaceMainNarrow();
   const phone = useIsPhone();
   const narrow = phone || workspaceNarrow;
   const arrivedBare = !routeNoteID && Object.values(search).every((value) => value === undefined);
-  const [warmResume, setWarmResume] = useState<{ note: string; in?: string } | undefined>(() => (
-    arrivedBare && !narrow ? peekWarmResume(userID) : undefined
-  ));
-  const [warmValidation, setWarmValidation] = useState<{ note: string; seq: number } | null>(() => (
-    warmResume ? { note: warmResume.note, seq: 1 } : null
-  ));
+  const [warmResume, setWarmResume] = useState<{ note: string; in?: string } | undefined>(() =>
+    arrivedBare && !narrow ? peekWarmResume(userID) : undefined,
+  );
+  const [warmValidation, setWarmValidation] = useState<{ note: string; seq: number } | null>(() =>
+    warmResume ? { note: warmResume.note, seq: 1 } : null,
+  );
   const [coldResumeSeq, setColdResumeSeq] = useState(0);
   // Recently deleted never shows a note beside it, even from a link that names one.
-  const noteID = search.in === 'deleted' ? undefined : routeNoteID ?? (arrivedBare && !narrow ? warmResume?.note : undefined);
+  const noteID =
+    search.in === 'deleted'
+      ? undefined
+      : (routeNoteID ?? (arrivedBare && !narrow ? warmResume?.note : undefined));
   const navigate = useNavigate();
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -180,7 +233,13 @@ export function NotesPage({
   const [movingFolder, setMovingFolder] = useState<MovableFolder>();
   const [renamingFolder, setRenamingFolder] = useState<NoteFolder>();
   const [sharing, setSharing] = useState<ShareableItem>();
-  type TrashableNote = { id: string; title: string; parent_id?: string | null; pinned?: boolean; path?: string };
+  type TrashableNote = {
+    id: string;
+    title: string;
+    parent_id?: string | null;
+    pinned?: boolean;
+    path?: string;
+  };
   type PendingNotesTrashWarning = {
     notes: readonly TrashableNote[];
     fromList: boolean;
@@ -218,9 +277,17 @@ export function NotesPage({
   const prefs = useNotesPreferences(userID);
   const folders = foldersQuery.data?.items ?? [];
   const formerFolders = foldersQuery.data?.former_folders ?? [];
-  const counts = useMemo(() => new Map((foldersQuery.data?.note_counts ?? []).map((count) => [count.folder_id, count.count])),
-    [foldersQuery.data?.note_counts]);
-  const totalCount = useMemo(() => [...counts.values()].reduce((sum, count) => sum + count, 0), [counts]);
+  const counts = useMemo(
+    () =>
+      new Map(
+        (foldersQuery.data?.note_counts ?? []).map((count) => [count.folder_id, count.count]),
+      ),
+    [foldersQuery.data?.note_counts],
+  );
+  const totalCount = useMemo(
+    () => [...counts.values()].reduce((sum, count) => sum + count, 0),
+    [counts],
+  );
   const pinnedCount = foldersQuery.data?.pinned_count ?? 0;
   const root = folders[0];
 
@@ -231,20 +298,33 @@ export function NotesPage({
   const deletedView = search.in === 'deleted';
   const recentView = search.in === 'recent';
   const pinnedView = search.in === 'pinned';
-  const selectedID = isVirtualInView(search.in) ? undefined : search.in ?? openedParent ?? root?.id;
+  const selectedID = isVirtualInView(search.in)
+    ? undefined
+    : (search.in ?? openedParent ?? root?.id);
   const selectedRoot = folders.find((folder) => folder.id === selectedID);
-  const selectedListing = useListing(userID, selectedID, true, undefined, Boolean(selectedID) && !selectedRoot);
+  const selectedListing = useListing(
+    userID,
+    selectedID,
+    true,
+    undefined,
+    Boolean(selectedID) && !selectedRoot,
+  );
   const crumbs = useMemo(
     () => selectedListing.data?.pages[0]?.breadcrumbs ?? [],
     [selectedListing.data?.pages],
   );
   // A stale link can name a folder that has since left the Notes tree; offer no New folder or New note there.
-  const insideNotes = Boolean(selectedRoot) || crumbs.some((crumb) => folders.some((folder) => folder.id === crumb.id));
-  const selectedFolder: NoteFolder | undefined = selectedID === undefined ? undefined : selectedRoot ?? {
-    id: selectedID,
-    name: crumbs.at(-1)?.name ?? '',
-    path: crumbs.map((crumb) => crumb.name).join('/'),
-  };
+  const insideNotes =
+    Boolean(selectedRoot) ||
+    crumbs.some((crumb) => folders.some((folder) => folder.id === crumb.id));
+  const selectedFolder: NoteFolder | undefined =
+    selectedID === undefined
+      ? undefined
+      : (selectedRoot ?? {
+          id: selectedID,
+          name: crumbs.at(-1)?.name ?? '',
+          path: crumbs.map((crumb) => crumb.name).join('/'),
+        });
   const ancestors = useMemo(() => new Set(crumbs.slice(0, -1).map((crumb) => crumb.id)), [crumbs]);
   const view: NotesView = selectedFolder
     ? { kind: 'folder', folder: selectedFolder }
@@ -253,14 +333,28 @@ export function NotesPage({
       : pinnedView
         ? { kind: 'pinned' }
         : { kind: 'all' };
-  const linkIn = selectedFolder ? selectedFolder.id : recentView ? 'recent' : pinnedView ? 'pinned' : 'all';
-  const createParent = deletedView ? undefined : selectedFolder ? (insideNotes ? selectedFolder : undefined) : root;
+  const linkIn = selectedFolder
+    ? selectedFolder.id
+    : recentView
+      ? 'recent'
+      : pinnedView
+        ? 'pinned'
+        : 'all';
+  const createParent = deletedView
+    ? undefined
+    : selectedFolder
+      ? insideNotes
+        ? selectedFolder
+        : undefined
+      : root;
   // New folder stays in the folders pane while Recently deleted shows, and makes a top-level folder.
   const folderParent = deletedView ? root : createParent;
 
   const { data: userPreferences } = useQuery(preferencesQuery(userID));
-  const noteShortcuts = useMemo(() => configuredShortcuts(userPreferences?.shortcuts)
-    .filter(({ scope }) => scope === 'Notes'), [userPreferences?.shortcuts]);
+  const noteShortcuts = useMemo(
+    () => configuredShortcuts(userPreferences?.shortcuts).filter(({ scope }) => scope === 'Notes'),
+    [userPreferences?.shortcuts],
+  );
 
   const indexing = isIndexing(foldersQuery.error);
   const searching = isNoteSearchActive(search);
@@ -281,8 +375,15 @@ export function NotesPage({
     pinned: view.kind === 'pinned',
     serverRecent: serverSupportsRecent,
   });
-  const rawNotes = useMemo(() => notesQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [], [notesQuery.data]);
-  const { ordered: orderedNotes, pinned: pinnedNotes, others: otherNotes } = useMemo(
+  const rawNotes = useMemo(
+    () => notesQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [],
+    [notesQuery.data],
+  );
+  const {
+    ordered: orderedNotes,
+    pinned: pinnedNotes,
+    others: otherNotes,
+  } = useMemo(
     () => orderNotesForView(rawNotes, view.kind, serverSupportsRecent),
     [rawNotes, view.kind, serverSupportsRecent],
   );
@@ -305,7 +406,12 @@ export function NotesPage({
     void fetchNextPinnedPage();
   }, [fetchNextPinnedPage, pinnedHasNextPage, pinnedIsFetchingNextPage, searching]);
   const pinnedSearchIDs = useMemo(
-    () => new Set(pinnedSearchQuery.data?.pages.flatMap((page) => (page.items ?? []).map((note) => note.id)) ?? []),
+    () =>
+      new Set(
+        pinnedSearchQuery.data?.pages.flatMap((page) =>
+          (page.items ?? []).map((note) => note.id),
+        ) ?? [],
+      ),
     [pinnedSearchQuery.data],
   );
   const pinnedSearchReady =
@@ -346,9 +452,11 @@ export function NotesPage({
   // Searching leaves the open note and the folders where they are.
   function updateSearch(next: NoteSearchParams, replace = false) {
     void navigate({
-      to: noteID ? '/notes/$noteId' : '/notes', params: noteID ? { noteId: noteID } : undefined,
+      to: noteID ? '/notes/$noteId' : '/notes',
+      params: noteID ? { noteId: noteID } : undefined,
       // A search or tag leaves Recently deleted for the notes it finds.
-      search: { ...next, in: search.in === 'deleted' ? undefined : search.in }, replace,
+      search: { ...next, in: search.in === 'deleted' ? undefined : search.in },
+      replace,
     });
   }
 
@@ -390,15 +498,22 @@ export function NotesPage({
       return;
     }
     void navigate({
-      to: noteID ? '/notes/$noteId' : '/notes', params: noteID ? { noteId: noteID } : undefined,
+      to: noteID ? '/notes/$noteId' : '/notes',
+      params: noteID ? { noteId: noteID } : undefined,
       // A search scoped to "This folder" follows the newly chosen folder.
-      search: { ...search, view: undefined, in: next, folder: search.folder && !isVirtualInView(next) ? next ?? root?.id : undefined },
+      search: {
+        ...search,
+        view: undefined,
+        in: next,
+        folder: search.folder && !isVirtualInView(next) ? (next ?? root?.id) : undefined,
+      },
     });
   }
 
   // A link that opens a note inside Recently deleted shows the list alone.
   useEffect(() => {
-    if (deletedView && routeNoteID) void navigate({ to: '/notes', search: { in: 'deleted' }, replace: true });
+    if (deletedView && routeNoteID)
+      void navigate({ to: '/notes', search: { in: 'deleted' }, replace: true });
   }, [deletedView, routeNoteID, navigate]);
 
   // The phone's screens are history entries, so the back buttons, the
@@ -422,10 +537,13 @@ export function NotesPage({
   // When Notes hides under `<Activity mode="hidden">` and later returns via
   // `lastUrlByApp`, the immediately preceding browser history entry is the
   // other App rather than the Notes list or folders screen.
-  useEffect(() => () => {
-    fromList.current = false;
-    fromFolders.current = false;
-  }, []);
+  useEffect(
+    () => () => {
+      fromList.current = false;
+      fromFolders.current = false;
+    },
+    [],
+  );
   function openScratchpad() {
     setPickerOpen(false);
     if (foldersScreen) fromFolders.current = true;
@@ -441,7 +559,13 @@ export function NotesPage({
   }
   // On a phone the page itself scrolls. The list keeps its place while a note
   // or the folders are on screen, and those open at the top.
-  const phoneScreen = !phone ? undefined : noteID || scratchpadView ? 'note' : foldersScreen ? 'folders' : 'list';
+  const phoneScreen = !phone
+    ? undefined
+    : noteID || scratchpadView
+      ? 'note'
+      : foldersScreen
+        ? 'folders'
+        : 'list';
   const listScrollY = useRef(0);
   const shownScreen = useRef(phoneScreen);
   useEffect(() => {
@@ -485,7 +609,14 @@ export function NotesPage({
   // an explicit title (via `create:note <title>`) are kept even if empty.
   const fresh = useRef<{ id: string; name: string; seen: boolean }[]>([]);
   const createNote = useMutation({
-    mutationFn: ({ parentID, title }: { parentID: string; title?: string; inFolderID?: string }) => {
+    mutationFn: ({
+      parentID,
+      title,
+    }: {
+      parentID: string;
+      title?: string;
+      inFolderID?: string;
+    }) => {
       const trimmed = title?.trim();
       return createNoteRequest({
         parentID,
@@ -555,28 +686,47 @@ export function NotesPage({
       }
     },
   };
-  useEffect(() => registerCreateHandlers({
-    'notes.newNote': (seed) => notesCreateRef.current.newNote(seed),
-    'notes.newFolder': (seed) => notesCreateRef.current.newFolder(seed),
-    'notes.fromTemplate': () => notesCreateRef.current.fromTemplate(),
-  }), []);
+  useEffect(
+    () =>
+      registerCreateHandlers({
+        'notes.newNote': (seed) => notesCreateRef.current.newNote(seed),
+        'notes.newFolder': (seed) => notesCreateRef.current.newFolder(seed),
+        'notes.fromTemplate': () => notesCreateRef.current.fromTemplate(),
+      }),
+    [],
+  );
 
   useLayoutEffect(() => {
     const initialLoading = foldersQuery.isPending || capabilitiesQuery.isPending;
     useCreateRegistry.getState().setPillarAvailability('notes', {
-      'notes.newNote': { disabled: !canWrite || (!initialLoading && !noteTargetParent) || createNote.isPending || indexing },
-      'notes.newFolder': { disabled: !canWrite || (!initialLoading && !folderTargetParent) || indexing },
+      'notes.newNote': {
+        disabled:
+          !canWrite || (!initialLoading && !noteTargetParent) || createNote.isPending || indexing,
+      },
+      'notes.newFolder': {
+        disabled: !canWrite || (!initialLoading && !folderTargetParent) || indexing,
+      },
       'notes.fromTemplate': {
         hidden: !prefs.templatesFolderID,
         disabled: !canWrite || (!initialLoading && !noteTargetParent) || indexing,
       },
     });
-  }, [canWrite, foldersQuery.isPending, capabilitiesQuery.isPending, noteTargetParent, folderTargetParent, createNote.isPending, indexing, prefs.templatesFolderID]);
+  }, [
+    canWrite,
+    foldersQuery.isPending,
+    capabilitiesQuery.isPending,
+    noteTargetParent,
+    folderTargetParent,
+    createNote.isPending,
+    indexing,
+    prefs.templatesFolderID,
+  ]);
   useEffect(() => () => useCreateRegistry.getState().clearPillarAvailability('notes'), []);
 
   const pendingCreate = useCreateRegistry((s) => s.pendingRequest);
   useEffect(() => {
-    if (!pendingCreate || !foldersQuery.isSuccess || capabilitiesQuery.isPending || indexing) return;
+    if (!pendingCreate || !foldersQuery.isSuccess || capabilitiesQuery.isPending || indexing)
+      return;
     if (pendingCreate.action === 'notes.newNote') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       notesCreateRef.current.newNote(pendingCreate.seed);
@@ -587,84 +737,124 @@ export function NotesPage({
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       notesCreateRef.current.fromTemplate();
     }
-  }, [pendingCreate, foldersQuery.isSuccess, capabilitiesQuery.isPending, indexing, canWrite, noteTargetParent, folderTargetParent, prefs.templatesFolderID]);
+  }, [
+    pendingCreate,
+    foldersQuery.isSuccess,
+    capabilitiesQuery.isPending,
+    indexing,
+    canWrite,
+    noteTargetParent,
+    folderTargetParent,
+    prefs.templatesFolderID,
+  ]);
 
-  const dialogOpen = Boolean(moving) || Boolean(movingFolder) || Boolean(renamingFolder) || Boolean(templateParent) || Boolean(newFolderDialog) || Boolean(trashWarning);
+  const dialogOpen =
+    Boolean(moving) ||
+    Boolean(movingFolder) ||
+    Boolean(renamingFolder) ||
+    Boolean(templateParent) ||
+    Boolean(newFolderDialog) ||
+    Boolean(trashWarning);
 
-  useShortcuts((action) => {
-    if (action === 'notes.new' && canWrite && createParent && !createNote.isPending) {
-      createNote.mutate({ parentID: createParent.id });
-      return;
-    }
-    if (action === 'notes.trash') {
-      if (!canDelete || !root || deletedView || searching || foldersScreen || scratchpadView) return;
-      if (document.querySelector('[role="menu"]')) return;
-      const container = listNav.current;
-      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      if (!container || !active || !container.contains(active)) return;
-      const listRoot = container.querySelector<HTMLElement>('[data-testid="notes-list"]');
-      if (!listRoot || !listRoot.contains(active) || !active.matches('.notes-list-link')) return;
-      const rowID = active.closest<HTMLElement>('[data-note-id]')?.dataset.noteId;
-      if (!rowID) return;
-      if (selection.count >= 2 && selection.isSelected(rowID)) {
-        void removeNotes(selection.selectedItems, true);
+  useShortcuts(
+    (action) => {
+      if (action === 'notes.new' && canWrite && createParent && !createNote.isPending) {
+        createNote.mutate({ parentID: createParent.id });
         return;
       }
-      const note = orderedNotes.find((item) => item.id === rowID);
-      if (note) void removeNote(note, true);
-    }
-  }, dialogOpen, noteShortcuts);
-
-  useFixedKeys('Notes', (event, { opener }) => {
-    if (!root || deletedView || searching || foldersScreen || dialogOpen) return false;
-    const container = listNav.current;
-    if (!container) return false;
-
-    const openerRow = opener?.closest<HTMLElement>('[data-note-id]') ?? null;
-    const openerID = openerRow && container.contains(openerRow) ? openerRow.dataset.noteId : undefined;
-    const singleSelectedID = selection.count === 1 ? selection.selectedItems[0]?.id : undefined;
-    const listedNoteID = noteID && orderedNotes.some((item) => item.id === noteID) ? noteID : undefined;
-    const activeID = openerID ?? singleSelectedID ?? listedNoteID;
-
-    if (event.key.toLowerCase() === 'a' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
-      if (orderedNotes.length === 0) return false;
-      event.preventDefault();
-      selection.selectAll(true);
-      return 'restore-focus';
-    }
-
-    const step = { ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity }[event.key];
-    if (step !== undefined && !event.altKey && !event.ctrlKey && !event.metaKey) {
-      const nextID = resolveNextNoteID(orderedNotes, activeID, step);
-      if (!nextID) return false;
-      event.preventDefault();
-      noteListHandleRef.current?.scrollToNote(nextID, { focus: true, focusTarget: 'link', align: 'auto' });
-      if (event.shiftKey) {
-        if (!selection.anchor && activeID) selection.setSingle(activeID);
-        selection.select(nextID, 'range');
-      } else {
-        selection.setSingle(nextID);
+      if (action === 'notes.trash') {
+        if (!canDelete || !root || deletedView || searching || foldersScreen || scratchpadView)
+          return;
+        if (document.querySelector('[role="menu"]')) return;
+        const container = listNav.current;
+        const active =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (!container || !active || !container.contains(active)) return;
+        const listRoot = container.querySelector<HTMLElement>('[data-testid="notes-list"]');
+        if (!listRoot || !listRoot.contains(active) || !active.matches('.notes-list-link')) return;
+        const rowID = active.closest<HTMLElement>('[data-note-id]')?.dataset.noteId;
+        if (!rowID) return;
+        if (selection.count >= 2 && selection.isSelected(rowID)) {
+          void removeNotes(selection.selectedItems, true);
+          return;
+        }
+        const note = orderedNotes.find((item) => item.id === rowID);
+        if (note) void removeNote(note, true);
       }
-      return 'keep-focus';
-    }
+    },
+    dialogOpen,
+    noteShortcuts,
+  );
 
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+  useFixedKeys(
+    'Notes',
+    (event, { opener }) => {
+      if (!root || deletedView || searching || foldersScreen || dialogOpen) return false;
+      const container = listNav.current;
+      if (!container) return false;
 
-    if (event.key.toLowerCase() === 'x' && activeID) {
-      event.preventDefault();
-      selection.select(activeID, 'toggle');
-      return 'restore-focus';
-    }
+      const openerRow = opener?.closest<HTMLElement>('[data-note-id]') ?? null;
+      const openerID =
+        openerRow && container.contains(openerRow) ? openerRow.dataset.noteId : undefined;
+      const singleSelectedID = selection.count === 1 ? selection.selectedItems[0]?.id : undefined;
+      const listedNoteID =
+        noteID && orderedNotes.some((item) => item.id === noteID) ? noteID : undefined;
+      const activeID = openerID ?? singleSelectedID ?? listedNoteID;
 
-    if (event.key === 'Enter' && activeID) {
-      event.preventDefault();
-      selection.setSingle(activeID);
-      void navigate({ to: '/notes/$noteId', params: { noteId: activeID }, search: { in: linkIn } });
-      return 'restore-focus';
-    }
+      if (
+        event.key.toLowerCase() === 'a' &&
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey
+      ) {
+        if (orderedNotes.length === 0) return false;
+        event.preventDefault();
+        selection.selectAll(true);
+        return 'restore-focus';
+      }
 
-    return false;
-  }, Boolean(root) && !deletedView && !searching && !foldersScreen && !dialogOpen);
+      const step = { ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity }[event.key];
+      if (step !== undefined && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        const nextID = resolveNextNoteID(orderedNotes, activeID, step);
+        if (!nextID) return false;
+        event.preventDefault();
+        noteListHandleRef.current?.scrollToNote(nextID, {
+          focus: true,
+          focusTarget: 'link',
+          align: 'auto',
+        });
+        if (event.shiftKey) {
+          if (!selection.anchor && activeID) selection.setSingle(activeID);
+          selection.select(nextID, 'range');
+        } else {
+          selection.setSingle(nextID);
+        }
+        return 'keep-focus';
+      }
+
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+
+      if (event.key.toLowerCase() === 'x' && activeID) {
+        event.preventDefault();
+        selection.select(activeID, 'toggle');
+        return 'restore-focus';
+      }
+
+      if (event.key === 'Enter' && activeID) {
+        event.preventDefault();
+        selection.setSingle(activeID);
+        void navigate({
+          to: '/notes/$noteId',
+          params: { noteId: activeID },
+          search: { in: linkIn },
+        });
+        return 'restore-focus';
+      }
+
+      return false;
+    },
+    Boolean(root) && !deletedView && !searching && !foldersScreen && !dialogOpen,
+  );
 
   function nextPinnedFocusAfterUnpin(targetIDs: ReadonlySet<string>): string | undefined {
     if (view.kind !== 'pinned' || targetIDs.size === 0) return undefined;
@@ -672,7 +862,13 @@ export function NotesPage({
   }
 
   const pin = useMutation({
-    mutationFn: (note: Pick<ListedNote, 'id' | 'pinned'> & { title?: string; focusNext?: string; fullNote?: ListedNote }) => {
+    mutationFn: (
+      note: Pick<ListedNote, 'id' | 'pinned'> & {
+        title?: string;
+        focusNext?: string;
+        fullNote?: ListedNote;
+      },
+    ) => {
       if (note.focusNext) setRowFocus(note.focusNext);
       const full = listed(note.id) ?? note.fullNote;
       return executeOptimisticNotesPin(queryClient, userID, {
@@ -684,7 +880,15 @@ export function NotesPage({
   });
 
   const batchPin = useMutation({
-    mutationFn: ({ notes: targetNotes, pinned, focusNext }: { notes: readonly ListedNote[]; pinned: boolean; focusNext?: string }) => {
+    mutationFn: ({
+      notes: targetNotes,
+      pinned,
+      focusNext,
+    }: {
+      notes: readonly ListedNote[];
+      pinned: boolean;
+      focusNext?: string;
+    }) => {
       if (focusNext) setRowFocus(focusNext);
       return executeOptimisticNotesPin(queryClient, userID, {
         notes: targetNotes,
@@ -718,7 +922,10 @@ export function NotesPage({
         }
         return;
       }
-      const holdsOpenNote = Boolean(noteID) && openedNote?.id === noteID && Boolean(openedNote?.path.startsWith(task.source.path + '/'));
+      const holdsOpenNote =
+        Boolean(noteID) &&
+        openedNote?.id === noteID &&
+        Boolean(openedNote?.path.startsWith(task.source.path + '/'));
       if (holdsOpenNote && editor.current && !(await editor.current.flush())) {
         throw new Error('Finish saving the note before moving its folder.');
       }
@@ -734,14 +941,22 @@ export function NotesPage({
     },
   });
 
-  const dropBlank = useCallback((made: { id: string; name: string }) => {
-    void discardIfBlank(made).then((removed) => {
-      if (removed) void Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['notes', userID] }),
-        queryClient.invalidateQueries({ queryKey: ['drive', userID] }),
-      ]);
-    }).catch(() => { /* It stays as an empty note; nothing is lost. */ });
-  }, [queryClient, userID]);
+  const dropBlank = useCallback(
+    (made: { id: string; name: string }) => {
+      void discardIfBlank(made)
+        .then((removed) => {
+          if (removed)
+            void Promise.all([
+              queryClient.invalidateQueries({ queryKey: ['notes', userID] }),
+              queryClient.invalidateQueries({ queryKey: ['drive', userID] }),
+            ]);
+        })
+        .catch(() => {
+          /* It stays as an empty note; nothing is lost. */
+        });
+    },
+    [queryClient, userID],
+  );
   useEffect(() => {
     const left = fresh.current.filter((made) => made.seen && made.id !== noteID);
     fresh.current = fresh.current.filter((made) => !left.includes(made));
@@ -816,7 +1031,12 @@ export function NotesPage({
   useLayoutEffect(() => {
     if (suspendedRef.current) {
       suspendedRef.current = false;
-      const { arrivedBare: isBare, narrow: fallbackNarrow, userID: currentUserID, navigate: currentNavigate } = resumeContextRef.current;
+      const {
+        arrivedBare: isBare,
+        narrow: fallbackNarrow,
+        userID: currentUserID,
+        navigate: currentNavigate,
+      } = resumeContextRef.current;
       const mainWidth = readWorkspaceMainWidth();
       const isNarrow = mainWidth !== null ? mainWidth < NARROW_MAIN_WIDTH : fallbackNarrow;
       if (isBare && !isNarrow) {
@@ -825,7 +1045,12 @@ export function NotesPage({
           resumed.current = true;
           setWarmResume(nextWarm);
           setWarmValidation((previous) => ({ note: nextWarm.note, seq: (previous?.seq ?? 0) + 1 }));
-          void currentNavigate({ to: '/notes/$noteId', params: { noteId: nextWarm.note }, search: { in: nextWarm.in }, replace: true });
+          void currentNavigate({
+            to: '/notes/$noteId',
+            params: { noteId: nextWarm.note },
+            search: { in: nextWarm.in },
+            replace: true,
+          });
         } else {
           resumed.current = false;
           setWarmResume(undefined);
@@ -841,12 +1066,21 @@ export function NotesPage({
     if (routeNoteID) setWarmResume(undefined);
   }, [routeNoteID]);
   useEffect(() => {
-    if (noteID) rememberLastNote(userID, { note: noteID, in: search.in === 'deleted' ? undefined : search.in });
+    if (noteID)
+      rememberLastNote(userID, {
+        note: noteID,
+        in: search.in === 'deleted' ? undefined : search.in,
+      });
   }, [userID, noteID, search.in]);
   useLayoutEffect(() => {
     if (resumed.current || !warmResume || !arrivedBare || !narrowReady || narrow) return;
     resumed.current = true;
-    void navigate({ to: '/notes/$noteId', params: { noteId: warmResume.note }, search: { in: warmResume.in }, replace: true });
+    void navigate({
+      to: '/notes/$noteId',
+      params: { noteId: warmResume.note },
+      search: { in: warmResume.in },
+      replace: true,
+    });
   }, [warmResume, arrivedBare, narrowReady, narrow, navigate]);
   // Revalidate a warm-resumed note in the background so a note trashed or moved
   // out of Notes (for example from Drive or another tab) falls back to the most
@@ -855,19 +1089,29 @@ export function NotesPage({
     if (!warmValidation) return;
     const warmNoteID = warmValidation.note;
     const abort = new AbortController();
-    void validateWarmNote(warmNoteID, abort.signal).then((valid) => {
-      if (abort.signal.aborted || valid) return;
-      sharedNoteSessionRegistry.evict(userID, warmNoteID);
-      if (router.state.location.pathname !== `/notes/${warmNoteID}`) return;
-      return noteToResume(userID, abort.signal).then((fallback) => {
-        if (abort.signal.aborted || router.state.location.pathname !== `/notes/${warmNoteID}`) return;
-        if (fallback && fallback.note !== warmNoteID) {
-          void navigate({ to: '/notes/$noteId', params: { noteId: fallback.note }, search: { in: fallback.in }, replace: true });
-        } else {
-          void navigate({ to: '/notes', replace: true });
-        }
+    void validateWarmNote(warmNoteID, abort.signal)
+      .then((valid) => {
+        if (abort.signal.aborted || valid) return;
+        sharedNoteSessionRegistry.evict(userID, warmNoteID);
+        if (router.state.location.pathname !== `/notes/${warmNoteID}`) return;
+        return noteToResume(userID, abort.signal).then((fallback) => {
+          if (abort.signal.aborted || router.state.location.pathname !== `/notes/${warmNoteID}`)
+            return;
+          if (fallback && fallback.note !== warmNoteID) {
+            void navigate({
+              to: '/notes/$noteId',
+              params: { noteId: fallback.note },
+              search: { in: fallback.in },
+              replace: true,
+            });
+          } else {
+            void navigate({ to: '/notes', replace: true });
+          }
+        });
+      })
+      .catch(() => {
+        /* Keep current view if offline. */
       });
-    }).catch(() => { /* Keep current view if offline. */ });
     return () => abort.abort();
   }, [warmValidation, userID, router, navigate]);
   useEffect(() => {
@@ -877,21 +1121,49 @@ export function NotesPage({
     if (pending && pending.action.startsWith('notes.')) return;
     if (!arrivedBare || narrow || !root) return;
     const abort = new AbortController();
-    void noteToResume(userID, abort.signal, queryClient).then((last) => {
-      // Something chosen meanwhile wins over the guess.
-      if (!last || router.state.location.pathname !== '/notes' || router.state.location.searchStr) return;
-      void navigate({ to: '/notes/$noteId', params: { noteId: last.note }, search: { in: last.in }, replace: true });
-    }).catch(() => { /* Stay on the list. */ });
+    void noteToResume(userID, abort.signal, queryClient)
+      .then((last) => {
+        // Something chosen meanwhile wins over the guess.
+        if (!last || router.state.location.pathname !== '/notes' || router.state.location.searchStr)
+          return;
+        void navigate({
+          to: '/notes/$noteId',
+          params: { noteId: last.note },
+          search: { in: last.in },
+          replace: true,
+        });
+      })
+      .catch(() => {
+        /* Stay on the list. */
+      });
     return () => abort.abort();
-  }, [coldResumeSeq, foldersQuery.isSuccess, narrowReady, arrivedBare, narrow, root, userID, queryClient, router, navigate]);
+  }, [
+    coldResumeSeq,
+    foldersQuery.isSuccess,
+    narrowReady,
+    arrivedBare,
+    narrow,
+    root,
+    userID,
+    queryClient,
+    router,
+    navigate,
+  ]);
 
   function openNote(id: string, replace = false) {
-    return navigate({ to: '/notes/$noteId', params: { noteId: id }, search: { in: search.in }, replace });
+    return navigate({
+      to: '/notes/$noteId',
+      params: { noteId: id },
+      search: { in: search.in },
+      replace,
+    });
   }
 
   /** The list's copy of a note, which knows whether it is pinned. */
   function listed(id: string) {
-    for (const [, data] of queryClient.getQueriesData<{ pages: { items?: ListedNote[] }[] }>({ queryKey: ['notes', userID, 'list'] })) {
+    for (const [, data] of queryClient.getQueriesData<{ pages: { items?: ListedNote[] }[] }>({
+      queryKey: ['notes', userID, 'list'],
+    })) {
       const found = data?.pages.flatMap((page) => page.items ?? []).find((note) => note.id === id);
       if (found) return found;
     }
@@ -946,9 +1218,11 @@ export function NotesPage({
   ): Promise<'proceed' | 'aborted' | 'confirmed'> {
     const keyAtStart = selectionResetKeyRef.current;
     const outcome = await runTrashImpactPreflight(async () =>
-      requireData(await apiClient.POST('/api/v1/drive/trash/impact', {
-        body: { item_ids: targetNotes.map((note) => note.id) },
-      })),
+      requireData(
+        await apiClient.POST('/api/v1/drive/trash/impact', {
+          body: { item_ids: targetNotes.map((note) => note.id) },
+        }),
+      ),
     );
     if (outcome.kind === 'abort') {
       showToast({ tone: 'error', message: outcome.message });
@@ -994,7 +1268,10 @@ export function NotesPage({
     }
   }
 
-  async function commitTrashNotes(targetNotes: readonly TrashableNote[], fromList: boolean): Promise<boolean> {
+  async function commitTrashNotes(
+    targetNotes: readonly TrashableNote[],
+    fromList: boolean,
+  ): Promise<boolean> {
     if (targetNotes.length === 0) return false;
     if (targetNotes.length === 1) {
       const single = targetNotes[0]!;
@@ -1011,7 +1288,12 @@ export function NotesPage({
     for (const note of pendingNotes) deletingIDsRef.current.add(note.id);
     let handedOff = false;
     try {
-      const { noteID: currentNoteID, searching: isSearching, orderedNotes: currentNotes, search: currentSearch } = trashContextRef.current;
+      const {
+        noteID: currentNoteID,
+        searching: isSearching,
+        orderedNotes: currentNotes,
+        search: currentSearch,
+      } = trashContextRef.current;
       const targetIDs = new Set(pendingNotes.map((note) => note.id));
       const includesOpen = Boolean(currentNoteID && targetIDs.has(currentNoteID));
       const next = isSearching ? undefined : resolveNeighborNoteID(currentNotes, targetIDs);
@@ -1022,9 +1304,15 @@ export function NotesPage({
           return false;
         }
         await (next
-          ? navigate({ to: '/notes/$noteId', params: { noteId: next }, search: { in: currentSearch.in }, replace: true })
+          ? navigate({
+              to: '/notes/$noteId',
+              params: { noteId: next },
+              search: { in: currentSearch.in },
+              replace: true,
+            })
           : navigate({ to: '/notes', search: currentSearch, replace: true }));
-        if (currentNoteID && router.state.location.pathname.endsWith('/' + currentNoteID)) return false;
+        if (currentNoteID && router.state.location.pathname.endsWith('/' + currentNoteID))
+          return false;
       }
 
       const enriched = pendingNotes.map((note) => {
@@ -1062,7 +1350,10 @@ export function NotesPage({
   }
 
   /** Deletes one or more notes; a single note reuses the single-note path and toasts. */
-  async function removeNotes(targetNotes: readonly TrashableNote[], fromList: boolean): Promise<boolean> {
+  async function removeNotes(
+    targetNotes: readonly TrashableNote[],
+    fromList: boolean,
+  ): Promise<boolean> {
     if (!canDelete || targetNotes.length === 0) return false;
     if (targetNotes.length === 1) {
       return await removeNote(targetNotes[0]!, fromList);
@@ -1084,16 +1375,27 @@ export function NotesPage({
     return await commitTrashNotes(pendingNotes, fromList);
   }
 
-  async function restoreNotes(targetNotes: readonly { id: string; title: string }[], reopenID?: string) {
+  async function restoreNotes(
+    targetNotes: readonly { id: string; title: string }[],
+    reopenID?: string,
+  ) {
     const typing = document.activeElement?.closest('[data-testid="note-editor-pane"]') != null;
     let queued = false;
     try {
       for (const note of targetNotes) {
-        const result = requireData(await apiClient.POST('/api/v1/drive/trash/{id}/restore', { params: { path: { id: note.id } } }));
+        const result = requireData(
+          await apiClient.POST('/api/v1/drive/trash/{id}/restore', {
+            params: { path: { id: note.id } },
+          }),
+        );
         if ('job_id' in result) queued = true;
       }
     } catch (reason) {
-      showToast({ message: 'Could not restore the selected notes.', detail: reason instanceof APIError ? reason.message : undefined, tone: 'error' });
+      showToast({
+        message: 'Could not restore the selected notes.',
+        detail: reason instanceof APIError ? reason.message : undefined,
+        tone: 'error',
+      });
       return;
     }
     if (queued) {
@@ -1106,7 +1408,12 @@ export function NotesPage({
   }
 
   async function trashNote(note: TrashableNote, fromList: boolean): Promise<boolean> {
-    const { noteID: currentNoteID, searching: isSearching, orderedNotes: currentNotes, search: currentSearch } = trashContextRef.current;
+    const {
+      noteID: currentNoteID,
+      searching: isSearching,
+      orderedNotes: currentNotes,
+      search: currentSearch,
+    } = trashContextRef.current;
     const open = note.id === currentNoteID;
     // Search results are not the folder list, so a deleted result has no neighbour to open.
     const next = isSearching ? undefined : resolveNeighborNoteID(currentNotes, new Set([note.id]));
@@ -1121,7 +1428,12 @@ export function NotesPage({
       // Leave the note before it goes, through the usual unsaved-edits check,
       // so nothing can be typed into it once it is in Trash.
       await (next
-        ? navigate({ to: '/notes/$noteId', params: { noteId: next }, search: { in: currentSearch.in }, replace: true })
+        ? navigate({
+            to: '/notes/$noteId',
+            params: { noteId: next },
+            search: { in: currentSearch.in },
+            replace: true,
+          })
         : navigate({ to: '/notes', search: currentSearch, replace: true }));
       if (router.state.location.pathname.endsWith('/' + note.id)) return false;
     }
@@ -1152,7 +1464,10 @@ export function NotesPage({
     // first, through the usual unsaved-edits check, so nothing is typed into
     // a note that is going to Trash with it.
     // The open note may be in it too, while the list shows something else.
-    const holdsOpenNote = Boolean(noteID) && openedNote?.id === noteID && openedNote?.path.startsWith(folder.path + '/');
+    const holdsOpenNote =
+      Boolean(noteID) &&
+      openedNote?.id === noteID &&
+      openedNote?.path.startsWith(folder.path + '/');
     const showing = selectedID === folder.id || ancestors.has(folder.id) || holdsOpenNote;
     if (showing) {
       if (editor.current && !(await editor.current.flush())) {
@@ -1178,10 +1493,18 @@ export function NotesPage({
 
   async function restoreFolder(folder: NoteFolder) {
     try {
-      const result = requireData(await apiClient.POST('/api/v1/drive/trash/{id}/restore', { params: { path: { id: folder.id } } }));
+      const result = requireData(
+        await apiClient.POST('/api/v1/drive/trash/{id}/restore', {
+          params: { path: { id: folder.id } },
+        }),
+      );
       if ('job_id' in result) showToast({ message: 'Restore queued in Activity & Uploads.' });
     } catch (reason) {
-      showToast({ message: `Could not restore “${folder.name}”.`, detail: reason instanceof APIError ? reason.message : undefined, tone: 'error' });
+      showToast({
+        message: `Could not restore “${folder.name}”.`,
+        detail: reason instanceof APIError ? reason.message : undefined,
+        tone: 'error',
+      });
       return;
     }
     await refresh();
@@ -1191,13 +1514,21 @@ export function NotesPage({
     // Focus goes to the restored row, unless the user has moved on to typing in a note.
     const typing = document.activeElement?.closest('[data-testid="note-editor-pane"]') != null;
     try {
-      const result = requireData(await apiClient.POST('/api/v1/drive/trash/{id}/restore', { params: { path: { id: note.id } } }));
+      const result = requireData(
+        await apiClient.POST('/api/v1/drive/trash/{id}/restore', {
+          params: { path: { id: note.id } },
+        }),
+      );
       if ('job_id' in result) {
         showToast({ message: 'Restore queued in Activity & Uploads.' });
         return;
       }
     } catch (reason) {
-      showToast({ message: `Could not restore “${note.title}”.`, detail: reason instanceof APIError ? reason.message : undefined, tone: 'error' });
+      showToast({
+        message: `Could not restore “${note.title}”.`,
+        detail: reason instanceof APIError ? reason.message : undefined,
+        tone: 'error',
+      });
       return;
     }
     await refresh();
@@ -1207,11 +1538,15 @@ export function NotesPage({
 
   const duplicate = useMutation({
     mutationFn: async (id: string) => {
-      if (id === noteID && editor.current && !(await editor.current.flush())) throw new Error('Finish saving the note before duplicating it.');
+      if (id === noteID && editor.current && !(await editor.current.flush()))
+        throw new Error('Finish saving the note before duplicating it.');
       const source = await getNoteRequest(id);
       return createNoteRequest({
-        parentID: source.parent_id, name: toMarkdownFilename(`${source.title} copy`), content: source.content,
-        autoNumber: true, idempotencyKey: newIdempotencyKey(),
+        parentID: source.parent_id,
+        name: toMarkdownFilename(`${source.title} copy`),
+        content: source.content,
+        autoNumber: true,
+        idempotencyKey: newIdempotencyKey(),
       });
     },
     onSuccess: (created) => {
@@ -1220,37 +1555,54 @@ export function NotesPage({
     },
   });
 
-  function menuFor(note: { id: string; name: string; title: string; parent_id?: string | null }, pinned: boolean, fromList: boolean): NoteMenuActions {
+  function menuFor(
+    note: { id: string; name: string; title: string; parent_id?: string | null },
+    pinned: boolean,
+    fromList: boolean,
+  ): NoteMenuActions {
     const open = note.id === noteID;
     return {
       pinned,
-      pin: () => pin.mutate({
-        id: note.id,
-        pinned,
-        title: note.title,
-        focusNext: fromList && pinned ? nextPinnedFocusAfterUnpin(new Set([note.id])) : undefined,
-      }),
-      rename: canDelete ? () => {
-        if (open && editor.current) editor.current.focusTitle();
-        else {
-          setFocusTitleID(note.id);
-          void openNote(note.id);
-        }
-      } : undefined,
+      pin: () =>
+        pin.mutate({
+          id: note.id,
+          pinned,
+          title: note.title,
+          focusNext: fromList && pinned ? nextPinnedFocusAfterUnpin(new Set([note.id])) : undefined,
+        }),
+      rename: canDelete
+        ? () => {
+            if (open && editor.current) editor.current.focusTitle();
+            else {
+              setFocusTitleID(note.id);
+              void openNote(note.id);
+            }
+          }
+        : undefined,
       duplicate: canWrite ? () => duplicate.mutate(note.id) : undefined,
-      move: canDelete ? () => {
-        if (open && editor.current) editor.current.openMove();
-        else {
-          const item = listed(note.id);
-          if (item) setMoving([item]);
-        }
-      } : undefined,
+      move: canDelete
+        ? () => {
+            if (open && editor.current) editor.current.openMove();
+            else {
+              const item = listed(note.id);
+              if (item) setMoving([item]);
+            }
+          }
+        : undefined,
       share: canShareNote({ sharingEnabled, deleted: deletedView })
         ? () => setSharing(noteToShareableItem(note))
         : undefined,
-      showInDrive: () => void navigate({ to: '/drive', search: { folder: note.parent_id || undefined, select: note.id } }),
-      addToNewTask: fromList ? () => noteTasks.startNewTask({ kind: 'note', id: note.id, title: note.title }) : undefined,
-      addToExistingTask: fromList ? () => noteTasks.openExistingPicker({ kind: 'note', id: note.id, title: note.title }) : undefined,
+      showInDrive: () =>
+        void navigate({
+          to: '/drive',
+          search: { folder: note.parent_id || undefined, select: note.id },
+        }),
+      addToNewTask: fromList
+        ? () => noteTasks.startNewTask({ kind: 'note', id: note.id, title: note.title })
+        : undefined,
+      addToExistingTask: fromList
+        ? () => noteTasks.openExistingPicker({ kind: 'note', id: note.id, title: note.title })
+        : undefined,
       remove: canDelete ? () => void removeNote(note, fromList) : undefined,
     };
   }
@@ -1259,11 +1611,14 @@ export function NotesPage({
     const allPinned = selected.length > 0 && selected.every((note) => note.pinned);
     return {
       pinned: allPinned,
-      pin: () => batchPin.mutate({
-        notes: selected,
-        pinned: !allPinned,
-        focusNext: allPinned ? nextPinnedFocusAfterUnpin(new Set(selected.map((note) => note.id))) : undefined,
-      }),
+      pin: () =>
+        batchPin.mutate({
+          notes: selected,
+          pinned: !allPinned,
+          focusNext: allPinned
+            ? nextPinnedFocusAfterUnpin(new Set(selected.map((note) => note.id)))
+            : undefined,
+        }),
       move: canDelete ? () => setMoving([...selected]) : undefined,
       remove: canDelete ? () => void removeNotes(selected, true) : undefined,
     };
@@ -1280,7 +1635,14 @@ export function NotesPage({
       return canTransferTo(payload.items, folder.id, targetAncestors, 'move');
     }
     return canTransferTo(
-      [{ id: payload.folder.id, kind: 'folder', path: payload.folder.path, parent_id: payload.folder.parent_id }],
+      [
+        {
+          id: payload.folder.id,
+          kind: 'folder',
+          path: payload.folder.path,
+          parent_id: payload.folder.parent_id,
+        },
+      ],
       folder.id,
       targetAncestors,
       'move',
@@ -1328,14 +1690,19 @@ export function NotesPage({
   }
 
   const folderNav: FolderNavigation = {
-    userID, selectedID: selectedFolder?.id, ancestors, open: openFolders, counts,
+    userID,
+    selectedID: selectedFolder?.id,
+    ancestors,
+    open: openFolders,
+    counts,
     canDrag: canDelete && !phone,
     dropTargetID,
     compact: phone,
     select: (folder) => {
       showView(folder.id);
     },
-    toggle: (folder, expanded) => setOpenFolders((previous) => ({ ...previous, [folder.id]: expanded })),
+    toggle: (folder, expanded) =>
+      setOpenFolders((previous) => ({ ...previous, [folder.id]: expanded })),
     clearOpen: clearOpenFolder,
     startFolderDrag: (event, folder, top) => {
       if (!canDelete || dropMove.isPending || top || folder.path === 'Notes') {
@@ -1360,36 +1727,47 @@ export function NotesPage({
       if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
       if (dropTargetID === folder.id) setDropTargetID(undefined);
     },
-    newNote: canWrite ? (folder) => {
-      closePickerForAction(true);
-      if (!createNote.isPending && !indexing) {
-        createNote.mutate({ parentID: folder.id, inFolderID: folder.id });
-      }
-    } : undefined,
-    newSubfolder: canWrite ? (folder) => {
-      closePickerForAction(true);
-      if (!indexing) {
-        setNewFolderSeed('');
-        setNewFolderDialog({ parent: folder, title: 'New subfolder' });
-      }
-    } : undefined,
+    newNote: canWrite
+      ? (folder) => {
+          closePickerForAction(true);
+          if (!createNote.isPending && !indexing) {
+            createNote.mutate({ parentID: folder.id, inFolderID: folder.id });
+          }
+        }
+      : undefined,
+    newSubfolder: canWrite
+      ? (folder) => {
+          closePickerForAction(true);
+          if (!indexing) {
+            setNewFolderSeed('');
+            setNewFolderDialog({ parent: folder, title: 'New subfolder' });
+          }
+        }
+      : undefined,
     rename: canDelete ? renameFolder : undefined,
-    openRenameDialog: canDelete && narrow && !phone ? (folder) => {
-      closePickerForAction(true);
-      setRenamingFolder(folder);
-    } : undefined,
-    move: canDelete ? (folder) => {
-      closePickerForAction(true);
-      setMovingFolder(folder);
-    } : undefined,
+    openRenameDialog:
+      canDelete && narrow && !phone
+        ? (folder) => {
+            closePickerForAction(true);
+            setRenamingFolder(folder);
+          }
+        : undefined,
+    move: canDelete
+      ? (folder) => {
+          closePickerForAction(true);
+          setMovingFolder(folder);
+        }
+      : undefined,
     showInDrive: (folder) => {
       closePickerForAction(true);
       void navigate({ to: '/drive', search: { folder: folder.id } });
     },
-    remove: canDelete ? (folder) => {
-      closePickerForAction(false);
-      void removeFolder(folder);
-    } : undefined,
+    remove: canDelete
+      ? (folder) => {
+          closePickerForAction(false);
+          void removeFolder(folder);
+        }
+      : undefined,
     drop: (event, folder, targetAncestors) => {
       const payload = dragged.current;
       if (!payload || !canDropDraggedOn(folder, targetAncestors)) {
@@ -1406,48 +1784,84 @@ export function NotesPage({
     },
   };
 
-  const status = <>
-    {readOnly && <p role="status" className="notes-pane-note">This Workspace is read-only.</p>}
-    {formerFolders.length > 0 && (
-      <section className="notes-pane-note">
-        <p>Move these folders into Notes through Drive to include them here.</p>
-        <ul>{formerFolders.map((path) => <li key={path}><bdi>{path}</bdi></li>)}</ul>
-      </section>
-    )}
-    {foldersQuery.data?.unavailable && <p role="status" className="notes-pane-note">{foldersQuery.data.unavailable}</p>}
-    {indexing && <p className="drive-tree-status" role="status">Indexing notes…</p>}
-    {foldersQuery.isPending && <p className="drive-tree-status">Loading Note Folders…</p>}
-    {foldersQuery.isError && !indexing && <button type="button" className="secondary-button" onClick={() => void foldersQuery.refetch()}>
-      Retry loading Note Folders
-    </button>}
-  </>;
+  const status = (
+    <>
+      {readOnly && (
+        <p role="status" className="notes-pane-note">
+          This Workspace is read-only.
+        </p>
+      )}
+      {formerFolders.length > 0 && (
+        <section className="notes-pane-note">
+          <p>Move these folders into Notes through Drive to include them here.</p>
+          <ul>
+            {formerFolders.map((path) => (
+              <li key={path}>
+                <bdi>{path}</bdi>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {foldersQuery.data?.unavailable && (
+        <p role="status" className="notes-pane-note">
+          {foldersQuery.data.unavailable}
+        </p>
+      )}
+      {indexing && (
+        <p className="drive-tree-status" role="status">
+          Indexing notes…
+        </p>
+      )}
+      {foldersQuery.isPending && <p className="drive-tree-status">Loading Note Folders…</p>}
+      {foldersQuery.isError && !indexing && (
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={() => void foldersQuery.refetch()}
+        >
+          Retry loading Note Folders
+        </button>
+      )}
+    </>
+  );
 
   // The phone's folders screen is a list of places to go, so none shows as chosen.
   const folderPane = (
-    <NotesFolderPane folders={folders} nav={foldersScreen || scratchpadView ? { ...folderNav, selectedID: undefined } : folderNav}
-      allSelected={view.kind === 'all' && !deletedView && !scratchpadView && !foldersScreen} totalCount={totalCount}
+    <NotesFolderPane
+      folders={folders}
+      nav={foldersScreen || scratchpadView ? { ...folderNav, selectedID: undefined } : folderNav}
+      allSelected={view.kind === 'all' && !deletedView && !scratchpadView && !foldersScreen}
+      totalCount={totalCount}
       onAll={() => showView('all')}
       recentSelected={view.kind === 'recent' && !deletedView && !scratchpadView && !foldersScreen}
       onRecent={() => showView('recent')}
-      pinnedSelected={view.kind === 'pinned' && !deletedView && !scratchpadView && !foldersScreen} pinnedCount={pinnedCount}
+      pinnedSelected={view.kind === 'pinned' && !deletedView && !scratchpadView && !foldersScreen}
+      pinnedCount={pinnedCount}
       onPinned={() => showView('pinned')}
       scratchpadSelected={scratchpadView && !foldersScreen}
       onScratchpad={openScratchpad}
-      deletedSelected={deletedView && !foldersScreen} onDeleted={root ? () => showView('deleted') : undefined}
+      deletedSelected={deletedView && !foldersScreen}
+      onDeleted={root ? () => showView('deleted') : undefined}
       newFolderParent={canWrite ? folderParent : undefined}
       onFolderCreated={(folder) => {
         void refresh();
         if (folderParent) setOpenFolders((previous) => ({ ...previous, [folderParent.id]: true }));
         showView(folder.id);
       }}
-      tags={root && (
-        <TagBrowser
-          userID={userID}
-          selected={search.tags ?? []}
-          onToggle={(tag) => updateSearch({ ...search, tags: toggleNoteSearchTag(search.tags, tag) })}
-        />
-      )}
-      status={status} />
+      tags={
+        root && (
+          <TagBrowser
+            userID={userID}
+            selected={search.tags ?? []}
+            onToggle={(tag) =>
+              updateSearch({ ...search, tags: toggleNoteSearchTag(search.tags, tag) })
+            }
+          />
+        )
+      }
+      status={status}
+    />
   );
 
   // While searching, the list shows results, not the selected folder's notes.
@@ -1462,24 +1876,37 @@ export function NotesPage({
           : view.kind === 'pinned'
             ? 'Pinned'
             : view.folder.name;
-  const count = view.kind === 'all' || view.kind === 'recent'
-    ? totalCount
-    : view.kind === 'pinned'
-      ? pinnedCount
-      : counts.get(view.folder.id) ?? 0;
+  const count =
+    view.kind === 'all' || view.kind === 'recent'
+      ? totalCount
+      : view.kind === 'pinned'
+        ? pinnedCount
+        : (counts.get(view.folder.id) ?? 0);
   const error = createNote.error ?? duplicate.error ?? prefs.error;
-  const allSelectedPinned = selection.selectedItems.length > 0 && selection.selectedItems.every((note) => note.pinned);
-  const settingsFooter = <SidebarSettingsLink to="/settings/notes" label="Notes settings" testID="notes-settings-link" />;
+  const allSelectedPinned =
+    selection.selectedItems.length > 0 && selection.selectedItems.every((note) => note.pinned);
+  const settingsFooter = (
+    <SidebarSettingsLink to="/settings/notes" label="Notes settings" testID="notes-settings-link" />
+  );
   const listPane = (
-    <section className="notes-list-pane" aria-labelledby="notes-list-heading" data-testid="notes-list-pane">
+    <section
+      className="notes-list-pane"
+      aria-labelledby="notes-list-heading"
+      data-testid="notes-list-pane"
+    >
       <PillarBar className="notes-list-header">
         <PillarBarLead hideOnPhone />
-        {phone ? <>
-          <button type="button" className="notes-phone-back" onClick={showFolders}>
-            <ChevronLeft size={16} strokeWidth={1.5} aria-hidden="true" /><span>Folders</span>
-          </button>
-          <h2 id="notes-list-heading" className="notes-list-heading"><bdi>{title}</bdi></h2>
-        </> : narrow ? (
+        {phone ? (
+          <>
+            <button type="button" className="notes-phone-back" onClick={showFolders}>
+              <ChevronLeft size={16} strokeWidth={1.5} aria-hidden="true" />
+              <span>Folders</span>
+            </button>
+            <h2 id="notes-list-heading" className="notes-list-heading">
+              <bdi>{title}</bdi>
+            </h2>
+          </>
+        ) : narrow ? (
           <Popover
             label="Note folders"
             side="bottom"
@@ -1488,7 +1915,12 @@ export function NotesPage({
             onOpenChange={(next, reason, event) => {
               if (!next && reason === 'outside-press') {
                 const target = event?.target;
-                const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+                const el =
+                  target instanceof Element
+                    ? target
+                    : target instanceof Node
+                      ? target.parentElement
+                      : null;
                 if (el?.closest('.menu-popup, [role="menu"]')) return;
               }
               if (next) popoverSuppressFinalFocusRef.current = false;
@@ -1507,49 +1939,104 @@ export function NotesPage({
             className="notes-folder-picker"
             testID="notes-folder-picker"
             trigger={
-              <button type="button" className="notes-list-picker" aria-label={`Folders: ${title || 'Notes'}`}>
-                <span id="notes-list-heading"><bdi>{title}</bdi></span><ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
+              <button
+                type="button"
+                className="notes-list-picker"
+                aria-label={`Folders: ${title || 'Notes'}`}
+              >
+                <span id="notes-list-heading">
+                  <bdi>{title}</bdi>
+                </span>
+                <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
               </button>
-            }>
+            }
+          >
             {folderPane}
             <div className="sidebar-settings-footer">{settingsFooter}</div>
           </Popover>
         ) : (
-          <h2 id="notes-list-heading" className="notes-list-heading"><bdi>{title}</bdi></h2>
+          <h2 id="notes-list-heading" className="notes-list-heading">
+            <bdi>{title}</bdi>
+          </h2>
         )}
         {/* Zero shows as no count, as in the folders pane. */}
-        {!deletedView && !searching && count > 0 && <span className="notes-list-count" aria-label={count === 1 ? '1 note' : `${count} notes`}>{count}</span>}
+        {!deletedView && !searching && count > 0 && (
+          <span className="notes-list-count" aria-label={count === 1 ? '1 note' : `${count} notes`}>
+            {count}
+          </span>
+        )}
         <div className="notes-list-actions">
-          {canWrite && prefs.templatesFolderID && createParent && <IconButton icon={LayoutTemplate} label="New from template"
-            onClick={() => setTemplateParent(createParent.id)} />}
+          {canWrite && prefs.templatesFolderID && createParent && (
+            <IconButton
+              icon={LayoutTemplate}
+              label="New from template"
+              onClick={() => setTemplateParent(createParent.id)}
+            />
+          )}
           {!deletedView && <NotesViewMenu prefs={prefs} showSort={view.kind !== 'recent'} />}
         </div>
       </PillarBar>
-      {error && <p className="drive-error" role="alert">{error instanceof APIError ? error.message : error.message || 'The Notes change could not be saved.'}</p>}
-      {searching && <NoteSearchResultList userID={userID} params={search} folder={insideNotes ? selectedFolder : undefined}
-        noteID={noteID} canDelete={canDelete} isPinned={isSearchNotePinned}
-        onPin={toggleSearchHitPin}
-        onTrash={(hit) => removeNote(hit, true)}
-        onChange={updateSearch} onClear={clearSearch}
-        onSort={(sort) => updateSearch({ ...search, sort }, true)} />}
+      {error && (
+        <p className="drive-error" role="alert">
+          {error instanceof APIError
+            ? error.message
+            : error.message || 'The Notes change could not be saved.'}
+        </p>
+      )}
+      {searching && (
+        <NoteSearchResultList
+          userID={userID}
+          params={search}
+          folder={insideNotes ? selectedFolder : undefined}
+          noteID={noteID}
+          canDelete={canDelete}
+          isPinned={isSearchNotePinned}
+          onPin={toggleSearchHitPin}
+          onTrash={(hit) => removeNote(hit, true)}
+          onChange={updateSearch}
+          onClear={clearSearch}
+          onSort={(sort) => updateSearch({ ...search, sort }, true)}
+        />
+      )}
       {root && deletedView && (
         <div className="notes-list-nav" data-testid="notes-deleted-pane">
-          <RecentlyDeletedList userID={userID} notesPath={root.path} canDelete={canDelete}
-            onRestored={(id) => void navigate({ to: '/notes/$noteId', params: { noteId: id }, search: {} })} />
+          <RecentlyDeletedList
+            userID={userID}
+            notesPath={root.path}
+            canDelete={canDelete}
+            onRestored={(id) =>
+              void navigate({ to: '/notes/$noteId', params: { noteId: id }, search: {} })
+            }
+          />
         </div>
       )}
       {root && !deletedView && !searching && selection.bulkActive && (
-        <div className="notes-bulk-bar" role="toolbar" aria-label="Selected notes" data-testid="notes-bulk-bar">
-          <SelectionCount count={selection.count} touchMode={selection.touchMode} onDone={selection.exitTouchMode} />
+        <div
+          className="notes-bulk-bar"
+          role="toolbar"
+          aria-label="Selected notes"
+          data-testid="notes-bulk-bar"
+        >
+          <SelectionCount
+            count={selection.count}
+            touchMode={selection.touchMode}
+            onDone={selection.exitTouchMode}
+          />
           <div className="notes-bulk-actions">
             <IconButton
               icon={Pin}
               label={allSelectedPinned ? 'Unpin' : 'Pin'}
-              onClick={() => batchPin.mutate({
-                notes: selection.selectedItems,
-                pinned: !allSelectedPinned,
-                focusNext: allSelectedPinned ? nextPinnedFocusAfterUnpin(new Set(selection.selectedItems.map((note) => note.id))) : undefined,
-              })}
+              onClick={() =>
+                batchPin.mutate({
+                  notes: selection.selectedItems,
+                  pinned: !allSelectedPinned,
+                  focusNext: allSelectedPinned
+                    ? nextPinnedFocusAfterUnpin(
+                        new Set(selection.selectedItems.map((note) => note.id)),
+                      )
+                    : undefined,
+                })
+              }
             />
             {canDelete && (
               <IconButton
@@ -1574,8 +2061,15 @@ export function NotesPage({
         </div>
       )}
       {root && !deletedView && (
-        <nav ref={listNav} className="notes-list-nav" aria-label="Notes list" hidden={searching}
-          onScroll={(event) => { if (!searching) listScroll.current = event.currentTarget.scrollTop; }}>
+        <nav
+          ref={listNav}
+          className="notes-list-nav"
+          aria-label="Notes list"
+          hidden={searching}
+          onScroll={(event) => {
+            if (!searching) listScroll.current = event.currentTarget.scrollTop;
+          }}
+        >
           <NoteRows
             notes={orderedNotes}
             pinned={pinnedNotes}
@@ -1598,12 +2092,14 @@ export function NotesPage({
             canDrag={canDelete && !phone}
             canDelete={canDelete}
             linkIn={linkIn}
-            pin={(note) => pin.mutateAsync({
-              id: note.id,
-              pinned: note.pinned,
-              title: note.title,
-              focusNext: note.pinned ? nextPinnedFocusAfterUnpin(new Set([note.id])) : undefined,
-            })}
+            pin={(note) =>
+              pin.mutateAsync({
+                id: note.id,
+                pinned: note.pinned,
+                title: note.title,
+                focusNext: note.pinned ? nextPinnedFocusAfterUnpin(new Set([note.id])) : undefined,
+              })
+            }
             onTrash={(note) => removeNote(note, true)}
             pinPending={false}
             swipeResetScope={selectionResetKey}
@@ -1612,12 +2108,16 @@ export function NotesPage({
                 event.preventDefault();
                 return;
               }
-              const items = selection.isSelected(note.id) && selection.selectedItems.length > 1
-                ? [...selection.selectedItems]
-                : [note];
+              const items =
+                selection.isSelected(note.id) && selection.selectedItems.length > 1
+                  ? [...selection.selectedItems]
+                  : [note];
               dragged.current = { kind: 'notes', items };
               event.dataTransfer.effectAllowed = 'move';
-              event.dataTransfer.setData('text/plain', items.length === 1 ? items[0]!.title : `${items.length} notes`);
+              event.dataTransfer.setData(
+                'text/plain',
+                items.length === 1 ? items[0]!.title : `${items.length} notes`,
+              );
             }}
             endDrag={clearDrag}
             actions={(note) => menuFor(note, note.pinned, true)}
@@ -1656,41 +2156,93 @@ export function NotesPage({
           foldersScreen ? (
             <section className="notes-phone-folders" aria-labelledby="notes-folders-heading">
               <PillarBar className="notes-list-header">
-                <h2 id="notes-folders-heading" className="notes-list-heading">Notes</h2>
+                <h2 id="notes-folders-heading" className="notes-list-heading">
+                  Notes
+                </h2>
               </PillarBar>
               {folderPane}
-              <div className="sidebar-settings-footer notes-phone-settings-footer">{settingsFooter}</div>
+              <div className="sidebar-settings-footer notes-phone-settings-footer">
+                {settingsFooter}
+              </div>
             </section>
-          ) : listPane
+          ) : (
+            listPane
+          )
         }
         secondary={
           noteID ? (
-            <NoteEditorPane key={noteID} userID={userID} itemID={noteID} surface="notes" onOpen={revealNote} highlight={search.q}
-              onFilterTag={(tag) => updateSearch({ ...search, tags: toggleNoteSearchTag(search.tags, tag) })}
-              back={phone ? { label: deletedView ? 'Trash' : searching ? 'Search' : title || 'Notes', onBack: backToList } : undefined}
-              autoFocusTitle={focusTitleID === noteID} onTitleFocused={() => setFocusTitleID(null)} handleRef={editor}
-              menu={(doc) => menuFor(doc, listed(doc.id)?.pinned ?? false, false)} />
+            <NoteEditorPane
+              key={noteID}
+              userID={userID}
+              itemID={noteID}
+              surface="notes"
+              onOpen={revealNote}
+              highlight={search.q}
+              onFilterTag={(tag) =>
+                updateSearch({ ...search, tags: toggleNoteSearchTag(search.tags, tag) })
+              }
+              back={
+                phone
+                  ? {
+                      label: deletedView ? 'Trash' : searching ? 'Search' : title || 'Notes',
+                      onBack: backToList,
+                    }
+                  : undefined
+              }
+              autoFocusTitle={focusTitleID === noteID}
+              onTitleFocused={() => setFocusTitleID(null)}
+              handleRef={editor}
+              menu={(doc) => menuFor(doc, listed(doc.id)?.pinned ?? false, false)}
+            />
           ) : scratchpadView ? (
             <NotesScratchpadPane
               userID={userID}
               back={phone ? { label: title || 'Notes', onBack: backToList } : undefined}
-              onFilterTag={(tag) => updateSearch({ ...search, tags: toggleNoteSearchTag(search.tags, tag) })}
+              onFilterTag={(tag) =>
+                updateSearch({ ...search, tags: toggleNoteSearchTag(search.tags, tag) })
+              }
             />
           ) : (
             <section className="work-surface notes-empty-surface" aria-label="Notes">
               <PillarBar className="notes-empty-bar" aria-hidden="true" />
               <div className="pillar-surface notes-empty-body">
                 {deletedView && root ? (
-                  <EmptyState icon={Trash2} message="No note open" detail="Restore a note to open it again." />
+                  <EmptyState
+                    icon={Trash2}
+                    message="No note open"
+                    detail="Restore a note to open it again."
+                  />
                 ) : pinnedView && root && pinnedCount === 0 ? (
-                  <EmptyState icon={Pin} message="No pinned notes" detail="Pin a note to keep it handy here." />
+                  <EmptyState
+                    icon={Pin}
+                    message="No pinned notes"
+                    detail="Pin a note to keep it handy here."
+                  />
                 ) : noNotes ? (
-                  <EmptyState icon={SquarePen} message="No notes yet" detail="Write the first one."
-                    action={canWrite && createParent && <button type="button" className="primary-button"
-                      disabled={createNote.isPending} onClick={() => createNote.mutate({ parentID: createParent.id })}>New note</button>} />
+                  <EmptyState
+                    icon={SquarePen}
+                    message="No notes yet"
+                    detail="Write the first one."
+                    action={
+                      canWrite &&
+                      createParent && (
+                        <button
+                          type="button"
+                          className="primary-button"
+                          disabled={createNote.isPending}
+                          onClick={() => createNote.mutate({ parentID: createParent.id })}
+                        >
+                          New note
+                        </button>
+                      )
+                    }
+                  />
                 ) : (
-                  <EmptyState icon={BookOpen} message={empty ? 'Workspace Notes folder unavailable' : 'Select a note'}
-                    detail={empty ? 'Open standalone Markdown in Drive.' : undefined} />
+                  <EmptyState
+                    icon={BookOpen}
+                    message={empty ? 'Workspace Notes folder unavailable' : 'Select a note'}
+                    detail={empty ? 'Open standalone Markdown in Drive.' : undefined}
+                  />
                 )}
               </div>
             </section>
@@ -1723,49 +2275,79 @@ export function NotesPage({
           close={() => setRenamingFolder(undefined)}
         />
       )}
-      {templateParent && prefs.templatesFolderID && <NoteTemplateDialog userID={userID} folderID={prefs.templatesFolderID}
-        close={() => setTemplateParent(undefined)} action={{
-          kind: 'create', parentID: templateParent,
-          onCreate: (note) => {
-            void refresh();
-            void navigate({ to: '/notes/$noteId', params: { noteId: note.id }, search: { in: search.in } });
-          },
-        }} />}
-      {moving && moving.length > 0 && <NoteMoveDialog userID={userID} notes={moving} close={() => setMoving(undefined)}
-        move={async (destination, destinationName) => {
-          if (moving.some((item) => item.id === noteID) && editor.current && !(await editor.current.flush())) {
-            throw new Error('Finish saving the note before moving it.');
-          }
-          const enriched = moving.map((item) => {
-            const cached = listed(item.id);
-            return cached ? { ...cached, ...item } : item;
-          });
-          await moveNotesWithUndo({
-            notes: enriched,
-            destination,
-            destinationName,
-            queryClient,
-            userID,
-            after: refresh,
-          });
-          selection.clear();
-        }} />}
-      {movingFolder && <NoteMoveDialog userID={userID} folder={movingFolder} close={() => setMovingFolder(undefined)}
-        move={async (destination, destinationName) => {
-          const holdsOpenNote = Boolean(noteID) && openedNote?.id === noteID && Boolean(openedNote?.path.startsWith(movingFolder.path + '/'));
-          if (holdsOpenNote && editor.current && !(await editor.current.flush())) {
-            throw new Error('Finish saving the note before moving its folder.');
-          }
-          await moveFolderWithUndo({
-            folder: movingFolder,
-            destination,
-            destinationName,
-            queryClient,
-            userID,
-            after: refresh,
-          });
-          if (destination) setOpenFolders((previous) => ({ ...previous, [destination]: true }));
-        }} />}
+      {templateParent && prefs.templatesFolderID && (
+        <NoteTemplateDialog
+          userID={userID}
+          folderID={prefs.templatesFolderID}
+          close={() => setTemplateParent(undefined)}
+          action={{
+            kind: 'create',
+            parentID: templateParent,
+            onCreate: (note) => {
+              void refresh();
+              void navigate({
+                to: '/notes/$noteId',
+                params: { noteId: note.id },
+                search: { in: search.in },
+              });
+            },
+          }}
+        />
+      )}
+      {moving && moving.length > 0 && (
+        <NoteMoveDialog
+          userID={userID}
+          notes={moving}
+          close={() => setMoving(undefined)}
+          move={async (destination, destinationName) => {
+            if (
+              moving.some((item) => item.id === noteID) &&
+              editor.current &&
+              !(await editor.current.flush())
+            ) {
+              throw new Error('Finish saving the note before moving it.');
+            }
+            const enriched = moving.map((item) => {
+              const cached = listed(item.id);
+              return cached ? { ...cached, ...item } : item;
+            });
+            await moveNotesWithUndo({
+              notes: enriched,
+              destination,
+              destinationName,
+              queryClient,
+              userID,
+              after: refresh,
+            });
+            selection.clear();
+          }}
+        />
+      )}
+      {movingFolder && (
+        <NoteMoveDialog
+          userID={userID}
+          folder={movingFolder}
+          close={() => setMovingFolder(undefined)}
+          move={async (destination, destinationName) => {
+            const holdsOpenNote =
+              Boolean(noteID) &&
+              openedNote?.id === noteID &&
+              Boolean(openedNote?.path.startsWith(movingFolder.path + '/'));
+            if (holdsOpenNote && editor.current && !(await editor.current.flush())) {
+              throw new Error('Finish saving the note before moving its folder.');
+            }
+            await moveFolderWithUndo({
+              folder: movingFolder,
+              destination,
+              destinationName,
+              queryClient,
+              userID,
+              after: refresh,
+            });
+            if (destination) setOpenFolders((previous) => ({ ...previous, [destination]: true }));
+          }}
+        />
+      )}
       {!deletedView && sharing && (
         <DriveShareDialog userID={userID} item={sharing} close={() => setSharing(undefined)} />
       )}
@@ -1774,7 +2356,9 @@ export function NotesPage({
           items={trashWarning.notes.map((note) => ({ id: note.id, name: note.title }))}
           impact={trashWarning.impact}
           busy={false}
-          close={() => { shiftNotesTrashWarning(true); }}
+          close={() => {
+            shiftNotesTrashWarning(true);
+          }}
           confirm={() => {
             const head = shiftNotesTrashWarning(false);
             if (!head) return;
@@ -1786,7 +2370,13 @@ export function NotesPage({
   );
 }
 
-function NotesNewFolderDialog({ parent, title = 'New folder', initialName = '', close, onCreated }: {
+function NotesNewFolderDialog({
+  parent,
+  title = 'New folder',
+  initialName = '',
+  close,
+  onCreated,
+}: {
   parent: NoteFolder;
   title?: string;
   initialName?: string;
@@ -1797,9 +2387,12 @@ function NotesNewFolderDialog({ parent, title = 'New folder', initialName = '', 
   const fieldID = useId();
   const [name, setName] = useState(initialName);
   const create = useMutation({
-    mutationFn: async (value: string) => requireData(await apiClient.POST('/api/v1/drive/items/folders', {
-      body: { name: value, parent_id: parent.id },
-    })),
+    mutationFn: async (value: string) =>
+      requireData(
+        await apiClient.POST('/api/v1/drive/items/folders', {
+          body: { name: value, parent_id: parent.id },
+        }),
+      ),
     onSuccess: (item) => {
       onCreated({ id: item.id, name: item.name, path: item.path });
     },
@@ -1812,11 +2405,21 @@ function NotesNewFolderDialog({ parent, title = 'New folder', initialName = '', 
   }
 
   return (
-    <Dialog title={title} testID="notes-new-folder-dialog" variant="account"
+    <Dialog
+      title={title}
+      testID="notes-new-folder-dialog"
+      variant="account"
       dirty={create.isPending ? true : undefined}
-      initialFocus={inputRef} close={() => { if (create.isPending) return false; close(); }}>
+      initialFocus={inputRef}
+      close={() => {
+        if (create.isPending) return false;
+        close();
+      }}
+    >
       <form className="account-form" onSubmit={submit}>
-        <p className="notes-move-what">In <bdi>{parent.name}</bdi></p>
+        <p className="notes-move-what">
+          In <bdi>{parent.name}</bdi>
+        </p>
         <div className="account-field">
           <label htmlFor={fieldID}>Name</label>
           <input
@@ -1835,19 +2438,34 @@ function NotesNewFolderDialog({ parent, title = 'New folder', initialName = '', 
         </div>
         {create.isError && (
           <p role="alert">
-            {create.error instanceof APIError ? create.error.message : 'Could not create the folder.'}
+            {create.error instanceof APIError
+              ? create.error.message
+              : 'Could not create the folder.'}
           </p>
         )}
         <div className="account-actions">
-          <button type="button" className="secondary-button" disabled={create.isPending} onClick={close}>Cancel</button>
-          <button type="submit" className="primary-button" disabled={create.isPending}>Create folder</button>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={create.isPending}
+            onClick={close}
+          >
+            Cancel
+          </button>
+          <button type="submit" className="primary-button" disabled={create.isPending}>
+            Create folder
+          </button>
         </div>
       </form>
     </Dialog>
   );
 }
 
-function NotesRenameFolderDialog({ folder, rename, close }: {
+function NotesRenameFolderDialog({
+  folder,
+  rename,
+  close,
+}: {
   folder: NoteFolder;
   rename: (folder: NoteFolder, name: string) => Promise<void>;
   close: () => void;
@@ -1872,9 +2490,17 @@ function NotesRenameFolderDialog({ folder, rename, close }: {
   }
 
   return (
-    <Dialog title="Rename folder" testID="notes-rename-folder-dialog" variant="account"
+    <Dialog
+      title="Rename folder"
+      testID="notes-rename-folder-dialog"
+      variant="account"
       dirty={save.isPending ? true : undefined}
-      initialFocus={inputRef} close={() => { if (save.isPending) return false; close(); }}>
+      initialFocus={inputRef}
+      close={() => {
+        if (save.isPending) return false;
+        close();
+      }}
+    >
       <form className="account-form" onSubmit={submit}>
         <div className="account-field">
           <label htmlFor={fieldID}>Name</label>
@@ -1899,8 +2525,19 @@ function NotesRenameFolderDialog({ folder, rename, close }: {
           </p>
         )}
         <div className="account-actions">
-          <button type="button" className="secondary-button" disabled={save.isPending} onClick={close}>Cancel</button>
-          <button type="submit" className="primary-button" disabled={save.isPending || !name.trim()}>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={save.isPending}
+            onClick={close}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="primary-button"
+            disabled={save.isPending || !name.trim()}
+          >
             {save.isPending ? 'Renaming…' : 'Rename'}
           </button>
         </div>

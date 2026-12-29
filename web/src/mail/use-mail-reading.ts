@@ -29,7 +29,9 @@ export function useMailReading({
   markReadDelay,
   defaultViewKey,
 }: UseMailReadingOptions) {
-  const [selectedMessageID, setSelectedMessageID] = useState<string | null>(() => initialSelectedMessageID);
+  const [selectedMessageID, setSelectedMessageID] = useState<string | null>(
+    () => initialSelectedMessageID,
+  );
   // A message opened from search or a link stays open when it leaves the
   // results, as when reading it takes it out of is:unread.
   const [pinnedMessageID, setPinnedMessageID] = useState<string | null>(null);
@@ -42,7 +44,9 @@ export function useMailReading({
   // A message the User did not pick (the next one after Archive, or one
   // reached with j/k) stays unread until they act on it in the reader.
   const [openedPassively, setOpenedPassively] = useState(false);
-  const [sourceTarget, setSourceTarget] = useState<{ messageID: string; subject: string } | null>(null);
+  const [sourceTarget, setSourceTarget] = useState<{ messageID: string; subject: string } | null>(
+    null,
+  );
   const sourceOpen = sourceTarget !== null;
 
   // The default view can change by itself, as when a single account's Inbox
@@ -83,14 +87,19 @@ export function useMailReading({
   const selectedSummary: Pick<ListRow, 'id'> | null = useMemo(
     () =>
       visibleRows.find((row) => row.id === selectedMessageID) ??
-      (selectedMessageID !== null && selectedMessageID === pinnedMessageID ? { id: selectedMessageID } : null),
+      (selectedMessageID !== null && selectedMessageID === pinnedMessageID
+        ? { id: selectedMessageID }
+        : null),
     [visibleRows, selectedMessageID, pinnedMessageID],
   );
   // A conversation row opens the conversation reader, which loads its own
   // messages; a message row or search result opens the message reader.
   const readingConversation = selectedSummary?.id.startsWith('thr_') ?? false;
 
-  const activeMessageQuery = useMailMessage(userID, readingConversation ? null : (selectedSummary?.id ?? null));
+  const activeMessageQuery = useMailMessage(
+    userID,
+    readingConversation ? null : (selectedSummary?.id ?? null),
+  );
   const activeMessage = activeMessageQuery.data ?? null;
 
   // When conversation grouping is enabled and a ?message=msg_... link arrives
@@ -114,14 +123,18 @@ export function useMailReading({
   // Clear focused link state as soon as the User moves to any other conversation or closes the reader.
   useEffect(() => {
     if (!focusedMessage) return;
-    if (selectedMessageID !== focusedMessage.messageID && selectedMessageID !== focusedMessage.threadID) {
+    if (
+      selectedMessageID !== focusedMessage.messageID &&
+      selectedMessageID !== focusedMessage.threadID
+    ) {
       setFocusedMessage(null);
     }
   }, [focusedMessage, selectedMessageID]);
 
   const activeFocusMessageID =
     focusedMessage &&
-    (selectedSummary?.id === focusedMessage.threadID || selectedSummary?.id === focusedMessage.messageID)
+    (selectedSummary?.id === focusedMessage.threadID ||
+      selectedSummary?.id === focusedMessage.messageID)
       ? focusedMessage.messageID
       : null;
   const focusMessageInTrash = Boolean(activeFocusMessageID && focusedMessage?.inTrash);
@@ -138,7 +151,13 @@ export function useMailReading({
       title: activeMessageSubject || '(No subject)',
       subtitle: activeMessageFromName || activeMessageFromAddress || undefined,
     });
-  }, [activeMessageFromAddress, activeMessageFromName, activeMessageRecordID, activeMessageSubject, userID]);
+  }, [
+    activeMessageFromAddress,
+    activeMessageFromName,
+    activeMessageRecordID,
+    activeMessageSubject,
+    userID,
+  ]);
 
   // Track whether the user manually marked the current selection unread so auto-read doesn't override it.
   const manualUnreadKeyRef = useRef<string | null>(null);
@@ -149,7 +168,8 @@ export function useMailReading({
 
   // Replying to or forwarding the open message counts as acting on it.
   const replyThreadID = useCompose((s) => s.session?.seed.reply?.threadID ?? null);
-  const readArmed = !openedPassively || (selectedSummary !== null && replyThreadID === selectedSummary.id);
+  const readArmed =
+    !openedPassively || (selectedSummary !== null && replyThreadID === selectedSummary.id);
 
   useEffect(() => {
     if (!activeMessageID || activeMessageIsRead) return;
@@ -170,7 +190,14 @@ export function useMailReading({
       updateReadMutate({ id: activeMessageID, isRead: true });
     }, SHORT_PAUSE_READ_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [activeMessageID, activeMessageIsRead, markReadDelay, readArmed, selectionSeq, updateReadMutate]);
+  }, [
+    activeMessageID,
+    activeMessageIsRead,
+    markReadDelay,
+    readArmed,
+    selectionSeq,
+    updateReadMutate,
+  ]);
 
   /** Opens a message. A passive open (j/k) leaves it unread until the User acts on it. */
   function handleSelectMessage(id: string | null, passive = false) {

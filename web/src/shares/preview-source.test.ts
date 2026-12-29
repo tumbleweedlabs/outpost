@@ -7,7 +7,9 @@ describe('Public Share Link paths and PreviewSource', () => {
     expect(withShareVersion('/api/v1/public/shares/tok/content', '"abc+1"')).toBe(
       '/api/v1/public/shares/tok/content?version=%22abc%2B1%22',
     );
-    expect(withShareVersion(shareAPIURL('tok', 'preview', 'Notes/Large & bright.png'), '"etag-1"')).toBe(
+    expect(
+      withShareVersion(shareAPIURL('tok', 'preview', 'Notes/Large & bright.png'), '"etag-1"'),
+    ).toBe(
       '/api/v1/public/shares/tok/preview?path=Notes%2FLarge+%26+bright.png&version=%22etag-1%22',
     );
     expect(sharePageURL('tok', 'Field trip/Journal.md', 'file')).toBe(
@@ -32,7 +34,9 @@ describe('Public Share Link paths and PreviewSource', () => {
       refetchOnReconnect: false,
     });
     expect(source.contentURL(item)).toBe('/api/v1/public/shares/tok-1/content');
-    expect(source.mediaURL(item, '"v1"')).toBe('/api/v1/public/shares/tok-1/content?version=%22v1%22');
+    expect(source.mediaURL(item, '"v1"')).toBe(
+      '/api/v1/public/shares/tok-1/content?version=%22v1%22',
+    );
     expect(source.downloadURL(item)).toBe('/api/v1/public/shares/tok-1/download');
     expect(source.derivedImageURL?.(item, 'preview', '"v1"')).toBe(
       '/api/v1/public/shares/tok-1/preview?version=%22v1%22',
@@ -57,11 +61,15 @@ describe('Public Share Link paths and PreviewSource', () => {
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
     });
-    expect(source.contentURL(item)).toBe('/api/v1/public/shares/tok-2/content?path=Field+trip%2FLarge+%26+bright.png');
+    expect(source.contentURL(item)).toBe(
+      '/api/v1/public/shares/tok-2/content?path=Field+trip%2FLarge+%26+bright.png',
+    );
     expect(source.mediaURL(item, '"v2"')).toBe(
       '/api/v1/public/shares/tok-2/content?path=Field+trip%2FLarge+%26+bright.png&version=%22v2%22',
     );
-    expect(source.downloadURL(item)).toBe('/api/v1/public/shares/tok-2/download?path=Field+trip%2FLarge+%26+bright.png');
+    expect(source.downloadURL(item)).toBe(
+      '/api/v1/public/shares/tok-2/download?path=Field+trip%2FLarge+%26+bright.png',
+    );
     expect(source.derivedImageURL?.(item, 'preview', '"v2"')).toBe(
       '/api/v1/public/shares/tok-2/preview?path=Field+trip%2FLarge+%26+bright.png&version=%22v2%22',
     );

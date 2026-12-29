@@ -42,7 +42,8 @@ export function applyQuickStartChange(
   desiredDuration: number,
 ): { start: number; end: number } | undefined {
   if (!Number.isFinite(start) || start < 0 || start >= DAY_MINUTES) return undefined;
-  const duration = Number.isFinite(desiredDuration) && desiredDuration > 0 ? Math.trunc(desiredDuration) : 60;
+  const duration =
+    Number.isFinite(desiredDuration) && desiredDuration > 0 ? Math.trunc(desiredDuration) : 60;
   return {
     start: Math.trunc(start),
     end: Math.min(DAY_MINUTES, Math.trunc(start) + duration),

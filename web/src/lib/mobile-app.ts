@@ -57,9 +57,9 @@ export function buildAndroidIntentUrl({
   const normalizedPath = pathAndQuery.startsWith('/') ? pathAndQuery : `/${pathAndQuery}`;
   const query = `instance=${encodeURIComponent(normalizedOrigin)}&path=${encodeURIComponent(normalizedPath)}`;
   return (
-    `intent://open?${query}`
-    + `#Intent;scheme=${MOBILE_APP_SCHEME};package=${ANDROID_APP_PACKAGE};`
-    + `S.browser_fallback_url=${encodeURIComponent(fallbackUrl)};end`
+    `intent://open?${query}` +
+    `#Intent;scheme=${MOBILE_APP_SCHEME};package=${ANDROID_APP_PACKAGE};` +
+    `S.browser_fallback_url=${encodeURIComponent(fallbackUrl)};end`
   );
 }
 

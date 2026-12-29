@@ -6,9 +6,9 @@ describe('Mail Add to calendar seed', () => {
     expect(formatMailCalendarSender({ name: 'Alice Mercer', address: 'alice@example.test' })).toBe(
       'Alice Mercer',
     );
-    expect(formatMailCalendarSender({ name: '  Alice Mercer  ', address: ' alice@example.test ' })).toBe(
-      'Alice Mercer',
-    );
+    expect(
+      formatMailCalendarSender({ name: '  Alice Mercer  ', address: ' alice@example.test ' }),
+    ).toBe('Alice Mercer');
     expect(formatMailCalendarSender({ name: '', address: 'alice@example.test' })).toBe(
       'alice@example.test',
     );

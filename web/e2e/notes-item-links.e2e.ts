@@ -27,11 +27,17 @@ test.describe('Styled mode external links and autolinks', () => {
     await writeFile(notePath, initialSource);
 
     await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     await page.goto('/notes');
-    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Links/ }).click();
+    await page
+      .getByRole('navigation', { name: 'Notes list' })
+      .getByRole('link', { name: /^Links/ })
+      .click();
 
     const editor = page.getByRole('textbox', { name: 'Note editor' });
     const bar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
@@ -65,10 +71,7 @@ test.describe('Styled mode external links and autolinks', () => {
     await expect(bareMailto).toHaveAttribute('rel', 'noopener noreferrer');
 
     // Clicking a bare URL opens it in a new tab with no opener reference.
-    const [barePopup] = await Promise.all([
-      context.waitForEvent('page'),
-      bareHttp.click(),
-    ]);
+    const [barePopup] = await Promise.all([context.waitForEvent('page'), bareHttp.click()]);
     await barePopup.waitForLoadState('domcontentloaded');
     expect(barePopup.url()).toBe(bareOriginUrl);
     expect(await barePopup.evaluate(() => window.opener)).toBeNull();
@@ -102,10 +105,7 @@ test.describe('Styled mode external links and autolinks', () => {
     await expect(editor).not.toContainText(`](${docsOriginUrl})`);
 
     // 4. Clicking the pretty link opens a new tab with noopener,noreferrer.
-    const [prettyPopup] = await Promise.all([
-      context.waitForEvent('page'),
-      prettyLink.click(),
-    ]);
+    const [prettyPopup] = await Promise.all([context.waitForEvent('page'), prettyLink.click()]);
     await prettyPopup.waitForLoadState('domcontentloaded');
     expect(prettyPopup.url()).toBe(docsOriginUrl);
     expect(await prettyPopup.evaluate(() => window.opener)).toBeNull();
@@ -144,9 +144,11 @@ test.describe('Styled mode external links and autolinks', () => {
     await editor.press('ControlOrMeta+End');
     const updatedLink = editor.getByRole('link', { name: 'New Outpost Docs' });
     await expect(updatedLink).toBeVisible();
-    await expect.poll(() => readFile(notePath, 'utf8')).toBe(
-      `${initialSource.replace('Outpost Docs', `[New Outpost Docs](${docsOriginUrl})`)}\nAfter`,
-    );
+    await expect
+      .poll(() => readFile(notePath, 'utf8'))
+      .toBe(
+        `${initialSource.replace('Outpost Docs', `[New Outpost Docs](${docsOriginUrl})`)}\nAfter`,
+      );
 
     // 7. Switching to Raw mode shows literal Markdown without pretty widgets.
     await editor.press('ControlOrMeta+e');
@@ -181,22 +183,40 @@ test.describe('Styled mode outpost-item:// Item Links', () => {
     dataDir,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
 
     // Seed real resources across Contacts, Tasks, Calendar, Drive, and Notes.
     const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Team' });
-    const contact = await post<{ id: string }>(context, origin, `/address-books/${book.id}/contacts`, {
-      first_name: 'Dana',
-      last_name: 'Vance',
-      details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'dana@example.test' }],
-    });
+    const contact = await post<{ id: string }>(
+      context,
+      origin,
+      `/address-books/${book.id}/contacts`,
+      {
+        first_name: 'Dana',
+        last_name: 'Vance',
+        details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'dana@example.test' }],
+      },
+    );
 
-    const liveTask = await post<{ id: string; ref: string; etag: string }>(context, origin, '/tasks', {
-      title: 'Finalize launch budget',
-    });
-    const trashedTask = await post<{ id: string; ref: string; etag: string }>(context, origin, '/tasks', {
-      title: 'Old errant task',
-    });
+    const liveTask = await post<{ id: string; ref: string; etag: string }>(
+      context,
+      origin,
+      '/tasks',
+      {
+        title: 'Finalize launch budget',
+      },
+    );
+    const trashedTask = await post<{ id: string; ref: string; etag: string }>(
+      context,
+      origin,
+      '/tasks',
+      {
+        title: 'Old errant task',
+      },
+    );
     const deleteTaskRes = await context.request.delete(`${origin}/api/v1/tasks/${trashedTask.id}`, {
       headers: { Origin: origin, 'If-Match': trashedTask.etag },
     });
@@ -222,7 +242,9 @@ test.describe('Styled mode outpost-item:// Item Links', () => {
       ].join('\r\n'),
     });
 
-    const projectsFolder = await post<{ id: string }>(context, origin, '/drive/items/folders', { name: 'Projects' });
+    const projectsFolder = await post<{ id: string }>(context, origin, '/drive/items/folders', {
+      name: 'Projects',
+    });
     const destNote = await post<{ id: string }>(context, origin, '/notes', {
       name: 'Destination.md',
       content: '# Destination Note\n\nTarget note body.\n',
@@ -235,22 +257,34 @@ test.describe('Styled mode outpost-item:// Item Links', () => {
     await post(context, origin, '/drive/rescan');
 
     let oldFileID: string | undefined;
-    await expect.poll(async () => {
-      const res = await context.request.get(`${origin}/api/v1/drive/items`);
-      if (!res.ok()) return undefined;
-      const items = (await res.json()).items as Array<{ id: string; name: string }> | undefined;
-      oldFileID = items?.find((i) => i.name === 'old.txt')?.id;
-      return oldFileID;
-    }, { timeout: 15_000 }).toBeTruthy();
+    await expect
+      .poll(
+        async () => {
+          const res = await context.request.get(`${origin}/api/v1/drive/items`);
+          if (!res.ok()) return undefined;
+          const items = (await res.json()).items as Array<{ id: string; name: string }> | undefined;
+          oldFileID = items?.find((i) => i.name === 'old.txt')?.id;
+          return oldFileID;
+        },
+        { timeout: 15_000 },
+      )
+      .toBeTruthy();
 
     let briefFileID: string | undefined;
-    await expect.poll(async () => {
-      const res = await context.request.get(`${origin}/api/v1/drive/items?parent_id=${projectsFolder.id}`);
-      if (!res.ok()) return undefined;
-      const items = (await res.json()).items as Array<{ id: string; name: string }> | undefined;
-      briefFileID = items?.find((i) => i.name === 'brief.txt')?.id;
-      return briefFileID;
-    }, { timeout: 15_000 }).toBeTruthy();
+    await expect
+      .poll(
+        async () => {
+          const res = await context.request.get(
+            `${origin}/api/v1/drive/items?parent_id=${projectsFolder.id}`,
+          );
+          if (!res.ok()) return undefined;
+          const items = (await res.json()).items as Array<{ id: string; name: string }> | undefined;
+          briefFileID = items?.find((i) => i.name === 'brief.txt')?.id;
+          return briefFileID;
+        },
+        { timeout: 15_000 },
+      )
+      .toBeTruthy();
 
     const trashRes = await context.request.post(`${origin}/api/v1/drive/trash`, {
       headers: { Origin: origin, 'Content-Type': 'application/json' },
@@ -308,13 +342,18 @@ test.describe('Styled mode outpost-item:// Item Links', () => {
       ['Destination', 'note'],
       ['Disabled Mail', 'email'],
     ] as const) {
-      const trigger = editor.locator(`.cm-styled-item-link-trigger[data-item-kind="${kind}"]`, { hasText: label });
+      const trigger = editor.locator(`.cm-styled-item-link-trigger[data-item-kind="${kind}"]`, {
+        hasText: label,
+      });
       await expect(trigger).toBeVisible();
       await expect(trigger.locator(`svg[data-item-icon="${kind}"]`)).toBeVisible();
     }
 
     // 2. Hover and focus show the Edit button; clicking Edit reveals raw Markdown; moving away re-conceals.
-    const contactTrigger = editor.locator('.cm-styled-item-link-trigger[data-item-kind="contact"]', { hasText: 'Dana Vance' });
+    const contactTrigger = editor.locator(
+      '.cm-styled-item-link-trigger[data-item-kind="contact"]',
+      { hasText: 'Dana Vance' },
+    );
     const contactEdit = editor.getByRole('button', { name: 'Edit item link source: Dana Vance' });
     await page.mouse.move(0, 0);
     await expect(contactEdit).toHaveCSS('opacity', '0');
@@ -354,33 +393,53 @@ test.describe('Styled mode outpost-item:// Item Links', () => {
     await expect(page.getByText('Dana Vance').first()).toBeVisible();
 
     await openHostNote();
-    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="task"]', { hasText: 'Finalize launch budget' }).click();
+    await editor
+      .locator('.cm-styled-item-link-trigger[data-item-kind="task"]', {
+        hasText: 'Finalize launch budget',
+      })
+      .click();
     await expect(page).toHaveURL(new RegExp(`/tasks/${liveTask.ref}`));
     await expect(page.getByTestId('task-dialog-main')).toBeVisible();
 
     await openHostNote();
-    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="event"]', { hasText: 'Weekly Standup' }).click();
+    await editor
+      .locator('.cm-styled-item-link-trigger[data-item-kind="event"]', {
+        hasText: 'Weekly Standup',
+      })
+      .click();
     await expect(page).toHaveURL(new RegExp(`/calendar\\?.*event=${recEvent.id}`));
     expect(new URL(page.url()).searchParams.get('occurrence')).toBe('2026-12-14T09:00:00Z');
     expect(new URL(page.url()).searchParams.get('occurrenceDate')).toBe('2026-12-14');
 
     await openHostNote();
-    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="file"]', { hasText: 'brief.txt' }).click();
+    await editor
+      .locator('.cm-styled-item-link-trigger[data-item-kind="file"]', { hasText: 'brief.txt' })
+      .click();
     await expect(page).toHaveURL(new RegExp(`/drive\\?.*preview=${briefFileID}`));
 
     await openHostNote();
-    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="file"]', { hasText: 'Projects' }).click();
+    await editor
+      .locator('.cm-styled-item-link-trigger[data-item-kind="file"]', { hasText: 'Projects' })
+      .click();
     await expect(page).toHaveURL(new RegExp(`/drive\\?.*folder=${projectsFolder.id}`));
 
     await openHostNote();
-    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="note"]', { hasText: 'Destination' }).click();
+    await editor
+      .locator('.cm-styled-item-link-trigger[data-item-kind="note"]', { hasText: 'Destination' })
+      .click();
     await expect(page).toHaveURL(new RegExp(`/notes/${destNoteID}`));
     await expect(editor).toContainText('Target note body.');
 
     // 4. Deleted, disabled-Pillar, and trashed feedback.
     await openHostNote();
-    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="contact"]', { hasText: 'Gone Contact' }).click();
-    await expect(page.getByTestId('toast').filter({ hasText: 'This contact was deleted.' })).toBeVisible();
+    await editor
+      .locator('.cm-styled-item-link-trigger[data-item-kind="contact"]', {
+        hasText: 'Gone Contact',
+      })
+      .click();
+    await expect(
+      page.getByTestId('toast').filter({ hasText: 'This contact was deleted.' }),
+    ).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/notes/${hostNote.id}`));
 
     await page.route('**/api/v1/notes/resolve-item-link', async (route) => {
@@ -401,19 +460,31 @@ test.describe('Styled mode outpost-item:// Item Links', () => {
       }
       await route.continue();
     });
-    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="email"]', { hasText: 'Disabled Mail' }).click();
-    await expect(page.getByTestId('toast').filter({ hasText: 'Email is turned off in this Workspace.' })).toBeVisible();
+    await editor
+      .locator('.cm-styled-item-link-trigger[data-item-kind="email"]', { hasText: 'Disabled Mail' })
+      .click();
+    await expect(
+      page.getByTestId('toast').filter({ hasText: 'Email is turned off in this Workspace.' }),
+    ).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/notes/${hostNote.id}`));
     await page.unroute('**/api/v1/notes/resolve-item-link');
 
-    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="file"]', { hasText: 'Old File' }).click();
+    await editor
+      .locator('.cm-styled-item-link-trigger[data-item-kind="file"]', { hasText: 'Old File' })
+      .click();
     await expect(page).toHaveURL(/\/drive\?.*view=trash/);
-    await expect(page.getByTestId('toast').filter({ hasText: 'This file is in Trash.' })).toBeVisible();
+    await expect(
+      page.getByTestId('toast').filter({ hasText: 'This file is in Trash.' }),
+    ).toBeVisible();
 
     await openHostNote();
-    await editor.locator('.cm-styled-item-link-trigger[data-item-kind="task"]', { hasText: 'Old Task' }).click();
+    await editor
+      .locator('.cm-styled-item-link-trigger[data-item-kind="task"]', { hasText: 'Old Task' })
+      .click();
     await expect(page).toHaveURL(new RegExp(`/tasks/${trashedTask.ref}\\?.*view=trash`));
-    await expect(page.getByTestId('toast').filter({ hasText: 'This task is in Trash.' })).toBeVisible();
+    await expect(
+      page.getByTestId('toast').filter({ hasText: 'This task is in Trash.' }),
+    ).toBeVisible();
 
     // 5. Scratchpad enables Styled outpost-item:// widgets; Task descriptions gate them OFF.
     await page.goto('/notes?view=scratchpad');
@@ -421,7 +492,11 @@ test.describe('Styled mode outpost-item:// Item Links', () => {
     await expect(scratchpadHost).toHaveAttribute('data-editor-surface', 'scratchpad');
     await scratchpadHost.locator('.cm-content').click();
     await page.keyboard.type(`Pad ref: [Budget](${taskURI})\nDone`);
-    await expect(scratchpadHost.locator('.cm-styled-item-link-trigger[data-item-kind="task"]', { hasText: 'Budget' })).toBeVisible();
+    await expect(
+      scratchpadHost.locator('.cm-styled-item-link-trigger[data-item-kind="task"]', {
+        hasText: 'Budget',
+      }),
+    ).toBeVisible();
 
     await page.goto(`/tasks/${liveTask.ref}`);
     const taskDialog = page.getByTestId('task-dialog-main');
@@ -445,15 +520,23 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     dataDir,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
 
     // Seed resources across Contacts, Tasks, Calendar, Drive, and Notes.
     const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Team' });
-    const contact = await post<{ id: string }>(context, origin, `/address-books/${book.id}/contacts`, {
-      first_name: 'Nora',
-      last_name: 'Solis',
-      details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'nora@example.test' }],
-    });
+    const contact = await post<{ id: string }>(
+      context,
+      origin,
+      `/address-books/${book.id}/contacts`,
+      {
+        first_name: 'Nora',
+        last_name: 'Solis',
+        details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'nora@example.test' }],
+      },
+    );
 
     const task = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
       title: 'Audit Aurora metrics',
@@ -490,14 +573,19 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
 
     let specFileID: string | undefined;
     let driveDocID: string | undefined;
-    await expect.poll(async () => {
-      const res = await context.request.get(`${origin}/api/v1/drive/items`);
-      if (!res.ok()) return undefined;
-      const items = (await res.json()).items as Array<{ id: string; name: string }> | undefined;
-      specFileID = items?.find((i) => i.name === 'aurora-spec.txt')?.id;
-      driveDocID = items?.find((i) => i.name === 'DriveDoc.md')?.id;
-      return specFileID && driveDocID ? specFileID : undefined;
-    }, { timeout: 15_000 }).toBeTruthy();
+    await expect
+      .poll(
+        async () => {
+          const res = await context.request.get(`${origin}/api/v1/drive/items`);
+          if (!res.ok()) return undefined;
+          const items = (await res.json()).items as Array<{ id: string; name: string }> | undefined;
+          specFileID = items?.find((i) => i.name === 'aurora-spec.txt')?.id;
+          driveDocID = items?.find((i) => i.name === 'DriveDoc.md')?.id;
+          return specFileID && driveDocID ? specFileID : undefined;
+        },
+        { timeout: 15_000 },
+      )
+      .toBeTruthy();
 
     const hostNote = await post<{ id: string }>(context, origin, '/notes', {
       name: 'At Picker Host.md',
@@ -530,7 +618,9 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     const tooltip = page.locator('.cm-tooltip-autocomplete');
     await expect(tooltip).toBeVisible();
     await expect(tooltip.locator('completion-section')).toHaveText('Recently opened');
-    const recentTaskOpt = tooltip.locator('li.cm-item-link-option', { hasText: 'Audit Aurora metrics' });
+    const recentTaskOpt = tooltip.locator('li.cm-item-link-option', {
+      hasText: 'Audit Aurora metrics',
+    });
     await expect(recentTaskOpt).toBeVisible();
     await expect(recentTaskOpt.locator('.cm-item-link-option-badge')).toHaveText('Task');
     await expect(recentTaskOpt.locator('.cm-item-link-option-sub')).toContainText(task.ref);
@@ -539,13 +629,16 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     // Pick Task from bare `@` recent items -> inserts [Audit Aurora metrics](outpost-item://task/T-...)
     await recentTaskOpt.click();
     await page.keyboard.type('\n');
-    await expect.poll(() => readFile(hostNotePath, 'utf8')).toContain(
-      `[Audit Aurora metrics](outpost-item://task/${task.ref})`,
-    );
+    await expect
+      .poll(() => readFile(hostNotePath, 'utf8'))
+      .toContain(`[Audit Aurora metrics](outpost-item://task/${task.ref})`);
 
     // 2. Typing `@Aurora` queries /api/v1/search across Pillars with badges and subtitles.
-    const searchResponse = page.waitForResponse((res) =>
-      res.url().includes('/api/v1/search') && res.url().includes('q=Aurora') && res.status() === 200,
+    const searchResponse = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/v1/search') &&
+        res.url().includes('q=Aurora') &&
+        res.status() === 200,
     );
     await page.keyboard.type('Note: @Aurora');
     await searchResponse;
@@ -560,8 +653,8 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     await expect.poll(() => readFile(hostNotePath, 'utf8')).toContain('Note: [[Aurora Guide]]');
 
     // 3. Picking a Calendar event resolves durable ?uid= via /api/v1/notes/resolve-item-link before inserting.
-    const eventResolveResponse = page.waitForResponse((res) =>
-      res.url().includes('/api/v1/notes/resolve-item-link') && res.status() === 200,
+    const eventResolveResponse = page.waitForResponse(
+      (res) => res.url().includes('/api/v1/notes/resolve-item-link') && res.status() === 200,
     );
     await page.keyboard.type('Event: @Aurora');
     const eventOpt = tooltip.locator('li.cm-item-link-option', { hasText: 'Aurora Sync' });
@@ -570,9 +663,11 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     await eventOpt.click();
     await eventResolveResponse;
     await page.keyboard.type('\n');
-    await expect.poll(() => readFile(hostNotePath, 'utf8')).toContain(
-      `Event: [Aurora Sync](outpost-item://event/${event.id}?uid=aurora-sync-e2e%40example.test)`,
-    );
+    await expect
+      .poll(() => readFile(hostNotePath, 'utf8'))
+      .toContain(
+        `Event: [Aurora Sync](outpost-item://event/${event.id}?uid=aurora-sync-e2e%40example.test)`,
+      );
 
     // 4. Picking a Drive file inserts [aurora-spec.txt](outpost-item://file/<id>).
     await page.keyboard.type('File: @aurora-spec');
@@ -581,9 +676,9 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     await expect(fileOpt.locator('.cm-item-link-option-badge')).toHaveText('Drive');
     await fileOpt.click();
     await page.keyboard.type('\n');
-    await expect.poll(() => readFile(hostNotePath, 'utf8')).toContain(
-      `File: [aurora-spec.txt](outpost-item://file/${specFileID})`,
-    );
+    await expect
+      .poll(() => readFile(hostNotePath, 'utf8'))
+      .toContain(`File: [aurora-spec.txt](outpost-item://file/${specFileID})`);
 
     // 5. Clicking the Formatting Bar `@` ("Link Outpost item") button inserts `@` (spacing cleanly after a word) and opens the picker.
     await page.keyboard.type('Contact:');
@@ -591,8 +686,11 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     await expect(atButton).toBeVisible();
     await atButton.click();
     await expect(tooltip).toBeVisible();
-    const contactSearchResponse = page.waitForResponse((res) =>
-      res.url().includes('/api/v1/search') && res.url().includes('q=Nora') && res.status() === 200,
+    const contactSearchResponse = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/v1/search') &&
+        res.url().includes('q=Nora') &&
+        res.status() === 200,
     );
     await page.keyboard.type('Nora');
     await contactSearchResponse;
@@ -602,9 +700,9 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     await expect(contactOpt.locator('.cm-item-link-option-badge')).toHaveText('Contact');
     await contactOpt.click();
     await page.keyboard.type('\nEnd line');
-    await expect.poll(() => readFile(hostNotePath, 'utf8')).toContain(
-      `Contact: [Nora Solis](outpost-item://contact/${contact.id})`,
-    );
+    await expect
+      .poll(() => readFile(hostNotePath, 'utf8'))
+      .toContain(`Contact: [Nora Solis](outpost-item://contact/${contact.id})`);
 
     // Confirm `alice@example.com` stayed plain text and did not get turned into an item link.
     const savedSource = await readFile(hostNotePath, 'utf8');
@@ -614,7 +712,9 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     await page.keyboard.type('\n[[Aurora');
     await expect(tooltip).toBeVisible();
     await expect(tooltip.locator('li[role="option"]', { hasText: 'Aurora Guide' })).toBeVisible();
-    await expect(tooltip.locator('li[role="option"]', { hasText: 'Audit Aurora metrics' })).toHaveCount(0);
+    await expect(
+      tooltip.locator('li[role="option"]', { hasText: 'Audit Aurora metrics' }),
+    ).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(tooltip).toHaveCount(0);
     // Clean up trailing `[[Aurora` line so widgets below stay settled.
@@ -629,9 +729,12 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
 
     await page.goto(`/notes/${hostNote.id}`);
     await expect(editor).toContainText('End line');
-    const insertedContactTrigger = editor.locator('.cm-styled-item-link-trigger[data-item-kind="contact"]', {
-      hasText: 'Nora Solis',
-    });
+    const insertedContactTrigger = editor.locator(
+      '.cm-styled-item-link-trigger[data-item-kind="contact"]',
+      {
+        hasText: 'Nora Solis',
+      },
+    );
     await expect(insertedContactTrigger).toBeVisible();
     await insertedContactTrigger.click();
     await expect(page).toHaveURL(new RegExp(`/contacts\\?.*contact=${contact.id}`));
@@ -650,7 +753,9 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     await padContactOpt.click();
     await page.keyboard.type('\nPad end');
     await expect(
-      scratchpadHost.locator('.cm-styled-item-link-trigger[data-item-kind="contact"]', { hasText: 'Nora Solis' }),
+      scratchpadHost.locator('.cm-styled-item-link-trigger[data-item-kind="contact"]', {
+        hasText: 'Nora Solis',
+      }),
     ).toBeVisible();
 
     // Open Workbench drawer and verify Link Outpost item is inside the Insert menu and opens picker.
@@ -680,8 +785,11 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     await driveEditor.press('ControlOrMeta+End');
     await driveBar.getByRole('button', { name: 'Link Outpost item' }).click();
     await expect(tooltip).toBeVisible();
-    const driveNoteSearch = page.waitForResponse((res) =>
-      res.url().includes('/api/v1/search') && res.url().includes('q=Aurora') && res.status() === 200,
+    const driveNoteSearch = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/v1/search') &&
+        res.url().includes('q=Aurora') &&
+        res.status() === 200,
     );
     await page.keyboard.type('Aurora');
     await driveNoteSearch;
@@ -689,12 +797,15 @@ test.describe('@ Item Link autocomplete and Formatting Bar @ button', () => {
     await expect(driveNoteOpt).toBeVisible();
     await driveNoteOpt.click();
     await page.keyboard.type('\nDrive end');
-    await expect.poll(() => readFile(join(driveRoot, 'DriveDoc.md'), 'utf8')).toContain(
-      `[Aurora Guide](outpost-item://note/${destNote.id})`,
+    await expect
+      .poll(() => readFile(join(driveRoot, 'DriveDoc.md'), 'utf8'))
+      .toContain(`[Aurora Guide](outpost-item://note/${destNote.id})`);
+    const driveNoteTrigger = driveEditor.locator(
+      '.cm-styled-item-link-trigger[data-item-kind="note"]',
+      {
+        hasText: 'Aurora Guide',
+      },
     );
-    const driveNoteTrigger = driveEditor.locator('.cm-styled-item-link-trigger[data-item-kind="note"]', {
-      hasText: 'Aurora Guide',
-    });
     await expect(driveNoteTrigger).toBeVisible();
     await driveNoteTrigger.click();
     await expect(page).toHaveURL(new RegExp(`/notes/${destNote.id}`));

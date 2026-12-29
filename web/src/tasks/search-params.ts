@@ -32,7 +32,9 @@ function normalizeSearchTag(raw: string): string | null {
 }
 
 export function validateTasksSearch(search: Record<string, unknown>): TasksSearch {
-  const view = TASKS_VIEWS.includes(search.view as TasksView) ? (search.view as TasksView) : undefined;
+  const view = TASKS_VIEWS.includes(search.view as TasksView)
+    ? (search.view as TasksView)
+    : undefined;
   const rawTags = Array.isArray(search.tags)
     ? search.tags
     : typeof search.tags === 'string'

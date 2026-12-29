@@ -189,7 +189,12 @@ describe('LocationAutocompleteController', () => {
     const controller = createLocationAutocompleteController({
       suggest: async () => ({
         items: [
-          { source: 'contact', value: '100 Main St', label: '100 Main St', subtitle: 'Alice · Work' },
+          {
+            source: 'contact',
+            value: '100 Main St',
+            label: '100 Main St',
+            subtitle: 'Alice · Work',
+          },
           { source: 'past_event', value: 'Cafe Vita', label: 'Cafe Vita' },
         ],
         outside_enabled: false,

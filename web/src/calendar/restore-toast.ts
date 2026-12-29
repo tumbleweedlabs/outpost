@@ -11,7 +11,11 @@ import {
   type EventResponseStatus,
 } from './event-actions';
 import { getCalendarEvent } from './event-mutation';
-import { closeToast, showToast as showGlobalToast, type ToastOptions } from '../components/ui/toast';
+import {
+  closeToast,
+  showToast as showGlobalToast,
+  type ToastOptions,
+} from '../components/ui/toast';
 
 const activeRestoreToasts = new Map<string, Set<string>>();
 
@@ -196,11 +200,13 @@ export function presentCalendarRestoreOutcome({
       actions: [
         {
           label: 'Accept',
-          run: () => respondToRestored(restored, 'accepted', outcome.scope, outcome.recurrenceID, acceptKey),
+          run: () =>
+            respondToRestored(restored, 'accepted', outcome.scope, outcome.recurrenceID, acceptKey),
         },
         {
           label: 'Maybe',
-          run: () => respondToRestored(restored, 'tentative', outcome.scope, outcome.recurrenceID, maybeKey),
+          run: () =>
+            respondToRestored(restored, 'tentative', outcome.scope, outcome.recurrenceID, maybeKey),
         },
         {
           label: 'Keep private',

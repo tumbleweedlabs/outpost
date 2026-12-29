@@ -2,20 +2,30 @@
 
 /* Settings -> Profile: the photo and the display name edit in place; username and email are read-only. */
 @layer components.settings {
-  .profile-card { @apply flex flex-wrap items-start gap-x-4 gap-y-2; }
+  .profile-card {
+    @apply flex flex-wrap items-start gap-x-4 gap-y-2;
+  }
   /* The photo: clicking the avatar picks a picture. */
-  .profile-photo { @apply grid shrink-0 justify-items-center gap-1 text-sm whitespace-nowrap; min-inline-size: 6.5rem; }
+  .profile-photo {
+    @apply grid shrink-0 justify-items-center gap-1 text-sm whitespace-nowrap;
+    min-inline-size: 6.5rem;
+  }
   .profile-photo-pick {
     @apply relative grid cursor-pointer justify-items-center gap-1.5 text-center;
     color: var(--accent-text);
   }
-  .profile-photo-pick:has(:disabled) { @apply cursor-default; }
+  .profile-photo-pick:has(:disabled) {
+    @apply cursor-default;
+  }
   .profile-photo-pick input {
     @apply absolute inset-0 opacity-0;
     inline-size: 1px;
     block-size: 1px;
   }
-  .profile-photo-pick:focus-within .user-avatar { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .profile-photo-pick:focus-within .user-avatar {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
   .profile-photo .user-avatar {
     @apply size-16 text-xl;
     background: var(--accent-soft);
@@ -25,37 +35,73 @@
     @apply min-h-7 rounded-md px-2;
     color: var(--text-secondary);
   }
-  .profile-photo > button:hover:not(:disabled) { background: var(--bg-hover); }
-  .profile-photo > button:disabled { opacity: 0.55; }
+  .profile-photo > button:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+  .profile-photo > button:disabled {
+    opacity: 0.55;
+  }
   /* A photo that could not be used: its own line under the card. */
-  .profile-card > .profile-photo-error { @apply mt-0; order: 1; flex-basis: 100%; }
-  .profile-rows { @apply grid min-w-0; flex: 1 1 16rem; }
+  .profile-card > .profile-photo-error {
+    @apply mt-0;
+    order: 1;
+    flex-basis: 100%;
+  }
+  .profile-rows {
+    @apply grid min-w-0;
+    flex: 1 1 16rem;
+  }
   .profile-row {
     @apply grid gap-1 py-2.5;
     grid-template-columns: minmax(7rem, 9rem) minmax(0, 1fr);
     align-items: center;
   }
-  .profile-row + .profile-row { border-block-start: 1px solid var(--border-hairline); }
-  .profile-label { @apply text-sm; color: var(--text-secondary); }
-  .profile-value { @apply flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1; }
-  .profile-value > span { overflow-wrap: anywhere; }
-  .profile-value > button { @apply inline-flex items-center gap-1.5; }
-  .profile-edit { @apply grid min-w-0 gap-2; }
+  .profile-row + .profile-row {
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .profile-label {
+    @apply text-sm;
+    color: var(--text-secondary);
+  }
+  .profile-value {
+    @apply flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1;
+  }
+  .profile-value > span {
+    overflow-wrap: anywhere;
+  }
+  .profile-value > button {
+    @apply inline-flex items-center gap-1.5;
+  }
+  .profile-edit {
+    @apply grid min-w-0 gap-2;
+  }
   .profile-edit input {
     @apply min-h-9 w-full min-w-0 rounded-md px-2.5;
     background: var(--bg-elevated);
     border: 1px solid var(--text-muted);
     color: var(--text-primary);
   }
-  .profile-edit-hint { @apply text-xs; }
-  .profile-edit .inline-error { @apply mt-0; }
+  .profile-edit-hint {
+    @apply text-xs;
+  }
+  .profile-edit .inline-error {
+    @apply mt-0;
+  }
 
   @container (max-width: 30rem) {
-    .profile-row { grid-template-columns: minmax(0, 1fr); }
+    .profile-row {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
   @media (pointer: coarse) {
-    .profile-photo > button { min-height: 44px; }
+    .profile-photo > button {
+      min-height: 44px;
+    }
   }
-  :root[data-surface="phone"] .profile-row { min-block-size: var(--phone-row-min-height); }
-  .profile-settings { container-type: inline-size; }
+  :root[data-surface="phone"] .profile-row {
+    min-block-size: var(--phone-row-min-height);
+  }
+  .profile-settings {
+    container-type: inline-size;
+  }
 }

@@ -38,7 +38,13 @@ function extractEditorTagNodes(markdown: string): { raw: string; tag: string }[]
   syntaxTree(state).iterate({
     from: start,
     enter({ name, from, to }) {
-      if (to <= start || name === 'Frontmatter' || name === 'FencedCode' || name === 'CodeBlock' || name === 'ObsidianComment') {
+      if (
+        to <= start ||
+        name === 'Frontmatter' ||
+        name === 'FencedCode' ||
+        name === 'CodeBlock' ||
+        name === 'ObsidianComment'
+      ) {
         return false;
       }
       if (name === 'ObsidianTag') {
@@ -60,22 +66,52 @@ describe('inline-tags shared helper', () => {
 
   const directMatchCases: { name: string; input: string; expected: string[] }[] = [
     { name: 'simple tag', input: 'Ship #launch soon', expected: ['launch'] },
-    { name: 'nested hierarchical tag', input: 'Track #work/q2/goals today', expected: ['work/q2/goals'] },
-    { name: 'underscores, hyphens, and mixed digits', input: '#v2_alpha-1 #2026-q2 #_123', expected: ['v2_alpha-1', '2026-q2', '_123'] },
-    { name: 'unicode letters, marks, and Go case folding', input: '#Straße #Café #日本語', expected: ['strasse', 'café', '日本語'] },
-    { name: 'punctuation wrappers', input: '(#one), [#two], "#three", **#four**.', expected: ['one', 'two', 'three', 'four'] },
-    { name: 'numeric-only tags excluded (matches Go notemeta)', input: 'Issue #123 and #456/789 only', expected: [] },
-    { name: 'mid-word and forbidden preceding chars', input: 'word#mid 123#num foo-#dash foo_#under ##double a/#slash \\#esc', expected: [] },
+    {
+      name: 'nested hierarchical tag',
+      input: 'Track #work/q2/goals today',
+      expected: ['work/q2/goals'],
+    },
+    {
+      name: 'underscores, hyphens, and mixed digits',
+      input: '#v2_alpha-1 #2026-q2 #_123',
+      expected: ['v2_alpha-1', '2026-q2', '_123'],
+    },
+    {
+      name: 'unicode letters, marks, and Go case folding',
+      input: '#Straße #Café #日本語',
+      expected: ['strasse', 'café', '日本語'],
+    },
+    {
+      name: 'punctuation wrappers',
+      input: '(#one), [#two], "#three", **#four**.',
+      expected: ['one', 'two', 'three', 'four'],
+    },
+    {
+      name: 'numeric-only tags excluded (matches Go notemeta)',
+      input: 'Issue #123 and #456/789 only',
+      expected: [],
+    },
+    {
+      name: 'mid-word and forbidden preceding chars',
+      input: 'word#mid 123#num foo-#dash foo_#under ##double a/#slash \\#esc',
+      expected: [],
+    },
     { name: 'astral unicode letter before hash', input: '𝐀#tag', expected: [] },
-    { name: 'malformed slash segments', input: '#/leading #trailing/ #double//slash #', expected: [] },
+    {
+      name: 'malformed slash segments',
+      input: '#/leading #trailing/ #double//slash #',
+      expected: [],
+    },
     {
       name: 'URL #anchor fragments excluded (matching Go Goldmark GFM Linkify)',
-      input: 'https://example.com#top https://example.com/a?#sec https://example.com/?a=1&#frag (https://example.com/?#p) www.example.com/?#w #valid',
+      input:
+        'https://example.com#top https://example.com/a?#sec https://example.com/?a=1&#frag (https://example.com/?#p) www.example.com/?#w #valid',
       expected: ['valid'],
     },
     {
       name: 'closed wikilinks and non-image embeds excluded while unclosed brackets still match',
-      input: 'See [[Note#sec]], [[#self]], ![[Note #heading]], ![[#self-embed]], and unclosed ![[open #real',
+      input:
+        'See [[Note#sec]], [[#self]], ![[Note #heading]], ![[#self-embed]], and unclosed ![[open #real',
       expected: ['real'],
     },
     {
@@ -102,92 +138,99 @@ describe('inline-tags shared helper', () => {
 });
 
 describe('editor ObsidianTag parser and preview tokenizer parity', () => {
-  const parityCases: { name: string; markdown: string; title?: string; expectedTags: string[] }[] = [
-    {
-      name: 'valid simple and nested tags',
-      markdown: '# Plan\n\nShip #work/q2 and #Urgent today.\n',
-      title: 'Plan',
-      expectedTags: ['work/q2', 'urgent'],
-    },
-    {
-      name: 'skips inline code spans',
-      markdown: 'Use `#not-a-tag` and ``#also-code`` alongside #real-tag.',
-      expectedTags: ['real-tag'],
-    },
-    {
-      name: 'skips fenced code blocks',
-      markdown: '```python\n#comment_tag\n```\n',
-      expectedTags: [],
-    },
-    {
-      name: 'skips indented code blocks',
-      markdown: '    #indented_code_tag\n',
-      expectedTags: [],
-    },
-    {
-      name: 'skips YAML frontmatter (LF)',
-      markdown: '---\ntags:\n  - #frontmatter\n---\n\nVisible #body-tag.\n',
-      expectedTags: ['body-tag'],
-    },
-    {
-      name: 'skips YAML frontmatter (BOM + CRLF + ellipsis closer)',
-      markdown: '\uFEFF---\r\ntags: [#yaml-only]\r\n...\r\n\r\nVisible #crlf-tag.\r\n',
-      expectedTags: ['crlf-tag'],
-    },
-    {
-      name: 'skips URL #anchor in markdown links, autolinks, and bare URLs',
-      markdown: 'See [Docs](https://example.com/?#anchor), <https://example.com/#frag>, and https://example.com/?q=1&#hash plus #kept.',
-      expectedTags: ['kept'],
-    },
-    {
-      name: 'skips numeric-only #123 and #123/456',
-      markdown: 'Track #123 and #123/456 with #v123.',
-      expectedTags: ['v123'],
-    },
-    {
-      name: 'skips mid-word # and escaped \\#',
-      markdown: 'Not word#mid, not foo-#bar, not \\#escaped, yes #real.',
-      expectedTags: ['real'],
-    },
-    {
-      name: 'skips wikilinks, image embeds, and non-image heading embeds',
-      markdown: 'Read [[Note#section]], [[#self]], ![[Note #heading]], ![[#self-embed]], and ![[img.png]] with #real-tag.',
-      expectedTags: ['real-tag'],
-    },
-    {
-      name: 'matches tag after unclosed embed bracket (matches Go parse.go)',
-      markdown: 'Unclosed ![[draft #real-tag stays a tag.',
-      expectedTags: ['real-tag'],
-    },
-    {
-      name: 'skips Obsidian comments',
-      markdown: 'Visible %% #hidden-tag %% and #shown-tag.',
-      expectedTags: ['shown-tag'],
-    },
-    {
-      name: 'matches tags inside emphasis, checklists, blockquotes, and headings',
-      markdown: '- [ ] **#alpha** and *#beta/one*\n',
-      expectedTags: ['alpha', 'beta/one'],
-    },
-    {
-      name: 'preserves underscores inside tags instead of splitting into emphasis',
-      markdown: 'Check #foo_bar_baz today.',
-      expectedTags: ['foo_bar_baz'],
-    },
-  ];
+  const parityCases: { name: string; markdown: string; title?: string; expectedTags: string[] }[] =
+    [
+      {
+        name: 'valid simple and nested tags',
+        markdown: '# Plan\n\nShip #work/q2 and #Urgent today.\n',
+        title: 'Plan',
+        expectedTags: ['work/q2', 'urgent'],
+      },
+      {
+        name: 'skips inline code spans',
+        markdown: 'Use `#not-a-tag` and ``#also-code`` alongside #real-tag.',
+        expectedTags: ['real-tag'],
+      },
+      {
+        name: 'skips fenced code blocks',
+        markdown: '```python\n#comment_tag\n```\n',
+        expectedTags: [],
+      },
+      {
+        name: 'skips indented code blocks',
+        markdown: '    #indented_code_tag\n',
+        expectedTags: [],
+      },
+      {
+        name: 'skips YAML frontmatter (LF)',
+        markdown: '---\ntags:\n  - #frontmatter\n---\n\nVisible #body-tag.\n',
+        expectedTags: ['body-tag'],
+      },
+      {
+        name: 'skips YAML frontmatter (BOM + CRLF + ellipsis closer)',
+        markdown: '\uFEFF---\r\ntags: [#yaml-only]\r\n...\r\n\r\nVisible #crlf-tag.\r\n',
+        expectedTags: ['crlf-tag'],
+      },
+      {
+        name: 'skips URL #anchor in markdown links, autolinks, and bare URLs',
+        markdown:
+          'See [Docs](https://example.com/?#anchor), <https://example.com/#frag>, and https://example.com/?q=1&#hash plus #kept.',
+        expectedTags: ['kept'],
+      },
+      {
+        name: 'skips numeric-only #123 and #123/456',
+        markdown: 'Track #123 and #123/456 with #v123.',
+        expectedTags: ['v123'],
+      },
+      {
+        name: 'skips mid-word # and escaped \\#',
+        markdown: 'Not word#mid, not foo-#bar, not \\#escaped, yes #real.',
+        expectedTags: ['real'],
+      },
+      {
+        name: 'skips wikilinks, image embeds, and non-image heading embeds',
+        markdown:
+          'Read [[Note#section]], [[#self]], ![[Note #heading]], ![[#self-embed]], and ![[img.png]] with #real-tag.',
+        expectedTags: ['real-tag'],
+      },
+      {
+        name: 'matches tag after unclosed embed bracket (matches Go parse.go)',
+        markdown: 'Unclosed ![[draft #real-tag stays a tag.',
+        expectedTags: ['real-tag'],
+      },
+      {
+        name: 'skips Obsidian comments',
+        markdown: 'Visible %% #hidden-tag %% and #shown-tag.',
+        expectedTags: ['shown-tag'],
+      },
+      {
+        name: 'matches tags inside emphasis, checklists, blockquotes, and headings',
+        markdown: '- [ ] **#alpha** and *#beta/one*\n',
+        expectedTags: ['alpha', 'beta/one'],
+      },
+      {
+        name: 'preserves underscores inside tags instead of splitting into emphasis',
+        markdown: 'Check #foo_bar_baz today.',
+        expectedTags: ['foo_bar_baz'],
+      },
+    ];
 
-  it.each(parityCases)('agrees between editor AST and preview tokens: $name', ({ markdown, title, expectedTags }) => {
-    const editorTags = extractEditorTagNodes(markdown).map((item) => item.tag);
-    const previewTags = notePreviewTokens(markdown, title)
-      .filter((token) => token.kind === 'tag')
-      .map((token) => token.tag);
+  it.each(parityCases)(
+    'agrees between editor AST and preview tokens: $name',
+    ({ markdown, title, expectedTags }) => {
+      const editorTags = extractEditorTagNodes(markdown).map((item) => item.tag);
+      const previewTags = notePreviewTokens(markdown, title)
+        .filter((token) => token.kind === 'tag')
+        .map((token) => token.tag);
 
-    expect(editorTags).toEqual(expectedTags);
-    expect(previewTags).toEqual(expectedTags);
-  });
+      expect(editorTags).toEqual(expectedTags);
+      expect(previewTags).toEqual(expectedTags);
+    },
+  );
 
   it('preserves 100% lossless byte-for-byte Markdown round-tripping with ObsidianTag and editing commands', () => {
-    const original = '\uFEFF---\r\ntitle: "Release" # keep yaml comment\r\n---\r\n\r\nShip #work/q2 with #foo_bar_baz and `#code`.\r\n';
+    const original =
+      '\uFEFF---\r\ntitle: "Release" # keep yaml comment\r\n---\r\n\r\nShip #work/q2 with #foo_bar_baz and `#code`.\r\n';
     const modeCompartment = new Compartment();
     let state = finishParse(
       createMarkdownEditorState({

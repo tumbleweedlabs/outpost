@@ -196,16 +196,34 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
       latest_at: new Date(Date.UTC(2026, 11, 24, 12, 0, 0) - idx * 60_000).toISOString(),
     }));
 
-    getSpy.mockImplementation((async (path: string, init?: { params?: { path?: Record<string, string>; query?: Record<string, unknown> } }) => {
+    getSpy.mockImplementation((async (
+      path: string,
+      init?: { params?: { path?: Record<string, string>; query?: Record<string, unknown> } },
+    ) => {
       if (path === '/api/v1/mail/accounts') {
-        return jsonOK({ items: [{ id: 'acc_1', name: 'Work', email: 'me@example.com' }], next_cursor: null });
+        return jsonOK({
+          items: [{ id: 'acc_1', name: 'Work', email: 'me@example.com' }],
+          next_cursor: null,
+        });
       }
       if (path === '/api/v1/mail/folders') {
         return jsonOK({
           items: [
-            { id: 'fld_inbox', account_id: 'acc_1', name: 'Inbox', role: 'inbox', selectable: true },
+            {
+              id: 'fld_inbox',
+              account_id: 'acc_1',
+              name: 'Inbox',
+              role: 'inbox',
+              selectable: true,
+            },
             { id: 'fld_sent', account_id: 'acc_1', name: 'Sent', role: 'sent', selectable: true },
-            { id: 'fld_archive', account_id: 'acc_1', name: 'Archive', role: 'archive', selectable: true },
+            {
+              id: 'fld_archive',
+              account_id: 'acc_1',
+              name: 'Archive',
+              role: 'archive',
+              selectable: true,
+            },
             { id: 'fld_custom', account_id: 'acc_1', name: 'Custom', role: '', selectable: true },
           ],
         });
@@ -311,13 +329,18 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
     // hasFreshCachedQuery treats an active in-flight non-invalidated fetch as already running
     // so warm-up never duplicates an active App's frame-1 fetch (e.g. Drive root open).
     let releaseInFlight!: () => void;
-    const inFlightDone = new Promise<void>((resolve) => { releaseInFlight = resolve; });
+    const inFlightDone = new Promise<void>((resolve) => {
+      releaseInFlight = resolve;
+    });
     const inFlightKey = driveRootListingQueryKey(userID, false);
     const inFlightFetch = qc.fetchQuery({
       queryKey: inFlightKey,
       queryFn: async () => {
         await inFlightDone;
-        return { pages: [{ items: [], breadcrumbs: [], has_more: false, next_cursor: null }], pageParams: [undefined] };
+        return {
+          pages: [{ items: [], breadcrumbs: [], has_more: false, next_cursor: null }],
+          pageParams: [undefined],
+        };
       },
     });
     const inFlightQuery = qc.getQueryCache().find({ queryKey: inFlightKey, exact: true });
@@ -351,7 +374,9 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
     // Index + 1 is a draft ('drf_skip' -> skipped), index - 1 is 'thr_prev' -> prefetched without inline_cid.
     expect(convCalls).toEqual(['thr_prev']);
     expect(htmlCalls).toEqual([{ id: 'msg_thr_prev', query: { load_remote: false } }]);
-    expect(qc.getQueryData(mailConversationDetailQueryKey(userID, 'thr_prev', false))).toBeDefined();
+    expect(
+      qc.getQueryData(mailConversationDetailQueryKey(userID, 'thr_prev', false)),
+    ).toBeDefined();
     expect(qc.getQueryData(mailMessageDetailQueryKey(userID, 'msg_thr_prev'))).toBeDefined();
   });
 
@@ -365,7 +390,10 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
     const storeBatch = await openStore(userID);
     const occParams: Array<Record<string, unknown>> = [];
 
-    getSpy.mockImplementation((async (path: string, init?: { params?: { query?: Record<string, unknown> } }) => {
+    getSpy.mockImplementation((async (
+      path: string,
+      init?: { params?: { query?: Record<string, unknown> } },
+    ) => {
       if (path === '/api/v1/calendars') {
         return jsonOK({
           items: [
@@ -379,9 +407,36 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
         occParams.push((init?.params?.query ?? {}) as Record<string, unknown>);
         return jsonOK({
           items: [
-            { id: 'ev_allday', summary: 'Holiday', start: '2026-06-16', end: '2026-06-17', calendar_id: 'cal_1', etag: 'e1', editable_start: true, recurring: false },
-            { id: 'ev_mid', summary: 'Midnight Ping', start: '2026-06-17T00:00:00Z', end: '2026-06-17T00:00:00Z', calendar_id: 'cal_1', etag: 'e2', editable_start: true, recurring: false },
-            { id: 'ev_far', summary: 'August Sync', start: '2026-08-10T15:00:00Z', end: '2026-08-10T16:00:00Z', calendar_id: 'cal_2', etag: 'e3', editable_start: true, recurring: false },
+            {
+              id: 'ev_allday',
+              summary: 'Holiday',
+              start: '2026-06-16',
+              end: '2026-06-17',
+              calendar_id: 'cal_1',
+              etag: 'e1',
+              editable_start: true,
+              recurring: false,
+            },
+            {
+              id: 'ev_mid',
+              summary: 'Midnight Ping',
+              start: '2026-06-17T00:00:00Z',
+              end: '2026-06-17T00:00:00Z',
+              calendar_id: 'cal_1',
+              etag: 'e2',
+              editable_start: true,
+              recurring: false,
+            },
+            {
+              id: 'ev_far',
+              summary: 'August Sync',
+              start: '2026-08-10T15:00:00Z',
+              end: '2026-08-10T16:00:00Z',
+              calendar_id: 'cal_2',
+              etag: 'e3',
+              editable_start: true,
+              recurring: false,
+            },
           ],
           incomplete: false,
           next_cursor: null,
@@ -420,26 +475,59 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
 
     const calendars = qcBatch.getQueryData<Array<{ id: string }>>(calendarsListQueryKey(userID));
     expect(calendars?.map((c) => c.id)).toEqual(['cal_1', 'cal_2']);
-    expect(occParams).toEqual([{ start: win.start, end: win.end, timezone: 'UTC', limit: CALENDAR_OCCURRENCE_BATCH_LIMIT }]);
-    expect(qcBatch.getQueryData(calendarOccurrencesQueryKey(userID, win.start, win.end, 'UTC'))).toBeDefined();
-    expect(qcBatch.getQueryData(calendarBirthdaysQueryKey(userID, win.start, win.birthdayTo))).toHaveLength(2);
+    expect(occParams).toEqual([
+      { start: win.start, end: win.end, timezone: 'UTC', limit: CALENDAR_OCCURRENCE_BATCH_LIMIT },
+    ]);
+    expect(
+      qcBatch.getQueryData(calendarOccurrencesQueryKey(userID, win.start, win.end, 'UTC')),
+    ).toBeDefined();
+    expect(
+      qcBatch.getQueryData(calendarBirthdaysQueryKey(userID, win.start, win.birthdayTo)),
+    ).toHaveLength(2);
 
     // Covering-range slices for a week inside ±6 months resolve with 0 HTTP requests.
-    const weekSlice = findCoveringCalendarOccurrences(qcBatch, userID, '2026-06-14', '2026-06-21', 'UTC');
+    const weekSlice = findCoveringCalendarOccurrences(
+      qcBatch,
+      userID,
+      '2026-06-14',
+      '2026-06-21',
+      'UTC',
+    );
     expect(weekSlice?.data.items.map((e) => e.id)).toEqual(['ev_allday', 'ev_mid']);
-    expect(calendarOccurrenceOverlapsRange({ start: '2026-06-17T00:00:00Z', end: '2026-06-17T00:00:00Z' }, '2026-06-16', '2026-06-17', 'UTC')).toBe(false);
-    expect(calendarOccurrenceOverlapsRange({ start: '2026-06-17T00:00:00Z', end: '2026-06-17T00:00:00Z' }, '2026-06-17', '2026-06-18', 'UTC')).toBe(true);
+    expect(
+      calendarOccurrenceOverlapsRange(
+        { start: '2026-06-17T00:00:00Z', end: '2026-06-17T00:00:00Z' },
+        '2026-06-16',
+        '2026-06-17',
+        'UTC',
+      ),
+    ).toBe(false);
+    expect(
+      calendarOccurrenceOverlapsRange(
+        { start: '2026-06-17T00:00:00Z', end: '2026-06-17T00:00:00Z' },
+        '2026-06-17',
+        '2026-06-18',
+        'UTC',
+      ),
+    ).toBe(true);
 
     const bdaySlice = findCoveringCalendarBirthdays(qcBatch, userID, '2026-06-14', '2026-06-20');
     expect(bdaySlice?.data.map((b) => b.contact_id)).toEqual(['c1']);
 
-    expect(qcBatch.getQueryData(calendarTasksQueryKey(userID, win.start, win.end, 'UTC'))).toHaveLength(2);
+    expect(
+      qcBatch.getQueryData(calendarTasksQueryKey(userID, win.start, win.end, 'UTC')),
+    ).toHaveLength(2);
     const taskSlice = findCoveringCalendarTasks(qcBatch, userID, '2026-06-14', '2026-06-20', 'UTC');
     expect(taskSlice?.data.map((t) => t.id)).toEqual(['tsk_jun']);
 
     // Once invalidated by SSE, covering lookup refuses to serve stale data.
-    await qcBatch.invalidateQueries({ queryKey: ['calendar', userID, 'occurrences'], refetchType: 'none' });
-    expect(findCoveringCalendarOccurrences(qcBatch, userID, '2026-06-14', '2026-06-21', 'UTC')).toBeUndefined();
+    await qcBatch.invalidateQueries({
+      queryKey: ['calendar', userID, 'occurrences'],
+      refetchType: 'none',
+    });
+    expect(
+      findCoveringCalendarOccurrences(qcBatch, userID, '2026-06-14', '2026-06-21', 'UTC'),
+    ).toBeUndefined();
 
     // 2. Without calendar_occurrence_batch capability: falls back cleanly to 90-day chunks.
     const qcFallback = new QueryClient();
@@ -463,27 +551,59 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
     const qc = new QueryClient();
     const store = await openStore(userID);
 
-    getSpy.mockImplementation((async (path: string, init?: { params?: { path?: Record<string, string>; query?: Record<string, unknown> } }) => {
+    getSpy.mockImplementation((async (
+      path: string,
+      init?: { params?: { path?: Record<string, string>; query?: Record<string, unknown> } },
+    ) => {
       if (path === '/api/v1/address-books') {
-        return jsonOK({ items: [{ id: 'book_1', name: 'Personal', writable: true }], next_cursor: null });
+        return jsonOK({
+          items: [{ id: 'book_1', name: 'Personal', writable: true }],
+          next_cursor: null,
+        });
       }
       if (path === '/api/v1/address-books/{id}/groups') {
-        return jsonOK({ items: [{ id: 'grp_1', name: 'Team', member_count: 2 }], next_cursor: null });
+        return jsonOK({
+          items: [{ id: 'grp_1', name: 'Team', member_count: 2 }],
+          next_cursor: null,
+        });
       }
       if (path === '/api/v1/address-books/{id}/contacts/index') {
-        return jsonOK({ total_count: 2, sections: [{ letter: 'A', offset: 0, count: 2, start_cursor: 'cur_0' }] });
+        return jsonOK({
+          total_count: 2,
+          sections: [{ letter: 'A', offset: 0, count: 2, start_cursor: 'cur_0' }],
+        });
       }
       if (path === '/api/v1/address-books/{id}/contacts') {
         const cursor = init?.params?.query?.cursor;
         if (!cursor) {
           return jsonOK({
-            items: [{ id: 'cnt_1', address_book_id: 'book_1', first_name: 'Ada', last_name: 'Lovelace', email: 'ada@example.com', organization: 'Engine', etag: 'e1' }],
+            items: [
+              {
+                id: 'cnt_1',
+                address_book_id: 'book_1',
+                first_name: 'Ada',
+                last_name: 'Lovelace',
+                email: 'ada@example.com',
+                organization: 'Engine',
+                etag: 'e1',
+              },
+            ],
             next_cursor: 'p2',
             has_more: true,
           });
         }
         return jsonOK({
-          items: [{ id: 'cnt_2', address_book_id: 'book_1', first_name: 'Alan', last_name: 'Turing', email: 'alan@example.com', organization: 'Bletchley', etag: 'e2' }],
+          items: [
+            {
+              id: 'cnt_2',
+              address_book_id: 'book_1',
+              first_name: 'Alan',
+              last_name: 'Turing',
+              email: 'alan@example.com',
+              organization: 'Bletchley',
+              etag: 'e2',
+            },
+          ],
           next_cursor: null,
           has_more: false,
         });
@@ -491,7 +611,13 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
       if (path === '/api/v1/contacts/{id}') {
         const id = init?.params?.path?.id ?? '';
         return jsonOK(
-          { id, address_book_id: 'book_1', first_name: id === 'cnt_1' ? 'Ada' : 'Alan', last_name: 'Detail', details: [{ kind: 'EMAIL', value: `${id}@example.com` }] },
+          {
+            id,
+            address_book_id: 'book_1',
+            first_name: id === 'cnt_1' ? 'Ada' : 'Alan',
+            last_name: 'Detail',
+            details: [{ kind: 'EMAIL', value: `${id}@example.com` }],
+          },
           { ETag: `"etag-${id}"` },
         );
       }
@@ -509,7 +635,9 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
     expect(qc.getQueryData(contactsBooksQueryKey(userID))).toBeDefined();
     expect(qc.getQueryData(contactsGroupsQueryKey(userID, 'book_1'))).toBeDefined();
     expect(qc.getQueryData(contactsIndexQueryKey(userID, 'book_1'))).toBeDefined();
-    const windowData = qc.getQueryData<InfiniteData<{ items: Array<{ id: string }> }>>(contactsWindowQueryKey(userID, 'book_1'));
+    const windowData = qc.getQueryData<InfiniteData<{ items: Array<{ id: string }> }>>(
+      contactsWindowQueryKey(userID, 'book_1'),
+    );
     expect(windowData?.pages.flatMap((p) => p.items).map((c) => c.id)).toEqual(['cnt_1', 'cnt_2']);
     expect(qc.getQueryData(contactCardQueryKey(userID, 'cnt_1'))).toBeDefined();
     expect(qc.getQueryData(contactCardQueryKey(userID, 'cnt_2'))).toBeDefined();
@@ -521,7 +649,10 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
     const qc = new QueryClient();
     const store = await openStore(userID);
 
-    getSpy.mockImplementation((async (path: string, init?: { params?: { query?: Record<string, unknown> } }) => {
+    getSpy.mockImplementation((async (
+      path: string,
+      init?: { params?: { query?: Record<string, unknown> } },
+    ) => {
       if (path === '/api/v1/tasks/columns') {
         return jsonOK({ items: [{ id: 'col_1', name: 'To do', order: 0, etag: 'c1' }] });
       }
@@ -535,19 +666,39 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
         const view = init?.params?.query?.view;
         const after = init?.params?.query?.after;
         if (view === 'board' && !after) {
-          return jsonOK({ items: [{ id: 'tsk_1', title: 'First task', tags: ['work'] }], has_more: true, next_cursor: 'c2' });
+          return jsonOK({
+            items: [{ id: 'tsk_1', title: 'First task', tags: ['work'] }],
+            has_more: true,
+            next_cursor: 'c2',
+          });
         }
         if (view === 'board' && after === 'c2') {
-          return jsonOK({ items: [{ id: 'tsk_2', title: 'Second task', tags: [] }], has_more: false, next_cursor: null });
+          return jsonOK({
+            items: [{ id: 'tsk_2', title: 'Second task', tags: [] }],
+            has_more: false,
+            next_cursor: null,
+          });
         }
         if (view === 'today') {
-          return jsonOK({ items: [{ id: 'tsk_1', title: 'First task' }], has_more: false, next_cursor: null });
+          return jsonOK({
+            items: [{ id: 'tsk_1', title: 'First task' }],
+            has_more: false,
+            next_cursor: null,
+          });
         }
         if (view === 'upcoming') {
-          return jsonOK({ items: [{ id: 'tsk_2', title: 'Second task' }], has_more: false, next_cursor: null });
+          return jsonOK({
+            items: [{ id: 'tsk_2', title: 'Second task' }],
+            has_more: false,
+            next_cursor: null,
+          });
         }
         if (view === 'archive') {
-          return jsonOK({ items: [{ id: 'tsk_arc', title: 'Archived task' }], has_more: true, next_cursor: 'arc_2' });
+          return jsonOK({
+            items: [{ id: 'tsk_arc', title: 'Archived task' }],
+            has_more: true,
+            next_cursor: 'arc_2',
+          });
         }
       }
       throw new Error(`Unexpected GET ${path}`);
@@ -569,7 +720,9 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
     expect(qc.getQueryData(tasksDetailQueryKey(userID, 'tsk_1'))).toBeDefined();
     expect(qc.getQueryData(tasksListQueryKey(userID, 'today', 'UTC'))).toHaveLength(1);
     expect(qc.getQueryData(tasksListQueryKey(userID, 'upcoming', 'UTC'))).toHaveLength(1);
-    const archive = qc.getQueryData<InfiniteData<{ items: Array<{ id: string }> }>>(tasksArchivePagedQueryKey(userID, 'UTC'));
+    const archive = qc.getQueryData<InfiniteData<{ items: Array<{ id: string }> }>>(
+      tasksArchivePagedQueryKey(userID, 'UTC'),
+    );
     // Strictly Archive page 1 only (never paginating full archive history).
     expect(archive?.pages).toHaveLength(1);
     expect((await store.listRecords('tasks', 'task')).length).toBe(2);
@@ -591,29 +744,70 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
       size_bytes: 1024,
     });
     const rootItems = [
-      { id: 'fld_docs', kind: 'folder', name: 'Docs', path: 'Docs', hidden: false, modified_at: '2026-12-20T00:00:00Z', size_bytes: 0 },
-      { id: 'itm_txt', kind: 'file', name: 'readme.txt', path: 'readme.txt', mime_type: 'text/plain', hidden: false, modified_at: '2026-12-20T00:00:00Z', size_bytes: 64 },
+      {
+        id: 'fld_docs',
+        kind: 'folder',
+        name: 'Docs',
+        path: 'Docs',
+        hidden: false,
+        modified_at: '2026-12-20T00:00:00Z',
+        size_bytes: 0,
+      },
+      {
+        id: 'itm_txt',
+        kind: 'file',
+        name: 'readme.txt',
+        path: 'readme.txt',
+        mime_type: 'text/plain',
+        hidden: false,
+        modified_at: '2026-12-20T00:00:00Z',
+        size_bytes: 64,
+      },
       ...Array.from({ length: 60 }, (_, i) => makeFile(i)),
     ];
     const recentItems = Array.from({ length: 50 }, (_, i) => makeFile(50 + i)); // overlaps 50..59, adds 60..99
     const starredItems = Array.from({ length: 25 }, (_, i) => makeFile(100 + i)); // adds 100..124 -> total 125 previewable!
 
-    getSpy.mockImplementation((async (path: string, init?: { params?: { query?: Record<string, unknown> } }) => {
+    getSpy.mockImplementation((async (
+      path: string,
+      init?: { params?: { query?: Record<string, unknown> } },
+    ) => {
       if (path === '/api/v1/drive/items') {
         const q = init?.params?.query ?? {};
         if (q.recursive === true) {
           return jsonOK({
             items: [
               ...rootItems,
-              { id: 'fld_sub', kind: 'folder', parent_id: 'fld_docs', name: 'Sub', path: 'Docs/Sub', hidden: false, modified_at: '2026-12-20T00:00:00Z', size_bytes: 0 },
+              {
+                id: 'fld_sub',
+                kind: 'folder',
+                parent_id: 'fld_docs',
+                name: 'Sub',
+                path: 'Docs/Sub',
+                hidden: false,
+                modified_at: '2026-12-20T00:00:00Z',
+                size_bytes: 0,
+              },
             ],
             breadcrumbs: [],
             has_more: false,
             next_cursor: null,
           });
         }
-        if (q.view === 'recent') return jsonOK({ items: recentItems, breadcrumbs: [], has_more: false, next_cursor: null });
-        if (q.view === 'starred') return jsonOK({ items: starredItems, breadcrumbs: [], has_more: false, next_cursor: null });
+        if (q.view === 'recent')
+          return jsonOK({
+            items: recentItems,
+            breadcrumbs: [],
+            has_more: false,
+            next_cursor: null,
+          });
+        if (q.view === 'starred')
+          return jsonOK({
+            items: starredItems,
+            breadcrumbs: [],
+            has_more: false,
+            next_cursor: null,
+          });
         return jsonOK({ items: rootItems, breadcrumbs: [], has_more: false, next_cursor: null });
       }
       if (path === '/api/v1/drive/tags') {
@@ -649,7 +843,9 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
     // Strictly capped at <= 100 thumbnails and NEVER hits /content or /download.
     expect(thumbURLs).toHaveLength(DRIVE_PREWARM_THUMBNAIL_LIMIT);
     expect(thumbURLs.every((u) => u.endsWith('/thumbnail'))).toBe(true);
-    expect(qc.getQueryData(driveThumbnailQueryKey(userID, makeFile(0) as never))).toBeInstanceOf(Blob);
+    expect(qc.getQueryData(driveThumbnailQueryKey(userID, makeFile(0) as never))).toBeInstanceOf(
+      Blob,
+    );
     expect((await store.listRecords('drive', 'item')).length).toBeGreaterThanOrEqual(62);
   });
 
@@ -668,9 +864,16 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
       pinned: false,
     }));
 
-    getSpy.mockImplementation((async (path: string, init?: { params?: { query?: Record<string, unknown> } }) => {
+    getSpy.mockImplementation((async (
+      path: string,
+      init?: { params?: { query?: Record<string, unknown> } },
+    ) => {
       if (path === '/api/v1/notes/folders') {
-        return jsonOK({ items: [{ id: 'nf_root', name: 'Notes', path: 'Notes' }], note_counts: [], pinned_count: 0 });
+        return jsonOK({
+          items: [{ id: 'nf_root', name: 'Notes', path: 'Notes' }],
+          note_counts: [],
+          pinned_count: 0,
+        });
       }
       if (path === '/api/v1/drive/items') {
         return jsonOK({ items: [], breadcrumbs: [], has_more: false, next_cursor: null });
@@ -683,13 +886,20 @@ describe('Zero-Wait prefetch adapters across all 6 Apps', () => {
         const offset = q.cursor ? Number(q.cursor) : 0;
         const slice = allNotes.slice(offset, offset + 200);
         const nextOffset = offset + slice.length;
-        return jsonOK({ items: slice, next_cursor: nextOffset < allNotes.length ? String(nextOffset) : null });
+        return jsonOK({
+          items: slice,
+          next_cursor: nextOffset < allNotes.length ? String(nextOffset) : null,
+        });
       }
       if (path === '/api/v1/notes/tags') {
         return jsonOK({ items: [{ tag: 'journal', count: 520 }], next_cursor: null });
       }
       if (path === '/api/v1/notes/scratchpad') {
-        return jsonOK({ content: 'Quick thought', etag: 'sp_1', updated_at: '2026-12-24T00:00:00Z' });
+        return jsonOK({
+          content: 'Quick thought',
+          etag: 'sp_1',
+          updated_at: '2026-12-24T00:00:00Z',
+        });
       }
       throw new Error(`Unexpected GET ${path}`);
     }) as never);

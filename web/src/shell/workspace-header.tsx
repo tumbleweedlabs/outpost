@@ -43,14 +43,24 @@ export function WorkspaceHeader({
       {...shellNavigationProps}
     >
       <div className="workspace-header-brand">
-        <span className="brand-mark"><OutpostMark size={38} /></span>
+        <span className="brand-mark">
+          <OutpostMark size={38} />
+        </span>
         <span className="brand-label">Outpost</span>
       </div>
-      <div className="workspace-header-search" data-testid="header-search-slot"><HeaderSearch {...slot} /></div>
+      <div className="workspace-header-search" data-testid="header-search-slot">
+        <HeaderSearch {...slot} />
+      </div>
       <div className="workspace-header-actions">
-        <div className="workspace-header-slot" data-testid="header-new-slot"><HeaderNew {...slot} /></div>
-        <div className="workspace-header-slot" data-testid="header-workbench-slot"><WorkbenchToggle {...slot} /></div>
-        <div className="workspace-header-slot" data-testid="header-notifications-slot"><HeaderNotifications {...slot} /></div>
+        <div className="workspace-header-slot" data-testid="header-new-slot">
+          <HeaderNew {...slot} />
+        </div>
+        <div className="workspace-header-slot" data-testid="header-workbench-slot">
+          <WorkbenchToggle {...slot} />
+        </div>
+        <div className="workspace-header-slot" data-testid="header-notifications-slot">
+          <HeaderNotifications {...slot} />
+        </div>
         <UserMenu {...slot} signingOut={signingOut} signOut={signOut} />
       </div>
     </header>

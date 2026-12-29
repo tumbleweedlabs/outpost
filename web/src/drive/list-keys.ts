@@ -8,7 +8,10 @@ export type Direction = 'up' | 'down' | 'left' | 'right';
 type Box = Pick<DOMRectReadOnly, 'top' | 'bottom' | 'left' | 'right'>;
 
 export const arrowDirections: Record<string, Direction> = {
-  ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
+  ArrowUp: 'up',
+  ArrowDown: 'down',
+  ArrowLeft: 'left',
+  ArrowRight: 'right',
 };
 
 // Sub-pixel rounding can leave neighbours overlapping by a fraction of a pixel.
@@ -25,16 +28,21 @@ export function nearestInDirection(from: Box, boxes: readonly Box[], direction: 
   const vertical = direction === 'up' || direction === 'down';
   const gap = (box: Box) => {
     switch (direction) {
-      case 'down': return box.top - from.bottom;
-      case 'up': return from.top - box.bottom;
-      case 'right': return box.left - from.right;
-      case 'left': return from.left - box.right;
+      case 'down':
+        return box.top - from.bottom;
+      case 'up':
+        return from.top - box.bottom;
+      case 'right':
+        return box.left - from.right;
+      case 'left':
+        return from.left - box.right;
     }
   };
-  const centre = (box: Box) => vertical ? (box.left + box.right) / 2 : (box.top + box.bottom) / 2;
-  const overlaps = (box: Box) => vertical
-    ? box.left < from.right && box.right > from.left
-    : box.top < from.bottom && box.bottom > from.top;
+  const centre = (box: Box) => (vertical ? (box.left + box.right) / 2 : (box.top + box.bottom) / 2);
+  const overlaps = (box: Box) =>
+    vertical
+      ? box.left < from.right && box.right > from.left
+      : box.top < from.bottom && box.bottom > from.top;
   const fromCentre = centre(from);
 
   let best = -1;

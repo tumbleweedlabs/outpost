@@ -63,20 +63,25 @@ export function buildNoteRowSwipeActions({
     return { enabled: false, leftActions: [], rightActions: [] };
   }
 
-  const rightActions: SwipeableRowAction[] = onPin && pinned !== undefined
-    ? [
-        {
-          key: pinned ? 'unpin' : 'pin',
-          label: pinned ? 'Unpin' : 'Pin',
-          ariaLabel: `${pinned ? 'Unpin' : 'Pin'} ${note.title}`,
-          tone: pinned ? 'neutral' : 'accent',
-          kind: viewKind === 'pinned' && pinned ? 'removing' : 'in-place',
-          icon: createElement(pinned ? PinOff : Pin, { size: 16, strokeWidth: 1.75, 'aria-hidden': true }),
-          testID: `notes-swipe-pin-${note.id}`,
-          onPress: onPin,
-        },
-      ]
-    : [];
+  const rightActions: SwipeableRowAction[] =
+    onPin && pinned !== undefined
+      ? [
+          {
+            key: pinned ? 'unpin' : 'pin',
+            label: pinned ? 'Unpin' : 'Pin',
+            ariaLabel: `${pinned ? 'Unpin' : 'Pin'} ${note.title}`,
+            tone: pinned ? 'neutral' : 'accent',
+            kind: viewKind === 'pinned' && pinned ? 'removing' : 'in-place',
+            icon: createElement(pinned ? PinOff : Pin, {
+              size: 16,
+              strokeWidth: 1.75,
+              'aria-hidden': true,
+            }),
+            testID: `notes-swipe-pin-${note.id}`,
+            onPress: onPin,
+          },
+        ]
+      : [];
 
   const leftActions: SwipeableRowAction[] = onTrash
     ? [

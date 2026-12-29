@@ -1,4 +1,7 @@
-import { announce, cleanup as cleanupLiveRegion } from '@atlaskit/pragmatic-drag-and-drop-live-region';
+import {
+  announce,
+  cleanup as cleanupLiveRegion,
+} from '@atlaskit/pragmatic-drag-and-drop-live-region';
 import { isOptimisticTaskID } from './api/optimistic-core';
 import type { Task, TaskColumn } from './api/types';
 
@@ -37,11 +40,19 @@ export function isTaskCardDrag(data: Record<string | symbol, unknown>): data is 
   return data.kind === 'task-card' && typeof data.taskID === 'string';
 }
 
-export function isTaskSubtaskDrag(data: Record<string | symbol, unknown>): data is TaskSubtaskDragData {
-  return data.kind === 'task-subtask' && typeof data.taskID === 'string' && typeof data.parentID === 'string';
+export function isTaskSubtaskDrag(
+  data: Record<string | symbol, unknown>,
+): data is TaskSubtaskDragData {
+  return (
+    data.kind === 'task-subtask' &&
+    typeof data.taskID === 'string' &&
+    typeof data.parentID === 'string'
+  );
 }
 
-export function isTaskColumnDrag(data: Record<string | symbol, unknown>): data is TaskColumnDragData {
+export function isTaskColumnDrag(
+  data: Record<string | symbol, unknown>,
+): data is TaskColumnDragData {
   return data.kind === 'task-column' && typeof data.columnID === 'string';
 }
 
@@ -158,9 +169,12 @@ export function resolveMoveNeighbor(
   }
   if (dropBefore && isOptimisticTaskID(dropBefore)) {
     const rawIdx = items.findIndex((item) => item.id === dropBefore);
-    const nextReal = rawIdx >= 0
-      ? items.slice(rawIdx + 1).find((item) => item.id !== draggingID && !isOptimisticTaskID(item.id))
-      : undefined;
+    const nextReal =
+      rawIdx >= 0
+        ? items
+            .slice(rawIdx + 1)
+            .find((item) => item.id !== draggingID && !isOptimisticTaskID(item.id))
+        : undefined;
     if (nextReal) return { before_id: nextReal.id };
   }
   if (persisted.length > 0) {
@@ -266,7 +280,9 @@ export function isPointerInsideRect(
   clientY: number,
   rect: { left: number; right: number; top: number; bottom: number },
 ): boolean {
-  return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
+  return (
+    clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
+  );
 }
 
 /**

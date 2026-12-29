@@ -25,7 +25,10 @@ export function contactAvatarHue(id: string): number {
   return (Math.abs(hash) % 12) * 30;
 }
 
-export function contactAvatarLook(id: string, name: string): {
+export function contactAvatarLook(
+  id: string,
+  name: string,
+): {
   initials?: string;
   style: CSSProperties;
 } {

@@ -154,7 +154,11 @@ export function hasAnyPermittedRead(ceiling?: MCPPermissions, maxTier?: string):
 }
 
 /** Reads a single (app, tier) permission cell. Returns false for `send` on non-Email apps. */
-export function getPermissionCell(permissions: MCPPermissions, app: MCPAppKey, tier: MCPTier): boolean {
+export function getPermissionCell(
+  permissions: MCPPermissions,
+  app: MCPAppKey,
+  tier: MCPTier,
+): boolean {
   if (tier === 'send') {
     return app === 'mail' ? Boolean(permissions.mail.send) : false;
   }
@@ -233,7 +237,10 @@ export function permissionsEqual(a: MCPPermissions, b: MCPPermissions): boolean 
  * Computes effective permissions as the element-wise intersection
  * (`Admin ceiling ∩ connection grants`).
  */
-export function intersectPermissions(ceiling: MCPPermissions, grants: MCPPermissions): MCPPermissions {
+export function intersectPermissions(
+  ceiling: MCPPermissions,
+  grants: MCPPermissions,
+): MCPPermissions {
   return {
     mail: {
       read: Boolean(ceiling.mail.read && grants.mail.read),
@@ -270,7 +277,11 @@ export function intersectPermissions(ceiling: MCPPermissions, grants: MCPPermiss
 }
 
 /** Reports whether the Admin ceiling currently disallows `(app, tier)`. */
-export function isCellDisabledByAdmin(ceiling: MCPPermissions, app: MCPAppKey, tier: MCPTier): boolean {
+export function isCellDisabledByAdmin(
+  ceiling: MCPPermissions,
+  app: MCPAppKey,
+  tier: MCPTier,
+): boolean {
   if (tier === 'send' && app !== 'mail') return false;
   return !getPermissionCell(ceiling, app, tier);
 }
@@ -318,7 +329,10 @@ export function hasAnyMutationPermission(permissions: MCPPermissions): boolean {
  * permission (evaluated on `ceiling ∩ permissions` when `ceiling` is provided).
  * Used to surface the non-blocking prompt-injection warning banner.
  */
-export function hasMailReadWithMutation(permissions: MCPPermissions, ceiling?: MCPPermissions): boolean {
+export function hasMailReadWithMutation(
+  permissions: MCPPermissions,
+  ceiling?: MCPPermissions,
+): boolean {
   const effective = ceiling ? intersectPermissions(ceiling, permissions) : permissions;
   return Boolean(effective.mail.read) && hasAnyMutationPermission(effective);
 }
@@ -327,7 +341,10 @@ export function hasMailReadWithMutation(permissions: MCPPermissions, ceiling?: M
  * Produces a concise human-readable permission summary for connection/token rows
  * and status cards. When `ceiling` is supplied, summarizes effective permissions.
  */
-export function summarizePermissions(permissions: MCPPermissions, ceiling?: MCPPermissions): string {
+export function summarizePermissions(
+  permissions: MCPPermissions,
+  ceiling?: MCPPermissions,
+): string {
   const effective = ceiling ? intersectPermissions(ceiling, permissions) : permissions;
   if (isAllZeroPermissions(effective)) return 'No active permissions';
 

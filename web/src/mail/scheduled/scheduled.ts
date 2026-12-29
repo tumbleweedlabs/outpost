@@ -9,7 +9,9 @@ export type ScheduledPage = components['schemas']['MailScheduledPage'];
 // Under ['mail', userID], so the mail change stream refreshes it as messages
 // are scheduled, rescheduled, sent or turned back into drafts.
 export const scheduledKey = (userID: string, accountID = '') =>
-  accountID ? (['mail', userID, 'scheduled', accountID] as const) : (['mail', userID, 'scheduled'] as const);
+  accountID
+    ? (['mail', userID, 'scheduled', accountID] as const)
+    : (['mail', userID, 'scheduled'] as const);
 
 export function useScheduledMessages(userID: string, accountID = '') {
   return useInfiniteQuery({
@@ -33,7 +35,11 @@ export function useScheduledMessages(userID: string, accountID = '') {
 }
 
 // rescheduleScheduled moves a scheduled message to a new future send time.
-export async function rescheduleScheduled(id: string, deliverAt: Date, etag?: string): Promise<ScheduledEntry> {
+export async function rescheduleScheduled(
+  id: string,
+  deliverAt: Date,
+  etag?: string,
+): Promise<ScheduledEntry> {
   return requireData(
     await apiClient.PATCH('/api/v1/mail/scheduled/{id}', {
       params: {

@@ -19,20 +19,45 @@
     max-block-size: calc(100dvh - var(--workspace-sticky-top) - 1.5rem);
     overscroll-behavior: contain;
   }
-  .section-layout-group ul { @apply grid gap-0.5; }
-  .section-layout-group-label { @apply px-2.5 pb-1 text-xs font-semibold; color: var(--text-muted); }
+  .section-layout-group ul {
+    @apply grid gap-0.5;
+  }
+  .section-layout-group-label {
+    @apply px-2.5 pb-1 text-xs font-semibold;
+    color: var(--text-muted);
+  }
   .section-layout-link {
     @apply flex min-h-9 items-center gap-2.5 rounded-md px-2.5 font-medium;
     color: var(--text-secondary);
   }
-  .section-layout-link > svg { flex: none; }
-  .section-layout-link:hover { background: var(--bg-hover); color: var(--text-primary); }
-  .section-layout-link:is([aria-current="page"], [data-fallback]) { background: var(--selection-bg); color: var(--accent-text); }
-  .section-layout-link-text { @apply grid min-w-0 flex-1 py-1; }
-  .section-layout-link-text small { @apply truncate text-xs font-normal; color: var(--text-muted); }
-  .section-layout-chevron { display: none; color: var(--text-muted); }
-  .section-layout-content { @apply grid min-w-0 content-start gap-4 p-6; }
-  .section-layout-back { display: none; }
+  .section-layout-link > svg {
+    flex: none;
+  }
+  .section-layout-link:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+  .section-layout-link:is([aria-current="page"], [data-fallback]) {
+    background: var(--selection-bg);
+    color: var(--accent-text);
+  }
+  .section-layout-link-text {
+    @apply grid min-w-0 flex-1 py-1;
+  }
+  .section-layout-link-text small {
+    @apply truncate text-xs font-normal;
+    color: var(--text-muted);
+  }
+  .section-layout-chevron {
+    display: none;
+    color: var(--text-muted);
+  }
+  .section-layout-content {
+    @apply grid min-w-0 content-start gap-4 p-6;
+  }
+  .section-layout-back {
+    display: none;
+  }
 
   /* The Surface style, on tablet and desktop. Inset & Cards leaves the content
      on the chrome, where each group is a card. Inset & Flat puts it in a
@@ -46,7 +71,10 @@
     background: var(--bg-canvas);
     box-shadow: var(--shadow-sheet);
   }
-  :root[data-surface="inset"] .section-layout:not([data-fit-viewport="true"]) > .section-layout-nav > .section-layout-nav-list {
+  :root[data-surface="inset"]
+    .section-layout:not([data-fit-viewport="true"])
+    > .section-layout-nav
+    > .section-layout-nav-list {
     inset-block-start: calc(var(--workspace-sticky-top) + 1.5rem);
     max-block-size: calc(100dvh - var(--workspace-sticky-top) - 3rem);
   }
@@ -70,10 +98,13 @@
   .workspace:has([data-activity-state="visible"] .section-layout[data-fit-viewport="true"]) {
     block-size: 100dvh;
   }
-  .workspace:has([data-activity-state="visible"] .section-layout[data-fit-viewport="true"]) .workspace-main {
+  .workspace:has([data-activity-state="visible"] .section-layout[data-fit-viewport="true"])
+    .workspace-main {
     min-block-size: 0;
   }
-  .workspace:has([data-activity-state="visible"] .section-layout[data-fit-viewport="true"]) .workspace-main > .shell-notice {
+  .workspace:has([data-activity-state="visible"] .section-layout[data-fit-viewport="true"])
+    .workspace-main
+    > .shell-notice {
     flex-shrink: 0;
   }
   .section-layout[data-fit-viewport="true"] {
@@ -101,11 +132,13 @@
 
   /* Phone look (#1002): full-width drill-down layout on --bg-canvas with 16px
      side gutter and 44px minimum section rows on both upright and sideways phones. */
-  :root[data-surface="phone"] .workspace:has([data-activity-state="visible"] .section-layout[data-fit-viewport="true"]) {
+  :root[data-surface="phone"]
+    .workspace:has([data-activity-state="visible"] .section-layout[data-fit-viewport="true"]) {
     grid-template-rows: auto minmax(0, 1fr) auto;
   }
   @media (orientation: landscape) {
-    :root[data-surface="phone"] .workspace:has([data-activity-state="visible"] .section-layout[data-fit-viewport="true"]) {
+    :root[data-surface="phone"]
+      .workspace:has([data-activity-state="visible"] .section-layout[data-fit-viewport="true"]) {
       grid-template-rows: auto minmax(0, 1fr);
     }
   }
@@ -180,6 +213,8 @@
   }
 
   @media (forced-colors: active) {
-    .section-layout-link[aria-current="page"] { color: LinkText; }
+    .section-layout-link[aria-current="page"] {
+      color: LinkText;
+    }
   }
 }

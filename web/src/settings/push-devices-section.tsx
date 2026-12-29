@@ -158,7 +158,10 @@ export interface PushDeviceAttentionPill {
  * never masks `Pending`, `Needs re-register`, or `System alerts off`.
  */
 export function getPushDeviceAttentionPills(
-  device: Pick<PushDeviceItem, 'kind' | 'enabled' | 'registration_state' | 'os_notifications_enabled'>,
+  device: Pick<
+    PushDeviceItem,
+    'kind' | 'enabled' | 'registration_state' | 'os_notifications_enabled'
+  >,
   effectiveEnabled = device.enabled,
 ): PushDeviceAttentionPill[] {
   if (!isMobileDevice(device)) return [];
@@ -268,9 +271,7 @@ export async function deletePushDevice(
     );
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: devicesKey }),
-      ...(device.kind === 'browser'
-        ? [queryClient.invalidateQueries({ queryKey: subsKey })]
-        : []),
+      ...(device.kind === 'browser' ? [queryClient.invalidateQueries({ queryKey: subsKey })] : []),
     ]);
   } catch (err) {
     void queryClient.invalidateQueries({ queryKey: devicesKey });
@@ -398,7 +399,8 @@ export function PushDevicesSection({
 
       {!isPending && !error && sorted.length === 0 && (
         <p className="muted" data-testid="push-devices-empty">
-          No devices are signed up yet. Turn on a notification switch above to sign this browser up, or sign in on the Outpost mobile app.
+          No devices are signed up yet. Turn on a notification switch above to sign this browser up,
+          or sign in on the Outpost mobile app.
         </p>
       )}
 
@@ -491,7 +493,9 @@ export function PushDevicesSection({
                         aria-busy={rowBusy || undefined}
                         aria-label={`Notifications on ${device.device_label}`}
                         data-testid="push-device-mobile-switch"
-                        onChange={(event) => handleToggleMobile(device, event.currentTarget.checked)}
+                        onChange={(event) =>
+                          handleToggleMobile(device, event.currentTarget.checked)
+                        }
                       />
                     </label>
                   )}

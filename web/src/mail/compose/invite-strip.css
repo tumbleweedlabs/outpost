@@ -13,9 +13,15 @@
     background: var(--bg-subtle);
   }
 
-  .compose-invite-warning p { @apply m-0 min-w-0 flex-1; }
-  .compose-invite-warning-actions { @apply flex flex-wrap gap-1.5; }
-  .compose-invite-warning .secondary-button { @apply min-h-8 py-1; }
+  .compose-invite-warning p {
+    @apply m-0 min-w-0 flex-1;
+  }
+  .compose-invite-warning-actions {
+    @apply flex flex-wrap gap-1.5;
+  }
+  .compose-invite-warning .secondary-button {
+    @apply min-h-8 py-1;
+  }
 
   .compose-invite-strip {
     @apply flex shrink-0 flex-col;
@@ -268,7 +274,10 @@
 
   :root[data-surface="flat"] .compose-invite-strip .calendar-zone-field input,
   :root[data-surface="flat"] .compose-invite-strip .calendar-event-recurrence select,
-  :root[data-surface="flat"] .compose-invite-strip .calendar-event-recurrence input:not([type="checkbox"]) {
+  :root[data-surface="flat"]
+    .compose-invite-strip
+    .calendar-event-recurrence
+    input:not([type="checkbox"]) {
     border-radius: 0.25rem;
   }
 

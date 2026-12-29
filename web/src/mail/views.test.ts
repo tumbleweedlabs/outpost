@@ -42,8 +42,16 @@ describe('Mail Views helpers', () => {
     expect(mailViewNavBadge(0, 'count')).toEqual({ kind: 'none' });
     expect(mailViewNavBadge(4, 'off')).toEqual({ kind: 'none' });
     expect(mailViewNavBadge(4, 'dot')).toEqual({ kind: 'dot', ariaLabel: '4 unread' });
-    expect(mailViewNavBadge(4, 'count')).toEqual({ kind: 'count', text: '4', ariaLabel: '4 unread' });
-    expect(mailViewNavBadge(120, 'count')).toEqual({ kind: 'count', text: '99+', ariaLabel: '120 unread' });
+    expect(mailViewNavBadge(4, 'count')).toEqual({
+      kind: 'count',
+      text: '4',
+      ariaLabel: '4 unread',
+    });
+    expect(mailViewNavBadge(120, 'count')).toEqual({
+      kind: 'count',
+      text: '99+',
+      ariaLabel: '120 unread',
+    });
   });
 
   it('identifies override-capable non-VIP views and eligible folder roles', () => {
@@ -51,7 +59,12 @@ describe('Mail Views helpers', () => {
     expect(isMailViewOverrideTarget({ id: 'notifications', supports_overrides: true })).toBe(true);
     expect(isMailViewOverrideTarget({ id: 'newsletters', supports_overrides: true })).toBe(true);
     expect(isMailViewOverrideTarget({ id: 'purchases', supports_overrides: true })).toBe(true);
-    expect(isMailViewOverrideTarget({ id: 'mrl_01234567-89ab-cdef-0123-456789abcdef', supports_overrides: true })).toBe(true);
+    expect(
+      isMailViewOverrideTarget({
+        id: 'mrl_01234567-89ab-cdef-0123-456789abcdef',
+        supports_overrides: true,
+      }),
+    ).toBe(true);
     expect(isMailViewOverrideTarget({ id: 'vip', supports_overrides: true })).toBe(false);
     expect(isMailViewOverrideTarget({ id: 'vip', supports_overrides: false })).toBe(false);
     expect(isMailViewOverrideTarget({ id: 'invites', supports_overrides: false })).toBe(false);
@@ -101,7 +114,9 @@ describe('Mail Views helpers', () => {
   it('parses and patches mail.counts_updated.views in place for both enabled and include_hidden caches', () => {
     expect(parseMailViewCounts(null)).toBeNull();
     expect(parseMailViewCounts([])).toBeNull();
-    expect(parseMailViewCounts([{ view_id: '', unread_messages: 1, unread_conversations: 1 }])).toBeNull();
+    expect(
+      parseMailViewCounts([{ view_id: '', unread_messages: 1, unread_conversations: 1 }]),
+    ).toBeNull();
     expect(
       parseMailViewCounts([
         { view_id: 'invites', unread_messages: 2, unread_conversations: 1 },
@@ -218,9 +233,9 @@ describe('Mail Views helpers', () => {
     expect(validateMailSearch({ mail_view: 'vip' }).mail_view).toBe('vip');
     expect(validateMailSearch({ mail_view: 'invites' }).mail_view).toBe('invites');
     expect(validateMailSearch({ mail_view: 'purchases' }).mail_view).toBe('purchases');
-    expect(validateMailSearch({ mail_view: 'mrl_01234567-89ab-cdef-0123-456789abcdef' }).mail_view).toBe(
-      'mrl_01234567-89ab-cdef-0123-456789abcdef',
-    );
+    expect(
+      validateMailSearch({ mail_view: 'mrl_01234567-89ab-cdef-0123-456789abcdef' }).mail_view,
+    ).toBe('mrl_01234567-89ab-cdef-0123-456789abcdef');
     expect(validateMailSearch({ mail_view: '../bad' }).mail_view).toBeUndefined();
     expect(validateMailSearch({ mail_view: '' }).mail_view).toBeUndefined();
   });
@@ -257,17 +272,23 @@ describe('Mail VIP helpers', () => {
   });
 
   it('matches VIP rows by address and resolves unique sender targets for bulk and reading-pane toggles', () => {
-    expect(findVIPsMatchingEmail([contactVIP, rawVIP], 'ADA@work.example').map((v) => v.id)).toEqual([
-      contactVIP.id,
-    ]);
+    expect(
+      findVIPsMatchingEmail([contactVIP, rawVIP], 'ADA@work.example').map((v) => v.id),
+    ).toEqual([contactVIP.id]);
     const set = buildVIPEmailSet({
       items: [contactVIP, rawVIP],
       resolved_emails: ['ada@work.example', 'ada@home.example', 'ceo@partner.example'],
     });
-    expect(isRowVIPSender({ senderEmails: ['other@example.com', 'Ada@Work.Example'] }, set)).toBe(true);
+    expect(isRowVIPSender({ senderEmails: ['other@example.com', 'Ada@Work.Example'] }, set)).toBe(
+      true,
+    );
     expect(isRowVIPSender({ senderEmails: ['other@example.com'] }, set)).toBe(false);
-    expect(isRowVIPSender({ folderRole: 'sent', senderEmails: ['ada@work.example'] }, set)).toBe(false);
-    expect(isRowVIPSender({ folderRole: 'drafts', senderEmails: ['ada@work.example'] }, set)).toBe(false);
+    expect(isRowVIPSender({ folderRole: 'sent', senderEmails: ['ada@work.example'] }, set)).toBe(
+      false,
+    );
+    expect(isRowVIPSender({ folderRole: 'drafts', senderEmails: ['ada@work.example'] }, set)).toBe(
+      false,
+    );
 
     expect(
       resolveVIPTargetAddresses([
@@ -327,6 +348,8 @@ describe('Mail VIP helpers', () => {
         new Set(['me@example.com']),
       ),
     ).toBeNull();
-    expect(resolveReadingPaneVIPAddress([], { address: 'Fallback@Example.com' })).toBe('fallback@example.com');
+    expect(resolveReadingPaneVIPAddress([], { address: 'Fallback@Example.com' })).toBe(
+      'fallback@example.com',
+    );
   });
 });

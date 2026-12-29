@@ -15,7 +15,8 @@ describe('createOutpostClient', () => {
     // Simulate browser Request resolving relative URLs against window.location.origin.
     class BrowserLikeRequest extends Request {
       constructor(input: RequestInfo | URL, init?: RequestInit) {
-        const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const rawUrl =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         capturedUrls.push(rawUrl);
         if (init) capturedInits.push(init);
         const absolute = rawUrl.startsWith('/') ? `https://web.example.test${rawUrl}` : rawUrl;

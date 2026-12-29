@@ -66,7 +66,9 @@ const typeChips: readonly { value: string; label: string }[] = [
 function hitKindLabel(hit: SearchHit) {
   const kind = fileKind(hit);
   if (kind !== 'other') return fileKindLabel(kind);
-  return isFileKind(hit.media_category) ? fileKindLabel(hit.media_category) : fileKindLabel('other');
+  return isFileKind(hit.media_category)
+    ? fileKindLabel(hit.media_category)
+    : fileKindLabel('other');
 }
 
 /**
@@ -77,22 +79,31 @@ function HitFolderPath({ hit }: { hit: SearchHit }) {
   const chars = Array.from(hit.path_highlight.text);
   const cut = chars.lastIndexOf('/');
   if (cut < 0) return <>All files</>;
-  const folders = splitHighlightedSegments(hit.path_highlight).reduce<{ at: number; segments: Array<{ text: string; highlighted: boolean }> }>(
+  const folders = splitHighlightedSegments(hit.path_highlight).reduce<{
+    at: number;
+    segments: Array<{ text: string; highlighted: boolean }>;
+  }>(
     (acc, segment) => {
       const segmentChars = Array.from(segment.text);
       const kept = segmentChars.slice(0, Math.max(0, cut - acc.at)).join('');
       if (kept) acc.segments.push({ ...segment, text: kept });
       acc.at += segmentChars.length;
       return acc;
-    }, { at: 0, segments: [] }).segments;
+    },
+    { at: 0, segments: [] },
+  ).segments;
   return (
     <>
       All files ›{' '}
       {folders.map((segment, index) => {
         const text = segment.text.replaceAll('/', ' › ');
-        return segment.highlighted
-          ? <mark key={index} className="search-highlight-mark">{text}</mark>
-          : <Fragment key={index}>{text}</Fragment>;
+        return segment.highlighted ? (
+          <mark key={index} className="search-highlight-mark">
+            {text}
+          </mark>
+        ) : (
+          <Fragment key={index}>{text}</Fragment>
+        );
       })}
     </>
   );
@@ -119,7 +130,11 @@ const driveQuickChips: readonly {
 const quickTypeValues = new Set(driveQuickChips.map((chip) => chip.typeValue).filter(Boolean));
 
 export function DriveSearchFilterMenu({
-  params, inTrash, allowTrash, onChange, onClear,
+  params,
+  inTrash,
+  allowTrash,
+  onChange,
+  onClear,
 }: {
   params: DriveSearchParams;
   inTrash: boolean;
@@ -128,19 +143,22 @@ export function DriveSearchFilterMenu({
   onClear: () => void;
 }) {
   const rawQ = params.q ?? '';
-  const hasType = (value: string) => params.type === value || hasCanonicalOperator(rawQ, `type:${value}`, 'drive');
+  const hasType = (value: string) =>
+    params.type === value || hasCanonicalOperator(rawQ, `type:${value}`, 'drive');
   const hasTrash = params.scope === 'trash' || hasCanonicalOperator(rawQ, 'in:trash', 'drive');
   const hasHidden = Boolean(params.hidden) || hasCanonicalOperator(rawQ, 'include:hidden', 'drive');
   const anyActive = Boolean(
-    params.type
-    || params.scope === 'trash'
-    || params.hidden
-    || parseQueryOperators(rawQ, ['drive']).operators.length > 0,
+    params.type ||
+    params.scope === 'trash' ||
+    params.hidden ||
+    parseQueryOperators(rawQ, ['drive']).operators.length > 0,
   );
 
   function toggleType(value: string) {
     const active = hasType(value);
-    const nextQ = active ? (removeCanonicalOperator(rawQ, `type:${value}`, 'drive').trim() || undefined) : params.q;
+    const nextQ = active
+      ? removeCanonicalOperator(rawQ, `type:${value}`, 'drive').trim() || undefined
+      : params.q;
     const nextType = active ? (params.type === value ? undefined : params.type) : value;
     const next: DriveSearchParams = { ...params, q: nextQ, type: nextType };
     if (!isDriveSearchActive(next)) {
@@ -152,9 +170,10 @@ export function DriveSearchFilterMenu({
 
   function toggleScope(scope: DriveSearchScope) {
     const active = scope === 'trash' ? hasTrash : params.scope === scope;
-    const nextQ = active && scope === 'trash'
-      ? (removeCanonicalOperator(rawQ, 'in:trash', 'drive').trim() || undefined)
-      : params.q;
+    const nextQ =
+      active && scope === 'trash'
+        ? removeCanonicalOperator(rawQ, 'in:trash', 'drive').trim() || undefined
+        : params.q;
     const nextScope = active ? (params.scope === scope ? undefined : params.scope) : scope;
     const next: DriveSearchParams = { ...params, q: nextQ, scope: nextScope };
     if (!isDriveSearchActive(next)) {
@@ -167,7 +186,7 @@ export function DriveSearchFilterMenu({
   function toggleHidden() {
     const active = hasHidden;
     const nextQ = active
-      ? (removeCanonicalOperator(rawQ, 'include:hidden', 'drive').trim() || undefined)
+      ? removeCanonicalOperator(rawQ, 'include:hidden', 'drive').trim() || undefined
       : params.q;
     const nextHidden = active ? undefined : true;
     const next: DriveSearchParams = { ...params, q: nextQ, hidden: nextHidden };
@@ -179,21 +198,62 @@ export function DriveSearchFilterMenu({
   }
 
   return (
-    <Menu side="bottom" label="Search filters" trigger={<MenuTrigger render={<IconButton icon={ListFilter} label="Search filters" className="drive-search-filters"
-      data-active={anyActive || undefined} />} />}>
+    <Menu
+      side="bottom"
+      label="Search filters"
+      trigger={
+        <MenuTrigger
+          render={
+            <IconButton
+              icon={ListFilter}
+              label="Search filters"
+              className="drive-search-filters"
+              data-active={anyActive || undefined}
+            />
+          }
+        />
+      }
+    >
       {typeChips.map((chip) => (
-        <MenuCheckboxItem key={chip.value} className="menu-item drive-search-filter" checked={hasType(chip.value)}
-          closeOnClick onCheckedChange={() => toggleType(chip.value)}>{chip.label}</MenuCheckboxItem>
+        <MenuCheckboxItem
+          key={chip.value}
+          className="menu-item drive-search-filter"
+          checked={hasType(chip.value)}
+          closeOnClick
+          onCheckedChange={() => toggleType(chip.value)}
+        >
+          {chip.label}
+        </MenuCheckboxItem>
       ))}
-      {allowTrash && !inTrash && <MenuCheckboxItem className="menu-item drive-search-filter"
-        checked={hasTrash} closeOnClick onCheckedChange={() => toggleScope('trash')}>In Trash</MenuCheckboxItem>}
-      <MenuCheckboxItem className="menu-item drive-search-filter" checked={hasHidden}
-        closeOnClick onCheckedChange={toggleHidden}>Include hidden</MenuCheckboxItem>
+      {allowTrash && !inTrash && (
+        <MenuCheckboxItem
+          className="menu-item drive-search-filter"
+          checked={hasTrash}
+          closeOnClick
+          onCheckedChange={() => toggleScope('trash')}
+        >
+          In Trash
+        </MenuCheckboxItem>
+      )}
+      <MenuCheckboxItem
+        className="menu-item drive-search-filter"
+        checked={hasHidden}
+        closeOnClick
+        onCheckedChange={toggleHidden}
+      >
+        Include hidden
+      </MenuCheckboxItem>
     </Menu>
   );
 }
 
-export function useDriveSearchResults(userID: string, params: DriveSearchParams, folder: string | undefined, inTrash: boolean, enabled: boolean) {
+export function useDriveSearchResults(
+  userID: string,
+  params: DriveSearchParams,
+  folder: string | undefined,
+  inTrash: boolean,
+  enabled: boolean,
+) {
   const sort: DriveSearchSort = params.sort ?? 'relevance';
   const rawQ = params.q?.trim() || undefined;
   const activeTags = useMemo(() => params.tags ?? [], [params.tags]);
@@ -218,18 +278,25 @@ export function useDriveSearchResults(userID: string, params: DriveSearchParams,
     sort,
   };
 
-  const query = useInfiniteQuery<SearchResults, Error, InfiniteData<SearchResults>, QueryKey, string | undefined>({
+  const query = useInfiniteQuery<
+    SearchResults,
+    Error,
+    InfiniteData<SearchResults>,
+    QueryKey,
+    string | undefined
+  >({
     queryKey: ['drive', userID, 'search', queryParams],
     enabled,
     initialPageParam: undefined,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
-    refetchInterval: (q) => isIndexing(q.state.error) ? 1000 : false,
+    refetchInterval: (q) => (isIndexing(q.state.error) ? 1000 : false),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: ({ client, queryKey, signal, pageParam }) => searchDriveRequest(
-      { ...queryParams, cursor: pageParam },
-      signal,
-      { client, queryKey, isNextPage: pageParam !== undefined },
-    ),
+    queryFn: ({ client, queryKey, signal, pageParam }) =>
+      searchDriveRequest({ ...queryParams, cursor: pageParam }, signal, {
+        client,
+        queryKey,
+        isNextPage: pageParam !== undefined,
+      }),
   });
 
   const pages = query.data?.pages ?? [];
@@ -244,7 +311,19 @@ export function useDriveSearchResults(userID: string, params: DriveSearchParams,
   };
 }
 
-export function DriveSearchResults({ results, selection, contextActions, renderName, onSortChange, scope, compact = false, releaseAfterMenu, onTagClick, onToggleStar, onTrash }: {
+export function DriveSearchResults({
+  results,
+  selection,
+  contextActions,
+  renderName,
+  onSortChange,
+  scope,
+  compact = false,
+  releaseAfterMenu,
+  onTagClick,
+  onToggleStar,
+  onTrash,
+}: {
   results: ReturnType<typeof useDriveSearchResults>;
   /** Phone rows: the name over the folder it is in, and a ⋯ button. */
   compact?: boolean;
@@ -269,29 +348,32 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
   const rawQ = params.q ?? '';
   const activeTags = useMemo(() => params.tags ?? [], [params.tags]);
 
-  const updateDriveSearch = useCallback((updater: (current: DriveSearchParams) => DriveSearchParams) => {
-    void navigate({
-      to: '/drive',
-      search: (previous) => {
-        const valid = validateDriveSearch(previous as Record<string, unknown>);
-        const current: DriveSearchParams = {
-          q: valid.q,
-          tags: valid.tags,
-          type: valid.type,
-          scope: valid.scope,
-          hidden: valid.preview ? undefined : valid.hidden,
-          sort: valid.sort,
-        };
-        const next = updater(current);
-        if (!isDriveSearchActive(next)) {
-          return { folder: valid.folder, view: valid.view };
-        }
-        return { folder: valid.folder, view: valid.view, ...next };
-      },
-      replace: true,
-      resetScroll: false,
-    });
-  }, [navigate]);
+  const updateDriveSearch = useCallback(
+    (updater: (current: DriveSearchParams) => DriveSearchParams) => {
+      void navigate({
+        to: '/drive',
+        search: (previous) => {
+          const valid = validateDriveSearch(previous as Record<string, unknown>);
+          const current: DriveSearchParams = {
+            q: valid.q,
+            tags: valid.tags,
+            type: valid.type,
+            scope: valid.scope,
+            hidden: valid.preview ? undefined : valid.hidden,
+            sort: valid.sort,
+          };
+          const next = updater(current);
+          if (!isDriveSearchActive(next)) {
+            return { folder: valid.folder, view: valid.view };
+          }
+          return { folder: valid.folder, view: valid.view, ...next };
+        },
+        replace: true,
+        resetScroll: false,
+      });
+    },
+    [navigate],
+  );
 
   const quickChips = useMemo(
     () => driveQuickChips.filter((chip) => !chip.trashFlag || (canDelete && !inTrash)),
@@ -315,14 +397,15 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
     updateDriveSearch((current) => {
       const currentQ = current.q ?? '';
       const active = chip.typeValue
-        ? (current.type === chip.typeValue || hasCanonicalOperator(currentQ, chip.operator, 'drive'))
+        ? current.type === chip.typeValue || hasCanonicalOperator(currentQ, chip.operator, 'drive')
         : chip.hiddenFlag
-          ? (Boolean(current.hidden) || hasCanonicalOperator(currentQ, 'include:hidden', 'drive'))
+          ? Boolean(current.hidden) || hasCanonicalOperator(currentQ, 'include:hidden', 'drive')
           : chip.trashFlag
-            ? (current.scope === 'trash' || hasCanonicalOperator(currentQ, 'in:trash', 'drive'))
+            ? current.scope === 'trash' || hasCanonicalOperator(currentQ, 'in:trash', 'drive')
             : hasCanonicalOperator(currentQ, chip.operator, 'drive');
       if (active) {
-        const cleanedQ = removeCanonicalOperator(currentQ, chip.operator, 'drive').trim() || undefined;
+        const cleanedQ =
+          removeCanonicalOperator(currentQ, chip.operator, 'drive').trim() || undefined;
         return {
           ...current,
           q: cleanedQ,
@@ -363,22 +446,51 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
 
   let summary: ReactNode = '';
   if (query.data) {
-    summary = totalCount === 0
-      ? 'No matching items found.'
-      : `${totalCount} ${totalCount === 1 ? 'result' : 'results'}`;
+    summary =
+      totalCount === 0
+        ? 'No matching items found.'
+        : `${totalCount} ${totalCount === 1 ? 'result' : 'results'}`;
   }
 
-  const hitName = (hit: SearchHit) => <ItemName name={hit.name_highlight.text} kind={hit.kind} segments={splitHighlightedSegments(hit.name_highlight)} />;
-  const pathLink = (hit: SearchHit) => hit.in_trash
-    ? <bdi><HitFolderPath hit={hit} /></bdi>
-    : <Link to="/drive" search={{ folder: hit.parent_id || undefined, select: hit.id }} className="drive-row-link" aria-label={'Go to folder ' + folderPath(hit.path)}>
-      <bdi><HitFolderPath hit={hit} /></bdi>
-    </Link>;
+  const hitName = (hit: SearchHit) => (
+    <ItemName
+      name={hit.name_highlight.text}
+      kind={hit.kind}
+      segments={splitHighlightedSegments(hit.name_highlight)}
+    />
+  );
+  const pathLink = (hit: SearchHit) =>
+    hit.in_trash ? (
+      <bdi>
+        <HitFolderPath hit={hit} />
+      </bdi>
+    ) : (
+      <Link
+        to="/drive"
+        search={{ folder: hit.parent_id || undefined, select: hit.id }}
+        className="drive-row-link"
+        aria-label={'Go to folder ' + folderPath(hit.path)}
+      >
+        <bdi>
+          <HitFolderPath hit={hit} />
+        </bdi>
+      </Link>
+    );
   const nameCell = (hit: SearchHit, name: ReactNode) => (
     <div className="drive-search-hit-name">
-      {hit.in_trash ? <Link to="/drive" search={{ view: 'trash' }} className="drive-item-name" aria-label={hit.name}>
-        <FileIcon item={hit} size={16} />{name}
-      </Link> : renderName(hit, name)}
+      {hit.in_trash ? (
+        <Link
+          to="/drive"
+          search={{ view: 'trash' }}
+          className="drive-item-name"
+          aria-label={hit.name}
+        >
+          <FileIcon item={hit} size={16} />
+          {name}
+        </Link>
+      ) : (
+        renderName(hit, name)
+      )}
       {hit.in_trash && <span className="drive-badge">Trash</span>}
       {hit.hidden && <span className="drive-badge">Hidden</span>}
       {!compact && hit.tags && hit.tags.length > 0 && (
@@ -397,12 +509,19 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
   const table = compact ? (
     <SwipeableListProvider>
       <div className="drive-table-scroll" role="region" aria-label="Drive search results">
-        <table className="drive-table drive-search-table" data-compact="" data-selecting={selecting || undefined} data-selectable={!!selection || undefined}>
+        <table
+          className="drive-table drive-search-table"
+          data-compact=""
+          data-selecting={selecting || undefined}
+          data-selectable={!!selection || undefined}
+        >
           <caption className="sr-only">Drive search results</caption>
           <thead className="drive-compact-head">
             <tr>
               <th scope="col">Name</th>
-              <th scope="col"><span className="sr-only">Actions</span></th>
+              <th scope="col">
+                <span className="sr-only">Actions</span>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -458,7 +577,9 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
                   leftActions={swipe.leftActions}
                   rightActions={swipe.rightActions}
                   enabled={swipe.enabled}
-                  {...(interaction ? { 'data-drive-item': hit.id, ...interaction.getItemProps(hit) } : undefined)}
+                  {...(interaction
+                    ? { 'data-drive-item': hit.id, ...interaction.getItemProps(hit) }
+                    : undefined)}
                 >
                   {cells}
                 </SwipeableRow>
@@ -471,7 +592,10 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
   ) : (
     <SwipeableListProvider>
       <div className="drive-table-scroll" role="region" aria-label="Drive search results">
-        <table className="drive-table drive-search-table" data-selectable={!!selection || undefined}>
+        <table
+          className="drive-table drive-search-table"
+          data-selectable={!!selection || undefined}
+        >
           <caption className="sr-only">Drive search results</caption>
           <thead>
             <tr>
@@ -490,7 +614,11 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
                   <th scope="row">
                     {nameCell(hit, hitName(hit))}
                     {hit.body_snippet && (
-                      <p className="drive-search-snippet"><bdi><HighlightedTextView value={hit.body_snippet} /></bdi></p>
+                      <p className="drive-search-snippet">
+                        <bdi>
+                          <HighlightedTextView value={hit.body_snippet} />
+                        </bdi>
+                      </p>
                     )}
                   </th>
                   <td className="drive-search-path">{pathLink(hit)}</td>
@@ -522,7 +650,9 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
                   leftActions={swipe.leftActions}
                   rightActions={swipe.rightActions}
                   enabled={swipe.enabled}
-                  {...(interaction ? { 'data-drive-item': hit.id, ...interaction.getItemProps(hit) } : undefined)}
+                  {...(interaction
+                    ? { 'data-drive-item': hit.id, ...interaction.getItemProps(hit) }
+                    : undefined)}
                 >
                   {cells}
                 </SwipeableRow>
@@ -580,19 +710,37 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
         </div>
       )}
       <div className="drive-search-toolbar">
-        <p className="drive-search-summary" role="status">{summary}</p>
+        <p className="drive-search-summary" role="status">
+          {summary}
+        </p>
         {scope && (
           <div className="drive-search-scope" role="group" aria-label="Search in">
-            <button type="button" className="drive-chip" aria-pressed={!scope.inFolder} onClick={() => scope.set(false)}>All of Drive</button>
-            <button type="button" className="drive-chip" aria-pressed={scope.inFolder} onClick={() => scope.set(true)}>
-              <Folder size={14} aria-hidden="true" /><bdi>{scope.folderLabel}</bdi>
+            <button
+              type="button"
+              className="drive-chip"
+              aria-pressed={!scope.inFolder}
+              onClick={() => scope.set(false)}
+            >
+              All of Drive
+            </button>
+            <button
+              type="button"
+              className="drive-chip"
+              aria-pressed={scope.inFolder}
+              onClick={() => scope.set(true)}
+            >
+              <Folder size={14} aria-hidden="true" />
+              <bdi>{scope.folderLabel}</bdi>
             </button>
           </div>
         )}
         <div className="drive-search-controls">
           <label className="drive-sort">
             Sort results
-            <select value={sort} onChange={(event) => onSortChange(event.currentTarget.value as DriveSearchSort)}>
+            <select
+              value={sort}
+              onChange={(event) => onSortChange(event.currentTarget.value as DriveSearchSort)}
+            >
               <option value="relevance">Relevance</option>
               <option value="newest">Newest</option>
               <option value="oldest">Oldest</option>
@@ -603,7 +751,12 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
         </div>
       </div>
 
-      <div className="drive-search-chips" role="group" aria-label="Drive search filters" data-testid="drive-search-chips">
+      <div
+        className="drive-search-chips"
+        role="group"
+        aria-label="Drive search filters"
+        data-testid="drive-search-chips"
+      >
         {quickChips.map((chip) => {
           const active = isQuickChipActive(chip);
           return (
@@ -645,13 +798,15 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
                 : 'Could not search Drive.'}
           </p>
           {!missingScope && (
-            <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Try again</button>
+            <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
+              Try again
+            </button>
           )}
         </div>
       )}
 
-      {hits.length > 0 && (selection
-        ? (
+      {hits.length > 0 &&
+        (selection ? (
           <DriveEntryContextMenu
             selectedIds={selection.selectedIds}
             setSingle={selection.setSingle}
@@ -660,8 +815,9 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
           >
             {table}
           </DriveEntryContextMenu>
-        )
-        : table)}
+        ) : (
+          table
+        ))}
 
       {query.data && (
         <ListEnd

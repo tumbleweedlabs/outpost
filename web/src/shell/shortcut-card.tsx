@@ -40,12 +40,8 @@ const fixedShortcuts: Partial<Record<PillarShortcutScope, readonly FixedShortcut
     { label: 'Select all', binding: 'mod+a' },
     { label: 'Rename', binding: 'f2' },
   ],
-  Notes: [
-    { label: 'Move between notes', keys: ['↑', '↓'] },
-  ],
-  Contacts: [
-    { label: 'Open the focused contact', binding: 'enter' },
-  ],
+  Notes: [{ label: 'Move between notes', keys: ['↑', '↓'] }],
+  Contacts: [{ label: 'Open the focused contact', binding: 'enter' }],
 };
 
 function FixedKeyChips({ entry }: { entry: FixedShortcut }) {
@@ -54,7 +50,9 @@ function FixedKeyChips({ entry }: { entry: FixedShortcut }) {
   return (
     <span className="key-chips" data-testid="key-chips">
       <span className="key-chips-stroke">
-        {entry.keys.map((key, index) => <kbd key={index}>{key}</kbd>)}
+        {entry.keys.map((key, index) => (
+          <kbd key={index}>{key}</kbd>
+        ))}
       </span>
     </span>
   );
@@ -75,7 +73,10 @@ export function ShortcutCard({
   const restoreFocusRef = useRef(true);
   const initialPath = useRef(path);
   const activePillar = pillarScopeForPath(path);
-  const groups = useMemo(() => contextualShortcutGroups(shortcuts, activePillar), [shortcuts, activePillar]);
+  const groups = useMemo(
+    () => contextualShortcutGroups(shortcuts, activePillar),
+    [shortcuts, activePillar],
+  );
   const pillarGroup = groups.find((group) => group.key === 'pillar');
   const sharedGroups = groups.filter((group) => group.key !== 'pillar');
 
@@ -106,16 +107,25 @@ export function ShortcutCard({
   }, [path, closeWithoutRestore]);
 
   // Keep shortcuts live: block destructive single-key actions and close immediately after any safe shortcut runs.
-  useShortcutCardGuard(true, useCallback((action) => {
-    if (action === 'shell.cheatSheet') return;
-    closeWithoutRestore();
-  }, [closeWithoutRestore]));
+  useShortcutCardGuard(
+    true,
+    useCallback(
+      (action) => {
+        if (action === 'shell.cheatSheet') return;
+        closeWithoutRestore();
+      },
+      [closeWithoutRestore],
+    ),
+  );
 
   // Dismiss on Escape without triggering Pillar Escape handlers underneath.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
-      if (hasVisibleElement('.dialog[data-open], dialog[open], [role="menu"], [data-pillar-switcher]')) return;
+      if (
+        hasVisibleElement('.dialog[data-open], dialog[open], [role="menu"], [data-pillar-switcher]')
+      )
+        return;
       event.preventDefault();
       event.stopPropagation();
       close();
@@ -131,10 +141,18 @@ export function ShortcutCard({
       if (event.defaultPrevented || event.isComposing) return;
       if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
       if (isEditingTarget(event.composedPath()[0])) return;
-      if (hasVisibleElement('.dialog[data-open], dialog[open]:not([data-draft-editor]), [role="menu"], [data-pillar-switcher]')) return;
+      if (
+        hasVisibleElement(
+          '.dialog[data-open], dialog[open]:not([data-draft-editor]), [role="menu"], [data-pillar-switcher]',
+        )
+      )
+        return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       const onCardControl = Boolean(
-        target && target !== cardRef.current && cardRef.current?.contains(target) && target.closest('a[href], button'),
+        target &&
+        target !== cardRef.current &&
+        cardRef.current?.contains(target) &&
+        target.closest('a[href], button'),
       );
       if (onCardControl && (event.key === 'Enter' || event.key === ' ')) return;
       const opener = openerRef.current && openerRef.current.isConnected ? openerRef.current : null;
@@ -194,28 +212,39 @@ export function ShortcutCard({
               {pillarGroup.entries.map((entry) => (
                 <div className="shortcut-card-row" key={entry.id}>
                   <dt>{entry.label}</dt>
-                  <dd><KeyChips binding={entry.binding} /></dd>
+                  <dd>
+                    <KeyChips binding={entry.binding} />
+                  </dd>
                 </div>
               ))}
-              {pillarGroup.pillar && fixedShortcuts[pillarGroup.pillar]?.map((entry) => (
-                <div className="shortcut-card-row" key={entry.label}>
-                  <dt>{entry.label}</dt>
-                  <dd><FixedKeyChips entry={entry} /></dd>
-                </div>
-              ))}
+              {pillarGroup.pillar &&
+                fixedShortcuts[pillarGroup.pillar]?.map((entry) => (
+                  <div className="shortcut-card-row" key={entry.label}>
+                    <dt>{entry.label}</dt>
+                    <dd>
+                      <FixedKeyChips entry={entry} />
+                    </dd>
+                  </div>
+                ))}
             </dl>
           </section>
         )}
 
         <div className="shortcut-card-shared">
           {sharedGroups.map((group) => (
-            <section className="shortcut-card-section" key={group.key} data-testid={'shortcut-section-' + group.key}>
+            <section
+              className="shortcut-card-section"
+              key={group.key}
+              data-testid={'shortcut-section-' + group.key}
+            >
               <h3>{group.title}</h3>
               <dl>
                 {group.entries.map((entry) => (
                   <div className="shortcut-card-row" key={entry.id}>
                     <dt>{entry.label}</dt>
-                    <dd><KeyChips binding={entry.binding} /></dd>
+                    <dd>
+                      <KeyChips binding={entry.binding} />
+                    </dd>
                   </div>
                 ))}
               </dl>

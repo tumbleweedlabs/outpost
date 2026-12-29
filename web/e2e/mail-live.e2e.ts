@@ -1,5 +1,13 @@
 import type { Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, post, setPreferences, test } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  openUserMenu,
+  post,
+  setPreferences,
+  test,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -24,7 +32,8 @@ async function fakeDesktopNotifications(page: Page, answer: 'granted' | 'denied'
   await page.addInitScript((result) => {
     window.mailNotificationTest = { permissionRequests: 0, notifications: [] };
     class TestNotification extends EventTarget {
-      static permission = sessionStorage.getItem('outpost.test.mail.notifications.permission') ?? 'default';
+      static permission =
+        sessionStorage.getItem('outpost.test.mail.notifications.permission') ?? 'default';
       static requestPermission() {
         window.mailNotificationTest.permissionRequests++;
         this.permission = result;
@@ -70,7 +79,10 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
   const work = { username: 'work@example.test', password: 'work-live-pw' };
   await fakeMail.addAccount(work.username, work.password);
 
-  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal', color: '#3b82f6' });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    color: '#3b82f6',
+  });
   const workAccount = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'Work',
     email: work.username,
@@ -81,7 +93,9 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
 
   // Open Mail first so initial sync completes and both accounts enter IDLE.
   await page.goto('/mail');
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
   await expect(accountNav.getByText('Personal', { exact: true })).toBeVisible();
   await expect(accountNav.getByText('Work', { exact: true })).toBeVisible();
   await expect(page.getByTestId('mail-rail-dot')).toHaveCount(0);
@@ -101,9 +115,13 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
 
   // Exclude Work from All Inboxes in Settings -> Mail.
   await page.goto(`/settings/mail/${workAccount.id}`);
-  const workSwitch = page.getByTestId(`mail-account-${workAccount.id}`).getByRole('switch', { name: 'Include in All Inboxes' });
+  const workSwitch = page
+    .getByTestId(`mail-account-${workAccount.id}`)
+    .getByRole('switch', { name: 'Include in All Inboxes' });
   await expect(workSwitch).toBeChecked();
-  const savedExclusion = page.waitForResponse((r) => r.url().endsWith(`/mail/accounts/${workAccount.id}`) && r.request().method() === 'PATCH');
+  const savedExclusion = page.waitForResponse(
+    (r) => r.url().endsWith(`/mail/accounts/${workAccount.id}`) && r.request().method() === 'PATCH',
+  );
   await workSwitch.uncheck();
   expect((await savedExclusion).ok()).toBe(true);
 
@@ -127,14 +145,23 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
   const emailSection = page.getByRole('region', { name: 'Mail', exact: true });
   await expect(badgesSection.getByRole('radio', { name: 'Dot' })).toBeChecked();
   await expect(emailSection.getByRole('radio')).toHaveCount(0);
-  const tabTitleSwitch = emailSection.getByRole('switch', { name: 'Unread count in the tab title' });
+  const tabTitleSwitch = emailSection.getByRole('switch', {
+    name: 'Unread count in the tab title',
+  });
   await expect(tabTitleSwitch).not.toBeChecked();
-  await expect(emailSection.getByRole('switch', { name: 'New mail notifications' })).not.toBeChecked();
+  await expect(
+    emailSection.getByRole('switch', { name: 'New mail notifications' }),
+  ).not.toBeChecked();
 
   await tabTitleSwitch.check();
   await expect(page).toHaveTitle(/^\(1\) /);
   // "Saved" shows beside the setting that saved, and nowhere else.
-  await expect(emailSection.locator('.switch-row').filter({ has: page.getByRole('switch', { name: 'Unread count in the tab title' }) }).getByRole('status')).toHaveText('Saved');
+  await expect(
+    emailSection
+      .locator('.switch-row')
+      .filter({ has: page.getByRole('switch', { name: 'Unread count in the tab title' }) })
+      .getByRole('status'),
+  ).toHaveText('Saved');
   await expect(emailSection.getByText('Saved', { exact: true })).toHaveCount(1);
 
   // Switch badge style to Count: rail immediately shows 1 (All Inboxes only, excluding Work's unread).
@@ -163,7 +190,10 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
 
   await tabTitleSwitch.uncheck();
   await expect(page).toHaveTitle(/^User Settings \| Outpost$/);
-  expect(await page.evaluate(() => window.mailNotificationTest)).toEqual({ permissionRequests: 0, notifications: [] });
+  expect(await page.evaluate(() => window.mailNotificationTest)).toEqual({
+    permissionRequests: 0,
+    notifications: [],
+  });
 });
 
 test('keeps new-mail desktop notifications off by default with no prompt and opens the conversation on click', async ({
@@ -192,7 +222,9 @@ test('keeps new-mail desktop notifications off by default with no prompt and ope
   await page.getByTestId('nav-drive').click();
   await page.goto('/settings/notifications');
   const emailSection = page.getByRole('region', { name: 'Mail', exact: true });
-  await expect(emailSection.getByRole('switch', { name: 'New mail notifications' })).not.toBeChecked();
+  await expect(
+    emailSection.getByRole('switch', { name: 'New mail notifications' }),
+  ).not.toBeChecked();
 
   // Delivering mail while notifications are off updates the badge but fires no desktop notification.
   await fakeMail.deliverMessage({
@@ -202,15 +234,19 @@ test('keeps new-mail desktop notifications off by default with no prompt and ope
     date: '2026-11-30T10:00:00Z',
   });
   await expect(page.getByTestId('mail-rail-count')).toHaveText('2');
-  expect(await page.evaluate(() => ({
-    prompts: window.mailNotificationTest.permissionRequests,
-    count: window.mailNotificationTest.notifications.length,
-  }))).toEqual({ prompts: 0, count: 0 });
+  expect(
+    await page.evaluate(() => ({
+      prompts: window.mailNotificationTest.permissionRequests,
+      count: window.mailNotificationTest.notifications.length,
+    })),
+  ).toEqual({ prompts: 0, count: 0 });
 
   // Opt in from Settings -> Notifications and wait for both the preference save
   // and the initial newest-messages baseline before delivering new mail.
   const notifSwitch = emailSection.getByRole('switch', { name: 'New mail notifications' });
-  const notifRow = emailSection.locator('.switch-row').filter({ has: page.getByRole('switch', { name: 'New mail notifications' }) });
+  const notifRow = emailSection
+    .locator('.switch-row')
+    .filter({ has: page.getByRole('switch', { name: 'New mail notifications' }) });
   const baselineLoaded = page.waitForResponse(
     (r) =>
       r.request().method() === 'GET' &&
@@ -241,9 +277,13 @@ test('keeps new-mail desktop notifications off by default with no prompt and ope
   });
 
   await expect(page.getByTestId('mail-rail-count')).toHaveText('3');
-  await expect.poll(() =>
-    page.evaluate(() => window.mailNotificationTest.notifications.map(({ title, body }) => ({ title, body }))),
-  ).toEqual([{ title: 'Samira Chen', body: 'Re: Launch review' }]);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.mailNotificationTest.notifications.map(({ title, body }) => ({ title, body })),
+      ),
+    )
+    .toEqual([{ title: 'Samira Chen', body: 'Re: Launch review' }]);
 
   // Clicking the desktop notification opens the conversation in Mail.
   await page.evaluate(() => {

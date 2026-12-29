@@ -114,7 +114,10 @@ function matchesChunkError(error: unknown, depth = 0): boolean {
     if (typeof record.name === 'string' && record.name === 'ChunkLoadError') {
       return true;
     }
-    if (typeof record.message === 'string' && CHUNK_ERROR_PATTERNS.some((pattern) => pattern.test(record.message as string))) {
+    if (
+      typeof record.message === 'string' &&
+      CHUNK_ERROR_PATTERNS.some((pattern) => pattern.test(record.message as string))
+    ) {
       return true;
     }
     if (record.cause !== undefined && record.cause !== error) {
@@ -219,7 +222,10 @@ export function handleVitePreloadError(event: Event, options: ChunkReloadOptions
 }
 
 export function installChunkReloadHandler(
-  target: Pick<Window, 'addEventListener' | 'removeEventListener'> | undefined = typeof window === 'undefined' ? undefined : window,
+  target: Pick<Window, 'addEventListener' | 'removeEventListener'> | undefined = typeof window ===
+  'undefined'
+    ? undefined
+    : window,
   options: ChunkReloadOptions = {},
 ): () => void {
   if (!target) return () => {};

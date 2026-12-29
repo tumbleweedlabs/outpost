@@ -58,19 +58,14 @@ export function TaskDialogScheduleSection({
     return <div data-testid="task-dialog-schedule-slot">{slots.schedule(task)}</div>;
   }
 
-  const {
-    scheduleDraft,
-    setScheduleDraft,
-    conflict,
-    pendingPatchRef,
-    queuePatch,
-  } = autosave;
+  const { scheduleDraft, setScheduleDraft, conflict, pendingPatchRef, queuePatch } = autosave;
 
-  const effectiveDueDate = scheduleDraft?.dueDate !== undefined ? scheduleDraft.dueDate : (task.due_date ?? '');
-  const effectiveDueTime = scheduleDraft?.dueTime !== undefined ? scheduleDraft.dueTime : (task.due_time ?? '');
-  const effectiveReminder = scheduleDraft?.reminder !== undefined
-    ? (scheduleDraft.reminder ?? undefined)
-    : task.reminder;
+  const effectiveDueDate =
+    scheduleDraft?.dueDate !== undefined ? scheduleDraft.dueDate : (task.due_date ?? '');
+  const effectiveDueTime =
+    scheduleDraft?.dueTime !== undefined ? scheduleDraft.dueTime : (task.due_time ?? '');
+  const effectiveReminder =
+    scheduleDraft?.reminder !== undefined ? (scheduleDraft.reminder ?? undefined) : task.reminder;
 
   const renderShowNowNote = (label: string) => (
     <div className="task-dialog-upcoming-note" data-testid="task-dialog-upcoming-hint">
@@ -154,11 +149,16 @@ export function TaskDialogScheduleSection({
                 {formatFollowSummary(task.follow)}
               </span>
             )}
-            {task.scheduled_due_date && task.due_date && task.scheduled_due_date !== task.due_date && (
-              <span className="task-dialog-schedule-note" data-testid="task-dialog-scheduled-hint">
-                Scheduled {formatDueDate(task.scheduled_due_date, today)}
-              </span>
-            )}
+            {task.scheduled_due_date &&
+              task.due_date &&
+              task.scheduled_due_date !== task.due_date && (
+                <span
+                  className="task-dialog-schedule-note"
+                  data-testid="task-dialog-scheduled-hint"
+                >
+                  Scheduled {formatDueDate(task.scheduled_due_date, today)}
+                </span>
+              )}
           </>
         }
       />
@@ -179,7 +179,13 @@ export function TaskDialogScheduleSection({
           testID="task-dialog-due-time"
           size="compact"
           align="end"
-          placeholder={!effectiveDueDate ? 'Set a due date first' : timeFormat === '24h' ? 'Add time (e.g. 17:00)' : 'Add time (e.g. 5pm)'}
+          placeholder={
+            !effectiveDueDate
+              ? 'Set a due date first'
+              : timeFormat === '24h'
+                ? 'Add time (e.g. 17:00)'
+                : 'Add time (e.g. 5pm)'
+          }
           portalContainer={dialogEl}
           onChange={(nextTime) => {
             const hhmm = normalizeTaskClockTime(nextTime);
@@ -286,10 +292,7 @@ export function TaskDialogScheduleSection({
                 onRequestDetach({
                   follow: task.follow,
                   apply: () =>
-                    queuePatch(
-                      { follow: { kind: 'none' }, recurrence: nextRecurrence },
-                      true,
-                    ),
+                    queuePatch({ follow: { kind: 'none' }, recurrence: nextRecurrence }, true),
                 });
                 return;
               }
@@ -298,7 +301,10 @@ export function TaskDialogScheduleSection({
             onStopRepeating={onStopRepeating}
           />
           {task.follow?.repeating && (
-            <span className="task-dialog-schedule-note" data-testid="task-dialog-follow-repeat-note">
+            <span
+              className="task-dialog-schedule-note"
+              data-testid="task-dialog-follow-repeat-note"
+            >
               {task.follow.kind === 'birthday'
                 ? 'Repeats yearly with birthday'
                 : 'Repeats with event schedule'}

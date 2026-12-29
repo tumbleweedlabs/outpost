@@ -19,7 +19,9 @@ export const MAIL_SWIPE_ACTION_OPTIONS: readonly {
   { value: 'none', label: 'Off' },
 ] as const;
 
-const VALID_SWIPE_ACTIONS = new Set<string>(MAIL_SWIPE_ACTION_OPTIONS.map((option) => option.value));
+const VALID_SWIPE_ACTIONS = new Set<string>(
+  MAIL_SWIPE_ACTION_OPTIONS.map((option) => option.value),
+);
 
 export function normalizeMailSwipeAction(
   value: string | null | undefined,

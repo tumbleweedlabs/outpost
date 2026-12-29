@@ -191,7 +191,9 @@ function createMockIframe(opts: MockFrameOptions = {}): {
   const currentHeight = () => Number.parseFloat(iframeStyle.height) || 0;
 
   const evalWidth = () =>
-    typeof opts.scrollWidth === 'function' ? opts.scrollWidth(currentWidth()) : (opts.scrollWidth ?? currentWidth());
+    typeof opts.scrollWidth === 'function'
+      ? opts.scrollWidth(currentWidth())
+      : (opts.scrollWidth ?? currentWidth());
   const evalHeight = () =>
     typeof opts.scrollHeight === 'function'
       ? opts.scrollHeight(currentWidth(), currentHeight())
@@ -324,13 +326,22 @@ describe('HTML email auto-sizing, scaling, fallback, and pinch math', () => {
 
   it('reports failure when contentDocument is inaccessible, missing, invalid, or still overflows', () => {
     const blocked = createMockIframe({ throwOnContentDocument: true });
-    expect(measureHTMLFrame(blocked.iframe, 500)).toEqual({ status: 'failed', reason: 'access-error' });
+    expect(measureHTMLFrame(blocked.iframe, 500)).toEqual({
+      status: 'failed',
+      reason: 'access-error',
+    });
 
     const missing = createMockIframe({ noDocument: true });
-    expect(measureHTMLFrame(missing.iframe, 500)).toEqual({ status: 'failed', reason: 'no-document' });
+    expect(measureHTMLFrame(missing.iframe, 500)).toEqual({
+      status: 'failed',
+      reason: 'no-document',
+    });
 
     const invalid = createMockIframe({ scrollHeight: 0, textContent: 'Non-empty email' });
-    expect(measureHTMLFrame(invalid.iframe, 500)).toEqual({ status: 'failed', reason: 'invalid-height' });
+    expect(measureHTMLFrame(invalid.iframe, 500)).toEqual({
+      status: 'failed',
+      reason: 'invalid-height',
+    });
 
     // Simulated 100vh feedback loop where scrollHeight always exceeds applied height.
     const runaway = createMockIframe({

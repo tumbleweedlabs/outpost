@@ -266,15 +266,11 @@ export function PDFViewer({
 
     const anchor = zoomAnchorRef.current;
     const anchorY =
-      anchor &&
-      anchor.clientY >= scrollerRect.top &&
-      anchor.clientY <= scrollerRect.bottom
+      anchor && anchor.clientY >= scrollerRect.top && anchor.clientY <= scrollerRect.bottom
         ? anchor.clientY - scrollerRect.top
         : scroller.clientHeight / 2;
     const anchorX =
-      anchor &&
-      anchor.clientX >= scrollerRect.left &&
-      anchor.clientX <= scrollerRect.right
+      anchor && anchor.clientX >= scrollerRect.left && anchor.clientX <= scrollerRect.right
         ? anchor.clientX - scrollerRect.left
         : scroller.clientWidth / 2;
 
@@ -464,7 +460,11 @@ export function PDFViewer({
 
   // Scroll target page (and active <mark> when rendered) ONLY when scrollMatchNonce advances.
   useEffect(() => {
-    if (!activeMatch || scrollMatchNonce === 0 || scrollMatchNonce === lastScrolledNonceRef.current) {
+    if (
+      !activeMatch ||
+      scrollMatchNonce === 0 ||
+      scrollMatchNonce === lastScrolledNonceRef.current
+    ) {
       return;
     }
     lastScrolledNonceRef.current = scrollMatchNonce;
@@ -519,7 +519,11 @@ export function PDFViewer({
 
   if (error) return fallback;
   if (!doc || !defaultDim || !pdfjsMod) {
-    return <p className="drive-lightbox-status" role="status">Loading PDF…</p>;
+    return (
+      <p className="drive-lightbox-status" role="status">
+        Loading PDF…
+      </p>
+    );
   }
 
   const pageNumbers = Array.from({ length: doc.numPages }, (_, index) => index + 1);
@@ -644,7 +648,10 @@ export function PDFViewer({
                     fallback={fallback}
                   />
                 ) : (
-                  <div className="preview-pdf-placeholder" aria-label={`PDF page ${pageNumber} loading`} />
+                  <div
+                    className="preview-pdf-placeholder"
+                    aria-label={`PDF page ${pageNumber} loading`}
+                  />
                 )}
               </div>
             );
@@ -839,7 +846,9 @@ function PDFPageCanvas({
   return (
     <div className="preview-pdf-page" data-ready={state === 'ready' ? 'true' : undefined}>
       {state === 'loading' && (
-        <span className="sr-only" role="status">Rendering page {pageNumber}…</span>
+        <span className="sr-only" role="status">
+          Rendering page {pageNumber}…
+        </span>
       )}
       <canvas
         ref={canvasRef}

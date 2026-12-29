@@ -161,7 +161,10 @@ function buildFreshPillarGroup(input: PillarMergeInput): SearchGroup | null {
   };
 }
 
-export function buildSearchMergeAnchor(key: string, groups: readonly SearchGroup[]): SearchMergeAnchor {
+export function buildSearchMergeAnchor(
+  key: string,
+  groups: readonly SearchGroup[],
+): SearchMergeAnchor {
   const groupOrder: string[] = [];
   const entriesByGroup: Record<string, readonly SearchEntry[]> = {};
   const flatEntryIds: string[] = [];
@@ -231,7 +234,12 @@ function reconcilePillarEntries(
 
   const remainingLocal = dropStaleLocal ? [] : localEntries.filter((_, i) => !consumedLocal.has(i));
   const remainingServer = serverEntries.filter((_, i) => !consumedServer.has(i));
-  const mergedNew = mergeLocalAndServerFresh(remainingLocal, remainingServer, false, excludedEntryIds);
+  const mergedNew = mergeLocalAndServerFresh(
+    remainingLocal,
+    remainingServer,
+    false,
+    excludedEntryIds,
+  );
 
   const anchoredKeySet = new Set<string>();
   for (const r of reconciledAnchored) {
@@ -258,10 +266,10 @@ export function mergeSearchGroups(input: MergeSearchGroupsInput): MergeSearchGro
   // Do not lock in suffix-only renders (e.g. `Go to` / `Commands` on Settings/Admin/Tasks
   // before async local/server results arrive) unless the user actively moved highlight there.
   const hasValidPrev = Boolean(
-    prevAnchor
-    && prevAnchor.key === anchorKey
-    && prevAnchor.flatEntryIds.length > 0
-    && (prevAnchor.hasPillarEntries || userMovedHighlight),
+    prevAnchor &&
+    prevAnchor.key === anchorKey &&
+    prevAnchor.flatEntryIds.length > 0 &&
+    (prevAnchor.hasPillarEntries || userMovedHighlight),
   );
 
   if (!hasValidPrev || !prevAnchor) {
@@ -279,12 +287,17 @@ export function mergeSearchGroups(input: MergeSearchGroupsInput): MergeSearchGro
   // local matches like T-120 appearing before server returns exact pinned T-12).
   if (allowPinnedTasksPromotion && !userMovedHighlight) {
     const tasksInput = pillarGroups.find((pg) => pg.pillar === 'tasks');
-    const prevTopTask = prevAnchor.groupOrder[0] === 'pillar-tasks'
-      ? prevAnchor.entriesByGroup['pillar-tasks']?.[0]
-      : undefined;
+    const prevTopTask =
+      prevAnchor.groupOrder[0] === 'pillar-tasks'
+        ? prevAnchor.entriesByGroup['pillar-tasks']?.[0]
+        : undefined;
     if (tasksInput?.hasPinned && !prevTopTask?.pinned) {
-      const prevTaskResults = (prevAnchor.entriesByGroup['pillar-tasks'] ?? []).filter((e) => e.kind === 'result');
-      const dropStaleTasks = Boolean(tasksInput.serverSettled && !tasksInput.serverReturnedFullPage);
+      const prevTaskResults = (prevAnchor.entriesByGroup['pillar-tasks'] ?? []).filter(
+        (e) => e.kind === 'result',
+      );
+      const dropStaleTasks = Boolean(
+        tasksInput.serverSettled && !tasksInput.serverReturnedFullPage,
+      );
       const { reconciledAnchored, newEntries } = reconcilePillarEntries(
         prevTaskResults,
         tasksInput.localEntries,
@@ -307,7 +320,12 @@ export function mergeSearchGroups(input: MergeSearchGroupsInput): MergeSearchGro
         const suffixById = new Map(suffixGroups.map((sg) => [sg.id, sg]));
         const handledPillars = new Set<string>(['pillar-tasks']);
         for (const gid of prevAnchor.groupOrder) {
-          if (gid === 'pillar-tasks' || prefixGroups.some((g) => g.id === gid) || suffixById.has(gid)) continue;
+          if (
+            gid === 'pillar-tasks' ||
+            prefixGroups.some((g) => g.id === gid) ||
+            suffixById.has(gid)
+          )
+            continue;
           const pg = pillarById.get(gid);
           if (!pg) continue;
           handledPillars.add(gid);
@@ -328,7 +346,8 @@ export function mergeSearchGroups(input: MergeSearchGroupsInput): MergeSearchGro
           if (pg.seeAllTop) entries.push(pg.seeAllTop);
           entries.push(...kept, ...rec.newEntries);
           if (!pg.seeAllTop && pg.seeAllBottom && entries.length > 0) entries.push(pg.seeAllBottom);
-          if (entries.length > 0) groups.push({ id: pg.id, title: pg.title, pillar: pg.pillar, entries });
+          if (entries.length > 0)
+            groups.push({ id: pg.id, title: pg.title, pillar: pg.pillar, entries });
         }
         for (const pg of pillarGroups) {
           if (handledPillars.has(pg.id)) continue;
@@ -350,12 +369,15 @@ export function mergeSearchGroups(input: MergeSearchGroupsInput): MergeSearchGro
   const pillarByName = new Map(pillarGroups.map((pg) => [pg.pillar, pg]));
   const suffixById = new Map(suffixGroups.map((g) => [g.id, g]));
 
-  const reconciledByPillar = new Map<SearchPillar, {
-    readonly mainReconciled: ReconciledAnchoredEntry[];
-    readonly moreReconciled: ReconciledAnchoredEntry[];
-    readonly newEntries: SearchEntry[];
-    readonly dropStale: boolean;
-  }>();
+  const reconciledByPillar = new Map<
+    SearchPillar,
+    {
+      readonly mainReconciled: ReconciledAnchoredEntry[];
+      readonly moreReconciled: ReconciledAnchoredEntry[];
+      readonly newEntries: SearchEntry[];
+      readonly dropStale: boolean;
+    }
+  >();
 
   for (const pg of pillarGroups) {
     const prevMainEntries = prevAnchor.entriesByGroup[pg.id] ?? [];
@@ -432,9 +454,12 @@ export function mergeSearchGroups(input: MergeSearchGroupsInput): MergeSearchGro
       handledGroupIds.add(gid);
       const rec = reconciledByPillar.get(pg.pillar);
       const prevTopSeeAll = prevEntries[0]?.kind === 'see-all' ? prevEntries[0] : undefined;
-      const prevBottomSeeAll = prevEntries.length > 0 && prevEntries.at(-1)?.kind === 'see-all' && prevEntries.at(-1) !== prevTopSeeAll
-        ? prevEntries.at(-1)
-        : undefined;
+      const prevBottomSeeAll =
+        prevEntries.length > 0 &&
+        prevEntries.at(-1)?.kind === 'see-all' &&
+        prevEntries.at(-1) !== prevTopSeeAll
+          ? prevEntries.at(-1)
+          : undefined;
       const topSeeAll = prevTopSeeAll ? (pg.seeAllTop ?? prevTopSeeAll) : undefined;
       const bottomSeeAll = prevBottomSeeAll ? (pg.seeAllBottom ?? prevBottomSeeAll) : undefined;
 
@@ -445,7 +470,12 @@ export function mergeSearchGroups(input: MergeSearchGroupsInput): MergeSearchGro
       const dropStale = Boolean(pg.serverSettled && !pg.serverReturnedFullPage);
       const newEntries = rec
         ? rec.newEntries
-        : mergeLocalAndServerFresh(pg.localEntries, pg.serverEntries, dropStale, pg.excludedEntryIds);
+        : mergeLocalAndServerFresh(
+            pg.localEntries,
+            pg.serverEntries,
+            dropStale,
+            pg.excludedEntryIds,
+          );
 
       const insertionFlatIndex = prevBottomSeeAll ? groupEnd : groupEnd + 1;
       const canInsertInline = insertionFlatIndex > protectedIndex;
@@ -538,10 +568,11 @@ export function mergeSearchGroups(input: MergeSearchGroupsInput): MergeSearchGro
   } else {
     const baseInsertIdx = firstSuffixIdx >= 0 ? firstSuffixIdx : finalGroups.length;
     const lastBeforeSuffixIdx = baseInsertIdx - 1;
-    const trailingTasksEligible = !tasksIsPrimary
-      && lastBeforeSuffixIdx >= 0
-      && finalGroups[lastBeforeSuffixIdx]?.id === 'pillar-tasks'
-      && lastBeforeSuffixIdx > highlightedGroupIdx;
+    const trailingTasksEligible =
+      !tasksIsPrimary &&
+      lastBeforeSuffixIdx >= 0 &&
+      finalGroups[lastBeforeSuffixIdx]?.id === 'pillar-tasks' &&
+      lastBeforeSuffixIdx > highlightedGroupIdx;
 
     if (trailingTasksEligible) {
       const nonTaskNew = newPillarGroups.filter((g) => g.pillar !== 'tasks');

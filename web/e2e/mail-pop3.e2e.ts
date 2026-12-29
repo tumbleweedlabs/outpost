@@ -27,17 +27,22 @@ test('downloads POP3 mail into local folders, keeps it on the server by default,
     body: 'Your November invoice is ready.',
   });
 
-  const account = await post<components['schemas']['MailAccountResource']>(context, origin, '/mail/accounts', {
-    name: 'Home POP',
-    email: fakeMail.username,
-    color: '#3b82f6',
-    provider: 'pop3',
-    imap_host: fakeMail.pop3Host,
-    imap_port: fakeMail.pop3Port,
-    imap_security: 'local_bridge',
-    imap_username: fakeMail.username,
-    imap_password: fakeMail.password,
-  });
+  const account = await post<components['schemas']['MailAccountResource']>(
+    context,
+    origin,
+    '/mail/accounts',
+    {
+      name: 'Home POP',
+      email: fakeMail.username,
+      color: '#3b82f6',
+      provider: 'pop3',
+      imap_host: fakeMail.pop3Host,
+      imap_port: fakeMail.pop3Port,
+      imap_security: 'local_bridge',
+      imap_username: fakeMail.username,
+      imap_password: fakeMail.password,
+    },
+  );
 
   // Both messages land in Outpost's own Inbox, beside its own Sent, Drafts, Archive and Trash.
   await page.goto('/mail');
@@ -51,7 +56,10 @@ test('downloads POP3 mail into local folders, keeps it on the server by default,
   }
 
   // Leaving mail on the server is the default.
-  expect((await fakeMail.pop3Messages()).map((m) => m.subject).sort()).toEqual(['Cabin keys', 'Invoice ready']);
+  expect((await fakeMail.pop3Messages()).map((m) => m.subject).sort()).toEqual([
+    'Cabin keys',
+    'Invoice ready',
+  ]);
 
   // Settings → Mail: choose to delete mail from the server once Outpost has it.
   await page.goto(`/settings/mail/${account.id}`);
@@ -71,7 +79,9 @@ test('downloads POP3 mail into local folders, keeps it on the server by default,
     .getByRole('article', { name: 'Home POP' })
     .locator('details.mail-pop3-retention');
   await reloaded.locator('summary').click();
-  await expect(reloaded.getByRole('radio', { name: 'Delete it from the server after' })).toBeChecked();
+  await expect(
+    reloaded.getByRole('radio', { name: 'Delete it from the server after' }),
+  ).toBeChecked();
   await expect(reloaded.getByLabel('Days to keep mail on the server')).toHaveValue('7');
 
   // A choice saves the moment it is picked.
@@ -79,14 +89,20 @@ test('downloads POP3 mail into local folders, keeps it on the server by default,
   await expect(reloaded.getByRole('status')).toHaveText('Saved');
   await page.reload();
   await reloaded.locator('summary').click();
-  await expect(reloaded.getByRole('radio', { name: 'Delete it from the server once downloaded' })).toBeChecked();
+  await expect(
+    reloaded.getByRole('radio', { name: 'Delete it from the server once downloaded' }),
+  ).toBeChecked();
 
   // The next sync deletes both from the server; Outpost keeps its copies.
   // A sync that was already running when the User saved still has the old
   // setting, and a sync request while it runs joins it, so sync until a run
   // that started after the save has finished.
   await expect(async () => {
-    const { job_id: jobID } = await post<{ job_id: string }>(context, origin, `/mail/accounts/${account.id}/sync`);
+    const { job_id: jobID } = await post<{ job_id: string }>(
+      context,
+      origin,
+      `/mail/accounts/${account.id}/sync`,
+    );
     await expect
       .poll(async () => {
         const response = await context.request.get(`${origin}/api/v1/jobs/${jobID}`);
@@ -119,17 +135,22 @@ test('shows POP3 Trash/Spam warning at >=75%, escalates at >=100% without blocki
     });
   }
 
-  const account = await post<components['schemas']['MailAccountResource']>(context, origin, '/mail/accounts', {
-    name: 'Home POP',
-    email: fakeMail.username,
-    color: '#3b82f6',
-    provider: 'pop3',
-    imap_host: fakeMail.pop3Host,
-    imap_port: fakeMail.pop3Port,
-    imap_security: 'local_bridge',
-    imap_username: fakeMail.username,
-    imap_password: fakeMail.password,
-  });
+  const account = await post<components['schemas']['MailAccountResource']>(
+    context,
+    origin,
+    '/mail/accounts',
+    {
+      name: 'Home POP',
+      email: fakeMail.username,
+      color: '#3b82f6',
+      provider: 'pop3',
+      imap_host: fakeMail.pop3Host,
+      imap_port: fakeMail.pop3Port,
+      imap_security: 'local_bridge',
+      imap_username: fakeMail.username,
+      imap_password: fakeMail.password,
+    },
+  );
 
   // Wait for initial POP3 sync so all 3 messages land in Inbox.
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -140,23 +161,37 @@ test('shows POP3 Trash/Spam warning at >=75%, escalates at >=100% without blocki
   await expect(listPane.getByRole('button', { name: /Over cap move/ })).toBeVisible();
 
   // Create a local Spam folder and assign it the spam role.
-  const spamFolder = await post<components['schemas']['MailFolderResource']>(context, origin, '/mail/folders', {
-    account_id: account.id,
-    name: 'Spam',
-  });
-  const rolesRes = await context.request.put(`${origin}/api/v1/mail/accounts/${account.id}/folder-roles`, {
-    headers: { 'Content-Type': 'application/json', Origin: origin },
-    data: { overrides: [{ role: 'spam', folder_id: spamFolder.id }] },
-  });
+  const spamFolder = await post<components['schemas']['MailFolderResource']>(
+    context,
+    origin,
+    '/mail/folders',
+    {
+      account_id: account.id,
+      name: 'Spam',
+    },
+  );
+  const rolesRes = await context.request.put(
+    `${origin}/api/v1/mail/accounts/${account.id}/folder-roles`,
+    {
+      headers: { 'Content-Type': 'application/json', Origin: origin },
+      data: { overrides: [{ role: 'spam', folder_id: spamFolder.id }] },
+    },
+  );
   await expect(rolesRes).toBeOK();
 
-  const foldersRes = await context.request.get(`${origin}/api/v1/mail/folders?account_id=${account.id}`);
+  const foldersRes = await context.request.get(
+    `${origin}/api/v1/mail/folders?account_id=${account.id}`,
+  );
   await expect(foldersRes).toBeOK();
-  const folders = ((await foldersRes.json()) as { items: components['schemas']['MailFolderResource'][] }).items;
+  const folders = (
+    (await foldersRes.json()) as { items: components['schemas']['MailFolderResource'][] }
+  ).items;
   const inbox = folders.find((f) => f.role === 'inbox')!;
   const msgsRes = await context.request.get(`${origin}/api/v1/mail/messages?folder_id=${inbox.id}`);
   await expect(msgsRes).toBeOK();
-  const inboxMsgs = ((await msgsRes.json()) as { items: components['schemas']['MailMessageSummary'][] }).items;
+  const inboxMsgs = (
+    (await msgsRes.json()) as { items: components['schemas']['MailMessageSummary'][] }
+  ).items;
   const bySubject = new Map(inboxMsgs.map((m) => [m.subject, m]));
 
   // Seed message sizes directly in SQLite so combined Trash + Spam crosses 75% (400 MiB) then 100% (520 MiB).
@@ -210,7 +245,9 @@ test('shows POP3 Trash/Spam warning at >=75%, escalates at >=100% without blocki
       await expect(banner).toHaveAttribute('data-severity', 'exceeded');
 
       const metrics = await page.evaluate(() => {
-        const el = document.querySelector<HTMLElement>('[data-testid="mail-pop3-trash-usage-banner"]')!;
+        const el = document.querySelector<HTMLElement>(
+          '[data-testid="mail-pop3-trash-usage-banner"]',
+        )!;
         const cs = getComputedStyle(el);
         return {
           marginLeft: parseFloat(cs.marginLeft),

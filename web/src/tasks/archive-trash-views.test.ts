@@ -336,7 +336,9 @@ describe('ArchiveView & TrashView ListEnd pagination states', () => {
     expect(singularHtml).toContain('Items in Trash are permanently deleted after 1 day.');
 
     const fallbackUndefinedHtml = renderToStaticMarkup(createElement(TrashView, baseProps));
-    expect(fallbackUndefinedHtml).toContain('Items in Trash are permanently deleted after 30 days.');
+    expect(fallbackUndefinedHtml).toContain(
+      'Items in Trash are permanently deleted after 30 days.',
+    );
 
     const fallbackZeroHtml = renderToStaticMarkup(
       createElement(TrashView, { ...baseProps, retentionDays: 0 }),

@@ -83,13 +83,13 @@ interface FakeMailHandle {
 }
 
 async function startFakeMail(bin: string, bulkEmails: number): Promise<FakeMailHandle> {
-  const child = spawn(bin, [
-    '-user', SEED_EMAIL,
-    '-password', SEED_MAIL_PASSWORD,
-    '-bulk-seed', String(bulkEmails),
-  ], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const child = spawn(
+    bin,
+    ['-user', SEED_EMAIL, '-password', SEED_MAIL_PASSWORD, '-bulk-seed', String(bulkEmails)],
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
   let stderrLogs = '';
   child.stderr?.on('data', (chunk) => {
     stderrLogs += String(chunk);
@@ -145,7 +145,10 @@ async function startFakeMail(bin: string, bulkEmails: number): Promise<FakeMailH
   return { imapAddr: info.imap_addr, smtpAddr: info.smtp_addr, stop };
 }
 
-async function stopChildProcess(child: ChildProcess | undefined, closed: Promise<void>): Promise<void> {
+async function stopChildProcess(
+  child: ChildProcess | undefined,
+  closed: Promise<void>,
+): Promise<void> {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   child.kill('SIGTERM');
   const ac = new AbortController();
@@ -177,7 +180,7 @@ export async function startReferencePerfInstance(): Promise<PerfInstance> {
   const baseEnv = { ...sanitizeEnv(process.env), TZ: 'UTC' };
 
   const configuredDataDir = process.env.OUTPOST_PERF_DATA_DIR?.trim();
-  const dataDir = configuredDataDir || await mkdtemp(join(tmpdir(), 'outpost-perf-data-'));
+  const dataDir = configuredDataDir || (await mkdtemp(join(tmpdir(), 'outpost-perf-data-')));
   const ownsDataDir = !configuredDataDir;
   if (configuredDataDir) {
     await mkdir(dataDir, { recursive: true });
@@ -209,16 +212,26 @@ export async function startReferencePerfInstance(): Promise<PerfInstance> {
       [
         '-json',
         '-quiet',
-        '-data-dir', dataDir,
-        '-imap-addr', fakeMail.imapAddr,
-        '-smtp-addr', fakeMail.smtpAddr,
-        '-mail-password', SEED_MAIL_PASSWORD,
-        '-emails', String(seedCounts.emails),
-        '-files', String(seedCounts.files),
-        '-notes', String(seedCounts.notes),
-        '-events', String(seedCounts.events),
-        '-contacts', String(seedCounts.contacts),
-        '-tasks', String(seedCounts.tasks),
+        '-data-dir',
+        dataDir,
+        '-imap-addr',
+        fakeMail.imapAddr,
+        '-smtp-addr',
+        fakeMail.smtpAddr,
+        '-mail-password',
+        SEED_MAIL_PASSWORD,
+        '-emails',
+        String(seedCounts.emails),
+        '-files',
+        String(seedCounts.files),
+        '-notes',
+        String(seedCounts.notes),
+        '-events',
+        String(seedCounts.events),
+        '-contacts',
+        String(seedCounts.contacts),
+        '-tasks',
+        String(seedCounts.tasks),
       ],
       { env: seedEnv, maxBuffer: 20 * 1024 * 1024 },
     );
@@ -275,22 +288,29 @@ export async function startReferencePerfInstance(): Promise<PerfInstance> {
     proxy.setUpstream(upstreamOrigin);
     const origin = proxy.origin;
 
-    await expect.poll(async () => {
-      if (child!.exitCode !== null || child!.signalCode !== null) {
-        return 'exited';
-      }
-      try {
-        const response = await fetch(origin + '/readyz', { signal: AbortSignal.timeout(1_000) });
-        if (response.ok) return 'ready';
-      } catch {
-        // Socket can bind briefly before HTTP handlers accept requests.
-      }
-      return 'starting';
-    }, {
-      message: `outpost serve at ${origin} becomes ready\n${logs}`,
-      intervals: [25, 50, 100],
-      timeout: 30_000,
-    }).toBe('ready');
+    await expect
+      .poll(
+        async () => {
+          if (child!.exitCode !== null || child!.signalCode !== null) {
+            return 'exited';
+          }
+          try {
+            const response = await fetch(origin + '/readyz', {
+              signal: AbortSignal.timeout(1_000),
+            });
+            if (response.ok) return 'ready';
+          } catch {
+            // Socket can bind briefly before HTTP handlers accept requests.
+          }
+          return 'starting';
+        },
+        {
+          message: `outpost serve at ${origin} becomes ready\n${logs}`,
+          intervals: [25, 50, 100],
+          timeout: 30_000,
+        },
+      )
+      .toBe('ready');
 
     const stop = async () => {
       try {

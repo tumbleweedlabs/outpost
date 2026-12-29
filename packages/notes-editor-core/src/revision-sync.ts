@@ -39,7 +39,9 @@ export interface EditorRevisionSync<TPayload = string> {
    * Flushes any deferred external update once IME composition has ended
    * (returns null if still composing or if no longer newer).
    */
-  readonly flushPending: (options?: { viewComposing?: boolean }) => ExternalRevisionPayload<TPayload> | null;
+  readonly flushPending: (options?: {
+    viewComposing?: boolean;
+  }) => ExternalRevisionPayload<TPayload> | null;
 }
 
 /**
@@ -55,9 +57,10 @@ export interface EditorRevisionSync<TPayload = string> {
  * composition is active (`composing === true` or `viewComposing === true`);
  * instead holds the latest newer payload until composition finishes.
  */
-export function createEditorRevisionSync<TPayload = string>(
-  initial?: { docKey: string; revision?: number },
-): EditorRevisionSync<TPayload> {
+export function createEditorRevisionSync<TPayload = string>(initial?: {
+  docKey: string;
+  revision?: number;
+}): EditorRevisionSync<TPayload> {
   let docKey: string | null = initial?.docKey ?? null;
   let lastExternalRevision = initial?.revision ?? 0;
   let localRevision = 0;
@@ -66,7 +69,9 @@ export function createEditorRevisionSync<TPayload = string>(
 
   const isLocalEcho = (incoming: { docKey: string; echoOfLocalRevision?: number }): boolean => {
     if (docKey === null || incoming.docKey !== docKey) return false;
-    return incoming.echoOfLocalRevision !== undefined && incoming.echoOfLocalRevision <= localRevision;
+    return (
+      incoming.echoOfLocalRevision !== undefined && incoming.echoOfLocalRevision <= localRevision
+    );
   };
 
   const shouldApplyExternal = (incoming: {
@@ -92,9 +97,9 @@ export function createEditorRevisionSync<TPayload = string>(
     pending = null;
   };
 
-  const flushPending = (
-    options?: { viewComposing?: boolean },
-  ): ExternalRevisionPayload<TPayload> | null => {
+  const flushPending = (options?: {
+    viewComposing?: boolean;
+  }): ExternalRevisionPayload<TPayload> | null => {
     if (composing || options?.viewComposing) return null;
     const queued = pending;
     pending = null;
@@ -134,7 +139,11 @@ export function createEditorRevisionSync<TPayload = string>(
         return null;
       }
       if (composing || options?.viewComposing) {
-        if (!pending || pending.docKey !== incoming.docKey || incoming.revision >= pending.revision) {
+        if (
+          !pending ||
+          pending.docKey !== incoming.docKey ||
+          incoming.revision >= pending.revision
+        ) {
           pending = incoming;
         }
         return null;

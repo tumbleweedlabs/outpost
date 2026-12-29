@@ -100,7 +100,9 @@ export function selfParticipationStatusLabel(status?: AttendeeParticipation | st
 }
 
 /** True when the User has already answered a Received Invitation (collapses to `<status> · Edit RSVP`). */
-export function isAnsweredParticipation(status?: AttendeeParticipation | string): status is EventResponseStatus {
+export function isAnsweredParticipation(
+  status?: AttendeeParticipation | string,
+): status is EventResponseStatus {
   return status === 'accepted' || status === 'tentative' || status === 'declined';
 }
 
@@ -185,7 +187,10 @@ export function canNotifyOnLocalDecline({
   // Trust the server's exact receiving-account SMTP check first so a second
   // Mail Account sharing the same address never overrides a missing-SMTP guard.
   if (counterBlockedReason && /^Set up sending for /i.test(counterBlockedReason)) {
-    const reason = counterBlockedReason.replace(/to propose a new time\.$/i, 'to notify the organizer.');
+    const reason = counterBlockedReason.replace(
+      /to propose a new time\.$/i,
+      'to notify the organizer.',
+    );
     return {
       canNotify: false,
       disabledReason: `${reason} You can still decline without notifying to move this event to Trash.`,
@@ -243,11 +248,14 @@ export function canNotifyOnLocalDecline({
     }
   }
 
-  const hasAnySMTP = accounts.some((account) => account.has_smtp && account.state !== 'reauthorization_required');
+  const hasAnySMTP = accounts.some(
+    (account) => account.has_smtp && account.state !== 'reauthorization_required',
+  );
   if (!hasAnySMTP) {
     return {
       canNotify: false,
-      disabledReason: 'No outbound SMTP Mail Account is configured to notify the organizer. You can still decline without notifying to move this event to Trash.',
+      disabledReason:
+        'No outbound SMTP Mail Account is configured to notify the organizer. You can still decline without notifying to move this event to Trash.',
     };
   }
 
@@ -334,8 +342,9 @@ export function classifyCalendarRestoreOutcome(
   if (restored.organizer_cancelled) {
     return { kind: 'organizer_cancelled' };
   }
-  const isPast = Boolean(restored.is_past)
-    || isRestoredEventPastByClock(restored, options.nowMs ?? Date.now(), options.timezone);
+  const isPast =
+    Boolean(restored.is_past) ||
+    isRestoredEventPastByClock(restored, options.nowMs ?? Date.now(), options.timezone);
   if (restored.was_declined && !isPast) {
     return {
       kind: 'declined_prompt',
@@ -474,11 +483,12 @@ export function canDeleteEventImmediately(
   },
   extraSelfEmails?: readonly string[],
 ): boolean {
-  const alreadyDeclinedReceived = isReceivedInvitation(event, extraSelfEmails) && event.participation === 'declined';
+  const alreadyDeclinedReceived =
+    isReceivedInvitation(event, extraSelfEmails) && event.participation === 'declined';
   return (
-    !event.recurring
-    && (isSoloCalendarEvent(event, extraSelfEmails) || alreadyDeclinedReceived)
-    && !(event.following_task_count && event.following_task_count > 0)
+    !event.recurring &&
+    (isSoloCalendarEvent(event, extraSelfEmails) || alreadyDeclinedReceived) &&
+    !(event.following_task_count && event.following_task_count > 0)
   );
 }
 

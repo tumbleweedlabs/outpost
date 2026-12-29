@@ -3,18 +3,25 @@ import type { components } from '../src/api/schema';
 
 test.use({ preSeedAdmin: true });
 
-test('shows live read-only Birthdays and opens the source Contact', async ({ page, context, origin }) => {
+test('shows live read-only Birthdays and opens the source Contact', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await post(context, origin, '/address-books', { name: 'Family' });
   const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Work' });
   const prefs = await context.request.get(origin + '/api/v1/me/preferences');
-  await expect(await context.request.patch(origin + '/api/v1/me/preferences', {
-    headers: { Origin: origin, 'If-Match': prefs.headers().etag! },
-    data: { calendar_timezone: 'Pacific/Honolulu' },
-  })).toBeOK();
+  await expect(
+    await context.request.patch(origin + '/api/v1/me/preferences', {
+      headers: { Origin: origin, 'If-Match': prefs.headers().etag! },
+      data: { calendar_timezone: 'Pacific/Honolulu' },
+    }),
+  ).toBeOK();
   const calendarURL = '/calendar?view=agenda&date=2027-03-13';
-  const connected = page.waitForResponse((response) =>
-    response.url() === origin + '/api/v1/events' && response.ok());
+  const connected = page.waitForResponse(
+    (response) => response.url() === origin + '/api/v1/events' && response.ok(),
+  );
   await page.goto(calendarURL);
   await connected;
   const fromApps = page.getByTestId('calendar-from-apps');
@@ -22,7 +29,9 @@ test('shows live read-only Birthdays and opens the source Contact', async ({ pag
   const visibility = fromApps.getByRole('checkbox', { name: 'Show Birthdays', exact: true });
   await expect(visibility).toBeChecked();
   await expect(fromApps.getByRole('checkbox', { name: 'Show Tasks', exact: true })).toBeChecked();
-  const birthdaysRow = fromApps.locator('.calendar-collection-row').filter({ hasText: 'Birthdays' });
+  const birthdaysRow = fromApps
+    .locator('.calendar-collection-row')
+    .filter({ hasText: 'Birthdays' });
   const birthdaysLock = birthdaysRow.getByRole('img', { name: 'Read only', exact: true });
   await expect(birthdaysLock).toBeVisible();
   await expect(fromApps.getByText('Read only', { exact: true })).toHaveCount(0);
@@ -32,15 +41,22 @@ test('shows live read-only Birthdays and opens the source Contact', async ({ pag
   // New events go to the Workspace's starting Calendar, never to Birthdays.
   await page.getByRole('button', { name: 'New event', exact: true }).click();
   const quick = page.getByRole('dialog', { name: 'New event' });
-  await expect(quick.getByRole('combobox', { name: 'Calendar' }).locator('option')).toHaveText(['Calendar']);
+  await expect(quick.getByRole('combobox', { name: 'Calendar' }).locator('option')).toHaveText([
+    'Calendar',
+  ]);
   await quick.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByText('No events in this period.')).toBeVisible();
 
-  const contact = await post<{ id: string; details: components['schemas']['Detail'][] }>(context, origin,
-    '/address-books/' + book.id + '/contacts', {
-      first_name: 'Ada', last_name: 'Lovelace',
+  const contact = await post<{ id: string; details: components['schemas']['Detail'][] }>(
+    context,
+    origin,
+    '/address-books/' + book.id + '/contacts',
+    {
+      first_name: 'Ada',
+      last_name: 'Lovelace',
       details: [{ kind: 'BDAY', line: -1, label: '', value: '--0314' }],
-    });
+    },
+  );
   const entry = page.getByRole('button', { name: 'Ada Lovelace’s birthday', exact: true });
   await expect(entry).toBeVisible();
   await expect(page.getByText('All day · Birthdays', { exact: true })).toBeVisible();
@@ -66,7 +82,10 @@ test('shows live read-only Birthdays and opens the source Contact', async ({ pag
   await details.getByRole('link', { name: 'View contact' }).click();
   await expect(page).toHaveURL(new RegExp('/contacts\\?contact=' + contact.id + '$'));
   await expect(page.getByRole('heading', { name: 'Ada Lovelace', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Work', exact: true })).toHaveAttribute('aria-current', 'true');
+  await expect(page.getByRole('button', { name: 'Work', exact: true })).toHaveAttribute(
+    'aria-current',
+    'true',
+  );
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace', exact: true })).toBeVisible();
   await page.goto(calendarURL.replace('2027', '2028'));
@@ -79,17 +98,26 @@ test('shows live read-only Birthdays and opens the source Contact', async ({ pag
     data: { first_name: 'Augusta', details: [{ ...contact.details[0], value: '--0315' }] },
   });
   await expect(changed).toBeOK();
-  const updatedEntry = page.getByRole('button', { name: 'Augusta Lovelace’s birthday', exact: true });
+  const updatedEntry = page.getByRole('button', {
+    name: 'Augusta Lovelace’s birthday',
+    exact: true,
+  });
   await expect(updatedEntry).toBeVisible();
   await expect(entry).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Wednesday, March 15, 2028' })).toBeVisible();
-  await expect(await context.request.delete(path, {
-    headers: { Origin: origin, 'If-Match': changed.headers().etag! },
-  })).toBeOK();
+  await expect(
+    await context.request.delete(path, {
+      headers: { Origin: origin, 'If-Match': changed.headers().etag! },
+    }),
+  ).toBeOK();
   await expect(updatedEntry).toHaveCount(0);
 });
 
-test('supports two-level Settings switches and sidebar visibility toggles for Birthdays and Tasks', async ({ page, context, origin }) => {
+test('supports two-level Settings switches and sidebar visibility toggles for Birthdays and Tasks', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Family' });
   await post(context, origin, '/address-books/' + book.id + '/contacts', {
@@ -126,8 +154,9 @@ test('supports two-level Settings switches and sidebar visibility toggles for Bi
   await expect(birthdaysSwitch).toBeChecked();
   await expect(tasksSwitch).toBeChecked();
 
-  const savedBirthdaysOff = page.waitForResponse((r) =>
-    r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  const savedBirthdaysOff = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+  );
   await birthdaysSwitch.uncheck();
   await savedBirthdaysOff;
   await expect(birthdaysSwitch).not.toBeChecked();
@@ -141,8 +170,9 @@ test('supports two-level Settings switches and sidebar visibility toggles for Bi
   // Turning Tasks off too removes the entire "From apps" section from the sidebar.
   await page.getByTestId('calendar-settings-link').click();
   await expect(page).toHaveURL(/\/settings\/calendar$/);
-  const savedTasksOff = page.waitForResponse((r) =>
-    r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  const savedTasksOff = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+  );
   await tasksSwitch.uncheck();
   await savedTasksOff;
   await expect(tasksSwitch).not.toBeChecked();
@@ -153,12 +183,14 @@ test('supports two-level Settings switches and sidebar visibility toggles for Bi
   // Turning both back on restores the section, checkboxes, and birthday entry.
   await page.getByTestId('calendar-settings-link').click();
   await expect(page).toHaveURL(/\/settings\/calendar$/);
-  const savedBirthdaysOn = page.waitForResponse((r) =>
-    r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  const savedBirthdaysOn = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+  );
   await birthdaysSwitch.check();
   await savedBirthdaysOn;
-  const savedTasksOn = page.waitForResponse((r) =>
-    r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  const savedTasksOn = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+  );
   await tasksSwitch.check();
   await savedTasksOn;
 
@@ -168,7 +200,11 @@ test('supports two-level Settings switches and sidebar visibility toggles for Bi
   await expect(birthdayEntry).toBeVisible();
 });
 
-test('controls Birthdays CalDAV exposure under Show Birthdays calendar and preserves state across parent toggles', async ({ page, context, origin }) => {
+test('controls Birthdays CalDAV exposure under Show Birthdays calendar and preserves state across parent toggles', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Family' });
   await post(context, origin, '/address-books/' + book.id + '/contacts', {
@@ -178,15 +214,24 @@ test('controls Birthdays CalDAV exposure under Show Birthdays calendar and prese
   });
 
   await page.goto('/settings/calendar');
-  const birthdaysSwitch = page.getByRole('switch', { name: 'Show Birthdays calendar', exact: true });
-  const birthdaysDavSwitch = page.getByRole('switch', { name: 'Show on other devices: Birthdays', exact: true });
+  const birthdaysSwitch = page.getByRole('switch', {
+    name: 'Show Birthdays calendar',
+    exact: true,
+  });
+  const birthdaysDavSwitch = page.getByRole('switch', {
+    name: 'Show on other devices: Birthdays',
+    exact: true,
+  });
   await expect(birthdaysSwitch).toBeEnabled();
   await expect(birthdaysSwitch).toBeChecked();
   await expect(birthdaysDavSwitch).toBeEnabled();
   await expect(birthdaysDavSwitch).toBeChecked();
 
   const waitPatch = () =>
-    page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+    page.waitForResponse(
+      (r) =>
+        r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+    );
 
   // Turning off Birthdays CalDAV persists and hides the Birthdays DAV URL while keeping Birthdays on the web Calendar.
   let patch = waitPatch();
@@ -200,7 +245,9 @@ test('controls Birthdays CalDAV exposure under Show Birthdays calendar and prese
   await expect(birthdaysDavSwitch).not.toBeChecked();
 
   await page.goto('/calendar?view=agenda&date=2027-03-13');
-  await expect(page.getByRole('button', { name: 'Ada Lovelace’s birthday', exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Ada Lovelace’s birthday', exact: true }),
+  ).toBeVisible();
 
   await page.goto('/settings/calendar-contacts');
   const devices = page.getByRole('region', { name: 'Use on other devices' });
@@ -232,18 +279,27 @@ test('controls Birthdays CalDAV exposure under Show Birthdays calendar and prese
   await expect(devices.getByRole('textbox', { name: 'Calendar URL for Birthdays' })).toBeVisible();
 });
 
-test('coalesces Contact changes and refreshes Birthdays during the initial read', async ({ page, context, origin }) => {
+test('coalesces Contact changes and refreshes Birthdays during the initial read', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
-  const connected = page.waitForResponse((response) =>
-    response.url() === origin + '/api/v1/events' && response.ok());
+  const connected = page.waitForResponse(
+    (response) => response.url() === origin + '/api/v1/events' && response.ok(),
+  );
   await page.goto('/contacts');
   await connected;
 
   let read: () => void = () => {};
-  const readSnapshot = new Promise<void>((resolve) => { read = resolve; });
+  const readSnapshot = new Promise<void>((resolve) => {
+    read = resolve;
+  });
   let release: () => void = () => {};
-  const releaseSnapshot = new Promise<void>((resolve) => { release = resolve; });
+  const releaseSnapshot = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   let reads = 0;
   await page.route('**/api/v1/calendar/birthdays?*', async (route) => {
     // Keep background Calendar warmup from pre-filling Birthdays before clicking Calendar.
@@ -271,11 +327,16 @@ test('coalesces Contact changes and refreshes Birthdays during the initial read'
       return String(date.getMonth() + 1).padStart(2, '0') + String(date.getDate()).padStart(2, '0');
     });
     const names = ['Grace', 'Ada', 'Mary'];
-    await Promise.all(names.map((first_name) => post(context, origin, '/address-books/' + book.id + '/contacts', {
-      first_name,
-      details: [{ kind: 'BDAY', line: -1, label: '', value: '--' + today }],
-    })));
-    for (const name of names) await expect(page.getByRole('button', { name: name + '’s birthday' })).toBeVisible();
+    await Promise.all(
+      names.map((first_name) =>
+        post(context, origin, '/address-books/' + book.id + '/contacts', {
+          first_name,
+          details: [{ kind: 'BDAY', line: -1, label: '', value: '--' + today }],
+        }),
+      ),
+    );
+    for (const name of names)
+      await expect(page.getByRole('button', { name: name + '’s birthday' })).toBeVisible();
     expect(reads).toBe(2);
   } finally {
     release();

@@ -22,10 +22,22 @@ export function AdminLayout() {
         <h1>{section ? section.label : 'Admin'}</h1>
       </header>
       <InsecureHTTPNotice />
-      <SectionLayout title="Admin" home="/admin" current={section?.id ?? null} fallback="users"
-        groups={adminGroups} testID="admin-layout" fitViewport={fitViewport}>
-        <div className="admin-content account-page" data-width={wide ? 'wide' : 'narrow'}
-          data-fit-viewport={fitViewport ? 'true' : undefined}><Outlet /></div>
+      <SectionLayout
+        title="Admin"
+        home="/admin"
+        current={section?.id ?? null}
+        fallback="users"
+        groups={adminGroups}
+        testID="admin-layout"
+        fitViewport={fitViewport}
+      >
+        <div
+          className="admin-content account-page"
+          data-width={wide ? 'wide' : 'narrow'}
+          data-fit-viewport={fitViewport ? 'true' : undefined}
+        >
+          <Outlet />
+        </div>
       </SectionLayout>
     </>
   );

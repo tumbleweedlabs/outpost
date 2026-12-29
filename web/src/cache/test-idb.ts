@@ -36,7 +36,8 @@ interface StoreBacking {
  * IndexedDB key comparison algorithm for Vitest Node tests.
  */
 function compareIDBKeys(a: unknown, b: unknown): number {
-  const rank = (v: unknown) => (typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : Array.isArray(v) ? 2 : 3);
+  const rank = (v: unknown) =>
+    typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : Array.isArray(v) ? 2 : 3;
   const ra = rank(a);
   const rb = rank(b);
   if (ra !== rb) return ra - rb;
@@ -73,7 +74,12 @@ export class FakeIDBKeyRange {
     return true;
   }
 
-  static bound(lower: unknown, upper: unknown, lowerOpen = false, upperOpen = false): FakeIDBKeyRange {
+  static bound(
+    lower: unknown,
+    upper: unknown,
+    lowerOpen = false,
+    upperOpen = false,
+  ): FakeIDBKeyRange {
     return new FakeIDBKeyRange(lower, upper, lowerOpen, upperOpen);
   }
 
@@ -120,7 +126,9 @@ function cloneValue<T>(value: T): T {
   if (value instanceof ArrayBuffer) return value.slice(0) as T;
   if (ArrayBuffer.isView(value)) {
     const view = value as unknown as Uint8Array;
-    return new Uint8Array(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength)) as unknown as T;
+    return new Uint8Array(
+      view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength),
+    ) as unknown as T;
   }
   if (typeof structuredClone === 'function') {
     try {
@@ -186,7 +194,11 @@ class FakeIDBIndex {
           typeof this.keyPath === 'string'
             ? (row as Record<string, unknown>)[this.keyPath]
             : this.keyPath.map((k) => (row as Record<string, unknown>)[k]);
-        if (range ? range.includes(idxVal) : query === undefined || compareIDBKeys(idxVal, query) === 0) {
+        if (
+          range
+            ? range.includes(idxVal)
+            : query === undefined || compareIDBKeys(idxVal, query) === 0
+        ) {
           matches.push({ normKey, rawKey: this.store.rawKeys.get(normKey) ?? normKey, value: row });
         }
       }
@@ -267,7 +279,10 @@ class FakeIDBObjectStore {
         this.controller.failNextPutWithError = null;
         throw err;
       }
-      if (this.controller.failAllPutsWithQuotaExceeded || this.controller.failNextPutWithQuotaExceeded > 0) {
+      if (
+        this.controller.failAllPutsWithQuotaExceeded ||
+        this.controller.failNextPutWithQuotaExceeded > 0
+      ) {
         if (this.controller.failNextPutWithQuotaExceeded > 0) {
           this.controller.failNextPutWithQuotaExceeded -= 1;
         }
@@ -333,7 +348,10 @@ class FakeIDBTransaction {
   private aborted = false;
   private finished = false;
   private readonly ops: Array<() => void> = [];
-  private readonly rollback = new Map<StoreBacking, { rows: Map<string, unknown>; rawKeys: Map<string, unknown> }>();
+  private readonly rollback = new Map<
+    StoreBacking,
+    { rows: Map<string, unknown>; rawKeys: Map<string, unknown> }
+  >();
   private scheduled = false;
 
   constructor(
@@ -395,9 +413,10 @@ class FakeIDBTransaction {
       try {
         op();
       } catch (err) {
-        const domErr = err instanceof DOMException
-          ? err
-          : new DOMException(err instanceof Error ? err.message : String(err), 'UnknownError');
+        const domErr =
+          err instanceof DOMException
+            ? err
+            : new DOMException(err instanceof Error ? err.message : String(err), 'UnknownError');
         this._abortWithError(domErr);
         return;
       }
@@ -442,7 +461,12 @@ class FakeIDBDatabase {
 
   createObjectStore(name: string, options?: IDBObjectStoreParameters): IDBObjectStore {
     const keyPath = typeof options?.keyPath === 'string' ? options.keyPath : null;
-    const store: StoreBacking = { keyPath, rows: new Map(), rawKeys: new Map(), indexes: new Map() };
+    const store: StoreBacking = {
+      keyPath,
+      rows: new Map(),
+      rawKeys: new Map(),
+      indexes: new Map(),
+    };
     this.backing.stores.set(name, store);
     return new FakeIDBObjectStore(null, store, this.controller) as unknown as IDBObjectStore;
   }
@@ -507,13 +531,17 @@ export function createFakeIndexedDB(): FakeIDBController {
         }
         await Promise.resolve();
         if (state.blockOpen) {
-          req.onblocked?.call(req as unknown as IDBOpenDBRequest, new Event('blocked') as IDBVersionChangeEvent);
+          req.onblocked?.call(
+            req as unknown as IDBOpenDBRequest,
+            new Event('blocked') as IDBVersionChangeEvent,
+          );
           return;
         }
         if (state.failOpenWith) {
-          const err = state.failOpenWith instanceof DOMException
-            ? state.failOpenWith
-            : new DOMException(state.failOpenWith.message, 'UnknownError');
+          const err =
+            state.failOpenWith instanceof DOMException
+              ? state.failOpenWith
+              : new DOMException(state.failOpenWith.message, 'UnknownError');
           req._fail(err);
           return;
         }

@@ -83,7 +83,9 @@ export const completeNoteTag: CompletionSource = async (context) => {
   const controller = new AbortController();
   context.addEventListener('abort', () => controller.abort(), { onDocChange: true });
 
-  const items = await adapter.suggestTags(prefix, controller.signal).catch(() => [] as readonly TagSuggestion[]);
+  const items = await adapter
+    .suggestTags(prefix, controller.signal)
+    .catch(() => [] as readonly TagSuggestion[]);
   if (context.aborted) return null;
 
   const options: Completion[] = items.map((item) => ({

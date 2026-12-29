@@ -70,13 +70,23 @@ describe('PrivacySettings', () => {
       line: 1,
       label: 'Home',
       value: '',
-      address: { street: '123 Main St', city: 'Portland', region: 'OR', postal: '97201', country: 'USA' },
+      address: {
+        street: '123 Main St',
+        city: 'Portland',
+        region: 'OR',
+        postal: '97201',
+        country: 'USA',
+      },
     } as components['schemas']['Detail'];
 
-    const enabledMarkup = renderToStaticMarkup(<>{formatContactFieldValue(addressDetail, 'Dana', undefined, true).node}</>);
+    const enabledMarkup = renderToStaticMarkup(
+      <>{formatContactFieldValue(addressDetail, 'Dana', undefined, true).node}</>,
+    );
     expect(enabledMarkup).toContain('https://www.openstreetmap.org/search?query=');
 
-    const disabledMarkup = renderToStaticMarkup(<>{formatContactFieldValue(addressDetail, 'Dana', undefined, false).node}</>);
+    const disabledMarkup = renderToStaticMarkup(
+      <>{formatContactFieldValue(addressDetail, 'Dana', undefined, false).node}</>,
+    );
     expect(disabledMarkup).not.toContain('openstreetmap.org');
     expect(disabledMarkup).toContain('123 Main St');
   });
@@ -138,7 +148,11 @@ describe('BrowserCacheSettings', () => {
   });
 
   it('explains that caching is always off on an active Shared Device Session', () => {
-    const html = renderBrowserCache({ userEnabled: true, instanceAllowed: true, isSharedDevice: true });
+    const html = renderBrowserCache({
+      userEnabled: true,
+      instanceAllowed: true,
+      isSharedDevice: true,
+    });
     expect(html).toContain('data-shared-device="true"');
     expect(html).toContain('Off on this shared device session.');
     expect(html).toContain('data-testid="clear-browser-cache-button"');

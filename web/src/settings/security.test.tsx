@@ -14,7 +14,15 @@ import {
 } from './security';
 
 vi.mock('../components/ui/dialog', () => ({
-  Dialog: ({ title, testID, children }: { title: string; testID: string; children: React.ReactNode }) => (
+  Dialog: ({
+    title,
+    testID,
+    children,
+  }: {
+    title: string;
+    testID: string;
+    children: React.ReactNode;
+  }) => (
     <div role="dialog" data-testid={testID} aria-label={title}>
       <h2>{title}</h2>
       {children}
@@ -64,7 +72,9 @@ describe('MobilePairingDialog store links', () => {
     expect(html).toContain('href="https://apps.apple.com/app/id6850414235"');
     expect(html).toContain('App Store');
     expect(html).toContain('data-testid="mobile-pairing-google-play"');
-    expect(html).toContain('href="https://play.google.com/store/apps/details?id=com.tumbleweedlabs.outpost"');
+    expect(html).toContain(
+      'href="https://play.google.com/store/apps/details?id=com.tumbleweedlabs.outpost"',
+    );
     expect(html).toContain('Google Play');
     expect(html).toContain('target="_blank"');
     expect(html).toContain('rel="noopener noreferrer"');
@@ -76,7 +86,9 @@ describe('MobilePairingDialog store links', () => {
 
     expect(html).toContain('data-testid="mobile-pairing-expired"');
     expect(html).toContain('href="https://apps.apple.com/app/id6850414235"');
-    expect(html).toContain('href="https://play.google.com/store/apps/details?id=com.tumbleweedlabs.outpost"');
+    expect(html).toContain(
+      'href="https://play.google.com/store/apps/details?id=com.tumbleweedlabs.outpost"',
+    );
   });
 });
 

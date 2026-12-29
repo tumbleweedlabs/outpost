@@ -164,7 +164,10 @@ export function resolveCachedNoteFolderInfo(
       }
       const crumbIdx = page.breadcrumbs?.findIndex((c) => c.id === destinationID) ?? -1;
       if (crumbIdx >= 0 && page.breadcrumbs) {
-        const path = page.breadcrumbs.slice(0, crumbIdx + 1).map((c) => c.name).join('/');
+        const path = page.breadcrumbs
+          .slice(0, crumbIdx + 1)
+          .map((c) => c.name)
+          .join('/');
         const inNotes = roots.some((r) => path === r.path || path.startsWith(`${r.path}/`));
         return { name: page.breadcrumbs[crumbIdx]!.name, path, inNotes };
       }
@@ -194,9 +197,10 @@ export function createNotesPinTransform(
     if (isNotesListKey(queryKey, userID)) {
       const inf = data as InfiniteData<NoteList>;
       const isPinnedList = isPinnedNotesListQueryKey(queryKey);
-      const existingIDs = isPinnedList && nextPinned
-        ? new Set(inf.pages.flatMap((p) => (p.items ?? []).map((i) => i.id)))
-        : null;
+      const existingIDs =
+        isPinnedList && nextPinned
+          ? new Set(inf.pages.flatMap((p) => (p.items ?? []).map((i) => i.id)))
+          : null;
 
       return mapInfiniteNotePages(inf, (page, pageIndex) => {
         const list = page.items;
@@ -401,7 +405,8 @@ export function createNotesMoveTransform(
   const notesByID = new Map(notes.map((n) => [n.id, n]));
 
   const computePath = (note: Pick<OptimisticMovableNote, 'name' | 'title' | 'path'>): string => {
-    const fileName = note.name || note.path.slice(note.path.lastIndexOf('/') + 1) || `${note.title}.md`;
+    const fileName =
+      note.name || note.path.slice(note.path.lastIndexOf('/') + 1) || `${note.title}.md`;
     if (!destinationID) return fileName;
     if (destinationPath) return `${destinationPath}/${fileName}`;
     return note.path;
@@ -459,7 +464,9 @@ export function createNotesMoveTransform(
 
     if (isNotesListKey(queryKey, userID)) {
       const inf = data as InfiniteData<NoteList>;
-      const params = isRecord(queryKey[3]) ? (queryKey[3] as Partial<NotesListQueryParams>) : undefined;
+      const params = isRecord(queryKey[3])
+        ? (queryKey[3] as Partial<NotesListQueryParams>)
+        : undefined;
       const listParentID = params?.parentID ?? null;
       const isDirectFolder = Boolean(params?.direct && listParentID);
       const isDestFolder = isDirectFolder && listParentID === (destinationID ?? null);
@@ -496,7 +503,8 @@ export function createNotesMoveTransform(
           const toPrepend: ListedNote[] = [];
           for (const note of notes) {
             if (existingIDs.has(note.id)) continue;
-            const fileName = note.name || note.path.slice(note.path.lastIndexOf('/') + 1) || `${note.title}.md`;
+            const fileName =
+              note.name || note.path.slice(note.path.lastIndexOf('/') + 1) || `${note.title}.md`;
             toPrepend.push({
               id: note.id,
               name: fileName,
@@ -525,25 +533,26 @@ export function createNotesMoveTransform(
         let changed = false;
         const nextItems = !destinationInNotes
           ? page.items.filter((hit) => {
-            if (targetIDs.has(hit.id)) {
-              changed = true;
-              return false;
-            }
-            return true;
-          })
+              if (targetIDs.has(hit.id)) {
+                changed = true;
+                return false;
+              }
+              return true;
+            })
           : page.items.map((hit) => {
-            if (!targetIDs.has(hit.id)) return hit;
-            changed = true;
-            return { ...hit, parent_id: destinationID ?? '', path: computePath(hit) };
-          });
+              if (!targetIDs.has(hit.id)) return hit;
+              changed = true;
+              return { ...hit, parent_id: destinationID ?? '', path: computePath(hit) };
+            });
         if (!changed) return page;
         const removed = page.items.length - nextItems.length;
         return {
           ...page,
           items: nextItems,
-          total_count: removed > 0 && typeof page.total_count === 'number'
-            ? Math.max(0, page.total_count - removed)
-            : page.total_count,
+          total_count:
+            removed > 0 && typeof page.total_count === 'number'
+              ? Math.max(0, page.total_count - removed)
+              : page.total_count,
         };
       });
     }
@@ -567,17 +576,19 @@ export function createNoteFolderMoveTransform(
 
   const driveMove = createDriveMoveTransform(
     userID,
-    [{
-      id: folder.id,
-      kind: 'folder',
-      name: folder.name,
-      path: folder.path,
-      parent_id: folder.parent_id ?? '',
-      size_bytes: 0,
-      modified_at: '',
-      hidden: false,
-      starred: false,
-    }],
+    [
+      {
+        id: folder.id,
+        kind: 'folder',
+        name: folder.name,
+        path: folder.path,
+        parent_id: folder.parent_id ?? '',
+        size_bytes: 0,
+        modified_at: '',
+        hidden: false,
+        starred: false,
+      },
+    ],
     destinationID,
     destinationPath,
   );
@@ -622,17 +633,17 @@ export function createNoteFolderMoveTransform(
         let changed = false;
         const nextItems = !destinationInNotes
           ? page.items.filter((item) => {
-            if (item.path.startsWith(`${folder.path}/`)) {
-              changed = true;
-              return false;
-            }
-            return true;
-          })
+              if (item.path.startsWith(`${folder.path}/`)) {
+                changed = true;
+                return false;
+              }
+              return true;
+            })
           : page.items.map((item) => {
-            if (!item.path.startsWith(`${folder.path}/`)) return item;
-            changed = true;
-            return { ...item, path: replacePathPrefix(item.path, folder.path, newFolderPath) };
-          });
+              if (!item.path.startsWith(`${folder.path}/`)) return item;
+              changed = true;
+              return { ...item, path: replacePathPrefix(item.path, folder.path, newFolderPath) };
+            });
         return changed ? { ...page, items: nextItems } : page;
       });
     }
@@ -644,26 +655,31 @@ export function createNoteFolderMoveTransform(
         let changed = false;
         const nextItems = !destinationInNotes
           ? page.items.filter((hit) => {
-            if (hit.path.startsWith(`${folder.path}/`)) {
-              changed = true;
-              return false;
-            }
-            return true;
-          })
+              if (hit.path.startsWith(`${folder.path}/`)) {
+                changed = true;
+                return false;
+              }
+              return true;
+            })
           : page.items.map((hit) => {
-            if (!hit.path.startsWith(`${folder.path}/`)) return hit;
-            changed = true;
-            const patchedPath = replacePathPrefix(hit.path, folder.path, newFolderPath);
-            return { ...hit, path: patchedPath, path_highlight: { text: patchedPath, spans: [] } };
-          });
+              if (!hit.path.startsWith(`${folder.path}/`)) return hit;
+              changed = true;
+              const patchedPath = replacePathPrefix(hit.path, folder.path, newFolderPath);
+              return {
+                ...hit,
+                path: patchedPath,
+                path_highlight: { text: patchedPath, spans: [] },
+              };
+            });
         if (!changed) return page;
         const removed = page.items.length - nextItems.length;
         return {
           ...page,
           items: nextItems,
-          total_count: removed > 0 && typeof page.total_count === 'number'
-            ? Math.max(0, page.total_count - removed)
-            : page.total_count,
+          total_count:
+            removed > 0 && typeof page.total_count === 'number'
+              ? Math.max(0, page.total_count - removed)
+              : page.total_count,
         };
       });
     }
@@ -719,12 +735,13 @@ export function createNotesTrashTransform(
         const removed = page.items.length - nextItems.length;
         return removed > 0
           ? {
-            ...page,
-            items: nextItems,
-            total_count: typeof page.total_count === 'number'
-              ? Math.max(0, page.total_count - removed)
-              : page.total_count,
-          }
+              ...page,
+              items: nextItems,
+              total_count:
+                typeof page.total_count === 'number'
+                  ? Math.max(0, page.total_count - removed)
+                  : page.total_count,
+            }
           : page;
       });
     }
@@ -737,10 +754,9 @@ export function createNoteFolderTrashTransform(
   userID: string,
   folder: Pick<NoteFolder, 'id' | 'path'>,
 ): OptimisticTransform {
-  const driveTrash = createDriveTrashTransform(
-    userID,
-    [{ id: folder.id, kind: 'folder', path: folder.path }],
-  );
+  const driveTrash = createDriveTrashTransform(userID, [
+    { id: folder.id, kind: 'folder', path: folder.path },
+  ]);
 
   return (queryKey, data) => {
     if (!data || isNotesDeletedKey(queryKey, userID)) return data;
@@ -755,7 +771,8 @@ export function createNoteFolderTrashTransform(
       const nextItems = (status.items ?? []).filter(
         (item) => item.id !== folder.id && !item.path.startsWith(`${folder.path}/`),
       );
-      return nextItems.length !== (status.items?.length ?? 0) || nextCounts?.length !== status.note_counts?.length
+      return nextItems.length !== (status.items?.length ?? 0) ||
+        nextCounts?.length !== status.note_counts?.length
         ? { ...status, items: nextItems, note_counts: nextCounts }
         : status;
     }
@@ -777,12 +794,13 @@ export function createNoteFolderTrashTransform(
         const removed = page.items.length - nextItems.length;
         return removed > 0
           ? {
-            ...page,
-            items: nextItems,
-            total_count: typeof page.total_count === 'number'
-              ? Math.max(0, page.total_count - removed)
-              : page.total_count,
-          }
+              ...page,
+              items: nextItems,
+              total_count:
+                typeof page.total_count === 'number'
+                  ? Math.max(0, page.total_count - removed)
+                  : page.total_count,
+            }
           : page;
       });
     }
@@ -797,7 +815,10 @@ export function beginNotesOptimistic(
   apply: OptimisticTransform,
 ) {
   return driveNotesOptimisticScope(queryClient, userID).begin({
-    prefixes: [['notes', userID], ['drive', userID]],
+    prefixes: [
+      ['notes', userID],
+      ['drive', userID],
+    ],
     apply,
   });
 }
@@ -844,13 +865,17 @@ export async function executeOptimisticNotesPin(
       async () => {
         const results = await Promise.allSettled(
           toChange.map(async (note) => {
-            checkResponse(await apiClient.PUT('/api/v1/notes/{id}/pin', {
-              params: { path: { id: note.id } },
-              body: { pinned },
-            }));
+            checkResponse(
+              await apiClient.PUT('/api/v1/notes/{id}/pin', {
+                params: { path: { id: note.id } },
+                body: { pinned },
+              }),
+            );
           }),
         );
-        const firstRejected = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+        const firstRejected = results.find(
+          (r): r is PromiseRejectedResult => r.status === 'rejected',
+        );
         if (firstRejected) throw firstRejected.reason;
       },
     );
@@ -859,9 +884,12 @@ export async function executeOptimisticNotesPin(
   } catch (error) {
     tx.rollback({ onIdle: invalidatePins });
     const verb = pinned ? 'pin' : 'unpin';
-    const label = notes.length === 1
-      ? (notes[0]?.title ? `“${notes[0].title}”` : 'the note')
-      : `${notes.length} notes`;
+    const label =
+      notes.length === 1
+        ? notes[0]?.title
+          ? `“${notes[0].title}”`
+          : 'the note'
+        : `${notes.length} notes`;
     showToast({
       tone: 'error',
       message: `Could not ${verb} ${label}`,
@@ -892,10 +920,12 @@ export async function executeOptimisticNoteFolderRename(
   );
   const reconcile = () => (onRefresh ? onRefresh() : invalidateNotesAndDrive(queryClient, userID));
   try {
-    const result = requireData(await apiClient.PATCH('/api/v1/drive/items/{id}', {
-      params: { path: { id: folder.id } },
-      body: { name: nextName },
-    }));
+    const result = requireData(
+      await apiClient.PATCH('/api/v1/drive/items/{id}', {
+        params: { path: { id: folder.id } },
+        body: { name: nextName },
+      }),
+    );
     const queued = 'job_id' in result;
     tx.commit({ onIdle: queued ? undefined : reconcile });
     return true;
@@ -904,7 +934,10 @@ export async function executeOptimisticNoteFolderRename(
     showToast({
       tone: 'error',
       message: `Could not rename “${folder.name}”`,
-      detail: reason instanceof APIError || reason instanceof Error ? reason.message : 'Could not rename the folder.',
+      detail:
+        reason instanceof APIError || reason instanceof Error
+          ? reason.message
+          : 'Could not rename the folder.',
     });
     return false;
   }
@@ -918,7 +951,13 @@ export async function executeOptimisticNotesTrash(
   queryClient: QueryClient,
   userID: string,
   options: {
-    readonly notes: readonly { id: string; title: string; parent_id?: string; pinned?: boolean; path?: string }[];
+    readonly notes: readonly {
+      id: string;
+      title: string;
+      parent_id?: string;
+      pinned?: boolean;
+      path?: string;
+    }[];
     readonly toastID: string;
     readonly onConfirmed?: (queued: boolean) => void;
     readonly onUndo?: () => void;
@@ -971,7 +1010,9 @@ export async function executeOptimisticNotesTrash(
           message: singleTitle
             ? `Moving "${singleTitle}" to Trash…`
             : `Moving ${notes.length} ${notes.length === 1 ? 'note' : 'notes'} to Trash…`,
-          detail: single ? 'Restore it from Trash if you need it back.' : 'Restore them from Trash if you need them back.',
+          detail: single
+            ? 'Restore it from Trash if you need it back.'
+            : 'Restore them from Trash if you need them back.',
         });
       } else {
         showToast({
@@ -989,7 +1030,9 @@ export async function executeOptimisticNotesTrash(
       closeToast(toastID);
     }
     const label = single
-      ? (single.title.trim() ? `“${single.title.trim()}”` : 'the note')
+      ? single.title.trim()
+        ? `“${single.title.trim()}”`
+        : 'the note'
       : `${notes.length} notes`;
     showToast({
       message: `Could not move ${label} to Trash`,
@@ -1016,7 +1059,11 @@ export async function executeOptimisticNoteFolderTrash(
   },
 ): Promise<boolean> {
   const { folder, toastID, onConfirmed, onUndo, onRefresh } = options;
-  const tx = beginNotesOptimistic(queryClient, userID, createNoteFolderTrashTransform(userID, folder));
+  const tx = beginNotesOptimistic(
+    queryClient,
+    userID,
+    createNoteFolderTrashTransform(userID, folder),
+  );
   const toastToken = claimSharedToastToken(toastID);
   const optimisticCopy = formatSingleTrashToast(folder.name, 'folder');
   let undoTriggered = false;

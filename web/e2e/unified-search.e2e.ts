@@ -1,6 +1,13 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  post,
+  setPreferences,
+  test,
+} from './instance';
 
 async function seedCrossPillarBeacon(
   context: Parameters<typeof post>[0],
@@ -8,14 +15,22 @@ async function seedCrossPillarBeacon(
   dataDir: string,
 ) {
   const root = join(dataDir, 'storage', 'users', 'drive-smoke');
-  await writeFile(join(root, 'Notes', 'Beacon Guide.md'), '# Beacon Guide\nNotes entry for unified search.\n');
-  await writeFile(join(root, 'Files', 'Reports', 'Beacon Spec.txt'), 'Beacon file specification in Drive.');
+  await writeFile(
+    join(root, 'Notes', 'Beacon Guide.md'),
+    '# Beacon Guide\nNotes entry for unified search.\n',
+  );
+  await writeFile(
+    join(root, 'Files', 'Reports', 'Beacon Spec.txt'),
+    'Beacon file specification in Drive.',
+  );
   await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
   await post(context, origin, '/drive/rescan');
 
   const books = await context.request.get(origin + '/api/v1/address-books');
   const bookItems = (await books.json()).items as { id: string }[];
-  const bookID = bookItems[0]?.id ?? (await post<{ id: string }>(context, origin, '/address-books', { name: 'Personal' })).id;
+  const bookID =
+    bookItems[0]?.id ??
+    (await post<{ id: string }>(context, origin, '/address-books', { name: 'Personal' })).id;
   await post(context, origin, `/address-books/${bookID}/contacts`, {
     first_name: 'Beacon',
     last_name: 'Coordinator',
@@ -24,7 +39,9 @@ async function seedCrossPillarBeacon(
 
   const calendars = await context.request.get(origin + '/api/v1/calendars');
   const calItems = (await calendars.json()).items as { id: string }[];
-  const calID = calItems[0]?.id ?? (await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' })).id;
+  const calID =
+    calItems[0]?.id ??
+    (await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' })).id;
   await post(context, origin, '/calendar/events', {
     calendar_id: calID,
     summary: 'Beacon Sync',
@@ -41,7 +58,12 @@ async function seedCrossPillarBeacon(
 test.describe('Unified Workspace Header search on desktop', () => {
   test.use({ driveSeed: admin, viewport: { width: 1440, height: 900 } });
 
-  test('pins active pillar first, deduplicates Notes/Drive, runs > commands, persists recents, and supports Back', async ({ page, context, origin, dataDir }) => {
+  test('pins active pillar first, deduplicates Notes/Drive, runs > commands, persists recents, and supports Back', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     await seedCrossPillarBeacon(context, origin, dataDir);
     await page.goto('/drive');
     await expect(page.getByRole('heading', { level: 1, name: 'Drive', exact: true })).toBeVisible();
@@ -81,24 +103,50 @@ test.describe('Unified Workspace Header search on desktop', () => {
 
     // Typing on /drive pins Drive hits first, other pillars below (with Tasks last), and deduplicates Notes from Drive.
     await searchInput.fill('beacon');
-    await expect(dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /Beacon Spec\.txt/ })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: 'Notes', exact: true }).getByRole('option', { name: /Beacon Guide/ })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: 'Contacts', exact: true }).getByRole('option', { name: /Beacon Coordinator/ })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: 'Calendar', exact: true }).getByRole('option', { name: /Beacon Sync/ })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: 'Tasks', exact: true }).getByRole('option', { name: /Beacon Task/ })).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Drive', exact: true })
+        .getByRole('option', { name: /Beacon Spec\.txt/ }),
+    ).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Notes', exact: true })
+        .getByRole('option', { name: /Beacon Guide/ }),
+    ).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Contacts', exact: true })
+        .getByRole('option', { name: /Beacon Coordinator/ }),
+    ).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Calendar', exact: true })
+        .getByRole('option', { name: /Beacon Sync/ }),
+    ).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Tasks', exact: true })
+        .getByRole('option', { name: /Beacon Task/ }),
+    ).toBeVisible();
     await expect(dropdown.getByRole('option', { name: /Beacon Guide/ })).toHaveCount(1);
 
     const driveFirstOrder = await dropdown.locator('.header-search-group-label').allTextContents();
     expect(driveFirstOrder[0]).toBe('Drive');
     expect(driveFirstOrder.at(-1)).toBe('Tasks');
-    expect(driveFirstOrder).toEqual(expect.arrayContaining(['Drive', 'Notes', 'Contacts', 'Calendar', 'Tasks']));
+    expect(driveFirstOrder).toEqual(
+      expect.arrayContaining(['Drive', 'Notes', 'Contacts', 'Calendar', 'Tasks']),
+    );
 
     // `>` command mode lists matching commands only, each with one leading icon and no trailing command key icon.
     await searchInput.fill('>');
     const commandModeGroup = dropdown.getByRole('group', { name: 'Commands', exact: true });
     await expect(commandModeGroup.getByRole('option', { name: 'Hide App Drawer' })).toBeVisible();
-    await expect(commandModeGroup.getByRole('option', { name: 'Toggle navigation rail' })).toHaveCount(0);
-    await expect(commandModeGroup.getByRole('option', { name: 'Keyboard shortcuts' })).toBeVisible();
+    await expect(
+      commandModeGroup.getByRole('option', { name: 'Toggle navigation rail' }),
+    ).toHaveCount(0);
+    await expect(
+      commandModeGroup.getByRole('option', { name: 'Keyboard shortcuts' }),
+    ).toBeVisible();
     const commandModeOptions = commandModeGroup.getByRole('option');
     const commandModeCount = await commandModeOptions.count();
     expect(commandModeCount).toBeGreaterThanOrEqual(2);
@@ -112,11 +160,16 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(appDrawerOption).toBeVisible();
     await expect(appDrawerOption.locator('svg')).toHaveCount(1);
     await expect(appDrawerOption.locator('svg.lucide-command')).toHaveCount(0);
-    await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar|Mail|Tasks)$/ })).toHaveCount(0);
+    await expect(
+      dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar|Mail|Tasks)$/ }),
+    ).toHaveCount(0);
 
     // Clicking a result from another Pillar navigates there and browser Back returns to Drive.
     await searchInput.fill('beacon');
-    await dropdown.getByRole('group', { name: 'Contacts', exact: true }).getByRole('option', { name: /Beacon Coordinator/ }).click();
+    await dropdown
+      .getByRole('group', { name: 'Contacts', exact: true })
+      .getByRole('option', { name: /Beacon Coordinator/ })
+      .click();
     await expect(page).toHaveURL(/\/contacts\?contact=/);
     await expect(page.getByRole('heading', { name: 'Beacon Coordinator' })).toBeVisible();
     await expect(dropdown).toHaveCount(0);
@@ -130,8 +183,16 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Notes', exact: true })).toBeVisible();
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('beacon');
-    await expect(dropdown.getByRole('group', { name: 'Notes', exact: true }).getByRole('option', { name: /Beacon Guide/ })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /Beacon Spec\.txt/ })).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Notes', exact: true })
+        .getByRole('option', { name: /Beacon Guide/ }),
+    ).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Drive', exact: true })
+        .getByRole('option', { name: /Beacon Spec\.txt/ }),
+    ).toBeVisible();
     const notesFirstOrder = await dropdown.locator('.header-search-group-label').allTextContents();
     expect(notesFirstOrder[0]).toBe('Notes');
 
@@ -144,7 +205,11 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await recentGroup.getByRole('option', { name: 'beacon', exact: true }).click();
     await expect(searchInput).toHaveValue('beacon');
     await expect(searchInput).toBeFocused();
-    await expect(dropdown.getByRole('group', { name: 'Notes', exact: true }).getByRole('option', { name: /Beacon Guide/ })).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Notes', exact: true })
+        .getByRole('option', { name: /Beacon Guide/ }),
+    ).toBeVisible();
 
     // Clearing recent searches removes the Recent group.
     await searchInput.press('Escape');
@@ -153,7 +218,12 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(recentGroup).toHaveCount(0);
   });
 
-  test('uses two-step Escape in header search without affecting form fields or note editors', async ({ page, context, origin, dataDir }) => {
+  test('uses two-step Escape in header search without affecting form fields or note editors', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     await seedCrossPillarBeacon(context, origin, dataDir);
     await page.goto('/settings/profile');
     await expect(page.getByTestId('profile-settings')).toBeVisible();
@@ -184,7 +254,10 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await firstName.press('Escape');
     await expect(firstName).toHaveValue('Ada Unsaved Name');
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await page.getByRole('alertdialog', { name: 'Discard your changes?' }).getByRole('button', { name: 'Discard changes' }).click();
+    await page
+      .getByRole('alertdialog', { name: 'Discard your changes?' })
+      .getByRole('button', { name: 'Discard changes' })
+      .click();
 
     // Note editors are never cleared by Escape.
     await page.goto('/notes');
@@ -197,7 +270,12 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(editor).toContainText('Notes entry for unified search.');
   });
 
-  test('supports / pre-scoping, one-click scope chips, Backspace removal, default Enter See all, and live refinement', async ({ page, context, origin, dataDir }) => {
+  test('supports / pre-scoping, one-click scope chips, Backspace removal, default Enter See all, and live refinement', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     await seedCrossPillarBeacon(context, origin, dataDir);
     const root = join(dataDir, 'storage', 'users', 'drive-smoke');
     await writeFile(join(root, 'Files', 'Reports', 'Beacon Alpha.txt'), 'Alpha beacon details.');
@@ -219,19 +297,28 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(searchInput).toBeFocused();
     await expect(scopeChip).toContainText('in:drive');
     await expect(dropdown).toBeVisible();
-    await expect(dropdown.getByTestId('header-search-scope-drive')).toHaveAttribute('aria-pressed', 'true');
+    await expect(dropdown.getByTestId('header-search-scope-drive')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
 
     // Backspace on an empty query removes the active scope chip and shows unscoped suggestions.
     await searchInput.press('Backspace');
     await expect(scopeChip).toHaveCount(0);
-    await expect(dropdown.getByTestId('header-search-scope-drive')).toHaveAttribute('aria-pressed', 'false');
+    await expect(dropdown.getByTestId('header-search-scope-drive')).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
     await expect(dropdown.getByRole('group', { name: 'Quick links', exact: true })).toBeVisible();
 
     // One-click Pillar scope chip re-scopes to Notes without blurring the input.
     await dropdown.getByTestId('header-search-scope-notes').click();
     await expect(scopeChip).toContainText('in:notes');
     await expect(searchInput).toBeFocused();
-    await expect(dropdown.getByTestId('header-search-scope-notes')).toHaveAttribute('aria-pressed', 'true');
+    await expect(dropdown.getByTestId('header-search-scope-notes')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
 
     // Switching back to Drive via one-click chip and typing shows "See all in Drive" highlighted by default.
     await dropdown.getByTestId('header-search-scope-drive').click();
@@ -245,7 +332,9 @@ test.describe('Unified Workspace Header search on desktop', () => {
     // Pressing Enter opens full paginated Drive results while keeping query + scope chip in the header bar.
     await searchInput.press('Enter');
     await expect(dropdown).toHaveCount(0);
-    await expect(page).toHaveURL((url) => url.pathname === '/drive' && url.searchParams.get('q') === 'beacon');
+    await expect(page).toHaveURL(
+      (url) => url.pathname === '/drive' && url.searchParams.get('q') === 'beacon',
+    );
     await expect(searchInput).toHaveValue('beacon');
     await expect(scopeChip).toContainText('in:drive');
     const results = page.getByRole('table', { name: 'Drive search results' });
@@ -255,7 +344,9 @@ test.describe('Unified Workspace Header search on desktop', () => {
     // Subsequent edits in the header bar refine full results live without reopening the dropdown.
     await searchInput.fill('Beacon Alpha');
     await expect(dropdown).toHaveCount(0);
-    await expect(page).toHaveURL((url) => url.pathname === '/drive' && url.searchParams.get('q') === 'Beacon Alpha');
+    await expect(page).toHaveURL(
+      (url) => url.pathname === '/drive' && url.searchParams.get('q') === 'Beacon Alpha',
+    );
     await expect(results.getByRole('rowheader', { name: 'Beacon Alpha.txt' })).toBeVisible();
     await expect(results.getByRole('rowheader', { name: 'Beacon Beta.txt' })).toHaveCount(0);
 
@@ -287,12 +378,27 @@ test.describe('Unified Workspace Header search on desktop', () => {
     }
   });
 
-  test('supports typed operator autocomplete, auto-scoping, and bidirectional Pillar filter chips', async ({ page, context, origin, dataDir, fakeMail }) => {
+  test('supports typed operator autocomplete, auto-scoping, and bidirectional Pillar filter chips', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+    fakeMail,
+  }) => {
     const root = join(dataDir, 'storage', 'users', 'drive-smoke');
-    await writeFile(join(root, 'Notes', 'Beacon Tag Note.md'), '# Beacon Tag Note\nTagged #alpha for operator search.\n');
-    await writeFile(join(root, 'Files', 'Reports', 'Beacon Spec.txt'), 'Beacon plain text specification.');
+    await writeFile(
+      join(root, 'Notes', 'Beacon Tag Note.md'),
+      '# Beacon Tag Note\nTagged #alpha for operator search.\n',
+    );
+    await writeFile(
+      join(root, 'Files', 'Reports', 'Beacon Spec.txt'),
+      'Beacon plain text specification.',
+    );
     await writeFile(join(root, 'Files', 'Reports', 'Beacon Report.pdf'), 'pdf bytes');
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
     await setPreferences(context, origin, { mail_mark_read_delay: 'manual' });
 
@@ -331,9 +437,18 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(dropdown).toBeVisible();
     // Auto-scoped to Mail with zero noisy groups from other Pillars.
     await expect(scopeChip).toContainText('in:mail');
-    await expect(dropdown.getByTestId('header-search-scope-mail')).toHaveAttribute('aria-pressed', 'true');
-    await expect(dropdown.getByRole('group', { name: 'Mail', exact: true }).getByRole('option', { name: /Beacon invoice from Samira/ })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar)$/ })).toHaveCount(0);
+    await expect(dropdown.getByTestId('header-search-scope-mail')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Mail', exact: true })
+        .getByRole('option', { name: /Beacon invoice from Samira/ }),
+    ).toBeVisible();
+    await expect(
+      dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar)$/ }),
+    ).toHaveCount(0);
     await expect(dropdown.getByTestId('header-search-see-all-mail')).toBeVisible();
 
     // Dismissing an auto-scoped chip removes the exclusive operator pill and restores unscoped search.
@@ -346,7 +461,9 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await searchInput.fill('from:samira');
     await expect(scopeChip).toContainText('in:mail');
     await expect(dropdown.getByTestId('header-search-see-all-mail')).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar)$/ })).toHaveCount(0);
+    await expect(
+      dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar)$/ }),
+    ).toHaveCount(0);
     await searchInput.press('Enter');
     await expect(dropdown).toHaveCount(0);
 
@@ -355,9 +472,15 @@ test.describe('Unified Workspace Header search on desktop', () => {
     const mailResults = page.getByTestId('mail-search-results');
     const mailQuickChips = page.getByTestId('mail-search-chips');
 
-    await expect(page).toHaveURL((url) => url.pathname === '/mail' && url.searchParams.get('q') === 'from:samira');
-    await expect(mailResults.getByRole('button', { name: /Beacon invoice from Samira/ })).toBeVisible();
-    await expect(mailResults.getByRole('button', { name: /Beacon schedule from Devon/ })).toHaveCount(0);
+    await expect(page).toHaveURL(
+      (url) => url.pathname === '/mail' && url.searchParams.get('q') === 'from:samira',
+    );
+    await expect(
+      mailResults.getByRole('button', { name: /Beacon invoice from Samira/ }),
+    ).toBeVisible();
+    await expect(
+      mailResults.getByRole('button', { name: /Beacon schedule from Devon/ }),
+    ).toHaveCount(0);
     await expect(listPane.getByRole('list', { name: 'Filters in use' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Remove filter: from:samira' })).toBeVisible();
 
@@ -379,8 +502,12 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await searchInput.press('Space');
     await expect(headerPills).toHaveText(['from:devon']);
     await searchInput.press('Enter');
-    await expect(mailResults.getByRole('button', { name: /Beacon schedule from Devon/ })).toBeVisible();
-    await expect(mailResults.getByRole('button', { name: /Beacon invoice from Samira/ })).toHaveCount(0);
+    await expect(
+      mailResults.getByRole('button', { name: /Beacon schedule from Devon/ }),
+    ).toBeVisible();
+    await expect(
+      mailResults.getByRole('button', { name: /Beacon invoice from Samira/ }),
+    ).toHaveCount(0);
 
     // Clicking the removable header pill clears the search back to empty and exits search.
     await page.getByRole('button', { name: 'Remove filter: from:devon' }).click();
@@ -396,12 +523,20 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(headerPills).toHaveText(['type:pdf']);
     await expect(searchInput).toHaveValue('beacon');
     await expect(scopeChip).toContainText('in:drive');
-    await expect(dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /Beacon Report\.pdf/ })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: /^(Mail|Notes|Contacts|Calendar)$/ })).toHaveCount(0);
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Drive', exact: true })
+        .getByRole('option', { name: /Beacon Report\.pdf/ }),
+    ).toBeVisible();
+    await expect(
+      dropdown.getByRole('group', { name: /^(Mail|Notes|Contacts|Calendar)$/ }),
+    ).toHaveCount(0);
 
     await searchInput.press('Enter');
     await expect(dropdown).toHaveCount(0);
-    await expect(page).toHaveURL((url) => url.pathname === '/drive' && url.searchParams.get('q') === 'type:pdf beacon');
+    await expect(page).toHaveURL(
+      (url) => url.pathname === '/drive' && url.searchParams.get('q') === 'type:pdf beacon',
+    );
 
     const driveTable = page.getByRole('table', { name: 'Drive search results' });
     const driveChips = page.getByTestId('drive-search-chips');
@@ -446,16 +581,26 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('tag:alpha');
     await expect(scopeChip).toHaveCount(0);
-    const tagNoteOption = dropdown.getByRole('group', { name: 'Notes', exact: true }).getByRole('option', { name: /Beacon Tag Note/ });
+    const tagNoteOption = dropdown
+      .getByRole('group', { name: 'Notes', exact: true })
+      .getByRole('option', { name: /Beacon Tag Note/ });
     await expect(tagNoteOption).toBeVisible();
     await expect(tagNoteOption.locator('.tag-pill', { hasText: '#alpha' })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: /^(Mail|Contacts|Calendar)$/ })).toHaveCount(0);
+    await expect(dropdown.getByRole('group', { name: /^(Mail|Contacts|Calendar)$/ })).toHaveCount(
+      0,
+    );
     await dropdown.getByTestId('header-search-see-all-notes').click();
-    await expect(page).toHaveURL((url) => url.pathname === '/notes' && url.searchParams.get('q') === 'tag:alpha');
+    await expect(page).toHaveURL(
+      (url) => url.pathname === '/notes' && url.searchParams.get('q') === 'tag:alpha',
+    );
     await expect(headerPills).toHaveText(['#alpha']);
     await expect(headerPills.first()).toHaveClass(/\btag-pill\b/);
-    await expect(page.locator('#notes-search-hits .notes-search-hit .tag-pill', { hasText: '#alpha' })).toBeVisible();
-    const notesTagChip = page.getByTestId('notes-search-chips').getByRole('button', { name: 'Remove filter: #alpha' });
+    await expect(
+      page.locator('#notes-search-hits .notes-search-hit .tag-pill', { hasText: '#alpha' }),
+    ).toBeVisible();
+    const notesTagChip = page
+      .getByTestId('notes-search-chips')
+      .getByRole('button', { name: 'Remove filter: #alpha' });
     await expect(notesTagChip).toBeVisible();
     await notesTagChip.click();
     await expect(searchInput).toHaveValue('');
@@ -473,8 +618,16 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(searchInput).not.toBeFocused();
   });
 
-  test('opens saved Email drafts from Unified Search and includes all Address Books on See all in Contacts', async ({ page, context, origin, fakeMail }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+  test('opens saved Email drafts from Unified Search and includes all Address Books on See all in Contacts', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+  }) => {
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await connectLocalBridgeMailAccount(context, origin, fakeMail, {
       name: 'Personal',
       smtp_host: fakeMail.smtpHost,
@@ -488,11 +641,15 @@ test.describe('Unified Workspace Header search on desktop', () => {
     const compose = page.getByTestId('compose-sheet');
     await expect(compose).toBeVisible();
     await compose.getByLabel('Subject').fill('Searchable Draft Alpha');
-    await expect.poll(async () => {
-      const response = await context.request.get(origin + '/api/v1/mail/drafts');
-      if (!response.ok()) return [];
-      return ((await response.json()) as { items: { subject: string }[] }).items.map((item) => item.subject);
-    }).toContain('Searchable Draft Alpha');
+    await expect
+      .poll(async () => {
+        const response = await context.request.get(origin + '/api/v1/mail/drafts');
+        if (!response.ok()) return [];
+        return ((await response.json()) as { items: { subject: string }[] }).items.map(
+          (item) => item.subject,
+        );
+      })
+      .toContain('Searchable Draft Alpha');
     await compose.getByRole('button', { name: 'Close' }).click();
     await expect(compose).toHaveCount(0);
 
@@ -501,13 +658,18 @@ test.describe('Unified Workspace Header search on desktop', () => {
     const dropdown = page.getByTestId('header-search-dropdown');
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('Searchable Draft Alpha');
-    await dropdown.getByRole('group', { name: 'Mail', exact: true }).getByRole('option', { name: /Searchable Draft Alpha/ }).click();
+    await dropdown
+      .getByRole('group', { name: 'Mail', exact: true })
+      .getByRole('option', { name: /Searchable Draft Alpha/ })
+      .click();
     await expect(page).toHaveURL(/\/mail/);
     await expect(compose).toBeVisible();
     await expect(compose.getByLabel('Subject')).toHaveValue('Searchable Draft Alpha');
 
     // Create a second Address Book with a unique Contact; starting from Contacts' first book, "See all in Contacts" finds it.
-    const secondBook = await post<{ id: string }>(context, origin, '/address-books', { name: 'Work Book' });
+    const secondBook = await post<{ id: string }>(context, origin, '/address-books', {
+      name: 'Work Book',
+    });
     await post(context, origin, `/address-books/${secondBook.id}/contacts`, {
       first_name: 'Zara',
       last_name: 'CrossBook',
@@ -522,27 +684,45 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(page.getByRole('button', { name: /Zara CrossBook/ })).toBeVisible();
   });
 
-  test('searches Tasks with active pinning, T- ref top hit, bare-number scoping, Subtask parent navigation, and Task operator filter chips', async ({ page, context, origin, dataDir }) => {
+  test('searches Tasks with active pinning, T- ref top hit, bare-number scoping, Subtask parent navigation, and Task operator filter chips', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     const root = join(dataDir, 'storage', 'users', 'drive-smoke');
-    await writeFile(join(root, 'Files', 'Reports', 'T-01 overview.txt'), 'Retreat T-01 overview document in Drive.');
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await writeFile(
+      join(root, 'Files', 'Reports', 'T-01 overview.txt'),
+      'Retreat T-01 overview document in Drive.',
+    );
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
     await setPreferences(context, origin, { calendar_timezone: 'UTC' });
 
     const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
     await expect(colsRes).toBeOK();
-    const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }).items;
+    const cols = (
+      (await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }
+    ).items;
     const inboxCol = cols.find((c) => c.role === 'inbox')!;
     const todoCol = cols.find((c) => c.name === 'To Do')!;
     const inProgressCol = cols.find((c) => c.name === 'In Progress')!;
     const todayUTC = new Date().toISOString().slice(0, 10);
 
-    const parentTask = await post<{ id: string; ref: string; etag: string }>(context, origin, '/tasks', {
-      title: 'Plan winter retreat',
-      column_id: inProgressCol.id,
-      priority: 'high',
-      due_date: todayUTC,
-    });
+    const parentTask = await post<{ id: string; ref: string; etag: string }>(
+      context,
+      origin,
+      '/tasks',
+      {
+        title: 'Plan winter retreat',
+        column_id: inProgressCol.id,
+        priority: 'high',
+        due_date: todayUTC,
+      },
+    );
     expect(parentTask.ref).toBe('T-01');
 
     const subtask = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
@@ -563,19 +743,32 @@ test.describe('Unified Workspace Header search on desktop', () => {
       priority: 'none',
     });
 
-    const doneTask = await post<{ id: string; ref: string; etag: string }>(context, origin, '/tasks', {
-      title: 'Finished retreat checklist',
-      column_id: todoCol.id,
-    });
-    const completeRes = await context.request.post(`${origin}/api/v1/tasks/${doneTask.id}/complete`, {
-      headers: { Origin: origin, 'If-Match': doneTask.etag },
-    });
+    const doneTask = await post<{ id: string; ref: string; etag: string }>(
+      context,
+      origin,
+      '/tasks',
+      {
+        title: 'Finished retreat checklist',
+        column_id: todoCol.id,
+      },
+    );
+    const completeRes = await context.request.post(
+      `${origin}/api/v1/tasks/${doneTask.id}/complete`,
+      {
+        headers: { Origin: origin, 'If-Match': doneTask.etag },
+      },
+    );
     await expect(completeRes).toBeOK();
 
-    const trashedTask = await post<{ id: string; ref: string; etag: string }>(context, origin, '/tasks', {
-      title: 'Trashed retreat idea',
-      column_id: inboxCol.id,
-    });
+    const trashedTask = await post<{ id: string; ref: string; etag: string }>(
+      context,
+      origin,
+      '/tasks',
+      {
+        title: 'Trashed retreat idea',
+        column_id: inboxCol.id,
+      },
+    );
     const deleteRes = await context.request.delete(`${origin}/api/v1/tasks/${trashedTask.id}`, {
       headers: { Origin: origin, 'If-Match': trashedTask.etag },
     });
@@ -590,8 +783,16 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Drive', exact: true })).toBeVisible();
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('retreat');
-    await expect(dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /T-01 overview\.txt/ })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: 'Tasks', exact: true }).getByRole('option', { name: /Plan winter retreat/ })).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Drive', exact: true })
+        .getByRole('option', { name: /T-01 overview\.txt/ }),
+    ).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Tasks', exact: true })
+        .getByRole('option', { name: /Plan winter retreat/ }),
+    ).toBeVisible();
     const orderFromDrive = await dropdown.locator('.header-search-group-label').allTextContents();
     expect(orderFromDrive[0]).toBe('Drive');
     expect(orderFromDrive.at(-1)).toBe('Tasks');
@@ -600,8 +801,16 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Tasks', exact: true })).toBeVisible();
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('retreat');
-    await expect(dropdown.getByRole('group', { name: 'Tasks', exact: true }).getByRole('option', { name: /Plan winter retreat/ })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /T-01 overview\.txt/ })).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Tasks', exact: true })
+        .getByRole('option', { name: /Plan winter retreat/ }),
+    ).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Drive', exact: true })
+        .getByRole('option', { name: /T-01 overview\.txt/ }),
+    ).toBeVisible();
     const orderFromTasks = await dropdown.locator('.header-search-group-label').allTextContents();
     expect(orderFromTasks[0]).toBe('Tasks');
 
@@ -612,7 +821,11 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await searchInput.fill('T-01');
     const tasksGroup = dropdown.getByRole('group', { name: 'Tasks', exact: true });
     await expect(tasksGroup.getByRole('option', { name: /Plan winter retreat/ })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /T-01 overview\.txt/ })).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Drive', exact: true })
+        .getByRole('option', { name: /T-01 overview\.txt/ }),
+    ).toBeVisible();
     const pinnedGroupOrder = await dropdown.locator('.header-search-group-label').allTextContents();
     expect(pinnedGroupOrder[0]).toBe('Tasks');
     await expect(dropdown.getByRole('option').first()).toContainText('Plan winter retreat');
@@ -649,7 +862,10 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(tasksGroup.getByRole('option', { name: /Plan winter retreat/ })).toHaveCount(0);
 
     await searchInput.fill('tasks:1');
-    await expect(dropdown.getByTestId('header-search-scope-tasks')).toHaveAttribute('aria-pressed', 'true');
+    await expect(dropdown.getByTestId('header-search-scope-tasks')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
     await expect(tasksGroup.getByRole('option').first()).toContainText('Plan winter retreat');
 
     await searchInput.fill('');
@@ -704,7 +920,9 @@ test.describe('Unified Workspace Header search on desktop', () => {
 
     const doneChip = taskChips.getByTestId('header-search-task-chip-is-done');
     await doneChip.click();
-    await expect(tasksGroup.getByRole('option', { name: /Finished retreat checklist/ })).toBeVisible();
+    await expect(
+      tasksGroup.getByRole('option', { name: /Finished retreat checklist/ }),
+    ).toBeVisible();
     await doneChip.click();
 
     const trashChip = taskChips.getByTestId('header-search-task-chip-in-trash');
@@ -728,7 +946,12 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(searchInput).toHaveValue('');
   });
 
-  test('acts as a Spotlight app launcher on strict app-name prefixes without hijacking content searches', async ({ page, context, origin, dataDir }) => {
+  test('acts as a Spotlight app launcher on strict app-name prefixes without hijacking content searches', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     await seedCrossPillarBeacon(context, origin, dataDir);
     await page.goto('/drive');
     await expect(page.getByRole('heading', { level: 1, name: 'Drive', exact: true })).toBeVisible();
@@ -747,7 +970,9 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(dropdown.getByRole('option').first()).toHaveAttribute('data-highlighted', '');
     await searchInput.press('Enter');
     await expect(page).toHaveURL(origin + '/calendar');
-    await expect(page.getByRole('heading', { level: 1, name: 'Calendar', exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Calendar', exact: true }),
+    ).toBeVisible();
 
     // 2. The `email` alias promotes Mail to index 0 and launches /mail on Enter.
     await page.keyboard.press('ControlOrMeta+k');
@@ -760,10 +985,16 @@ test.describe('Unified Workspace Header search on desktop', () => {
     // 3. `settings` promotes User Settings to Apps while keeping deeper Settings: <section> in the lower Go to group without duplicating User Settings.
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('settings');
-    await expect(appsGroup.getByRole('option', { name: 'User Settings', exact: true })).toBeVisible();
+    await expect(
+      appsGroup.getByRole('option', { name: 'User Settings', exact: true }),
+    ).toBeVisible();
     const goToGroup = dropdown.getByRole('group', { name: 'Go to', exact: true });
-    await expect(goToGroup.getByRole('option', { name: 'Settings: Calendar', exact: true })).toBeVisible();
-    await expect(goToGroup.getByRole('option', { name: 'User Settings', exact: true })).toHaveCount(0);
+    await expect(
+      goToGroup.getByRole('option', { name: 'Settings: Calendar', exact: true }),
+    ).toBeVisible();
+    await expect(goToGroup.getByRole('option', { name: 'User Settings', exact: true })).toHaveCount(
+      0,
+    );
     await searchInput.press('Enter');
     await expect(page).toHaveURL(/\/settings/);
 
@@ -796,7 +1027,13 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(appsGroup).toHaveCount(0);
   });
 
-  test('lists top-level apps first on unscoped in:, converts in:<app> to lowercase pills on Space or click, and shows scoped sub-filters', async ({ page, context, origin, dataDir, fakeMail }) => {
+  test('lists top-level apps first on unscoped in:, converts in:<app> to lowercase pills on Space or click, and shows scoped sub-filters', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+    fakeMail,
+  }) => {
     await seedCrossPillarBeacon(context, origin, dataDir);
     await fakeMail.addAccount('work@example.test', 'work-pw', ['INBOX', 'Sent', 'Drafts']);
     await fakeMail.deliverMessage({
@@ -831,18 +1068,13 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(dropdown).toBeVisible();
     await searchInput.fill('in:');
     const filtersGroup = dropdown.getByRole('group', { name: 'Filters', exact: true });
-    await expect.poll(async () =>
-      filtersGroup.getByRole('option').evaluateAll((els) =>
-        els.slice(0, 6).map((el) => el.getAttribute('data-operator')),
-      ),
-    ).toEqual([
-      'in:mail',
-      'in:calendar',
-      'in:contacts',
-      'in:tasks',
-      'in:drive',
-      'in:notes',
-    ]);
+    await expect
+      .poll(async () =>
+        filtersGroup
+          .getByRole('option')
+          .evaluateAll((els) => els.slice(0, 6).map((el) => el.getAttribute('data-operator'))),
+      )
+      .toEqual(['in:mail', 'in:calendar', 'in:contacts', 'in:tasks', 'in:drive', 'in:notes']);
 
     // 2. Typing `in:contacts` and pressing Space converts immediately to lowercase pill `in:contacts`.
     await searchInput.fill('');
@@ -850,10 +1082,19 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await searchInput.press('Space');
     await expect(scopeChip).toHaveText('in:contacts');
     await expect(searchInput).toHaveValue('');
-    await expect(dropdown.getByTestId('header-search-scope-contacts')).toHaveAttribute('aria-pressed', 'true');
+    await expect(dropdown.getByTestId('header-search-scope-contacts')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
     await searchInput.fill('Beacon');
-    await expect(dropdown.getByRole('group', { name: 'Contacts', exact: true }).getByRole('option', { name: /Beacon Coordinator/ })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Calendar|Mail|Tasks)$/ })).toHaveCount(0);
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Contacts', exact: true })
+        .getByRole('option', { name: /Beacon Coordinator/ }),
+    ).toBeVisible();
+    await expect(
+      dropdown.getByRole('group', { name: /^(Drive|Notes|Calendar|Mail|Tasks)$/ }),
+    ).toHaveCount(0);
 
     // 3. Picking `in:calendar` from the dropdown converts to the same lowercase pill `in:calendar`.
     await scopeChip.click();
@@ -880,7 +1121,13 @@ test.describe('Unified Workspace Header search on desktop', () => {
     const searchField = page.locator('.header-search-field');
     const singleLineHeight = (await searchField.boundingBox())!.height;
     await searchInput.fill('');
-    for (const token of ['in:personal', 'has:attachments', 'is:unread', 'from:samira@studio.example', 'before:2026-12-31']) {
+    for (const token of [
+      'in:personal',
+      'has:attachments',
+      'is:unread',
+      'from:samira@studio.example',
+      'before:2026-12-31',
+    ]) {
       await searchInput.pressSequentially(token);
       await searchInput.press('Space');
     }
@@ -894,11 +1141,20 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(searchInput).toHaveValue('');
     const wrappedHeight = (await searchField.boundingBox())!.height;
     expect(wrappedHeight).toBeGreaterThan(singleLineHeight);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      ),
+    ).toBe(0);
 
     // One-press Backspace pops pills from right to left and finally pops `in:mail`.
     await searchInput.press('Backspace');
-    await expect(headerPills).toHaveText(['in:personal', 'has:attachments', 'is:unread', 'from:samira@studio.example']);
+    await expect(headerPills).toHaveText([
+      'in:personal',
+      'has:attachments',
+      'is:unread',
+      'from:samira@studio.example',
+    ]);
     for (let i = 0; i < 4; i++) {
       await searchInput.press('Backspace');
     }
@@ -916,40 +1172,67 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(filtersGroup.locator('[data-operator="in:inbox"]')).toHaveCount(0);
   });
 
-  test('supports live # autocomplete, committed #tag/-#tag pills and tag: alias, cross-app result pills, in:drive scoping, and numeric #828 plain text', async ({ page, context, origin, dataDir }) => {
+  test('supports live # autocomplete, committed #tag/-#tag pills and tag: alias, cross-app result pills, in:drive scoping, and numeric #828 plain text', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     const root = join(dataDir, 'storage', 'users', 'drive-smoke');
     await writeFile(
       join(root, 'Notes', 'Project Brief.md'),
       '# Project Brief\n#project #urgent\nReference for issue #828 inside Notes.\n',
     );
     await writeFile(join(root, 'Files', 'Reports', 'Project Plan.txt'), 'Project plan in Drive.');
-    await writeFile(join(root, 'Files', 'Reports', 'Old Project.txt'), 'Archived project spec in Drive.');
-    await writeFile(join(root, 'Files', 'Reports', 'Issue 828.txt'), 'Tracking plain text token #828 in Drive.');
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await writeFile(
+      join(root, 'Files', 'Reports', 'Old Project.txt'),
+      'Archived project spec in Drive.',
+    );
+    await writeFile(
+      join(root, 'Files', 'Reports', 'Issue 828.txt'),
+      'Tracking plain text token #828 in Drive.',
+    );
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     // POST /drive/rescan queues an asynchronous scan (202); wait until both Drive files are indexed before tagging.
     let planItem: { id: string; name: string } | undefined;
     let oldItem: { id: string; name: string } | undefined;
-    await expect.poll(async () => {
-      const driveSearchRes = await context.request.get(`${origin}/api/v1/drive/search?q=Project`);
-      if (!driveSearchRes.ok()) return false;
-      const driveHits = ((await driveSearchRes.json()).items ?? []) as { id: string; name: string }[];
-      planItem = driveHits.find((item) => item.name === 'Project Plan.txt');
-      oldItem = driveHits.find((item) => item.name === 'Old Project.txt');
-      return Boolean(planItem && oldItem);
-    }).toBe(true);
+    await expect
+      .poll(async () => {
+        const driveSearchRes = await context.request.get(`${origin}/api/v1/drive/search?q=Project`);
+        if (!driveSearchRes.ok()) return false;
+        const driveHits = ((await driveSearchRes.json()).items ?? []) as {
+          id: string;
+          name: string;
+        }[];
+        planItem = driveHits.find((item) => item.name === 'Project Plan.txt');
+        oldItem = driveHits.find((item) => item.name === 'Old Project.txt');
+        return Boolean(planItem && oldItem);
+      })
+      .toBe(true);
     expect(planItem).toBeDefined();
     expect(oldItem).toBeDefined();
 
-    expect((await context.request.put(`${origin}/api/v1/drive/items/${planItem!.id}/tags`, {
-      data: { tags: ['project', 'specs'] },
-      headers: { Origin: origin },
-    })).ok()).toBe(true);
-    expect((await context.request.put(`${origin}/api/v1/drive/items/${oldItem!.id}/tags`, {
-      data: { tags: ['project', 'archive'] },
-      headers: { Origin: origin },
-    })).ok()).toBe(true);
+    expect(
+      (
+        await context.request.put(`${origin}/api/v1/drive/items/${planItem!.id}/tags`, {
+          data: { tags: ['project', 'specs'] },
+          headers: { Origin: origin },
+        })
+      ).ok(),
+    ).toBe(true);
+    expect(
+      (
+        await context.request.put(`${origin}/api/v1/drive/items/${oldItem!.id}/tags`, {
+          data: { tags: ['project', 'archive'] },
+          headers: { Origin: origin },
+        })
+      ).ok(),
+    ).toBe(true);
 
     // Create a tagged Task and an untagged Contact sharing the word "Project".
     await post(context, origin, '/tasks', {
@@ -958,7 +1241,9 @@ test.describe('Unified Workspace Header search on desktop', () => {
     });
     const books = await context.request.get(`${origin}/api/v1/address-books`);
     const bookItems = (await books.json()).items as { id: string }[];
-    const bookID = bookItems[0]?.id ?? (await post<{ id: string }>(context, origin, '/address-books', { name: 'Personal' })).id;
+    const bookID =
+      bookItems[0]?.id ??
+      (await post<{ id: string }>(context, origin, '/address-books', { name: 'Personal' })).id;
     await post(context, origin, `/address-books/${bookID}/contacts`, {
       first_name: 'Project',
       last_name: 'Contact',
@@ -966,12 +1251,16 @@ test.describe('Unified Workspace Header search on desktop', () => {
     });
 
     // Wait for the shared tag bank to reflect Notes + Tasks + Drive tags.
-    await expect.poll(async () => {
-      const res = await context.request.get(`${origin}/api/v1/tags?limit=8`);
-      const items = ((await res.json()).items ?? []) as { path: string }[];
-      const paths = items.map((item) => item.path);
-      return ['project', 'urgent', 'specs', 'archive', 'tasks-only'].every((tag) => paths.includes(tag));
-    }).toBe(true);
+    await expect
+      .poll(async () => {
+        const res = await context.request.get(`${origin}/api/v1/tags?limit=8`);
+        const items = ((await res.json()).items ?? []) as { path: string }[];
+        const paths = items.map((item) => item.path);
+        return ['project', 'urgent', 'specs', 'archive', 'tasks-only'].every((tag) =>
+          paths.includes(tag),
+        );
+      })
+      .toBe(true);
 
     await page.goto('/drive');
     await expect(page.getByRole('heading', { level: 1, name: 'Drive', exact: true })).toBeVisible();
@@ -1001,10 +1290,18 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(searchInput).toHaveValue('');
 
     // 2. Unscoped `#project` returns Notes, Tasks, and Drive hits with `.tag-pill` badges (skipping Mail/Calendar/Contacts).
-    const notesOption = dropdown.getByRole('group', { name: 'Notes', exact: true }).getByRole('option', { name: /Project Brief/ });
-    const drivePlanOption = dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /Project Plan\.txt/ });
-    const driveOldOption = dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /Old Project\.txt/ });
-    const taskOption = dropdown.getByRole('group', { name: 'Tasks', exact: true }).getByRole('option', { name: /Project Launch/ });
+    const notesOption = dropdown
+      .getByRole('group', { name: 'Notes', exact: true })
+      .getByRole('option', { name: /Project Brief/ });
+    const drivePlanOption = dropdown
+      .getByRole('group', { name: 'Drive', exact: true })
+      .getByRole('option', { name: /Project Plan\.txt/ });
+    const driveOldOption = dropdown
+      .getByRole('group', { name: 'Drive', exact: true })
+      .getByRole('option', { name: /Old Project\.txt/ });
+    const taskOption = dropdown
+      .getByRole('group', { name: 'Tasks', exact: true })
+      .getByRole('option', { name: /Project Launch/ });
     await expect(notesOption).toBeVisible();
     await expect(drivePlanOption).toBeVisible();
     await expect(driveOldOption).toBeVisible();
@@ -1015,7 +1312,9 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(drivePlanOption.locator('.tag-pill', { hasText: '#specs' })).toBeVisible();
     await expect(taskOption.locator('.tag-pill', { hasText: '#project' })).toBeVisible();
     await expect(taskOption.locator('.tag-pill', { hasText: '#tasks-only' })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: /^(Mail|Contacts|Calendar)$/ })).toHaveCount(0);
+    await expect(dropdown.getByRole('group', { name: /^(Mail|Contacts|Calendar)$/ })).toHaveCount(
+      0,
+    );
 
     // 3. Committed `-#tag` exclusion pill and `tag:` alias commit as `.tag-pill` pills and pop right-to-left on Backspace.
     await searchInput.pressSequentially('-#archive');
@@ -1048,12 +1347,16 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(headerPills).toHaveText(['#project']);
     await expect(drivePlanOption).toBeVisible();
     await expect(driveOldOption).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: /^(Notes|Tasks|Mail|Contacts|Calendar)$/ })).toHaveCount(0);
+    await expect(
+      dropdown.getByRole('group', { name: /^(Notes|Tasks|Mail|Contacts|Calendar)$/ }),
+    ).toHaveCount(0);
 
     // 5. Notes per-App search results also render compact `.tag-pill` badges (TP-4).
     await page.goto('/notes?q=%23project');
     await expect(headerPills).toHaveText(['#project']);
-    const notesHit = page.locator('#notes-search-hits .notes-search-hit').filter({ hasText: 'Project Brief' });
+    const notesHit = page
+      .locator('#notes-search-hits .notes-search-hit')
+      .filter({ hasText: 'Project Brief' });
     await expect(notesHit).toBeVisible();
     await expect(notesHit.locator('.tag-pill', { hasText: '#project' })).toBeVisible();
     await expect(notesHit.locator('.tag-pill', { hasText: '#urgent' })).toBeVisible();
@@ -1065,8 +1368,16 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await searchInput.press('Space');
     await expect(headerPills).toHaveCount(0);
     await expect(searchInput).toHaveValue('#828 ');
-    await expect(dropdown.getByRole('group', { name: 'Notes', exact: true }).getByRole('option', { name: /Project Brief/ })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /Issue 828\.txt/ })).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Notes', exact: true })
+        .getByRole('option', { name: /Project Brief/ }),
+    ).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Drive', exact: true })
+        .getByRole('option', { name: /Issue 828\.txt/ }),
+    ).toBeVisible();
 
     await searchInput.fill('');
     await searchInput.pressSequentially('#foo!');
@@ -1076,27 +1387,40 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(headerPills).toHaveCount(0);
   });
 
-  test('renders instant local results while server search is pending, preserves highlighted row on merge, and places Pillar hits above Go to on Settings', async ({ page, context, origin, dataDir }) => {
+  test('renders instant local results while server search is pending, preserves highlighted row on merge, and places Pillar hits above Go to on Settings', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     await seedCrossPillarBeacon(context, origin, dataDir);
     const root = join(dataDir, 'storage', 'users', 'drive-smoke');
     await writeFile(join(root, 'Notes', 'Theme Notes.md'), '# Theme Notes\nColor scheme ideas.\n');
     await writeFile(join(root, 'Beacon Root.txt'), 'Root Drive file for local-first search.');
-    await writeFile(join(root, 'Files', 'Reports', 'Quarterly Summary.txt'), 'Contains hidden beacon fulltext only on server.');
+    await writeFile(
+      join(root, 'Files', 'Reports', 'Quarterly Summary.txt'),
+      'Contains hidden beacon fulltext only on server.',
+    );
     await post(context, origin, '/drive/rescan');
 
     // Wait for FTS index to include the server-only full-text Drive file.
-    await expect.poll(async () => {
-      const res = await context.request.get(`${origin}/api/v1/drive/search?q=beacon`);
-      if (!res.ok()) return false;
-      const items = ((await res.json()).items ?? []) as { name: string }[];
-      return items.some((item) => item.name === 'Quarterly Summary.txt');
-    }).toBe(true);
+    await expect
+      .poll(async () => {
+        const res = await context.request.get(`${origin}/api/v1/drive/search?q=beacon`);
+        if (!res.ok()) return false;
+        const items = ((await res.json()).items ?? []) as { name: string }[];
+        return items.some((item) => item.name === 'Quarterly Summary.txt');
+      })
+      .toBe(true);
 
     // Visit Notes and switch to Drive in-app so both local caches stay warm
     // without tearing down the page before async IndexedDB persistence finishes.
     await page.goto('/notes');
     await expect(page.getByRole('link', { name: /Beacon Guide/ })).toBeVisible();
-    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Drive', exact: true }).click();
+    await page
+      .getByRole('navigation', { name: 'Workspace navigation' })
+      .getByRole('link', { name: 'Drive', exact: true })
+      .click();
     await expect(page.getByRole('heading', { level: 1, name: 'Drive', exact: true })).toBeVisible();
     await expect(page.getByRole('row', { name: /Beacon Root\.txt/ })).toBeVisible();
 
@@ -1105,19 +1429,30 @@ test.describe('Unified Workspace Header search on desktop', () => {
 
     // Hold all server search responses behind a deterministic Promise gate.
     let releaseServer!: () => void;
-    const serverGate = new Promise<void>((resolve) => { releaseServer = resolve; });
-    let heldRequests = 0;
-    await page.route(/\/api\/v1\/(?:drive|notes|mail|calendar|contacts|tasks)\/search/, async (route) => {
-      heldRequests += 1;
-      await serverGate;
-      await route.continue();
+    const serverGate = new Promise<void>((resolve) => {
+      releaseServer = resolve;
     });
+    let heldRequests = 0;
+    await page.route(
+      /\/api\/v1\/(?:drive|notes|mail|calendar|contacts|tasks)\/search/,
+      async (route) => {
+        heldRequests += 1;
+        await serverGate;
+        await route.continue();
+      },
+    );
 
     // Type `beacon` on /drive: local hits must render immediately while server search is still blocked.
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('beacon');
-    await expect(dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /Beacon Root\.txt/ })).toBeVisible();
-    const beaconGuideOption = dropdown.getByRole('group', { name: 'Notes', exact: true }).getByRole('option', { name: /Beacon Guide/ });
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Drive', exact: true })
+        .getByRole('option', { name: /Beacon Root\.txt/ }),
+    ).toBeVisible();
+    const beaconGuideOption = dropdown
+      .getByRole('group', { name: 'Notes', exact: true })
+      .getByRole('option', { name: /Beacon Guide/ });
     await expect(beaconGuideOption).toBeVisible();
     await expect(dropdown.getByRole('option', { name: /Quarterly Summary\.txt/ })).toHaveCount(0);
 
@@ -1154,7 +1489,11 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(page.getByTestId('profile-settings')).toBeVisible();
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('theme');
-    await expect(dropdown.getByRole('group', { name: 'Notes', exact: true }).getByRole('option', { name: /Theme Notes/ })).toBeVisible();
+    await expect(
+      dropdown
+        .getByRole('group', { name: 'Notes', exact: true })
+        .getByRole('option', { name: /Theme Notes/ }),
+    ).toBeVisible();
     await expect(dropdown.getByRole('group', { name: 'Go to', exact: true })).toBeVisible();
     const settingsOrder = await dropdown.locator('.header-search-group-label').allTextContents();
     expect(settingsOrder.indexOf('Notes')).toBeLessThan(settingsOrder.indexOf('Go to'));
@@ -1164,7 +1503,12 @@ test.describe('Unified Workspace Header search on desktop', () => {
 test.describe('Unified Workspace Header search on phone', () => {
   test.use({ driveSeed: admin, viewport: { width: 390, height: 844 }, hasTouch: true });
 
-  test('collapses to a Search icon button that opens a full-width search bar with zero overflow', async ({ page, context, origin, dataDir }) => {
+  test('collapses to a Search icon button that opens a full-width search bar with zero overflow', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     await seedCrossPillarBeacon(context, origin, dataDir);
     await page.goto('/drive');
     await expect(page.getByRole('heading', { name: 'All files', exact: true })).toBeVisible();
@@ -1175,7 +1519,11 @@ test.describe('Unified Workspace Header search on phone', () => {
 
     await expect(trigger).toBeVisible();
     await expect(searchInput).toBeHidden();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      ),
+    ).toBe(0);
 
     // Tapping Search opens the full-width search bar cleanly with zero horizontal overflow.
     await trigger.tap();
@@ -1188,7 +1536,11 @@ test.describe('Unified Workspace Header search on phone', () => {
     const popupBox = (await dropdown.boundingBox())!;
     expect(popupBox.x).toBeGreaterThanOrEqual(0);
     expect(popupBox.x + popupBox.width).toBeLessThanOrEqual(390);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      ),
+    ).toBe(0);
 
     // Two-step Escape clears first, then closes the full-width bar.
     await searchInput.fill('beacon');
@@ -1204,7 +1556,10 @@ test.describe('Unified Workspace Header search on phone', () => {
     // Selecting a cross-Pillar result navigates and Back returns to Drive.
     await trigger.tap();
     await searchInput.fill('beacon');
-    await dropdown.getByRole('group', { name: 'Notes', exact: true }).getByRole('option', { name: /Beacon Guide/ }).click();
+    await dropdown
+      .getByRole('group', { name: 'Notes', exact: true })
+      .getByRole('option', { name: /Beacon Guide/ })
+      .click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Beacon Guide.md');
     await page.goBack();
     await expect(page).toHaveURL(origin + '/drive');
@@ -1216,7 +1571,11 @@ test.describe('Unified Workspace Header search on phone', () => {
     await searchInput.press('Space');
     await expect(page.getByTestId('header-search-filter')).toHaveText(['#mobile-tag']);
     await expect(page.getByTestId('header-search-filter').first()).toHaveClass(/\btag-pill\b/);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      ),
+    ).toBe(0);
     await page.getByTestId('header-search-close').tap();
     await expect(searchInput).toBeHidden();
     await expect(trigger).toBeVisible();

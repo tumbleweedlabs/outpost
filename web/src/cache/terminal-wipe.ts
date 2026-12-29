@@ -87,11 +87,18 @@ function postOnce(
   } catch {
     // Channel may be unavailable in restricted contexts.
   } finally {
-    try { ch.close(); } catch { /* ignore */ }
+    try {
+      ch.close();
+    } catch {
+      /* ignore */
+    }
   }
 }
 
-function awaitBounded<T>(promise: Promise<T>, timeoutMs: number): Promise<{ value?: T; timedOut: boolean }> {
+function awaitBounded<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<{ value?: T; timedOut: boolean }> {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (res: { value?: T; timedOut: boolean }) => {
@@ -108,7 +115,11 @@ function awaitBounded<T>(promise: Promise<T>, timeoutMs: number): Promise<{ valu
   });
 }
 
-async function clearNoteRecoveryDirectly(idbFactory: IDBFactory | null, userID: string, skipIfAbsent = false): Promise<void> {
+async function clearNoteRecoveryDirectly(
+  idbFactory: IDBFactory | null,
+  userID: string,
+  skipIfAbsent = false,
+): Promise<void> {
   if (!idbFactory || typeof IDBKeyRange === 'undefined') return;
   if (skipIfAbsent && typeof idbFactory.databases === 'function') {
     try {
@@ -140,10 +151,28 @@ async function clearNoteRecoveryDirectly(idbFactory: IDBFactory | null, userID: 
             store.put(((gReq.result as number | undefined) ?? 0) + 1, genKey);
           };
           store.delete(IDBKeyRange.bound(['draft', userID], ['draft', userID, []]));
-          tx.oncomplete = () => { try { db.close(); } catch { /* ignore */ } resolve(); };
-          tx.onabort = () => { try { db.close(); } catch { /* ignore */ } resolve(); };
+          tx.oncomplete = () => {
+            try {
+              db.close();
+            } catch {
+              /* ignore */
+            }
+            resolve();
+          };
+          tx.onabort = () => {
+            try {
+              db.close();
+            } catch {
+              /* ignore */
+            }
+            resolve();
+          };
         } catch {
-          try { db.close(); } catch { /* ignore */ }
+          try {
+            db.close();
+          } catch {
+            /* ignore */
+          }
           resolve();
         }
       };
@@ -159,7 +188,9 @@ async function clearNoteRecoveryDirectly(idbFactory: IDBFactory | null, userID: 
  * sibling tab can ever resurrect wiped bytes), broadcasts `auth.terminal_wipe`
  * across tabs, and ends the local session. Coalesces concurrent triggers per tab+User.
  */
-export function performTerminalWipe(options: PerformTerminalWipeOptions): Promise<TerminalWipeResult> {
+export function performTerminalWipe(
+  options: PerformTerminalWipeOptions,
+): Promise<TerminalWipeResult> {
   const { userID } = options;
   const tabID = options.tabID ?? getLocalTabID();
   const flightKey = `${tabID}:${userID}`;
@@ -175,7 +206,11 @@ export function performTerminalWipe(options: PerformTerminalWipeOptions): Promis
     const includeSharedKeys = !isPersistentBrowserStorageAllowed(userID);
     clearActiveUserCacheStore(userID);
     clearUserLocalStorage(userID, { includeSharedKeys, clearMemoryDrafts: true });
-    try { options.onLocalCleanup?.(); } catch { /* ignore */ }
+    try {
+      options.onLocalCleanup?.();
+    } catch {
+      /* ignore */
+    }
 
     let generation: number | undefined = options.remoteGeneration;
     let timedOut = false;
@@ -183,7 +218,11 @@ export function performTerminalWipe(options: PerformTerminalWipeOptions): Promis
     if (options.fromSiblingTab) {
       matchingStore?.markTerminallyWiped(options.remoteGeneration);
       closeExternalHandles();
-      try { options.closeNoteRecovery?.(); } catch { /* ignore */ }
+      try {
+        options.closeNoteRecovery?.();
+      } catch {
+        /* ignore */
+      }
     } else {
       const idbWipeP: Promise<number | undefined> = matchingStore
         ? matchingStore.wipe({ terminal: true })
@@ -192,9 +231,10 @@ export function performTerminalWipe(options: PerformTerminalWipeOptions): Promis
           : Promise.resolve(undefined);
 
       const defaultIdb = typeof indexedDB !== 'undefined' && indexedDB ? indexedDB : null;
-      const draftsWipeP = (options.clearNoteDrafts
-        ? options.clearNoteDrafts(userID)
-        : clearNoteRecoveryDirectly(defaultIdb, userID, includeSharedKeys)
+      const draftsWipeP = (
+        options.clearNoteDrafts
+          ? options.clearNoteDrafts(userID)
+          : clearNoteRecoveryDirectly(defaultIdb, userID, includeSharedKeys)
       ).catch(() => undefined);
 
       const settled = await awaitBounded(
@@ -204,7 +244,11 @@ export function performTerminalWipe(options: PerformTerminalWipeOptions): Promis
       generation = settled.value;
       timedOut = settled.timedOut;
       closeExternalHandles();
-      try { options.closeNoteRecovery?.(); } catch { /* ignore */ }
+      try {
+        options.closeNoteRecovery?.();
+      } catch {
+        /* ignore */
+      }
 
       const msg: TerminalWipeBroadcast = {
         type: 'auth.terminal_wipe',
@@ -279,9 +323,10 @@ export async function performCacheDisabledWipe(
       : Promise.resolve(undefined);
 
   const defaultIdb = typeof indexedDB !== 'undefined' && indexedDB ? indexedDB : null;
-  const draftsWipeP = (options.clearNoteDrafts
-    ? options.clearNoteDrafts(userID)
-    : clearNoteRecoveryDirectly(defaultIdb, userID, true)
+  const draftsWipeP = (
+    options.clearNoteDrafts
+      ? options.clearNoteDrafts(userID)
+      : clearNoteRecoveryDirectly(defaultIdb, userID, true)
   ).catch(() => undefined);
 
   const settled = await awaitBounded(
@@ -391,7 +436,8 @@ export async function wipeAllCachedUsersOnColdUnauthorized(
         reason: 'http_401',
         timeoutMs: options.timeoutMs,
         wipePersistentStore: options.wipePersistentStore,
-        clearNoteDrafts: options.clearNoteDrafts ?? ((id) => clearNoteRecoveryDirectly(idbFactory, id)),
+        clearNoteDrafts:
+          options.clearNoteDrafts ?? ((id) => clearNoteRecoveryDirectly(idbFactory, id)),
         createBroadcastChannel: options.createBroadcastChannel,
       }),
     ),

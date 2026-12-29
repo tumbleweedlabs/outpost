@@ -177,7 +177,10 @@ export function createTasksWarmupTasks(): WarmupTask[] {
         for (const task of items) {
           const detailKey = tasksDetailQueryKey(ctx.userID, task.id);
           if (!hasFreshCachedQuery(ctx.queryClient, detailKey)) {
-            ctx.commitQueryData('tasks', detailKey, task, { responseSeq: maxSeq, skipBroadcast: true });
+            ctx.commitQueryData('tasks', detailKey, task, {
+              responseSeq: maxSeq,
+              skipBroadcast: true,
+            });
           }
         }
         const store = ctx.getStore();

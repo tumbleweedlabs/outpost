@@ -87,7 +87,11 @@ function createSlotScrollStore(): SlotScrollStore {
   };
 }
 
-function captureSlotScrollSnapshot(slot: HTMLElement | null, store: SlotScrollStore, routeKey: string): void {
+function captureSlotScrollSnapshot(
+  slot: HTMLElement | null,
+  store: SlotScrollStore,
+  routeKey: string,
+): void {
   if (typeof window !== 'undefined') {
     store.windowScroll = { top: window.scrollY, left: window.scrollX };
   }
@@ -136,14 +140,24 @@ function applySlotScrollRestore(store: SlotScrollStore, sameRoute: boolean): boo
       }
     }
   }
-  if (sameRoute && typeof window !== 'undefined' && (store.windowScroll.top !== 0 || store.windowScroll.left !== 0)) {
-    if (Math.abs(window.scrollY - store.windowScroll.top) > 1 || Math.abs(window.scrollX - store.windowScroll.left) > 1) {
+  if (
+    sameRoute &&
+    typeof window !== 'undefined' &&
+    (store.windowScroll.top !== 0 || store.windowScroll.left !== 0)
+  ) {
+    if (
+      Math.abs(window.scrollY - store.windowScroll.top) > 1 ||
+      Math.abs(window.scrollX - store.windowScroll.left) > 1
+    ) {
       window.scrollTo({
         top: store.windowScroll.top,
         left: store.windowScroll.left,
         behavior: 'instant',
       });
-      if (Math.abs(window.scrollY - store.windowScroll.top) > 1 || Math.abs(window.scrollX - store.windowScroll.left) > 1) {
+      if (
+        Math.abs(window.scrollY - store.windowScroll.top) > 1 ||
+        Math.abs(window.scrollX - store.windowScroll.left) > 1
+      ) {
         needsFollowUp = true;
       }
     }
@@ -193,7 +207,11 @@ class AppSlotErrorBoundary extends Component<
         throw this.state.error;
       }
       return (
-        <div className="work-surface pillar-surface" role="alert" data-testid={`app-slot-error-${this.props.app}`}>
+        <div
+          className="work-surface pillar-surface"
+          role="alert"
+          data-testid={`app-slot-error-${this.props.app}`}
+        >
           <div className="empty-state">
             <h2>Something went wrong</h2>
             <p>This app ran into an unexpected error. Your other open apps are unaffected.</p>
@@ -302,7 +320,11 @@ function ActivityScrollRestorer({
           }
         });
       }
-      if ((needsFollowUp || sameRoute) && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      if (
+        (needsFollowUp || sameRoute) &&
+        typeof window !== 'undefined' &&
+        typeof window.requestAnimationFrame === 'function'
+      ) {
         rafId = window.requestAnimationFrame(() => {
           rafId = null;
           if (!cancelled && store.active && !userScrolled) {
@@ -342,7 +364,11 @@ function ActivityScrollRestorer({
         unsubRendered();
         unsubRendered = null;
       }
-      if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      if (
+        rafId !== null &&
+        typeof window !== 'undefined' &&
+        typeof window.cancelAnimationFrame === 'function'
+      ) {
         window.cancelAnimationFrame(rafId);
       }
       slot?.removeEventListener('scroll', onInnerScroll, { capture: true });
@@ -380,21 +406,48 @@ const MailSlot = memo(function MailSlot({
   const { q, message, folder, mail_view, view, sort } = snapshot.appSearch as MailSearch;
 
   const onMessageOpened = useCallback(() => {
-    void navigate({ search: (current) => ({ ...current, message: undefined }), replace: true, resetScroll: false });
+    void navigate({
+      search: (current) => ({ ...current, message: undefined }),
+      replace: true,
+      resetScroll: false,
+    });
   }, [navigate]);
   const onFolderOpened = useCallback(() => {
-    void navigate({ search: (current) => ({ ...current, folder: undefined }), replace: true, resetScroll: false });
+    void navigate({
+      search: (current) => ({ ...current, folder: undefined }),
+      replace: true,
+      resetScroll: false,
+    });
   }, [navigate]);
   const onMailViewOpened = useCallback(() => {
-    void navigate({ search: (current) => ({ ...current, mail_view: undefined }), replace: true, resetScroll: false });
+    void navigate({
+      search: (current) => ({ ...current, mail_view: undefined }),
+      replace: true,
+      resetScroll: false,
+    });
   }, [navigate]);
-  const onPhoneScreen = useCallback((next: MailPhoneScreen | undefined, how: 'push' | 'replace' | 'back') => {
-    if (how === 'back') router.history.back();
-    else void navigate({ search: (current) => ({ ...current, view: next }), replace: how === 'replace', resetScroll: false });
-  }, [navigate, router]);
-  const onQueryChange = useCallback((query: string) => {
-    void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
-  }, [navigate]);
+  const onPhoneScreen = useCallback(
+    (next: MailPhoneScreen | undefined, how: 'push' | 'replace' | 'back') => {
+      if (how === 'back') router.history.back();
+      else
+        void navigate({
+          search: (current) => ({ ...current, view: next }),
+          replace: how === 'replace',
+          resetScroll: false,
+        });
+    },
+    [navigate, router],
+  );
+  const onQueryChange = useCallback(
+    (query: string) => {
+      void navigate({
+        search: (current) => ({ ...current, q: query || undefined }),
+        replace: true,
+        resetScroll: false,
+      });
+    },
+    [navigate],
+  );
 
   return (
     <LazyMailApp
@@ -423,9 +476,12 @@ const CalendarSlot = memo(function CalendarSlot({
   snapshot: FrozenAppRouteSnapshot;
 }) {
   const navigate = useNavigate();
-  const onNavigate = useCallback((nextSearch: CalendarSearch) => {
-    void navigate({ to: '/calendar', search: nextSearch, resetScroll: false });
-  }, [navigate]);
+  const onNavigate = useCallback(
+    (nextSearch: CalendarSearch) => {
+      void navigate({ to: '/calendar', search: nextSearch, resetScroll: false });
+    },
+    [navigate],
+  );
 
   return (
     <LazyCalendarApp
@@ -448,42 +504,76 @@ const ContactsSlot = memo(function ContactsSlot({
   const { contact, book, q, books, reveal, view } = snapshot.appSearch as ContactSearch;
 
   const onRevealTaken = useCallback(() => {
-    void navigate({ search: (current) => ({ ...current, reveal: undefined }), replace: true, resetScroll: false });
-  }, [navigate]);
-  const onTrashViewChange = useCallback((inTrash: boolean, selectedID?: string, selectedBookID?: string) => {
     void navigate({
-      search: (current) => ({
-        ...current,
-        view: inTrash ? 'trash' : undefined,
-        contact: inTrash && !selectedBookID ? (selectedID || undefined) : undefined,
-        book: inTrash ? (selectedBookID || undefined) : undefined,
-        q: inTrash ? undefined : current.q,
-        reveal: undefined,
-      }),
+      search: (current) => ({ ...current, reveal: undefined }),
       replace: true,
       resetScroll: false,
     });
   }, [navigate]);
-  const onSelectTrashBook = useCallback((id: string) => {
-    void navigate({
-      search: (current) => ({ ...current, book: id || undefined, contact: id ? undefined : current.contact, reveal: undefined }),
-      replace: true,
-      resetScroll: false,
-    });
-  }, [navigate]);
+  const onTrashViewChange = useCallback(
+    (inTrash: boolean, selectedID?: string, selectedBookID?: string) => {
+      void navigate({
+        search: (current) => ({
+          ...current,
+          view: inTrash ? 'trash' : undefined,
+          contact: inTrash && !selectedBookID ? selectedID || undefined : undefined,
+          book: inTrash ? selectedBookID || undefined : undefined,
+          q: inTrash ? undefined : current.q,
+          reveal: undefined,
+        }),
+        replace: true,
+        resetScroll: false,
+      });
+    },
+    [navigate],
+  );
+  const onSelectTrashBook = useCallback(
+    (id: string) => {
+      void navigate({
+        search: (current) => ({
+          ...current,
+          book: id || undefined,
+          contact: id ? undefined : current.contact,
+          reveal: undefined,
+        }),
+        replace: true,
+        resetScroll: false,
+      });
+    },
+    [navigate],
+  );
   const onAllBooksTaken = useCallback(() => {
-    void navigate({ search: (current) => ({ ...current, books: undefined }), replace: true, resetScroll: false });
-  }, [navigate]);
-  const onSelectContact = useCallback((id: string, options?: { push?: boolean }) => {
     void navigate({
-      search: (current) => ({ ...current, contact: id || undefined, book: id ? undefined : current.book, reveal: undefined }),
-      replace: !options?.push,
+      search: (current) => ({ ...current, books: undefined }),
+      replace: true,
       resetScroll: false,
     });
   }, [navigate]);
-  const onQueryChange = useCallback((query: string) => {
-    void navigate({ search: (current) => ({ ...current, q: query || undefined, reveal: undefined }), replace: true, resetScroll: false });
-  }, [navigate]);
+  const onSelectContact = useCallback(
+    (id: string, options?: { push?: boolean }) => {
+      void navigate({
+        search: (current) => ({
+          ...current,
+          contact: id || undefined,
+          book: id ? undefined : current.book,
+          reveal: undefined,
+        }),
+        replace: !options?.push,
+        resetScroll: false,
+      });
+    },
+    [navigate],
+  );
+  const onQueryChange = useCallback(
+    (query: string) => {
+      void navigate({
+        search: (current) => ({ ...current, q: query || undefined, reveal: undefined }),
+        replace: true,
+        resetScroll: false,
+      });
+    },
+    [navigate],
+  );
 
   return (
     <LazyContactsApp
@@ -545,7 +635,8 @@ const DriveSlot = memo(function DriveSlot({
   userID: string;
   snapshot: FrozenAppRouteSnapshot;
 }) {
-  const { folder, view, file, preview, select, q, tags, type, scope, hidden, sort } = snapshot.appSearch as DriveSearch;
+  const { folder, view, file, preview, select, q, tags, type, scope, hidden, sort } =
+    snapshot.appSearch as DriveSearch;
   const search = useMemo(
     () => ({ q, tags, type, scope, hidden: preview ? undefined : hidden, sort }),
     [q, tags, type, scope, preview, hidden, sort],

@@ -8,7 +8,9 @@
   .mail-unsubscribe-btn {
     @apply inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-xs font-medium;
     color: var(--text-secondary);
-    transition: background-color 0.12s ease, color 0.12s ease;
+    transition:
+      background-color 0.12s ease,
+      color 0.12s ease;
   }
 
   .mail-unsubscribe-btn:not([aria-disabled="true"]):hover {

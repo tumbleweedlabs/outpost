@@ -15,7 +15,10 @@ import {
   notifyMailUnsubscribeEvent,
 } from '../mail/unsubscribe-api';
 import { invalidateMailViewQueries } from '../mail/views-api';
-import { invalidateMailVIPQueries, invalidateMailVIPQueriesOnContactChange } from '../mail/vips-api';
+import {
+  invalidateMailVIPQueries,
+  invalidateMailVIPQueriesOnContactChange,
+} from '../mail/vips-api';
 import { notificationDismissalsQueryKey, requestOSSweep } from '../notifications/dismissals';
 import { pushDevicesQueryKey, pushSubscriptionsQueryKey } from '../notifications/web-push';
 import { syncConnectionsKey } from '../settings/sync-queries';
@@ -82,10 +85,10 @@ function normalizeChangeItem(raw: unknown): SyncChangeItem | null {
   const obj = raw as Record<string, unknown>;
   const seq = parseSeqValue(obj.seq);
   if (
-    seq === undefined
-    || typeof obj.pillar !== 'string'
-    || typeof obj.resource_type !== 'string'
-    || typeof obj.resource_id !== 'string'
+    seq === undefined ||
+    typeof obj.pillar !== 'string' ||
+    typeof obj.resource_type !== 'string' ||
+    typeof obj.resource_id !== 'string'
   ) {
     return null;
   }
@@ -102,9 +105,10 @@ function normalizeChangeItem(raw: unknown): SyncChangeItem | null {
 }
 
 export const defaultFetchSyncChanges: FetchSyncChangesFn = async ({ since, limit, signal }) => {
-  const sinceParam = since <= BigInt(Number.MAX_SAFE_INTEGER)
-    ? Number(since)
-    : (since.toString(10) as unknown as number);
+  const sinceParam =
+    since <= BigInt(Number.MAX_SAFE_INTEGER)
+      ? Number(since)
+      : (since.toString(10) as unknown as number);
   const { data, error, response } = await apiClient.GET('/api/v1/sync/changes', {
     signal,
     headers: { 'X-Outpost-Activity': 'background' },
@@ -129,7 +133,8 @@ export const defaultFetchSyncChanges: FetchSyncChangesFn = async ({ since, limit
     const item = normalizeChangeItem(raw);
     if (item) items.push(item);
   }
-  const latestSeq = parseSeqValue(data.latest_seq) ?? (items.length > 0 ? items[items.length - 1]!.seq : since);
+  const latestSeq =
+    parseSeqValue(data.latest_seq) ?? (items.length > 0 ? items[items.length - 1]!.seq : since);
   return {
     items,
     latestSeq,
@@ -198,7 +203,10 @@ export function containsItemInQueryData(
   if (!isRecord(data)) return false;
   if (Array.isArray(data.pages)) {
     return data.pages.some(
-      (page) => isRecord(page) && Array.isArray(page.items) && page.items.some((entry) => isRecord(entry) && matches(entry)),
+      (page) =>
+        isRecord(page) &&
+        Array.isArray(page.items) &&
+        page.items.some((entry) => isRecord(entry) && matches(entry)),
     );
   }
   if (Array.isArray(data.items)) {
@@ -207,7 +215,11 @@ export function containsItemInQueryData(
   return false;
 }
 
-function isQueryAtOrAfterSeq(queryClient: QueryClient, queryHash: string, seq: bigint | undefined): boolean {
+function isQueryAtOrAfterSeq(
+  queryClient: QueryClient,
+  queryHash: string,
+  seq: bigint | undefined,
+): boolean {
   if (seq === undefined) return false;
   const observed = getQuerySeq(queryClient, queryHash);
   return observed !== undefined && observed >= seq;
@@ -227,14 +239,23 @@ function keyHasPrefix(queryKey: readonly unknown[], prefix: readonly unknown[]):
   return true;
 }
 
-function matchesAnyPrefix(queryKey: readonly unknown[], prefixes: ReadonlyArray<readonly unknown[]>): boolean {
+function matchesAnyPrefix(
+  queryKey: readonly unknown[],
+  prefixes: ReadonlyArray<readonly unknown[]>,
+): boolean {
   return prefixes.some((prefix) => keyHasPrefix(queryKey, prefix));
 }
 
 function isDriveListingKey(queryKey: readonly unknown[], userID: string): boolean {
   if (queryKey[0] !== 'drive' || queryKey[1] !== userID) return false;
   const k2 = queryKey[2];
-  return k2 === null || typeof queryKey[3] === 'boolean' || k2 === 'list' || k2 === 'tags' || k2 === 'search';
+  return (
+    k2 === null ||
+    typeof queryKey[3] === 'boolean' ||
+    k2 === 'list' ||
+    k2 === 'tags' ||
+    k2 === 'search'
+  );
 }
 
 function driveListingMatchesParentOrItem(
@@ -315,7 +336,9 @@ function buildDeleteSpec(userID: string, change: SyncChangeItem): DeleteSpec | n
           ['calendar', userID, 'link', id],
         ],
         listPredicate: (qk) =>
-          qk[0] === 'calendar' && qk[1] === userID && (qk[2] === 'occurrences' || qk[2] === 'search'),
+          qk[0] === 'calendar' &&
+          qk[1] === userID &&
+          (qk[2] === 'occurrences' || qk[2] === 'search'),
         itemMatches: (item) =>
           item.event_id === id || item.id === id || (isRecord(item.event) && item.event.id === id),
         etagPaths: [`/api/v1/calendar/events/${id}`],
@@ -328,7 +351,9 @@ function buildDeleteSpec(userID: string, change: SyncChangeItem): DeleteSpec | n
         entityType: 'calendar',
         detailPrefixes: [],
         listPredicate: (qk) =>
-          qk[0] === 'calendar' && qk[1] === userID && (qk[2] === 'calendars' || qk[2] === 'occurrences'),
+          qk[0] === 'calendar' &&
+          qk[1] === userID &&
+          (qk[2] === 'calendars' || qk[2] === 'occurrences'),
         itemMatches: (item) => item.id === id || item.calendar_id === id,
         etagPaths: [],
         extraInvalidatePrefixes: [['calendar', userID, 'reminders']],
@@ -349,7 +374,8 @@ function buildDeleteSpec(userID: string, change: SyncChangeItem): DeleteSpec | n
         app: 'calendar',
         entityType: 'calendar_collection_trash',
         detailPrefixes: [],
-        listPredicate: (qk) => qk[0] === 'calendar' && qk[1] === userID && qk[2] === 'calendar-trash',
+        listPredicate: (qk) =>
+          qk[0] === 'calendar' && qk[1] === userID && qk[2] === 'calendar-trash',
         itemMatches: (item) => item.id === id || item.calendar_id === id,
         etagPaths: [],
       };
@@ -363,9 +389,12 @@ function buildDeleteSpec(userID: string, change: SyncChangeItem): DeleteSpec | n
         entityType: 'task',
         detailPrefixes: [['tasks', userID, 'detail', id]],
         listPredicate: (qk) =>
-          qk[0] === 'tasks'
-          && qk[1] === userID
-          && (qk[2] === 'list' || (qk[2] === 'paged' && qk[3] !== 'trash') || qk[2] === 'calendar' || qk[2] === 'linked'),
+          qk[0] === 'tasks' &&
+          qk[1] === userID &&
+          (qk[2] === 'list' ||
+            (qk[2] === 'paged' && qk[3] !== 'trash') ||
+            qk[2] === 'calendar' ||
+            qk[2] === 'linked'),
         itemMatches: (item) => item.id === id,
         etagPaths: [`/api/v1/tasks/${id}`],
         extraInvalidatePrefixes: [
@@ -404,8 +433,8 @@ function buildDeleteSpec(userID: string, change: SyncChangeItem): DeleteSpec | n
           ['notes', userID, 'related', id],
         ],
         listPredicate: (qk) =>
-          isDriveListingKey(qk, userID)
-          || (qk[0] === 'notes' && qk[1] === userID && (qk[2] === 'list' || qk[2] === 'folders')),
+          isDriveListingKey(qk, userID) ||
+          (qk[0] === 'notes' && qk[1] === userID && (qk[2] === 'list' || qk[2] === 'folders')),
         itemMatches: (item) => item.id === id,
         etagPaths: [`/api/v1/drive/items/${id}`, `/api/v1/notes/${id}`],
         extraInvalidatePrefixes: [['tags', userID]],
@@ -435,8 +464,8 @@ function buildDeleteSpec(userID: string, change: SyncChangeItem): DeleteSpec | n
         ['drive', 'preview-metadata', userID, id],
       ],
       listPredicate: (qk) =>
-        (qk[0] === 'notes' && qk[1] === userID && qk[2] === 'list')
-        || isDriveListingKey(qk, userID),
+        (qk[0] === 'notes' && qk[1] === userID && qk[2] === 'list') ||
+        isDriveListingKey(qk, userID),
       itemMatches: (item) => item.id === id,
       etagPaths: [`/api/v1/notes/${id}`, `/api/v1/drive/items/${id}`],
       extraInvalidatePrefixes: [
@@ -491,9 +520,9 @@ function buildDeleteSpec(userID: string, change: SyncChangeItem): DeleteSpec | n
         ['mail', userID, 'message-source', id],
       ],
       listPredicate: (qk) =>
-        qk[0] === 'mail'
-        && qk[1] === userID
-        && (qk[2] === 'messages' || (qk[2] === 'views' && qk[3] === 'messages')),
+        qk[0] === 'mail' &&
+        qk[1] === userID &&
+        (qk[2] === 'messages' || (qk[2] === 'views' && qk[3] === 'messages')),
       itemMatches: (item) => item.id === id,
       etagPaths: [`/api/v1/mail/messages/${id}`, `/api/v1/mail/messages/${id}/html`],
       extraInvalidatePrefixes: [
@@ -529,7 +558,12 @@ function buildUpsertTargets(
         return {
           app: 'calendar',
           prefixes: [
-            ...(id ? [['calendar', userID, 'event', id], ['calendar', userID, 'link', id]] : []),
+            ...(id
+              ? [
+                  ['calendar', userID, 'event', id],
+                  ['calendar', userID, 'link', id],
+                ]
+              : []),
             ['calendar', userID, 'occurrences'],
             ['calendar', userID, 'search'],
             ['calendar', userID, 'reminders'],
@@ -550,10 +584,22 @@ function buildUpsertTargets(
         };
       }
       if (rt === 'calendar_trash') {
-        return { app: 'calendar', prefixes: [['calendar', userID, 'trash'], ['calendar', userID, 'search']] };
+        return {
+          app: 'calendar',
+          prefixes: [
+            ['calendar', userID, 'trash'],
+            ['calendar', userID, 'search'],
+          ],
+        };
       }
       if (rt === 'calendar_collection_trash') {
-        return { app: 'calendar', prefixes: [['calendar', userID, 'calendar-trash'], ['calendar', userID, 'trash']] };
+        return {
+          app: 'calendar',
+          prefixes: [
+            ['calendar', userID, 'calendar-trash'],
+            ['calendar', userID, 'trash'],
+          ],
+        };
       }
       if (rt === 'sync_connection') {
         return { app: 'calendar', prefixes: [syncConnectionsKey(userID)] };
@@ -574,7 +620,10 @@ function buildUpsertTargets(
       if (rt === 'column') {
         return {
           app: 'tasks',
-          prefixes: [['tasks', userID, 'columns'], ['tasks', userID, 'counts']],
+          prefixes: [
+            ['tasks', userID, 'columns'],
+            ['tasks', userID, 'counts'],
+          ],
         };
       }
       if (rt === 'task') {
@@ -595,7 +644,13 @@ function buildUpsertTargets(
           staleEtagPaths: id ? [`/api/v1/tasks/${id}`] : undefined,
         };
       }
-      return { app: 'tasks', prefixes: [['tasks', userID], ['tags', userID]] };
+      return {
+        app: 'tasks',
+        prefixes: [
+          ['tasks', userID],
+          ['tags', userID],
+        ],
+      };
 
     case 'drive':
       if (rt === 'storage_usage') return { app: 'drive', prefixes: [] };
@@ -610,7 +665,11 @@ function buildUpsertTargets(
       if (rt === 'storage') {
         return {
           app: 'drive',
-          prefixes: [['capabilities', userID], ['drive', userID], ['notes', userID]],
+          prefixes: [
+            ['capabilities', userID],
+            ['drive', userID],
+            ['notes', userID],
+          ],
         };
       }
       if (rt === 'item') {
@@ -632,7 +691,13 @@ function buildUpsertTargets(
             ['notes', userID, 'tags'],
             ['tags', userID],
           ],
-          staleDetailPrefixes: id ? [['drive', userID, 'item', id], ['notes', userID, 'note', id], ['notes', userID, 'body', id]] : undefined,
+          staleDetailPrefixes: id
+            ? [
+                ['drive', userID, 'item', id],
+                ['notes', userID, 'note', id],
+                ['notes', userID, 'body', id],
+              ]
+            : undefined,
           staleEtagPaths: id ? [`/api/v1/drive/items/${id}`, `/api/v1/notes/${id}`] : undefined,
           driveParentCheck: { resourceID: id, parentID },
           previewVersionResourceID: id || undefined,
@@ -682,7 +747,12 @@ function buildUpsertTargets(
             ['notes', userID, 'property-suggestions'],
             ['tags', userID],
           ],
-          staleDetailPrefixes: id ? [['notes', userID, 'note', id], ['notes', userID, 'body', id]] : undefined,
+          staleDetailPrefixes: id
+            ? [
+                ['notes', userID, 'note', id],
+                ['notes', userID, 'body', id],
+              ]
+            : undefined,
           staleEtagPaths: id ? [`/api/v1/notes/${id}`] : undefined,
           driveParentCheck: { resourceID: id, parentID },
           previewVersionResourceID: id || undefined,
@@ -690,7 +760,10 @@ function buildUpsertTargets(
       }
       return {
         app: 'notes',
-        prefixes: [['notes', userID], ['tags', userID]],
+        prefixes: [
+          ['notes', userID],
+          ['tags', userID],
+        ],
         driveParentCheck: { resourceID: id, parentID },
       };
 
@@ -699,7 +772,12 @@ function buildUpsertTargets(
         return {
           app: 'contacts',
           prefixes: [
-            ...(id ? [['contacts', userID, 'card', id], ['contacts', userID, 'vcard', id]] : []),
+            ...(id
+              ? [
+                  ['contacts', userID, 'card', id],
+                  ['contacts', userID, 'vcard', id],
+                ]
+              : []),
             ['contacts', userID, 'list'],
             ['contacts', userID, 'books'],
             ['contacts', userID, 'groups'],
@@ -732,18 +810,46 @@ function buildUpsertTargets(
           ],
         };
       }
-      if (rt === 'contact_trash') return { app: 'contacts', prefixes: [['contacts', userID, 'trash']] };
+      if (rt === 'contact_trash')
+        return { app: 'contacts', prefixes: [['contacts', userID, 'trash']] };
       if (rt === 'address_book_trash') {
-        return { app: 'contacts', prefixes: [['contacts', userID, 'trash-books'], ['contacts', userID, 'trash']] };
+        return {
+          app: 'contacts',
+          prefixes: [
+            ['contacts', userID, 'trash-books'],
+            ['contacts', userID, 'trash'],
+          ],
+        };
       }
       return { app: 'contacts', prefixes: [['contacts', userID]] };
 
     case 'mail':
       if (rt === 'mail_rule') return { app: 'mail', prefixes: [['mail', userID, 'rules']] };
-      if (rt === 'mail_rule_run') return { app: 'mail', prefixes: [['mail', userID, 'rule-runs'], ['mail', userID, 'rules']] };
-      if (rt === 'mail_unsubscribe') return { app: 'mail', prefixes: [['mail', userID, 'unsubscribes'], ['mail', userID, 'message']] };
+      if (rt === 'mail_rule_run')
+        return {
+          app: 'mail',
+          prefixes: [
+            ['mail', userID, 'rule-runs'],
+            ['mail', userID, 'rules'],
+          ],
+        };
+      if (rt === 'mail_unsubscribe')
+        return {
+          app: 'mail',
+          prefixes: [
+            ['mail', userID, 'unsubscribes'],
+            ['mail', userID, 'message'],
+          ],
+        };
       if (rt === 'mail_follow_up') {
-        return { app: 'mail', prefixes: [['mail', userID, 'follow-ups'], ['mail', userID, 'conversation'], ['mail', userID, 'message']] };
+        return {
+          app: 'mail',
+          prefixes: [
+            ['mail', userID, 'follow-ups'],
+            ['mail', userID, 'conversation'],
+            ['mail', userID, 'message'],
+          ],
+        };
       }
       if (rt === 'mail_view') {
         return {
@@ -751,8 +857,14 @@ function buildUpsertTargets(
           prefixes: [
             ['mail', userID, 'views', 'list'],
             ...(id
-              ? [['mail', userID, 'views', 'messages', id], ['mail', userID, 'views', 'conversations', id]]
-              : [['mail', userID, 'views', 'messages'], ['mail', userID, 'views', 'conversations']]),
+              ? [
+                  ['mail', userID, 'views', 'messages', id],
+                  ['mail', userID, 'views', 'conversations', id],
+                ]
+              : [
+                  ['mail', userID, 'views', 'messages'],
+                  ['mail', userID, 'views', 'conversations'],
+                ]),
             ['mail', userID, 'conversation'],
             ['mail', userID, 'message'],
           ],
@@ -781,22 +893,42 @@ function buildUpsertTargets(
                   ['mail', userID, 'message-source', id],
                 ]
               : []),
-            ...(parentID ? [['mail', userID, 'conversation', parentID]] : [['mail', userID, 'conversation']]),
+            ...(parentID
+              ? [['mail', userID, 'conversation', parentID]]
+              : [['mail', userID, 'conversation']]),
             ['mail', userID, 'messages'],
             ['mail', userID, 'conversations'],
             ['mail', userID, 'views'],
             ['mail', userID, 'folders'],
             ['mail', userID, 'search'],
           ],
-          staleDetailPrefixes: id ? [['mail', userID, 'message', id], ['mail', userID, 'message-html', id]] : undefined,
-          staleEtagPaths: id ? [`/api/v1/mail/messages/${id}`, `/api/v1/mail/messages/${id}/html`] : undefined,
+          staleDetailPrefixes: id
+            ? [
+                ['mail', userID, 'message', id],
+                ['mail', userID, 'message-html', id],
+              ]
+            : undefined,
+          staleEtagPaths: id
+            ? [`/api/v1/mail/messages/${id}`, `/api/v1/mail/messages/${id}/html`]
+            : undefined,
         };
       }
-      if (rt === 'mail_account') return { app: 'mail', prefixes: [['mail', userID, 'accounts'], ['mail', userID, 'folders']] };
+      if (rt === 'mail_account')
+        return {
+          app: 'mail',
+          prefixes: [
+            ['mail', userID, 'accounts'],
+            ['mail', userID, 'folders'],
+          ],
+        };
       if (rt === 'mail_folder') {
         return {
           app: 'mail',
-          prefixes: [['mail', userID, 'folders'], ['mail', userID, 'messages'], ['mail', userID, 'conversations']],
+          prefixes: [
+            ['mail', userID, 'folders'],
+            ['mail', userID, 'messages'],
+            ['mail', userID, 'conversations'],
+          ],
         };
       }
       if (rt === 'mail_draft') {
@@ -805,7 +937,9 @@ function buildUpsertTargets(
           prefixes: [
             ['mail', userID, 'drafts-view'],
             ...(id ? [['mail', 'drafts', id]] : []),
-            ...(parentID ? [['mail', userID, 'conversation', parentID]] : [['mail', userID, 'conversation']]),
+            ...(parentID
+              ? [['mail', userID, 'conversation', parentID]]
+              : [['mail', userID, 'conversation']]),
             ['mail', userID, 'conversations'],
             ['mail', userID, 'messages'],
             ['mail', userID, 'message'],
@@ -816,7 +950,8 @@ function buildUpsertTargets(
         };
       }
       if (rt === 'mail_outbox') return { app: 'mail', prefixes: [['mail', userID, 'outbox']] };
-      if (rt === 'mail_identity') return { app: 'mail', prefixes: [mailIdentitiesKey(userID), ['mail', userID, 'accounts']] };
+      if (rt === 'mail_identity')
+        return { app: 'mail', prefixes: [mailIdentitiesKey(userID), ['mail', userID, 'accounts']] };
       return { app: 'mail', prefixes: [['mail', userID]] };
 
     case 'notifications':
@@ -843,7 +978,10 @@ function buildUpsertTargets(
       if (rt === 'push_device') {
         return {
           app: 'shared',
-          prefixes: [['notifications', 'web-push', 'devices', userID], ['notifications', 'web-push', 'subscriptions', userID]],
+          prefixes: [
+            ['notifications', 'web-push', 'devices', userID],
+            ['notifications', 'web-push', 'subscriptions', userID],
+          ],
         };
       }
       return { app: 'shared', prefixes: [], settingsUserScoped: true };
@@ -905,10 +1043,11 @@ export function applySurgicalChangesBatch(
   },
 ): Promise<SurgicalPatchResult> {
   const prev = surgicalBatchQueues.get(ctx.queryClient) ?? Promise.resolve();
-  const next = prev
-    .catch(() => {})
-    .then(() => runSurgicalChangesBatch(changes, ctx, options));
-  const tail = next.then(() => undefined, () => undefined);
+  const next = prev.catch(() => {}).then(() => runSurgicalChangesBatch(changes, ctx, options));
+  const tail = next.then(
+    () => undefined,
+    () => undefined,
+  );
   surgicalBatchQueues.set(ctx.queryClient, tail);
   return next;
 }
@@ -939,7 +1078,9 @@ async function runSurgicalChangesBatch(
   const contactVIPResourceTypes = new Set<string>();
   const noteAttachmentExcludeIDs = new Set<string>();
 
-  const canWriteStore = Boolean(isLeader && store && store.userID === userID && !store.isDisabled());
+  const canWriteStore = Boolean(
+    isLeader && store && store.userID === userID && !store.isDisabled(),
+  );
   const expectedGen = canWriteStore ? store!.getGeneration() : undefined;
 
   let maxSeq = options?.syncSeq;
@@ -1006,7 +1147,13 @@ async function runSurgicalChangesBatch(
         refreshEventDeletedNotices = true;
       }
     } else if (pillar === 'mail') {
-      if (rt !== 'mail_rule' && rt !== 'mail_rule_run' && rt !== 'mail_unsubscribe' && rt !== 'mail_view' && rt !== 'mail_vip') {
+      if (
+        rt !== 'mail_rule' &&
+        rt !== 'mail_rule_run' &&
+        rt !== 'mail_unsubscribe' &&
+        rt !== 'mail_view' &&
+        rt !== 'mail_vip'
+      ) {
         osSweepPillars.add('mail');
       }
     } else if (pillar === 'drive') {
@@ -1038,8 +1185,10 @@ async function runSurgicalChangesBatch(
         // Never advance a list query's `seq` on an in-place delete so earlier/concurrent
         // upserts in the same list are never mistakenly skipped as already up to date.
         const appsToScan: CacheApp[] =
-          spec.app === 'drive' ? ['drive', 'notes']
-            : spec.app === 'notes' ? ['notes', 'drive']
+          spec.app === 'drive'
+            ? ['drive', 'notes']
+            : spec.app === 'notes'
+              ? ['notes', 'drive']
               : [spec.app];
         const preloadedSnapsByHash = new Map<string, QuerySnapshot>();
         if (canWriteStore) {
@@ -1083,16 +1232,21 @@ async function runSurgicalChangesBatch(
             const wasInvalidated = query.state.isInvalidated;
             queryClient.setQueryData(query.queryKey, next, { updatedAt: stamp });
             if (wasInvalidated) {
-              void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true, refetchType: 'none' });
+              void queryClient.invalidateQueries({
+                queryKey: query.queryKey,
+                exact: true,
+                refetchType: 'none',
+              });
             }
             if (canWriteStore) {
               const cls = classifyQuerySnapshot(query.queryKey, userID, next);
               if (cls) {
                 patchedHashSet.add(query.queryHash);
                 const existingObs = getQuerySeq(queryClient, query.queryHash);
-                const preservedSeq = existingObs !== undefined
-                  ? existingObs.toString(10)
-                  : preloadedSnapsByHash.get(query.queryHash)?.seq;
+                const preservedSeq =
+                  existingObs !== undefined
+                    ? existingObs.toString(10)
+                    : preloadedSnapsByHash.get(query.queryHash)?.seq;
                 const updatedSnap: QuerySnapshot = {
                   queryHash: query.queryHash,
                   queryKey: query.queryKey,
@@ -1210,10 +1364,12 @@ async function runSurgicalChangesBatch(
     }
     if (targets.previewVersionResourceID) {
       const prev = previewVersionChecks.get(targets.previewVersionResourceID);
-      if (prev === undefined || seq > prev) previewVersionChecks.set(targets.previewVersionResourceID, seq);
+      if (prev === undefined || seq > prev)
+        previewVersionChecks.set(targets.previewVersionResourceID, seq);
     }
     if (targets.settingsUserScoped) {
-      if (settingsUserScopedSeq === undefined || seq > settingsUserScopedSeq) settingsUserScopedSeq = seq;
+      if (settingsUserScopedSeq === undefined || seq > settingsUserScopedSeq)
+        settingsUserScopedSeq = seq;
     }
 
     // Clear stale detail snapshots & detail ETags in IndexedDB so cold hydration never paints pre-edit detail.
@@ -1231,24 +1387,27 @@ async function runSurgicalChangesBatch(
       for (const etagPath of targets.staleEtagPaths ?? []) {
         void store!.deleteETag(etagPath, expectedGen);
       }
-      const prefixesToClear = [
-        ...targets.prefixes,
-        ...(targets.staleDetailPrefixes ?? []),
-      ];
-      if ((prefixesToClear.length > 0 || targets.driveParentCheck || targets.settingsUserScoped) && targets.app) {
+      const prefixesToClear = [...targets.prefixes, ...(targets.staleDetailPrefixes ?? [])];
+      if (
+        (prefixesToClear.length > 0 || targets.driveParentCheck || targets.settingsUserScoped) &&
+        targets.app
+      ) {
         const appsToScan: CacheApp[] =
-          targets.app === 'drive' ? ['drive', 'notes']
-            : targets.app === 'notes' ? ['notes', 'drive']
+          targets.app === 'drive'
+            ? ['drive', 'notes']
+            : targets.app === 'notes'
+              ? ['notes', 'drive']
               : [targets.app];
         for (const scanApp of appsToScan) {
           const snaps = await loadAppSnapshots(scanApp);
           for (let i = snaps.length - 1; i >= 0; i -= 1) {
             const snap = snaps[i]!;
             if (isSnapshotAtOrAfterSeq(snap.seq, seq)) continue;
-            const matchesPrefix = prefixesToClear.length > 0 && matchesAnyPrefix(snap.queryKey, prefixesToClear);
+            const matchesPrefix =
+              prefixesToClear.length > 0 && matchesAnyPrefix(snap.queryKey, prefixesToClear);
             const matchesDriveParent = Boolean(
-              targets.driveParentCheck
-              && driveListingMatchesParentOrItem(
+              targets.driveParentCheck &&
+              driveListingMatchesParentOrItem(
                 snap.queryKey,
                 snap.data,
                 userID,
@@ -1257,9 +1416,9 @@ async function runSurgicalChangesBatch(
               ),
             );
             const matchesSettings = Boolean(
-              targets.settingsUserScoped
-              && snap.queryKey[0] === 'settings'
-              && (snap.queryKey[1] === userID || snap.queryKey[2] === userID),
+              targets.settingsUserScoped &&
+              snap.queryKey[0] === 'settings' &&
+              (snap.queryKey[1] === userID || snap.queryKey[2] === userID),
             );
             if (matchesPrefix || matchesDriveParent || matchesSettings) {
               snaps.splice(i, 1);
@@ -1272,14 +1431,18 @@ async function runSurgicalChangesBatch(
   }
 
   // Apply collected surgical invalidations in TanStack Query, respecting per-query seq monotonicity.
-  const invalidateIfBehind = (queryKey: readonly unknown[], seq: bigint, extraPredicate?: (q: Query) => boolean) => {
+  const invalidateIfBehind = (
+    queryKey: readonly unknown[],
+    seq: bigint,
+    extraPredicate?: (q: Query) => boolean,
+  ) => {
     const h = hashKey(queryKey);
     invalidatedKeyMap.set(h, queryKey);
     void queryClient.invalidateQueries({
       queryKey,
       predicate: (query) =>
-        !isQueryAtOrAfterSeq(queryClient, query.queryHash, seq)
-        && (extraPredicate ? extraPredicate(query) : true),
+        !isQueryAtOrAfterSeq(queryClient, query.queryHash, seq) &&
+        (extraPredicate ? extraPredicate(query) : true),
     });
   };
 
@@ -1293,7 +1456,15 @@ async function runSurgicalChangesBatch(
     for (const query of queryClient.getQueryCache().findAll({ queryKey: ['drive', userID] })) {
       for (const check of driveParentChecks) {
         if (isQueryAtOrAfterSeq(queryClient, query.queryHash, check.seq)) continue;
-        if (driveListingMatchesParentOrItem(query.queryKey, query.state.data, userID, check.resourceID, check.parentID)) {
+        if (
+          driveListingMatchesParentOrItem(
+            query.queryKey,
+            query.state.data,
+            userID,
+            check.resourceID,
+            check.parentID,
+          )
+        ) {
           matchedDriveHashes.add(query.queryHash);
           invalidatedKeyMap.set(query.queryHash, query.queryKey);
           break;
@@ -1330,8 +1501,8 @@ async function runSurgicalChangesBatch(
     void queryClient.invalidateQueries({
       queryKey: ['settings'],
       predicate: (query) =>
-        (query.queryKey[1] === userID || query.queryKey[2] === userID)
-        && !isQueryAtOrAfterSeq(queryClient, query.queryHash, seq),
+        (query.queryKey[1] === userID || query.queryKey[2] === userID) &&
+        !isQueryAtOrAfterSeq(queryClient, query.queryHash, seq),
     });
   }
 
@@ -1347,21 +1518,20 @@ async function runSurgicalChangesBatch(
   const removedQueryKeys = [...removedKeyMap.values()];
   const invalidatedQueryKeys = [...invalidatedKeyMap.values()];
   const recordKeys = [...recordKeySet];
-  const serializedChanges = options?.broadcastChanges && changes.length > 0
-    ? serializeChangesForBroadcast(changes)
-    : undefined;
+  const serializedChanges =
+    options?.broadcastChanges && changes.length > 0
+      ? serializeChangesForBroadcast(changes)
+      : undefined;
 
   if (
-    options?.broadcast
-    && isLeader
-    && broadcastCachePatch
-    && (
-      patchedQueryHashes.length > 0
-      || removedQueryKeys.length > 0
-      || invalidatedQueryKeys.length > 0
-      || recordKeys.length > 0
-      || (serializedChanges && serializedChanges.length > 0)
-    )
+    options?.broadcast &&
+    isLeader &&
+    broadcastCachePatch &&
+    (patchedQueryHashes.length > 0 ||
+      removedQueryKeys.length > 0 ||
+      invalidatedQueryKeys.length > 0 ||
+      recordKeys.length > 0 ||
+      (serializedChanges && serializedChanges.length > 0))
   ) {
     const singleApp = touchedApps.size === 1 ? [...touchedApps][0] : undefined;
     broadcastCachePatch({
@@ -1520,7 +1690,10 @@ export interface RebuildWorkspaceCacheOptions {
   readonly isLeader: boolean;
   readonly latestSeq?: bigint;
   readonly refreshAll: () => void;
-  readonly notifyNoteRefresh: (signal: { readonly itemID?: string; readonly reconnect: boolean }) => void;
+  readonly notifyNoteRefresh: (signal: {
+    readonly itemID?: string;
+    readonly reconnect: boolean;
+  }) => void;
   readonly broadcastCachePatch?: (patch: CachePatchNotice) => void;
 }
 
@@ -1532,10 +1705,15 @@ export interface RebuildWorkspaceCacheOptions {
  * broadcasts `kind: 'rebuild'` to follower tabs.
  */
 export async function rebuildWorkspaceCache(options: RebuildWorkspaceCacheOptions): Promise<void> {
-  const { userID, store, isLeader, latestSeq, refreshAll, notifyNoteRefresh, broadcastCachePatch } = options;
+  const { userID, store, isLeader, latestSeq, refreshAll, notifyNoteRefresh, broadcastCachePatch } =
+    options;
 
   if (isLeader && store && store.userID === userID && !store.isDisabled()) {
-    const nextGen = await store.wipe({ deleteDatabase: false, terminal: false, disableCache: false });
+    const nextGen = await store.wipe({
+      deleteDatabase: false,
+      terminal: false,
+      disableCache: false,
+    });
     if (latestSeq !== undefined) {
       await store.setSyncSeq(latestSeq, nextGen);
     }
@@ -1567,7 +1745,10 @@ export interface LivePillarDispatchContext {
   readonly queueEventDeletedNoticesIfFlagged: () => void;
   readonly queuePreferencesRefresh: () => void;
   readonly invalidateStorageUsage: () => void;
-  readonly notifyNoteRefresh: (signal: { readonly itemID?: string; readonly reconnect: boolean }) => void;
+  readonly notifyNoteRefresh: (signal: {
+    readonly itemID?: string;
+    readonly reconnect: boolean;
+  }) => void;
   readonly broadcastCachePatch?: (patch: CachePatchNotice) => void;
 }
 
@@ -1621,15 +1802,18 @@ export function dispatchLivePillarEvent(
   if (!pillar) return;
   const { userID, queryClient, store, isLeader } = ctx;
   const rt = typeof payload.resource_type === 'string' ? payload.resource_type : undefined;
-  const resID = typeof payload.resource_id === 'string' && payload.resource_id ? payload.resource_id : undefined;
+  const resID =
+    typeof payload.resource_id === 'string' && payload.resource_id
+      ? payload.resource_id
+      : undefined;
   const parentID = typeof payload.parent_id === 'string' ? payload.parent_id : undefined;
 
   const invalidateScoped = (queryKey: readonly unknown[], extra?: (query: Query) => boolean) => {
     void queryClient.invalidateQueries({
       queryKey,
       predicate: (query) =>
-        !isQueryAtOrAfterSeq(queryClient, query.queryHash, eventSeq)
-        && (extra ? extra(query) : true),
+        !isQueryAtOrAfterSeq(queryClient, query.queryHash, eventSeq) &&
+        (extra ? extra(query) : true),
     });
   };
 
@@ -1666,7 +1850,8 @@ export function dispatchLivePillarEvent(
       ...(parentID ? { parent_id: parentID } : {}),
       op: 'delete',
     };
-    const activeStore = isLeader && store && store.userID === userID && !store.isDisabled() ? store : null;
+    const activeStore =
+      isLeader && store && store.userID === userID && !store.isDisabled() ? store : null;
     void applySurgicalChangesBatch(
       [change],
       {
@@ -1727,7 +1912,11 @@ export function dispatchLivePillarEvent(
         if (rt === 'mail_draft') {
           invalidateScoped(['mail', userID, 'drafts-view']);
           if (resID) invalidateScoped(['mail', 'drafts', resID]);
-          invalidateScoped(parentID ? ['mail', userID, 'conversation', parentID] : ['mail', userID, 'conversation']);
+          invalidateScoped(
+            parentID
+              ? ['mail', userID, 'conversation', parentID]
+              : ['mail', userID, 'conversation'],
+          );
           invalidateScoped(['mail', userID, 'conversations']);
           invalidateScoped(['mail', userID, 'messages']);
           invalidateScoped(['mail', userID, 'message']);
@@ -1749,16 +1938,26 @@ export function dispatchLivePillarEvent(
           ctx.queueMailRefresh((q) => {
             if (isQueryAtOrAfterSeq(queryClient, q.queryHash, eventSeq)) return false;
             const k2 = q.queryKey[2];
-            if (k2 === 'message' || k2 === 'message-html' || k2 === 'message-source') return q.queryKey[3] === resID;
+            if (k2 === 'message' || k2 === 'message-html' || k2 === 'message-source')
+              return q.queryKey[3] === resID;
             if (k2 === 'conversation') return !parentID || q.queryKey[3] === parentID;
-            return k2 === 'messages' || k2 === 'conversations' || k2 === 'views' || k2 === 'folders' || k2 === 'search' || k2 === 'list';
+            return (
+              k2 === 'messages' ||
+              k2 === 'conversations' ||
+              k2 === 'views' ||
+              k2 === 'folders' ||
+              k2 === 'search' ||
+              k2 === 'list'
+            );
           });
           requestOSSweep(userID, ['mail']);
           break;
         }
       }
       ctx.queueMailRefresh(
-        eventSeq !== undefined ? (q) => !isQueryAtOrAfterSeq(queryClient, q.queryHash, eventSeq) : undefined,
+        eventSeq !== undefined
+          ? (q) => !isQueryAtOrAfterSeq(queryClient, q.queryHash, eventSeq)
+          : undefined,
       );
       requestOSSweep(userID, ['mail']);
       break;
@@ -1832,7 +2031,9 @@ export function dispatchLivePillarEvent(
         if (rt === 'address_book') {
           invalidateScoped(['contacts', userID, 'books']);
           invalidateScoped(['contacts', userID, 'dav-setup-books']);
-          invalidateScoped(resID ? ['contacts', userID, 'list', resID] : ['contacts', userID, 'list']);
+          invalidateScoped(
+            resID ? ['contacts', userID, 'list', resID] : ['contacts', userID, 'list'],
+          );
           invalidateMailVIPQueriesOnContactChange(queryClient, userID, rt);
           ctx.queueBirthdayRefresh();
           ctx.queueEventDeletedNoticesRefresh();
@@ -1907,13 +2108,18 @@ export function dispatchLivePillarEvent(
           }
           invalidateScoped(['tags', userID]);
           ctx.invalidateStorageUsage();
-          invalidateScoped(['note-attachments', userID], ({ queryKey }) => queryKey[2] !== payload.resource_id);
+          invalidateScoped(
+            ['note-attachments', userID],
+            ({ queryKey }) => queryKey[2] !== payload.resource_id,
+          );
           if (resID) ctx.notifyNoteRefresh({ itemID: resID, reconnect: false });
           break;
         }
       }
       ctx.queueDriveRefresh(
-        eventSeq !== undefined ? (q) => !isQueryAtOrAfterSeq(queryClient, q.queryHash, eventSeq) : undefined,
+        eventSeq !== undefined
+          ? (q) => !isQueryAtOrAfterSeq(queryClient, q.queryHash, eventSeq)
+          : undefined,
       );
       invalidatePreviewFor(resID);
       invalidateScoped(['notes', userID, 'list']);
@@ -1922,7 +2128,10 @@ export function dispatchLivePillarEvent(
       invalidateScoped(['tags', userID]);
       if (eventName === 'item.changed') {
         ctx.invalidateStorageUsage();
-        invalidateScoped(['note-attachments', userID], ({ queryKey }) => queryKey[2] !== payload.resource_id);
+        invalidateScoped(
+          ['note-attachments', userID],
+          ({ queryKey }) => queryKey[2] !== payload.resource_id,
+        );
       }
       break;
 
@@ -1979,7 +2188,9 @@ export function dispatchLivePillarEvent(
         break;
       }
       ctx.queueTasksRefresh(
-        eventSeq !== undefined ? (q) => !isQueryAtOrAfterSeq(queryClient, q.queryHash, eventSeq) : undefined,
+        eventSeq !== undefined
+          ? (q) => !isQueryAtOrAfterSeq(queryClient, q.queryHash, eventSeq)
+          : undefined,
       );
       ctx.queueEventDeletedNoticesIfFlagged();
       invalidateScoped(['tags', userID]);
@@ -1998,7 +2209,10 @@ export function dispatchLivePillarEvent(
         invalidateScoped(pushSubscriptionsQueryKey(userID));
         break;
       }
-      invalidateScoped(['settings'], ({ queryKey }) => queryKey[1] === userID || queryKey[2] === userID);
+      invalidateScoped(
+        ['settings'],
+        ({ queryKey }) => queryKey[1] === userID || queryKey[2] === userID,
+      );
       break;
 
     case 'shares':
@@ -2018,7 +2232,10 @@ export function dispatchLivePillarEvent(
     const shouldAdvanceSeq = eventSeq !== undefined && !ctx.suppressSyncSeqAdvance;
     const enqueueStoreUpdate = (work: () => Promise<void>) => {
       const prev = surgicalBatchQueues.get(queryClient) ?? Promise.resolve();
-      const tail = prev.catch(() => {}).then(work).catch(() => {});
+      const tail = prev
+        .catch(() => {})
+        .then(work)
+        .catch(() => {});
       surgicalBatchQueues.set(queryClient, tail);
     };
     if (eventName === 'item.changed' && rt) {
@@ -2035,24 +2252,24 @@ export function dispatchLivePillarEvent(
         for (const etagPath of targets.staleEtagPaths ?? []) {
           void store.deleteETag(etagPath, gen);
         }
-        const prefixesToClear = [
-          ...targets.prefixes,
-          ...(targets.staleDetailPrefixes ?? []),
-        ];
+        const prefixesToClear = [...targets.prefixes, ...(targets.staleDetailPrefixes ?? [])];
         if ((prefixesToClear.length > 0 || targets.driveParentCheck) && targets.app) {
           const appsToScan: CacheApp[] =
-            targets.app === 'drive' ? ['drive', 'notes']
-              : targets.app === 'notes' ? ['notes', 'drive']
+            targets.app === 'drive'
+              ? ['drive', 'notes']
+              : targets.app === 'notes'
+                ? ['notes', 'drive']
                 : [targets.app];
           for (const scanApp of appsToScan) {
             const snaps = await store.listSnapshots(scanApp).catch(() => []);
             if (store.isDisabled() || store.getGeneration() !== gen) return;
             for (const snap of snaps) {
               if (isSnapshotAtOrAfterSeq(snap.seq, eventSeq)) continue;
-              const matchesPrefix = prefixesToClear.length > 0 && matchesAnyPrefix(snap.queryKey, prefixesToClear);
+              const matchesPrefix =
+                prefixesToClear.length > 0 && matchesAnyPrefix(snap.queryKey, prefixesToClear);
               const matchesDriveParent = Boolean(
-                targets.driveParentCheck
-                && driveListingMatchesParentOrItem(
+                targets.driveParentCheck &&
+                driveListingMatchesParentOrItem(
                   snap.queryKey,
                   snap.data,
                   userID,
@@ -2135,10 +2352,19 @@ export async function applyFollowerPatchNotice(options: {
     });
   }
 
-  if (!hasResourceChanges && patch.queryHashes && patch.queryHashes.length > 0 && store && store.userID === userID && !store.isDisabled()) {
+  if (
+    !hasResourceChanges &&
+    patch.queryHashes &&
+    patch.queryHashes.length > 0 &&
+    store &&
+    store.userID === userID &&
+    !store.isDisabled()
+  ) {
     const startGen = store.getGeneration();
     const snapshots = await Promise.all(
-      patch.queryHashes.map((h) => store.getSnapshot(h, { bypassRam: true }).catch(() => undefined)),
+      patch.queryHashes.map((h) =>
+        store.getSnapshot(h, { bypassRam: true }).catch(() => undefined),
+      ),
     );
     if (isActive() && !store.isDisabled() && store.getGeneration() === startGen) {
       withoutQueryPersistence(queryClient, () => {
@@ -2151,9 +2377,9 @@ export async function applyFollowerPatchNotice(options: {
           }
           const existingState = queryClient.getQueryState(snap.queryKey);
           if (
-            existingState
-            && existingState.dataUpdatedAt > snap.dataUpdatedAt
-            && (incomingSeq === undefined || existingSeq === undefined || incomingSeq <= existingSeq)
+            existingState &&
+            existingState.dataUpdatedAt > snap.dataUpdatedAt &&
+            (incomingSeq === undefined || existingSeq === undefined || incomingSeq <= existingSeq)
           ) {
             continue;
           }
@@ -2166,7 +2392,12 @@ export async function applyFollowerPatchNotice(options: {
     }
   }
 
-  if (isActive() && !hasResourceChanges && (patch.kind === 'invalidate' || patch.kind === 'delta') && patch.queryKeys) {
+  if (
+    isActive() &&
+    !hasResourceChanges &&
+    (patch.kind === 'invalidate' || patch.kind === 'delta') &&
+    patch.queryKeys
+  ) {
     withoutQueryPersistence(queryClient, () => {
       for (const queryKey of patch.queryKeys!) {
         void queryClient.invalidateQueries({
@@ -2177,4 +2408,3 @@ export async function applyFollowerPatchNotice(options: {
     });
   }
 }
-

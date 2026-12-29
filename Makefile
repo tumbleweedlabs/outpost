@@ -557,6 +557,7 @@ ci-contract-web-typecheck:
 	npm --prefix web run typecheck
 
 ci-contract-web-lint:
+	npm --prefix web exec -- oxfmt --check web packages drive/tray
 	npm --prefix web exec -- oxlint --type-aware --deny-warnings web packages drive/tray
 
 ci-contract-web-test:

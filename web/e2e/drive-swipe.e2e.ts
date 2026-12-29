@@ -1,6 +1,16 @@
 import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { admin, expect, expectOpaqueBackground, post, searchIn, setPreferences, test, touchSwipe, waitForBox } from './instance';
+import {
+  admin,
+  expect,
+  expectOpaqueBackground,
+  post,
+  searchIn,
+  setPreferences,
+  test,
+  touchSwipe,
+  waitForBox,
+} from './instance';
 import { expectAppearanceInPage, setAppearanceInPage } from './surface-helpers';
 import type { components } from '../src/api/schema';
 
@@ -43,7 +53,10 @@ test.describe('Drive phone upright (390x844)', () => {
       await writeFile(fillerPath, `report ${i}`);
       await utimes(fillerPath, older, older);
     }
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     // Locate Files -> Reports -> Shared Brief.txt and create an active Share Link on it.
@@ -53,13 +66,19 @@ test.describe('Drive phone upright (390x844)', () => {
     const reportsFolder = filesChildren.find((item) => item.name === 'Reports')!;
     const reportItems = await listDriveItems(context, origin, reportsFolder.id);
     const sharedFile = reportItems.find((item) => item.name === 'Shared Brief.txt')!;
-    await post<components['schemas']['ShareLink']>(context, origin, '/shares', { item_id: sharedFile.id });
+    await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
+      item_id: sharedFile.id,
+    });
 
     // 1. Root folder: verify protected Notes/ folder is swipe-free & HTML5 draggable is off in Phone look.
     await page.goto('/drive');
     const rootTable = page.getByRole('table', { name: 'All files list' });
-    const notesRow = rootTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Notes', exact: true }) });
-    const filesRow = rootTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Files', exact: true }) });
+    const notesRow = rootTable
+      .getByRole('row')
+      .filter({ has: page.getByRole('link', { name: 'Notes', exact: true }) });
+    const filesRow = rootTable
+      .getByRole('row')
+      .filter({ has: page.getByRole('link', { name: 'Files', exact: true }) });
     await expect(notesRow).toBeVisible();
     await expect(notesRow).toHaveAttribute('data-swipe-enabled', 'false');
     await expect(notesRow).toHaveAttribute('draggable', 'false');
@@ -96,7 +115,9 @@ test.describe('Drive phone upright (390x844)', () => {
     // 3. Single-open-row coordination & tapping open foreground closes without opening preview.
     await touchSwipe(page, summaryRow, { startX: 310, dx: -100 });
     await expect(summaryRow).toHaveAttribute('data-swipe-open', 'left');
-    await expect(summaryRow.getByRole('button', { name: 'Move Summary.txt to Trash' })).toBeVisible();
+    await expect(
+      summaryRow.getByRole('button', { name: 'Move Summary.txt to Trash' }),
+    ).toBeVisible();
 
     const summaryBox = await waitForBox(summaryRow);
     await page.touchscreen.tap(summaryBox.x + 40, summaryBox.y + summaryBox.height / 2);
@@ -128,7 +149,9 @@ test.describe('Drive phone upright (390x844)', () => {
 
     await page.goto('/drive?view=recent');
     const recentTable = page.getByRole('table', { name: 'Recent list' });
-    const recentSummary = recentTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Summary.txt', exact: true }) });
+    const recentSummary = recentTable
+      .getByRole('row')
+      .filter({ has: page.getByRole('link', { name: 'Summary.txt', exact: true }) });
     await expect(recentSummary).toBeVisible();
     await touchSwipe(page, recentSummary, { startX: 80, dx: 110 });
     await expect(recentSummary).toHaveAttribute('data-swipe-open', 'right');
@@ -136,7 +159,9 @@ test.describe('Drive phone upright (390x844)', () => {
 
     await page.goto('/drive?view=starred');
     const starredTable = page.getByRole('table', { name: 'Starred list' });
-    const starredSummary = starredTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Summary.txt', exact: true }) });
+    const starredSummary = starredTable
+      .getByRole('row')
+      .filter({ has: page.getByRole('link', { name: 'Summary.txt', exact: true }) });
     await expect(starredSummary).toBeVisible();
     // Full right-swipe Unstar removes the item from Starred view.
     await touchSwipe(page, starredSummary, { startX: 70, dx: 280 });
@@ -161,19 +186,25 @@ test.describe('Drive phone upright (390x844)', () => {
     await warning.getByRole('button', { name: 'Move to Trash' }).click();
     await expect(warning).toBeHidden();
     await expect(sharedRow).toHaveCount(0);
-    await expect(page.getByTestId('toast').filter({ hasText: 'Shared Brief.txt' })).toContainText('Trash');
+    await expect(page.getByTestId('toast').filter({ hasText: 'Shared Brief.txt' })).toContainText(
+      'Trash',
+    );
 
     // 6. Left-swipe Trash on a normal file + 8s Undo restores it!
     await touchSwipe(page, quarterlyRow, { startX: 330, dx: -290 });
     await expect(quarterlyRow).toHaveCount(0);
-    const trashToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Quarterly Notes.txt' });
+    const trashToast = page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Quarterly Notes.txt' });
     await expect(trashToast).toBeVisible();
     await trashToast.getByRole('button', { name: 'Undo' }).click();
     await expect(quarterlyRow).toBeVisible();
 
     // 7. Drive Search supports touch swipes (Star & Trash + Undo).
     await searchIn(page, 'drive', 'Quarterly Notes');
-    const searchRow = page.locator('.drive-search-table tbody tr').filter({ hasText: 'Quarterly Notes.txt' });
+    const searchRow = page
+      .locator('.drive-search-table tbody tr')
+      .filter({ hasText: 'Quarterly Notes.txt' });
     await expect(searchRow).toBeVisible();
     await touchSwipe(page, searchRow, { startX: 80, dx: 110 });
     await expect(searchRow).toHaveAttribute('data-swipe-open', 'right');
@@ -183,7 +214,9 @@ test.describe('Drive phone upright (390x844)', () => {
 
     await touchSwipe(page, searchRow, { startX: 330, dx: -290 });
     await expect(searchRow).toHaveCount(0);
-    const searchTrashToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Quarterly Notes.txt' });
+    const searchTrashToast = page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Quarterly Notes.txt' });
     await expect(searchTrashToast).toBeVisible();
     await searchTrashToast.getByRole('button', { name: 'Undo' }).click();
     await expect(searchRow).toBeVisible();
@@ -206,7 +239,10 @@ test.describe('Drive phone upright (390x844)', () => {
 
     // 9. Drive Grid and Drive Trash remain swipe-free.
     await page.getByRole('button', { name: 'Folder options' }).click();
-    await page.getByRole('group', { name: 'This folder' }).getByRole('menuitemradio', { name: 'Grid' }).click();
+    await page
+      .getByRole('group', { name: 'This folder' })
+      .getByRole('menuitemradio', { name: 'Grid' })
+      .click();
     await expect(page.locator('.drive-grid')).toBeVisible();
     await expect(page.locator('.drive-grid .swipeable-row')).toHaveCount(0);
 
@@ -219,23 +255,39 @@ test.describe('Drive phone upright (390x844)', () => {
 test.describe('Drive phone sideways (844x390)', () => {
   test.use({ viewport: { width: 844, height: 390 }, hasTouch: true });
 
-  test('supports Drive List swipes in landscape Phone look with draggable disabled', async ({ page, context, origin }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+  test('supports Drive List swipes in landscape Phone look with draggable disabled', async ({
+    page,
+    context,
+    origin,
+  }) => {
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     const rootItems = await listDriveItems(context, origin);
     const filesFolder = rootItems.find((item) => item.name === 'Files')!;
-    const reportsFolder = (await listDriveItems(context, origin, filesFolder.id)).find((item) => item.name === 'Reports')!;
+    const reportsFolder = (await listDriveItems(context, origin, filesFolder.id)).find(
+      (item) => item.name === 'Reports',
+    )!;
 
     await page.goto(`/drive?folder=${encodeURIComponent(reportsFolder.id)}`);
-    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.surface)).toBe('phone');
-    const summaryRow = page.getByRole('table', { name: 'Reports list' }).getByRole('row').filter({
-      has: page.getByRole('link', { name: 'Summary.txt', exact: true }),
-    });
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.surface))
+      .toBe('phone');
+    const summaryRow = page
+      .getByRole('table', { name: 'Reports list' })
+      .getByRole('row')
+      .filter({
+        has: page.getByRole('link', { name: 'Summary.txt', exact: true }),
+      });
     await expect(summaryRow).toBeVisible();
     await expect(summaryRow).toHaveAttribute('draggable', 'false');
 
     await touchSwipe(page, summaryRow, { startX: 600, dx: -520 });
     await expect(summaryRow).toHaveCount(0);
-    await expect(page.getByTestId('toast').filter({ hasText: 'Summary.txt' })).toContainText('Trash');
+    await expect(page.getByTestId('toast').filter({ hasText: 'Summary.txt' })).toContainText(
+      'Trash',
+    );
   });
 });
 
@@ -247,16 +299,25 @@ test.describe('Drive touch tablet (1024x768) across Surface styles and themes', 
     context,
     origin,
   }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     const rootItems = await listDriveItems(context, origin);
     const filesFolder = rootItems.find((item) => item.name === 'Files')!;
-    const reportsFolder = (await listDriveItems(context, origin, filesFolder.id)).find((item) => item.name === 'Reports')!;
+    const reportsFolder = (await listDriveItems(context, origin, filesFolder.id)).find(
+      (item) => item.name === 'Reports',
+    )!;
     await setPreferences(context, origin, { surface: 'inset', mode: 'light' });
 
     await page.goto(`/drive?folder=${encodeURIComponent(reportsFolder.id)}`);
     const reportsTable = page.getByRole('table', { name: 'Reports list' });
-    const summaryRow = reportsTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Summary.txt', exact: true }) });
-    const budgetRow = reportsTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) });
+    const summaryRow = reportsTable
+      .getByRole('row')
+      .filter({ has: page.getByRole('link', { name: 'Summary.txt', exact: true }) });
+    const budgetRow = reportsTable
+      .getByRole('row')
+      .filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) });
     await expect(summaryRow).toBeVisible();
     // Desktop/tablet keeps HTML5 draggable active.
     await expect(summaryRow).toHaveAttribute('draggable', 'true');
@@ -274,13 +335,18 @@ test.describe('Drive touch tablet (1024x768) across Surface styles and themes', 
     await page.keyboard.press('F2');
     const renameInput = page.getByRole('textbox', { name: 'Rename Summary.txt' });
     await expect(renameInput).toBeVisible();
-    const editingRow = reportsTable.locator('tbody tr[data-drive-item]').filter({ has: renameInput });
+    const editingRow = reportsTable
+      .locator('tbody tr[data-drive-item]')
+      .filter({ has: renameInput });
     await expect(editingRow).toHaveAttribute('data-swipe-enabled', 'false');
     await page.keyboard.press('Escape');
     await expect(renameInput).toHaveCount(0);
 
     // Touch swipe works cleanly across all three tablet Surface styles in Light and Dark modes.
-    const combinations: readonly { surface: 'inset' | 'hybrid' | 'flat'; mode: 'light' | 'dark' }[] = [
+    const combinations: readonly {
+      surface: 'inset' | 'hybrid' | 'flat';
+      mode: 'light' | 'dark';
+    }[] = [
       { surface: 'inset', mode: 'light' },
       { surface: 'inset', mode: 'dark' },
       { surface: 'hybrid', mode: 'light' },
@@ -296,9 +362,13 @@ test.describe('Drive touch tablet (1024x768) across Surface styles and themes', 
       const movingCell = summaryRow.locator('> td:not(.swipeable-row-tray-cell)').first();
       await touchSwipe(page, summaryRow, { startX: rowBox.x + rowBox.width - 60, dx: -110 });
       await expect(summaryRow).toHaveAttribute('data-swipe-open', 'left');
-      await expect(summaryRow.getByRole('button', { name: 'Move Summary.txt to Trash' })).toBeVisible();
+      await expect(
+        summaryRow.getByRole('button', { name: 'Move Summary.txt to Trash' }),
+      ).toBeVisible();
       await expectOpaqueBackground(movingCell);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      ).toBe(true);
 
       // Tap outside closes cleanly.
       const budgetBox = await waitForBox(budgetRow);
@@ -309,11 +379,17 @@ test.describe('Drive touch tablet (1024x768) across Surface styles and themes', 
       await summaryRow.locator('> td:not(.swipeable-row-tray-cell)').nth(2).click();
       await expect(summaryRow).toHaveAttribute('data-selected', 'true');
       const selectedRowBox = await waitForBox(summaryRow);
-      await touchSwipe(page, summaryRow, { startX: selectedRowBox.x + selectedRowBox.width - 60, dx: -110 });
+      await touchSwipe(page, summaryRow, {
+        startX: selectedRowBox.x + selectedRowBox.width - 60,
+        dx: -110,
+      });
       await expect(summaryRow).toHaveAttribute('data-swipe-open', 'left');
       await expectOpaqueBackground(movingCell);
       const selectedBudgetBox = await waitForBox(budgetRow);
-      await page.touchscreen.tap(selectedBudgetBox.x + 80, selectedBudgetBox.y + selectedBudgetBox.height / 2);
+      await page.touchscreen.tap(
+        selectedBudgetBox.x + 80,
+        selectedBudgetBox.y + selectedBudgetBox.height / 2,
+      );
       await expect(summaryRow).not.toHaveAttribute('data-swipe-open', /.*/);
 
       // Select Budget so Summary starts unselected on the next Surface × mode iteration.

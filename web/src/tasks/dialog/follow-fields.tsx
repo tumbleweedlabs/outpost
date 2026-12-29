@@ -43,9 +43,7 @@ export function FollowLeadField({
             {opt.label}
           </option>
         ))}
-        {hasCustom && (
-          <option value={String(currentDays)}>{formatFollowLead(currentDays)}</option>
-        )}
+        {hasCustom && <option value={String(currentDays)}>{formatFollowLead(currentDays)}</option>}
       </select>
       {footer}
     </div>
@@ -74,7 +72,8 @@ export function FollowDetachConfirmDialog({
     >
       <div className="task-follow-detach-body">
         <p className="task-follow-detach-message">
-          This task will use your date and won’t move if the {targetKindWord} changes. The {targetKindWord} itself won’t be changed.
+          This task will use your date and won’t move if the {targetKindWord} changes. The{' '}
+          {targetKindWord} itself won’t be changed.
         </p>
         <div className="task-follow-detach-actions">
           <button

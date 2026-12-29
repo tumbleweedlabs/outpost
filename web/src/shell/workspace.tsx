@@ -5,7 +5,13 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { forgetHiddenNotices } from '../admin/hidden-notices';
 import { StepUpProvider } from '../account/step-up';
 import { apiClient, registerUnauthorizedHandler } from '../api/client';
-import { endSession, instanceQuery, preferencesQuery, profileQuery, useCapabilities } from '../api/queries';
+import {
+  endSession,
+  instanceQuery,
+  preferencesQuery,
+  profileQuery,
+  useCapabilities,
+} from '../api/queries';
 import {
   clearBrowserCachePolicy,
   clearUserLocalStorage,
@@ -28,7 +34,11 @@ import { useNotificationDismissalSync } from '../notifications/dismissals';
 import { useSyncWebPushSubscription } from '../notifications/web-push';
 import { useWorkspaceEvents, WorkspaceEventsProvider } from '../realtime/use-workspace-events';
 import { validateNext } from '../routing/next';
-import { configuredShortcuts, isSharedShortcutScope, type ShortcutActionId } from '../shortcuts/registry';
+import {
+  configuredShortcuts,
+  isSharedShortcutScope,
+  type ShortcutActionId,
+} from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { ToastHost } from '../components/ui/toast';
 import { openCompose } from '../mail/compose/store';
@@ -37,7 +47,12 @@ import { requestToggleWorkbench, useWorkbenchStore } from '../workbench/workbenc
 import { WorkbenchStub } from '../workbench/workbench-stub';
 import { AppActivityHost, useActiveCoreAppMatch } from './app-activity-host';
 import type { CoreAppId } from './app-activity-context';
-import { createPillarForPath, primaryCreateAction, runRegisteredCreateHandler, useCreateRegistry } from './create-actions';
+import {
+  createPillarForPath,
+  primaryCreateAction,
+  runRegisteredCreateHandler,
+  useCreateRegistry,
+} from './create-actions';
 import { clearAllDraftsForUser, useCrossPillarUnloadGuard } from './drafts';
 import { flushHeldDeletes } from './held-deletes';
 import {
@@ -85,7 +100,11 @@ export function Workspace() {
   }, [user, href]);
   useEffect(() => {
     if (user === null) {
-      void navigate({ to: '/login', search: { next: validateNext(lastWorkspaceURL.current) }, replace: true });
+      void navigate({
+        to: '/login',
+        search: { next: validateNext(lastWorkspaceURL.current) },
+        replace: true,
+      });
     }
   }, [user, navigate]);
 
@@ -101,7 +120,9 @@ function WorkspaceChrome({ user }: { user: User }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const path = useLocation({ select: (location) => location.pathname });
-  const scrollResetKey = useLocation({ select: (location) => `${location.pathname}${location.searchStr}` });
+  const scrollResetKey = useLocation({
+    select: (location) => `${location.pathname}${location.searchStr}`,
+  });
   const headerRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const phoneHeader = usePhoneHeaderScroll(headerRef, mainRef, scrollResetKey);
@@ -119,9 +140,12 @@ function WorkspaceChrome({ user }: { user: User }) {
   lastUrlByAppRef.current = nextLastUrlByApp;
   const activeCoreAppRef = useRef(activeCoreApp);
   activeCoreAppRef.current = activeCoreApp;
-  const currentPillar = pillars.find((pillar) => path === pillar.path || path.startsWith(pillar.path + '/'));
+  const currentPillar = pillars.find(
+    (pillar) => path === pillar.path || path.startsWith(pillar.path + '/'),
+  );
   const currentPillarApp = currentPillar ? coreAppForPillarPath(currentPillar.path) : null;
-  const liveActiveCoreApp = activeCoreApp !== null && currentPillarApp === activeCoreApp ? activeCoreApp : null;
+  const liveActiveCoreApp =
+    activeCoreApp !== null && currentPillarApp === activeCoreApp ? activeCoreApp : null;
   const liveActiveCoreAppRef = useRef<CoreAppId | null>(liveActiveCoreApp);
   liveActiveCoreAppRef.current = liveActiveCoreApp;
   const dispatcherRef = useRef<ReturnType<typeof useWorkspaceEvents>['dispatcher'] | null>(null);
@@ -152,7 +176,9 @@ function WorkspaceChrome({ user }: { user: User }) {
   const cacheWipedRef = useRef(false);
   const cacheWasOnRef = useRef(false);
   const pendingDisableWipeRef = useRef<Promise<unknown> | null>(null);
-  const cacheDisableFenceRef = useRef<{ capsUpdatedAt: number; prefsUpdatedAt: number } | null>(null);
+  const cacheDisableFenceRef = useRef<{ capsUpdatedAt: number; prefsUpdatedAt: number } | null>(
+    null,
+  );
   const latestPolicyUpdatedAtRef = useRef({ capsUpdatedAt: 0, prefsUpdatedAt: 0 });
   const [cachePolicySyncTick, setCachePolicySyncTick] = useState(0);
   const { status, dispatcher } = useWorkspaceEvents(user.id, {
@@ -190,7 +216,9 @@ function WorkspaceChrome({ user }: { user: User }) {
   // Lazy-load the coordinated leader-tab background warm-up scheduler after
   // first paint so it stays completely out of the initial /mail & entry JS bundles.
   const [warmupResetTick, setWarmupResetTick] = useState(0);
-  const warmupRef = useRef<{ stop(): void; notifyNavigation(app: CoreAppId | null): void } | null>(null);
+  const warmupRef = useRef<{ stop(): void; notifyNavigation(app: CoreAppId | null): void } | null>(
+    null,
+  );
   useEffect(() => {
     if (!cacheHydrationReady) return;
     let cancelled = false;
@@ -219,14 +247,22 @@ function WorkspaceChrome({ user }: { user: User }) {
     const isHidden = typeof document !== 'undefined' && document.hidden;
     const onVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.hidden && !booted) {
-        if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        if (
+          rafId !== null &&
+          typeof window !== 'undefined' &&
+          typeof window.cancelAnimationFrame === 'function'
+        ) {
           window.cancelAnimationFrame(rafId);
           rafId = null;
         }
         timerId = setTimeout(boot, 0);
       }
     };
-    if (!isHidden && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    if (
+      !isHidden &&
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
       rafId = window.requestAnimationFrame(boot);
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', onVisibilityChange);
@@ -239,7 +275,11 @@ function WorkspaceChrome({ user }: { user: User }) {
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
-      if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      if (
+        rafId !== null &&
+        typeof window !== 'undefined' &&
+        typeof window.cancelAnimationFrame === 'function'
+      ) {
         window.cancelAnimationFrame(rafId);
       }
       if (timerId !== null) clearTimeout(timerId);
@@ -282,17 +322,17 @@ function WorkspaceChrome({ user }: { user: User }) {
   latestPolicyUpdatedAtRef.current = { capsUpdatedAt, prefsUpdatedAt };
 
   const cacheOff =
-    isSharedDevice
-    || capabilities?.features.browser_cache === false
-    || prefs?.browser_cache_effective === false
-    || prefs?.browser_cache_enabled === false;
+    isSharedDevice ||
+    capabilities?.features.browser_cache === false ||
+    prefs?.browser_cache_effective === false ||
+    prefs?.browser_cache_enabled === false;
   const cacheBothConfirmedOn =
-    !isSharedDevice
-    && capabilities !== undefined
-    && prefs !== undefined
-    && capabilities.features.browser_cache !== false
-    && prefs.browser_cache_effective !== false
-    && prefs.browser_cache_enabled !== false;
+    !isSharedDevice &&
+    capabilities !== undefined &&
+    prefs !== undefined &&
+    capabilities.features.browser_cache !== false &&
+    prefs.browser_cache_effective !== false &&
+    prefs.browser_cache_enabled !== false;
   useEffect(() => {
     if (cacheOff) {
       cacheDisableFenceRef.current = null;
@@ -303,7 +343,9 @@ function WorkspaceChrome({ user }: { user: User }) {
         cacheWipedRef.current = true;
         const transitioned = cacheWasOnRef.current;
         cacheWasOnRef.current = false;
-        const syncWipe = syncDisabledBrowserCacheOnDisk(user.id, transitioned).catch(() => undefined);
+        const syncWipe = syncDisabledBrowserCacheOnDisk(user.id, transitioned).catch(
+          () => undefined,
+        );
         pendingDisableWipeRef.current = syncWipe;
         void syncWipe.finally(() => {
           if (pendingDisableWipeRef.current === syncWipe) {
@@ -325,7 +367,8 @@ function WorkspaceChrome({ user }: { user: User }) {
     cacheDisableFenceRef.current = null;
     const pendingWipe = pendingDisableWipeRef.current;
     const store = getActiveUserCacheStore();
-    const wasOff = cacheWipedRef.current || Boolean(store?.userID === user.id && store.isDisabled());
+    const wasOff =
+      cacheWipedRef.current || Boolean(store?.userID === user.id && store.isDisabled());
     if (pendingWipe) {
       let cancelled = false;
       void pendingWipe.finally(() => {
@@ -357,7 +400,15 @@ function WorkspaceChrome({ user }: { user: User }) {
         cancelled = true;
       };
     }
-  }, [cacheBothConfirmedOn, cacheOff, cachePolicySyncTick, capsUpdatedAt, prefsUpdatedAt, queryClient, user.id]);
+  }, [
+    cacheBothConfirmedOn,
+    cacheOff,
+    cachePolicySyncTick,
+    capsUpdatedAt,
+    prefsUpdatedAt,
+    queryClient,
+    user.id,
+  ]);
   const shortcuts = useMemo(() => {
     const all = configuredShortcuts(prefs?.shortcuts);
     return user.is_admin ? all : all.filter(({ id }) => id !== 'nav.admin');
@@ -378,7 +429,11 @@ function WorkspaceChrome({ user }: { user: User }) {
   }, [currentPillar, path, titleUnreadCount]);
   useCrossPillarUnloadGuard(user.id);
   useEffect(() => {
-    try { localStorage.removeItem(`outpost.notes.positions.${user.id}`); } catch { /* ignore */ }
+    try {
+      localStorage.removeItem(`outpost.notes.positions.${user.id}`);
+    } catch {
+      /* ignore */
+    }
     setUnloadGuardSuppressed(false);
     return () => {
       setUnloadGuardSuppressed(false);
@@ -390,56 +445,94 @@ function WorkspaceChrome({ user }: { user: User }) {
     };
   }, [setShortcutCardOpen, user.id]);
 
-  const navigateToCoreApp = useCallback((targetApp: CoreAppId) => {
-    const resolved = resolveAppNavigationTarget({
-      targetApp,
-      activeApp: liveActiveCoreAppRef.current,
-      lastUrlByApp: lastUrlByAppRef.current,
-      allowActiveReset: false,
-    });
-    if (!resolved) return;
-    void navigate({
-      to: resolved.to as never,
-      search: resolved.search as never,
-      resetScroll: resolved.resetScroll,
-    });
-  }, [navigate]);
+  const navigateToCoreApp = useCallback(
+    (targetApp: CoreAppId) => {
+      const resolved = resolveAppNavigationTarget({
+        targetApp,
+        activeApp: liveActiveCoreAppRef.current,
+        lastUrlByApp: lastUrlByAppRef.current,
+        allowActiveReset: false,
+      });
+      if (!resolved) return;
+      void navigate({
+        to: resolved.to as never,
+        search: resolved.search as never,
+        resetScroll: resolved.resetScroll,
+      });
+    },
+    [navigate],
+  );
 
-  const navigateFromPillarSwitcher = useCallback((targetPath: PillarPath) => {
-    navigateToCoreApp(coreAppForPillarPath(targetPath));
-  }, [navigateToCoreApp]);
+  const navigateFromPillarSwitcher = useCallback(
+    (targetPath: PillarPath) => {
+      navigateToCoreApp(coreAppForPillarPath(targetPath));
+    },
+    [navigateToCoreApp],
+  );
 
-  const onAction = useCallback((action: ShortcutActionId) => {
-    const target = pillars.find((pillar) => pillar.action === action);
-    if (target) {
-      navigateToCoreApp(coreAppForPillarPath(target.path));
-      return;
-    }
-    switch (action) {
-      case 'palette.open': focusHeaderSearch(null); break;
-      case 'shell.newMenu': useCreateRegistry.getState().openCreateMenu(); break;
-      case 'shell.create': {
-        const active = createPillarForPath(path);
-        if (!active) break;
-        const primary = primaryCreateAction(active);
-        if (runRegisteredCreateHandler(primary.id)) break;
-        if (primary.id === 'mail.compose') void openCompose();
-        break;
+  const onAction = useCallback(
+    (action: ShortcutActionId) => {
+      const target = pillars.find((pillar) => pillar.action === action);
+      if (target) {
+        navigateToCoreApp(coreAppForPillarPath(target.path));
+        return;
       }
-      case 'shell.cheatSheet': toggleShortcutCard(); break;
-      case 'shell.toggleWorkbench': requestToggleWorkbench(); break;
-      case 'shell.toggleSidebar': if (currentPillar) setSidebarOpen(!sidebarOpen); break;
-      case 'shell.focusFilter':
-        if (currentPillar) {
-          focusHeaderSearch(activePillarForPath(path) ?? null);
+      switch (action) {
+        case 'palette.open':
+          focusHeaderSearch(null);
+          break;
+        case 'shell.newMenu':
+          useCreateRegistry.getState().openCreateMenu();
+          break;
+        case 'shell.create': {
+          const active = createPillarForPath(path);
+          if (!active) break;
+          const primary = primaryCreateAction(active);
+          if (runRegisteredCreateHandler(primary.id)) break;
+          if (primary.id === 'mail.compose') void openCompose();
+          break;
         }
-        break;
-      case 'nav.switchPillar': openPillarSwitcherRef.current?.(); break;
-      case 'nav.settings': void navigate({ to: '/settings' }); break;
-      case 'nav.admin': if (user.is_admin) void navigate({ to: '/admin' }); break;
-    }
-  }, [currentPillar, focusHeaderSearch, navigate, navigateToCoreApp, path, setSidebarOpen, sidebarOpen, toggleShortcutCard, user.is_admin]);
-  const shellShortcuts = useMemo(() => shortcuts.filter(({ scope }) => isSharedShortcutScope(scope)), [shortcuts]);
+        case 'shell.cheatSheet':
+          toggleShortcutCard();
+          break;
+        case 'shell.toggleWorkbench':
+          requestToggleWorkbench();
+          break;
+        case 'shell.toggleSidebar':
+          if (currentPillar) setSidebarOpen(!sidebarOpen);
+          break;
+        case 'shell.focusFilter':
+          if (currentPillar) {
+            focusHeaderSearch(activePillarForPath(path) ?? null);
+          }
+          break;
+        case 'nav.switchPillar':
+          openPillarSwitcherRef.current?.();
+          break;
+        case 'nav.settings':
+          void navigate({ to: '/settings' });
+          break;
+        case 'nav.admin':
+          if (user.is_admin) void navigate({ to: '/admin' });
+          break;
+      }
+    },
+    [
+      currentPillar,
+      focusHeaderSearch,
+      navigate,
+      navigateToCoreApp,
+      path,
+      setSidebarOpen,
+      sidebarOpen,
+      toggleShortcutCard,
+      user.is_admin,
+    ],
+  );
+  const shellShortcuts = useMemo(
+    () => shortcuts.filter(({ scope }) => isSharedShortcutScope(scope)),
+    [shortcuts],
+  );
   // Stay registered on /calendar too so Global/Navigation shortcuts never go
   // dead while LazyCalendarPage loads; globalCoordinator merges Calendar's
   // higher-order registration into the same matcher once mounted.
@@ -484,7 +577,9 @@ function WorkspaceChrome({ user }: { user: User }) {
       <StepUpProvider user={user}>
         <DriveUploads userID={user.id}>
           <div className="workspace" data-testid="workspace-shell">
-            <a className="skip-link" href="#workspace-main">Skip to main content</a>
+            <a className="skip-link" href="#workspace-main">
+              Skip to main content
+            </a>
             <ShellShortcuts.Provider value={shortcuts}>
               <ShellShortcutActions.Provider value={onAction}>
                 <WorkspaceHeader
@@ -526,9 +621,17 @@ function WorkspaceChrome({ user }: { user: User }) {
                   ) : (
                     <Outlet />
                   )}
-                  {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
+                  {signOut.error && (
+                    <p className="connection-notice" role="alert">
+                      {signOut.error.message}
+                    </p>
+                  )}
                   <div role="status" className="connection-notice" data-testid="connection-status">
-                    {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
+                    {status === 'reconnecting' && (
+                      <>
+                        <WifiOff size={15} aria-hidden="true" /> Reconnecting…
+                      </>
+                    )}
                   </div>
                 </main>
               </ShellShortcutActions.Provider>
@@ -536,12 +639,20 @@ function WorkspaceChrome({ user }: { user: User }) {
             </ShellShortcuts.Provider>
             <MailDockedComposerMount userID={user.id} />
             {capabilities?.features.mail && <MailLiveHost userID={user.id} />}
-            {capabilities?.features.calendar && prefs && <CalendarReminderToasts userID={user.id}
-              timezone={resolveTimeZone(prefs.calendar_timezone)}
-              desktop={prefs.calendar_desktop_notifications} />}
-            {prefs && <TaskReminderToasts userID={user.id}
-              timezone={resolveTimeZone(prefs.calendar_timezone)}
-              desktop={prefs.tasks_desktop_notifications} />}
+            {capabilities?.features.calendar && prefs && (
+              <CalendarReminderToasts
+                userID={user.id}
+                timezone={resolveTimeZone(prefs.calendar_timezone)}
+                desktop={prefs.calendar_desktop_notifications}
+              />
+            )}
+            {prefs && (
+              <TaskReminderToasts
+                userID={user.id}
+                timezone={resolveTimeZone(prefs.calendar_timezone)}
+                desktop={prefs.tasks_desktop_notifications}
+              />
+            )}
             <ToastHost shortcuts={shortcuts} />
             {user.session?.shared_device && (
               <Suspense fallback={null}>
@@ -564,7 +675,11 @@ function WorkspaceChrome({ user }: { user: User }) {
             />
             {shortcutCardOpen && (
               <Suspense fallback={null}>
-                <LazyShortcutCard shortcuts={shortcuts} path={path} close={() => setShortcutCardOpen(false)} />
+                <LazyShortcutCard
+                  shortcuts={shortcuts}
+                  path={path}
+                  close={() => setShortcutCardOpen(false)}
+                />
               </Suspense>
             )}
           </div>

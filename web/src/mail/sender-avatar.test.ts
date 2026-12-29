@@ -21,7 +21,9 @@ describe('sender-avatar helpers', () => {
 
   it('derives initials from multi-word names, quoted names, single names, and email local parts', () => {
     expect(senderInitials({ name: 'Quinn Harper', address: 'quinn@harper.example' })).toBe('QH');
-    expect(senderInitials({ name: '  "Ada Augusta Lovelace" ', address: 'ada@example.test' })).toBe('AL');
+    expect(senderInitials({ name: '  "Ada Augusta Lovelace" ', address: 'ada@example.test' })).toBe(
+      'AL',
+    );
     expect(senderInitials({ name: 'Prince', address: 'prince@example.test' })).toBe('P');
     expect(senderInitials({ name: '', address: 'dana.reed@corp.example' })).toBe('DR');
     expect(senderInitials({ name: '', address: 'billing@vendor.example' })).toBe('B');
@@ -43,7 +45,10 @@ describe('sender-avatar helpers', () => {
       ['a@x.test', 'b@x.test'],
     ]);
 
-    const many = Array.from({ length: MAX_SENDER_PHOTO_BATCH + 5 }, (_, i) => `user${String(i).padStart(3, '0')}@x.test`);
+    const many = Array.from(
+      { length: MAX_SENDER_PHOTO_BATCH + 5 },
+      (_, i) => `user${String(i).padStart(3, '0')}@x.test`,
+    );
     const chunks = chunkSenderAddresses(many);
     expect(chunks).toHaveLength(2);
     expect(chunks[0]).toHaveLength(MAX_SENDER_PHOTO_BATCH);
@@ -52,9 +57,24 @@ describe('sender-avatar helpers', () => {
 
   it('prefers Contact photos over message-scoped fallbacks like BIMI', () => {
     const items: SenderPhoto[] = [
-      { email: 'alice@brand.example', source: 'contact', photo_url: '/api/v1/contacts/con_1/photo?v=2', contact_id: 'con_1' },
-      { email: 'alice@brand.example', source: 'bimi', photo_url: '/api/v1/mail/bimi/brand.example', message_id: 'msg_1' },
-      { email: 'billing@brand.example', source: 'bimi', photo_url: '/api/v1/mail/bimi/brand.example', message_id: 'msg_2' },
+      {
+        email: 'alice@brand.example',
+        source: 'contact',
+        photo_url: '/api/v1/contacts/con_1/photo?v=2',
+        contact_id: 'con_1',
+      },
+      {
+        email: 'alice@brand.example',
+        source: 'bimi',
+        photo_url: '/api/v1/mail/bimi/brand.example',
+        message_id: 'msg_1',
+      },
+      {
+        email: 'billing@brand.example',
+        source: 'bimi',
+        photo_url: '/api/v1/mail/bimi/brand.example',
+        message_id: 'msg_2',
+      },
     ];
     const index = indexSenderPhotos(items);
 

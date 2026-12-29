@@ -20,7 +20,10 @@ test.describe('Tasks shared # tags, quick-add parsing & filtering', () => {
       join(notesRoot, 'Launch Plan.md'),
       '# Launch Plan\n\nCross-pillar brief tagged #work/q2 and #project/outpost.\n',
     );
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     // Seed one task with #home so multi-tag OR filtering and MRU have data.
@@ -189,9 +192,13 @@ test.describe('Tasks shared # tags, quick-add parsing & filtering', () => {
     await tagDialog.getByTestId('tasks-tag-dialog-input').fill('sprint');
     await tagDialog.getByTestId('tasks-tag-dialog-apply').click();
     await expect(tagDialog).toHaveCount(0);
-    await expect(sidebarTags.getByTestId('tasks-side-tag-sprint')).toHaveAccessibleName('#sprint 2');
+    await expect(sidebarTags.getByTestId('tasks-side-tag-sprint')).toHaveAccessibleName(
+      '#sprint 2',
+    );
     // Count-sorted pill cloud places #sprint (count 2) first ahead of count-1 tags.
-    await expect(sidebarTags.locator('.tag-browser-pill').first()).toHaveAccessibleName('#sprint 2');
+    await expect(sidebarTags.locator('.tag-browser-pill').first()).toHaveAccessibleName(
+      '#sprint 2',
+    );
 
     // 6. Cross-Pillar Unified Search: `tag:work` spans both Notes and Tasks (Story 79).
     await page.keyboard.press('ControlOrMeta+k');
@@ -199,8 +206,12 @@ test.describe('Tasks shared # tags, quick-add parsing & filtering', () => {
     const searchDropdown = page.getByTestId('header-search-dropdown');
     await expect(headerSearch).toBeFocused();
     await headerSearch.fill('tag:work');
-    await expect(searchDropdown.getByRole('group', { name: 'Notes', exact: true })).toContainText('Launch Plan');
-    await expect(searchDropdown.getByRole('group', { name: 'Tasks', exact: true })).toContainText('Ship sync');
+    await expect(searchDropdown.getByRole('group', { name: 'Notes', exact: true })).toContainText(
+      'Launch Plan',
+    );
+    await expect(searchDropdown.getByRole('group', { name: 'Tasks', exact: true })).toContainText(
+      'Ship sync',
+    );
   });
 });
 
@@ -212,7 +223,10 @@ test.describe('Tasks sidebar TagBrowser sorting, Show more/less, and active URL 
     context,
     origin,
   }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
 
     // Seed 14 distinct tags: popular(3), work(2), alpha(2), zeta01..zeta10(1), rare/deep(1).
     await post(context, origin, '/tasks', { title: 'Task A', tags: ['popular', 'work', 'alpha'] });
@@ -253,7 +267,9 @@ test.describe('Tasks sidebar TagBrowser sorting, Show more/less, and active URL 
     // Show more reveals all 15 tags (14 explicit + ancestor "rare"), Show less returns to 10.
     await tagBrowser.getByRole('button', { name: 'Show more', exact: true }).click();
     await expect(pills).toHaveCount(15);
-    await expect(pillGroup.getByRole('button', { name: '#rare/deep 1', exact: true })).toBeVisible();
+    await expect(
+      pillGroup.getByRole('button', { name: '#rare/deep 1', exact: true }),
+    ).toBeVisible();
     await expect(tagBrowser.getByRole('button', { name: 'Show more', exact: true })).toHaveCount(0);
     await tagBrowser.getByRole('button', { name: 'Show less', exact: true }).click();
     await expect(pills).toHaveCount(10);

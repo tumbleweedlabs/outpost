@@ -28,7 +28,11 @@ export const SHARED_SESSION_SYNC_FAILURE_BACKOFF_MS = 15 * 1000;
 export const sharedSessionChannelName = (userID: string) => `outpost:shared-session:${userID}`;
 
 type SharedSessionChannelMessage =
-  | { readonly type: 'shared_session.updated'; readonly tabID: string; readonly session: SharedSessionStatus }
+  | {
+      readonly type: 'shared_session.updated';
+      readonly tabID: string;
+      readonly session: SharedSessionStatus;
+    }
   | { readonly type: 'shared_session.tab_closing'; readonly tabID: string };
 
 export interface SharedDeviceMonitorState {
@@ -57,7 +61,10 @@ export interface SharedDeviceSessionControllerOptions {
   readonly onExpired: () => Promise<unknown> | void;
   readonly onStateChange?: (state: SharedDeviceMonitorState) => void;
   readonly windowTarget?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null;
-  readonly documentTarget?: Pick<Document, 'addEventListener' | 'removeEventListener' | 'visibilityState'> | null;
+  readonly documentTarget?: Pick<
+    Document,
+    'addEventListener' | 'removeEventListener' | 'visibilityState'
+  > | null;
 }
 
 export interface SharedDeviceSessionController {
@@ -107,7 +114,9 @@ export function defaultSendCloseBeacon(tabID: string): void {
 function parseDeadlines(session: SharedSessionStatus, fallbackServerNowMs: number) {
   const idleMs = Date.parse(session.idle_expires_at);
   const absMs = Date.parse(session.absolute_expires_at);
-  const safeIdle = Number.isFinite(idleMs) ? idleMs : fallbackServerNowMs + Math.max(60, session.idle_timeout_seconds) * 1000;
+  const safeIdle = Number.isFinite(idleMs)
+    ? idleMs
+    : fallbackServerNowMs + Math.max(60, session.idle_timeout_seconds) * 1000;
   const safeAbs = Number.isFinite(absMs) ? absMs : safeIdle;
   const effectiveMs = Math.min(safeIdle, safeAbs);
   const canExtend = safeIdle < safeAbs - 10_000;
@@ -146,15 +155,22 @@ export function createSharedDeviceSessionController(
     onStateChange,
   } = options;
 
-  const win = options.windowTarget !== undefined
-    ? options.windowTarget
-    : (typeof window !== 'undefined' ? window : null);
-  const doc = options.documentTarget !== undefined
-    ? options.documentTarget
-    : (typeof document !== 'undefined' ? document : null);
+  const win =
+    options.windowTarget !== undefined
+      ? options.windowTarget
+      : typeof window !== 'undefined'
+        ? window
+        : null;
+  const doc =
+    options.documentTarget !== undefined
+      ? options.documentTarget
+      : typeof document !== 'undefined'
+        ? document
+        : null;
   const manageGlobalTabID = options.tabID === undefined;
   const fixedClockOffset = options.serverClockOffsetMs;
-  const serverNow = () => now() + (fixedClockOffset !== undefined ? fixedClockOffset : getServerClockOffsetMs());
+  const serverNow = () =>
+    now() + (fixedClockOffset !== undefined ? fixedClockOffset : getServerClockOffsetMs());
 
   let tabID = options.tabID ?? getLocalTabID();
   let session: SharedSessionStatus = options.initialSession;
@@ -179,41 +195,45 @@ export function createSharedDeviceSessionController(
     error: null,
   };
 
-  const touchActivity = options.touchActivity ?? (async (currentTabID: string) => {
-    const res = await apiClient.POST('/api/v1/auth/shared-session/activity', {
-      headers: {
-        'X-Outpost-Activity': 'interactive',
-        'X-Outpost-Tab-ID': currentTabID,
-      },
+  const touchActivity =
+    options.touchActivity ??
+    (async (currentTabID: string) => {
+      const res = await apiClient.POST('/api/v1/auth/shared-session/activity', {
+        headers: {
+          'X-Outpost-Activity': 'interactive',
+          'X-Outpost-Tab-ID': currentTabID,
+        },
+      });
+      observeServerDateHeader(res.response.headers.get('Date'), now());
+      return requireData(res);
     });
-    observeServerDateHeader(res.response.headers.get('Date'), now());
-    return requireData(res);
-  });
 
-  const checkSession = options.checkSession ?? (async (currentTabID: string) => {
-    const { data, response } = await apiClient.GET('/api/v1/me', {
-      headers: {
-        'X-Outpost-Activity': 'background',
-        'X-Outpost-Tab-ID': currentTabID,
-      },
+  const checkSession =
+    options.checkSession ??
+    (async (currentTabID: string) => {
+      const { data, response } = await apiClient.GET('/api/v1/me', {
+        headers: {
+          'X-Outpost-Activity': 'background',
+          'X-Outpost-Tab-ID': currentTabID,
+        },
+      });
+      observeServerDateHeader(response.headers.get('Date'), now());
+      if (response.status === 401 || response.status === 403) {
+        return null;
+      }
+      if (!response.ok || !data?.session) {
+        throw new Error(`Session check failed with status ${response.status}`);
+      }
+      return data.session;
     });
-    observeServerDateHeader(response.headers.get('Date'), now());
-    if (response.status === 401 || response.status === 403) {
-      return null;
-    }
-    if (!response.ok || !data?.session) {
-      throw new Error(`Session check failed with status ${response.status}`);
-    }
-    return data.session;
-  });
 
   const emitState = (next: SharedDeviceMonitorState) => {
     if (
-      next.warningVisible === state.warningVisible
-      && next.remainingMs === state.remainingMs
-      && next.canExtend === state.canExtend
-      && next.stayingPending === state.stayingPending
-      && next.error === state.error
+      next.warningVisible === state.warningVisible &&
+      next.remainingMs === state.remainingMs &&
+      next.canExtend === state.canExtend &&
+      next.stayingPending === state.stayingPending &&
+      next.error === state.error
     ) {
       return;
     }
@@ -223,7 +243,11 @@ export function createSharedDeviceSessionController(
 
   const postChannel = (msg: SharedSessionChannelMessage) => {
     if (!channel) return;
-    try { channel.postMessage(msg); } catch { /* ignore */ }
+    try {
+      channel.postMessage(msg);
+    } catch {
+      /* ignore */
+    }
   };
 
   const clearTimer = () => {
@@ -359,8 +383,8 @@ export function createSharedDeviceSessionController(
     const remainingMs = deadlines.effectiveMs - serverNow();
     const sinceLastSync = currentNow - lastServerSyncAt;
     if (
-      sinceLastSync >= activitySyncIntervalMs
-      || (remainingMs <= warningLeadMs + 30_000 && sinceLastSync >= 5_000)
+      sinceLastSync >= activitySyncIntervalMs ||
+      (remainingMs <= warningLeadMs + 30_000 && sinceLastSync >= 5_000)
     ) {
       void syncActivityNow(false);
     }
@@ -459,20 +483,25 @@ export function createSharedDeviceSessionController(
       doc?.removeEventListener('visibilitychange', onVisibilityChange);
       if (channel) {
         channel.onmessage = null;
-        try { channel.close(); } catch { /* ignore */ }
+        try {
+          channel.close();
+        } catch {
+          /* ignore */
+        }
         channel = null;
       }
     },
     getTabID: () => tabID,
     getState: () => state,
-    isRecentUserInteraction: () => lastInteractionAt > 0 && now() - lastInteractionAt <= interactiveWindowMs,
+    isRecentUserInteraction: () =>
+      lastInteractionAt > 0 && now() - lastInteractionAt <= interactiveWindowMs,
     recordUserInteraction,
     syncSession(next: SharedSessionStatus) {
       if (stopped || signingOut) return;
       if (
-        next.idle_expires_at === session.idle_expires_at
-        && next.absolute_expires_at === session.absolute_expires_at
-        && next.idle_timeout_seconds === session.idle_timeout_seconds
+        next.idle_expires_at === session.idle_expires_at &&
+        next.absolute_expires_at === session.absolute_expires_at &&
+        next.idle_timeout_seconds === session.idle_timeout_seconds
       ) {
         return;
       }
@@ -647,7 +676,11 @@ export function SharedDeviceMonitor({
         </div>
       </div>
       {monitorState.error && (
-        <p role="alert" className="shared-device-warning-error" data-testid="shared-device-warning-error">
+        <p
+          role="alert"
+          className="shared-device-warning-error"
+          data-testid="shared-device-warning-error"
+        >
           {monitorState.error}
         </p>
       )}

@@ -14,7 +14,11 @@ export function finishParse(state: EditorState): EditorState {
   if (!state.facet(language)) return state;
   const end = state.doc.length;
   let tree = ensureSyntaxTree(state, end, PARSE_TIMEOUT_MS);
-  for (let attempts = 1; (!tree || !syntaxTreeAvailable(state, end)) && attempts < MAX_PARSE_ATTEMPTS; attempts++) {
+  for (
+    let attempts = 1;
+    (!tree || !syntaxTreeAvailable(state, end)) && attempts < MAX_PARSE_ATTEMPTS;
+    attempts++
+  ) {
     tree = ensureSyntaxTree(state, end, PARSE_TIMEOUT_MS);
   }
   if (!tree || !syntaxTreeAvailable(state, end)) {

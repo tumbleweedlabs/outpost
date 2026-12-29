@@ -21,7 +21,13 @@ export type NoteDraft = {
 };
 
 type StoredDraft = NoteDraft & { expiresAt: number };
-type DraftAccess = { key: string[]; userID: string; generation: number; itemID?: string; inMemory?: boolean };
+type DraftAccess = {
+  key: string[];
+  userID: string;
+  generation: number;
+  itemID?: string;
+  inMemory?: boolean;
+};
 
 const memoryDrafts = new Map<string, StoredDraft>();
 const memoryGenerationByUser = new Map<string, number>();
@@ -52,27 +58,33 @@ let handleEpoch = 0;
 
 function claimLock(id: string, epoch: number): Promise<boolean> {
   return new Promise((resolve, reject) => {
-    void navigator.locks.request(sessionKey + ':' + id, { ifAvailable: true }, (lock) => {
-      if (!lock || epoch !== handleEpoch) {
-        resolve(false);
-        return;
-      }
-      resolve(true);
-      return new Promise<void>((release) => {
-        if (epoch !== handleEpoch) {
-          release();
+    void navigator.locks
+      .request(sessionKey + ':' + id, { ifAvailable: true }, (lock) => {
+        if (!lock || epoch !== handleEpoch) {
+          resolve(false);
           return;
         }
-        releaseTabLock = release;
-      });
-    }).catch(reject);
+        resolve(true);
+        return new Promise<void>((release) => {
+          if (epoch !== handleEpoch) {
+            release();
+            return;
+          }
+          releaseTabLock = release;
+        });
+      })
+      .catch(reject);
   });
 }
 
 async function claimWithBroadcast(id: string, epoch: number) {
   const channel = new BroadcastChannel(sessionKey);
   if (epoch !== handleEpoch) {
-    try { channel.close(); } catch { /* ignore */ }
+    try {
+      channel.close();
+    } catch {
+      /* ignore */
+    }
     return id;
   }
   tabBroadcastChannel = channel;
@@ -81,7 +93,10 @@ async function claimWithBroadcast(id: string, epoch: number) {
   let occupied = false;
   channel.onmessage = ({ data }) => {
     if (data?.id !== id) return;
-    if (data.type === 'claim' && (claimed || (typeof data.token === 'string' && token < data.token))) {
+    if (
+      data.type === 'claim' &&
+      (claimed || (typeof data.token === 'string' && token < data.token))
+    ) {
       channel.postMessage({ id, type: 'occupied', token: data.token });
     }
     if (data.type === 'occupied' && data.token === token) occupied = true;
@@ -89,7 +104,11 @@ async function claimWithBroadcast(id: string, epoch: number) {
   channel.postMessage({ id, type: 'claim', token });
   await new Promise<void>((resolve) => setTimeout(resolve, 80));
   if (epoch !== handleEpoch) {
-    try { channel.close(); } catch { /* ignore */ }
+    try {
+      channel.close();
+    } catch {
+      /* ignore */
+    }
     return id;
   }
   if (occupied) id = newIdempotencyKey();
@@ -103,7 +122,7 @@ async function claimTab() {
   // before reading any draft, and mint a different ID for the second editor.
   let id = sessionStorage.getItem(sessionKey) ?? newIdempotencyKey();
   if (navigator.locks) {
-    if (!await claimLock(id, epoch)) {
+    if (!(await claimLock(id, epoch))) {
       if (epoch !== handleEpoch) return id;
       id = newIdempotencyKey();
       await claimLock(id, epoch);
@@ -188,7 +207,12 @@ export async function noteDraftAccess(userID: string, itemID: string): Promise<D
   return new Promise((resolve, reject) => {
     const request = db.transaction(storeName).objectStore(storeName).get(generationKey(userID));
     request.onsuccess = () => {
-      resolve({ key: ['draft', userID, tab, itemID], userID, itemID, generation: request.result ?? 0 });
+      resolve({
+        key: ['draft', userID, tab, itemID],
+        userID,
+        itemID,
+        generation: request.result ?? 0,
+      });
     };
     request.onerror = () => reject(request.error);
   });
@@ -273,15 +297,25 @@ export async function clearNoteDrafts(userID: string) {
 export function closeNoteRecoveryHandles(): void {
   handleEpoch += 1;
   if (openDatabaseRef) {
-    try { openDatabaseRef.close(); } catch { /* ignore */ }
+    try {
+      openDatabaseRef.close();
+    } catch {
+      /* ignore */
+    }
     openDatabaseRef = null;
   }
   const pendingDb = database;
   database = undefined;
   if (pendingDb) {
-    void pendingDb.then((db) => {
-      try { db.close(); } catch { /* ignore */ }
-    }).catch(() => {});
+    void pendingDb
+      .then((db) => {
+        try {
+          db.close();
+        } catch {
+          /* ignore */
+        }
+      })
+      .catch(() => {});
   }
   if (releaseTabLock) {
     const release = releaseTabLock;
@@ -290,7 +324,11 @@ export function closeNoteRecoveryHandles(): void {
   }
   tabID = undefined;
   if (tabBroadcastChannel) {
-    try { tabBroadcastChannel.close(); } catch { /* ignore */ }
+    try {
+      tabBroadcastChannel.close();
+    } catch {
+      /* ignore */
+    }
     tabBroadcastChannel = null;
   }
 }

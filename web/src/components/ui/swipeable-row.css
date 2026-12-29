@@ -247,9 +247,15 @@
 
   :root[data-surface="inset"] .swipeable-row[data-swipe-side] > .swipeable-row-foreground,
   :root[data-surface="inset"] .swipeable-row[data-swipe-open] > .swipeable-row-foreground,
-  :root[data-surface="inset"] .swipeable-row[data-swipe-state="dragging"] > .swipeable-row-foreground,
-  :root[data-surface="inset"] .swipeable-row[data-swipe-state="settling"] > .swipeable-row-foreground,
-  :root[data-surface="inset"] .swipeable-row[data-swipe-state="removing"] > .swipeable-row-foreground,
+  :root[data-surface="inset"]
+    .swipeable-row[data-swipe-state="dragging"]
+    > .swipeable-row-foreground,
+  :root[data-surface="inset"]
+    .swipeable-row[data-swipe-state="settling"]
+    > .swipeable-row-foreground,
+  :root[data-surface="inset"]
+    .swipeable-row[data-swipe-state="removing"]
+    > .swipeable-row-foreground,
   :root[data-surface="inset"] .swipeable-row--tr[data-swipe-side] > :not(.swipeable-row-tray-cell),
   :root[data-surface="inset"] .swipeable-row--tr[data-swipe-open] > :not(.swipeable-row-tray-cell) {
     background: var(--swipe-row-bg, var(--bg-elevated, var(--bg-canvas)));
@@ -260,13 +266,21 @@
     box-shadow: 0 0 12px color-mix(in oklab, var(--text-primary) 12%, transparent);
   }
 
-  :root[data-surface="inset"] .swipeable-row--tr[data-swipe-side="left"] > :not(.swipeable-row-tray-cell):last-child,
-  :root[data-surface="inset"] .swipeable-row--tr[data-swipe-open="left"] > :not(.swipeable-row-tray-cell):last-child {
+  :root[data-surface="inset"]
+    .swipeable-row--tr[data-swipe-side="left"]
+    > :not(.swipeable-row-tray-cell):last-child,
+  :root[data-surface="inset"]
+    .swipeable-row--tr[data-swipe-open="left"]
+    > :not(.swipeable-row-tray-cell):last-child {
     box-shadow: 4px 0 10px -2px color-mix(in oklab, var(--text-primary) 14%, transparent);
   }
 
-  :root[data-surface="inset"] .swipeable-row--tr[data-swipe-side="right"] > :not(.swipeable-row-tray-cell):nth-child(2),
-  :root[data-surface="inset"] .swipeable-row--tr[data-swipe-open="right"] > :not(.swipeable-row-tray-cell):nth-child(2) {
+  :root[data-surface="inset"]
+    .swipeable-row--tr[data-swipe-side="right"]
+    > :not(.swipeable-row-tray-cell):nth-child(2),
+  :root[data-surface="inset"]
+    .swipeable-row--tr[data-swipe-open="right"]
+    > :not(.swipeable-row-tray-cell):nth-child(2) {
     box-shadow: -4px 0 10px -2px color-mix(in oklab, var(--text-primary) 14%, transparent);
   }
 
@@ -282,15 +296,23 @@
 
   :root[data-surface="hybrid"] .swipeable-row[data-swipe-side="left"] > .swipeable-row-foreground,
   :root[data-surface="hybrid"] .swipeable-row[data-swipe-open="left"] > .swipeable-row-foreground,
-  :root[data-surface="hybrid"] .swipeable-row--tr[data-swipe-side="left"] > :not(.swipeable-row-tray-cell):last-child,
-  :root[data-surface="hybrid"] .swipeable-row--tr[data-swipe-open="left"] > :not(.swipeable-row-tray-cell):last-child {
+  :root[data-surface="hybrid"]
+    .swipeable-row--tr[data-swipe-side="left"]
+    > :not(.swipeable-row-tray-cell):last-child,
+  :root[data-surface="hybrid"]
+    .swipeable-row--tr[data-swipe-open="left"]
+    > :not(.swipeable-row-tray-cell):last-child {
     box-shadow: 1px 0 0 var(--border-strong);
   }
 
   :root[data-surface="hybrid"] .swipeable-row[data-swipe-side="right"] > .swipeable-row-foreground,
   :root[data-surface="hybrid"] .swipeable-row[data-swipe-open="right"] > .swipeable-row-foreground,
-  :root[data-surface="hybrid"] .swipeable-row--tr[data-swipe-side="right"] > :not(.swipeable-row-tray-cell):nth-child(2),
-  :root[data-surface="hybrid"] .swipeable-row--tr[data-swipe-open="right"] > :not(.swipeable-row-tray-cell):nth-child(2) {
+  :root[data-surface="hybrid"]
+    .swipeable-row--tr[data-swipe-side="right"]
+    > :not(.swipeable-row-tray-cell):nth-child(2),
+  :root[data-surface="hybrid"]
+    .swipeable-row--tr[data-swipe-open="right"]
+    > :not(.swipeable-row-tray-cell):nth-child(2) {
     box-shadow: -1px 0 0 var(--border-strong);
   }
 
@@ -300,15 +322,23 @@
 
   :root[data-surface="flat"] .swipeable-row[data-swipe-side="left"] > .swipeable-row-foreground,
   :root[data-surface="flat"] .swipeable-row[data-swipe-open="left"] > .swipeable-row-foreground,
-  :root[data-surface="flat"] .swipeable-row--tr[data-swipe-side="left"] > :not(.swipeable-row-tray-cell):last-child,
-  :root[data-surface="flat"] .swipeable-row--tr[data-swipe-open="left"] > :not(.swipeable-row-tray-cell):last-child {
+  :root[data-surface="flat"]
+    .swipeable-row--tr[data-swipe-side="left"]
+    > :not(.swipeable-row-tray-cell):last-child,
+  :root[data-surface="flat"]
+    .swipeable-row--tr[data-swipe-open="left"]
+    > :not(.swipeable-row-tray-cell):last-child {
     box-shadow: 1px 0 0 var(--border-hairline);
   }
 
   :root[data-surface="flat"] .swipeable-row[data-swipe-side="right"] > .swipeable-row-foreground,
   :root[data-surface="flat"] .swipeable-row[data-swipe-open="right"] > .swipeable-row-foreground,
-  :root[data-surface="flat"] .swipeable-row--tr[data-swipe-side="right"] > :not(.swipeable-row-tray-cell):nth-child(2),
-  :root[data-surface="flat"] .swipeable-row--tr[data-swipe-open="right"] > :not(.swipeable-row-tray-cell):nth-child(2) {
+  :root[data-surface="flat"]
+    .swipeable-row--tr[data-swipe-side="right"]
+    > :not(.swipeable-row-tray-cell):nth-child(2),
+  :root[data-surface="flat"]
+    .swipeable-row--tr[data-swipe-open="right"]
+    > :not(.swipeable-row-tray-cell):nth-child(2) {
     box-shadow: -1px 0 0 var(--border-hairline);
   }
 

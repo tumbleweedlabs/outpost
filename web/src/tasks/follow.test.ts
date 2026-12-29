@@ -156,7 +156,13 @@ describe('event & birthday following helpers', () => {
     expect(eventDeletedBannerText(makeTask())).toBe('Its event was deleted');
 
     expect(
-      buildEventDeletedTaskNotices([eventTask, birthdayTask, archivedTask, trashedTask, normalTask]),
+      buildEventDeletedTaskNotices([
+        eventTask,
+        birthdayTask,
+        archivedTask,
+        trashedTask,
+        normalTask,
+      ]),
     ).toEqual([
       {
         id: 'tsk_ev',

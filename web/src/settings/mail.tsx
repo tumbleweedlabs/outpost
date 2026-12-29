@@ -236,13 +236,29 @@ export function plural(n: number, singular: string, many = singular + 's') {
 /** What a Mail Account is doing, in a few words, and the fix when it needs one. */
 export function MailAccountStatus({ account }: { account: MailAccount }) {
   if (account.state === 'reauthorization_required') {
-    return <span className="mail-account-status" data-tone="error"><KeyRound size={14} aria-hidden="true" />Sign-in failed. Sync is paused.</span>;
+    return (
+      <span className="mail-account-status" data-tone="error">
+        <KeyRound size={14} aria-hidden="true" />
+        Sign-in failed. Sync is paused.
+      </span>
+    );
   }
   if (account.state === 'error' && account.last_error) {
-    return <span className="mail-account-status" data-tone="error"><AlertTriangle size={14} aria-hidden="true" />Can&apos;t sync: {account.last_error}</span>;
+    return (
+      <span className="mail-account-status" data-tone="error">
+        <AlertTriangle size={14} aria-hidden="true" />
+        Can&apos;t sync: {account.last_error}
+      </span>
+    );
   }
   if (!account.last_synced_at) return <span className="mail-account-status">Not synced yet</span>;
-  return <span className="mail-account-status"><span>Synced · <RelativeTime value={account.last_synced_at} /></span></span>;
+  return (
+    <span className="mail-account-status">
+      <span>
+        Synced · <RelativeTime value={account.last_synced_at} />
+      </span>
+    </span>
+  );
 }
 
 const MAILTO_HANDLER_STORAGE_KEY = 'outpost.protocolHandler.mailto';
@@ -251,7 +267,13 @@ type NavigatorWithUnregister = Navigator & {
   unregisterProtocolHandler?: (scheme: string, url: string) => void;
 };
 
-type MailtoHandlerState = 'idle' | 'remembered' | 'requested' | 'removed' | 'blocked' | 'unregister_failed';
+type MailtoHandlerState =
+  | 'idle'
+  | 'remembered'
+  | 'requested'
+  | 'removed'
+  | 'blocked'
+  | 'unregister_failed';
 
 function readMailtoHandlerStored(): boolean {
   if (!isPersistentBrowserStorageAllowed()) return false;
@@ -274,11 +296,16 @@ function writeMailtoHandlerStored(requested: boolean): void {
 
 function MailtoHandlerSetting() {
   const isSecure = typeof window !== 'undefined' && window.isSecureContext;
-  const hasRegister = typeof navigator !== 'undefined' && typeof navigator.registerProtocolHandler === 'function';
+  const hasRegister =
+    typeof navigator !== 'undefined' && typeof navigator.registerProtocolHandler === 'function';
   const supported = isSecure && hasRegister;
-  const canUnregister = supported && typeof (navigator as NavigatorWithUnregister).unregisterProtocolHandler === 'function';
+  const canUnregister =
+    supported &&
+    typeof (navigator as NavigatorWithUnregister).unregisterProtocolHandler === 'function';
 
-  const [state, setState] = useState<MailtoHandlerState>(() => (readMailtoHandlerStored() ? 'remembered' : 'idle'));
+  const [state, setState] = useState<MailtoHandlerState>(() =>
+    readMailtoHandlerStored() ? 'remembered' : 'idle',
+  );
 
   function registerHandler() {
     if (!supported) return;
@@ -370,8 +397,8 @@ function MailtoHandlerSetting() {
         </p>
       )}
       <p className="muted settings-help" data-testid="mail-handler-undo">
-        To undo, open <code>chrome://settings/handlers</code> (or search for “Protocol handlers” in your browser’s
-        settings) and remove Outpost.
+        To undo, open <code>chrome://settings/handlers</code> (or search for “Protocol handlers” in
+        your browser’s settings) and remove Outpost.
       </p>
     </section>
   );
@@ -587,7 +614,10 @@ export function MailSwipeActionsSetting({ userID }: { userID: string }) {
   );
 
   return (
-    <div className="border-t border-[var(--border-hairline)] pt-3" data-testid="mail-swipe-actions-setting">
+    <div
+      className="border-t border-[var(--border-hairline)] pt-3"
+      data-testid="mail-swipe-actions-setting"
+    >
       <fieldset
         className="grid min-w-0 gap-1"
         disabled={!prefs || change.isPending}
@@ -602,7 +632,9 @@ export function MailSwipeActionsSetting({ userID }: { userID: string }) {
           <select
             value={swipeLeft}
             data-testid="mail-swipe-left-select"
-            onChange={(event) => update('mail_swipe_left', event.currentTarget.value as MailSwipeAction)}
+            onChange={(event) =>
+              update('mail_swipe_left', event.currentTarget.value as MailSwipeAction)
+            }
           >
             {MAIL_SWIPE_ACTION_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -616,7 +648,9 @@ export function MailSwipeActionsSetting({ userID }: { userID: string }) {
           <select
             value={swipeRight}
             data-testid="mail-swipe-right-select"
-            onChange={(event) => update('mail_swipe_right', event.currentTarget.value as MailSwipeAction)}
+            onChange={(event) =>
+              update('mail_swipe_right', event.currentTarget.value as MailSwipeAction)
+            }
           >
             {MAIL_SWIPE_ACTION_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -667,7 +701,10 @@ function SendChecksSetting({ userID }: { userID: string }) {
   };
 
   return (
-    <div className="border-t border-[var(--border-hairline)] py-3" data-testid="mail-send-checks-setting">
+    <div
+      className="border-t border-[var(--border-hairline)] py-3"
+      data-testid="mail-send-checks-setting"
+    >
       <SwitchRow
         label="Send checks"
         description="Warn before sending when a draft mentions an attachment, names a missing recipient, has no subject, or schedules relative dates for another day."
@@ -718,7 +755,10 @@ function SuggestFollowUpSetting({ userID }: { userID: string }) {
   };
 
   return (
-    <div className="border-t border-[var(--border-hairline)] py-3" data-testid="mail-suggest-follow-up-setting">
+    <div
+      className="border-t border-[var(--border-hairline)] py-3"
+      data-testid="mail-suggest-follow-up-setting"
+    >
       <SwitchRow
         label="Suggest follow-up reminders"
         description="Suggest a follow-up reminder in Compose when your message includes a concrete deadline or explicit reply ask. Runs locally in your browser."
@@ -749,7 +789,13 @@ export function MailSettings({ userID }: { userID: string }) {
   // Mail's Reconnect links used to point here; send them to the account.
   useEffect(() => {
     const accountId = hash.match(/^reconnect-(.+)$/)?.[1];
-    if (accountId) void navigate({ to: '/settings/mail/$accountId', params: { accountId }, hash, replace: true });
+    if (accountId)
+      void navigate({
+        to: '/settings/mail/$accountId',
+        params: { accountId },
+        hash,
+        replace: true,
+      });
   }, [hash, navigate]);
 
   const accounts = accountsQuery.data ?? [];
@@ -757,17 +803,30 @@ export function MailSettings({ userID }: { userID: string }) {
 
   return (
     <>
-      <section className="settings-group mail-settings-section" aria-labelledby="mail-accounts-title" data-testid="mail-settings">
+      <section
+        className="settings-group mail-settings-section"
+        aria-labelledby="mail-accounts-title"
+        data-testid="mail-settings"
+      >
         <div className="settings-group-header">
           <h2 id="mail-accounts-title">Accounts</h2>
           {accounts.length > 0 && (
-            <button ref={addButton} id="add-mail-account" type="button" className="secondary-button" onClick={() => setAdding(true)}>
-              <Plus size={15} aria-hidden="true" />Add account
+            <button
+              ref={addButton}
+              id="add-mail-account"
+              type="button"
+              className="secondary-button"
+              onClick={() => setAdding(true)}
+            >
+              <Plus size={15} aria-hidden="true" />
+              Add account
             </button>
           )}
         </div>
 
-        <p role="status" className="mail-settings-status">{notice}</p>
+        <p role="status" className="mail-settings-status">
+          {notice}
+        </p>
         <MailOAuthReturn
           userID={userID}
           onNotice={setNotice}
@@ -775,32 +834,73 @@ export function MailSettings({ userID }: { userID: string }) {
         />
 
         {accountsQuery.isPending && <p role="status">Loading mail accounts…</p>}
-        {accountsQuery.isError && <p role="alert" className="inline-error">Could not load mail accounts.</p>}
+        {accountsQuery.isError && (
+          <p role="alert" className="inline-error">
+            Could not load mail accounts.
+          </p>
+        )}
         {accountsQuery.isSuccess && accounts.length === 0 && (
-          <EmptyState icon={Inbox} message="No mail accounts yet" testID="mail-accounts-empty"
+          <EmptyState
+            icon={Inbox}
+            message="No mail accounts yet"
+            testID="mail-accounts-empty"
             detail="Add Gmail, iCloud, Fastmail or any other mail account to read and send mail in Outpost."
-            action={<button ref={addButton} id="add-mail-account" type="button" className="primary-button" onClick={() => setAdding(true)}>
-              <Plus size={15} aria-hidden="true" />Add account
-            </button>} />
+            action={
+              <button
+                ref={addButton}
+                id="add-mail-account"
+                type="button"
+                className="primary-button"
+                onClick={() => setAdding(true)}
+              >
+                <Plus size={15} aria-hidden="true" />
+                Add account
+              </button>
+            }
+          />
         )}
         {accounts.length > 0 && (
           <ul className="mail-account-cards" aria-label="Mail accounts">
             {accounts.map((account) => (
-              <li key={account.id} className="mail-account-card" data-testid={`mail-account-card-${account.id}`}>
-                <Link to="/settings/mail/$accountId" params={{ accountId: account.id }} className="mail-account-card-link"
-                  aria-label={`${account.name}, ${account.email}`}>
-                  <span className="mail-account-swatch" style={swatchStyle(account.color)} aria-hidden="true" />
+              <li
+                key={account.id}
+                className="mail-account-card"
+                data-testid={`mail-account-card-${account.id}`}
+              >
+                <Link
+                  to="/settings/mail/$accountId"
+                  params={{ accountId: account.id }}
+                  className="mail-account-card-link"
+                  aria-label={`${account.name}, ${account.email}`}
+                >
+                  <span
+                    className="mail-account-swatch"
+                    style={swatchStyle(account.color)}
+                    aria-hidden="true"
+                  />
                   <span className="mail-account-card-text">
                     <strong>{account.name}</strong>
                     <span className="muted">{account.email}</span>
                     <MailAccountStatus account={account} />
                   </span>
-                  <ChevronRight size={16} aria-hidden="true" className="mail-account-card-chevron" />
+                  <ChevronRight
+                    size={16}
+                    aria-hidden="true"
+                    className="mail-account-card-chevron"
+                  />
                 </Link>
                 {(account.state === 'reauthorization_required' || account.state === 'error') && (
-                  <Link to="/settings/mail/$accountId" params={{ accountId: account.id }} className="secondary-button mail-account-fix"
-                    hash={account.state === 'reauthorization_required' ? reconnectHash(account.id) : undefined}
-                    aria-label={`Fix ${account.name}`}>
+                  <Link
+                    to="/settings/mail/$accountId"
+                    params={{ accountId: account.id }}
+                    className="secondary-button mail-account-fix"
+                    hash={
+                      account.state === 'reauthorization_required'
+                        ? reconnectHash(account.id)
+                        : undefined
+                    }
+                    aria-label={`Fix ${account.name}`}
+                  >
                     {account.state === 'reauthorization_required' ? 'Sign in again' : 'Fix'}
                   </Link>
                 )}
@@ -810,17 +910,37 @@ export function MailSettings({ userID }: { userID: string }) {
         )}
       </section>
 
-      <section className="settings-group" aria-labelledby="mail-reading-title" data-testid="mail-reading-sending">
+      <section
+        className="settings-group"
+        aria-labelledby="mail-reading-title"
+        data-testid="mail-reading-sending"
+      >
         <h2 id="mail-reading-title">Reading &amp; sending</h2>
         <div id="startup-inbox">
-          <StartupInboxSetting userID={userID} accounts={accounts} accountsPending={accountsQuery.isPending} />
+          <StartupInboxSetting
+            userID={userID}
+            accounts={accounts}
+            accountsPending={accountsQuery.isPending}
+          />
         </div>
-        <div id="row-density"><MailDensitySetting userID={userID} /></div>
-        <div id="undo-send"><UndoSendSetting userID={userID} /></div>
-        <div id="mail-send-checks"><SendChecksSetting userID={userID} /></div>
-        <div id="mail-suggest-follow-up"><SuggestFollowUpSetting userID={userID} /></div>
-        <div id="mark-read-on-filing"><MarkReadOnFilingSetting userID={userID} /></div>
-        <div id="swipe-actions"><MailSwipeActionsSetting userID={userID} /></div>
+        <div id="row-density">
+          <MailDensitySetting userID={userID} />
+        </div>
+        <div id="undo-send">
+          <UndoSendSetting userID={userID} />
+        </div>
+        <div id="mail-send-checks">
+          <SendChecksSetting userID={userID} />
+        </div>
+        <div id="mail-suggest-follow-up">
+          <SuggestFollowUpSetting userID={userID} />
+        </div>
+        <div id="mark-read-on-filing">
+          <MarkReadOnFilingSetting userID={userID} />
+        </div>
+        <div id="swipe-actions">
+          <MailSwipeActionsSetting userID={userID} />
+        </div>
       </section>
 
       <MailViewsSettings userID={userID} />
@@ -845,13 +965,17 @@ export function MailSettings({ userID }: { userID: string }) {
       <MailtoHandlerSetting />
 
       {adding && (
-        <AddMailAccountDialog userID={userID} presets={presets} finalFocus={addButton}
+        <AddMailAccountDialog
+          userID={userID}
+          presets={presets}
+          finalFocus={addButton}
           close={() => setAdding(false)}
           onCreated={(created) => {
             setAdding(false);
             showToast({ message: `Added ${created.name}` });
             void navigate({ to: '/settings/mail/$accountId', params: { accountId: created.id } });
-          }} />
+          }}
+        />
       )}
     </>
   );

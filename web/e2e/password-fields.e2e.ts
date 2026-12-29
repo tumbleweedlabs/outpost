@@ -7,10 +7,15 @@ function eyeButton(input: Locator) {
 }
 
 function caret(input: Locator) {
-  return input.evaluate((element: HTMLInputElement) => [element.selectionStart, element.selectionEnd]);
+  return input.evaluate((element: HTMLInputElement) => [
+    element.selectionStart,
+    element.selectionEnd,
+  ]);
 }
 
-test('a password is masked until its eye button shows it, and the text, caret and focus stay put', async ({ page }) => {
+test('a password is masked until its eye button shows it, and the text, caret and focus stay put', async ({
+  page,
+}) => {
   await page.goto('/setup');
   const password = page.getByLabel('Password', { exact: true });
   const eye = eyeButton(password);

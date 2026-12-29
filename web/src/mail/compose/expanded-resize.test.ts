@@ -43,7 +43,14 @@ describe('expanded-resize math and keyboard helpers', () => {
       handled: true,
       next: 632,
     });
-    expect(expandedResizeKeyAction('ArrowDown', { edge: 'bottom', current: 600, shiftKey: true, bounds })).toEqual({
+    expect(
+      expandedResizeKeyAction('ArrowDown', {
+        edge: 'bottom',
+        current: 600,
+        shiftKey: true,
+        bounds,
+      }),
+    ).toEqual({
       handled: true,
       next: 696,
     });
@@ -57,7 +64,9 @@ describe('expanded-resize math and keyboard helpers', () => {
       handled: true,
       next: 632,
     });
-    expect(expandedResizeKeyAction('ArrowUp', { edge: 'top', current: 600, shiftKey: true, bounds })).toEqual({
+    expect(
+      expandedResizeKeyAction('ArrowUp', { edge: 'top', current: 600, shiftKey: true, bounds }),
+    ).toEqual({
       handled: true,
       next: 696,
     });

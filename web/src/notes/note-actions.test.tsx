@@ -5,7 +5,12 @@ import { capabilitiesQuery } from '../api/queries';
 import type { components } from '../api/schema';
 import { resolveContextMenuEntries } from '../components/ui/context-menu-rules';
 import { TooltipProvider } from '../components/ui/icon-button';
-import { DriveShareDialog, useSharePolicy, type ShareableItem, type ShareLink } from '../drive/shares';
+import {
+  DriveShareDialog,
+  useSharePolicy,
+  type ShareableItem,
+  type ShareLink,
+} from '../drive/shares';
 import { resetDateTimePreferencesForTests } from '../lib/date-time';
 import {
   canShareNote,
@@ -17,7 +22,15 @@ import {
 import { deletedMenuActions, type DeletedMenuTarget } from './recently-deleted';
 
 vi.mock('../components/ui/dialog', () => ({
-  Dialog: ({ title, testID, children }: { title: string; testID: string; children: React.ReactNode }) => (
+  Dialog: ({
+    title,
+    testID,
+    children,
+  }: {
+    title: string;
+    testID: string;
+    children: React.ReactNode;
+  }) => (
     <div role="dialog" data-testid={testID} aria-label={title}>
       <h2>{title}</h2>
       {children}
@@ -29,7 +42,11 @@ afterEach(() => {
   resetDateTimePreferencesForTests();
 });
 
-function createClientWithCapabilities(userID: string, shareLinksEnabled: boolean, maxLifetimeHours = 0) {
+function createClientWithCapabilities(
+  userID: string,
+  shareLinksEnabled: boolean,
+  maxLifetimeHours = 0,
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
@@ -294,8 +311,12 @@ describe('Opening DriveShareDialog for a Note', () => {
 
     expect(html).toContain('data-testid="drive-share-dialog"');
     expect(html).toContain('Share Quarterly plan.md');
-    expect(html).toContain('Anyone with a Share Link can preview and download this file without an Outpost account.');
-    expect(html).toContain('To include local Note attachments, share a folder that contains the Note and its attachments.');
+    expect(html).toContain(
+      'Anyone with a Share Link can preview and download this file without an Outpost account.',
+    );
+    expect(html).toContain(
+      'To include local Note attachments, share a folder that contains the Note and its attachments.',
+    );
     // Create form controls: name, expiry, optional password
     expect(html).toContain('Link name (optional)');
     expect(html).toContain('Expiration');

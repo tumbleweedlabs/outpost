@@ -45,14 +45,24 @@ export interface LinkSuggestionOption {
   displayTitle: string;
 }
 
-export type QuickAddSuggestion = TagSuggestionOption | ContactSuggestionOption | LinkSuggestionOption;
+export type QuickAddSuggestion =
+  | TagSuggestionOption
+  | ContactSuggestionOption
+  | LinkSuggestionOption;
 
 export type ActiveQuickAddTrigger =
   | { mode: 'link'; trigger: NonNullable<ReturnType<typeof findActiveWikiLinkTrigger>> }
   | { mode: 'tag'; trigger: NonNullable<ReturnType<typeof findActiveHashTrigger>> }
   | { mode: 'contact'; trigger: NonNullable<ReturnType<typeof findActiveMentionTrigger>> };
 
-export const WIKI_LINK_KINDS: readonly TaskLinkKind[] = ['note', 'task', 'file', 'event', 'email', 'contact'];
+export const WIKI_LINK_KINDS: readonly TaskLinkKind[] = [
+  'note',
+  'task',
+  'file',
+  'event',
+  'email',
+  'contact',
+];
 export const WIKI_LINK_ORDER: Record<TaskLinkKind, number> = {
   note: 0,
   task: 1,

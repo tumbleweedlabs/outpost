@@ -30,7 +30,9 @@ describe('mail-swipe resolution', () => {
 
   it('adapts configured primary swipe actions by folder role just like native mobile', () => {
     // Archive adapts across Archive, Spam, Trash, Sent, Drafts, Inbox
-    expect(resolveConfiguredMailSwipeAction('archive', unreadRow, 'inbox')?.actionKind).toBe('archive');
+    expect(resolveConfiguredMailSwipeAction('archive', unreadRow, 'inbox')?.actionKind).toBe(
+      'archive',
+    );
     expect(resolveConfiguredMailSwipeAction('archive', unreadRow, 'archive')).toMatchObject({
       actionKind: 'move_to_inbox',
       label: 'Move to Inbox',
@@ -44,8 +46,12 @@ describe('mail-swipe resolution', () => {
       label: 'Delete permanently',
       requiresConfirm: true,
     });
-    expect(resolveConfiguredMailSwipeAction('archive', unreadRow, 'sent')?.actionKind).toBe('trash');
-    expect(resolveConfiguredMailSwipeAction('archive', unreadRow, 'drafts')?.actionKind).toBe('trash');
+    expect(resolveConfiguredMailSwipeAction('archive', unreadRow, 'sent')?.actionKind).toBe(
+      'trash',
+    );
+    expect(resolveConfiguredMailSwipeAction('archive', unreadRow, 'drafts')?.actionKind).toBe(
+      'trash',
+    );
 
     // Trash adapts to Delete permanently in Trash
     expect(resolveConfiguredMailSwipeAction('trash', unreadRow, 'inbox')).toMatchObject({
@@ -64,18 +70,34 @@ describe('mail-swipe resolution', () => {
       actionKind: 'snooze',
       requiresPicker: 'snooze',
     });
-    expect(resolveConfiguredMailSwipeAction('snooze', unreadRow, 'trash')?.actionKind).toBe('mark_read');
-    expect(resolveConfiguredMailSwipeAction('snooze', readStarredPinnedRow, 'spam')?.actionKind).toBe('mark_unread');
-    expect(resolveConfiguredMailSwipeAction('snooze', unreadRow, 'sent')?.actionKind).toBe('mark_read');
-    expect(resolveConfiguredMailSwipeAction('snooze', unreadRow, 'drafts')?.actionKind).toBe('mark_read');
+    expect(resolveConfiguredMailSwipeAction('snooze', unreadRow, 'trash')?.actionKind).toBe(
+      'mark_read',
+    );
+    expect(
+      resolveConfiguredMailSwipeAction('snooze', readStarredPinnedRow, 'spam')?.actionKind,
+    ).toBe('mark_unread');
+    expect(resolveConfiguredMailSwipeAction('snooze', unreadRow, 'sent')?.actionKind).toBe(
+      'mark_read',
+    );
+    expect(resolveConfiguredMailSwipeAction('snooze', unreadRow, 'drafts')?.actionKind).toBe(
+      'mark_read',
+    );
 
     // Toggle actions reflect current row state
-    expect(resolveConfiguredMailSwipeAction('toggle_read', unreadRow, 'inbox')?.actionKind).toBe('mark_read');
-    expect(resolveConfiguredMailSwipeAction('toggle_read', readStarredPinnedRow, 'inbox')?.actionKind).toBe('mark_unread');
+    expect(resolveConfiguredMailSwipeAction('toggle_read', unreadRow, 'inbox')?.actionKind).toBe(
+      'mark_read',
+    );
+    expect(
+      resolveConfiguredMailSwipeAction('toggle_read', readStarredPinnedRow, 'inbox')?.actionKind,
+    ).toBe('mark_unread');
     expect(resolveConfiguredMailSwipeAction('pin', unreadRow, 'inbox')?.actionKind).toBe('pin');
-    expect(resolveConfiguredMailSwipeAction('pin', readStarredPinnedRow, 'inbox')?.actionKind).toBe('unpin');
+    expect(resolveConfiguredMailSwipeAction('pin', readStarredPinnedRow, 'inbox')?.actionKind).toBe(
+      'unpin',
+    );
     expect(resolveConfiguredMailSwipeAction('star', unreadRow, 'inbox')?.actionKind).toBe('flag');
-    expect(resolveConfiguredMailSwipeAction('star', readStarredPinnedRow, 'inbox')?.actionKind).toBe('unflag');
+    expect(
+      resolveConfiguredMailSwipeAction('star', readStarredPinnedRow, 'inbox')?.actionKind,
+    ).toBe('unflag');
 
     // Move & Off
     expect(resolveConfiguredMailSwipeAction('move', unreadRow, 'inbox')).toMatchObject({
@@ -131,7 +153,14 @@ describe('mail-swipe resolution', () => {
 
     // Trash folder replaces trash secondary with move_to_inbox and omits snooze
     const trashPrimary = resolveConfiguredMailSwipeAction('trash', unreadRow, 'trash');
-    const trashSecondaries = resolveSecondaryMailSwipeActions('left', trashPrimary, null, unreadRow, 'trash', 2);
+    const trashSecondaries = resolveSecondaryMailSwipeActions(
+      'left',
+      trashPrimary,
+      null,
+      unreadRow,
+      'trash',
+      2,
+    );
     expect(trashSecondaries.map((a) => a.actionKind)).toEqual(['move_to_inbox', 'move']);
   });
 

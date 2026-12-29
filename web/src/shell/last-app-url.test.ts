@@ -47,24 +47,42 @@ describe('last-app-url', () => {
     let map: LastUrlByApp = {};
 
     // Notes with folder + one-shot ?line=42 strips `line` while keeping `in`.
-    map = recordLastAppUrl(map, makeSnapshot('notes', '/notes/itm_123', { in: 'fld_abc', line: 42, q: undefined }));
+    map = recordLastAppUrl(
+      map,
+      makeSnapshot('notes', '/notes/itm_123', { in: 'fld_abc', line: 42, q: undefined }),
+    );
     expect(map.notes).toEqual({ pathname: '/notes/itm_123', search: { in: 'fld_abc' } });
 
     // Re-recording an equivalent snapshot preserves referential identity.
-    const sameRef = recordLastAppUrl(map, makeSnapshot('notes', '/notes/itm_123', { in: 'fld_abc', line: 99 }));
+    const sameRef = recordLastAppUrl(
+      map,
+      makeSnapshot('notes', '/notes/itm_123', { in: 'fld_abc', line: 99 }),
+    );
     expect(sameRef).toBe(map);
 
     // Drive folder and Calendar range are recorded faithfully.
     map = recordLastAppUrl(map, makeSnapshot('drive', '/drive', { folder: 'fld_reports' }));
     expect(map.drive).toEqual({ pathname: '/drive', search: { folder: 'fld_reports' } });
 
-    map = recordLastAppUrl(map, makeSnapshot('calendar', '/calendar', { view: 'week', date: '2026-06-15' }));
-    expect(map.calendar).toEqual({ pathname: '/calendar', search: { view: 'week', date: '2026-06-15' } });
+    map = recordLastAppUrl(
+      map,
+      makeSnapshot('calendar', '/calendar', { view: 'week', date: '2026-06-15' }),
+    );
+    expect(map.calendar).toEqual({
+      pathname: '/calendar',
+      search: { view: 'week', date: '2026-06-15' },
+    });
 
     // Mail strips one-shot deep-link params (message, folder, mail_view) while keeping q/view/sort.
     map = recordLastAppUrl(
       map,
-      makeSnapshot('mail', '/mail', { q: 'invoice', sort: 'newest', message: 'msg_1', folder: 'mfl_1', mail_view: 'mv_1' }),
+      makeSnapshot('mail', '/mail', {
+        q: 'invoice',
+        sort: 'newest',
+        message: 'msg_1',
+        folder: 'mfl_1',
+        mail_view: 'mv_1',
+      }),
     );
     expect(map.mail).toEqual({ pathname: '/mail', search: { q: 'invoice', sort: 'newest' } });
 

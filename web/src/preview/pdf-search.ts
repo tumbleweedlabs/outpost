@@ -123,10 +123,7 @@ export function buildPageTextIndex(
  * indexed pages (matching wrapped lines across `\n` seamlessly), ordered by
  * page number and raw character offset.
  */
-export function searchPdfPages(
-  pages: readonly PageTextIndex[],
-  query: string,
-): PdfSearchMatch[] {
+export function searchPdfPages(pages: readonly PageTextIndex[], query: string): PdfSearchMatch[] {
   const needle = normalizeQuery(query);
   if (!needle) return [];
 

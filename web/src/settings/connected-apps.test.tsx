@@ -137,7 +137,9 @@ function renderConnectedApps(resource: UserMCPResource): string {
 
 describe('MCP quick-setup helpers, OAuth origin formatting, and identity patch invariants', () => {
   it('resolves endpoint URLs cleanly and generates OAuth-safe snippets for all 8 supported clients', () => {
-    expect(resolveMCPEndpointURL('https://mail.example.com/mcp/')).toBe('https://mail.example.com/mcp');
+    expect(resolveMCPEndpointURL('https://mail.example.com/mcp/')).toBe(
+      'https://mail.example.com/mcp',
+    );
     expect(resolveMCPEndpointURL('/mcp', 'https://local.test/')).toBe('https://local.test/mcp');
     expect(resolveMCPEndpointURL('', 'https://local.test')).toBe('https://local.test/mcp');
 
@@ -162,7 +164,9 @@ describe('MCP quick-setup helpers, OAuth origin formatting, and identity patch i
     expect(byID.get('pi')!.snippet).not.toContain('Authorization');
     expect(byID.get('hermes')!.snippet).toContain('#   Authorization:');
     // Headless Access-token-only client (OpenClaw) keeps the live Bearer header placeholder.
-    expect(byID.get('openclaw')!.snippet).toContain('"Authorization": "Bearer ${OUTPOST_MCP_TOKEN}"');
+    expect(byID.get('openclaw')!.snippet).toContain(
+      '"Authorization": "Bearer ${OUTPOST_MCP_TOKEN}"',
+    );
   });
 
   it('formats redirect host, verified domain, and original/claimed name when renamed', () => {
@@ -184,10 +188,7 @@ describe('MCP quick-setup helpers, OAuth origin formatting, and identity patch i
           redirect_host: '127.0.0.1',
         }),
       ),
-    ).toEqual([
-      'Redirect: 127.0.0.1',
-      'Claimed name: My DCR Client',
-    ]);
+    ).toEqual(['Redirect: 127.0.0.1', 'Claimed name: My DCR Client']);
     expect(formatOAuthOriginParts(makeTokenCredential())).toEqual([]);
   });
 
@@ -239,7 +240,9 @@ describe('MCP quick-setup helpers, OAuth origin formatting, and identity patch i
 
   it('summarizes active and removed Sending Identity restrictions accurately on credential rows', () => {
     expect(summarizeAllowedIdentities([], sendingIdentities)).toBeNull();
-    expect(summarizeAllowedIdentities(['sid_2'], sendingIdentities)).toBe('From: maya+work@example.test');
+    expect(summarizeAllowedIdentities(['sid_2'], sendingIdentities)).toBe(
+      'From: maya+work@example.test',
+    );
     expect(summarizeAllowedIdentities(['sid_deleted'], sendingIdentities)).toBe(
       'From: removed address (sending blocked)',
     );
@@ -258,7 +261,9 @@ describe('User Settings -> Connected apps MCP section', () => {
   });
 
   it('renders Section 1 above App passwords with Workspace toggle off by default', () => {
-    const html = renderConnectedApps(makeUserMCPResource({ instance_enabled: true, enabled: false }));
+    const html = renderConnectedApps(
+      makeUserMCPResource({ instance_enabled: true, enabled: false }),
+    );
     const mcpIdx = html.indexOf('data-testid="user-mcp-settings"');
     const appPwIdx = html.indexOf('data-testid="app-password-settings"');
     expect(mcpIdx).toBeGreaterThan(-1);
@@ -282,9 +287,20 @@ describe('User Settings -> Connected apps MCP section', () => {
     expect(html).toContain('data-testid="user-mcp-empty-ceiling"');
     expect(html).toContain('data-testid="mcp-create-token-btn"');
     expect(html).toContain('data-testid="mcp-empty-list"');
-    expect(html).toContain('<details class="mcp-setup-disclosure" open="" data-testid="mcp-quick-setup">');
+    expect(html).toContain(
+      '<details class="mcp-setup-disclosure" open="" data-testid="mcp-quick-setup">',
+    );
     expect(html).toContain('https://outpost.example.test/mcp');
-    for (const label of ['Claude.ai', 'Claude Code', 'ChatGPT', 'Codex', 'Antigravity', 'Hermes Agent', 'OpenClaw', 'Pi']) {
+    for (const label of [
+      'Claude.ai',
+      'Claude Code',
+      'ChatGPT',
+      'Codex',
+      'Antigravity',
+      'Hermes Agent',
+      'OpenClaw',
+      'Pi',
+    ]) {
       expect(html).toContain(label);
     }
   });
@@ -460,10 +476,14 @@ describe('User MCP native <dialog> modals', () => {
       etag: '"etag-1"',
       token: 'op_mcp_0123456789abcdef01234567_secretValueForOneTimeReveal123456789012345',
     };
-    const revealHtml = renderToStaticMarkup(<MCPTokenCreatedDialog created={created} close={() => {}} />);
+    const revealHtml = renderToStaticMarkup(
+      <MCPTokenCreatedDialog created={created} close={() => {}} />,
+    );
     expect(revealHtml).toContain('<dialog');
     expect(revealHtml).toContain('Access token created');
-    expect(revealHtml).toContain('op_mcp_0123456789abcdef01234567_secretValueForOneTimeReveal123456789012345');
+    expect(revealHtml).toContain(
+      'op_mcp_0123456789abcdef01234567_secretValueForOneTimeReveal123456789012345',
+    );
     expect(revealHtml).toContain('shown only once');
   });
 });

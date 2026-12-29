@@ -78,26 +78,32 @@ describe('Task Waiting On email blockers & contact photos', () => {
 
   it('renders Email tab, clickable live email chip, non-clickable deleted email chip, and contact photos with initials fallback', () => {
     const client = new QueryClient();
-    client.setQueryData(['tasks', 'user-1', 'waiting-picker-contacts-browse'], [
-      {
-        id: 'cnt_with_photo',
-        name: 'Dana Rivera',
-        subtitle: 'dana@example.test',
-        photoURL: '/api/v1/contacts/cnt_with_photo/photo?v=1',
-      },
-      {
-        id: 'cnt_no_photo',
-        name: 'Alex Morgan',
-        subtitle: 'alex@example.test',
-      },
-    ]);
-    client.setQueryData(['tasks', 'user-1', 'waiting-picker-emails-browse'], [
-      {
-        id: 'msg_99',
-        subject: 'Q4 budget approval',
-        subtitle: 'Finance Team',
-      },
-    ]);
+    client.setQueryData(
+      ['tasks', 'user-1', 'waiting-picker-contacts-browse'],
+      [
+        {
+          id: 'cnt_with_photo',
+          name: 'Dana Rivera',
+          subtitle: 'dana@example.test',
+          photoURL: '/api/v1/contacts/cnt_with_photo/photo?v=1',
+        },
+        {
+          id: 'cnt_no_photo',
+          name: 'Alex Morgan',
+          subtitle: 'alex@example.test',
+        },
+      ],
+    );
+    client.setQueryData(
+      ['tasks', 'user-1', 'waiting-picker-emails-browse'],
+      [
+        {
+          id: 'msg_99',
+          subject: 'Q4 budget approval',
+          subtitle: 'Finance Team',
+        },
+      ],
+    );
 
     const task = makeTask([
       {
@@ -159,9 +165,10 @@ describe('Task Waiting On email blockers & contact photos', () => {
       capabilities: ['task_waiting_on_email'],
       features: { mail: false },
     } as unknown as components['schemas']['CapabilityOutputBody']);
-    client.setQueryData(['tasks', 'user-1', 'waiting-picker-emails-browse'], [
-      { id: 'msg_99', subject: 'Hidden mail', subtitle: 'Sender' },
-    ]);
+    client.setQueryData(
+      ['tasks', 'user-1', 'waiting-picker-emails-browse'],
+      [{ id: 'msg_99', subject: 'Hidden mail', subtitle: 'Sender' }],
+    );
 
     const html = renderToStaticMarkup(
       <QueryClientProvider client={client}>

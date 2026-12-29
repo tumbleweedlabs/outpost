@@ -1,10 +1,22 @@
-import { AlertTriangle, ChevronDown, ChevronUp, Filter, GripVertical, Play, Plus } from 'lucide-react';
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  Filter,
+  GripVertical,
+  Play,
+  Plus,
+} from 'lucide-react';
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { EmptyState } from '../components/ui/empty-state';
 import { showToast } from '../components/ui/toast';
 import { formatDateTime, useDateTimePreferences } from '../lib/date-time';
-import { type AccountDropPlacement, computeAccountReorder, moveAccountByStep } from '../mail/account-order';
+import {
+  type AccountDropPlacement,
+  computeAccountReorder,
+  moveAccountByStep,
+} from '../mail/account-order';
 import { type MailAccount, useMailAccounts } from '../mail/accounts-query';
 import {
   type MailFolder,
@@ -56,7 +68,10 @@ export function MailRules({ userID }: { userID: string }) {
   const [announcement, setAnnouncement] = useState('');
 
   const [dragRuleID, setDragRuleID] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<{ ruleID: string; placement: AccountDropPlacement } | null>(null);
+  const [dropTarget, setDropTarget] = useState<{
+    ruleID: string;
+    placement: AccountDropPlacement;
+  } | null>(null);
   const dragRuleIDRef = useRef<string | null>(null);
   const dropTargetRef = useRef<{ ruleID: string; placement: AccountDropPlacement } | null>(null);
   const newButtonRef = useRef<HTMLButtonElement>(null);
@@ -155,25 +170,48 @@ export function MailRules({ userID }: { userID: string }) {
   }
 
   const [rulesListNode, setRulesListNode] = useState<HTMLOListElement | null>(null);
-  const dndStateRef = useRef({ canReorder, dragRuleID, ruleIDs, updateDropTarget, clearDrag, commitOrder });
+  const dndStateRef = useRef({
+    canReorder,
+    dragRuleID,
+    ruleIDs,
+    updateDropTarget,
+    clearDrag,
+    commitOrder,
+  });
   useEffect(() => {
-    dndStateRef.current = { canReorder, dragRuleID, ruleIDs, updateDropTarget, clearDrag, commitOrder };
+    dndStateRef.current = {
+      canReorder,
+      dragRuleID,
+      ruleIDs,
+      updateDropTarget,
+      clearDrag,
+      commitOrder,
+    };
   });
 
   useEffect(() => {
     if (!rulesListNode) return;
     const findRuleItem = (target: EventTarget | null) =>
-      target instanceof Element ? target.closest<HTMLLIElement>('li.mail-rule-item[data-rule-id]') : null;
+      target instanceof Element
+        ? target.closest<HTMLLIElement>('li.mail-rule-item[data-rule-id]')
+        : null;
     const handleDragOver = (e: DragEvent) => {
-      const { canReorder: enabled, dragRuleID: stateDragID, ruleIDs: ids, updateDropTarget: setDrop } = dndStateRef.current;
+      const {
+        canReorder: enabled,
+        dragRuleID: stateDragID,
+        ruleIDs: ids,
+        updateDropTarget: setDrop,
+      } = dndStateRef.current;
       if (!enabled || !isMailRuleDrag(e)) return;
       const item = findRuleItem(e.target);
       const targetID = item?.dataset.ruleId;
       if (!item || !targetID) return;
-      const sourceID = dragRuleIDRef.current ?? stateDragID ?? e.dataTransfer?.getData(MAIL_RULE_DRAG_TYPE) ?? '';
+      const sourceID =
+        dragRuleIDRef.current ?? stateDragID ?? e.dataTransfer?.getData(MAIL_RULE_DRAG_TYPE) ?? '';
       if (!sourceID) return;
       const rect = item.getBoundingClientRect();
-      const placement: AccountDropPlacement = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+      const placement: AccountDropPlacement =
+        e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
       const next = computeAccountReorder(ids, sourceID, targetID, placement);
       if (!next) {
         if (dropTargetRef.current?.ruleID === targetID) setDrop(null);
@@ -192,13 +230,21 @@ export function MailRules({ userID }: { userID: string }) {
       if (dropTargetRef.current?.ruleID === targetID) dndStateRef.current.updateDropTarget(null);
     };
     const handleDrop = (e: DragEvent) => {
-      const { canReorder: enabled, dragRuleID: stateDragID, ruleIDs: ids, clearDrag: clear, commitOrder: commit } = dndStateRef.current;
+      const {
+        canReorder: enabled,
+        dragRuleID: stateDragID,
+        ruleIDs: ids,
+        clearDrag: clear,
+        commitOrder: commit,
+      } = dndStateRef.current;
       if (!enabled || !isMailRuleDrag(e)) return;
       const item = findRuleItem(e.target);
       const targetID = item?.dataset.ruleId;
       if (!item || !targetID) return;
-      const sourceID = dragRuleIDRef.current ?? stateDragID ?? e.dataTransfer?.getData(MAIL_RULE_DRAG_TYPE) ?? '';
-      const remembered = dropTargetRef.current?.ruleID === targetID ? dropTargetRef.current.placement : undefined;
+      const sourceID =
+        dragRuleIDRef.current ?? stateDragID ?? e.dataTransfer?.getData(MAIL_RULE_DRAG_TYPE) ?? '';
+      const remembered =
+        dropTargetRef.current?.ruleID === targetID ? dropTargetRef.current.placement : undefined;
       clear();
       if (!sourceID) return;
       const rect = item.getBoundingClientRect();
@@ -240,13 +286,15 @@ export function MailRules({ userID }: { userID: string }) {
             data-testid="mail-rule-new"
             onClick={() => setCreating(true)}
           >
-            <Plus size={15} aria-hidden="true" />New rule
+            <Plus size={15} aria-hidden="true" />
+            New rule
           </button>
         )}
       </div>
 
       <p className="muted settings-help">
-        Automatically file, mark, star, or pin incoming mail. Rules run in priority order from top to bottom.
+        Automatically file, mark, star, or pin incoming mail. Rules run in priority order from top
+        to bottom.
       </p>
 
       <p className="sr-only" role="status" aria-live="polite">
@@ -255,7 +303,9 @@ export function MailRules({ userID }: { userID: string }) {
 
       {rulesQuery.isPending && <p role="status">Loading mail rules…</p>}
       {rulesQuery.isError && (
-        <p role="alert" className="inline-error">Could not load mail rules.</p>
+        <p role="alert" className="inline-error">
+          Could not load mail rules.
+        </p>
       )}
 
       {rulesQuery.isSuccess && rules.length === 0 && (
@@ -272,7 +322,8 @@ export function MailRules({ userID }: { userID: string }) {
               data-testid="mail-rule-new"
               onClick={() => setCreating(true)}
             >
-              <Plus size={15} aria-hidden="true" />New rule
+              <Plus size={15} aria-hidden="true" />
+              New rule
             </button>
           }
         />
@@ -281,7 +332,9 @@ export function MailRules({ userID }: { userID: string }) {
       {rules.length > 0 && (
         <ol ref={setRulesListNode} className="mail-rules-list" aria-label="Mail rules">
           {rules.map((rule, index) => {
-            const account = rule.mail_account_id ? accountsByID.get(rule.mail_account_id) : undefined;
+            const account = rule.mail_account_id
+              ? accountsByID.get(rule.mail_account_id)
+              : undefined;
             const dropPos = dropTarget?.ruleID === rule.id ? dropTarget.placement : undefined;
             const isDragging = dragRuleID === rule.id;
             const conditionSummary = rule.conditions.map(summarizeMailRuleCondition).join(' · ');
@@ -321,7 +374,8 @@ export function MailRules({ userID }: { userID: string }) {
                       }}
                       onDragEnd={clearDrag}
                       onKeyDown={(e) => {
-                        if (!canReorder || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                        if (!canReorder || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)
+                          return;
                         if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
                         e.preventDefault();
                         handleMoveStep(rule, e.key === 'ArrowUp' ? -1 : 1);
@@ -380,10 +434,7 @@ export function MailRules({ userID }: { userID: string }) {
                         <span className="mail-rule-badge">Stops processing</span>
                       )}
                       {rule.missing_folder && (
-                        <span
-                          className="mail-rule-warning"
-                          data-testid="mail-rule-missing-folder"
-                        >
+                        <span className="mail-rule-warning" data-testid="mail-rule-missing-folder">
                           <AlertTriangle size={12} aria-hidden="true" />
                           Missing folder
                         </span>
@@ -391,7 +442,8 @@ export function MailRules({ userID }: { userID: string }) {
                     </div>
 
                     <p className="mail-rule-summary">
-                      <strong>If {rule.match_mode === 'all' ? 'all' : 'any'}:</strong> {conditionSummary}
+                      <strong>If {rule.match_mode === 'all' ? 'all' : 'any'}:</strong>{' '}
+                      {conditionSummary}
                     </p>
                     <p className="mail-rule-summary">
                       <strong>Then:</strong> {actionSummary}

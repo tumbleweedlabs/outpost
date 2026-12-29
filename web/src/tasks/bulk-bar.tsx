@@ -71,11 +71,7 @@ export function TasksBulkBar({
           }
         >
           {columns.map((col) => (
-            <MenuItem
-              key={col.id}
-              className="menu-item"
-              onClick={() => onMove(col)}
-            >
+            <MenuItem key={col.id} className="menu-item" onClick={() => onMove(col)}>
               {col.name}
             </MenuItem>
           ))}

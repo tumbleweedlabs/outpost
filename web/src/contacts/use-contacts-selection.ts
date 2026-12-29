@@ -2,7 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObjec
 import { useSelectionController, type SelectionController } from '../components/selection';
 import { groupSelectionLimit } from './contact-groups';
 import { displayName } from './contact-list';
-import type { ContactMeta, ContactOutput, ContactSummary, LocalMetaOverride, SelectedContact } from './contacts-types';
+import type {
+  ContactMeta,
+  ContactOutput,
+  ContactSummary,
+  LocalMetaOverride,
+  SelectedContact,
+} from './contacts-types';
 
 export interface ContactsListPaginator {
   hasNextPage: boolean;
@@ -58,7 +64,9 @@ export function useContactsSelection({
 }: UseContactsSelectionOptions) {
   // Track local edits made in Outpost so saving a selected contact refreshes its
   // captured ETag without refreshing ETags for contacts modified elsewhere.
-  const [localMetaOverrides, setLocalMetaOverrides] = useState<Map<string, LocalMetaOverride>>(() => new Map());
+  const [localMetaOverrides, setLocalMetaOverrides] = useState<Map<string, LocalMetaOverride>>(
+    () => new Map(),
+  );
 
   const getContactKey = useCallback((row: ContactSummary) => row.id, []);
   const getContactMeta = useCallback(
@@ -147,19 +155,22 @@ export function useContactsSelection({
     }
   }, [selection.hasSelection, selectionResetKey]);
 
-  const recordLocalSave = useCallback((savedCard: ContactOutput, etag: string) => {
-    const captured = selectionRef.current?.selectedMeta.get(savedCard.id);
-    if (!captured) return;
-    setLocalMetaOverrides((prev) => {
-      const next = new Map(prev);
-      next.set(savedCard.id, {
-        capturedEtag: captured.if_match,
-        if_match: etag,
-        name: displayName(savedCard),
+  const recordLocalSave = useCallback(
+    (savedCard: ContactOutput, etag: string) => {
+      const captured = selectionRef.current?.selectedMeta.get(savedCard.id);
+      if (!captured) return;
+      setLocalMetaOverrides((prev) => {
+        const next = new Map(prev);
+        next.set(savedCard.id, {
+          capturedEtag: captured.if_match,
+          if_match: etag,
+          name: displayName(savedCard),
+        });
+        return next;
       });
-      return next;
-    });
-  }, [selectionRef]);
+    },
+    [selectionRef],
+  );
 
   const resolveSingleContact = useCallback(
     (row: ContactSummary): SelectedContact => {
@@ -189,12 +200,23 @@ export function useContactsSelection({
   // selectionResetKey settles, selection is enabled, and the target row loads.
   useEffect(() => {
     if (!pendingRevealSelection || !selectionEnabled || assignmentGroupID) return;
-    if (activeBook !== pendingRevealSelection.bookID || groupID !== pendingRevealSelection.groupID) return;
+    if (activeBook !== pendingRevealSelection.bookID || groupID !== pendingRevealSelection.groupID)
+      return;
     if (!rows.some((row) => row.id === pendingRevealSelection.contactID)) return;
     syncedContactKeyRef.current = `${selectionResetKey}|${pendingRevealSelection.contactID}`;
     selection.setSingle(pendingRevealSelection.contactID);
     onRevealSelected?.();
-  }, [pendingRevealSelection, selectionEnabled, assignmentGroupID, activeBook, groupID, rows, selectionResetKey, selection, onRevealSelected]);
+  }, [
+    pendingRevealSelection,
+    selectionEnabled,
+    assignmentGroupID,
+    activeBook,
+    groupID,
+    rows,
+    selectionResetKey,
+    selection,
+    onRevealSelected,
+  ]);
 
   // Keep the open contact as the initial single selection / Shift-click anchor
   // when arriving by URL, reload, creation, or merge.
@@ -209,7 +231,16 @@ export function useContactsSelection({
     if (!rows.some((row) => row.id === contactID)) return;
     syncedContactKeyRef.current = key;
     if (!selection.hasSelection) selection.setSingle(contactID);
-  }, [contactID, selectionEnabled, searchShowing, assignmentGroupID, pendingRevealSelection, selectionResetKey, rows, selection]);
+  }, [
+    contactID,
+    selectionEnabled,
+    searchShowing,
+    assignmentGroupID,
+    pendingRevealSelection,
+    selectionResetKey,
+    rows,
+    selection,
+  ]);
 
   // Select all loads forward from the top of the list up to the most one action can change.
   const allSelected =

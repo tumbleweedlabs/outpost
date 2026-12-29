@@ -1,14 +1,14 @@
 // Reactive state store for Outpost Drive Offline Manager.
 
 export const VALID_TABS = Object.freeze([
-  "status",
-  "offline",
-  "conflicts",
-  "shares",
-  "preferences",
+  'status',
+  'offline',
+  'conflicts',
+  'shares',
+  'preferences',
 ]);
 
-export const THEME_MODES = Object.freeze(["system", "light", "dark"]);
+export const THEME_MODES = Object.freeze(['system', 'light', 'dark']);
 
 /**
  * Normalizes any tab string to a valid Offline Manager tab ID.
@@ -16,8 +16,8 @@ export const THEME_MODES = Object.freeze(["system", "light", "dark"]);
  * @returns {"status" | "offline" | "conflicts" | "shares" | "preferences"}
  */
 export function normalizeTab(tab) {
-  const lowered = typeof tab === "string" ? tab.trim().toLowerCase() : "";
-  return VALID_TABS.includes(lowered) ? lowered : "status";
+  const lowered = typeof tab === 'string' ? tab.trim().toLowerCase() : '';
+  return VALID_TABS.includes(lowered) ? lowered : 'status';
 }
 
 /**
@@ -26,8 +26,8 @@ export function normalizeTab(tab) {
  * @returns {"system" | "light" | "dark"}
  */
 export function normalizeThemeMode(mode) {
-  const lowered = typeof mode === "string" ? mode.trim().toLowerCase() : "";
-  return THEME_MODES.includes(lowered) ? lowered : "system";
+  const lowered = typeof mode === 'string' ? mode.trim().toLowerCase() : '';
+  return THEME_MODES.includes(lowered) ? lowered : 'system';
 }
 
 /**
@@ -37,20 +37,20 @@ export function normalizeThemeMode(mode) {
  */
 export function applyThemeToDocument(mode, env = {}) {
   const normalized = normalizeThemeMode(mode);
-  const doc = env.document ?? (typeof document !== "undefined" ? document : null);
+  const doc = env.document ?? (typeof document !== 'undefined' ? document : null);
   const storage =
     env.storage ??
-    (typeof window !== "undefined" && window.localStorage ? window.localStorage : null);
+    (typeof window !== 'undefined' && window.localStorage ? window.localStorage : null);
 
   if (doc) {
     const meta = doc.querySelector?.('meta[name="color-scheme"]');
-    if (normalized === "system") {
-      meta?.setAttribute("content", "light dark");
+    if (normalized === 'system') {
+      meta?.setAttribute('content', 'light dark');
       if (doc.documentElement?.dataset) {
         delete doc.documentElement.dataset.mode;
       }
     } else {
-      meta?.setAttribute("content", normalized);
+      meta?.setAttribute('content', normalized);
       if (doc.documentElement?.dataset) {
         doc.documentElement.dataset.mode = normalized;
       }
@@ -59,10 +59,10 @@ export function applyThemeToDocument(mode, env = {}) {
 
   if (storage) {
     try {
-      if (normalized === "system") {
-        storage.removeItem("outpost-drive-color-scheme");
+      if (normalized === 'system') {
+        storage.removeItem('outpost-drive-color-scheme');
       } else {
-        storage.setItem("outpost-drive-color-scheme", normalized);
+        storage.setItem('outpost-drive-color-scheme', normalized);
       }
     } catch {
       // Ignore restricted storage errors.
@@ -92,7 +92,7 @@ export function createAppStore(opts = {}) {
     conflictsError: null,
     shares: [],
     sharesError: null,
-    sharesLifecycle: "current",
+    sharesLifecycle: 'current',
     sharesLoaded: false,
     preferences: null,
     preferencesError: null,
@@ -140,53 +140,53 @@ export function createAppStore(opts = {}) {
       }
     },
     applyDaemonEvent(envelope) {
-      if (!envelope || typeof envelope.event !== "string") {
+      if (!envelope || typeof envelope.event !== 'string') {
         return;
       }
       const data = envelope.data ?? {};
       switch (envelope.event) {
-        case "open_ui_requested":
+        case 'open_ui_requested':
           if (data.tab) {
             patch({ activeTab: normalizeTab(data.tab) });
           }
           break;
-        case "revocation":
+        case 'revocation':
           patch({
             lastRevocation: {
-              action: data.action ?? "lock",
+              action: data.action ?? 'lock',
               reason: data.reason ?? null,
               unmounted: Boolean(data.unmounted),
             },
           });
           break;
-        case "update_changed":
+        case 'update_changed':
           if (state.status && data.status) {
             patch({
               status: { ...state.status, updates: data.status },
             });
           }
           break;
-        case "status_changed":
+        case 'status_changed':
           if (state.status) {
             patch({
               daemonConnected: true,
               daemonError: null,
               status: {
                 ...state.status,
-                mounted: typeof data.mounted === "boolean" ? data.mounted : state.status.mounted,
+                mounted: typeof data.mounted === 'boolean' ? data.mounted : state.status.mounted,
                 sync: {
                   ...state.status.sync,
                   state: data.state ?? state.status.sync.state,
                   pending_changes_count:
-                    typeof data.pending_changes_count === "number"
+                    typeof data.pending_changes_count === 'number'
                       ? data.pending_changes_count
                       : state.status.sync.pending_changes_count,
                   conflicts_count:
-                    typeof data.conflicts_count === "number"
+                    typeof data.conflicts_count === 'number'
                       ? data.conflicts_count
                       : state.status.sync.conflicts_count,
                   state_token:
-                    typeof data.state_token === "number"
+                    typeof data.state_token === 'number'
                       ? data.state_token
                       : state.status.sync.state_token,
                 },

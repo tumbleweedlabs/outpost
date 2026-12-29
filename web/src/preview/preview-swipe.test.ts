@@ -131,29 +131,69 @@ describe('preview-swipe', () => {
     expect(resolvePreviewSwipeAxis(3, -18, both)).toBe('cancel');
 
     // Disallowed axis cancels immediately once threshold passes
-    expect(resolvePreviewSwipeAxis(-18, 2, { allowHorizontal: false, allowDismiss: true })).toBe('cancel');
-    expect(resolvePreviewSwipeAxis(2, 18, { allowHorizontal: true, allowDismiss: false })).toBe('cancel');
-    expect(resolvePreviewSwipeAxis(0, 0, { allowHorizontal: false, allowDismiss: false })).toBe('cancel');
+    expect(resolvePreviewSwipeAxis(-18, 2, { allowHorizontal: false, allowDismiss: true })).toBe(
+      'cancel',
+    );
+    expect(resolvePreviewSwipeAxis(2, 18, { allowHorizontal: true, allowDismiss: false })).toBe(
+      'cancel',
+    );
+    expect(resolvePreviewSwipeAxis(0, 0, { allowHorizontal: false, allowDismiss: false })).toBe(
+      'cancel',
+    );
 
     // Ambiguous 45-degree drag cancels rather than locking unexpectedly
     expect(resolvePreviewSwipeAxis(25, 25, both)).toBe('cancel');
   });
 
   it('tracks 1:1 toward available neighbors and applies bounded rubber-band at first/last item edges', () => {
-    expect(computePreviewHorizontalDragOffset({ dx: -120, hasPrev: true, hasNext: true, stageWidth: 390 })).toBe(-120);
-    expect(computePreviewHorizontalDragOffset({ dx: 120, hasPrev: true, hasNext: true, stageWidth: 390 })).toBe(120);
+    expect(
+      computePreviewHorizontalDragOffset({
+        dx: -120,
+        hasPrev: true,
+        hasNext: true,
+        stageWidth: 390,
+      }),
+    ).toBe(-120);
+    expect(
+      computePreviewHorizontalDragOffset({
+        dx: 120,
+        hasPrev: true,
+        hasNext: true,
+        stageWidth: 390,
+      }),
+    ).toBe(120);
 
     // At first item (no prev), dragging right is bounded and monotonic
-    const smallEdge = computePreviewHorizontalDragOffset({ dx: 40, hasPrev: false, hasNext: true, stageWidth: 390 });
-    const hugeEdge = computePreviewHorizontalDragOffset({ dx: 500, hasPrev: false, hasNext: true, stageWidth: 390 });
+    const smallEdge = computePreviewHorizontalDragOffset({
+      dx: 40,
+      hasPrev: false,
+      hasNext: true,
+      stageWidth: 390,
+    });
+    const hugeEdge = computePreviewHorizontalDragOffset({
+      dx: 500,
+      hasPrev: false,
+      hasNext: true,
+      stageWidth: 390,
+    });
     expect(smallEdge).toBeGreaterThan(0);
     expect(smallEdge).toBeLessThan(40);
     expect(hugeEdge).toBeGreaterThan(smallEdge);
     expect(hugeEdge).toBeLessThanOrEqual(PREVIEW_HORIZONTAL_BOUNDARY_MAX_PX);
 
     // At last item (no next), dragging left is symmetric negative bounded rubber-band
-    const lastSmall = computePreviewHorizontalDragOffset({ dx: -40, hasPrev: true, hasNext: false, stageWidth: 390 });
-    const lastHuge = computePreviewHorizontalDragOffset({ dx: -500, hasPrev: true, hasNext: false, stageWidth: 390 });
+    const lastSmall = computePreviewHorizontalDragOffset({
+      dx: -40,
+      hasPrev: true,
+      hasNext: false,
+      stageWidth: 390,
+    });
+    const lastHuge = computePreviewHorizontalDragOffset({
+      dx: -500,
+      hasPrev: true,
+      hasNext: false,
+      stageWidth: 390,
+    });
     expect(lastSmall).toBe(-smallEdge);
     expect(lastHuge).toBe(-hugeEdge);
   });
@@ -171,78 +211,238 @@ describe('preview-swipe', () => {
 
   it('resolves horizontal prev/next and vertical dismiss releases with distance, velocity, boundary, and reverse-flick guards', () => {
     // Horizontal next/prev by distance
-    expect(resolvePreviewSwipeRelease({
-      axis: 'horizontal', dx: -100, dy: 0, velocityX: -100, velocityY: 0, stageWidth: 390, stageHeight: 700, hasPrev: true, hasNext: true,
-    })).toBe('next');
-    expect(resolvePreviewSwipeRelease({
-      axis: 'horizontal', dx: 100, dy: 0, velocityX: 100, velocityY: 0, stageWidth: 390, stageHeight: 700, hasPrev: true, hasNext: true,
-    })).toBe('prev');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'horizontal',
+        dx: -100,
+        dy: 0,
+        velocityX: -100,
+        velocityY: 0,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: true,
+        hasNext: true,
+      }),
+    ).toBe('next');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'horizontal',
+        dx: 100,
+        dy: 0,
+        velocityX: 100,
+        velocityY: 0,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: true,
+        hasNext: true,
+      }),
+    ).toBe('prev');
 
     // Horizontal quick flick past minimum distance commits
-    expect(resolvePreviewSwipeRelease({
-      axis: 'horizontal', dx: -36, dy: 0, velocityX: -600, velocityY: 0, stageWidth: 390, stageHeight: 700, hasPrev: true, hasNext: true,
-    })).toBe('next');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'horizontal',
+        dx: -36,
+        dy: 0,
+        velocityX: -600,
+        velocityY: 0,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: true,
+        hasNext: true,
+      }),
+    ).toBe('next');
 
     // Reverse flick back cancels commit even past distance
-    expect(resolvePreviewSwipeRelease({
-      axis: 'horizontal', dx: -100, dy: 0, velocityX: 250, velocityY: 0, stageWidth: 390, stageHeight: 700, hasPrev: true, hasNext: true,
-    })).toBe('snap-back');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'horizontal',
+        dx: -100,
+        dy: 0,
+        velocityX: 250,
+        velocityY: 0,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: true,
+        hasNext: true,
+      }),
+    ).toBe('snap-back');
 
     // At first/last item, dragging past threshold snaps back instead of stepping out of bounds
-    expect(resolvePreviewSwipeRelease({
-      axis: 'horizontal', dx: 150, dy: 0, velocityX: 400, velocityY: 0, stageWidth: 390, stageHeight: 700, hasPrev: false, hasNext: true,
-    })).toBe('snap-back');
-    expect(resolvePreviewSwipeRelease({
-      axis: 'horizontal', dx: -150, dy: 0, velocityX: -400, velocityY: 0, stageWidth: 390, stageHeight: 700, hasPrev: true, hasNext: false,
-    })).toBe('snap-back');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'horizontal',
+        dx: 150,
+        dy: 0,
+        velocityX: 400,
+        velocityY: 0,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: false,
+        hasNext: true,
+      }),
+    ).toBe('snap-back');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'horizontal',
+        dx: -150,
+        dy: 0,
+        velocityX: -400,
+        velocityY: 0,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: true,
+        hasNext: false,
+      }),
+    ).toBe('snap-back');
 
     // Short horizontal drag snaps back
-    expect(resolvePreviewSwipeRelease({
-      axis: 'horizontal', dx: -30, dy: 0, velocityX: -50, velocityY: 0, stageWidth: 390, stageHeight: 700, hasPrev: true, hasNext: true,
-    })).toBe('snap-back');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'horizontal',
+        dx: -30,
+        dy: 0,
+        velocityX: -50,
+        velocityY: 0,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: true,
+        hasNext: true,
+      }),
+    ).toBe('snap-back');
 
     // Vertical dismiss by distance or velocity, blocked by short drag or upward flick
-    expect(resolvePreviewSwipeRelease({
-      axis: 'dismiss', dx: 0, dy: 140, velocityX: 0, velocityY: 80, stageWidth: 390, stageHeight: 700, hasPrev: false, hasNext: false,
-    })).toBe('dismiss');
-    expect(resolvePreviewSwipeRelease({
-      axis: 'dismiss', dx: 0, dy: 45, velocityX: 0, velocityY: 650, stageWidth: 390, stageHeight: 700, hasPrev: false, hasNext: false,
-    })).toBe('dismiss');
-    expect(resolvePreviewSwipeRelease({
-      axis: 'dismiss', dx: 0, dy: 50, velocityX: 0, velocityY: 40, stageWidth: 390, stageHeight: 700, hasPrev: false, hasNext: false,
-    })).toBe('snap-back');
-    expect(resolvePreviewSwipeRelease({
-      axis: 'dismiss', dx: 0, dy: 140, velocityX: 0, velocityY: -220, stageWidth: 390, stageHeight: 700, hasPrev: false, hasNext: false,
-    })).toBe('snap-back');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'dismiss',
+        dx: 0,
+        dy: 140,
+        velocityX: 0,
+        velocityY: 80,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: false,
+        hasNext: false,
+      }),
+    ).toBe('dismiss');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'dismiss',
+        dx: 0,
+        dy: 45,
+        velocityX: 0,
+        velocityY: 650,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: false,
+        hasNext: false,
+      }),
+    ).toBe('dismiss');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'dismiss',
+        dx: 0,
+        dy: 50,
+        velocityX: 0,
+        velocityY: 40,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: false,
+        hasNext: false,
+      }),
+    ).toBe('snap-back');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'dismiss',
+        dx: 0,
+        dy: 140,
+        velocityX: 0,
+        velocityY: -220,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: false,
+        hasNext: false,
+      }),
+    ).toBe('snap-back');
   });
 
   it('ignores stale velocity after a finger pause exceeding 100ms before lift', () => {
     expect(PREVIEW_SWIPE_VELOCITY_STALE_MS).toBe(100);
 
     // Horizontal quick flick below distance threshold commits within 100ms, snaps back if paused > 100ms
-    expect(resolvePreviewSwipeRelease({
-      axis: 'horizontal', dx: -36, dy: 0, velocityX: -650, velocityY: 0, timeSinceLastMoveMs: 100,
-      stageWidth: 390, stageHeight: 700, hasPrev: true, hasNext: true,
-    })).toBe('next');
-    expect(resolvePreviewSwipeRelease({
-      axis: 'horizontal', dx: -36, dy: 0, velocityX: -650, velocityY: 0, timeSinceLastMoveMs: 101,
-      stageWidth: 390, stageHeight: 700, hasPrev: true, hasNext: true,
-    })).toBe('snap-back');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'horizontal',
+        dx: -36,
+        dy: 0,
+        velocityX: -650,
+        velocityY: 0,
+        timeSinceLastMoveMs: 100,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: true,
+        hasNext: true,
+      }),
+    ).toBe('next');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'horizontal',
+        dx: -36,
+        dy: 0,
+        velocityX: -650,
+        velocityY: 0,
+        timeSinceLastMoveMs: 101,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: true,
+        hasNext: true,
+      }),
+    ).toBe('snap-back');
 
     // Vertical dismiss flick below distance threshold commits within 100ms, snaps back if paused > 100ms
-    expect(resolvePreviewSwipeRelease({
-      axis: 'dismiss', dx: 0, dy: 45, velocityX: 0, velocityY: 650, timeSinceLastMoveMs: 80,
-      stageWidth: 390, stageHeight: 700, hasPrev: false, hasNext: false,
-    })).toBe('dismiss');
-    expect(resolvePreviewSwipeRelease({
-      axis: 'dismiss', dx: 0, dy: 45, velocityX: 0, velocityY: 650, timeSinceLastMoveMs: 150,
-      stageWidth: 390, stageHeight: 700, hasPrev: false, hasNext: false,
-    })).toBe('snap-back');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'dismiss',
+        dx: 0,
+        dy: 45,
+        velocityX: 0,
+        velocityY: 650,
+        timeSinceLastMoveMs: 80,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: false,
+        hasNext: false,
+      }),
+    ).toBe('dismiss');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'dismiss',
+        dx: 0,
+        dy: 45,
+        velocityX: 0,
+        velocityY: 650,
+        timeSinceLastMoveMs: 150,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: false,
+        hasNext: false,
+      }),
+    ).toBe('snap-back');
 
     // Distance past threshold still commits after a pause even if earlier velocity had reverse jitter
-    expect(resolvePreviewSwipeRelease({
-      axis: 'horizontal', dx: -110, dy: 0, velocityX: 250, velocityY: 0, timeSinceLastMoveMs: 150,
-      stageWidth: 390, stageHeight: 700, hasPrev: true, hasNext: true,
-    })).toBe('next');
+    expect(
+      resolvePreviewSwipeRelease({
+        axis: 'horizontal',
+        dx: -110,
+        dy: 0,
+        velocityX: 250,
+        velocityY: 0,
+        timeSinceLastMoveMs: 150,
+        stageWidth: 390,
+        stageHeight: 700,
+        hasPrev: true,
+        hasNext: true,
+      }),
+    ).toBe('next');
   });
 });

@@ -42,7 +42,10 @@ const DEFAULT_ERROR = 'Could not load more.';
 const DEFAULT_RETRY_LABEL = 'Try again';
 
 /** Resolve the observer's nested-container and root load-ahead margins. */
-export function resolveListEndMargins(scrollMargin?: string, rootMargin?: string): { scrollMargin: string; rootMargin: string } {
+export function resolveListEndMargins(
+  scrollMargin?: string,
+  rootMargin?: string,
+): { scrollMargin: string; rootMargin: string } {
   return {
     scrollMargin: scrollMargin ?? rootMargin ?? DEFAULT_LOAD_AHEAD,
     rootMargin: rootMargin ?? scrollMargin ?? DEFAULT_LOAD_AHEAD,
@@ -135,7 +138,15 @@ export function ListEnd({
     }, options);
     verify.observe(element);
     return () => verify.disconnect();
-  }, [near, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage, margins.rootMargin, margins.scrollMargin]);
+  }, [
+    near,
+    hasNextPage,
+    isFetching,
+    isFetchNextPageError,
+    fetchNextPage,
+    margins.rootMargin,
+    margins.scrollMargin,
+  ]);
 
   const showError = isFetchNextPageError && !isFetchingNextPage;
   const showLoading = !showError && (isFetchingNextPage || hasNextPage);
@@ -152,7 +163,9 @@ export function ListEnd({
     >
       {showError ? (
         <>
-          <span role="status" className="list-end-error">{error}</span>
+          <span role="status" className="list-end-error">
+            {error}
+          </span>
           <button
             type="button"
             className="secondary-button"

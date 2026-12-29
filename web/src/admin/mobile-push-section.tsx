@@ -59,20 +59,21 @@ type MobilePushSectionBaseProps = {
   onToggleEnabled?: (enabled: boolean) => Promise<void>;
 };
 
-export type MobilePushSectionProps = MobilePushSectionBaseProps & (
-  | {
-      /** Signed-in Admin's user ID for live API queries, mutations, and SSE updates. */
-      userID: string;
-      /** Optional controlled state override. */
-      state?: MobilePushState;
-    }
-  | {
-      /** Optional user ID when controlled state is provided directly. */
-      userID?: string;
-      /** Controlled state override for unit tests or isolated rendering. */
-      state: MobilePushState;
-    }
-);
+export type MobilePushSectionProps = MobilePushSectionBaseProps &
+  (
+    | {
+        /** Signed-in Admin's user ID for live API queries, mutations, and SSE updates. */
+        userID: string;
+        /** Optional controlled state override. */
+        state?: MobilePushState;
+      }
+    | {
+        /** Optional user ID when controlled state is provided directly. */
+        userID?: string;
+        /** Controlled state override for unit tests or isolated rendering. */
+        state: MobilePushState;
+      }
+  );
 
 const GENERIC_REVOKED_REASON_PATTERN =
   /^(?:instance has been revoked|instance access was revoked by the push relay)\.?$/i;
@@ -298,7 +299,9 @@ export function MobilePushSection({
       className="admin-setting-rows admin-mobile-push"
       aria-labelledby={headingID}
       data-testid="admin-mobile-push-section"
-      data-status={isManaged && currentState.status !== 'revoked' ? 'managed_by_config' : currentState.status}
+      data-status={
+        isManaged && currentState.status !== 'revoked' ? 'managed_by_config' : currentState.status
+      }
     >
       <div className="mobile-push-header">
         <div className="mobile-push-heading-group">
@@ -330,7 +333,9 @@ export function MobilePushSection({
       </div>
 
       <p className="muted mobile-push-lead">
-        Delivers wake-up pings to the Outpost iOS and Android apps through the zero-content Push Relay so new mail and reminders arrive when the app is closed. Controlled separately from browser Web Push.
+        Delivers wake-up pings to the Outpost iOS and Android apps through the zero-content Push
+        Relay so new mail and reminders arrive when the app is closed. Controlled separately from
+        browser Web Push.
       </p>
 
       {currentState.status === 'revoked' && (
@@ -344,7 +349,8 @@ export function MobilePushSection({
           <div className="mobile-push-banner-body">
             <strong>Mobile push access was revoked by the Push Relay</strong>
             <p>
-              This Instance stopped retrying mobile push deliveries and will not automatically re-enroll.
+              This Instance stopped retrying mobile push deliveries and will not automatically
+              re-enroll.
               {specificRevokedReason && <> Reason: {specificRevokedReason}</>}
             </p>
             <p className="mobile-push-banner-meta">
@@ -415,17 +421,19 @@ export function MobilePushSection({
                       ? 'Off. Paused on this server; your enrollment stays ready if you turn it back on.'
                       : 'Off. This Instance never contacts the Push Relay until you enable mobile push.'}
             </span>
-            {currentState.status === 'enabled' && (currentState.last_heartbeat_at || currentState.using_custom_relay) && (
-              <small className="muted">
-                {currentState.last_heartbeat_at && (
-                  <>
-                    Last relay heartbeat <RelativeTime value={currentState.last_heartbeat_at} midSentence />
-                    {currentState.using_custom_relay && ' · '}
-                  </>
-                )}
-                {currentState.using_custom_relay && 'Custom relay configured'}
-              </small>
-            )}
+            {currentState.status === 'enabled' &&
+              (currentState.last_heartbeat_at || currentState.using_custom_relay) && (
+                <small className="muted">
+                  {currentState.last_heartbeat_at && (
+                    <>
+                      Last relay heartbeat{' '}
+                      <RelativeTime value={currentState.last_heartbeat_at} midSentence />
+                      {currentState.using_custom_relay && ' · '}
+                    </>
+                  )}
+                  {currentState.using_custom_relay && 'Custom relay configured'}
+                </small>
+              )}
             {isManaged && (
               <span className="admin-setting-badges">
                 <span className="admin-setting-badge">
@@ -457,7 +465,10 @@ export function MobilePushSection({
           )}
         </div>
 
-        {(currentState.status === 'enabled' || isManaged || currentState.status === 'revoked' || isEnrolled) && (
+        {(currentState.status === 'enabled' ||
+          isManaged ||
+          currentState.status === 'revoked' ||
+          isEnrolled) && (
           <div className="admin-setting-row" data-testid="mobile-push-contact-summary-row">
             <dt>Contact email</dt>
             <dd className="admin-setting-value">
@@ -492,7 +503,10 @@ export function MobilePushSection({
             <div className="mobile-push-email-label-row">
               <label htmlFor={emailID}>Contact email (optional)</label>
               {isContactEmailLocked && (
-                <span className="admin-setting-badge" data-testid="mobile-push-contact-email-managed-badge">
+                <span
+                  className="admin-setting-badge"
+                  data-testid="mobile-push-contact-email-managed-badge"
+                >
                   <Lock size={12} aria-hidden="true" />
                   Managed by config
                 </span>

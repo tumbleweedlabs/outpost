@@ -4,7 +4,10 @@ import { resolveTimeZone, todayKey, toWallClock } from './date-time';
 const TICK_INTERVAL_MS = 30_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
-function wallClockParts(date: Date, timezone: string): { date: string; h: number; m: number; s: number } | null {
+function wallClockParts(
+  date: Date,
+  timezone: string,
+): { date: string; h: number; m: number; s: number } | null {
   const wall = toWallClock(date, { timezone });
   if (!wall) return null;
   return {
@@ -191,7 +194,8 @@ function browserClockEnvironment(): NowClockEnvironment {
   return {
     now: () => Date.now(),
     setInterval: (cb, ms) => globalThis.setInterval(cb, ms),
-    clearInterval: (id) => globalThis.clearInterval(id as ReturnType<typeof globalThis.setInterval>),
+    clearInterval: (id) =>
+      globalThis.clearInterval(id as ReturnType<typeof globalThis.setInterval>),
     setTimeout: (cb, ms) => globalThis.setTimeout(cb, ms),
     clearTimeout: (id) => globalThis.clearTimeout(id as ReturnType<typeof globalThis.setTimeout>),
     ...(hasDOM

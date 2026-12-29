@@ -53,8 +53,14 @@ export function createLazyWorkspaceEventDispatcher(
   const roleListeners = new Set<() => void>();
   const cachePatchListeners = new Set<(patch: CachePatchNotice) => void>();
   const cacheDisabledWipeListeners = new Set<(generation: number, disableCache: boolean) => void>();
-  const noteRefreshListeners = new Set<{ itemID: string; onRefresh: (reconnect: boolean) => void }>();
-  const noteRefreshRealUnsubs = new Map<{ itemID: string; onRefresh: (reconnect: boolean) => void }, () => void>();
+  const noteRefreshListeners = new Set<{
+    itemID: string;
+    onRefresh: (reconnect: boolean) => void;
+  }>();
+  const noteRefreshRealUnsubs = new Map<
+    { itemID: string; onRefresh: (reconnect: boolean) => void },
+    () => void
+  >();
 
   const notifyStatus = () => {
     for (const fn of [...statusListeners]) if (statusListeners.has(fn)) fn();
@@ -90,17 +96,27 @@ export function createLazyWorkspaceEventDispatcher(
         for (const fn of [...cachePatchListeners]) if (cachePatchListeners.has(fn)) fn(patch);
       }),
       instance.subscribeCacheDisabledWipe((gen, disable) => {
-        for (const fn of [...cacheDisabledWipeListeners]) if (cacheDisabledWipeListeners.has(fn)) fn(gen, disable);
+        for (const fn of [...cacheDisabledWipeListeners])
+          if (cacheDisabledWipeListeners.has(fn)) fn(gen, disable);
       }),
     ];
     for (const entry of noteRefreshListeners) {
-      noteRefreshRealUnsubs.set(entry, instance.subscribeNoteRefresh(entry.itemID, entry.onRefresh));
+      noteRefreshRealUnsubs.set(
+        entry,
+        instance.subscribeNoteRefresh(entry.itemID, entry.onRefresh),
+      );
     }
     instance.start();
     const nextStatus = instance.getStatus();
-    if (nextStatus !== status) { status = nextStatus; notifyStatus(); }
+    if (nextStatus !== status) {
+      status = nextStatus;
+      notifyStatus();
+    }
     const nextRole = instance.getRole();
-    if (nextRole !== role) { role = nextRole; notifyRole(); }
+    if (nextRole !== role) {
+      role = nextRole;
+      notifyRole();
+    }
   };
 
   const detachReal = () => {
@@ -132,7 +148,8 @@ export function createLazyWorkspaceEventDispatcher(
             }
           },
           onCloseExternalHandles: () => optionsRef.current?.onCloseExternalHandles?.(),
-          onCacheDisabledWipe: (gen, disableCache) => optionsRef.current?.onCacheDisabledWipe?.(gen, disableCache),
+          onCacheDisabledWipe: (gen, disableCache) =>
+            optionsRef.current?.onCacheDisabledWipe?.(gen, disableCache),
         });
         attachReal(instance);
       })
@@ -180,27 +197,35 @@ export function createLazyWorkspaceEventDispatcher(
     getStatus: () => (real ? real.getStatus() : status),
     subscribeStatus(listener) {
       statusListeners.add(listener);
-      return () => { statusListeners.delete(listener); };
+      return () => {
+        statusListeners.delete(listener);
+      };
     },
     getRole: () => (real ? real.getRole() : role),
     isLeader: () => (real ? real.isLeader() : role === 'leader'),
     subscribeRole(listener) {
       roleListeners.add(listener);
-      return () => { roleListeners.delete(listener); };
+      return () => {
+        roleListeners.delete(listener);
+      };
     },
     broadcastCachePatch(patch) {
       real?.broadcastCachePatch(patch);
     },
     subscribeCachePatch(listener) {
       cachePatchListeners.add(listener);
-      return () => { cachePatchListeners.delete(listener); };
+      return () => {
+        cachePatchListeners.delete(listener);
+      };
     },
     broadcastCacheDisabledWipe(generation, disableCache = true) {
       real?.broadcastCacheDisabledWipe(generation, disableCache);
     },
     subscribeCacheDisabledWipe(listener) {
       cacheDisabledWipeListeners.add(listener);
-      return () => { cacheDisabledWipeListeners.delete(listener); };
+      return () => {
+        cacheDisabledWipeListeners.delete(listener);
+      };
     },
     subscribeNoteRefresh,
     start() {

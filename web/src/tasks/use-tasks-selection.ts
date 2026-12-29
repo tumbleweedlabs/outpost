@@ -74,7 +74,12 @@ export function useTasksSelection({
   );
 
   const listGroups = useMemo(
-    () => buildListGroups(tasks, columns, { groupBy: listPrefs.groupBy, sortBy: listPrefs.sortBy, today }),
+    () =>
+      buildListGroups(tasks, columns, {
+        groupBy: listPrefs.groupBy,
+        sortBy: listPrefs.sortBy,
+        today,
+      }),
     [columns, listPrefs.groupBy, listPrefs.sortBy, tasks, today],
   );
 
@@ -86,7 +91,9 @@ export function useTasksSelection({
       return visibleListTasks(listGroups, listDoneOpen);
     }
     if (effectiveView === 'today') {
-      const overdue = tasks.filter((t) => !isTaskEffectivelyDone(t, today) && t.due_date && t.due_date < today);
+      const overdue = tasks.filter(
+        (t) => !isTaskEffectivelyDone(t, today) && t.due_date && t.due_date < today,
+      );
       const dueToday = tasks.filter((t) => isTaskEffectivelyDone(t, today) || t.due_date === today);
       return [...overdue, ...dueToday];
     }
@@ -99,7 +106,9 @@ export function useTasksSelection({
   const keyGroups = useMemo<Task[][]>(() => {
     if (effectiveView === 'board') {
       return columns.map((col) =>
-        tasks.filter((t) => !t.parent_id && !t.deleted_at && !t.archived_at && t.column_id === col.id),
+        tasks.filter(
+          (t) => !t.parent_id && !t.deleted_at && !t.archived_at && t.column_id === col.id,
+        ),
       );
     }
     return [visibleTasks];
@@ -190,9 +199,12 @@ export function useTasksSelection({
     [activeID, visibleTasks],
   );
 
-  useEffect(() => () => {
-    openedFromListRef.current = false;
-  }, []);
+  useEffect(
+    () => () => {
+      openedFromListRef.current = false;
+    },
+    [],
+  );
 
   const closeDialog = useCallback(
     (closedTask: Task | null) => {
@@ -236,7 +248,18 @@ export function useTasksSelection({
         focusTaskElement(selectTarget);
       }
     },
-    [activeID, isPhone, navigate, onClearDraftColumn, routeTaskRef, router, search.tags, search.view, selection, visibleTasks],
+    [
+      activeID,
+      isPhone,
+      navigate,
+      onClearDraftColumn,
+      routeTaskRef,
+      router,
+      search.tags,
+      search.view,
+      selection,
+      visibleTasks,
+    ],
   );
 
   return {

@@ -44,7 +44,10 @@ export function hasVisibleElement(selector: string, root: ParentNode = document)
     if (el.closest('[data-activity-state="hidden"]')) continue;
     const popover = el.closest('[popover]');
     if (popover && !popover.matches(':popover-open')) continue;
-    if (typeof (el as HTMLElement).checkVisibility === 'function' && !(el as HTMLElement).checkVisibility()) {
+    if (
+      typeof (el as HTMLElement).checkVisibility === 'function' &&
+      !(el as HTMLElement).checkVisibility()
+    ) {
       continue;
     }
     return true;

@@ -134,7 +134,10 @@ describe('selection-state', () => {
     // Loading page 2 into the same folder keeps selection intact.
     const withPageTwo = [...pageOne, { id: 'e', name: 'Epsilon', etag: 'v1' }];
     state = syncResetKey(state, 'folder:reports|hidden:0');
-    expect(resolveSelectedItems(state, withPageTwo, config.getKey).map((item) => item.id)).toEqual(['a', 'c']);
+    expect(resolveSelectedItems(state, withPageTwo, config.getKey).map((item) => item.id)).toEqual([
+      'a',
+      'c',
+    ]);
 
     // Changing folder clears selection.
     const afterFolderChange = syncResetKey(state, 'folder:photos|hidden:0');
@@ -224,7 +227,9 @@ describe('selection-events', () => {
 
     // Touch taps open outside touch mode and toggle inside touch mode.
     expect(resolveRowClickAction({ ...base, pointerType: 'touch' })).toBe('open');
-    expect(resolveRowClickAction({ ...base, pointerType: 'touch', touchMode: true })).toBe('toggle');
+    expect(resolveRowClickAction({ ...base, pointerType: 'touch', touchMode: true })).toBe(
+      'toggle',
+    );
 
     // Embedded controls and synthetic keyboard clicks are ignored.
     expect(resolveRowClickAction({ ...base, isControl: true })).toBe('ignore');
@@ -287,45 +292,117 @@ describe('long-press controller', () => {
     const controller = createLongPressController({ onLongPress: (id) => pressed.push(id) });
 
     // Vertical scroll beyond slop cancels.
-    controller.pointerDown('row-1', { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 50, clientY: 100 });
-    expect(controller.pointerMove({ pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 50, clientY: 100 + LONG_PRESS_SLOP_PX + 2 })).toBe(true);
+    controller.pointerDown('row-1', {
+      pointerId: 1,
+      pointerType: 'touch',
+      isPrimary: true,
+      clientX: 50,
+      clientY: 100,
+    });
+    expect(
+      controller.pointerMove({
+        pointerId: 1,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 50,
+        clientY: 100 + LONG_PRESS_SLOP_PX + 2,
+      }),
+    ).toBe(true);
     vi.advanceTimersByTime(LONG_PRESS_MS * 2);
     expect(pressed).toEqual([]);
 
     // Horizontal swipe (e.g. Mail swipe gesture) beyond slop cancels.
-    controller.pointerDown('row-2', { pointerId: 2, pointerType: 'touch', isPrimary: true, clientX: 200, clientY: 100 });
-    expect(controller.pointerMove({ pointerId: 2, pointerType: 'touch', isPrimary: true, clientX: 200 - LONG_PRESS_SLOP_PX - 5, clientY: 100 })).toBe(true);
+    controller.pointerDown('row-2', {
+      pointerId: 2,
+      pointerType: 'touch',
+      isPrimary: true,
+      clientX: 200,
+      clientY: 100,
+    });
+    expect(
+      controller.pointerMove({
+        pointerId: 2,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 200 - LONG_PRESS_SLOP_PX - 5,
+        clientY: 100,
+      }),
+    ).toBe(true);
     vi.advanceTimersByTime(LONG_PRESS_MS * 2);
     expect(pressed).toEqual([]);
 
     // Small finger jitter within slop still fires long-press.
-    controller.pointerDown('row-3', { pointerId: 3, pointerType: 'touch', isPrimary: true, clientX: 80, clientY: 80 });
-    expect(controller.pointerMove({ pointerId: 3, pointerType: 'touch', isPrimary: true, clientX: 84, clientY: 83 })).toBe(false);
+    controller.pointerDown('row-3', {
+      pointerId: 3,
+      pointerType: 'touch',
+      isPrimary: true,
+      clientX: 80,
+      clientY: 80,
+    });
+    expect(
+      controller.pointerMove({
+        pointerId: 3,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 84,
+        clientY: 83,
+      }),
+    ).toBe(false);
     vi.advanceTimersByTime(LONG_PRESS_MS);
     expect(pressed).toEqual(['row-3']);
     controller.pointerUp(3);
 
     // Early release cancels.
-    controller.pointerDown('row-4', { pointerId: 4, pointerType: 'touch', isPrimary: true, clientX: 80, clientY: 80 });
+    controller.pointerDown('row-4', {
+      pointerId: 4,
+      pointerType: 'touch',
+      isPrimary: true,
+      clientX: 80,
+      clientY: 80,
+    });
     vi.advanceTimersByTime(LONG_PRESS_MS / 2);
     expect(controller.pointerUp(4)).toBe(false);
     vi.advanceTimersByTime(LONG_PRESS_MS);
     expect(pressed).toEqual(['row-3']);
 
     // pointercancel cancels.
-    controller.pointerDown('row-5', { pointerId: 5, pointerType: 'touch', isPrimary: true, clientX: 80, clientY: 80 });
+    controller.pointerDown('row-5', {
+      pointerId: 5,
+      pointerType: 'touch',
+      isPrimary: true,
+      clientX: 80,
+      clientY: 80,
+    });
     controller.pointerCancel(5);
     vi.advanceTimersByTime(LONG_PRESS_MS);
     expect(pressed).toEqual(['row-3']);
 
     // Second finger cancels a pending primary press.
-    controller.pointerDown('row-6', { pointerId: 6, pointerType: 'touch', isPrimary: true, clientX: 80, clientY: 80 });
-    controller.pointerDown('row-6', { pointerId: 7, pointerType: 'touch', isPrimary: false, clientX: 120, clientY: 80 });
+    controller.pointerDown('row-6', {
+      pointerId: 6,
+      pointerType: 'touch',
+      isPrimary: true,
+      clientX: 80,
+      clientY: 80,
+    });
+    controller.pointerDown('row-6', {
+      pointerId: 7,
+      pointerType: 'touch',
+      isPrimary: false,
+      clientX: 120,
+      clientY: 80,
+    });
     vi.advanceTimersByTime(LONG_PRESS_MS);
     expect(pressed).toEqual(['row-3']);
 
     // Mouse pointers never start a long-press timer.
-    controller.pointerDown('row-7', { pointerId: 8, pointerType: 'mouse', isPrimary: true, clientX: 80, clientY: 80 });
+    controller.pointerDown('row-7', {
+      pointerId: 8,
+      pointerType: 'mouse',
+      isPrimary: true,
+      clientX: 80,
+      clientY: 80,
+    });
     vi.advanceTimersByTime(LONG_PRESS_MS * 2);
     expect(pressed).toEqual(['row-3']);
   });

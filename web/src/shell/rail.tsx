@@ -48,7 +48,8 @@ export function Rail({
         {pillars.map(({ path: to, title, icon: Icon, action }) => {
           const slug = coreAppForPillarPath(to);
           const hasDraft = isDraftPillar(slug) && draftFlags[slug];
-          const baseLabel = to === '/mail' ? mailAriaLabel : to === '/tasks' ? tasksAriaLabel : title;
+          const baseLabel =
+            to === '/mail' ? mailAriaLabel : to === '/tasks' ? tasksAriaLabel : title;
           const entryLabel = hasDraft ? `${baseLabel}, unsaved draft` : baseLabel;
           const target = resolveAppNavigationTarget({
             targetApp: slug,
@@ -57,7 +58,13 @@ export function Rail({
             allowActiveReset: true,
           })!;
           return (
-            <Tip side="right" key={to} label={entryLabel} shortcut={shortcutBinding(action, shortcuts)} disabled={isPhone}>
+            <Tip
+              side="right"
+              key={to}
+              label={entryLabel}
+              shortcut={shortcutBinding(action, shortcuts)}
+              disabled={isPhone}
+            >
               <Link
                 to={target.to as never}
                 search={target.search as never}
@@ -69,14 +76,14 @@ export function Rail({
                 data-has-draft={hasDraft ? 'true' : undefined}
                 onClick={(event) => {
                   if (
-                    target.isActiveReset
-                    && !event.defaultPrevented
-                    && event.button === 0
-                    && !event.metaKey
-                    && !event.ctrlKey
-                    && !event.shiftKey
-                    && !event.altKey
-                    && isAtAppRoot(activeMatch, slug)
+                    target.isActiveReset &&
+                    !event.defaultPrevented &&
+                    event.button === 0 &&
+                    !event.metaKey &&
+                    !event.ctrlKey &&
+                    !event.shiftKey &&
+                    !event.altKey &&
+                    isAtAppRoot(activeMatch, slug)
                   ) {
                     scrollActiveAppToTop();
                   }

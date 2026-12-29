@@ -29,7 +29,11 @@ import {
   useActivityVirtualizerMeasure,
   useWindowScrollMargin,
 } from '../lib/virtual-list';
-import { ContextMenu, ContextMenuActionList, defineContextMenuActions } from '../components/ui/context-menu';
+import {
+  ContextMenu,
+  ContextMenuActionList,
+  defineContextMenuActions,
+} from '../components/ui/context-menu';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { ListEnd, type PagedList } from '../components/ui/list-end';
 import { Menu, MenuTrigger } from '../components/ui/menu';
@@ -51,7 +55,11 @@ import {
 const NotePreviewText = lazy(() => import('./note-preview'));
 
 /** What the folders pane shows: every note, recent notes, pinned notes, or one folder's own notes. */
-export type NotesView = { kind: 'all' } | { kind: 'recent' } | { kind: 'pinned' } | { kind: 'folder'; folder: NoteFolder };
+export type NotesView =
+  | { kind: 'all' }
+  | { kind: 'recent' }
+  | { kind: 'pinned' }
+  | { kind: 'folder'; folder: NoteFolder };
 
 /** A folder node in the Notes sidebar tree, carrying Drive's `has_subfolders` flag when known. */
 export interface TreeNoteFolder extends NoteFolder {
@@ -128,17 +136,47 @@ function hasFolderMenuActions(target: FolderMenuTarget): boolean {
 }
 
 function hasFolderOverlayOrInput(): boolean {
-  return hasVisibleElement('.notes-rename-folder input, .notes-new-folder-form input, dialog[open], [role="dialog"], [role="alertdialog"]');
+  return hasVisibleElement(
+    '.notes-rename-folder input, .notes-new-folder-form input, dialog[open], [role="dialog"], [role="alertdialog"]',
+  );
 }
 
-function wrapFolderMenuTarget(target: FolderMenuTarget, skipFinalFocus: () => void): FolderMenuTarget {
+function wrapFolderMenuTarget(
+  target: FolderMenuTarget,
+  skipFinalFocus: () => void,
+): FolderMenuTarget {
   return {
     folder: target.folder,
-    newNote: target.newNote ? () => { skipFinalFocus(); target.newNote!(); } : undefined,
-    newSubfolder: target.newSubfolder ? () => { skipFinalFocus(); target.newSubfolder!(); } : undefined,
-    startRename: target.startRename ? () => { skipFinalFocus(); target.startRename!(); } : undefined,
-    move: target.move ? () => { skipFinalFocus(); target.move!(); } : undefined,
-    showInDrive: target.showInDrive ? () => { skipFinalFocus(); target.showInDrive!(); } : undefined,
+    newNote: target.newNote
+      ? () => {
+          skipFinalFocus();
+          target.newNote!();
+        }
+      : undefined,
+    newSubfolder: target.newSubfolder
+      ? () => {
+          skipFinalFocus();
+          target.newSubfolder!();
+        }
+      : undefined,
+    startRename: target.startRename
+      ? () => {
+          skipFinalFocus();
+          target.startRename!();
+        }
+      : undefined,
+    move: target.move
+      ? () => {
+          skipFinalFocus();
+          target.move!();
+        }
+      : undefined,
+    showInDrive: target.showInDrive
+      ? () => {
+          skipFinalFocus();
+          target.showInDrive!();
+        }
+      : undefined,
     remove: target.remove,
   };
 }
@@ -160,7 +198,11 @@ export interface FolderNavigation {
   select: (folder: NoteFolder) => void;
   toggle: (folder: NoteFolder, expanded: boolean) => void;
   clearOpen?: (id: string) => void;
-  startFolderDrag?: (event: DragEvent, folder: NoteFolder & { parent_id?: string }, top: boolean) => void;
+  startFolderDrag?: (
+    event: DragEvent,
+    folder: NoteFolder & { parent_id?: string },
+    top: boolean,
+  ) => void;
   endDrag?: () => void;
   dragOver: (event: DragEvent, folder: NoteFolder, ancestors: readonly string[]) => void;
   dragLeave?: (event: DragEvent, folder: NoteFolder) => void;
@@ -182,7 +224,11 @@ export interface FolderNavigation {
 }
 
 /** `top` marks the registered Note Folders, which start open. */
-export function NoteFolderTree({ folders, nav, top = false }: {
+export function NoteFolderTree({
+  folders,
+  nav,
+  top = false,
+}: {
   folders: readonly TreeNoteFolder[];
   nav: FolderNavigation;
   top?: boolean;
@@ -209,7 +255,9 @@ export function NoteFolderTree({ folders, nav, top = false }: {
     <ContextMenu<FolderMenuTarget>
       triggerClassName="notes-tree-context"
       actions={folderMenuActions}
-      label={(state) => (state ? `Actions for folder ${state.target.folder.name}` : 'Folder actions')}
+      label={(state) =>
+        state ? `Actions for folder ${state.target.folder.name}` : 'Folder actions'
+      }
       markTarget
       suppressTouch={Boolean(nav.compact)}
       ignoreTouchEvents
@@ -230,7 +278,8 @@ export function NoteFolderTree({ folders, nav, top = false }: {
       }}
       resolveTarget={(event) => {
         const target = event.target;
-        const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+        const el =
+          target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
         const row = el?.closest<HTMLElement>('.notes-tree-row[data-folder-id]') ?? null;
         const id = row?.dataset.folderId;
         if (!row || !id) return null;
@@ -250,7 +299,16 @@ export function NoteFolderTree({ folders, nav, top = false }: {
   );
 }
 
-function NoteFolderBranchList({ folders, nav, top, parentID, branchAncestors, renamingID, setRenamingID, registryRef }: {
+function NoteFolderBranchList({
+  folders,
+  nav,
+  top,
+  parentID,
+  branchAncestors,
+  renamingID,
+  setRenamingID,
+  registryRef,
+}: {
   folders: readonly TreeNoteFolder[];
   nav: FolderNavigation;
   top: boolean;
@@ -279,7 +337,16 @@ function NoteFolderBranchList({ folders, nav, top, parentID, branchAncestors, re
   );
 }
 
-function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors, renamingID, setRenamingID, registryRef }: {
+function NoteFolderBranch({
+  folder,
+  nav,
+  top,
+  parentID,
+  branchAncestors,
+  renamingID,
+  setRenamingID,
+  registryRef,
+}: {
   folder: TreeNoteFolder;
   nav: FolderNavigation;
   top: boolean;
@@ -305,8 +372,14 @@ function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors, renamin
   }, [clearOpen, folder.has_subfolders, folder.id, openState]);
 
   const query = useListing(nav.userID, folder.id, true, undefined, expanded);
-  const children: TreeNoteFolder[] = (query.data?.pages.flatMap((page) => page.items ?? []) ?? [])
-    .map((item) => ({ id: item.id, name: item.name, path: item.path, has_subfolders: item.has_subfolders }));
+  const children: TreeNoteFolder[] = (
+    query.data?.pages.flatMap((page) => page.items ?? []) ?? []
+  ).map((item) => ({
+    id: item.id,
+    name: item.name,
+    path: item.path,
+    has_subfolders: item.has_subfolders,
+  }));
   const loadedEmpty = expanded && query.isSuccess && children.length === 0 && !query.hasNextPage;
   const canExpand = hasSubfolders && !loadedEmpty;
   const count = nav.counts.get(folder.id) ?? 0;
@@ -349,77 +422,113 @@ function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors, renamin
 
   return (
     <li>
-      <div className="notes-tree-row" data-folder-id={folder.id} aria-current={current || undefined} data-menu={hasMenu ? true : undefined}
+      <div
+        className="notes-tree-row"
+        data-folder-id={folder.id}
+        aria-current={current || undefined}
+        data-menu={hasMenu ? true : undefined}
         data-drive-drop={nav.dropTargetID === folder.id ? 'true' : undefined}
         onDragOver={(event) => nav.dragOver(event, folder, branchAncestors)}
         onDragLeave={(event) => nav.dragLeave?.(event, folder)}
-        onDrop={(event) => nav.drop(event, folder, branchAncestors)}>
+        onDrop={(event) => nav.drop(event, folder, branchAncestors)}
+      >
         {canExpand ? (
           <Tip label={(expanded ? 'Collapse ' : 'Expand ') + folder.name}>
-            <button type="button" className="notes-folder-disclosure" aria-expanded={expanded}
+            <button
+              type="button"
+              className="notes-folder-disclosure"
+              aria-expanded={expanded}
               aria-label={(expanded ? 'Collapse ' : 'Expand ') + folder.name}
-              onClick={() => nav.toggle(folder, !expanded)}>
+              onClick={() => nav.toggle(folder, !expanded)}
+            >
               <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
             </button>
           </Tip>
         ) : (
           <span className="notes-folder-spacer" aria-hidden="true" />
         )}
-        {renaming && rename ? <RenameFolder folder={folder} rename={rename} done={() => setRenamingID(undefined)} /> : <>
-          <button type="button" className="notes-folder-button" aria-current={current || undefined}
-            aria-describedby={countDescID}
-            draggable={draggable}
-            onDragStart={(event) => nav.startFolderDrag?.(event, { ...folder, parent_id: parentID }, top)}
-            onDragEnd={() => nav.endDrag?.()}
-            onClick={() => nav.select(folder)}
-            onDoubleClick={
-              canExpand
-                ? (event) => {
-                    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-                    event.preventDefault();
-                    nav.toggle(folder, !expanded);
-                  }
-                : undefined
-            }>
-            <Folder size={16} strokeWidth={1.5} aria-hidden="true" /><bdi>{folder.name}</bdi>
-            {count > 0 && <span className="notes-count" aria-hidden="true">{count}</span>}
-          </button>
-          <span id={countDescID} className="sr-only">{count === 1 ? '1 note' : `${count} notes`}</span>
-          {hasMenu && <FolderMoreMenu folderName={folder.name} menuTarget={menuTarget} />}
-        </>}
+        {renaming && rename ? (
+          <RenameFolder folder={folder} rename={rename} done={() => setRenamingID(undefined)} />
+        ) : (
+          <>
+            <button
+              type="button"
+              className="notes-folder-button"
+              aria-current={current || undefined}
+              aria-describedby={countDescID}
+              draggable={draggable}
+              onDragStart={(event) =>
+                nav.startFolderDrag?.(event, { ...folder, parent_id: parentID }, top)
+              }
+              onDragEnd={() => nav.endDrag?.()}
+              onClick={() => nav.select(folder)}
+              onDoubleClick={
+                canExpand
+                  ? (event) => {
+                      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                      event.preventDefault();
+                      nav.toggle(folder, !expanded);
+                    }
+                  : undefined
+              }
+            >
+              <Folder size={16} strokeWidth={1.5} aria-hidden="true" />
+              <bdi>{folder.name}</bdi>
+              {count > 0 && (
+                <span className="notes-count" aria-hidden="true">
+                  {count}
+                </span>
+              )}
+            </button>
+            <span id={countDescID} className="sr-only">
+              {count === 1 ? '1 note' : `${count} notes`}
+            </span>
+            {hasMenu && <FolderMoreMenu folderName={folder.name} menuTarget={menuTarget} />}
+          </>
+        )}
       </div>
-      {expanded && canExpand && <div className="notes-branch">
-        {query.isError && !query.data && <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
-          Reload subfolders
-        </button>}
-        {children.length > 0 && (
-          <NoteFolderBranchList
-            folders={children}
-            nav={nav}
-            top={false}
-            parentID={folder.id}
-            branchAncestors={childAncestors}
-            renamingID={renamingID}
-            setRenamingID={setRenamingID}
-            registryRef={registryRef}
-          />
-        )}
-        {(query.hasNextPage || query.isFetchingNextPage || query.isFetchNextPageError) && (
-          <ListEnd
-            list={query}
-            loading="Loading more folders…"
-            error="Could not load more folders."
-            scrollMargin="240px"
-            compact
-            testID={`notes-folder-tree-end-${folder.id}`}
-          />
-        )}
-      </div>}
+      {expanded && canExpand && (
+        <div className="notes-branch">
+          {query.isError && !query.data && (
+            <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
+              Reload subfolders
+            </button>
+          )}
+          {children.length > 0 && (
+            <NoteFolderBranchList
+              folders={children}
+              nav={nav}
+              top={false}
+              parentID={folder.id}
+              branchAncestors={childAncestors}
+              renamingID={renamingID}
+              setRenamingID={setRenamingID}
+              registryRef={registryRef}
+            />
+          )}
+          {(query.hasNextPage || query.isFetchingNextPage || query.isFetchNextPageError) && (
+            <ListEnd
+              list={query}
+              loading="Loading more folders…"
+              error="Could not load more folders."
+              scrollMargin="240px"
+              compact
+              testID={`notes-folder-tree-end-${folder.id}`}
+            />
+          )}
+        </div>
+      )}
     </li>
   );
 }
 
-function FolderMoreMenu({ folderName, menuTarget }: { folderName: string; menuTarget: FolderMenuTarget }) {
+function FolderMoreMenu({
+  folderName,
+  menuTarget,
+}: {
+  folderName: string;
+  menuTarget: FolderMenuTarget;
+}) {
   const skipFocusRef = useRef(false);
   const label = `Actions for folder ${folderName}`;
   return (
@@ -506,8 +615,21 @@ export interface NoteListProps {
 
 export function NoteRows(props: NoteListProps) {
   const {
-    notes, pinned, others, isPending, isError, error, hasData, list, pageCount, refetch,
-    selection, view, phone = false, actions, batchActions,
+    notes,
+    pinned,
+    others,
+    isPending,
+    isError,
+    error,
+    hasData,
+    list,
+    pageCount,
+    refetch,
+    selection,
+    view,
+    phone = false,
+    actions,
+    batchActions,
   } = props;
 
   const model = useMemo(
@@ -517,9 +639,12 @@ export function NoteRows(props: NoteListProps) {
 
   if (isPending) return <p className="notes-list-status">Loading notes…</p>;
   if (isIndexing(error) && !hasData) return <p className="notes-list-status">Indexing notes…</p>;
-  if (isError && !hasData) return (
-    <button type="button" className="secondary-button" onClick={refetch}>Reload notes</button>
-  );
+  if (isError && !hasData)
+    return (
+      <button type="button" className="secondary-button" onClick={refetch}>
+        Reload notes
+      </button>
+    );
 
   return (
     <>
@@ -546,8 +671,9 @@ export function NoteRows(props: NoteListProps) {
           </SwipeableListProvider>
         </NoteContextMenu>
       )}
-      {notes.length === 0 && !list.hasNextPage && (
-        view.kind === 'pinned' ? (
+      {notes.length === 0 &&
+        !list.hasNextPage &&
+        (view.kind === 'pinned' ? (
           <p className="notes-list-status" data-testid="notes-pinned-empty">
             No pinned notes yet. Pin a note to keep it handy here.
           </p>
@@ -557,8 +683,7 @@ export function NoteRows(props: NoteListProps) {
           </p>
         ) : (
           <p className="notes-list-status">No notes in this folder</p>
-        )
-      )}
+        ))}
       <ListEnd
         list={list}
         loading="Loading more notes…"
@@ -578,7 +703,9 @@ interface NotesVirtualListProps extends NoteListProps {
 function NotesVirtualListElement(props: NotesVirtualListProps) {
   const groupsRef = useRef<HTMLDivElement>(null);
   const [focusedNoteID, setFocusedNoteID] = useState<string | null>(null);
-  const pendingFocusRef = useRef<{ id: string; target: 'link' | 'pin'; notify?: boolean } | null>(null);
+  const pendingFocusRef = useRef<{ id: string; target: 'link' | 'pin'; notify?: boolean } | null>(
+    null,
+  );
   const { model, comfortable, view, searching, scrollContainerRef } = props;
   const showFolder = view.kind === 'all' || view.kind === 'recent' || view.kind === 'pinned';
 
@@ -588,13 +715,17 @@ function NotesVirtualListElement(props: NotesVirtualListProps) {
     [focusedIdx],
   );
   const rangeExtractor = useMemo(
-    () => buildStickyRangeExtractor({ stickyIndices: [], pinnedIndices, count: model.items.length }),
+    () =>
+      buildStickyRangeExtractor({ stickyIndices: [], pinnedIndices, count: model.items.length }),
     [pinnedIndices, model.items.length],
   );
 
   const virtualizer = useVirtualizer({
     count: model.items.length,
-    getScrollElement: () => scrollContainerRef?.current ?? groupsRef.current?.closest<HTMLElement>('.notes-list-nav') ?? null,
+    getScrollElement: () =>
+      scrollContainerRef?.current ??
+      groupsRef.current?.closest<HTMLElement>('.notes-list-nav') ??
+      null,
     estimateSize: (index) =>
       estimateNoteListItemHeight(model.items[index], { comfortable, showFolder, phone: false }),
     getItemKey: (index) => model.items[index]?.key ?? index,
@@ -626,7 +757,9 @@ function NotesVirtualListElement(props: NotesVirtualListProps) {
 function NotesVirtualListWindow(props: NotesVirtualListProps) {
   const groupsRef = useRef<HTMLDivElement>(null);
   const [focusedNoteID, setFocusedNoteID] = useState<string | null>(null);
-  const pendingFocusRef = useRef<{ id: string; target: 'link' | 'pin'; notify?: boolean } | null>(null);
+  const pendingFocusRef = useRef<{ id: string; target: 'link' | 'pin'; notify?: boolean } | null>(
+    null,
+  );
   const { model, comfortable, view, searching } = props;
   const showFolder = view.kind === 'all' || view.kind === 'recent' || view.kind === 'pinned';
 
@@ -637,7 +770,8 @@ function NotesVirtualListWindow(props: NotesVirtualListProps) {
     [focusedIdx],
   );
   const rangeExtractor = useMemo(
-    () => buildStickyRangeExtractor({ stickyIndices: [], pinnedIndices, count: model.items.length }),
+    () =>
+      buildStickyRangeExtractor({ stickyIndices: [], pinnedIndices, count: model.items.length }),
     [pinnedIndices, model.items.length],
   );
 
@@ -711,34 +845,35 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
   const moving = useRef<{ id: string; pinned: boolean } | null>(null);
 
   const scrollToNote = useMemo(
-    () => (
-      id: string,
-      options?: {
-        focus?: boolean;
-        focusTarget?: 'link' | 'pin';
-        align?: 'auto' | 'center' | 'start' | 'end';
-        notify?: boolean;
-      },
-    ) => {
-      const idx = model.indexByNoteID.get(id);
-      if (idx === undefined) return;
-      virtualizer.scrollToIndex(idx, { align: options?.align ?? 'auto' });
-      if (options?.focus) {
-        const target = options.focusTarget ?? 'link';
-        const selector = target === 'pin' ? '.notes-pin' : '.notes-list-link';
-        setFocusedNoteID(id);
-        const existing = groupsRef.current?.querySelector<HTMLElement>(
-          `[data-note-id="${CSS.escape(id)}"] ${selector}`,
-        );
-        if (existing) {
-          pendingFocusRef.current = null;
-          if (existing !== document.activeElement) existing.focus({ preventScroll: true });
-          if (options.notify) onFocused();
-        } else {
-          pendingFocusRef.current = { id, target, notify: options.notify };
+    () =>
+      (
+        id: string,
+        options?: {
+          focus?: boolean;
+          focusTarget?: 'link' | 'pin';
+          align?: 'auto' | 'center' | 'start' | 'end';
+          notify?: boolean;
+        },
+      ) => {
+        const idx = model.indexByNoteID.get(id);
+        if (idx === undefined) return;
+        virtualizer.scrollToIndex(idx, { align: options?.align ?? 'auto' });
+        if (options?.focus) {
+          const target = options.focusTarget ?? 'link';
+          const selector = target === 'pin' ? '.notes-pin' : '.notes-list-link';
+          setFocusedNoteID(id);
+          const existing = groupsRef.current?.querySelector<HTMLElement>(
+            `[data-note-id="${CSS.escape(id)}"] ${selector}`,
+          );
+          if (existing) {
+            pendingFocusRef.current = null;
+            if (existing !== document.activeElement) existing.focus({ preventScroll: true });
+            if (options.notify) onFocused();
+          } else {
+            pendingFocusRef.current = { id, target, notify: options.notify };
+          }
         }
-      }
-    },
+      },
     [groupsRef, model.indexByNoteID, onFocused, pendingFocusRef, setFocusedNoteID, virtualizer],
   );
 
@@ -845,7 +980,9 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
             onDragStart={(event) => startDrag(event, note)}
             onDragEnd={endDrag}
           >
-            <span className="notes-list-title" id={`note-row-${note.id}`}><bdi>{note.title}</bdi></span>
+            <span className="notes-list-title" id={`note-row-${note.id}`}>
+              <bdi>{note.title}</bdi>
+            </span>
             <span className="notes-list-meta" id={`note-row-${note.id}-meta`}>
               <RelativeTime value={note.modified_at} className="notes-list-time" />
               <Suspense fallback={null}>
@@ -854,11 +991,17 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
             </span>
             {showFolder && (
               <span className="notes-list-folder">
-                <Folder size={12} strokeWidth={1.75} aria-hidden="true" /><bdi>{folderName(note.path)}</bdi>
+                <Folder size={12} strokeWidth={1.75} aria-hidden="true" />
+                <bdi>{folderName(note.path)}</bdi>
               </span>
             )}
           </Link>
-          <NoteMenuButton title={note.title} actions={actions(note)} className="notes-row-menu" row=".notes-list-row" />
+          <NoteMenuButton
+            title={note.title}
+            actions={actions(note)}
+            className="notes-row-menu"
+            row=".notes-list-row"
+          />
           <Tip label={note.pinned ? 'Unpin' : 'Pin'}>
             <button
               type="button"
@@ -868,11 +1011,17 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
               aria-disabled={pinPending}
               onClick={(event) => {
                 if (pinPending) return;
-                if (event.currentTarget === document.activeElement) moving.current = { id: note.id, pinned: !note.pinned };
+                if (event.currentTarget === document.activeElement)
+                  moving.current = { id: note.id, pinned: !note.pinned };
                 void pin(note);
               }}
             >
-              <Pin size={16} strokeWidth={1.5} aria-hidden="true" fill={note.pinned ? 'currentColor' : 'none'} />
+              <Pin
+                size={16}
+                strokeWidth={1.5}
+                aria-hidden="true"
+                fill={note.pinned ? 'currentColor' : 'none'}
+              />
             </button>
           </Tip>
         </SwipeableRow>
@@ -882,9 +1031,18 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
 
   let pinnedHeaderVItem: (typeof virtualItems)[number] | undefined;
   let othersHeaderVItem: (typeof virtualItems)[number] | undefined;
-  const pinnedRowVItems: Array<{ vItem: (typeof virtualItems)[number]; item: Extract<NotesVirtualItem, { kind: 'note' }> }> = [];
-  const othersRowVItems: Array<{ vItem: (typeof virtualItems)[number]; item: Extract<NotesVirtualItem, { kind: 'note' }> }> = [];
-  const flatRowVItems: Array<{ vItem: (typeof virtualItems)[number]; item: Extract<NotesVirtualItem, { kind: 'note' }> }> = [];
+  const pinnedRowVItems: Array<{
+    vItem: (typeof virtualItems)[number];
+    item: Extract<NotesVirtualItem, { kind: 'note' }>;
+  }> = [];
+  const othersRowVItems: Array<{
+    vItem: (typeof virtualItems)[number];
+    item: Extract<NotesVirtualItem, { kind: 'note' }>;
+  }> = [];
+  const flatRowVItems: Array<{
+    vItem: (typeof virtualItems)[number];
+    item: Extract<NotesVirtualItem, { kind: 'note' }>;
+  }> = [];
 
   for (const vItem of virtualItems) {
     const item = model.items[vItem.index];
@@ -904,14 +1062,17 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
   // Compute exact section bounds from virtualizer measurements so each ARIA
   // <section> region (`Pinned` / `Notes`) has real non-zero layout geometry.
   const othersHeaderIndex = model.grouped && others.length > 0 ? 1 + pinned.length : -1;
-  const othersHeaderCache = othersHeaderIndex >= 0 ? virtualizer.measurementsCache[othersHeaderIndex] : undefined;
+  const othersHeaderCache =
+    othersHeaderIndex >= 0 ? virtualizer.measurementsCache[othersHeaderIndex] : undefined;
   const pinnedSectionTop = 0;
   const othersSectionTop =
     othersHeaderCache !== undefined
       ? Math.max(0, othersHeaderCache.start - scrollMargin)
       : totalSize;
   const pinnedSectionHeight =
-    othersHeaderIndex >= 0 ? Math.max(1, othersSectionTop - pinnedSectionTop) : Math.max(1, totalSize);
+    othersHeaderIndex >= 0
+      ? Math.max(1, othersSectionTop - pinnedSectionTop)
+      : Math.max(1, totalSize);
   const othersSectionHeight =
     othersHeaderIndex >= 0 ? Math.max(1, totalSize - othersSectionTop) : 0;
 
@@ -944,7 +1105,12 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
     const rowID = rowEl?.dataset.noteId;
 
     // Ctrl/⌘+A selects every note in the list.
-    if (event.key.toLowerCase() === 'a' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+    if (
+      event.key.toLowerCase() === 'a' &&
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey
+    ) {
       if (notes.length === 0) return;
       event.preventDefault();
       selection.selectAll(true);
@@ -952,7 +1118,14 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
     }
 
     // Escape clears the active selection unless a menu or dialog is open to claim it.
-    if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && selection.hasSelection) {
+    if (
+      event.key === 'Escape' &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      selection.hasSelection
+    ) {
       if (document.querySelector('[role="menu"], [role="dialog"], [data-popup-open]')) return;
       event.preventDefault();
       selection.clear();
@@ -978,7 +1151,15 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
     }
 
     // `x` toggles the focused row in selection.
-    if (event.key.toLowerCase() === 'x' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && onLink && rowID) {
+    if (
+      event.key.toLowerCase() === 'x' &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      onLink &&
+      rowID
+    ) {
       event.preventDefault();
       selection.select(rowID, 'toggle');
       return;
@@ -1025,10 +1206,14 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
                 Pinned
               </h3>
             ) : (
-              <h3 className="sr-only" id="notes-group-pinned">Pinned</h3>
+              <h3 className="sr-only" id="notes-group-pinned">
+                Pinned
+              </h3>
             )}
             <ul className="notes-list" data-row-count={pinned.length}>
-              {pinnedRowVItems.map(({ vItem, item }) => renderNoteRow(vItem, item, pinnedSectionTop))}
+              {pinnedRowVItems.map(({ vItem, item }) =>
+                renderNoteRow(vItem, item, pinnedSectionTop),
+              )}
             </ul>
           </section>
           {others.length > 0 && (
@@ -1060,10 +1245,14 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
                   Notes
                 </h3>
               ) : (
-                <h3 className="sr-only" id="notes-group-others">Notes</h3>
+                <h3 className="sr-only" id="notes-group-others">
+                  Notes
+                </h3>
               )}
               <ul className="notes-list" data-row-count={others.length}>
-                {othersRowVItems.map(({ vItem, item }) => renderNoteRow(vItem, item, othersSectionTop))}
+                {othersRowVItems.map(({ vItem, item }) =>
+                  renderNoteRow(vItem, item, othersSectionTop),
+                )}
               </ul>
             </section>
           )}
@@ -1083,8 +1272,14 @@ function folderName(path: string) {
 }
 
 /** The folder's name as a field, in place, until Enter saves it or Escape puts it back. */
-function RenameFolder({ folder, rename, done }: {
-  folder: NoteFolder; rename: (folder: NoteFolder, name: string) => Promise<void>; done: () => void;
+function RenameFolder({
+  folder,
+  rename,
+  done,
+}: {
+  folder: NoteFolder;
+  rename: (folder: NoteFolder, name: string) => Promise<void>;
+  done: () => void;
 }) {
   const [name, setName] = useState(folder.name);
   const [pending, setPending] = useState(false);
@@ -1105,20 +1300,41 @@ function RenameFolder({ folder, rename, done }: {
     }
   }
   return (
-    <form className="notes-new-folder-form notes-rename-folder" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+    <form
+      className="notes-new-folder-form notes-rename-folder"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
       <Folder size={16} strokeWidth={1.5} aria-hidden="true" />
-      <input ref={inputRef} aria-label={`Rename folder ${folder.name}`} value={name} maxLength={255} disabled={pending}
+      <input
+        ref={inputRef}
+        aria-label={`Rename folder ${folder.name}`}
+        value={name}
+        maxLength={255}
+        disabled={pending}
         aria-invalid={error ? true : undefined}
         onFocus={(event) => event.currentTarget.select()}
-        onChange={(event) => { setName(event.currentTarget.value); setError(undefined); }}
-        onBlur={() => { if (!error) void save(); }}
+        onChange={(event) => {
+          setName(event.currentTarget.value);
+          setError(undefined);
+        }}
+        onBlur={() => {
+          if (!error) void save();
+        }}
         onKeyDown={(event) => {
           if (event.key !== 'Escape') return;
           event.preventDefault();
           cancelled.current = true;
           done();
-        }} />
-      {error && <p className="notes-new-folder-error" role="alert">{error}</p>}
+        }}
+      />
+      {error && (
+        <p className="notes-new-folder-error" role="alert">
+          {error}
+        </p>
+      )}
     </form>
   );
 }

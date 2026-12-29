@@ -22,8 +22,12 @@ describe('RecipientSuggestions accessibility', () => {
 
     const html = renderToStaticMarkup(element);
     expect(html).toContain('<div id="to-list" role="listbox" aria-label="To suggestions"');
-    expect(html).toContain('<div id="to-list-option-0" role="option" tabindex="-1" aria-selected="true"');
-    expect(html).toContain('<div id="to-list-option-1" role="option" tabindex="-1" aria-selected="false"');
+    expect(html).toContain(
+      '<div id="to-list-option-0" role="option" tabindex="-1" aria-selected="true"',
+    );
+    expect(html).toContain(
+      '<div id="to-list-option-1" role="option" tabindex="-1" aria-selected="false"',
+    );
 
     const optionElements = (element.props as { children: ReactElement[] }).children;
     const firstOptionProps = optionElements[0]!.props as {

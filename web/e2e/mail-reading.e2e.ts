@@ -1,4 +1,12 @@
-import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  hoursAgo,
+  post,
+  setPreferences,
+  test,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -10,7 +18,12 @@ async function setMarkReadDelay(
   await setPreferences(context, origin, { mail_mark_read_delay: delay });
 }
 
-test('syncs INBOX, reads plain-text body and metadata, writes read state back to IMAP, and shows original source', async ({ page, context, origin, fakeMail }) => {
+test('syncs INBOX, reads plain-text body and metadata, writes read state back to IMAP, and shows original source', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
 
   const first = await fakeMail.deliverMessage({
@@ -49,10 +62,14 @@ test('syncs INBOX, reads plain-text body and metadata, writes read state back to
   await expect(secondRow).toBeVisible();
 
   await firstRow.click();
-  await expect(readingPane.getByRole('heading', { name: 'Friday cabin plan', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Friday cabin plan', exact: true }),
+  ).toBeVisible();
   // Line 1: the name with its address beside it, each once. Line 2: who
   // else got it, by name.
-  const sender = readingPane.locator('details.mail-conversation-message > summary .mail-conversation-from');
+  const sender = readingPane.locator(
+    'details.mail-conversation-message > summary .mail-conversation-from',
+  );
   await expect(sender).toContainText('Samira Chen');
   await expect(sender).toContainText('samira@studio.example');
   await expect(sender.getByText('samira@studio.example')).toHaveCount(1);
@@ -68,7 +85,9 @@ test('syncs INBOX, reads plain-text body and metadata, writes read state back to
   await expect(details.locator('dt')).toHaveText(['From', 'To', 'Cc', 'Date']);
   await page.keyboard.press('Escape');
   await expect(details).toHaveCount(0);
-  await expect(readingPane.getByTestId('mail-message-body')).toContainText('We meet at 4:00 PM sharp by the east trailhead.');
+  await expect(readingPane.getByTestId('mail-message-body')).toContainText(
+    'We meet at 4:00 PM sharp by the east trailhead.',
+  );
 
   // Manual mode keeps the message unread locally and on the fake IMAP server until clicked.
   await expect(firstRow).toHaveAttribute('data-unread', 'true');
@@ -82,10 +101,14 @@ test('syncs INBOX, reads plain-text body and metadata, writes read state back to
   // Mark unread by hand -> stays unread and removes \Seen on the IMAP server.
   await readingPane.getByRole('button', { name: 'Mark unread', exact: true }).click();
   await expect(firstRow).toHaveAttribute('data-unread', 'true');
-  await expect.poll(async () => (await fakeMail.messageFlags(first.uid)).flags).not.toContain('\\Seen');
+  await expect
+    .poll(async () => (await fakeMail.messageFlags(first.uid)).flags)
+    .not.toContain('\\Seen');
 
   // View original source lives strictly in the ⋯ overflow menu and opens the native <dialog>.
-  await expect(readingPane.getByRole('button', { name: 'View source', exact: true })).toHaveCount(0);
+  await expect(readingPane.getByRole('button', { name: 'View source', exact: true })).toHaveCount(
+    0,
+  );
   await readingPane.getByRole('button', { name: 'More actions', exact: true }).click();
   await page.getByRole('menu').getByRole('menuitem', { name: 'View source', exact: true }).click();
   const dialog = page.getByTestId('mail-source-dialog');
@@ -94,7 +117,9 @@ test('syncs INBOX, reads plain-text body and metadata, writes read state back to
   await expect(dialog.getByTestId('mail-source-headers')).toContainText('source-dialog-check');
 
   await dialog.getByRole('tab', { name: 'Original source', exact: true }).click();
-  await expect(dialog.getByTestId('mail-source-raw')).toContainText('X-Outpost-Probe: source-dialog-check');
+  await expect(dialog.getByTestId('mail-source-raw')).toContainText(
+    'X-Outpost-Probe: source-dialog-check',
+  );
   await expect(dialog.getByTestId('mail-source-raw')).toContainText('We meet at 4:00 PM sharp');
 
   await dialog.getByRole('button', { name: 'Close original message', exact: true }).click();
@@ -104,20 +129,39 @@ test('syncs INBOX, reads plain-text body and metadata, writes read state back to
   await setMarkReadDelay(context, origin, 'immediate');
   await page.reload();
   await listPane.getByRole('button', { name: /Invoice ready/ }).click();
-  await expect(listPane.getByRole('button', { name: /Invoice ready/ })).toHaveAttribute('data-unread', 'false');
-  await expect.poll(async () => (await fakeMail.messageFlags(second.uid)).flags).toContain('\\Seen');
+  await expect(listPane.getByRole('button', { name: /Invoice ready/ })).toHaveAttribute(
+    'data-unread',
+    'false',
+  );
+  await expect
+    .poll(async () => (await fakeMail.messageFlags(second.uid)).flags)
+    .toContain('\\Seen');
 
   // Switch preference to short_pause (default) and open the unread first message.
   await setMarkReadDelay(context, origin, 'short_pause');
   await page.reload();
   await listPane.getByRole('button', { name: /Friday cabin plan/ }).click();
-  await expect(listPane.getByRole('button', { name: /Friday cabin plan/ })).toHaveAttribute('data-unread', 'false');
+  await expect(listPane.getByRole('button', { name: /Friday cabin plan/ })).toHaveAttribute(
+    'data-unread',
+    'false',
+  );
   await expect.poll(async () => (await fakeMail.messageFlags(first.uid)).flags).toContain('\\Seen');
 });
 
-test('leaves mail unread until the User opens it: nothing opens on arrival, after Archive or on j/k', async ({ page, context, origin, fakeMail }) => {
+test('leaves mail unread until the User opens it: nothing opens on arrival, after Archive or on j/k', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
-  const subjects = ['Alder report', 'Beech notes', 'Cedar invoice', 'Dogwood estimate', 'Elm schedule'];
+  const subjects = [
+    'Alder report',
+    'Beech notes',
+    'Cedar invoice',
+    'Dogwood estimate',
+    'Elm schedule',
+  ];
   for (const [index, subject] of subjects.entries()) {
     await fakeMail.deliverMessage({
       from: 'Rowan Park <rowan@grove.example>',
@@ -184,7 +228,12 @@ test('leaves mail unread until the User opens it: nothing opens on arrival, afte
   await expect(row('Dogwood estimate')).toHaveAttribute('data-unread', 'false');
 });
 
-test('loads older Inbox mail on scroll without skipping or repeating rows when new mail arrives mid-load', async ({ page, context, origin, fakeMail }) => {
+test('loads older Inbox mail on scroll without skipping or repeating rows when new mail arrives mid-load', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await setMarkReadDelay(context, origin, 'manual');
 
@@ -204,7 +253,9 @@ test('loads older Inbox mail on scroll without skipping or repeating rows when n
   const listPane = page.getByTestId('mail-list-pane');
   const listEnd = listPane.locator('.mail-list-end');
   const messageList = listPane.locator('ul.mail-message-list');
-  await expect(listPane.getByRole('heading', { name: 'Inbox', level: 2, exact: true })).toBeVisible();
+  await expect(
+    listPane.getByRole('heading', { name: 'Inbox', level: 2, exact: true }),
+  ).toBeVisible();
   await expect(listEnd).toHaveText('Loading older mail…');
   await expect(messageList).toHaveAttribute('data-row-count', '50');
   await expect(listPane.getByRole('button', { name: /Load more/ })).toHaveCount(0);
@@ -212,18 +263,25 @@ test('loads older Inbox mail on scroll without skipping or repeating rows when n
   // Hold the first request for the second page, so new mail arrives while
   // that page is still loading.
   let sawNextPage!: () => void;
-  const nextPageAsked = new Promise<void>((resolve) => { sawNextPage = resolve; });
-  let releaseNextPage!: () => void;
-  const nextPageReleased = new Promise<void>((resolve) => { releaseNextPage = resolve; });
-  let held = false;
-  await page.route((url) => url.pathname.startsWith('/api/v1/mail/') && url.searchParams.has('cursor'), async (route) => {
-    if (!held) {
-      held = true;
-      sawNextPage();
-      await nextPageReleased;
-    }
-    await route.continue().catch(() => {});
+  const nextPageAsked = new Promise<void>((resolve) => {
+    sawNextPage = resolve;
   });
+  let releaseNextPage!: () => void;
+  const nextPageReleased = new Promise<void>((resolve) => {
+    releaseNextPage = resolve;
+  });
+  let held = false;
+  await page.route(
+    (url) => url.pathname.startsWith('/api/v1/mail/') && url.searchParams.has('cursor'),
+    async (route) => {
+      if (!held) {
+        held = true;
+        sawNextPage();
+        await nextPageReleased;
+      }
+      await route.continue().catch(() => {});
+    },
+  );
 
   // Scrolling to the end of the list asks for the next page.
   await listEnd.scrollIntoViewIfNeeded();
@@ -270,19 +328,37 @@ test('loads older Inbox mail on scroll without skipping or repeating rows when n
       if (entry.id) seen.set(entry.id, entry.text);
     }
   };
-  await scrollBox.evaluate((el) => { el.scrollTop = 0; });
+  await scrollBox.evaluate((el) => {
+    el.scrollTop = 0;
+  });
   await expect(listPane.locator('li.mail-row-item[aria-posinset="1"]')).toBeAttached();
   await collectVisible();
   for (let top = step; top <= maxScroll + step; top += step) {
     const target = Math.min(top, maxScroll);
-    const prevFirst = await listPane.locator('li.mail-row-item').first().getAttribute('aria-posinset');
-    const prevLast = await listPane.locator('li.mail-row-item').last().getAttribute('aria-posinset');
-    await scrollBox.evaluate((el, y) => { el.scrollTop = y; }, target);
-    await expect.poll(async () => {
-      const currentFirst = await listPane.locator('li.mail-row-item').first().getAttribute('aria-posinset');
-      const currentLast = await listPane.locator('li.mail-row-item').last().getAttribute('aria-posinset');
-      return currentFirst !== prevFirst || currentLast !== prevLast || currentLast === '53';
-    }).toBe(true);
+    const prevFirst = await listPane
+      .locator('li.mail-row-item')
+      .first()
+      .getAttribute('aria-posinset');
+    const prevLast = await listPane
+      .locator('li.mail-row-item')
+      .last()
+      .getAttribute('aria-posinset');
+    await scrollBox.evaluate((el, y) => {
+      el.scrollTop = y;
+    }, target);
+    await expect
+      .poll(async () => {
+        const currentFirst = await listPane
+          .locator('li.mail-row-item')
+          .first()
+          .getAttribute('aria-posinset');
+        const currentLast = await listPane
+          .locator('li.mail-row-item')
+          .last()
+          .getAttribute('aria-posinset');
+        return currentFirst !== prevFirst || currentLast !== prevLast || currentLast === '53';
+      })
+      .toBe(true);
     await collectVisible();
     if (target >= maxScroll) break;
   }
@@ -293,7 +369,12 @@ test('loads older Inbox mail on scroll without skipping or repeating rows when n
   expect(allTexts.some((t) => t.includes('Arrived mid-scroll'))).toBe(true);
 });
 
-test('keeps the loaded Inbox rows when older mail fails to load, and loads it on Try again', async ({ page, context, origin, fakeMail }) => {
+test('keeps the loaded Inbox rows when older mail fails to load, and loads it on Try again', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await setMarkReadDelay(context, origin, 'manual');
   for (let i = 1; i <= 52; i++) {
@@ -311,19 +392,28 @@ test('keeps the loaded Inbox rows when older mail fails to load, and loads it on
   const listPane = page.getByTestId('mail-list-pane');
   const listEnd = listPane.locator('.mail-list-end');
   const messageList = listPane.locator('ul.mail-message-list');
-  await expect(listPane.getByRole('heading', { name: 'Inbox', level: 2, exact: true })).toBeVisible();
+  await expect(
+    listPane.getByRole('heading', { name: 'Inbox', level: 2, exact: true }),
+  ).toBeVisible();
   await expect(listEnd).toHaveText('Loading older mail…');
   await expect(messageList).toHaveAttribute('data-row-count', '50');
 
   // Every request for the second page fails until the test lets it through.
   let failing = true;
-  await page.route((url) => url.pathname.startsWith('/api/v1/mail/') && url.searchParams.has('cursor'), async (route) => {
-    if (failing) {
-      await route.fulfill({ status: 500, contentType: 'application/problem+json', body: '{"title":"Internal Server Error","status":500}' });
-      return;
-    }
-    await route.continue().catch(() => {});
-  });
+  await page.route(
+    (url) => url.pathname.startsWith('/api/v1/mail/') && url.searchParams.has('cursor'),
+    async (route) => {
+      if (failing) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/problem+json',
+          body: '{"title":"Internal Server Error","status":500}',
+        });
+        return;
+      }
+      await route.continue().catch(() => {});
+    },
+  );
 
   await listEnd.scrollIntoViewIfNeeded();
   await expect(listEnd).toContainText('Older mail could not be loaded.');
@@ -335,12 +425,29 @@ test('keeps the loaded Inbox rows when older mail fails to load, and loads it on
   await expect(listEnd).toHaveText('No more mail');
 });
 
-test('switches reading layouts, resizes the split, and keeps the choice on the next visit', async ({ page, context, origin, fakeMail }) => {
+test('switches reading layouts, resizes the split, and keeps the choice on the next visit', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await setMarkReadDelay(context, origin, 'manual');
-  await fakeMail.deliverMessage({ from: 'samira@studio.example', to: [fakeMail.username], subject: 'Ridge map', body: 'The ridge map is attached.' });
-  await fakeMail.deliverMessage({ from: 'devon@workshop.example', to: [fakeMail.username], subject: 'Gear list', body: 'Bring two headlamps.' });
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  await fakeMail.deliverMessage({
+    from: 'samira@studio.example',
+    to: [fakeMail.username],
+    subject: 'Ridge map',
+    body: 'The ridge map is attached.',
+  });
+  await fakeMail.deliverMessage({
+    from: 'devon@workshop.example',
+    to: [fakeMail.username],
+    subject: 'Gear list',
+    body: 'Bring two headlamps.',
+  });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
 
   // Sync and wait for both messages to be stored, so the list loads with them.
   await post(context, origin, `/mail/accounts/${account.id}/sync`);
@@ -370,14 +477,18 @@ test('switches reading layouts, resizes the split, and keeps the choice on the n
   await expect(page.getByRole('menuitemradio', { name: 'Right split' })).toBeChecked();
   await page.keyboard.press('Escape');
   await expect(readingPane.getByRole('heading', { level: 2 })).toBeVisible();
-  expect((await box(listPane)).x + (await box(listPane)).width).toBeLessThanOrEqual((await box(readingPane)).x);
+  expect((await box(listPane)).x + (await box(listPane)).width).toBeLessThanOrEqual(
+    (await box(readingPane)).x,
+  );
   await expect(separator).toHaveAttribute('aria-orientation', 'vertical');
 
   // The separator moves with the keyboard...
   const widthBefore = (await box(listPane)).width;
   await separator.focus();
   await page.keyboard.press('Shift+ArrowRight');
-  await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(Math.round(widthBefore + 64));
+  await expect
+    .poll(async () => Math.round((await box(listPane)).width))
+    .toBe(Math.round(widthBefore + 64));
 
   // ...and with the pointer.
   const handle = await box(separator);
@@ -385,20 +496,29 @@ test('switches reading layouts, resizes the split, and keeps the choice on the n
   await page.mouse.down();
   await page.mouse.move(handle.x - 80, handle.y + handle.height / 2, { steps: 4 });
   await page.mouse.up();
-  await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(Math.round(widthBefore + 64 - 80));
+  await expect
+    .poll(async () => Math.round((await box(listPane)).width))
+    .toBe(Math.round(widthBefore + 64 - 80));
 
   // Top/Bottom Split puts the list above the reader, wide enough for all three buttons.
   await layoutMenu.click();
   await page.getByRole('menuitemradio', { name: 'Top and bottom split' }).click();
-  await expect(layouts.getByRole('button', { name: 'Top and bottom split' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(layouts.getByRole('button', { name: 'Top and bottom split' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect(split).toHaveAttribute('data-layout', 'bottom_split');
   await expect(separator).toHaveAttribute('aria-orientation', 'horizontal');
   await expect(readingPane.getByRole('heading', { level: 2 })).toBeVisible();
-  expect((await box(listPane)).y + (await box(listPane)).height).toBeLessThanOrEqual((await box(readingPane)).y);
+  expect((await box(listPane)).y + (await box(listPane)).height).toBeLessThanOrEqual(
+    (await box(readingPane)).y,
+  );
   const heightBefore = (await box(listPane)).height;
   await separator.focus();
   await page.keyboard.press('ArrowDown');
-  await expect.poll(async () => Math.round((await box(listPane)).height)).toBe(Math.round(heightBefore + 16));
+  await expect
+    .poll(async () => Math.round((await box(listPane)).height))
+    .toBe(Math.round(heightBefore + 16));
 
   // Full-width List shows the list alone, then the message alone with a way back.
   await layouts.getByRole('button', { name: 'Full-width list' }).click();
@@ -423,7 +543,10 @@ test('switches reading layouts, resizes the split, and keeps the choice on the n
     .toBe('list');
   await page.reload();
   await expect(split).toHaveAttribute('data-layout', 'list');
-  await expect(layouts.getByRole('button', { name: 'Full-width list' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(layouts.getByRole('button', { name: 'Full-width list' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect(listPane.getByRole('button', { name: /Ridge map/ })).toBeVisible();
   await expect(readingPane).toBeHidden();
 
@@ -443,7 +566,12 @@ test('switches reading layouts, resizes the split, and keeps the choice on the n
   await expect(listPane).toBeVisible();
 });
 
-test('shows who sent a message on one line and who got it on the next, with every detail one click away', async ({ page, context, origin, fakeMail }) => {
+test('shows who sent a message on one line and who got it on the next, with every detail one click away', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const work = { username: 'work@example.test', password: 'work-secret-pw' };
   await fakeMail.addAccount(work.username, work.password);
@@ -458,12 +586,18 @@ test('shows who sent a message on one line and who got it on the next, with ever
   await setPreferences(context, origin, { mail_conversation_grouping: false });
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
   await connectLocalBridgeMailAccount(context, origin, fakeMail, {
-    name: 'Work', email: work.username, username: work.username, password: work.password,
+    name: 'Work',
+    email: work.username,
+    username: work.username,
+    password: work.password,
   });
 
   // All Inboxes: two accounts are in view.
   await page.goto('/mail');
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Studio keys/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Studio keys/ })
+    .click();
   const reading = page.getByTestId('mail-reading-pane');
   await expect(reading.getByRole('heading', { name: 'Studio keys', exact: true })).toBeVisible();
 
@@ -492,7 +626,12 @@ test('shows who sent a message on one line and who got it on the next, with ever
   await expect(details).toContainText(`Work (${work.username})`);
 });
 
-test('adapts the reader toolbar priority overflow when resizing the split pane', async ({ page, context, origin, fakeMail }) => {
+test('adapts the reader toolbar priority overflow when resizing the split pane', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await setMarkReadDelay(context, origin, 'manual');
   await fakeMail.deliverMessage({
@@ -517,9 +656,11 @@ test('adapts the reader toolbar priority overflow when resizing the split pane',
   await expect(bar).toBeVisible();
 
   const buttonNames = () =>
-    bar.getByRole('button').evaluateAll((buttons) =>
-      buttons.map((b) => b.getAttribute('aria-label') ?? b.textContent?.trim() ?? ''),
-    );
+    bar
+      .getByRole('button')
+      .evaluateAll((buttons) =>
+        buttons.map((b) => b.getAttribute('aria-label') ?? b.textContent?.trim() ?? ''),
+      );
 
   const expectSingleRowNoClip = async () => {
     await expect
@@ -534,7 +675,9 @@ test('adapts the reader toolbar priority overflow when resizing the split pane',
         );
         if (boxes.length === 0) return false;
         const singleRow = new Set(boxes.map((b) => b.top)).size === 1;
-        const fitsHorizontally = boxes.every((b) => b.left >= barBox.x - 1 && b.right <= barBox.x + barBox.width + 1);
+        const fitsHorizontally = boxes.every(
+          (b) => b.left >= barBox.x - 1 && b.right <= barBox.x + barBox.width + 1,
+        );
         const fitsVertically = boxes.every((b) => b.height <= 44);
         return singleRow && fitsHorizontally && fitsVertically;
       })
@@ -542,7 +685,20 @@ test('adapts the reader toolbar priority overflow when resizing the split pane',
   };
 
   // Wide reader pane: every inline action renders in fixed priority order, while menu-only View source permanently reserves More actions.
-  const fullOrder = ['Archive', 'Trash', 'Move to folder', 'Snooze', 'Add to Tasks', 'Add to calendar', 'Pin', 'Star', 'Mark read', 'Spam', 'Print', 'More actions'];
+  const fullOrder = [
+    'Archive',
+    'Trash',
+    'Move to folder',
+    'Snooze',
+    'Add to Tasks',
+    'Add to calendar',
+    'Pin',
+    'Star',
+    'Mark read',
+    'Spam',
+    'Print',
+    'More actions',
+  ];
   const more = bar.getByRole('button', { name: 'More actions' });
   await expect.poll(buttonNames).toEqual(fullOrder);
   await expect(bar).toHaveAttribute('data-labelled', 'true');
@@ -587,16 +743,18 @@ test('adapts the reader toolbar priority overflow when resizing the split pane',
   await expect(more).toBeVisible();
   await expect(bar.getByRole('button', { name: 'View source' })).toHaveCount(0);
   await expect(bar.getByRole('button', { name: 'Print' })).toHaveCount(0);
-  await expect.poll(buttonNames).toEqual([
-    'Archive',
-    'Trash',
-    'Move to folder',
-    'Snooze',
-    'Add to Tasks',
-    'Add to calendar',
-    'Pin',
-    'More actions',
-  ]);
+  await expect
+    .poll(buttonNames)
+    .toEqual([
+      'Archive',
+      'Trash',
+      'Move to folder',
+      'Snooze',
+      'Add to Tasks',
+      'Add to calendar',
+      'Pin',
+      'More actions',
+    ]);
   await expectSingleRowNoClip();
 
   // Overflowed actions work directly from the More actions menu.

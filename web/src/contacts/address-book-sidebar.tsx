@@ -9,7 +9,15 @@ import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { ContextMenu } from '../components/ui/context-menu';
 import { Dialog } from '../components/ui/dialog';
 import { IconButton } from '../components/ui/icon-button';
-import { Menu, MenuCheckboxIndicator, MenuCheckboxItem, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import {
+  Menu,
+  MenuCheckboxIndicator,
+  MenuCheckboxItem,
+  MenuItem,
+  MenuLinkItem,
+  MenuSeparator,
+  MenuTrigger,
+} from '../components/ui/menu';
 import { showToast } from '../components/ui/toast';
 import { formatSingleTrashToast } from '../components/ui/trash-toast';
 import { syncConnectionsKey } from '../settings/sync-queries';
@@ -27,7 +35,23 @@ export function contactCount(n: number) {
 // AddressBookSidebar lists the Address Books with their counts. The open
 // book shows its Groups under it. Each book's ⋯ menu holds the actions that
 // used to sit open in the sidebar: rename, DAV visibility, export, delete.
-export function AddressBookSidebar({ userID, books, activeBook, groupID, trashActive = false, busy, suppressContextTouch = false, drop, retryMoreBooks, revealBookTarget, select, selectTrash, addMembers, created, deleted }: {
+export function AddressBookSidebar({
+  userID,
+  books,
+  activeBook,
+  groupID,
+  trashActive = false,
+  busy,
+  suppressContextTouch = false,
+  drop,
+  retryMoreBooks,
+  revealBookTarget,
+  select,
+  selectTrash,
+  addMembers,
+  created,
+  deleted,
+}: {
   userID: string;
   books: AddressBook[];
   activeBook: string;
@@ -52,7 +76,9 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
   useEffect(() => {
     if (!revealBookTarget || revealBookTarget.seq === lastScrolledBookSeqRef.current) return;
     if (!books.some((b) => b.id === revealBookTarget.bookID)) return;
-    const row = navRef.current?.querySelector<HTMLElement>(`.contacts-nav-row[data-book-id="${CSS.escape(revealBookTarget.bookID)}"]`);
+    const row = navRef.current?.querySelector<HTMLElement>(
+      `.contacts-nav-row[data-book-id="${CSS.escape(revealBookTarget.bookID)}"]`,
+    );
     if (!row) return;
     lastScrolledBookSeqRef.current = revealBookTarget.seq;
     row.scrollIntoView({ block: 'nearest' });
@@ -63,41 +89,56 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
   // The checkbox shows the requested state until the list refreshes.
   const [exposing, setExposing] = useState<{ id: string; exposed: boolean }>();
   const exposure = useMutation({
-    mutationFn: async ({ id, exposed }: { id: string; exposed: boolean }) => requireData(await apiClient.POST('/api/v1/address-books/{id}/dav-exposure', {
-      params: { path: { id } }, body: { dav_exposed: exposed },
-    })),
+    mutationFn: async ({ id, exposed }: { id: string; exposed: boolean }) =>
+      requireData(
+        await apiClient.POST('/api/v1/address-books/{id}/dav-exposure', {
+          params: { path: { id } },
+          body: { dav_exposed: exposed },
+        }),
+      ),
     onSuccess: (book) => {
-      showToast({ message: book.dav_exposed ? `${book.name} is shown to DAV clients` : `${book.name} is hidden from DAV clients` });
+      showToast({
+        message: book.dav_exposed
+          ? `${book.name} is shown to DAV clients`
+          : `${book.name} is hidden from DAV clients`,
+      });
       return Promise.all([
         cache.invalidateQueries({ queryKey: [...root, 'books'] }),
         cache.invalidateQueries({ queryKey: syncConnectionsKey(userID) }),
       ]);
     },
-    onError: (error) => showToast({ message: 'Could not change DAV visibility', detail: error.message, tone: 'error' }),
+    onError: (error) =>
+      showToast({
+        message: 'Could not change DAV visibility',
+        detail: error.message,
+        tone: 'error',
+      }),
     onSettled: () => setExposing(undefined),
   });
   const remove = useMutation({
-    mutationFn: async (book: AddressBook) => checkResponse(await apiClient.DELETE('/api/v1/address-books/{id}', {
-      params: { path: { id: book.id } },
-    })),
+    mutationFn: async (book: AddressBook) =>
+      checkResponse(
+        await apiClient.DELETE('/api/v1/address-books/{id}', {
+          params: { path: { id: book.id } },
+        }),
+      ),
     onSuccess: async (_, book) => {
       setDialog(undefined);
       // Drop the trashed Address Book from the cached books list and remove its
       // scoped queries before invalidating so still-mounted hooks never refetch
       // /address-books/{id}/contacts|index|groups -> 404 before switching books.
-      cache.setQueryData<InfiniteData<{ items?: AddressBook[] | null; next_cursor?: string | null }>>(
-        [...root, 'books'],
-        (prev) => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            pages: prev.pages.map((page) => ({
-              ...page,
-              items: (page.items ?? []).filter((entry) => entry.id !== book.id),
-            })),
-          };
-        },
-      );
+      cache.setQueryData<
+        InfiniteData<{ items?: AddressBook[] | null; next_cursor?: string | null }>
+      >([...root, 'books'], (prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          pages: prev.pages.map((page) => ({
+            ...page,
+            items: (page.items ?? []).filter((entry) => entry.id !== book.id),
+          })),
+        };
+      });
       void cache.cancelQueries({ queryKey: [...root, 'list', book.id] });
       void cache.cancelQueries({ queryKey: [...root, 'groups', book.id] });
       void cache.cancelQueries({ queryKey: [...root, 'memberships', book.id] });
@@ -118,9 +159,11 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
           run: () => {
             void (async () => {
               try {
-                requireData(await apiClient.POST('/api/v1/contacts/trash/address-books/{id}/restore', {
-                  params: { path: { id: book.id } },
-                }));
+                requireData(
+                  await apiClient.POST('/api/v1/contacts/trash/address-books/{id}/restore', {
+                    params: { path: { id: book.id } },
+                  }),
+                );
                 await cache.invalidateQueries({ queryKey: root });
               } catch (failure) {
                 showToast({
@@ -144,24 +187,55 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
     const exposed = exposing?.id === book.id ? exposing.exposed : book.dav_exposed;
     return (
       <>
-        {local && <MenuItem className="menu-item" disabled={busy} onClick={() => setDialog({ kind: 'rename', book })}>Rename…</MenuItem>}
-        <MenuCheckboxItem className="menu-item" checked={exposed} disabled={busy || exposure.isPending}
+        {local && (
+          <MenuItem
+            className="menu-item"
+            disabled={busy}
+            onClick={() => setDialog({ kind: 'rename', book })}
+          >
+            Rename…
+          </MenuItem>
+        )}
+        <MenuCheckboxItem
+          className="menu-item"
+          checked={exposed}
+          disabled={busy || exposure.isPending}
           onCheckedChange={(checked) => {
             const next = { id: book.id, exposed: checked };
             setExposing(next);
             exposure.mutate(next);
-          }}>
-          <span className="menu-check"><MenuCheckboxIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></MenuCheckboxIndicator></span>
+          }}
+        >
+          <span className="menu-check">
+            <MenuCheckboxIndicator>
+              <Check size={14} strokeWidth={1.75} aria-hidden="true" />
+            </MenuCheckboxIndicator>
+          </span>
           Show {book.name} to DAV clients
         </MenuCheckboxItem>
-        <MenuLinkItem className="menu-item" href={`/api/v1/address-books/${book.id}/export`} download>
+        <MenuLinkItem
+          className="menu-item"
+          href={`/api/v1/address-books/${book.id}/export`}
+          download
+        >
           Export as vCard
         </MenuLinkItem>
-        {local && <>
-          <MenuSeparator className="menu-separator" />
-          <MenuItem className="menu-item" data-tone="danger" disabled={busy}
-            onClick={() => { remove.reset(); setDialog({ kind: 'delete', book }); }}>Move to Trash…</MenuItem>
-        </>}
+        {local && (
+          <>
+            <MenuSeparator className="menu-separator" />
+            <MenuItem
+              className="menu-item"
+              data-tone="danger"
+              disabled={busy}
+              onClick={() => {
+                remove.reset();
+                setDialog({ kind: 'delete', book });
+              }}
+            >
+              Move to Trash…
+            </MenuItem>
+          </>
+        )}
       </>
     );
   }
@@ -170,7 +244,12 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
     <div className="contacts-books">
       <div className="contacts-nav-heading">
         <h2 id={headingID}>Address Books</h2>
-        <IconButton icon={Plus} label="New address book" disabled={busy} onClick={() => setDialog({ kind: 'create' })} />
+        <IconButton
+          icon={Plus}
+          label="New address book"
+          disabled={busy}
+          onClick={() => setDialog({ kind: 'create' })}
+        />
       </div>
       <nav ref={navRef} aria-labelledby={headingID}>
         <ContextMenu<AddressBook>
@@ -180,16 +259,27 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
           ignoreTouchEvents
           focusSelector=".contacts-nav-item"
           finalFocus={(state) => {
-            if (hasVisibleElement('.dialog[data-open], dialog[open], [role="dialog"], [role="alertdialog"]')) {
+            if (
+              hasVisibleElement(
+                '.dialog[data-open], dialog[open], [role="dialog"], [role="alertdialog"]',
+              )
+            ) {
               return false;
             }
             const button = state?.element.querySelector<HTMLElement>('.contacts-nav-item');
             return button?.isConnected ? button : true;
           }}
-          label={(state) => (state ? 'More actions for ' + state.target.name : 'Address book actions')}
+          label={(state) =>
+            state ? 'More actions for ' + state.target.name : 'Address book actions'
+          }
           resolveTarget={(event) => {
             const target = event.target;
-            const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+            const el =
+              target instanceof Element
+                ? target
+                : target instanceof Node
+                  ? target.parentElement
+                  : null;
             const row = el?.closest<HTMLElement>('.contacts-nav-row[data-book-id]') ?? null;
             const id = row?.dataset.bookId;
             if (!row || !id) return null;
@@ -210,25 +300,60 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
                     data-drop={drop?.getDropState(bookDropKey(book.id))}
                     {...(drop?.bookProps(book) ?? {})}
                   >
-                    <button type="button" className="contacts-nav-item"
-                      aria-current={open && !groupID ? 'true' : undefined} aria-expanded={open} disabled={busy}
-                      aria-describedby={`${listID}-${book.id}`} onClick={() => select('', book.id)}>
+                    <button
+                      type="button"
+                      className="contacts-nav-item"
+                      aria-current={open && !groupID ? 'true' : undefined}
+                      aria-expanded={open}
+                      disabled={busy}
+                      aria-describedby={`${listID}-${book.id}`}
+                      onClick={() => select('', book.id)}
+                    >
                       <BookUser size={16} strokeWidth={1.5} aria-hidden="true" />
-                      <span className="contacts-nav-label">{book.name}{!book.writable && <small> · Read only</small>}</span>
+                      <span className="contacts-nav-label">
+                        {book.name}
+                        {!book.writable && <small> · Read only</small>}
+                      </span>
                       {/* Read as the button's description, so its name stays the book's name. */}
                       <span className="contacts-nav-count" aria-hidden="true">
-                        <span className="sr-only" id={`${listID}-${book.id}`}>{contactCount(count)}</span>
+                        <span className="sr-only" id={`${listID}-${book.id}`}>
+                          {contactCount(count)}
+                        </span>
                         {count}
                       </span>
                     </button>
-                    <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton icon={Ellipsis}
-                      label={'More actions for ' + book.name} className="contacts-nav-more" />} />}>
+                    <Menu
+                      side="bottom"
+                      align="end"
+                      trigger={
+                        <MenuTrigger
+                          render={
+                            <IconButton
+                              icon={Ellipsis}
+                              label={'More actions for ' + book.name}
+                              className="contacts-nav-more"
+                            />
+                          }
+                        />
+                      }
+                    >
                       {renderBookMenuItems(book)}
                     </Menu>
                   </div>
-                  {open && <ContactGroupSidebar scope={{ userID, bookID: book.id }} book={book} groupID={groupID} disabled={busy} readOnly={!book.writable}
-                    synced={!!book.sync_connection_id} suppressContextTouch={suppressContextTouch} drop={drop}
-                    select={(id) => select(id, book.id)} addMembers={addMembers} />}
+                  {open && (
+                    <ContactGroupSidebar
+                      scope={{ userID, bookID: book.id }}
+                      book={book}
+                      groupID={groupID}
+                      disabled={busy}
+                      readOnly={!book.writable}
+                      synced={!!book.sync_connection_id}
+                      suppressContextTouch={suppressContextTouch}
+                      drop={drop}
+                      select={(id) => select(id, book.id)}
+                      addMembers={addMembers}
+                    />
+                  )}
                 </li>
               );
             })}
@@ -238,7 +363,13 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
       {retryMoreBooks && (
         <div className="contacts-inline-retry" role="status">
           <span>Could not load all address books.</span>
-          <button type="button" className="secondary-button contacts-retry-button" onClick={retryMoreBooks}>Try again</button>
+          <button
+            type="button"
+            className="secondary-button contacts-retry-button"
+            onClick={retryMoreBooks}
+          >
+            Try again
+          </button>
         </div>
       )}
       <div className="contacts-trash-nav">
@@ -254,21 +385,46 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, trashAc
           <span className="contacts-nav-label">Trash</span>
         </button>
       </div>
-      {dialog && dialog.kind !== 'delete' && <BookNameDialog userID={userID} book={dialog.kind === 'rename' ? dialog.book : undefined}
-        close={() => setDialog(undefined)} saved={(book) => {
-          setDialog(undefined);
-          if (dialog.kind === 'create') created(book.id);
-        }} />}
-      {dialog?.kind === 'delete' && <ConfirmDialog title={`Move ${dialog.book.name} to Trash?`} confirmLabel="Move to Trash" destructive
-        message="This address book, its contacts, and its groups will move to Trash for 30 days. You can restore them together from Trash."
-        onConfirm={() => remove.mutate(dialog.book)} pending={remove.isPending} error={remove.error?.message}
-        close={() => setDialog(undefined)} testID="delete-address-book" />}
+      {dialog && dialog.kind !== 'delete' && (
+        <BookNameDialog
+          userID={userID}
+          book={dialog.kind === 'rename' ? dialog.book : undefined}
+          close={() => setDialog(undefined)}
+          saved={(book) => {
+            setDialog(undefined);
+            if (dialog.kind === 'create') created(book.id);
+          }}
+        />
+      )}
+      {dialog?.kind === 'delete' && (
+        <ConfirmDialog
+          title={`Move ${dialog.book.name} to Trash?`}
+          confirmLabel="Move to Trash"
+          destructive
+          message="This address book, its contacts, and its groups will move to Trash for 30 days. You can restore them together from Trash."
+          onConfirm={() => remove.mutate(dialog.book)}
+          pending={remove.isPending}
+          error={remove.error?.message}
+          close={() => setDialog(undefined)}
+          testID="delete-address-book"
+        />
+      )}
     </div>
   );
 }
 
-export function BookNameDialog({ userID, book, initialName, close, saved }: {
-  userID: string; book?: AddressBook; initialName?: string; close: () => void; saved: (book: AddressBook) => void;
+export function BookNameDialog({
+  userID,
+  book,
+  initialName,
+  close,
+  saved,
+}: {
+  userID: string;
+  book?: AddressBook;
+  initialName?: string;
+  close: () => void;
+  saved: (book: AddressBook) => void;
 }) {
   const cache = useQueryClient();
   const field = useRef<HTMLInputElement>(null);
@@ -277,10 +433,20 @@ export function BookNameDialog({ userID, book, initialName, close, saved }: {
   const save = useMutation({
     mutationFn: async (name: string) => {
       if (book) {
-        return requireData(await apiClient.PATCH('/api/v1/address-books/{id}', { params: { path: { id: book.id } }, body: { name } }));
+        return requireData(
+          await apiClient.PATCH('/api/v1/address-books/{id}', {
+            params: { path: { id: book.id } },
+            body: { name },
+          }),
+        );
       }
       if (key.current?.name !== name) key.current = { name, key: newIdempotencyKey() };
-      return requireData(await apiClient.POST('/api/v1/address-books', { body: { name }, headers: { 'Idempotency-Key': key.current.key } }));
+      return requireData(
+        await apiClient.POST('/api/v1/address-books', {
+          body: { name },
+          headers: { 'Idempotency-Key': key.current.key },
+        }),
+      );
     },
     onSuccess: async (result) => {
       saved(result);
@@ -293,18 +459,41 @@ export function BookNameDialog({ userID, book, initialName, close, saved }: {
     if (name && !save.isPending) save.mutate(name);
   }
   return (
-    <Dialog title={book ? 'Rename address book' : 'New address book'} testID="address-book-dialog" variant="account"
-      initialFocus={field} close={() => { if (!save.isPending) close(); }}>
+    <Dialog
+      title={book ? 'Rename address book' : 'New address book'}
+      testID="address-book-dialog"
+      variant="account"
+      initialFocus={field}
+      close={() => {
+        if (!save.isPending) close();
+      }}
+    >
       <form className="account-form" onSubmit={submit}>
         <div className="account-field">
           <label htmlFor={fieldID}>Name</label>
-          <input id={fieldID} ref={field} required maxLength={128} autoComplete="off" defaultValue={book?.name ?? initialName}
-            disabled={save.isPending} />
+          <input
+            id={fieldID}
+            ref={field}
+            required
+            maxLength={128}
+            autoComplete="off"
+            defaultValue={book?.name ?? initialName}
+            disabled={save.isPending}
+          />
         </div>
         {save.error && <p role="alert">{save.error.message}</p>}
         <div className="account-actions">
-          <button type="button" className="secondary-button" disabled={save.isPending} onClick={close}>Cancel</button>
-          <button type="submit" className="primary-button" disabled={save.isPending}>{book ? 'Save name' : 'Create address book'}</button>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={save.isPending}
+            onClick={close}
+          >
+            Cancel
+          </button>
+          <button type="submit" className="primary-button" disabled={save.isPending}>
+            {book ? 'Save name' : 'Create address book'}
+          </button>
         </div>
       </form>
     </Dialog>

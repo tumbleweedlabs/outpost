@@ -34,9 +34,13 @@ export function useContactsData({
   const books = useInfiniteQuery({
     queryKey: [...root, 'books'],
     initialPageParam: undefined as string | undefined,
-    queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/address-books', {
-      params: { query: { cursor: pageParam } }, signal,
-    })),
+    queryFn: async ({ pageParam, signal }) =>
+      requireData(
+        await apiClient.GET('/api/v1/address-books', {
+          params: { query: { cursor: pageParam } },
+          signal,
+        }),
+      ),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
   const booksPageCount = books.data?.pages.length ?? 0;
@@ -57,11 +61,14 @@ export function useContactsData({
     queryKey: [...root, 'card', contactID],
     enabled: !!contactID && !isOptimisticContactID(contactID),
     queryFn: async ({ signal }) => {
-      const result = await apiClient.GET('/api/v1/contacts/{id}', { params: { path: { id: contactID } }, signal });
+      const result = await apiClient.GET('/api/v1/contacts/{id}', {
+        params: { path: { id: contactID } },
+        signal,
+      });
       return { card: requireData(result), etag: result.response.headers.get('ETag') ?? '' };
     },
   });
-  const card = (detail.isSuccess || isOptimisticContactID(contactID)) ? detail.data?.card : undefined;
+  const card = detail.isSuccess || isOptimisticContactID(contactID) ? detail.data?.card : undefined;
 
   useEffect(() => {
     if (!card) return;
@@ -77,8 +84,14 @@ export function useContactsData({
   }, [card, userID]);
 
   // A book deleted elsewhere drops out of the list; stop pointing at it.
-  const knownBook = bookID && (!books.isSuccess || books.hasNextPage || addressBooks.some(({ id }) => id === bookID)) ? bookID : '';
-  const activeBook = card?.address_book_id || knownBook ||
+  const knownBook =
+    bookID &&
+    (!books.isSuccess || books.hasNextPage || addressBooks.some(({ id }) => id === bookID))
+      ? bookID
+      : '';
+  const activeBook =
+    card?.address_book_id ||
+    knownBook ||
     (contactID && detail.isPending ? '' : addressBooks[0]?.id || '');
   const groupScope = { userID, bookID: activeBook };
   const sourceBook = addressBooks.find(({ id }) => id === activeBook);
@@ -91,7 +104,9 @@ export function useContactsData({
   const readOnlyCard = cardBook?.writable === false;
   const destinations = addressBooks.filter(({ id, writable }) => writable && id !== activeBook);
   const noDestination = !destinations.length && !books.hasNextPage;
-  const retryMoreBooks = books.isFetchNextPageError ? () => void books.fetchNextPage({ cancelRefetch: false }) : undefined;
+  const retryMoreBooks = books.isFetchNextPageError
+    ? () => void books.fetchNextPage({ cancelRefetch: false })
+    : undefined;
 
   const heldDeletes = useHeldDeletes();
   // A link or the browser's back button can point at a Contact being deleted.
@@ -111,9 +126,12 @@ export function useContactsData({
   const { groups } = useBookGroups(groupScope);
   const shownGroup = groupID ? groups.find(({ id }) => id === groupID) : undefined;
   const heldCount = useHeldCount();
-  const rawCount = list.totalCount ?? (groupID ? shownGroup?.member_count : sourceBook?.contact_count);
-  const shownCount = rawCount === undefined ? undefined
-    : Math.max(0, rawCount - heldCount(groupID ? 'group:' + groupID : 'book:' + activeBook));
+  const rawCount =
+    list.totalCount ?? (groupID ? shownGroup?.member_count : sourceBook?.contact_count);
+  const shownCount =
+    rawCount === undefined
+      ? undefined
+      : Math.max(0, rawCount - heldCount(groupID ? 'group:' + groupID : 'book:' + activeBook));
   const listName = shownGroup?.name ?? sourceBook?.name;
 
   return {

@@ -70,10 +70,13 @@ export async function checkWebLicenses({
 async function main() {
   const { dependencies, disallowed } = await checkWebLicenses();
   for (const { name, version, identifier } of disallowed) {
-    console.error(`${name}@${version}: ${identifier || 'unknown license'} requires review under ADR-0001`);
+    console.error(
+      `${name}@${version}: ${identifier || 'unknown license'} requires review under ADR-0001`,
+    );
     process.exitCode = 1;
   }
-  if (!process.exitCode) console.log(`Checked ${dependencies.length} bundled web dependency licenses`);
+  if (!process.exitCode)
+    console.log(`Checked ${dependencies.length} bundled web dependency licenses`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

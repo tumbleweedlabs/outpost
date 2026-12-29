@@ -13,7 +13,9 @@ export type MailWeekStart = WeekStart;
 export type MailListSort = 'default' | 'newest';
 export type MailListSectionKind = 'pinned' | 'date';
 
-export interface MailListSection<T extends Pick<ListRow, 'id' | 'isPinned' | 'sortAt' | 'receivedAt'> = ListRow> {
+export interface MailListSection<
+  T extends Pick<ListRow, 'id' | 'isPinned' | 'sortAt' | 'receivedAt'> = ListRow,
+> {
   key: string;
   label: string;
   kind: MailListSectionKind;
@@ -58,11 +60,12 @@ function resolveBucketPrefs(options: {
 }): { prefs: DateTimePrefsInput; weekStart: MailWeekStart } {
   const base = resolveDateTimePrefs(options.prefs);
   const rawZone = options.zone ?? options.prefs?.timezone;
-  const timezone = rawZone === undefined || rawZone === ''
-    ? base.timezone
-    : isValidTimeZone(rawZone)
-      ? rawZone
-      : 'UTC';
+  const timezone =
+    rawZone === undefined || rawZone === ''
+      ? base.timezone
+      : isValidTimeZone(rawZone)
+        ? rawZone
+        : 'UTC';
   const weekStart = options.weekStart ?? base.weekStart;
   const locale = options.locale ?? options.prefs?.locale;
   return {
@@ -120,7 +123,12 @@ interface BucketContext {
 }
 
 function createBucketContext(
-  options: { zone?: string; weekStart?: MailWeekStart; locale?: string; prefs?: DateTimePrefsInput },
+  options: {
+    zone?: string;
+    weekStart?: MailWeekStart;
+    locale?: string;
+    prefs?: DateTimePrefsInput;
+  },
   now: Date,
 ): BucketContext {
   const { prefs, weekStart } = resolveBucketPrefs(options);
@@ -163,7 +171,13 @@ function bucketForDate(date: Date, ctx: BucketContext): { key: string; label: st
 /** Projects an ISO timestamp into `zone` and returns its Outlook-style date bucket. */
 export function dateBucketForTimestamp(
   iso: string,
-  options: { zone?: string; weekStart?: MailWeekStart; locale?: string; prefs?: DateTimePrefsInput; now?: Date } = {},
+  options: {
+    zone?: string;
+    weekStart?: MailWeekStart;
+    locale?: string;
+    prefs?: DateTimePrefsInput;
+    now?: Date;
+  } = {},
 ): { key: string; label: string } {
   const ctx = createBucketContext(options, options.now ?? new Date());
   return bucketForDate(new Date(iso), ctx);
@@ -224,7 +238,10 @@ export function visibleRowsFromSections<
 /** Returns the set of row IDs currently hidden inside collapsed sections. */
 export function collapsedRowIDsFromSections<
   T extends Pick<ListRow, 'id' | 'isPinned' | 'sortAt' | 'receivedAt'>,
->(sections: readonly MailListSection<T>[], collapsedKeys: ReadonlySet<string>): ReadonlySet<string> {
+>(
+  sections: readonly MailListSection<T>[],
+  collapsedKeys: ReadonlySet<string>,
+): ReadonlySet<string> {
   if (collapsedKeys.size === 0 || sections.length === 0) return new Set();
   const hidden = new Set<string>();
   for (const section of sections) {

@@ -9,7 +9,10 @@ export function useAction() {
   const [error, setError] = useState<Error | null>(null);
   const running = useRef(false);
   // Keep credentials and one-time mutation results out of long-lived query state.
-  const mutation = useMutation({ mutationFn: (action: () => Promise<void>) => action(), gcTime: 0 });
+  const mutation = useMutation({
+    mutationFn: (action: () => Promise<void>) => action(),
+    gcTime: 0,
+  });
 
   async function run(action: () => Promise<void>) {
     if (running.current) return;
@@ -42,14 +45,30 @@ export function value(data: FormData, name: string) {
 }
 
 type FieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'autoFocus'> & {
-  label: string; name: string; hint?: string; testID?: string; ref?: Ref<HTMLInputElement>;
+  label: string;
+  name: string;
+  hint?: string;
+  testID?: string;
+  ref?: Ref<HTMLInputElement>;
   /** Focus the input when mounted via effect rather than the HTML `autoFocus` attribute. */
   focusOnMount?: boolean;
   /** A class for the whole field, and a control placed after its input (SecretField's eye button). */
-  fieldClass?: string; after?: ReactNode;
+  fieldClass?: string;
+  after?: ReactNode;
 };
 
-export function Field({ label, name, hint, id, testID, ref, focusOnMount = false, fieldClass, after, ...input }: FieldProps) {
+export function Field({
+  label,
+  name,
+  hint,
+  id,
+  testID,
+  ref,
+  focusOnMount = false,
+  fieldClass,
+  after,
+  ...input
+}: FieldProps) {
   const fallbackID = useId();
   const fieldID = id ?? fallbackID;
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -61,19 +80,31 @@ export function Field({ label, name, hint, id, testID, ref, focusOnMount = false
     if (typeof ref === 'function') ref(node);
     else if (ref) ref.current = node;
   };
-  const descriptions = [hint ? fieldID + '-hint' : undefined, input['aria-describedby']].filter(Boolean).join(' ');
+  const descriptions = [hint ? fieldID + '-hint' : undefined, input['aria-describedby']]
+    .filter(Boolean)
+    .join(' ');
   return (
     <div className={'account-field' + (fieldClass ? ' ' + fieldClass : '')}>
       <label htmlFor={fieldID}>{label}</label>
       {hint && <small id={fieldID + '-hint'}>{hint}</small>}
-      <input {...input} ref={setRef} id={fieldID} name={name} data-testid={testID ?? name}
-        aria-describedby={descriptions || undefined} />
+      <input
+        {...input}
+        ref={setRef}
+        id={fieldID}
+        name={name}
+        data-testid={testID ?? name}
+        aria-describedby={descriptions || undefined}
+      />
       {after}
     </div>
   );
 }
 
-type SelectProps = SelectHTMLAttributes<HTMLSelectElement> & { label: string; name: string; hint?: string };
+type SelectProps = SelectHTMLAttributes<HTMLSelectElement> & {
+  label: string;
+  name: string;
+  hint?: string;
+};
 
 export function SelectField({ label, name, hint, children, ...select }: SelectProps) {
   const id = useId();
@@ -81,14 +112,22 @@ export function SelectField({ label, name, hint, children, ...select }: SelectPr
     <div className="account-field">
       <label htmlFor={id}>{label}</label>
       {hint && <small id={id + '-hint'}>{hint}</small>}
-      <select {...select} id={id} name={name} data-testid={name} aria-describedby={hint ? id + '-hint' : undefined}>
+      <select
+        {...select}
+        id={id}
+        name={name}
+        data-testid={name}
+        aria-describedby={hint ? id + '-hint' : undefined}
+      >
         {children}
       </select>
     </div>
   );
 }
 
-type SecretFieldProps = Omit<FieldProps, 'type' | 'fieldClass' | 'after' | 'ref'> & { reveal?: string };
+type SecretFieldProps = Omit<FieldProps, 'type' | 'fieldClass' | 'after' | 'ref'> & {
+  reveal?: string;
+};
 
 /**
  * SecretField: the one input for a password or any other secret a person types.
@@ -108,43 +147,106 @@ export function SecretField({ reveal = 'password', ...field }: SecretFieldProps)
   const Icon = visible ? EyeOff : Eye;
   return (
     // Shown as text, a secret must not reach spell check or be capitalized for the person.
-    <Field spellCheck={false} autoCapitalize="none" autoCorrect="off" {...field}
-      type={visible ? 'text' : 'password'} fieldClass="secret-field"
+    <Field
+      spellCheck={false}
+      autoCapitalize="none"
+      autoCorrect="off"
+      {...field}
+      type={visible ? 'text' : 'password'}
+      fieldClass="secret-field"
       after={
         <Tip label={action}>
           {/* A mouse press must not take focus from the input being typed in. The
               name is text, not aria-label, so the input stays the one thing its label finds. */}
-          <button type="button" className="secret-toggle" disabled={field.disabled}
-            onMouseDown={(event) => event.preventDefault()} onClick={() => setVisible(!visible)}>
+          <button
+            type="button"
+            className="secret-toggle"
+            disabled={field.disabled}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => setVisible(!visible)}
+          >
             <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
             <span className="sr-only">{action}</span>
           </button>
         </Tip>
-      } />
+      }
+    />
   );
 }
 
-export function PasswordField({ label = 'Password', name = 'password', fresh = false, required = true, hint, value, onChange, disabled }: {
-  label?: string; name?: string; fresh?: boolean; required?: boolean; hint?: string;
+export function PasswordField({
+  label = 'Password',
+  name = 'password',
+  fresh = false,
+  required = true,
+  hint,
+  value,
+  onChange,
+  disabled,
+}: {
+  label?: string;
+  name?: string;
+  fresh?: boolean;
+  required?: boolean;
+  hint?: string;
   value?: string;
   onChange?: InputHTMLAttributes<HTMLInputElement>['onChange'];
   disabled?: boolean;
 }) {
   return (
-    <SecretField label={label} id={name} name={name}
-      value={value} onChange={onChange} disabled={disabled}
-      autoComplete={fresh ? 'new-password' : 'current-password'} required={required} maxLength={1024}
-      minLength={fresh ? 8 : undefined} hint={hint ?? (fresh ? 'At least 8 characters.' : undefined)} />
+    <SecretField
+      label={label}
+      id={name}
+      name={name}
+      value={value}
+      onChange={onChange}
+      disabled={disabled}
+      autoComplete={fresh ? 'new-password' : 'current-password'}
+      required={required}
+      maxLength={1024}
+      minLength={fresh ? 8 : undefined}
+      hint={hint ?? (fresh ? 'At least 8 characters.' : undefined)}
+    />
   );
 }
 
-export function AccountFields({ invite = false, prefix = '' }: { invite?: boolean; prefix?: string }) {
+export function AccountFields({
+  invite = false,
+  prefix = '',
+}: {
+  invite?: boolean;
+  prefix?: string;
+}) {
   return (
     <>
-      {!invite && <Field id={prefix + 'email'} name="email" label="Email" type="email" autoComplete="username" maxLength={254} required />}
-      <Field id={prefix + 'display_name'} name="display_name" label="Display name (optional)" autoComplete="name" maxLength={128} />
-      <Field id={prefix + 'username'} name="username" label="Username (optional)" autoComplete={invite ? 'username' : 'off'}
-        autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={64} />
+      {!invite && (
+        <Field
+          id={prefix + 'email'}
+          name="email"
+          label="Email"
+          type="email"
+          autoComplete="username"
+          maxLength={254}
+          required
+        />
+      )}
+      <Field
+        id={prefix + 'display_name'}
+        name="display_name"
+        label="Display name (optional)"
+        autoComplete="name"
+        maxLength={128}
+      />
+      <Field
+        id={prefix + 'username'}
+        name="username"
+        label="Username (optional)"
+        autoComplete={invite ? 'username' : 'off'}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+        maxLength={64}
+      />
       <PasswordField name={prefix + 'password'} fresh />
     </>
   );
@@ -159,17 +261,59 @@ export function newAccount(data: FormData, prefix = '') {
   };
 }
 
-export function VerificationField({ recovery = false, focusOnMount = false }: { recovery?: boolean; focusOnMount?: boolean }) {
-  return recovery
-    ? <Field label="Recovery code" name="recovery_code" autoComplete="off" autoCapitalize="none" spellCheck={false} required focusOnMount={focusOnMount} />
-    : <Field label="Authenticator code" name="totp_code" inputMode="numeric" autoComplete="one-time-code"
-        pattern="[0-9]{6}" maxLength={6} required focusOnMount={focusOnMount} />;
+export function VerificationField({
+  recovery = false,
+  focusOnMount = false,
+}: {
+  recovery?: boolean;
+  focusOnMount?: boolean;
+}) {
+  return recovery ? (
+    <Field
+      label="Recovery code"
+      name="recovery_code"
+      autoComplete="off"
+      autoCapitalize="none"
+      spellCheck={false}
+      required
+      focusOnMount={focusOnMount}
+    />
+  ) : (
+    <Field
+      label="Authenticator code"
+      name="totp_code"
+      inputMode="numeric"
+      autoComplete="one-time-code"
+      pattern="[0-9]{6}"
+      maxLength={6}
+      required
+      focusOnMount={focusOnMount}
+    />
+  );
 }
 
 export function ActionError({ error }: { error: Error | null }) {
-  return error && <p role="alert" className="inline-error">{error.message}</p>;
+  return (
+    error && (
+      <p role="alert" className="inline-error">
+        {error.message}
+      </p>
+    )
+  );
 }
 
-export function SubmitButton({ pending, children, disabled = false }: { pending: boolean; children: ReactNode; disabled?: boolean }) {
-  return <button type="submit" className="primary-button" disabled={pending || disabled}>{pending ? 'Working…' : children}</button>;
+export function SubmitButton({
+  pending,
+  children,
+  disabled = false,
+}: {
+  pending: boolean;
+  children: ReactNode;
+  disabled?: boolean;
+}) {
+  return (
+    <button type="submit" className="primary-button" disabled={pending || disabled}>
+      {pending ? 'Working…' : children}
+    </button>
+  );
 }

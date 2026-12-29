@@ -187,7 +187,7 @@ export function estimateNoteListItemHeight(
     }
     return phone ? 34 : 24;
   }
-  let base = comfortable ? (phone ? 94 : 84) : (phone ? 64 : 54);
+  let base = comfortable ? (phone ? 94 : 84) : phone ? 64 : 54;
   if (showFolder) base += 18;
   return base;
 }
