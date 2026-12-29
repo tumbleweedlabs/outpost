@@ -73499,7 +73499,7 @@
             }
           },
           {
-            "description": "Integer mobile protocol revision. Required for outpost-mobile (unless supplied via X-Outpost-Mobile-Protocol); optional for desktop, web, and MCP clients.",
+            "description": "Integer mobile protocol revision. Required for outpost-mobile (unless supplied via X-Outpost-Mobile-Protocol); checked pre-auth when present.",
             "in": "query",
             "name": "mobile_protocol_revision",
             "schema": {
@@ -73507,7 +73507,7 @@
             }
           },
           {
-            "description": "Optional integer mobile protocol revision header. Enforced for outpost-mobile when mobile_protocol_revision is omitted.",
+            "description": "Optional integer mobile protocol revision header. Enforced pre-auth when present and required for outpost-mobile.",
             "in": "header",
             "name": "X-Outpost-Mobile-Protocol",
             "schema": {
@@ -74630,7 +74630,7 @@
         "operationId": "oauthToken",
         "parameters": [
           {
-            "description": "Integer mobile protocol revision header. Enforced for outpost-mobile before token validation (unless supplied via mobile_protocol_revision); optional for desktop and MCP clients.",
+            "description": "Integer mobile protocol revision header. Enforced pre-auth when present and required for outpost-mobile before token validation (unless supplied via mobile_protocol_revision).",
             "in": "header",
             "name": "X-Outpost-Mobile-Protocol",
             "schema": {
@@ -74675,14 +74675,14 @@
                     "type": "string"
                   },
                   "drive_protocol_revision": {
-                    "description": "Integer Outpost Drive protocol revision. Required for outpost-drive (unless supplied via X-Outpost-Drive-Protocol) and checked before token validation.",
+                    "description": "Integer Outpost Drive protocol revision. Enforced pre-auth when present and required for outpost-drive before token validation (unless supplied via X-Outpost-Drive-Protocol).",
                     "type": "string"
                   },
                   "grant_type": {
                     "type": "string"
                   },
                   "mobile_protocol_revision": {
-                    "description": "Integer mobile protocol revision. Required for outpost-mobile (unless supplied via X-Outpost-Mobile-Protocol) and checked before token validation; optional for desktop and MCP clients.",
+                    "description": "Integer mobile protocol revision. Enforced pre-auth when present and required for outpost-mobile before token validation (unless supplied via X-Outpost-Mobile-Protocol).",
                     "type": "string"
                   },
                   "redirect_uri": {

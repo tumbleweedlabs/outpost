@@ -24,13 +24,8 @@ func authenticateRequest(r *http.Request, authFn func() authctx.Authenticator, c
 	if prob := enforceHTTPSProblem(r, cfg); prob != nil {
 		return nil, prob
 	}
-	if prob := checkDualProtocolHeadersProblem(r); prob != nil {
-		return nil, prob
-	}
-	if prob := checkOptionalMobileProtocolHeaderProblem(r); prob != nil {
-		return nil, prob
-	}
-	if prob := checkOptionalDriveProtocolHeaderProblem(r); prob != nil {
+	gate := clientProtocolGateFromContext(r.Context())
+	if prob := gate.checkAPIRequestPreAuth(r); prob != nil {
 		return nil, prob
 	}
 
@@ -49,10 +44,8 @@ func authenticateRequest(r *http.Request, authFn func() authctx.Authenticator, c
 			p = p.WithHeader("WWW-Authenticate", `Bearer error="invalid_token"`)
 			return nil, p
 		}
-		if principal.AuthKind == authctx.AuthKindOAuthBearer && principal.OAuthClientID == auth.ClientIDDrive {
-			if prob := checkRequiredDriveProtocolHeaderProblem(r); prob != nil {
-				return nil, prob
-			}
+		if prob := gate.checkAPIRequestPostAuth(r, principal); prob != nil {
+			return nil, prob
 		}
 		if principal.AuthKind == authctx.AuthKindSession {
 			if csrfProb := verifyCookieCSRF(r, cfgFn); csrfProb != nil {

@@ -48,20 +48,10 @@ type mobilePairingExchangeOutput struct {
 	Body         auth.OAuthTokens
 }
 
-func mobilePairingExchangeRequestMiddleware(api huma.API) func(ctx huma.Context, next func(huma.Context)) {
+func mobilePairingExchangeRequestMiddleware(api huma.API, gate *clientProtocolGate) func(ctx huma.Context, next func(huma.Context)) {
 	return func(ctx huma.Context, next func(huma.Context)) {
 		r, _ := humachi.Unwrap(ctx)
-		if prob := checkDualProtocolHeadersProblem(r); prob != nil {
-			writeHumaProblem(api, ctx, prob)
-			return
-		}
-		// Reject stale or malformed X-Outpost-Mobile-Protocol header before
-		// body decoding or pairing code consumption.
-		if prob := checkOptionalMobileProtocolHeaderProblem(r); prob != nil {
-			writeHumaProblem(api, ctx, prob)
-			return
-		}
-		if prob := checkOptionalDriveProtocolHeaderProblem(r); prob != nil {
+		if prob := gate.checkAPIRequestPreAuth(r); prob != nil {
 			writeHumaProblem(api, ctx, prob)
 			return
 		}
@@ -73,7 +63,10 @@ func noStoreAuthError(ctx context.Context, logger *slog.Logger, err error) *Prob
 	return mapAuthError(ctx, logger, err).WithHeader("Cache-Control", "no-store")
 }
 
-func registerMobilePairingRoutes(api huma.API, stepUpAPI huma.API, deps Dependencies) {
+func registerMobilePairingRoutes(api huma.API, stepUpAPI huma.API, deps Dependencies, gate *clientProtocolGate) {
+	if gate == nil {
+		panic("httpapi: nil clientProtocolGate")
+	}
 	resolveAuth := func(ctx context.Context) (*auth.Service, error) {
 		if deps.Auth != nil {
 			if svc := deps.Auth(); svc != nil {
@@ -132,7 +125,7 @@ func registerMobilePairingRoutes(api huma.API, stepUpAPI huma.API, deps Dependen
 	})
 
 	exchangeAPI := newHTTPSEnforcedGroup(api, deps.Config)
-	exchangeAPI.UseMiddleware(mobilePairingExchangeRequestMiddleware(api))
+	exchangeAPI.UseMiddleware(mobilePairingExchangeRequestMiddleware(api, gate))
 
 	huma.Register(exchangeAPI, huma.Operation{
 		OperationID:   "exchangeMobilePairingCode",
@@ -153,7 +146,7 @@ func registerMobilePairingRoutes(api huma.API, stepUpAPI huma.API, deps Dependen
 		},
 	}, func(ctx context.Context, input *mobilePairingExchangeInput) (*mobilePairingExchangeOutput, error) {
 		r, _ := ctx.Value(mobilePairingRequestCtxKey{}).(*http.Request)
-		if prob := CheckMobileProtocolProblemInt(r, input.Body.MobileProtocolRevision, true, deps); prob != nil {
+		if prob := gate.checkPairingExchange(r, input.Body.MobileProtocolRevision); prob != nil {
 			return nil, prob
 		}
 		svc, err := resolveAuth(ctx)

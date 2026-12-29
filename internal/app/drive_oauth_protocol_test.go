@@ -624,8 +624,8 @@ func TestDriveProtocolRevisionEnforcementAndDualHeaders(t *testing.T) {
 
 	var minRev atomic.Int64
 	minRev.Store(1)
-	ti := testutil.NewTestInstance(t, testutil.WithDriveProtocolPolicy(func() version.DriveProtocolPolicy {
-		return version.DriveProtocolPolicy{Current: 3, Min: int(minRev.Load()), Warn: 2}
+	ti := testutil.NewTestInstance(t, testutil.WithDriveProtocolPolicy(func() version.ClientProtocolPolicy {
+		return version.ClientProtocolPolicy{Current: 3, Min: int(minRev.Load()), Warn: 2}
 	}))
 	_, session := setupAdminHTTP(t, ti, "admin@example.test", "admin", "correct horse battery staple")
 
