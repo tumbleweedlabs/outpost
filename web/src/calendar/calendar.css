@@ -620,6 +620,7 @@
     grid-template-columns: repeat(7, minmax(0, 1fr));
   }
   .calendar-month-day {
+    position: relative;
     display: grid;
     align-content: start;
     min-inline-size: 0;
@@ -627,6 +628,11 @@
     gap: var(--month-lane-gap);
     padding-block: var(--month-cell-pad-block);
     padding-inline: var(--month-cell-pad-inline);
+  }
+  .calendar-month-day[data-phone-day] > .calendar-date-button::after {
+    content: '';
+    position: absolute;
+    inset: 0;
   }
   .calendar-month-day:not(:first-child) {
     border-inline-start: 1px solid var(--border-hairline);

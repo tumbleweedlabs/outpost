@@ -19,11 +19,13 @@ outpost.toml
 
 # Frontend build caches (dist/ placeholder is tracked in web/dist/)
 web/node_modules/
+web/compat/*/node_modules/
 web/build/
 web/test-results/
 
 # Mobile (Expo CNG — native folders and caches are generated, never committed)
 mobile/node_modules/
+mobile/compat/*/node_modules/
 mobile/ios/
 mobile/android/
 mobile/.expo/

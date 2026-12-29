@@ -1,6 +1,6 @@
 import { resolveScopedCacheTargetFile, safeDeleteExpoFile } from '../../storage/scoped-cache-file';
 import * as ImagePicker from 'expo-image-picker';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Platform,
   Pressable,

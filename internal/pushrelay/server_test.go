@@ -625,6 +625,7 @@ func assertSQLiteContainsNone(t *testing.T, dbPath string, forbidden []string) {
 	if err != nil {
 		t.Fatalf("list sqlite tables: %v", err)
 	}
+	defer tables.Close()
 	var tableNames []string
 	for tables.Next() {
 		var name string
@@ -636,38 +637,40 @@ func assertSQLiteContainsNone(t *testing.T, dbPath string, forbidden []string) {
 	_ = tables.Close()
 
 	for _, tbl := range tableNames {
-		rows, err := rawDB.Query("SELECT * FROM " + tbl)
-		if err != nil {
-			t.Fatalf("query %s: %v", tbl, err)
-		}
-		cols, _ := rows.Columns()
-		vals := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range vals {
-			ptrs[i] = &vals[i]
-		}
-		for rows.Next() {
-			if err := rows.Scan(ptrs...); err != nil {
-				t.Fatalf("scan %s: %v", tbl, err)
+		func() {
+			rows, err := rawDB.Query("SELECT * FROM " + tbl) //nolint:gosec // tbl is read from sqlite_master in test-only PII table scan
+			if err != nil {
+				t.Fatalf("query %s: %v", tbl, err)
 			}
-			for i, v := range vals {
-				var s string
-				switch x := v.(type) {
-				case []byte:
-					s = string(x)
-				case string:
-					s = x
-				default:
-					s = fmt.Sprint(x)
+			defer rows.Close()
+			cols, _ := rows.Columns()
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			for rows.Next() {
+				if err := rows.Scan(ptrs...); err != nil {
+					t.Fatalf("scan %s: %v", tbl, err)
 				}
-				for _, f := range forbidden {
-					if strings.Contains(s, f) {
-						t.Fatalf("forbidden value %q found in SQLite table %s column %s", f, tbl, cols[i])
+				for i, v := range vals {
+					var s string
+					switch x := v.(type) {
+					case []byte:
+						s = string(x)
+					case string:
+						s = x
+					default:
+						s = fmt.Sprint(x)
+					}
+					for _, f := range forbidden {
+						if strings.Contains(s, f) {
+							t.Fatalf("forbidden value %q found in SQLite table %s column %s", f, tbl, cols[i])
+						}
 					}
 				}
 			}
-		}
-		_ = rows.Close()
+		}()
 	}
 }
 

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -366,7 +367,7 @@ func TestGzipMiddlewareExclusions(t *testing.T) {
 	t.Run("ErrAbortHandler propagates", func(t *testing.T) {
 		defer func() {
 			rec := recover()
-			if rec != http.ErrAbortHandler {
+			if recErr, ok := rec.(error); !ok || !errors.Is(recErr, http.ErrAbortHandler) {
 				t.Fatalf("recovered = %v, want http.ErrAbortHandler", rec)
 			}
 		}()

@@ -41,7 +41,7 @@ vi.mock('../components/ui/menu', async (importOriginal) => {
       <div role="group" aria-label={ariaLabel}>{children}</div>
     ),
     MenuRadioItem: ({ children, value }: { children: ReactNode; value: string }) => (
-      <div role="menuitemradio" data-value={value}>{children}</div>
+      <div role="menuitemradio" aria-checked={false} data-value={value}>{children}</div>
     ),
     MenuRadioIndicator: ({ children }: { children: ReactNode }) => <span>{children}</span>,
     MenuTrigger: ({ render }: { render: ReactNode }) => <>{render}</>,

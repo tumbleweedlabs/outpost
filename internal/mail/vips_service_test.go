@@ -564,20 +564,22 @@ func TestMailVIPsQueryUsesFromIndex(t *testing.T) {
 	}
 
 	for name, sqlText := range queries {
-		rows, err := h.store.Reader().QueryContext(ctx, sqlText, h.wsID, `["ada@vip.test"]`)
-		if err != nil {
-			t.Fatalf("%s explain: %v", name, err)
-		}
 		var plans []string
-		for rows.Next() {
-			var idCol, parent, notused int
-			var detail string
-			if err := rows.Scan(&idCol, &parent, &notused, &detail); err != nil {
-				t.Fatal(err)
+		func() {
+			rows, err := h.store.Reader().QueryContext(ctx, sqlText, h.wsID, `["ada@vip.test"]`)
+			if err != nil {
+				t.Fatalf("%s explain: %v", name, err)
 			}
-			plans = append(plans, detail)
-		}
-		_ = rows.Close()
+			defer rows.Close()
+			for rows.Next() {
+				var idCol, parent, notused int
+				var detail string
+				if err := rows.Scan(&idCol, &parent, &notused, &detail); err != nil {
+					t.Fatal(err)
+				}
+				plans = append(plans, detail)
+			}
+		}()
 		joined := strings.Join(plans, "\n")
 		usedFromSort := strings.Contains(joined, "idx_mail_messages_workspace_from_sort")
 		usedFromNorm := strings.Contains(joined, "idx_mail_messages_workspace_from_norm")

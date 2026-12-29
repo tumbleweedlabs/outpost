@@ -1,6 +1,5 @@
-import { useQueryClient } from '@tanstack/react-query';
 import { HardDrive, RefreshCw, Trash2 } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -17,7 +16,11 @@ import {
   MOBILE_CAPABILITIES,
   type CapabilitySource,
 } from '@/auth/capabilities';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalCoreRuntime,
+  useOptionalMobileRuntime,
+  useOptionalQueryClient,
+} from '@/core';
 import type { FilesProviderController, FilesProviderSnapshot } from '@/files-provider';
 import {
   createDeviceSettingsStore,
@@ -64,14 +67,6 @@ const INERT_FILES_PROVIDER_SNAPSHOT: FilesProviderSnapshot = {
   updating: false,
   lastError: null,
 };
-
-function useOptionalQueryClient() {
-  try {
-    return useQueryClient();
-  } catch {
-    return null;
-  }
-}
 
 function errorText(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
@@ -184,9 +179,9 @@ export function StorageScreen({
     }
     let cancelled = false;
     void loadStorageBreakdown(storage)
-      .then((next) => {
+      .then((nextBreakdown) => {
         if (!cancelled) {
-          setBreakdown(next);
+          setBreakdown(nextBreakdown);
           setErrorMessage(null);
         }
       })

@@ -1,6 +1,6 @@
 import { X } from 'lucide-react';
 import { flushSync } from 'react-dom';
-import { useEffect, useId, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import {
   formatRecipient, RecipientSuggestions, suggestionMatchesQuery, suggestionOptionID, useRecipientSuggestions,
   type RecipientSuggestion,
@@ -49,7 +49,7 @@ export function RecipientField({
   label,
   values,
   onChange,
-  autoFocus,
+  focusOnMount,
   inputRef,
   trailing,
 }: {
@@ -57,10 +57,19 @@ export function RecipientField({
   label: string;
   values: string[];
   onChange: (values: string[]) => void;
-  autoFocus?: boolean;
+  focusOnMount?: boolean;
   inputRef?: Ref<HTMLInputElement>;
   trailing?: ReactNode;
 }) {
+  const localInputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (focusOnMount) localInputRef.current?.focus();
+  }, [focusOnMount]);
+  const setInputRef = (node: HTMLInputElement | null) => {
+    localInputRef.current = node;
+    if (typeof inputRef === 'function') inputRef(node);
+    else if (inputRef) inputRef.current = node;
+  };
   const inputID = useId();
   const listID = `${inputID}-suggestions`;
   const [text, setText] = useState('');
@@ -237,13 +246,12 @@ export function RecipientField({
         })}
         <li className="compose-chip-input">
           <input
-            ref={inputRef}
+            ref={setInputRef}
             id={inputID}
             type="text"
             inputMode="email"
             autoComplete="off"
             spellCheck={false}
-            autoFocus={autoFocus}
             data-recipient-field={label.toLowerCase()}
             role="combobox"
             aria-autocomplete="list"

@@ -11,7 +11,7 @@ import {
   SquareCheckBig,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { LazyBoundary, lazyComponent } from '../components/ui/lazy-boundary';
 import type { Item as DriveItem } from '../drive/listing';
 import {
@@ -21,6 +21,7 @@ import {
   type DateTimePrefsInput,
 } from '../lib/date-time';
 import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../components/ui/use-phone-native-dialog';
+import { useAutoFocus } from '../lib/use-auto-focus';
 import { useRecentItems } from '../shell/recent-items';
 import { searchWorkspaceLinks } from './api/links';
 import type { TaskLink, TaskLinkKind } from './api/types';
@@ -277,6 +278,7 @@ function TaskLinkPicker({
   const [driveOpen, setDriveOpen] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  useAutoFocus(true, inputRef);
   const driveDialogRef = useRef<HTMLDialogElement | null>(null);
 
   const driveModal = usePhoneNativeDialog({
@@ -396,7 +398,6 @@ function TaskLinkPicker({
           <input
             ref={inputRef}
             type="text"
-            autoFocus
             className="task-link-picker-input"
             placeholder="Search emails, events, notes, files, contacts, tasks…"
             aria-label="Search items to link"
@@ -494,15 +495,16 @@ function TaskLinkPicker({
               <div id={`${listboxID}-recent-heading`} className="task-link-picker-group-title">
                 Recently opened
               </div>
-              <ul role="presentation" className="task-link-picker-list">
+              <div role="presentation" className="task-link-picker-list">
                 {recentCandidates.map((item, idx) => {
                   const selected = idx === clampedIndex;
                   const optionID = `${listboxID}-${item.kind}-${item.targetID}`;
                   return (
-                    <li
+                    <div
                       key={linkKey(item.kind, item.targetID)}
                       id={optionID}
                       role="option"
+                      tabIndex={-1}
                       aria-selected={selected}
                       className="task-link-picker-option"
                       data-active={selected || undefined}
@@ -523,10 +525,10 @@ function TaskLinkPicker({
                           <span className="task-link-picker-option-sub">{item.subtitle}</span>
                         )}
                       </span>
-                    </li>
+                    </div>
                   );
                 })}
-              </ul>
+              </div>
             </div>
           </div>
         ) : (
@@ -570,16 +572,17 @@ function TaskLinkPicker({
                   <div id={groupHeadingID} className="task-link-picker-group-title">
                     {group.label}
                   </div>
-                  <ul role="presentation" className="task-link-picker-list">
+                  <div role="presentation" className="task-link-picker-list">
                     {group.items.map((item) => {
                       const idx = flatIdx++;
                       const selected = idx === clampedIndex;
                       const optionID = `${listboxID}-${item.kind}-${item.targetID}`;
                       return (
-                        <li
+                        <div
                           key={linkKey(item.kind, item.targetID)}
                           id={optionID}
                           role="option"
+                          tabIndex={-1}
                           aria-selected={selected}
                           className="task-link-picker-option"
                           data-active={selected || undefined}
@@ -600,10 +603,10 @@ function TaskLinkPicker({
                               <span className="task-link-picker-option-sub">{item.subtitle}</span>
                             )}
                           </span>
-                        </li>
+                        </div>
                       );
                     })}
-                  </ul>
+                  </div>
                 </div>
               );
             });

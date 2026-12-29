@@ -31,7 +31,7 @@ func localIdentityAt(dir *os.File, name string, info fs.FileInfo) string {
 func localIdentityIn(parent *os.Root, name string, info fs.FileInfo) string {
 	dir, err := parent.Open(".")
 	if err == nil {
-		defer dir.Close()
+		defer func() { _ = dir.Close() }()
 	}
 	return localIdentityAt(dir, name, info)
 }

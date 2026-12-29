@@ -56,7 +56,7 @@ function BellTrigger({ count, tone, popoverOpen, ...props }: BellTriggerProps) {
   return (
     <Tooltip.Root disabled={popoverOpen}>
       <Tooltip.Trigger
-        render={<button type="button" />}
+        render={<button type="button" aria-label={label} />}
         {...props}
         className="header-notifications-trigger"
         data-testid="notification-bell"

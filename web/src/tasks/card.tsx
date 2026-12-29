@@ -39,8 +39,6 @@ export function EventDeletedBanner({
       role="status"
       data-selection-ignore=""
       data-testid={`task-event-deleted-banner-${task.ref}`}
-      onClick={(event) => event.stopPropagation()}
-      onDoubleClick={(event) => event.stopPropagation()}
     >
       <span className="task-card-event-deleted-text">{text}</span>
       <span className="task-card-event-deleted-actions">
@@ -50,7 +48,11 @@ export function EventDeletedBanner({
             className="task-card-event-deleted-btn"
             data-testid={`task-event-deleted-keep-${task.ref}`}
             disabled={pending}
-            onClick={() => onKeep(task)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onKeep(task);
+            }}
+            onDoubleClick={(event) => event.stopPropagation()}
           >
             Keep
           </button>
@@ -62,7 +64,11 @@ export function EventDeletedBanner({
             data-tone="danger"
             data-testid={`task-event-deleted-delete-${task.ref}`}
             disabled={pending}
-            onClick={() => onDelete(task)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onDelete(task);
+            }}
+            onDoubleClick={(event) => event.stopPropagation()}
           >
             Trash
           </button>
@@ -137,7 +143,7 @@ export function Card({
         surface: 'board',
       }),
     });
-  }, [draggableEnabled, task.column_id, task.has_recurrence, task.id, task.ref, task.title]);
+  }, [draggableEnabled, isOptimistic, task.column_id, task.has_recurrence, task.id, task.ref, task.title]);
 
   const subtasks = (task.subtasks ?? []).filter((s) => !s.deleted_at && !s.archived_at);
   const openSubs = subtasks.filter((s) => !s.completed_at);
@@ -163,10 +169,17 @@ export function Card({
         data-selected={selected ? 'true' : undefined}
         data-armed={armed ? 'true' : undefined}
         data-dragging={dragging ? 'true' : undefined}
+        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- roving-tabindex Kanban board card container (arrow navigation, Enter/Space open/select, nested checkbox & menu)
         tabIndex={tabbable ? 0 : -1}
         {...(selectionProps ?? {
-          onClick: () => onSelect?.(task.id),
-          onDoubleClick: () => onOpen?.(task),
+          onClick: (event) => {
+            if ((event.target as Element | null)?.closest('[data-selection-ignore], .task-subtasks')) return;
+            onSelect?.(task.id);
+          },
+          onDoubleClick: (event) => {
+            if ((event.target as Element | null)?.closest('[data-selection-ignore], .task-subtasks')) return;
+            onOpen?.(task);
+          },
         })}
         aria-label={`${task.ref} ${task.title}`}
       >
@@ -226,8 +239,6 @@ export function Card({
               className="task-subtasks"
               data-selection-ignore=""
               data-testid={`task-subtasks-${task.ref}`}
-              onClick={(event) => event.stopPropagation()}
-              onDoubleClick={(event) => event.stopPropagation()}
             >
               {visibleOpen.map((subtask) => (
                 <SubtaskLine
@@ -352,7 +363,7 @@ function SubtaskLine({
         columnID: task.column_id,
       }),
     });
-  }, [draggableEnabled, parentID, task.column_id, task.id, task.parent_id, task.ref, task.title]);
+  }, [draggableEnabled, isOptimistic, parentID, task.column_id, task.id, task.parent_id, task.ref, task.title]);
 
   return (
     <li

@@ -97,22 +97,23 @@ export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function
     },
   });
 
-  const items = () => {
-    const host = isPhone ? phoneMenuModal.dialogRef.current : menuRef.current;
+  const phoneDialogRef = phoneMenuModal.dialogRef;
+  const items = useCallback(() => {
+    const host = isPhone ? phoneDialogRef.current : menuRef.current;
     return Array.from(host?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
-  };
+  }, [isPhone, phoneDialogRef]);
 
   const openPhoneMenu = useCallback(() => {
     setPresets(snoozePresets(new Date(), zone));
     setPhoneMenuOpen(true);
     setExpanded(true);
-    const dialog = phoneMenuModal.dialogRef.current;
+    const dialog = phoneDialogRef.current;
     if (dialog && !dialog.open) dialog.showModal();
-  }, [phoneMenuModal.dialogRef, zone]);
+  }, [phoneDialogRef, zone]);
 
   const open = useCallback(() => {
     if (isPhone) {
-      if (phoneMenuModal.dialogRef.current?.open) {
+      if (phoneDialogRef.current?.open) {
         items()[0]?.focus();
         return;
       }
@@ -126,7 +127,7 @@ export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function
     }
     enterOnOpen.current = true;
     triggerRef.current?.click();
-  }, [isPhone, openPhoneMenu, phoneMenuModal.dialogRef]);
+  }, [isPhone, items, openPhoneMenu, phoneDialogRef]);
   useImperativeHandle(ref, () => ({ open }), [open]);
 
   const close = () => {
@@ -191,7 +192,7 @@ export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function
   };
 
   const menuItemsContent = (
-    <div role="menu" aria-labelledby={triggerID} onKeyDown={onMenuKeyDown}>
+    <div role="menu" tabIndex={-1} aria-labelledby={triggerID} onKeyDown={onMenuKeyDown}>
       {snoozedUntil ? (
         <p className="mail-snooze-current">Snoozed until {formatWakeAt(new Date(snoozedUntil), zone, dateTimePrefs)}</p>
       ) : (

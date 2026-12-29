@@ -523,6 +523,8 @@ export function SharedDeviceMonitor({
   const controllerRef = useRef<SharedDeviceSessionController | null>(null);
   const onExpiredRef = useRef(onExpired);
   onExpiredRef.current = onExpired;
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
 
   const [monitorState, setMonitorState] = useState<SharedDeviceMonitorState>(() => {
     const serverNowMs = Date.now() + getServerClockOffsetMs();
@@ -539,7 +541,7 @@ export function SharedDeviceMonitor({
   useEffect(() => {
     const controller = createSharedDeviceSessionController({
       userID,
-      initialSession: session,
+      initialSession: sessionRef.current,
       onSessionUpdated: (updated) => {
         queryClient.setQueryData(profileQuery.queryKey, (prev) =>
           prev && prev.id === userID ? { ...prev, session: updated } : prev,
@@ -580,7 +582,7 @@ export function SharedDeviceMonitor({
 
   useEffect(() => {
     controllerRef.current?.syncSession(session);
-  }, [session.absolute_expires_at, session.idle_expires_at, session.idle_timeout_seconds]);
+  }, [session]);
 
   useEffect(() => {
     controllerRef.current?.setSigningOut(signingOut);

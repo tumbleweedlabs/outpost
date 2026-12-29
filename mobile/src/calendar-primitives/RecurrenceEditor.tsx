@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, Minus, Plus, Repeat } from 'lucide-react-native';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { chromeMetrics as designChromeMetrics, useTheme } from '../theme';

@@ -282,7 +282,7 @@ export function ContactsListPane({
       onEmail: () => {
         if (!row.email) return;
         skipContextFinalFocusRef.current = true;
-        openCompose({ to: [formatRecipient({ name, address: row.email })] });
+        void openCompose({ to: [formatRecipient({ name, address: row.email })] });
       },
       onAddToTasksNew: () => {
         skipContextFinalFocusRef.current = true;

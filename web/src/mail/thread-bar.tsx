@@ -570,33 +570,26 @@ function MailDesktopBar({
   const inlineCandidates = actions.filter((action): action is Extract<DesktopAction, { renderInline: () => ReactNode }> => action.tier !== 'menu-only');
   const menuOnlyActions = actions.filter((action) => action.tier === 'menu-only');
 
+  const actionSpecKey =
+    `${first.label}\0${second.label}\0` +
+    actions.map((a) => `${a.id}|${a.group}|${a.labelled ? 1 : 0}|${a.tier ?? 'inline'}`).join('\n');
+
   const actionSpec = useMemo(
     () =>
-      actions.map((action) => ({
-        id: action.id,
-        group: action.group,
-        labelled: Boolean(action.labelled),
-        tier: (action.tier ?? 'inline') as ThreadBarTier,
-      })),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [
-      first.label,
-      second.label,
-      Boolean(onMove),
-      hasExtraMoveToInbox,
-      Boolean(addToTasks),
-      Boolean(onAddToCalendar),
-      hasSpam,
-      hasSecondaryDelete,
-      Boolean(onPrint),
-      Boolean(onMailViews),
-      mailViewsPlacement,
-      Boolean(vipAction),
-      vipPlacement,
-      Boolean(removeFromView),
-      Boolean(onCreateRule),
-      Boolean(onViewSource),
-    ],
+      actionSpecKey
+        .slice(actionSpecKey.indexOf('\0', actionSpecKey.indexOf('\0') + 1) + 1)
+        .split('\n')
+        .filter(Boolean)
+        .map((entry) => {
+          const [id, group, labelled, tier] = entry.split('|');
+          return {
+            id: id!,
+            group: group as ThreadBarGroup,
+            labelled: labelled === '1',
+            tier: tier as ThreadBarTier,
+          };
+        }),
+    [actionSpecKey],
   );
 
   const [layout, setLayout] = useState<ThreadBarLayoutResult>(() => ({

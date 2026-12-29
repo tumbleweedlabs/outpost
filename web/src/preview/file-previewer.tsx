@@ -29,6 +29,7 @@ import type { components } from '../api/schema';
 import { fileKind, fileKindLabel } from '../lib/file-kind';
 import { formatSize } from '../lib/format-size';
 import { useOverlayHistory } from '../lib/overlay-history';
+import { useContainerKeyDown } from '../lib/use-container-key-down';
 import { MediaViewer } from './media-viewer';
 import { PDFViewer, type ZoomAnchor } from './pdf-viewer';
 import {
@@ -852,7 +853,7 @@ export function FilePreviewer({
     event.stopPropagation();
   }
 
-  function onContainerKeyDown(event: React.KeyboardEvent<HTMLElement>) {
+  function onContainerKeyDown(event: React.KeyboardEvent<HTMLElement> | KeyboardEvent) {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.target instanceof HTMLMediaElement) return;
     if (isEditableElement(event.target)) return;
@@ -1246,7 +1247,7 @@ export function FilePreviewer({
                   {textQuery.data.text.length === 0 ? (
                     <p className="drive-lightbox-status">This file is empty.</p>
                   ) : meta.language === 'markdown' && renderMarkdown ? (
-                    <div className="preview-markdown-scroll" role="region" aria-label={active.name} tabIndex={0}>
+                    <div className="preview-markdown-scroll" role="region" aria-label={active.name}>
                       {renderMarkdown({ text: textQuery.data.text, item: active, meta })}
                     </div>
                   ) : (
@@ -1254,7 +1255,6 @@ export function FilePreviewer({
                       className="drive-preview-code-scroll"
                       role="region"
                       aria-label={active.name + ' source'}
-                      tabIndex={0}
                     >
                       <pre
                         className="drive-preview-code"
@@ -1342,7 +1342,6 @@ export function FilePreviewer({
                       className="drive-preview-table-wrap"
                       role="region"
                       aria-labelledby={tableCaptionID}
-                      tabIndex={0}
                     >
                       <table className="drive-preview-table">
                         <caption id={tableCaptionID} className="sr-only">
@@ -1375,7 +1374,6 @@ export function FilePreviewer({
                       className="drive-preview-code-scroll"
                       role="region"
                       aria-label={active.name + ' raw text'}
-                      tabIndex={0}
                     >
                       <pre className="drive-preview-code" data-language="plain">
                         <code>
@@ -1502,6 +1500,8 @@ export function FilePreviewer({
     </>
   );
 
+  const setEmbeddedSectionRef = useContainerKeyDown<HTMLElement>(onContainerKeyDown, setEmbeddedNode);
+
   if (isModal) {
     return (
       <dialog
@@ -1521,13 +1521,12 @@ export function FilePreviewer({
 
   return (
     <section
-      ref={setEmbeddedNode}
+      ref={setEmbeddedSectionRef}
       className="drive-lightbox file-previewer file-previewer-embedded"
       data-testid={testID}
       data-mode="embedded"
       aria-labelledby={titleID}
       tabIndex={-1}
-      onKeyDown={onContainerKeyDown}
     >
       {content}
     </section>

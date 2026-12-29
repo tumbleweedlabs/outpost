@@ -5,7 +5,6 @@ import { getLocalTabID } from '../../cache/active-store';
 import { validEventDuration } from '../../calendar/event-timing';
 import { safeHttpURL } from '../../calendar/links';
 import { resolveDateTimePrefs } from '../../lib/date-time';
-import type { MailIdentity } from '../identities';
 import { addressOf, splitRecipients } from './recipient-field';
 import { withoutSignatureHTML, withoutSignatureText, type SignatureContent } from './signature';
 

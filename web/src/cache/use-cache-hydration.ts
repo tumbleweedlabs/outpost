@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AUTH_BROADCAST_CHANNEL,
   clearActiveUserCacheStore,
@@ -173,12 +173,14 @@ export function useWorkspaceCacheHydration(
   timeoutMs: number = HYDRATION_GATE_TIMEOUT_MS,
 ): boolean {
   const [ready, setReady] = useState(() => isHydrationInstantReady(userID, activeApp));
+  const activeAppRef = useRef(activeApp);
+  activeAppRef.current = activeApp;
 
   useEffect(() => {
     const controller = new AbortController();
     const cleanup = startWorkspaceCacheHydration({
       userID,
-      activeApp,
+      activeApp: activeAppRef.current,
       queryClient,
       timeoutMs,
       signal: controller.signal,
@@ -214,14 +216,14 @@ export async function wipeUserCacheBounded(
 
   await new Promise<void>((resolve) => {
     let settled = false;
-    const done = () => {
+    const settle = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       resolve();
     };
-    const timer = setTimeout(done, Math.max(0, timeoutMs));
-    void wipePromise.then(done, done);
+    const timer = setTimeout(settle, Math.max(0, timeoutMs));
+    void wipePromise.then(settle, settle);
   });
 }
 

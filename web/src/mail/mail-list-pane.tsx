@@ -54,13 +54,12 @@ import {
   useWindowScrollMargin,
 } from '../lib/virtual-list';
 import type { useAddToTasksController } from '../tasks/add-to-tasks';
-import { useAddMailToCalendar } from './add-to-calendar';
+import { useAddMailToCalendar } from './use-add-to-calendar';
 import { openReply } from './compose/reply';
 import { openDraft, type ReplyKind } from './compose/store';
 import type { FolderDialogState } from './folder-manage';
 import { formatShortDate } from './format';
 import { MailListEnd } from './list-end';
-import type { MailListSectionKind } from './mail-list-groups';
 import type { ListRow } from './mail-list-rows';
 import {
   buildMailVirtualItems,
@@ -258,7 +257,7 @@ export function MailListPane({
             return;
           }
         }
-        return triage.runAction(actionKind, [row], allowed);
+        return triage.runAction(actionKind, [row], allowed, undefined, false, true);
       };
       return {
         leftActions: toSwipeableRowActions({
@@ -1353,25 +1352,40 @@ function MailVirtualMessageListBody<TScrollElement extends Element | Window>({
         }}
         {...rowSelection.getItemProps(row)}
         draggable={!phone}
-        onDragStart={(e) => {
-          // The row item is what drags: Chromium starts no drag from a
-          // button. Dragging a selected row moves every selected row.
-          triage.startMailDrag(e, row);
-        }}
-        onDragEnd={triage.clearMailDrag}
-        onFocus={() => setFocusedRowID(row.id)}
-        onBlur={(e) => {
-          if (!listRef.current?.contains(e.relatedTarget as Node | null)) {
-            setFocusedRowID(null);
-          }
-        }}
       >
-        <SwipeableRow rowId={row.id} {...swipeProps}>
+        <SwipeableRow
+          rowId={row.id}
+          {...swipeProps}
+          onFocus={() => setFocusedRowID(row.id)}
+          onBlur={(e) => {
+            if (!listRef.current?.contains(e.relatedTarget as Node | null)) setFocusedRowID(null);
+          }}
+        >
           {renderRowContent(row)}
         </SwipeableRow>
       </li>
     );
   };
+
+  const dragStateRef = useRef({ items: model.items, triage });
+  dragStateRef.current = { items: model.items, triage };
+
+  useEffect(() => {
+    const ul = listRef.current;
+    if (!ul) return;
+    const onDragStart = (event: globalThis.DragEvent) => {
+      const id = (event.target as Element | null)?.closest<HTMLLIElement>('li[data-row-id]')?.dataset.rowId;
+      const entry = id ? dragStateRef.current.items.find((it) => it.kind === 'row' && it.row.id === id) : undefined;
+      if (entry?.kind === 'row') dragStateRef.current.triage.startMailDrag(event, entry.row);
+    };
+    const onDragEnd = () => dragStateRef.current.triage.clearMailDrag();
+    ul.addEventListener('dragstart', onDragStart);
+    ul.addEventListener('dragend', onDragEnd);
+    return () => {
+      ul.removeEventListener('dragstart', onDragStart);
+      ul.removeEventListener('dragend', onDragEnd);
+    };
+  }, [listRef]);
 
   return (
     <div
@@ -1382,8 +1396,7 @@ function MailVirtualMessageListBody<TScrollElement extends Element | Window>({
       <ul
         ref={listRef}
         className="mail-message-list"
-        role="list"
-        aria-rowcount={totalRowCount}
+        data-row-count={totalRowCount}
         data-density={density}
         data-selecting={selecting ? '' : undefined}
         data-virtualized="true"

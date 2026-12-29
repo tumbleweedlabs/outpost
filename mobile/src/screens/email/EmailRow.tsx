@@ -15,7 +15,7 @@ import {
   Star,
   Trash2,
 } from 'lucide-react-native';
-import React, { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -296,7 +296,7 @@ export const EmailRow = memo(function EmailRow({
         return;
       }
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
-      onExecuteSwipeAction(item, action);
+      Promise.resolve(onExecuteSwipeAction(item, action)).catch(() => undefined);
     },
     [isOffline, item, onExecuteSwipeAction, onOpenSwipeChange],
   );

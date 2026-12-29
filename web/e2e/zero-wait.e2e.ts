@@ -823,11 +823,11 @@ test.describe('Zero-Wait DOM node ceilings (<= 1,500) on all four virtualized li
       const messageList = listPane.locator('ul.mail-message-list');
       const listEnd = listPane.locator('.mail-list-end');
 
-      await expect(messageList).toHaveAttribute('aria-rowcount', '50');
+      await expect(messageList).toHaveAttribute('data-row-count', '50');
       await listEnd.scrollIntoViewIfNeeded();
-      await expect(messageList).toHaveAttribute('aria-rowcount', '100');
+      await expect(messageList).toHaveAttribute('data-row-count', '100');
       await listEnd.scrollIntoViewIfNeeded();
-      await expect(messageList).toHaveAttribute('aria-rowcount', '120');
+      await expect(messageList).toHaveAttribute('data-row-count', '120');
 
       const metrics = await page.evaluate(() => ({
         totalNodes: document.querySelectorAll('*').length,
@@ -873,7 +873,7 @@ test.describe('Zero-Wait DOM node ceilings (<= 1,500) on all four virtualized li
       const tasksApp = visibleApp(page);
       const inboxCards = tasksApp.getByTestId('tasks-column-inbox').locator('.tasks-column-cards');
       const inboxList = inboxCards.locator('[role="list"]');
-      await expect(inboxList).toHaveAttribute('aria-rowcount', '70');
+      await expect(inboxList).toHaveAttribute('data-row-count', '70');
 
       const boardMetrics = await page.evaluate(() => ({
         totalNodes: document.querySelectorAll('*').length,
@@ -1031,7 +1031,7 @@ test.describe('Zero-Wait DOM node ceilings (<= 1,500) on all four virtualized li
         .click();
       const grid = driveApp.getByRole('list', { name: 'CeilingDrive grid' });
       await expect(grid).toBeVisible();
-      await expect(grid).toHaveAttribute('aria-rowcount', '120');
+      await expect(grid).toHaveAttribute('data-row-count', '120');
 
       const gridMetrics = await page.evaluate(() => ({
         totalNodes: document.querySelectorAll('*').length,

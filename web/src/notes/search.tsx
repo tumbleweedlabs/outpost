@@ -7,6 +7,7 @@ import { ListEnd } from '../components/ui/list-end';
 import { SwipeableListProvider, SwipeableRow } from '../components/ui/swipeable-row';
 import { TagPillList } from '../components/ui/tag-pill-list';
 import { isIndexing } from '../drive/listing';
+import { useContainerKeyDown } from '../lib/use-container-key-down';
 import { registerSearchFocusFirstResult } from '../shell/search-adapter';
 import { formatOperatorChipLabel, parseQueryOperators, removeOperatorToken } from '../shell/search-operators';
 import { useShellState } from '../shell/state';
@@ -90,17 +91,18 @@ export function NoteSearchResultList({ userID, params, folder, noteID, canDelete
     [q],
   );
 
+  const sectionRef = useContainerKeyDown<HTMLElement>((event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onClear();
+    } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && event.target instanceof HTMLAnchorElement
+      && focusSearchHit(event.target, event.key === 'ArrowDown' ? 1 : -1)) {
+      event.preventDefault();
+    }
+  });
+
   return (
-    <section className="notes-search-results" aria-labelledby="notes-search-heading" data-stale={query.isPlaceholderData || undefined}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          onClear();
-        } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && event.target instanceof HTMLAnchorElement
-          && focusSearchHit(event.target, event.key === 'ArrowDown' ? 1 : -1)) {
-          event.preventDefault();
-        }
-      }}>
+    <section ref={sectionRef} className="notes-search-results" aria-labelledby="notes-search-heading" data-stale={query.isPlaceholderData || undefined}>
       <h2 id="notes-search-heading" className="sr-only">Notes search results</h2>
       {(folder || scoped || activeTags.length > 0 || typedOperators.length > 0) && (
         <div className="drive-search-chips notes-search-scope" role="group" aria-label="Notes search filters" data-testid="notes-search-chips">

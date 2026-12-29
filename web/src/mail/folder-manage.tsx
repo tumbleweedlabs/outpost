@@ -412,10 +412,11 @@ export function MoveFolderPicker({
     const nameID = `${id}-name`;
     const reasonID = o.kind === 'folder' && o.reason ? `${id}-reason` : undefined;
     return (
-      <li
+      <div
         key={o.key}
         id={id}
         role="option"
+        tabIndex={-1}
         aria-selected={index === activeIndex}
         aria-labelledby={reasonID ? nameID : undefined}
         aria-describedby={reasonID}
@@ -433,6 +434,12 @@ export function MoveFolderPicker({
           if (moved) pinOptionAt(index);
         }}
         onClick={() => pick(o)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            pick(o);
+          }
+        }}
       >
         <Icon size={15} aria-hidden="true" />
         <span id={reasonID ? nameID : undefined} className="mail-move-picker-name">
@@ -443,7 +450,7 @@ export function MoveFolderPicker({
             {folderSuggestionReasonLabel(o.reason)}
           </span>
         )}
-      </li>
+      </div>
     );
   }
 
@@ -506,28 +513,28 @@ export function MoveFolderPicker({
           )}
           <div id={listID} role="listbox" aria-label="Folders" className="mail-move-picker-list">
             {suggestedOptions.length > 0 && (
-              <ul role="group" aria-labelledby={`${listID}-suggested`}>
-                <li role="presentation" id={`${listID}-suggested`} className="mail-move-picker-heading">Suggested</li>
+              <div role="group" aria-labelledby={`${listID}-suggested`}>
+                <div role="presentation" id={`${listID}-suggested`} className="mail-move-picker-heading">Suggested</div>
                 {suggestedOptions.map(renderOption)}
-              </ul>
+              </div>
             )}
             {recentOptions.length > 0 && (
-              <ul role="group" aria-labelledby={`${listID}-recent`}>
-                <li role="presentation" id={`${listID}-recent`} className="mail-move-picker-heading">Recent</li>
+              <div role="group" aria-labelledby={`${listID}-recent`}>
+                <div role="presentation" id={`${listID}-recent`} className="mail-move-picker-heading">Recent</div>
                 {recentOptions.map(renderOption)}
-              </ul>
+              </div>
             )}
             {otherOptions.length > 0 && (
-              <ul role="group" aria-labelledby={`${listID}-all`}>
+              <div role="group" aria-labelledby={`${listID}-all`}>
                 {hasTopSection && (
-                  <li role="presentation" id={`${listID}-all`} className="mail-move-picker-heading">Other folders</li>
+                  <div role="presentation" id={`${listID}-all`} className="mail-move-picker-heading">Other folders</div>
                 )}
                 {otherOptions.map(renderOption)}
-              </ul>
+              </div>
             )}
-            <ul role="group" aria-label="New folder" className="mail-move-picker-new">
+            <div role="group" aria-label="New folder" className="mail-move-picker-new">
               {renderOption(options[options.length - 1]!)}
-            </ul>
+            </div>
           </div>
           {modal.isPhone && (
             <div className="mail-folder-sheet-footer">
@@ -564,6 +571,10 @@ function NewFolderAndMove({
   const create = useCreateMailFolder(userID);
   const retryKey = useRef(newIdempotencyKey());
   const [name, setName] = useState(initialName);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    nameInputRef.current?.focus();
+  }, []);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -578,9 +589,9 @@ function NewFolderAndMove({
       <label className="mail-folder-dialog-field">
         <span>Folder name</span>
         <input
+          ref={nameInputRef}
           type="text"
           value={name}
-          autoFocus
           required
           maxLength={200}
           readOnly={create.isPending}

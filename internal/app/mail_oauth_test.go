@@ -374,6 +374,7 @@ func (f *mailOAuthFixture) assertNoTokenLeaked(t *testing.T, seen ...string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer rows.Close()
 	var tables []string
 	for rows.Next() {
 		var name string
@@ -386,40 +387,43 @@ func (f *mailOAuthFixture) assertNoTokenLeaked(t *testing.T, seen ...string) {
 		t.Fatal(err)
 	}
 	for _, table := range tables {
-		rows, err := f.ti.DB.Reader().QueryContext(ctx, `SELECT * FROM "`+table+`"`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cols, _ := rows.Columns()
-		values := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range values {
-			ptrs[i] = &values[i]
-		}
-		for rows.Next() {
-			if err := rows.Scan(ptrs...); err != nil {
+		func() {
+			rows, err := f.ti.DB.Reader().QueryContext(ctx, `SELECT * FROM "`+table+`"`)
+			if err != nil {
 				t.Fatal(err)
 			}
-			for i, v := range values {
-				var text string
-				switch v := v.(type) {
-				case []byte:
-					text = string(v)
-				case string:
-					text = v
-				default:
-					continue
+			defer rows.Close()
+			cols, _ := rows.Columns()
+			values := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range values {
+				ptrs[i] = &values[i]
+			}
+			for rows.Next() {
+				if err := rows.Scan(ptrs...); err != nil {
+					t.Fatal(err)
 				}
-				for _, token := range tokens {
-					if strings.Contains(text, token) {
-						t.Fatalf("%s.%s stores a token in the clear", table, cols[i])
+				for i, v := range values {
+					var text string
+					switch v := v.(type) {
+					case []byte:
+						text = string(v)
+					case string:
+						text = v
+					default:
+						continue
+					}
+					for _, token := range tokens {
+						if strings.Contains(text, token) {
+							t.Fatalf("%s.%s stores a token in the clear", table, cols[i])
+						}
 					}
 				}
 			}
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			t.Fatal(err)
-		}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				t.Fatal(err)
+			}
+		}()
 	}
 }
 

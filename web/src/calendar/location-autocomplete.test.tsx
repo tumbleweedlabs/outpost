@@ -397,4 +397,65 @@ describe('LocationAutocompleteDropdown markup', () => {
     expect(html).not.toContain('calendar-location-attribution');
     expect(html).not.toContain('Suggestions from');
   });
+
+  it('renders focusable option items with keyboard Enter/Space selection', () => {
+    const item: CalendarLocationSuggestion = {
+      source: 'past_event',
+      value: 'Victrola Coffee Roasters',
+      label: 'Victrola Coffee Roasters',
+    };
+    const onSelect = vi.fn();
+    const element = LocationAutocompleteDropdown({
+      listboxId: 'loc-list',
+      items: [item],
+      activeIndex: 0,
+      retrieving: false,
+      outsideEnabled: false,
+      providerAttribution: null,
+      onSelect,
+    });
+    expect(element).not.toBeNull();
+    const html = renderToStaticMarkup(element);
+    expect(html).toContain('role="option" tabindex="-1" aria-selected="true"');
+
+    type OptionProps = {
+      role?: string;
+      tabIndex?: number;
+      onKeyDown?: (event: { key: string; preventDefault: () => void }) => void;
+      children?: unknown;
+    };
+    const findOption = (node: unknown): OptionProps | null => {
+      if (!node || typeof node !== 'object') return null;
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const found = findOption(child);
+          if (found) return found;
+        }
+        return null;
+      }
+      const props = (node as { props?: OptionProps }).props;
+      if (props?.role === 'option') return props;
+      return findOption(props?.children);
+    };
+
+    const optionProps = findOption(element);
+    expect(optionProps?.tabIndex).toBe(-1);
+    expect(typeof optionProps?.onKeyDown).toBe('function');
+
+    const preventEnter = vi.fn();
+    optionProps!.onKeyDown!({ key: 'Enter', preventDefault: preventEnter });
+    expect(preventEnter).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(item);
+
+    const preventSpace = vi.fn();
+    optionProps!.onKeyDown!({ key: ' ', preventDefault: preventSpace });
+    expect(preventSpace).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledTimes(2);
+
+    const preventEscape = vi.fn();
+    optionProps!.onKeyDown!({ key: 'Escape', preventDefault: preventEscape });
+    expect(preventEscape).not.toHaveBeenCalled();
+    expect(onSelect).toHaveBeenCalledTimes(2);
+  });
 });

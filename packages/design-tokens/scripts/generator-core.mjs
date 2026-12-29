@@ -276,7 +276,8 @@ function parseCssLength(token) {
  * or `0 0 0 1px rgba(15, 23, 42, 0.075)`.
  */
 function parseShadowLayer(layer) {
-  const match = layer.trim().match(/^(-?\d+(?:\.\d+)?(?:px)?)\s+(-?\d+(?:\.\d+)?(?:px)?)\s+(-?\d+(?:\.\d+)?(?:px)?)(?:\s+(-?\d+(?:\.\d+)?(?:px)?))?\s+(.+)$/);
+  const normalized = layer.trim().replace(/\s+/g, ' ');
+  const match = normalized.match(/^(-?\d+(?:\.\d+)?(?:px)?)\s+(-?\d+(?:\.\d+)?(?:px)?)\s+(-?\d+(?:\.\d+)?(?:px)?)(?:\s+(-?\d+(?:\.\d+)?(?:px)?))?\s+(.+)$/);
   if (!match) {
     throw new Error(`Unable to parse box-shadow layer: "${layer}"`);
   }
@@ -409,7 +410,7 @@ export function parsePalettesCss(palettesCssSource, themeTsSource) {
 
   const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
   for (const match of cleaned.matchAll(ruleRe)) {
-    const selector = match[1].trim().replace(/\s+/g, ' ');
+    const selector = match[1].trim().replace(/\s+/g, ' ').replace(/\s*,\s*/g, ', ');
     const body = match[2];
     const decls = parseDeclarations(body);
     if (decls.size === 0) {
@@ -432,9 +433,9 @@ export function parsePalettesCss(palettesCssSource, themeTsSource) {
       continue;
     }
 
-    const themeMatch = selector.match(/^:root\[data-theme="([^"]+)"\]/);
+    const themeMatch = selector.match(/^:root\[data-theme=(["'])([^"']+)\1\]/);
     if (themeMatch) {
-      const id = themeMatch[1];
+      const id = themeMatch[2];
       if (rawPalettes.has(id)) {
         throw new Error(`Duplicate palette block for "${id}" in palettes.css`);
       }

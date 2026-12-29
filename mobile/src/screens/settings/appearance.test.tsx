@@ -1,7 +1,6 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import React from 'react';
 import { Dimensions, Text } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 

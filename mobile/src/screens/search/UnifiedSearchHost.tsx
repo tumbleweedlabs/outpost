@@ -1,5 +1,5 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BackHandler, StyleSheet, View } from 'react-native';
 
 import {

@@ -737,17 +737,16 @@ func (s *Store) DropRetiringIndexes(ctx context.Context) (int, error) {
 		if err != nil {
 			return fmt.Errorf("embeddings: list retiring indexes: %w", err)
 		}
+		defer rows.Close()
 		var ids []int64
 		for rows.Next() {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
 				return fmt.Errorf("embeddings: scan retiring index id: %w", err)
 			}
 			ids = append(ids, id)
 		}
 		if err := rows.Err(); err != nil {
-			_ = rows.Close()
 			return fmt.Errorf("embeddings: iterate retiring indexes: %w", err)
 		}
 		if err := rows.Close(); err != nil {
@@ -1231,6 +1230,7 @@ func (s *Store) SearchVectors(ctx context.Context, opts VectorSearchOptions) ([]
 			floor = *opts.SimilarityFloor
 		}
 
+		//nolint:gosec // idx.VecTableName is validated by validateVecTableName; all values use bound parameters.
 		querySQL := fmt.Sprintf(`
 			WITH knn AS (
 				SELECT rowid, distance
@@ -1262,70 +1262,75 @@ func (s *Store) SearchVectors(ctx context.Context, opts VectorSearchOptions) ([]
 		}
 
 		for {
-			rows, err := tx.QueryContext(ctx, querySQL,
-				opts.WorkspaceID, queryBlob, fetchK,
-				opts.IndexID, opts.WorkspaceID,
-				kindFilter, kindFilter,
-			)
-			if err != nil {
-				return fmt.Errorf("embeddings: vec0 knn search: %w", err)
-			}
-
-			rawChunks := make(map[int64]struct{})
-			matchedChunks := make(map[int64]struct{})
-			batchHits := make([]VectorHit, 0)
-			belowFloorReached := false
-
-			for rows.Next() {
-				var (
-					h       VectorHit
-					kindStr string
+			done, err := func() (bool, error) {
+				rows, err := tx.QueryContext(ctx, querySQL,
+					opts.WorkspaceID, queryBlob, fetchK,
+					opts.IndexID, opts.WorkspaceID,
+					kindFilter, kindFilter,
 				)
-				if err := rows.Scan(
-					&h.ChunkRowID, &h.Distance, &h.ContentHash,
-					&h.ChunkIndex, &h.ExcerptText, &kindStr, &h.ItemID,
-				); err != nil {
-					_ = rows.Close()
-					return fmt.Errorf("embeddings: scan vector hit: %w", err)
+				if err != nil {
+					return false, fmt.Errorf("embeddings: vec0 knn search: %w", err)
 				}
-				rawChunks[h.ChunkRowID] = struct{}{}
-				if math.IsNaN(h.Distance) || math.IsInf(h.Distance, 0) {
-					continue
-				}
-				h.Similarity = 1.0 - h.Distance
-				if h.Similarity < floor {
-					belowFloorReached = true
-					continue
-				}
-				if kindStr == "" || h.ItemID == "" {
-					continue
-				}
-				if _, already := matchedChunks[h.ChunkRowID]; !already {
-					if len(matchedChunks) >= opts.K {
+				defer rows.Close()
+
+				rawChunks := make(map[int64]struct{})
+				matchedChunks := make(map[int64]struct{})
+				batchHits := make([]VectorHit, 0)
+				belowFloorReached := false
+
+				for rows.Next() {
+					var (
+						h       VectorHit
+						kindStr string
+					)
+					if err := rows.Scan(
+						&h.ChunkRowID, &h.Distance, &h.ContentHash,
+						&h.ChunkIndex, &h.ExcerptText, &kindStr, &h.ItemID,
+					); err != nil {
+						return false, fmt.Errorf("embeddings: scan vector hit: %w", err)
+					}
+					rawChunks[h.ChunkRowID] = struct{}{}
+					if math.IsNaN(h.Distance) || math.IsInf(h.Distance, 0) {
 						continue
 					}
-					matchedChunks[h.ChunkRowID] = struct{}{}
+					h.Similarity = 1.0 - h.Distance
+					if h.Similarity < floor {
+						belowFloorReached = true
+						continue
+					}
+					if kindStr == "" || h.ItemID == "" {
+						continue
+					}
+					if _, already := matchedChunks[h.ChunkRowID]; !already {
+						if len(matchedChunks) >= opts.K {
+							continue
+						}
+						matchedChunks[h.ChunkRowID] = struct{}{}
+					}
+					h.ItemKind = ItemKind(kindStr)
+					batchHits = append(batchHits, h)
 				}
-				h.ItemKind = ItemKind(kindStr)
-				batchHits = append(batchHits, h)
-			}
-			if err := rows.Err(); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("embeddings: iterate vector hits: %w", err)
-			}
-			if err := rows.Close(); err != nil {
-				return fmt.Errorf("embeddings: close vector hits: %w", err)
-			}
+				if err := rows.Err(); err != nil {
+					return false, fmt.Errorf("embeddings: iterate vector hits: %w", err)
+				}
+				if err := rows.Close(); err != nil {
+					return false, fmt.Errorf("embeddings: close vector hits: %w", err)
+				}
 
-			hits = batchHits
-			// Stop if: no kind filter, we found opts.K matching chunks, we already
-			// passed the similarity floor (results are distance-ordered), vec0 had
-			// fewer than fetchK rows left, or we reached MaxVectorSearchK.
-			if kindFilter == "" ||
-				len(matchedChunks) >= opts.K ||
-				belowFloorReached ||
-				len(rawChunks) < fetchK ||
-				fetchK >= MaxVectorSearchK {
+				hits = batchHits
+				// Stop if: no kind filter, we found opts.K matching chunks, we already
+				// passed the similarity floor (results are distance-ordered), vec0 had
+				// fewer than fetchK rows left, or we reached MaxVectorSearchK.
+				return kindFilter == "" ||
+					len(matchedChunks) >= opts.K ||
+					belowFloorReached ||
+					len(rawChunks) < fetchK ||
+					fetchK >= MaxVectorSearchK, nil
+			}()
+			if err != nil {
+				return err
+			}
+			if done {
 				return nil
 			}
 			fetchK = min(fetchK*2, MaxVectorSearchK)
@@ -1652,31 +1657,36 @@ func PurgeItemsTx(ctx context.Context, dbtx sqlcgen.DBTX, workspaceID string, ki
 
 		// Record affected (index_id, content_hash) pairs before deleting refs so
 		// we can also run an explicit unreferenced-chunk cleanup pass.
-		rows, err := dbtx.QueryContext(ctx, fmt.Sprintf(`
-			SELECT DISTINCT index_id, content_hash
-			FROM embedding_item_refs
-			WHERE workspace_id = ?
-			  AND item_kind = ?
-			  AND item_id IN (%s)
-		`, placeholders), args...)
-		if err != nil {
-			return fmt.Errorf("embeddings: query item refs for purge: %w", err)
-		}
-		var affected []hashKey
-		for rows.Next() {
-			var hk hashKey
-			if err := rows.Scan(&hk.indexID, &hk.contentHash); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("embeddings: scan affected hash for purge: %w", err)
+		affected, err := func() ([]hashKey, error) {
+			rows, err := dbtx.QueryContext(ctx, fmt.Sprintf(`
+				SELECT DISTINCT index_id, content_hash
+				FROM embedding_item_refs
+				WHERE workspace_id = ?
+				  AND item_kind = ?
+				  AND item_id IN (%s)
+			`, placeholders), args...)
+			if err != nil {
+				return nil, fmt.Errorf("embeddings: query item refs for purge: %w", err)
 			}
-			affected = append(affected, hk)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("embeddings: iterate affected hashes for purge: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return fmt.Errorf("embeddings: close affected hashes for purge: %w", err)
+			defer rows.Close()
+			var affected []hashKey
+			for rows.Next() {
+				var hk hashKey
+				if err := rows.Scan(&hk.indexID, &hk.contentHash); err != nil {
+					return nil, fmt.Errorf("embeddings: scan affected hash for purge: %w", err)
+				}
+				affected = append(affected, hk)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, fmt.Errorf("embeddings: iterate affected hashes for purge: %w", err)
+			}
+			if err := rows.Close(); err != nil {
+				return nil, fmt.Errorf("embeddings: close affected hashes for purge: %w", err)
+			}
+			return affected, nil
+		}()
+		if err != nil {
+			return err
 		}
 
 		if _, err := dbtx.ExecContext(ctx, fmt.Sprintf(`
@@ -1893,6 +1903,7 @@ func rewindBackfillCheckpointTx(ctx context.Context, dbtx sqlcgen.DBTX, kind Ite
 	if err != nil {
 		return fmt.Errorf("embeddings: query backfill checkpoints to rewind: %w", err)
 	}
+	defer rows.Close()
 	type pendingUpdate struct {
 		id  string
 		raw string
@@ -1901,7 +1912,6 @@ func rewindBackfillCheckpointTx(ctx context.Context, dbtx sqlcgen.DBTX, kind Ite
 	for rows.Next() {
 		var jobID, status, raw string
 		if err := rows.Scan(&jobID, &status, &raw); err != nil {
-			_ = rows.Close()
 			return fmt.Errorf("embeddings: scan backfill checkpoint: %w", err)
 		}
 		var cp BackfillCheckpoint
@@ -1941,13 +1951,11 @@ func rewindBackfillCheckpointTx(ctx context.Context, dbtx sqlcgen.DBTX, kind Ite
 		}
 		encoded, err := json.Marshal(cp)
 		if err != nil {
-			_ = rows.Close()
 			return fmt.Errorf("embeddings: marshal rewound backfill checkpoint: %w", err)
 		}
 		updates = append(updates, pendingUpdate{id: jobID, raw: string(encoded)})
 	}
 	if err := rows.Err(); err != nil {
-		_ = rows.Close()
 		return fmt.Errorf("embeddings: iterate backfill checkpoints: %w", err)
 	}
 	if err := rows.Close(); err != nil {
@@ -2109,32 +2117,37 @@ func (s *Store) SweepOrphans(ctx context.Context) (OrphanSweepResult, error) {
 				continue
 			}
 
-			rows, err := dbtx.QueryContext(ctx, fmt.Sprintf(`
-				SELECT v.rowid
-				FROM %s AS v
-				LEFT JOIN embedding_chunks AS c
-				  ON c.chunk_rowid = v.rowid
-				 AND c.index_id = ?
-				WHERE c.chunk_rowid IS NULL
-			`, idx.VecTableName), idx.ID)
-			if err != nil {
-				return fmt.Errorf("embeddings: scan orphan vec0 rows in %s: %w", idx.VecTableName, err)
-			}
-			var orphanRowIDs []int64
-			for rows.Next() {
-				var rowID int64
-				if err := rows.Scan(&rowID); err != nil {
-					_ = rows.Close()
-					return fmt.Errorf("embeddings: scan orphan rowid in %s: %w", idx.VecTableName, err)
+			orphanRowIDs, err := func() ([]int64, error) {
+				rows, err := dbtx.QueryContext(ctx, fmt.Sprintf(`
+					SELECT v.rowid
+					FROM %s AS v
+					LEFT JOIN embedding_chunks AS c
+					  ON c.chunk_rowid = v.rowid
+					 AND c.index_id = ?
+					WHERE c.chunk_rowid IS NULL
+				`, idx.VecTableName), idx.ID)
+				if err != nil {
+					return nil, fmt.Errorf("embeddings: scan orphan vec0 rows in %s: %w", idx.VecTableName, err)
 				}
-				orphanRowIDs = append(orphanRowIDs, rowID)
-			}
-			if err := rows.Err(); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("embeddings: iterate orphan rowids in %s: %w", idx.VecTableName, err)
-			}
-			if err := rows.Close(); err != nil {
-				return fmt.Errorf("embeddings: close orphan rowids in %s: %w", idx.VecTableName, err)
+				defer rows.Close()
+				var orphanRowIDs []int64
+				for rows.Next() {
+					var rowID int64
+					if err := rows.Scan(&rowID); err != nil {
+						return nil, fmt.Errorf("embeddings: scan orphan rowid in %s: %w", idx.VecTableName, err)
+					}
+					orphanRowIDs = append(orphanRowIDs, rowID)
+				}
+				if err := rows.Err(); err != nil {
+					return nil, fmt.Errorf("embeddings: iterate orphan rowids in %s: %w", idx.VecTableName, err)
+				}
+				if err := rows.Close(); err != nil {
+					return nil, fmt.Errorf("embeddings: close orphan rowids in %s: %w", idx.VecTableName, err)
+				}
+				return orphanRowIDs, nil
+			}()
+			if err != nil {
+				return err
 			}
 
 			deleteVecSQL := fmt.Sprintf("DELETE FROM %s WHERE rowid = ?", idx.VecTableName)
@@ -2156,11 +2169,11 @@ func (s *Store) SweepOrphans(ctx context.Context) (OrphanSweepResult, error) {
 		if err != nil {
 			return fmt.Errorf("embeddings: list vec0 tables for orphan sweep: %w", err)
 		}
+		defer tblRows.Close()
 		var strayTables []string
 		for tblRows.Next() {
 			var name string
 			if err := tblRows.Scan(&name); err != nil {
-				_ = tblRows.Close()
 				return fmt.Errorf("embeddings: scan vec0 table name: %w", err)
 			}
 			if !vecTableNamePattern.MatchString(name) {
@@ -2171,7 +2184,6 @@ func (s *Store) SweepOrphans(ctx context.Context) (OrphanSweepResult, error) {
 			}
 		}
 		if err := tblRows.Err(); err != nil {
-			_ = tblRows.Close()
 			return fmt.Errorf("embeddings: iterate vec0 tables: %w", err)
 		}
 		if err := tblRows.Close(); err != nil {
@@ -2201,11 +2213,11 @@ func (s *Store) SweepOrphans(ctx context.Context) (OrphanSweepResult, error) {
 		if err != nil {
 			return fmt.Errorf("embeddings: list chunk triggers for orphan sweep: %w", err)
 		}
+		defer trgRows.Close()
 		var strayTriggers []string
 		for trgRows.Next() {
 			var name string
 			if err := trgRows.Scan(&name); err != nil {
-				_ = trgRows.Close()
 				return fmt.Errorf("embeddings: scan chunk trigger name: %w", err)
 			}
 			if !chunkTriggerNamePattern.MatchString(name) {
@@ -2216,7 +2228,6 @@ func (s *Store) SweepOrphans(ctx context.Context) (OrphanSweepResult, error) {
 			}
 		}
 		if err := trgRows.Err(); err != nil {
-			_ = trgRows.Close()
 			return fmt.Errorf("embeddings: iterate chunk triggers: %w", err)
 		}
 		if err := trgRows.Close(); err != nil {
@@ -2495,11 +2506,11 @@ func (s *Store) ClearAllVectors(ctx context.Context) (ClearVectorsResult, error)
 		if err != nil {
 			return fmt.Errorf("embeddings: list chunk triggers for clear: %w", err)
 		}
+		defer trigRows.Close()
 		var triggers []string
 		for trigRows.Next() {
 			var name string
 			if err := trigRows.Scan(&name); err != nil {
-				_ = trigRows.Close()
 				return fmt.Errorf("embeddings: scan chunk trigger name for clear: %w", err)
 			}
 			if chunkTriggerNamePattern.MatchString(name) {
@@ -2507,7 +2518,6 @@ func (s *Store) ClearAllVectors(ctx context.Context) (ClearVectorsResult, error)
 			}
 		}
 		if err := trigRows.Err(); err != nil {
-			_ = trigRows.Close()
 			return fmt.Errorf("embeddings: iterate chunk triggers for clear: %w", err)
 		}
 		if err := trigRows.Close(); err != nil {
@@ -2530,11 +2540,11 @@ func (s *Store) ClearAllVectors(ctx context.Context) (ClearVectorsResult, error)
 		if err != nil {
 			return fmt.Errorf("embeddings: list vec0 tables for clear: %w", err)
 		}
+		defer tblRows.Close()
 		var vecTables []string
 		for tblRows.Next() {
 			var name string
 			if err := tblRows.Scan(&name); err != nil {
-				_ = tblRows.Close()
 				return fmt.Errorf("embeddings: scan vec0 table name for clear: %w", err)
 			}
 			if vecTableNamePattern.MatchString(name) {
@@ -2542,7 +2552,6 @@ func (s *Store) ClearAllVectors(ctx context.Context) (ClearVectorsResult, error)
 			}
 		}
 		if err := tblRows.Err(); err != nil {
-			_ = tblRows.Close()
 			return fmt.Errorf("embeddings: iterate vec0 tables for clear: %w", err)
 		}
 		if err := tblRows.Close(); err != nil {
@@ -2630,16 +2639,15 @@ func (s *Store) Stats(ctx context.Context) (StoreStats, error) {
 		if err != nil {
 			return fmt.Errorf("embeddings: count chunks by index: %w", err)
 		}
+		defer chunkRows.Close()
 		for chunkRows.Next() {
 			var idxID, cnt int64
 			if err := chunkRows.Scan(&idxID, &cnt); err != nil {
-				_ = chunkRows.Close()
 				return fmt.Errorf("embeddings: scan chunk count: %w", err)
 			}
 			chunkCounts[idxID] = cnt
 		}
 		if err := chunkRows.Err(); err != nil {
-			_ = chunkRows.Close()
 			return fmt.Errorf("embeddings: iterate chunk counts: %w", err)
 		}
 		if err := chunkRows.Close(); err != nil {
@@ -2655,16 +2663,15 @@ func (s *Store) Stats(ctx context.Context) (StoreStats, error) {
 		if err != nil {
 			return fmt.Errorf("embeddings: count item refs by index: %w", err)
 		}
+		defer itemRows.Close()
 		for itemRows.Next() {
 			var idxID, cnt int64
 			if err := itemRows.Scan(&idxID, &cnt); err != nil {
-				_ = itemRows.Close()
 				return fmt.Errorf("embeddings: scan item ref count: %w", err)
 			}
 			itemCounts[idxID] = cnt
 		}
 		if err := itemRows.Err(); err != nil {
-			_ = itemRows.Close()
 			return fmt.Errorf("embeddings: iterate item ref counts: %w", err)
 		}
 		if err := itemRows.Close(); err != nil {

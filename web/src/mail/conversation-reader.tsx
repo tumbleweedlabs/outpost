@@ -15,7 +15,7 @@ import {
   type MailConversationMessage,
   type MailFolder,
 } from './api';
-import { useAddMailToCalendar } from './add-to-calendar';
+import { useAddMailToCalendar } from './use-add-to-calendar';
 const LazyMailAttachments = lazy(() =>
   import('./attachments').then((mod) => ({ default: mod.MailAttachments })),
 );
@@ -34,7 +34,7 @@ import {
 } from './follow-ups-api';
 import { MessageRecipients, SenderAddress } from './message-header';
 import { getDraft } from './compose/drafts';
-import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInlineReplyFor, type ReplySource } from './compose/reply';
+import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInlineReplyFor } from './compose/reply';
 import { reopenDraft, useCompose } from './compose/store';
 import { discardMailDrafts } from './drafts/drafts';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';

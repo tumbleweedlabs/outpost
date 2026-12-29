@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useAutoFocus } from '../lib/use-auto-focus';
 import { toTaskWaitingOnInputs } from './api/links';
 import { linkKey } from './link-picker';
 import {
@@ -74,6 +75,7 @@ export function TaskQuickAdd({
   const effectiveInitialValue = prefill?.title ?? initialValue;
   const localRef = useRef<HTMLInputElement>(null);
   const effectiveRef = inputRef ?? localRef;
+  useAutoFocus(autoFocus, effectiveRef);
   const pendingSelectionRef = useRef<number | null>(null);
   const pendingFocusAfterSubmitRef = useRef(false);
   const submitAbortRef = useRef<AbortController | null>(null);
@@ -362,7 +364,6 @@ export function TaskQuickAdd({
         <input
           ref={effectiveRef}
           type="text"
-          autoFocus={autoFocus}
           value={value}
           disabled={submitting}
           placeholder={placeholder}

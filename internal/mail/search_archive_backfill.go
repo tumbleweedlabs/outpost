@@ -2164,11 +2164,6 @@ func readSyntheticMIMEPart(raw []byte, contentType, encoding string) []byte {
 	return decoded
 }
 
-func parseArchivedFullMessage(raw []byte) (textBody, snippet string) {
-	textBody, snippet, _ = parseArchivedFullMessageWithSchema(raw)
-	return textBody, snippet
-}
-
 func parseArchivedFullMessageWithSchema(raw []byte) (textBody, snippet string, schema PurchaseSchemaSignals) {
 	parsed, _ := ParseMIME(raw)
 	schema = parsed.PurchaseSchema

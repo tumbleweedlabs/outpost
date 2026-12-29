@@ -693,6 +693,9 @@ function StandaloneMarkdownEditor({
     if (editorViewRef) editorViewRef.current = null;
   }, [editorViewRef]);
 
+  const docKeyRef = useRef(docKey);
+  docKeyRef.current = docKey;
+
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -702,7 +705,7 @@ function StandaloneMarkdownEditor({
     );
     if (!isReveal) {
       if (view) destroyStandaloneView();
-      currentKey.current = docKey;
+      currentKey.current = docKeyRef.current;
       const state = buildStandaloneState(initialContentRef.current);
       view = new EditorView({ state, parent: host });
       viewRef.current = view;
@@ -1026,40 +1029,45 @@ function NoteMarkdownEditor({
     });
   }
 
-  function buildState(
-    doc: string,
-    mode: EditorMode,
-    compartment: Compartment,
-    initialSelection?: { anchor: number; head: number },
-  ) {
-    return createMarkdownEditorState({
-      doc,
-      mode,
-      modeCompartment: compartment,
-      initialSelection,
-      resourceExtensions: [
-        attachments.extensions,
-        scopeCompartment.current.of(scopeRef.current),
-        readOnlyCompartment.current.of([
-          EditorState.readOnly.of(readOnlyRef.current),
-          EditorView.editable.of(!readOnlyRef.current),
-        ]),
-        highlightCompartment.current.of(highlightRef.current),
-        EditorView.updateListener.of((update) => {
-          scrollPreserverRef.current?.onEditorUpdate(update);
-          if (!update.docChanged && !update.selectionSet && !update.focusChanged) return;
-          const next = readFormatState(update.state);
-          setFormatState((current) => sameFormatState(current, next) ? current : next);
-        }),
-      ],
-      openTemplate: openTemplateRef.current,
-      onToggleMode: () => onToggleModeRef.current(),
-      onDocChange(nextDoc) {
-        setSource(nextDoc);
-        onChangeRef.current(nextDoc);
-      },
-    });
-  }
+  const docKeyRef = useRef(docKey);
+  docKeyRef.current = docKey;
+
+  const buildState = useCallback(
+    (
+      doc: string,
+      mode: EditorMode,
+      compartment: Compartment,
+      initialSelection?: { anchor: number; head: number },
+    ) =>
+      createMarkdownEditorState({
+        doc,
+        mode,
+        modeCompartment: compartment,
+        initialSelection,
+        resourceExtensions: [
+          attachments.extensions,
+          scopeCompartment.current.of(scopeRef.current),
+          readOnlyCompartment.current.of([
+            EditorState.readOnly.of(readOnlyRef.current),
+            EditorView.editable.of(!readOnlyRef.current),
+          ]),
+          highlightCompartment.current.of(highlightRef.current),
+          EditorView.updateListener.of((update) => {
+            scrollPreserverRef.current?.onEditorUpdate(update);
+            if (!update.docChanged && !update.selectionSet && !update.focusChanged) return;
+            const next = readFormatState(update.state);
+            setFormatState((current) => sameFormatState(current, next) ? current : next);
+          }),
+        ],
+        openTemplate: openTemplateRef.current,
+        onToggleMode: () => onToggleModeRef.current(),
+        onDocChange(nextDoc) {
+          setSource(nextDoc);
+          onChangeRef.current(nextDoc);
+        },
+      }),
+    [attachments.extensions],
+  );
 
   const destroyNoteView = useCallback(() => {
     slotUnmountUnsubRef.current?.();
@@ -1089,7 +1097,7 @@ function NoteMarkdownEditor({
     );
     if (!isReveal) {
       if (view) destroyNoteView();
-      currentKey.current = docKey;
+      currentKey.current = docKeyRef.current;
       modeCompartment = new Compartment();
       modeCompartmentRef.current = modeCompartment;
 
@@ -1148,7 +1156,7 @@ function NoteMarkdownEditor({
       pendingLiveSync.current = null;
       scrollPreserverRef.current?.captureAndDetach();
     };
-  }, [attachments.extensions, destroyNoteView, editorViewRef]);
+  }, [attachments.extensions, buildState, destroyNoteView, editorViewRef]);
 
   useEffect(() => {
     if (viewRef.current && !slotUnmountUnsubRef.current && registerSlotResourceRef.current) {
@@ -1218,7 +1226,7 @@ function NoteMarkdownEditor({
         notePendingLiveSyncRef.current.current = liveContent;
       }
     }
-  }, [docKey, editorOrigin, initialContent, liveContent, liveOrigin]);
+  }, [buildState, docKey, editorOrigin, initialContent, liveContent, liveOrigin]);
 
   useEffect(() => {
     const view = viewRef.current;

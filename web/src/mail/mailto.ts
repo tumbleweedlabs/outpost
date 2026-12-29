@@ -13,12 +13,11 @@ export const MAX_MAILTO_BODY_LENGTH = 32_768;
 
 // Control characters (C0, DEL, C1) plus Unicode line/paragraph separators that
 // could smuggle header breaks or non-printable control bytes.
-const UNSAFE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
-const BIDI_CONTROL_TEST_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+const UNSAFE_CONTROL_RE = /[\p{Cc}\u2028\u2029]/u;
 const BIDI_CONTROL_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
-const BODY_UNSAFE_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu;
+const BODY_UNSAFE_CONTROL_RE = /(?![\t\n])\p{Cc}/gu;
 const SUBJECT_BREAK_RE = /[\r\n\t\u2028\u2029]+/gu;
-const SUBJECT_UNSAFE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/gu;
+const SUBJECT_UNSAFE_CONTROL_RE = /\p{Cc}/gu;
 
 export interface ParsedMailto {
   to: string[];
@@ -91,7 +90,7 @@ function sliceSafe(text: string, maxLength: number): string {
 
 function isValidAddrSpec(addr: string): boolean {
   if (!addr || addr.length > 254) return false;
-  if (UNSAFE_CONTROL_RE.test(addr) || BIDI_CONTROL_TEST_RE.test(addr) || /\s/u.test(addr)) return false;
+  if (UNSAFE_CONTROL_RE.test(addr) || addr.search(BIDI_CONTROL_RE) !== -1 || /\s/u.test(addr)) return false;
   const at = addr.indexOf('@');
   if (at <= 0 || at !== addr.lastIndexOf('@')) return false;
   const local = addr.slice(0, at);
@@ -216,8 +215,7 @@ function sanitizeSubject(decoded: string): string {
 
 function sanitizeBody(decoded: string): string {
   const cleaned = decoded
-    .replace(/\r\n?/gu, '\n')
-    .replace(/[\u2028\u2029]/gu, '\n')
+    .replace(/\r\n?|[\u2028\u2029]/gu, '\n')
     .replace(BODY_UNSAFE_CONTROL_RE, '');
   return sliceSafe(cleaned, MAX_MAILTO_BODY_LENGTH);
 }

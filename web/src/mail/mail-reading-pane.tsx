@@ -4,7 +4,7 @@ import { MenuItem } from '../components/ui/menu';
 import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
 import { AddToTasksMenu, type AddToTasksTarget, type useAddToTasksController } from '../tasks/add-to-tasks';
 import { LinkedTasksList } from '../tasks/linked-tasks';
-import { useAddMailToCalendar } from './add-to-calendar';
+import { useAddMailToCalendar } from './use-add-to-calendar';
 import { useMailConversation } from './api';
 import { MailBackButton } from './back-button';
 import { InlineReply, MessageReplyButtons, ReplyShortcuts, type ReplySource } from './compose/reply';

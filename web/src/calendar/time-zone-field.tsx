@@ -1,5 +1,5 @@
 import { Combobox } from '@base-ui/react/combobox';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { defaultZoneOptions, matchZones, zoneOption } from './time-zones';
 
 const emptyToken = 'floating';
@@ -85,7 +85,7 @@ export function TimeZoneField({
   })();
   const showPopover = usePopoverList && matches.length > 0;
 
-  const positionPopover = () => {
+  const positionPopover = useCallback(() => {
     const input = inputRef.current;
     const popup = popoverRef.current;
     if (!input || !popup) return;
@@ -116,7 +116,7 @@ export function TimeZoneField({
       popup.style.insetBlockStart = `${Math.max(pad, Math.round(rect.bottom + gap))}px`;
       popup.style.insetBlockEnd = 'auto';
     }
-  };
+  }, [showOptionsOnOpen]);
 
   useLayoutEffect(() => {
     if (!usePopoverList) return;
@@ -128,7 +128,7 @@ export function TimeZoneField({
     } else if (popup.matches(':popover-open')) {
       popup.hidePopover();
     }
-  }, [usePopoverList, showPopover, matches.length]);
+  }, [usePopoverList, showPopover, matches.length, positionPopover]);
 
   useEffect(() => {
     if (!showPopover) return undefined;
@@ -155,7 +155,7 @@ export function TimeZoneField({
         window.removeEventListener('pointerdown', onOutsidePointerDown, true);
       }
     };
-  }, [showPopover, showOptionsOnOpen]);
+  }, [showPopover, showOptionsOnOpen, positionPopover]);
 
   useEffect(() => {
     if (disabled) {

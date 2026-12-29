@@ -52,7 +52,7 @@ func runKeys(cli cliContext, args []string) error {
 	return fmt.Errorf("expected %s", strings.Join(names, " or "))
 }
 
-func runKeysResetUnreadable(cli cliContext, args []string) error {
+func runKeysResetUnreadable(cli cliContext, args []string) (retErr error) {
 	flags := flag.NewFlagSet("keys reset-unreadable", flag.ContinueOnError)
 	flags.SetOutput(cli.stderr)
 	configPath := flags.String("config", "", "Path to optional outpost.toml configuration file")
@@ -86,7 +86,11 @@ func runKeysResetUnreadable(cli cliContext, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer func() {
+		if cerr := lock.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
 
 	ring, err := crypto.LoadKeyRingWithAutoGenerate(cfg.MasterKey, cfg.MasterKeyFile, cfg.DataDir, false)
 	switch {
@@ -104,7 +108,11 @@ func runKeysResetUnreadable(cli cliContext, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer store.Close()
+	defer func() {
+		if cerr := store.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
 	if err := store.Migrate(ctx); err != nil {
 		return err
 	}

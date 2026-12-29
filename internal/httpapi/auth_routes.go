@@ -843,6 +843,7 @@ func buildLoginOutput(ctx context.Context, deps Dependencies, svc *auth.Service,
 }
 
 func buildSessionCookie(secure bool, clk clock.Clock, rawToken string, expiresAt time.Time, sharedDevice bool) *http.Cookie {
+	//nolint:gosec // HttpOnly and SameSite=Lax are set; Secure tracks HTTPS context for local HTTP support.
 	c := &http.Cookie{
 		Name:     auth.SessionCookieNameForHTTPS(secure),
 		Value:    rawToken,
@@ -871,6 +872,7 @@ func buildSessionCookie(secure bool, clk clock.Clock, rawToken string, expiresAt
 }
 
 func buildClearCookie(name string, secure bool) *http.Cookie {
+	//nolint:gosec // HttpOnly and SameSite=Lax are set; Secure tracks HTTPS context for local HTTP support.
 	return &http.Cookie{
 		Name:     name,
 		Value:    "",
@@ -1123,7 +1125,7 @@ func mapSettingsError(ctx context.Context, logger *slog.Logger, err error) error
 	case errors.As(err, &prefConflict):
 		p = NewProblem(http.StatusPreconditionFailed, "version_conflict", err.Error()).WithExtension("current_etag", prefConflict.ETag)
 		if prefConflict.UpdatedAt != nil {
-			p.WithExtension("updated_at", prefConflict.UpdatedAt)
+			p = p.WithExtension("updated_at", prefConflict.UpdatedAt)
 		}
 	case errors.As(err, &modelSwitchErr):
 		p = NewProblem(http.StatusConflict, "model_switch_confirmation_required", modelSwitchErr.Error()).
@@ -1151,7 +1153,7 @@ func mapSettingsError(ctx context.Context, logger *slog.Logger, err error) error
 			WithExtension("license_name", licenseErr.LicenseName).
 			WithExtension("license_url", licenseErr.LicenseURL)
 		if licenseErr.ProhibitedUseURL != "" {
-			p.WithExtension("prohibited_use_url", licenseErr.ProhibitedUseURL)
+			p = p.WithExtension("prohibited_use_url", licenseErr.ProhibitedUseURL)
 		}
 	case errors.Is(err, embeddings.ErrUnknownModel):
 		p = NewProblem(http.StatusBadRequest, "unknown_model", err.Error())

@@ -103,7 +103,7 @@ describe('getOptimisticScope', () => {
     expect(onIdle).toHaveBeenCalledTimes(1);
     expect(qc.getQueryData<{ pages: Array<{ items: Item[] }> }>(key)?.pages[0]?.items[0]?.starred).toBe(true);
     expect(puts).toHaveLength(1);
-    expect((puts[0]?.data as { pages: Array<{ items: Item[] }> }).pages[0]?.items[0]?.starred).toBe(true);
+    expect((puts[0]!.data as { pages: Array<{ items: Item[] }> }).pages[0]?.items[0]?.starred).toBe(true);
     expect(scope.activeCount()).toBe(0);
 
     detach();

@@ -41,14 +41,14 @@ function lookupETagBounded(
   if (hot) return Promise.resolve(hot);
   return new Promise<ETagEntry | undefined>((resolve) => {
     let settled = false;
-    const done = (val: ETagEntry | undefined) => {
+    const settle = (val: ETagEntry | undefined) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       resolve(val);
     };
-    const timer = setTimeout(() => done(undefined), Math.max(0, timeoutMs));
-    void store.getETag(requestKey).then(done, () => done(undefined));
+    const timer = setTimeout(() => settle(undefined), Math.max(0, timeoutMs));
+    void store.getETag(requestKey).then(settle, () => settle(undefined));
   });
 }
 

@@ -1,8 +1,9 @@
 import { useMutation } from '@tanstack/react-query';
 import { Clock, FolderPlus, Notebook, NotebookPen, Pin, Trash2 } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
+import { useAutoFocus } from '../lib/use-auto-focus';
 import type { NoteFolder } from './api';
 import { NoteFolderTree, type FolderNavigation } from './navigation';
 
@@ -35,6 +36,8 @@ export function NotesFolderPane({
   tags: ReactNode;
   status: ReactNode;
 }) {
+  const pinnedDescID = useId();
+  const pinnedDescription = pinnedCount === 1 ? '1 pinned note' : pinnedCount > 0 ? `${pinnedCount} pinned notes` : undefined;
   return (
     <div className="notes-folders-pane" data-testid="notes-folders-pane">
       {status}
@@ -68,12 +71,13 @@ export function NotesFolderPane({
                 className="notes-folder-button notes-folder-top"
                 data-testid="notes-nav-pinned"
                 aria-current={pinnedSelected || undefined}
-                aria-description={pinnedCount === 1 ? '1 pinned note' : pinnedCount > 0 ? `${pinnedCount} pinned notes` : undefined}
+                aria-describedby={pinnedDescription ? pinnedDescID : undefined}
                 onClick={onPinned}
               >
                 <Pin size={16} strokeWidth={1.5} aria-hidden="true" /><span>Pinned</span>
                 {pinnedCount > 0 && <span className="notes-count" aria-hidden="true">{pinnedCount}</span>}
               </button>
+              {pinnedDescription && <span id={pinnedDescID} className="sr-only">{pinnedDescription}</span>}
             </div>
           </li>
           <li>
@@ -113,6 +117,7 @@ export function NotesFolderPane({
 function NewFolderRow({ parent, onCreated }: { parent: NoteFolder; onCreated: (folder: NoteFolder) => void }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState('');
+  const inputRef = useAutoFocus<HTMLInputElement>(editing);
   const create = useMutation({
     mutationFn: async (value: string) => requireData(await apiClient.POST('/api/v1/drive/items/folders', {
       body: { name: value, parent_id: parent.id },
@@ -136,7 +141,7 @@ function NewFolderRow({ parent, onCreated }: { parent: NoteFolder; onCreated: (f
       if (name.trim() && !create.isPending) create.mutate(name.trim());
     }}>
       <FolderPlus size={16} strokeWidth={1.5} aria-hidden="true" />
-      <input autoFocus aria-label={`New folder name in ${parent.name}`} value={name} placeholder="Folder name"
+      <input ref={inputRef} aria-label={`New folder name in ${parent.name}`} value={name} placeholder="Folder name"
         maxLength={255} disabled={create.isPending} aria-invalid={create.isError || undefined}
         onChange={(event) => { setName(event.currentTarget.value); if (create.isError) create.reset(); }}
         onBlur={() => { if (!name.trim() && !create.isPending) setEditing(false); }}

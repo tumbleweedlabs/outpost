@@ -27,6 +27,7 @@ import '../../components/ui/dialog.css';
 import '../../components/ui/menu.css';
 import { PHONE_OVERLAY_CLASSES, useOverlayHistory } from '../../lib/overlay-history';
 import { useIsPhone } from '../../lib/phone';
+import { useAutoFocus } from '../../lib/use-auto-focus';
 import type { MailSignature } from '../api';
 import { EMOJI_INSERT_META, FloatingEmojiShortcodeMenu, resolveEmojiPickerFinalFocus, useTipTapEmojiShortcode } from './compose-emoji';
 import type { ComposeInlineImage } from './drafts';
@@ -87,7 +88,7 @@ export function ComposeEditor({
   inlineImages,
   onPickInlineImagePreset,
   labelledBy,
-  autoFocus = false,
+  focusOnMount = false,
   toolbarTrailing,
 }: {
   initialHTML: string;
@@ -103,7 +104,7 @@ export function ComposeEditor({
   onPickInlineImagePreset?: (preset: InlineImageSizePreset) => void;
   labelledBy: string;
   // A reply starts with the cursor in the body, above the quote.
-  autoFocus?: boolean;
+  focusOnMount?: boolean;
   toolbarTrailing?: ReactNode;
 }) {
   const onChangeRef = useRef(onChange);
@@ -112,7 +113,7 @@ export function ComposeEditor({
   const onImagesRef = useRef(onImages);
   const imageBarRef = useRef<InlineImageBarHandle>(null);
   const initialSelectionRef = useRef(initialSelection ?? null);
-  const autoFocusRef = useRef(autoFocus);
+  const autoFocusRef = useRef(focusOnMount);
   const appliedInitialFocusRef = useRef(false);
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -150,7 +151,7 @@ export function ComposeEditor({
     ),
     content: initialHTML,
     immediatelyRender: true,
-    autofocus: autoFocus && !initialSelection ? 'start' : false,
+    autofocus: focusOnMount && !initialSelection ? 'start' : false,
     editorProps: {
       attributes: {
         class: 'compose-editor-content',
@@ -298,6 +299,7 @@ export function Toolbar({
   });
   const [linkOpen, setLinkOpen] = useState(false);
   const [href, setHref] = useState('');
+  const linkInputRef = useAutoFocus<HTMLInputElement>(linkOpen);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const savedSelectionRef = useRef<{ from: number; to: number } | null>(null);
 
@@ -457,25 +459,39 @@ export function Toolbar({
       {linkOpen && (
         // Not a <form>: this toolbar also sits inside the Settings signature
         // form, and a nested form would submit the page.
-        <div
-          className="compose-link-form"
-          role="group"
-          aria-label="Add a link"
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              event.preventDefault();
-              event.stopPropagation();
-              setLinkOpen(false);
-              editor.commands.focus();
-            }
-          }}
-        >
-          <input type="url" aria-label="Link address" placeholder="https://" autoFocus value={href}
+        <div className="compose-link-form" role="group" aria-label="Add a link">
+          <input
+            ref={linkInputRef}
+            type="url"
+            aria-label="Link address"
+            placeholder="https://"
+            value={href}
             onChange={(event) => setHref(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter') { event.preventDefault(); applyLink(); }
-            }} />
-          <button type="button" className="secondary-button" onClick={applyLink}>Add</button>
+              else if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                setLinkOpen(false);
+                editor.commands.focus();
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={applyLink}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                setLinkOpen(false);
+                editor.commands.focus();
+              }
+            }}
+          >
+            Add
+          </button>
         </div>
       )}
     </div>
@@ -634,7 +650,7 @@ export function SignatureMenu({
         {signatures.length === 0 && (
           <p className="compose-signature-empty">No signatures yet. Add one in Settings → Mail.</p>
         )}
-        <div role="menu" aria-labelledby={headingID} className="compose-signature-list" onKeyDown={onMenuKeyDown}>
+        <div role="menu" tabIndex={-1} aria-labelledby={headingID} className="compose-signature-list" onKeyDown={onMenuKeyDown}>
           {signatures.map((sig) => {
             const checked = activeSignatureID === sig.id;
             return (

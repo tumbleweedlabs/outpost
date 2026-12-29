@@ -111,7 +111,7 @@ function splitPipeRow(line: string): ParsedPipeRow | null {
   const hasLeadingPipe = pipes[0] === 0;
   const hasTrailingPipe = pipes[pipes.length - 1] === core.length - 1 && !(pipes.length === 1 && hasLeadingPipe);
 
-  const innerPipes = pipes.filter((pos, idx) => {
+  const innerPipes = pipes.filter((_pos, idx) => {
     if (hasLeadingPipe && idx === 0) return false;
     if (hasTrailingPipe && idx === pipes.length - 1) return false;
     return true;

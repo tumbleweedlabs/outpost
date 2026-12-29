@@ -82,8 +82,8 @@ test.describe('Drive phone upright (390x844)', () => {
     await expect(sharedRow).toBeVisible();
 
     // Preserve table accessibility roles & HTML5 draggable disabled on Phone look.
-    await expect(reportsTable).toHaveAttribute('role', 'table');
-    await expect(summaryRow).toHaveAttribute('role', 'row');
+    await expect(reportsTable).toHaveRole('table');
+    await expect(summaryRow).toHaveRole('row');
     await expect(summaryRow).toHaveAttribute('draggable', 'false');
     await expect(summaryRow.getByRole('cell')).toHaveCount(2);
 

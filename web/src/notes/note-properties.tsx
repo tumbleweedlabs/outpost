@@ -67,7 +67,7 @@ function fieldsFor(source: string): PropertiesModel {
 
 function stringScalar(value: string, style?: Scalar.Type) {
   if (style === Scalar.QUOTE_SINGLE) return "'" + value.replaceAll("'", "''") + "'";
-  if (style !== Scalar.QUOTE_DOUBLE && value && value.trim() === value && !/[#:\[\]{},'"\r\n]/.test(value)) {
+  if (style !== Scalar.QUOTE_DOUBLE && value && value.trim() === value && !/[#:[\]{},'"\r\n]/.test(value)) {
     const parsed = parseDocument(value);
     if (!parsed.errors.length && isScalar(parsed.contents) && parsed.contents.value === value) return value;
   }
@@ -213,7 +213,7 @@ function PropertyForm({ yaml, userID, inNotesTree, hasFrontmatter, incomplete, d
                 autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
                 value={nameDraft} onChange={(event) => setNameDraft(event.currentTarget.value)} />
               <datalist id={`${id}-names`}>
-                {propertyNames.map((name) => <option key={name} value={name} />)}
+                {propertyNames.map((name) => <option key={name} value={name}>{name}</option>)}
               </datalist>
               <label htmlFor={`${id}-value`}>Property value</label>
               <input id={`${id}-value`} name="new-value" type="text" />

@@ -451,7 +451,7 @@ export const TaskListRow = memo(function TaskListRow({
                 () => undefined,
               );
             }
-            onToggleComplete(task);
+            Promise.resolve(onToggleComplete(task)).catch(() => undefined);
           }}
           hitSlop={12}
           accessibilityRole="checkbox"

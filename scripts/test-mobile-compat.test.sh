@@ -1492,6 +1492,7 @@ PY
     dry_web=$(clean_make -f "$mf" -n ci-contract-web)
     assert_contains "$dry_web" "npm --prefix web run check:api"
     assert_contains "$dry_web" "npm --prefix web run typecheck"
+    assert_contains "$dry_web" "npm --prefix web exec -- oxlint --type-aware --deny-warnings web packages drive/tray"
     assert_contains "$dry_web" "npm --prefix web test"
     assert_not_contains "$dry_web" "go build"
 
@@ -1519,6 +1520,7 @@ PY
     assert_contains "$dry_mob_static" "npm --prefix mobile run tokens:check"
     assert_contains "$dry_mob_static" "npm --prefix mobile run check:manifest"
     assert_contains "$dry_mob_static" "npm --prefix mobile run typecheck"
+    assert_contains "$dry_mob_static" "oxlint --type-aware --deny-warnings"
     assert_contains "$dry_mob_static" "npm --prefix mobile run lint"
     assert_not_contains "$dry_mob_static" "npm --prefix mobile test"
 
@@ -1533,6 +1535,26 @@ PY
     assert_contains "$dry_mob_all" "npm --prefix mobile run typecheck"
     assert_contains "$dry_mob_all" "npm --prefix mobile run lint"
     assert_contains "$dry_mob_all" "npm --prefix mobile test"
+
+    local dry_fmt dry_lint pre_pr_body
+    dry_fmt=$(clean_make -f "$mf" -n fmt)
+    assert_contains "$dry_fmt" "gofmt -s -w"
+    assert_contains "$dry_fmt" "npm --prefix web exec -- oxfmt --write web packages drive/tray"
+    assert_contains "$dry_fmt" "npm --prefix mobile exec -- oxfmt --write mobile"
+
+    dry_lint=$(clean_make -f "$mf" -n lint)
+    assert_contains "$dry_lint" "go vet ./..."
+    assert_contains "$dry_lint" "golangci-lint run ./..."
+    assert_contains "$dry_lint" "npm --prefix web exec -- oxlint --type-aware --deny-warnings web packages drive/tray"
+    assert_contains "$dry_lint" "npm --prefix mobile exec -- oxlint --type-aware --deny-warnings mobile"
+    assert_contains "$dry_lint" "npm --prefix mobile run lint"
+    assert_contains "$dry_lint" "scripts/lint-scripts"
+    assert_contains "$dry_lint" "actionlint"
+
+    pre_pr_body=$(cat "$root/scripts/pre-pr")
+    assert_not_contains "$pre_pr_body" "make fmt"
+    assert_not_contains "$pre_pr_body" "gofmt -s -w"
+    assert_not_contains "$pre_pr_body" "oxfmt --write"
 
     # Fail-closed verification targets reject missing/non-executable binaries and missing .vite manifests,
     # and accept a tar-extracted artifact with preserved +x bits and web/build/.vite metadata.

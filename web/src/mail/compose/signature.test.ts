@@ -144,7 +144,7 @@ class FakeElement extends FakeNode {
     return this.querySelectorAll(selector)[0] ?? null;
   }
 
-  private serialize(): string {
+  serialize(): string {
     const tag = this.tagName.toLowerCase();
     const attrText = Array.from(this.attrs.entries())
       .map(([k, v]) => ` ${k}="${v}"`)

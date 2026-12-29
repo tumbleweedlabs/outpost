@@ -303,7 +303,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		defer rc.SetWriteDeadline(time.Time{})
+		defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
 		if len(data) != 0 {
 			if _, err := w.Write(data); err != nil {
 				return err

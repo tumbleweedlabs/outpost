@@ -59,7 +59,7 @@ function addressText(detail: Detail) {
 
 function validAddress(value: string) {
   const address = value.trim();
-  return address.includes('@') && !/[\u0000-\u001f\u007f]/.test(address) ? address : '';
+  return address.includes('@') && !/(?=\p{ASCII})\p{Cc}/u.test(address) ? address : '';
 }
 
 function phoneHref(value: string) {
@@ -108,7 +108,7 @@ function dateText(value: string, prefs?: DateTimePrefsInput) {
 }
 
 function compose(address: string, name: string) {
-  openCompose({ to: [formatRecipient({ name, address })] });
+  void openCompose({ to: [formatRecipient({ name, address })] });
 }
 
 // What a field shows, and what its copy button copies.
@@ -348,7 +348,7 @@ export function RawVCardDialog({ userID, contactID, finalFocus, close }: {
       <div className="contact-vcard-body">
         {source.isPending && <p role="status">Loading vCard…</p>}
         {source.isError && <p role="alert">{source.error.message}</p>}
-        {source.isSuccess && <pre role="region" aria-label="vCard source" tabIndex={0}><code>{source.data.vcard}</code></pre>}
+        {source.isSuccess && <pre role="region" aria-label="vCard source"><code>{source.data.vcard}</code></pre>}
       </div>
     </Dialog>
   );

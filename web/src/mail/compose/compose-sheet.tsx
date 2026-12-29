@@ -17,6 +17,7 @@ import { formatSize } from '../../drive/format-size';
 import { useDateTimePreferences } from '../../lib/date-time';
 import { PHONE_OVERLAY_CLASSES, useOverlayHistory } from '../../lib/overlay-history';
 import { isPhoneViewport, useIsPhone } from '../../lib/phone';
+import { useContainerKeyDown } from '../../lib/use-container-key-down';
 import { useMailAccounts } from '../accounts-query';
 import { useMailSignatures, type MailSignature } from '../api';
 import { formatFollowUpTime } from '../follow-ups-times';
@@ -473,7 +474,8 @@ export function ComposeSheet({
   // User picks another one themselves, so a message never goes out from an
   // address they did not pick.
   const identities = useMailIdentities(userID).data;
-  const signatures = useMailSignatures(userID).data ?? [];
+  const signaturesData = useMailSignatures(userID).data;
+  const signatures = useMemo(() => signaturesData ?? [], [signaturesData]);
   const [preferredSignatureID, setPreferredSignatureID] = useState<string | undefined>(session.seed.replySignatureID);
   const ownName = useOwnName();
   // A paused account (waiting to be reconnected) cannot send either.
@@ -1651,20 +1653,26 @@ export function ComposeSheet({
     return true;
   }
 
-  function onKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+  function handleComposeKeyDown(event: KeyboardEvent<HTMLElement> | globalThis.KeyboardEvent, container: HTMLElement) {
+    const composing = 'nativeEvent' in event ? event.nativeEvent.isComposing : event.isComposing;
+    if (event.defaultPrevented || composing) return;
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       handlePrimarySubmit();
       return;
     }
     if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-      if (handleEscape(event.currentTarget)) {
+      if (handleEscape(container)) {
         event.preventDefault();
         event.stopPropagation();
       }
     }
   }
+  function onKeyDown(event: KeyboardEvent<HTMLElement>) {
+    handleComposeKeyDown(event, event.currentTarget);
+  }
+  const setWindowRef = useContainerKeyDown<HTMLElement>(handleComposeKeyDown, windowRef);
+  const setInlineRef = useContainerKeyDown<HTMLElement>(handleComposeKeyDown, inlineRef);
 
   // upload stores files on the draft, saving it first if it is new. A file
   // becomes a chip, or an image in the body, once the server has it.
@@ -2036,7 +2044,7 @@ export function ComposeSheet({
         label="To"
         values={fields.to}
         onChange={(to) => update({ to })}
-        autoFocus={focusToOnMount.current}
+        focusOnMount={focusToOnMount.current}
         inputRef={toInputRef}
         trailing={(
           <span className="compose-copy-toggles">
@@ -2046,8 +2054,8 @@ export function ComposeSheet({
           </span>
         )}
       />
-      {showCc && <RecipientField userID={userID} label="Cc" values={fields.cc} onChange={(cc) => update({ cc })} autoFocus={fields.cc.length === 0} />}
-      {showBcc && <RecipientField userID={userID} label="Bcc" values={fields.bcc} onChange={(bcc) => update({ bcc })} autoFocus={fields.bcc.length === 0} />}
+      {showCc && <RecipientField userID={userID} label="Cc" values={fields.cc} onChange={(cc) => update({ cc })} focusOnMount={fields.cc.length === 0} />}
+      {showBcc && <RecipientField userID={userID} label="Bcc" values={fields.bcc} onChange={(bcc) => update({ bcc })} focusOnMount={fields.bcc.length === 0} />}
       <div className="compose-field" hidden={!metaShown}>
         <label className="compose-field-label" htmlFor={`${titleID}-subject`}>Subject</label>
         <input ref={subjectInputRef} id={`${titleID}-subject`} className="compose-subject" type="text" value={fields.subject}
@@ -2100,13 +2108,13 @@ export function ComposeSheet({
       )}
       {plain ? (
         <PlainTextBody ref={plainBodyRef} value={fields.bodyText} initialSelection={session.seed.editorSelection} labelledBy={bodyLabelID}
-          autoFocus={focusBodyOnMount}
+          focusOnMount={focusBodyOnMount}
           onChange={(bodyText) => update(latest.current.plainText === null && latest.current.bodyHTML !== ''
             ? { bodyText, bodyHTML: '' }
             : { bodyText })} onSubmit={handlePrimarySubmit} />
       ) : (
         <ComposeEditor key={editorKey} initialHTML={fields.bodyHTML} initialSelection={session.seed.editorSelection} labelledBy={bodyLabelID}
-          autoFocus={focusBodyOnMount}
+          focusOnMount={focusBodyOnMount}
           onChange={(bodyHTML) => update(latest.current.plainText === null && latest.current.bodyText !== ''
             ? { bodyHTML, bodyText: '' }
             : { bodyHTML })} onSubmit={handlePrimarySubmit}
@@ -2270,7 +2278,7 @@ export function ComposeSheet({
 
   if (mode === 'window') {
     return (
-      <main ref={windowRef} className="compose-sheet" data-view="window" data-testid="compose-sheet" data-dropping={drop.over ? '' : undefined} aria-labelledby={titleID} onKeyDown={onKeyDown}>
+      <main ref={setWindowRef} className="compose-sheet" data-view="window" data-testid="compose-sheet" data-dropping={drop.over ? '' : undefined} aria-labelledby={titleID}>
         {header}
         {form}
       </main>
@@ -2278,7 +2286,7 @@ export function ComposeSheet({
   }
   if (mode === 'inline') {
     return (
-      <section ref={inlineRef} className="compose-sheet" data-view="inline" data-testid="compose-sheet" data-dropping={drop.over ? '' : undefined} aria-labelledby={titleID} onKeyDown={onKeyDown}>
+      <section ref={setInlineRef} className="compose-sheet" data-view="inline" data-testid="compose-sheet" data-dropping={drop.over ? '' : undefined} aria-labelledby={titleID}>
         {header}
         {form}
       </section>
@@ -2293,6 +2301,7 @@ export function ComposeSheet({
     <div
       className="compose-resize-handle"
       role="separator"
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- WAI-ARIA 1.2 focusable separator (window splitter) is an interactive widget
       tabIndex={0}
       aria-label={edge === 'top' ? 'Resize composer top edge' : 'Resize composer bottom edge'}
       aria-controls={sheetID}

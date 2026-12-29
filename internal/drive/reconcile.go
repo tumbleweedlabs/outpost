@@ -702,7 +702,7 @@ func hashObservation(ctx context.Context, root *os.Root, found foundItem) (strin
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	before, err := file.Stat()
 	if err != nil {
 		return "", err

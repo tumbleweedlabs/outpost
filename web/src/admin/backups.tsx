@@ -237,7 +237,6 @@ export function AdminBackups({ userID }: { userID: string }) {
         {items.length > 0 && (
           <div
             className="admin-backups-table-wrap"
-            tabIndex={0}
             role="region"
             aria-labelledby="backups-list-title"
           >

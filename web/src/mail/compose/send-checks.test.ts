@@ -76,7 +76,7 @@ class FakeElement extends FakeNode {
     return this.tagName === s.toUpperCase();
   }
 
-  private matchesSelector(selector: string): boolean {
+  matchesSelector(selector: string): boolean {
     return selector.split(',').some((part) => this.matchesSimple(part));
   }
 

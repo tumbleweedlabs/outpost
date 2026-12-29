@@ -361,10 +361,9 @@ func verifyVAPIDHeaderForTest(t *testing.T, authHeader, expectedPubKeyB64, expec
 	if err != nil || len(pubBytes) != 65 || pubBytes[0] != 0x04 {
 		t.Fatalf("invalid VAPID public key: len=%d err=%v", len(pubBytes), err)
 	}
-	pub := &ecdsa.PublicKey{
-		Curve: elliptic.P256(),
-		X:     new(big.Int).SetBytes(pubBytes[1:33]),
-		Y:     new(big.Int).SetBytes(pubBytes[33:65]),
+	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pubBytes)
+	if err != nil {
+		t.Fatalf("parse VAPID public key: %v", err)
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(jwtParts[2])
 	if err != nil || len(sig) != 64 {
@@ -454,7 +453,7 @@ func TestWebPushHTTP(t *testing.T) {
 	}
 
 	// 3. Subscription create, upsert, list, and sign-out session cleanup.
-	okSub, okPriv, okAuth := createTestPushSubscriptionHTTP(t, f.ti, f.aliceCookie, "https://fcm.googleapis.com/fcm/send/alice-ok", "Alice Chrome")
+	okSub, _, _ := createTestPushSubscriptionHTTP(t, f.ti, f.aliceCookie, "https://fcm.googleapis.com/fcm/send/alice-ok", "Alice Chrome")
 	if !okSub.Current || okSub.DeviceLabel != "Alice Chrome" || okSub.EndpointHost != "fcm.googleapis.com" {
 		t.Fatalf("unexpected created subscription: %+v", okSub)
 	}

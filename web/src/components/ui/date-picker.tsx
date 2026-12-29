@@ -346,6 +346,7 @@ export function DatePicker({
     <button
       ref={triggerRef}
       type="button"
+      role="combobox"
       id={id}
       className={'date-picker-trigger' + (triggerClassName ? ' ' + triggerClassName : '')}
       data-testid={testID}
@@ -353,6 +354,9 @@ export function DatePicker({
       data-empty={!selected || undefined}
       data-readonly={readOnly || undefined}
       data-date-picker-id={pickerId}
+      aria-expanded={isOpen}
+      aria-haspopup="dialog"
+      aria-controls={isOpen ? `${pickerId}-popover` : undefined}
       aria-label={computedAriaLabel}
       aria-labelledby={computedLabelledBy}
       aria-describedby={mergedDescribedBy}
@@ -386,6 +390,7 @@ export function DatePicker({
           align={align}
           initialFocus={activeDayRef}
           testID={testID ? `${testID}-popover` : undefined}
+          popupID={`${pickerId}-popover`}
           className="date-picker-popover"
           popupProps={{
             'data-date-picker-popover': 'true',

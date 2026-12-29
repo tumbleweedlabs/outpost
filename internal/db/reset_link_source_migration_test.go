@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
@@ -139,7 +140,7 @@ func TestResetLinkSourceMigrationUpgrade(t *testing.T) {
 		t.Fatalf("replace self reset link: %v", err)
 	}
 
-	if _, err := upgraded.Queries().GetResetLinkByID(ctx, selfReset1ID); err != sql.ErrNoRows {
+	if _, err := upgraded.Queries().GetResetLinkByID(ctx, selfReset1ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("expected replaced self link %s to be gone, got err=%v", selfReset1ID, err)
 	}
 	stillAdmin, err := upgraded.Queries().GetResetLinkByID(ctx, adminPwResetID)

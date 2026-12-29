@@ -1,7 +1,7 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import type { QueryClient } from '@tanstack/react-query';
 import { Calendar, CalendarPlus, Clock, Info, Link2, MapPin, X } from 'lucide-react-native';
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import {

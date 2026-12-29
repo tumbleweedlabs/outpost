@@ -1,7 +1,6 @@
 package wire
 
 import (
-	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -114,18 +113,13 @@ func ParseES256PublicKey(encoded string) (*ecdsa.PublicKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid base64url: %w", err)
 	}
-	// Format 1: 65-byte uncompressed SEC1 point (validated on P-256 via crypto/ecdh).
+	// Format 1: 65-byte uncompressed SEC1 point.
 	if len(raw) == 65 && raw[0] == 0x04 {
-		ecdhKey, err := ecdh.P256().NewPublicKey(raw)
+		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), raw)
 		if err != nil {
 			return nil, fmt.Errorf("invalid P-256 point: %w", err)
 		}
-		b := ecdhKey.Bytes()
-		return &ecdsa.PublicKey{
-			Curve: elliptic.P256(),
-			X:     new(big.Int).SetBytes(b[1:33]),
-			Y:     new(big.Int).SetBytes(b[33:65]),
-		}, nil
+		return pub, nil
 	}
 	// Format 2: PKIX/SPKI DER.
 	parsed, err := x509.ParsePKIXPublicKey(raw)

@@ -6,13 +6,13 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type DragEvent,
   type ReactNode,
   type Ref,
 } from 'react';
 import type { components } from '../api/schema';
 import type { SelectionController, SelectionItemProps } from '../components/selection';
 import { ContactAvatar, contactAvatarLook } from '../components/ui/contact-avatar';
+import type { ContactDragEvent } from './contact-drag';
 import { LetterRail } from './letter-rail';
 import type { ContactIndexSection, WindowAnchor } from './use-contacts-window';
 
@@ -291,7 +291,7 @@ export function ContactList({
   assignmentMode?: boolean;
   canDrag?: boolean;
   draggingIDs?: ReadonlySet<string>;
-  onDragStart?: (event: DragEvent, row: Summary) => void;
+  onDragStart?: (event: ContactDragEvent, row: Summary) => void;
   onDragEnd?: () => void;
   /** Optional wrapper around the virtualized list element (e.g. a shared ContextMenu). */
   wrapList?: (listNode: ReactNode) => ReactNode;
@@ -346,6 +346,7 @@ export function ContactList({
     onRevealScrolled?.(revealTarget.seq);
   }, [revealTarget, listHidden, entries, pageScroll, onRevealScrolled]);
 
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- intentionally runs after each commit to flush one-shot ref-queued focus and edge-jump targets (refs are cleared immediately so state updates cannot loop)
   useLayoutEffect(() => {
     const pendingEdge = pendingEdgeJumpRef.current;
     if (pendingEdge && rows.length > 0) {
@@ -731,7 +732,7 @@ function ContactRow({ row, index, posinset, top, count, current, revealed, disab
   current: boolean; revealed: boolean; disabled: boolean; itemProps: SelectionItemProps;
   assignmentMode: boolean; touchMode: boolean;
   canDrag: boolean; dragging: boolean;
-  onDragStart?: (event: DragEvent, row: Summary) => void;
+  onDragStart?: (event: ContactDragEvent, row: Summary) => void;
   onDragEnd?: () => void;
   onFocus: () => void; onBlur: (relatedTarget: EventTarget | null) => void;
   onKeyboardActivate: () => void;
@@ -742,8 +743,30 @@ function ContactRow({ row, index, posinset, top, count, current, revealed, disab
   const detail = secondLine(row, name);
   const { onClickCapture, ...restItemProps } = itemProps;
   const selected = itemProps['data-selected'] === 'true';
+  const itemRef = useRef<HTMLLIElement | null>(null);
+  const dragHandlersRef = useRef({ row, onDragStart, onDragEnd });
+  useEffect(() => {
+    dragHandlersRef.current = { row, onDragStart, onDragEnd };
+  }, [row, onDragStart, onDragEnd]);
+  useEffect(() => {
+    const el = itemRef.current;
+    if (!el || !canDrag) return;
+    const handleDragStart = (event: globalThis.DragEvent) => {
+      dragHandlersRef.current.onDragStart?.(event, dragHandlersRef.current.row);
+    };
+    const handleDragEnd = () => {
+      dragHandlersRef.current.onDragEnd?.();
+    };
+    el.addEventListener('dragstart', handleDragStart);
+    el.addEventListener('dragend', handleDragEnd);
+    return () => {
+      el.removeEventListener('dragstart', handleDragStart);
+      el.removeEventListener('dragend', handleDragEnd);
+    };
+  }, [canDrag]);
   return (
     <li
+      ref={itemRef}
       aria-posinset={posinset}
       aria-setsize={count}
       style={{ top, height: rowHeight }}
@@ -751,22 +774,7 @@ function ContactRow({ row, index, posinset, top, count, current, revealed, disab
       data-revealed={revealed ? 'true' : undefined}
       data-dragging={dragging ? 'true' : undefined}
       draggable={canDrag}
-      onDragStart={canDrag && onDragStart ? (event) => onDragStart(event, row) : undefined}
-      onDragEnd={onDragEnd}
       {...restItemProps}
-      onClickCapture={(event) => {
-        if (assignmentMode && event.detail > 0 && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
-          event.preventDefault();
-          event.stopPropagation();
-          onKeyboardActivate();
-          return;
-        }
-        onClickCapture(event);
-      }}
-      onFocus={onFocus}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) onBlur(event.relatedTarget);
-      }}
     >
       <button
         data-contact-index={index}
@@ -777,6 +785,19 @@ function ContactRow({ row, index, posinset, top, count, current, revealed, disab
         aria-pressed={touchMode || assignmentMode ? selected : undefined}
         aria-labelledby={'contact-name-' + row.id}
         aria-describedby={detail ? 'contact-detail-' + row.id : undefined}
+        onFocus={onFocus}
+        onBlur={(event) => {
+          if (!itemRef.current?.contains(event.relatedTarget)) onBlur(event.relatedTarget);
+        }}
+        onClickCapture={(event) => {
+          if (assignmentMode && event.detail > 0 && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+            event.preventDefault();
+            event.stopPropagation();
+            onKeyboardActivate();
+            return;
+          }
+          onClickCapture(event);
+        }}
         onKeyDown={(event) => {
           if (event.altKey || event.ctrlKey || event.metaKey) return;
           if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {

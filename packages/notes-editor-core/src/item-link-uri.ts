@@ -18,7 +18,8 @@ export interface ParsedItemLinkURI extends ItemLinkURIParams {
   rawURI: string;
 }
 
-const ASCII_CONTROL_RE = /[\u0000-\u001F\u007F]/;
+const ASCII_CONTROL_RE = /(?=\p{ASCII})\p{Cc}/u;
+const hasAsciiControlChar = (value: string): boolean => ASCII_CONTROL_RE.test(value);
 const WHITESPACE_RE = /\s/;
 const SCHEME_PREFIX_RE = /^outpost-item:\/\//i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -87,26 +88,26 @@ export function parseItemLinkURI(
   raw: string,
   options: { unescapeMarkdown?: boolean } = {},
 ): ParsedItemLinkURI | null {
-  if (!raw || ASCII_CONTROL_RE.test(raw)) return null;
+  if (!raw || hasAsciiControlChar(raw)) return null;
 
   let candidate = raw.trim();
   if (options.unescapeMarkdown && candidate.startsWith('<') && candidate.endsWith('>')) {
     candidate = candidate.slice(1, -1).trim();
   }
-  if (!candidate || candidate.includes('<') || candidate.includes('>') || ASCII_CONTROL_RE.test(candidate)) {
+  if (!candidate || candidate.includes('<') || candidate.includes('>') || hasAsciiControlChar(candidate)) {
     return null;
   }
 
   if (options.unescapeMarkdown) {
     candidate = unescapeMarkdown(candidate);
-    if (!candidate || ASCII_CONTROL_RE.test(candidate)) return null;
+    if (!candidate || hasAsciiControlChar(candidate)) return null;
   }
 
   if (!SCHEME_PREFIX_RE.test(candidate)) return null;
 
   if (options.unescapeMarkdown && candidate.includes('&')) {
     candidate = decodeHtmlEntities(candidate);
-    if (!candidate || ASCII_CONTROL_RE.test(candidate) || !SCHEME_PREFIX_RE.test(candidate)) {
+    if (!candidate || hasAsciiControlChar(candidate) || !SCHEME_PREFIX_RE.test(candidate)) {
       return null;
     }
   }
@@ -130,7 +131,7 @@ export function parseItemLinkURI(
   } catch {
     return null;
   }
-  if (!targetID || targetID.length > 128 || targetID.includes('/') || WHITESPACE_RE.test(targetID) || ASCII_CONTROL_RE.test(targetID)) {
+  if (!targetID || targetID.length > 128 || targetID.includes('/') || WHITESPACE_RE.test(targetID) || hasAsciiControlChar(targetID)) {
     return null;
   }
 
@@ -142,16 +143,16 @@ export function parseItemLinkURI(
     const params = new URLSearchParams(queryPart);
     if (rawKind === 'email') {
       const mid = normalizeMessageID(params.get('mid') ?? '');
-      if (mid && !ASCII_CONTROL_RE.test(mid) && mid.length <= 512) {
+      if (mid && !hasAsciiControlChar(mid) && mid.length <= 512) {
         fallbackKey = mid;
       }
     } else if (rawKind === 'event') {
       const uid = (params.get('uid') ?? '').trim();
-      if (uid && !ASCII_CONTROL_RE.test(uid) && uid.length <= 512) {
+      if (uid && !hasAsciiControlChar(uid) && uid.length <= 512) {
         fallbackKey = uid;
       }
       const occ = (params.get('occ') ?? '').trim();
-      if (occ && !ASCII_CONTROL_RE.test(occ) && occ.length <= 35) {
+      if (occ && !hasAsciiControlChar(occ) && occ.length <= 35) {
         recurrenceID = occ;
       }
       const parsedDate = validateCivilDate(params.get('date') ?? '');

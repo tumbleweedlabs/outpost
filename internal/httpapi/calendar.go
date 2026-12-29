@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -174,23 +175,16 @@ func calendarETag(id string, version int64) string {
 	return agenda.CollectionETag(id, version)
 }
 
-func calendarMatch(match, current string) error {
-	return agenda.CheckETag(match, current)
-}
-
 func calendarError(ctx context.Context, deps Dependencies, err error) error {
 	if err == nil {
 		return nil
 	}
 	err = agenda.MapError(err)
-	if _, ok := err.(*Problem); ok {
-		return err
+	var prob *Problem
+	if errors.As(err, &prob) {
+		return prob
 	}
 	return mapAuthError(ctx, deps.Logger, err)
-}
-
-func calendarFieldsError(err error) error {
-	return agenda.FieldsError(err)
 }
 
 func calendarService(ctx context.Context, deps Dependencies) (*agenda.Service, *authctx.Principal, error) {
@@ -204,15 +198,6 @@ func calendarService(ctx context.Context, deps Dependencies) (*agenda.Service, *
 		}
 	}
 	return nil, nil, NewProblem(503, "service_unavailable", "Calendar storage unavailable.")
-}
-
-func requireCalendarService(deps Dependencies) (*agenda.Service, error) {
-	if deps.Calendar != nil {
-		if svc := deps.Calendar(); svc != nil {
-			return svc, nil
-		}
-	}
-	return nil, NewProblem(503, "service_unavailable", "Calendar storage unavailable.")
 }
 
 func calendarOperation(name, method, path, summary string) huma.Operation {

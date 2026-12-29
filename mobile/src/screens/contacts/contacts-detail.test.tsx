@@ -1,7 +1,6 @@
 import { APIError, createOutpostClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
-import React from 'react';
 import { Alert, Dimensions } from 'react-native';
 import * as GestureHandler from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -2982,7 +2981,7 @@ describe('ContactsScreen detail CRUD, delete confirmations, Undo toast, Trash, a
     ['flat', 'dark'],
   ])(
     'renders tablet detail pane and editor sheet with %s Surface style in %s mode',
-    async (surface, mode) => {
+    async (_surface, mode) => {
       const metrics = mockViewport(1024, 768);
       const server = createFullContactsScreenServer();
       const queryClient = new QueryClient({

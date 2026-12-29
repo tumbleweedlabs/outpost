@@ -13,6 +13,7 @@
     "prebuild": "expo prebuild",
     "typecheck": "tsc --noEmit",
     "lint": "eslint --max-warnings 0 --concurrency auto .",
+    "lint:oxlint": "oxlint --type-aware --deny-warnings .",
     "pretest": "npm run check:manifest",
     "test": "jest",
     "test:integration": "node --import ./scripts/node-resolve-mobile.mjs --import tsx --test tests/integration/*.test.ts",
@@ -102,16 +103,19 @@
   },
   "devDependencies": {
     "@expo/config-plugins": "~58.0.14",
+    "@outpost/mobile-eslint-compat": "file:./compat/eslint-config-expo",
     "@testing-library/react-native": "^14.1.1",
     "@types/jest": "30.0.0",
     "@types/node": "26.6.11",
     "@types/react": "~19.3.0",
     "eslint": "^9.39.0",
-    "eslint-config-expo": "~58.0.4",
     "jest": "~30.5.2",
     "jest-expo": "~58.0.17",
+    "oxfmt": "0.85.0",
+    "oxlint": "1.100.0",
+    "oxlint-tsgolint": "7.1.2000",
     "tsx": "^4.23.16",
-    "typescript": "~6.0.3"
+    "typescript": "7.1.2"
   },
   "overrides": {
     "css-select": "^7.0.0",

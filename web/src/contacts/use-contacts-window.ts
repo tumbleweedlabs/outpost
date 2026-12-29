@@ -33,6 +33,7 @@ export interface UseContactsWindowOptions {
 
 const emptySections: ContactIndexSection[] = [];
 const emptyRows: ContactSummary[] = [];
+const defaultWindowAnchor: WindowAnchor = { offset: 0 };
 
 export function contactsIndexQueryKey(userID: string, bookID: string, sort: ContactSort, groupID: string) {
   return [...contactsQueryRoot(userID), 'list', bookID, 'index', sort, groupID] as const;
@@ -172,7 +173,7 @@ export function useContactsWindow({
   const [isLoadingTop, setIsLoadingTop] = useState(false);
 
   const inScope = anchorState.scopeKey === scopeKey;
-  const anchor = inScope ? anchorState.anchor : { offset: 0 };
+  const anchor = inScope ? anchorState.anchor : defaultWindowAnchor;
   const beforeEnabled = inScope ? anchorState.beforeEnabled : false;
   const settledIndexAt = inScope ? anchorState.settledIndexAt : undefined;
   const anchorCursorKey = anchor.offset > 0 && anchor.cursor ? anchor.cursor : '';

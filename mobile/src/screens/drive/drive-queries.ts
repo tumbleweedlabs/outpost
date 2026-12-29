@@ -256,6 +256,18 @@ function enqueueDriveCacheWrite(
 function scheduleOrAwaitDriveCacheWrite(
   cacheStore: CacheStore,
   laneKey: string,
+  background: true,
+  task: () => Promise<void>,
+): void;
+function scheduleOrAwaitDriveCacheWrite(
+  cacheStore: CacheStore,
+  laneKey: string,
+  background: boolean | undefined,
+  task: () => Promise<void>,
+): Promise<void> | void;
+function scheduleOrAwaitDriveCacheWrite(
+  cacheStore: CacheStore,
+  laneKey: string,
   background: boolean | undefined,
   task: () => Promise<void>,
 ): Promise<void> | void {
@@ -848,7 +860,7 @@ export async function readCachedDriveTaggedItemsFromDb(
   const seen = new Set<string>();
   const matched: DriveItem[] = [];
 
-  const isAsciiTag = /^[\x00-\x7f]+$/.test(normalizedTag);
+  const isAsciiTag = isAsciiString(normalizedTag);
   const bulkWhereClauses: string[] = [];
   const bulkParams: string[] = [];
   if (!options.showHidden) {
@@ -957,6 +969,18 @@ export async function readCachedDriveTaggedItemsFromDb(
     next_cursor: hasMore ? `${CACHE_DRIVE_CURSOR_PREFIX}${offset + limit}` : null,
     hasCachedData: pageItems.length > 0 || hasCompleteTree,
   };
+}
+
+function isAsciiString(value: string): boolean {
+  if (value.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) > 0x7f) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function upsertDriveItemsToBulkCache(

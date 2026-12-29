@@ -290,7 +290,7 @@ func readStoredSettings(ctx context.Context, dbPath string) (storedState, error)
 		if err != nil {
 			return storedState{}, fmt.Errorf("read database %s: %w", dbPath, err)
 		}
-		defer os.RemoveAll(dir)
+		defer func() { _ = os.RemoveAll(dir) }()
 		copyPath := filepath.Join(dir, "outpost.db")
 		if err := copyFile(dbPath, copyPath); err != nil {
 			return storedState{}, fmt.Errorf("read database %s: %w", dbPath, err)
@@ -321,7 +321,7 @@ func queryStoredSettings(ctx context.Context, path, name string, hasWAL bool) (s
 	if err != nil {
 		return storedState{}, fmt.Errorf("read database %s: %w", dbPath, err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	conn.SetMaxOpenConns(1)
 
 	var state storedState
@@ -352,13 +352,13 @@ func copyFile(from, to string) error {
 	if err != nil {
 		return err
 	}
-	defer src.Close()
+	defer func() { _ = src.Close() }()
 	dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(dst, src); err != nil {
-		dst.Close()
+		_ = dst.Close()
 		return err
 	}
 	return dst.Close()

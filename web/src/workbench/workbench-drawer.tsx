@@ -29,6 +29,7 @@ import {
 import { Tip } from '../components/ui/icon-button';
 import { splitKeyAction } from '../components/ui/split-pane-math';
 import { INNER_OVERLAY_SELECTOR } from '../lib/overlay-selectors';
+import { useContainerKeyDown } from '../lib/use-container-key-down';
 import { ShellShortcuts } from '../shell/shortcut-actions';
 import { shortcutBinding } from '../shortcuts/registry';
 import { AddToTaskPickerHost } from '../tasks/add-to-task-picker-dialog';
@@ -368,12 +369,12 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   }, [closeWorkbench, isDocked, showDrawer]);
 
   const handleDrawerKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLElement>) => {
+    (event: KeyboardEvent) => {
       const action = workbenchEscapeAction(
         {
           key: event.key,
           defaultPrevented: event.defaultPrevented,
-          isComposing: event.nativeEvent.isComposing,
+          isComposing: event.isComposing,
           altKey: event.altKey,
           ctrlKey: event.ctrlKey,
           metaKey: event.metaKey,
@@ -477,11 +478,13 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
     '--workbench-width': `${effectiveWidth}px`,
   } as CSSProperties;
 
+  const setDrawerRef = useContainerKeyDown<HTMLElement>(handleDrawerKeyDown, drawerRef);
+
   return (
     <>
       {showDrawer && (
         <aside
-          ref={drawerRef}
+          ref={setDrawerRef}
           id={WORKBENCH_DRAWER_ID}
           className="workbench-drawer"
           data-workbench="true"
@@ -491,11 +494,11 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
           aria-labelledby={headingId}
           tabIndex={-1}
           style={style}
-          onKeyDown={handleDrawerKeyDown}
         >
           <div
             className="workbench-resize-handle"
             role="separator"
+            // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- WAI-ARIA 1.2 focusable separator (window splitter) is an interactive widget
             tabIndex={0}
             aria-label="Resize Workbench"
             aria-controls={WORKBENCH_DRAWER_ID}
@@ -575,6 +578,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
               <div
                 className="workbench-tabs"
                 role="tablist"
+                tabIndex={-1}
                 aria-label="Workbench panels"
                 data-testid="workbench-tabs"
                 onKeyDown={handleTabListKeyDown}

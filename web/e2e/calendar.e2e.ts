@@ -1235,7 +1235,7 @@ test('finds an event from Workspace search and keeps the results open beside the
   const selected = page.getByRole('region', { name: 'Timed events' }).locator('.calendar-event[data-selected]');
   await expect(selected).toHaveCount(1);
   await expect(selected).toContainText('Team standup');
-  await expect(selected).toHaveAttribute('aria-description', /Wednesday|Jan 6|6 Jan/);
+  await expect(selected).toHaveAccessibleDescription(/Wednesday|Jan 6|6 Jan/);
   await expect(results).toBeVisible();
   await expect(wednesday).toHaveAttribute('aria-current', 'true');
   await expect(wednesday).toBeFocused();
@@ -1258,7 +1258,7 @@ test('finds an event from Workspace search and keeps the results open beside the
   await page.keyboard.press('Enter');
   await expect(thursday).toHaveAttribute('aria-current', 'true');
   await expect(selected).toHaveCount(1);
-  await expect(selected).toHaveAttribute('aria-description', /Thursday|Jan 7|7 Jan/);
+  await expect(selected).toHaveAccessibleDescription(/Thursday|Jan 7|7 Jan/);
 
   // Escape closes the results and keeps the week.
   await page.keyboard.press('Escape');
@@ -1460,7 +1460,7 @@ test.describe('on a phone', () => {
     await expect(page.locator('.calendar-month-grid .calendar-event')).toHaveCount(0);
     const wednesday = page.getByRole('group', { name: 'Wednesday, January 6, 2027' });
     await expect(wednesday.locator('.calendar-month-mark')).toHaveCount(2);
-    await expect(page.getByRole('button', { name: 'Wednesday, January 6, 2027' })).toHaveAttribute('aria-description', '2 events');
+    await expect(page.getByRole('button', { name: 'Wednesday, January 6, 2027' })).toHaveAccessibleDescription('2 events');
     // A filled circle marks today, as on the Day and 3-day headings; a ring marks the picked day.
     const todayButton = page.getByRole('button', { name: 'Tuesday, January 5, 2027' });
     await expect(todayButton).toHaveAttribute('aria-current', 'date');

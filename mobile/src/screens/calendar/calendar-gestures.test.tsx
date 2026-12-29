@@ -1692,7 +1692,7 @@ describe('Slice 3: Guest-email confirmation, offline attendee hold (#1113), and 
     });
     expect(screen.queryByTestId('calendar-gesture-guest-confirm-modal')).toBeNull();
     const [queued] = await queueHarness.durable.listPendingChanges();
-    expect((queued?.payload as Record<string, unknown>).hasExternalAttendees).toBe(false);
+    expect((queued?.payload as Record<string, unknown> | undefined)?.hasExternalAttendees).toBe(false);
 
     // Tapping Undo cancels the queued offline drag patch by mutation ID cleanly (0 pending items)
     await fireEvent.press(await screen.findByTestId('toast-action'));
@@ -1761,7 +1761,7 @@ describe('Slice 3: Guest-email confirmation, offline attendee hold (#1113), and 
       expect(pending).toHaveLength(1);
     });
     const [queued] = await queueHarness.durable.listPendingChanges();
-    expect((queued?.payload as Record<string, unknown>).hasExternalAttendees).toBe(true);
+    expect((queued?.payload as Record<string, unknown> | undefined)?.hasExternalAttendees).toBe(true);
   });
 
   it('shows "This event / All events" prompt online for repeating events (shifting master date on All events, locking fixed-weekday cross-day moves) and refuses offline recurring drags', async () => {
@@ -2011,7 +2011,7 @@ describe('Slice 3: Guest-email confirmation, offline attendee hold (#1113), and 
       expect(await queueHarness!.durable.listPendingChanges()).toHaveLength(1);
     });
     const [firstRec] = await queueHarness.durable.listPendingChanges();
-    expect((firstRec?.payload as Record<string, unknown>).notifyAttendees).toBe(false);
+    expect((firstRec?.payload as Record<string, unknown> | undefined)?.notifyAttendees).toBe(false);
 
     // 2) Event organized by Maya -> prompts offline and passes cached `sendInvitationsFrom: 'sid_maya'`!
     await firePan2D('calendar-grid-event-drag-evt_off_org', {

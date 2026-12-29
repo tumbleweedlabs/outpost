@@ -34,7 +34,7 @@ export function SwitchRow({ label, description, note, checked, disabled = false,
       <SettingName htmlFor={id} className="switch-row-label" saved={saved}>{label}</SettingName>
       {description && <p id={id + '-description'} className="switch-row-description">{description}</p>}
       {note && <p id={id + '-note'} className="switch-row-note">{note}</p>}
-      <input id={id} className="ui-switch" type="checkbox" role="switch" checked={checked}
+      <input id={id} className="ui-switch" type="checkbox" role="switch" aria-checked={checked} checked={checked}
         disabled={disabled} aria-busy={busy || undefined} aria-describedby={described}
         onChange={(event) => { if (!busy) onChange(event.currentTarget.checked); }} />
     </div>

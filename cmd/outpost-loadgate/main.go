@@ -27,13 +27,17 @@ import (
 )
 
 func main() {
+	os.Exit(mainExit())
+}
+
+func mainExit() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	code, err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "outpost-loadgate:", err)
 	}
-	os.Exit(code)
+	return code
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error) {

@@ -256,7 +256,7 @@ export function MailRuleDialog({
   const [validationError, setValidationError] = useState<Error | null>(null);
 
   const accounts = accountsQuery.data ?? [];
-  const allFolders = foldersQuery.data ?? [];
+  const allFolders = useMemo(() => foldersQuery.data ?? [], [foldersQuery.data]);
 
   const accountIsMissing =
     mailAccountID !== '' &&

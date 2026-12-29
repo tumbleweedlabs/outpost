@@ -137,16 +137,24 @@ function PublicFolderListing({
   });
 
   const filenameFilter = filenameKey(filter.trim());
-  const loadedItems = listing.data?.pages.flatMap((page) => page.items ?? []) ?? [];
-  const items = filenameFilter
-    ? loadedItems.filter((item) => filenameKey(item.name).includes(filenameFilter))
-    : loadedItems;
+  const loadedItems = useMemo(
+    () => listing.data?.pages.flatMap((page) => page.items ?? []) ?? [],
+    [listing.data?.pages],
+  );
+  const items = useMemo(
+    () =>
+      filenameFilter
+        ? loadedItems.filter((item) => filenameKey(item.name).includes(filenameFilter))
+        : loadedItems,
+    [filenameFilter, loadedItems],
+  );
   const name = relative.split('/').at(-1) || share.name;
   const isAuthError = listing.isFetchNextPageError && listing.error instanceof APIError && listing.error.status === 401;
+  const { fetchNextPage: fetchNextListingPage } = listing;
   const fetchNextPage = useCallback(() => {
     if (isAuthError) return refresh();
-    return listing.fetchNextPage();
-  }, [isAuthError, listing.fetchNextPage, refresh]);
+    return fetchNextListingPage();
+  }, [fetchNextListingPage, isAuthError, refresh]);
   const listEndState = {
     hasNextPage: listing.hasNextPage,
     isFetching: listing.isFetching,
@@ -276,7 +284,7 @@ function PublicFolderListing({
             }} />
           )}
           {items.length > 0 && (
-            <ul className="public-share-entries" role="list" aria-label="Shared folder contents">
+            <ul className="public-share-entries" aria-label="Shared folder contents">
               {items.map((item) => (
                 <li key={item.path}>
                   <a

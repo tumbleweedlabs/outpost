@@ -216,7 +216,7 @@ export function DraftsView({
   const dateTimePrefs = useDateTimePreferences(userID);
   const query = useDraftsView(userID, accountID);
   const discard = useDiscardMailDrafts(userID);
-  const pages = query.data?.pages ?? [];
+  const pages = useMemo(() => query.data?.pages ?? [], [query.data?.pages]);
   const items = useMemo(() => pages.flatMap((page) => page.items ?? []), [pages]);
   const itemsByID = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
   const total = pages[0]?.total_count;
@@ -604,7 +604,7 @@ export function DraftsView({
           </div>
         ) : (
           <SwipeableListProvider>
-            <ul className="drafts-list" role="list" data-selecting={selecting ? '' : undefined}>
+            <ul className="drafts-list" data-selecting={selecting ? '' : undefined}>
               {items.map((item) => (
                 <DraftRow
                   key={item.id}

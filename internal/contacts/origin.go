@@ -26,7 +26,7 @@ func mcpForbidden(reason string) error {
 type OriginKind uint8
 
 const (
-	originInvalid OriginKind = iota
+	_ OriginKind = iota
 
 	// OriginKindUser is a User's direct create, edit, move, copy, merge, or
 	// delete through the Contacts API. It enforces writable Address Books,

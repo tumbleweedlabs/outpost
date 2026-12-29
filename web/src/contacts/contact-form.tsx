@@ -1,11 +1,13 @@
 import { Check, Plus, X } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react';
 import { newIdempotencyKey } from '../api/idempotency';
 import type { components } from '../api/schema';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import { Sheet } from '../components/ui/sheet';
 import { useIsPhone } from '../lib/phone';
+import { useAutoFocus } from '../lib/use-auto-focus';
+import { useContainerKeyDown } from '../lib/use-container-key-down';
 import { PillarBar } from '../shell/pillar-frame';
 import { addressFields, detailName } from './contact-card';
 import {
@@ -171,11 +173,12 @@ export function ContactForm({ card, etag, pending, saveDisabled = false, changed
     setRows((all) => [...all, { ...row, label: nextLabelForKind(kind, all) }]);
     setFocusKey(key);
   }
-  function saveShortcut(event: KeyboardEvent<HTMLFormElement>) {
+  function saveShortcut(event: KeyboardEvent, form: HTMLFormElement) {
     if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
     event.preventDefault();
-    event.currentTarget.requestSubmit();
+    form.requestSubmit();
   }
+  const setFormRef = useContainerKeyDown<HTMLFormElement>(saveShortcut, formRef);
   const live = rows.filter((row) => !row.removed);
   const rest = live.filter((row) => !(contactGrowingKinds as readonly string[]).includes(row.kind));
   const name = [names.first_name, names.last_name].filter(Boolean).join(' ') || names.organization;
@@ -260,7 +263,7 @@ export function ContactForm({ card, etag, pending, saveDisabled = false, changed
               inputRef={field === 'first_name' ? firstNameRef : undefined}
               invalid={field === 'first_name' && validationError?.field === 'first_name'}
               describedBy={field === 'first_name' && validationError?.field === 'first_name' ? errorID : undefined}
-              autoFocus={!card && field === 'first_name'}
+              focusOnMount={!card && field === 'first_name'}
               onChange={(value) => { markEdited(); setNames((all) => ({ ...all, [field]: value })); }} />
           ))}
           <details className="contact-edit-more" open={moreOpen}>
@@ -321,7 +324,7 @@ export function ContactForm({ card, etag, pending, saveDisabled = false, changed
         trailing={phone ? undefined : saveButton}
         primaryAction={phone ? saveButton : undefined}
       >
-        <form ref={formRef} id={formID} className="contact-edit" aria-label={title} noValidate onSubmit={submit} onKeyDown={saveShortcut}>
+        <form ref={setFormRef} id={formID} className="contact-edit" aria-label={title} noValidate onSubmit={submit}>
           {staleNotice}
           {errorBanner}
           {fields}
@@ -331,7 +334,7 @@ export function ContactForm({ card, etag, pending, saveDisabled = false, changed
     );
   }
   return (
-    <form ref={formRef} id={formID} className="contact-edit-pane" aria-label={title} noValidate onSubmit={submit} onKeyDown={saveShortcut}>
+    <form ref={setFormRef} id={formID} className="contact-edit-pane" aria-label={title} noValidate onSubmit={submit}>
       <PillarBar className="contacts-detail-bar contact-edit-head" replaced={barReplaced}>
         {cancelButton}
         <h2 className="contact-edit-title">{title}</h2>
@@ -354,16 +357,27 @@ export function ContactForm({ card, etag, pending, saveDisabled = false, changed
   }
 }
 
-function NameInput({ field, label, complete, value, autoFocus, inputRef, invalid, describedBy, onChange }: {
-  field: NameField; label: string; complete: string; value: string; autoFocus?: boolean;
+function NameInput({ field, label, complete, value, focusOnMount = false, inputRef, invalid, describedBy, onChange }: {
+  field: NameField; label: string; complete: string; value: string; focusOnMount?: boolean;
   inputRef?: Ref<HTMLInputElement>; invalid?: boolean; describedBy?: string; onChange: (value: string) => void;
 }) {
+  const localRef = useAutoFocus<HTMLInputElement>(focusOnMount);
+  const forwarded = useRef(inputRef);
+  useEffect(() => {
+    forwarded.current = inputRef;
+  }, [inputRef]);
+  const setRef = (node: HTMLInputElement | null) => {
+    localRef.current = node;
+    const target = forwarded.current;
+    if (typeof target === 'function') target(node);
+    else if (target) target.current = node;
+  };
   return (
     <div className="contact-edit-field">
       <label htmlFor={'contact-' + field}>{label}</label>
-      <input ref={inputRef} id={'contact-' + field} name={field} autoComplete={complete} value={value} maxLength={512}
+      <input ref={setRef} id={'contact-' + field} name={field} autoComplete={complete} value={value} maxLength={512}
         aria-invalid={invalid || undefined} aria-describedby={describedBy}
-        autoFocus={autoFocus} onChange={(event) => onChange(event.target.value)} />
+        onChange={(event) => onChange(event.target.value)} />
     </div>
   );
 }
@@ -375,17 +389,20 @@ function DetailRow({ row, focus, invalid, describedBy, update, remove }: {
   const choices = contactLabelChoices[row.kind];
   const listID = choices ? 'contact-labels-' + row.kind : undefined;
   const id = 'contact-value-' + row.key;
+  const streetRef = useAutoFocus<HTMLTextAreaElement>(focus && row.kind === 'ADR');
+  const noteRef = useAutoFocus<HTMLTextAreaElement>(focus && row.kind === 'NOTE');
+  const valueRef = useAutoFocus<HTMLInputElement>(focus && row.kind !== 'ADR' && row.kind !== 'NOTE');
   return (
     <div className="contact-edit-row" data-kind={row.kind}>
       <label className="contact-edit-row-name" htmlFor={id}>{name}</label>
       <input className="contact-edit-label" aria-label={name + ' label'} placeholder="Label" value={row.label} maxLength={128}
         list={listID} onChange={(event) => update(row.key, { label: event.target.value })} />
-      {listID && <datalist id={listID}>{choices!.map((choice) => <option key={choice} value={choice} />)}</datalist>}
+      {listID && <datalist id={listID}>{choices!.map((choice) => <option key={choice} value={choice}>{choice}</option>)}</datalist>}
       {row.kind === 'ADR' ? (
         <div className="contact-edit-address" id={id} role="group" aria-label={name}>
           {addressFields.map(([field, label]) => (
-            <textarea key={field} aria-label={label} placeholder={label} value={row.address?.[field] ?? ''}
-              rows={field === 'street' ? 2 : 1} maxLength={4000} data-field={field} autoFocus={focus && field === 'street'}
+            <textarea key={field} ref={field === 'street' ? streetRef : undefined} aria-label={label} placeholder={label} value={row.address?.[field] ?? ''}
+              rows={field === 'street' ? 2 : 1} maxLength={4000} data-field={field}
               onChange={(event) => {
                 const address: Address = { ...row.address, [field]: event.target.value };
                 update(row.key, { address });
@@ -393,12 +410,12 @@ function DetailRow({ row, focus, invalid, describedBy, update, remove }: {
           ))}
         </div>
       ) : row.kind === 'NOTE' ? (
-        <textarea id={id} value={row.value} maxLength={4000} rows={3} autoFocus={focus}
+        <textarea ref={noteRef} id={id} value={row.value} maxLength={4000} rows={3}
           aria-invalid={invalid || undefined} aria-describedby={describedBy}
           onChange={(event) => update(row.key, { value: event.target.value })} />
       ) : (
-        <input id={id} type={inputTypes[row.kind] ?? 'text'} autoComplete={autocomplete[row.kind] ?? 'off'} value={row.value}
-          maxLength={4000} autoFocus={focus}
+        <input ref={valueRef} id={id} type={inputTypes[row.kind] ?? 'text'} autoComplete={autocomplete[row.kind] ?? 'off'} value={row.value}
+          maxLength={4000}
           aria-invalid={invalid || undefined} aria-describedby={describedBy}
           placeholder={row.kind === 'BDAY' || row.kind === 'ANNIVERSARY' ? 'YYYY-MM-DD' : (contactGrowingKinds as readonly string[]).includes(row.kind) ? name : undefined}
           onChange={(event) => update(row.key, { value: event.target.value })} />

@@ -50,7 +50,7 @@ test('rapid Delete across 10 slow-loading messages lands all 10 in Trash in FIFO
   const list = listPane.locator('.mail-message-list');
   const rows = listPane.locator('.mail-message-row');
   const openRow = listPane.locator('.mail-message-row[aria-current="true"]');
-  await expect(list).toHaveAttribute('aria-rowcount', '12');
+  await expect(list).toHaveAttribute('data-row-count', '12');
   await expect(rows.first()).toContainText('Rapid message 01');
 
   // Capture the ordered message IDs from the server (the list is virtualized so

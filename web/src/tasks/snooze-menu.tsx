@@ -9,9 +9,9 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type KeyboardEvent,
 } from 'react';
 import { addDays, addMonths } from '../lib/civil-date';
+import { useContainerKeyDown } from '../lib/use-container-key-down';
 import { MenuItem, MenuSeparator } from '../components/ui/menu';
 import { MiniMonth } from '../components/ui/mini-month';
 import { useOverlayPortalTopLayer } from '../components/ui/overlay-top-layer';
@@ -394,7 +394,7 @@ export function TaskSnoozeDialog({
     firstEnabled?.focus();
   }, [mode]);
 
-  const handlePresetListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+  const handlePresetListKeyDown = (event: KeyboardEvent) => {
     const buttons = Array.from(
       listRef.current?.querySelectorAll<HTMLButtonElement>('[data-snooze-option]:not(:disabled)') ?? [],
     );
@@ -410,6 +410,7 @@ export function TaskSnoozeDialog({
       buttons[next]?.focus();
     }
   };
+  const setPresetListRef = useContainerKeyDown<HTMLDivElement>(handlePresetListKeyDown, listRef);
 
   const submitCustom = () => {
     if (!pickedDate || !timeValidRef.current) return;
@@ -453,9 +454,8 @@ export function TaskSnoozeDialog({
 
         {mode === 'presets' ? (
           <div
-            ref={listRef}
+            ref={setPresetListRef}
             className="task-snooze-presets"
-            onKeyDown={handlePresetListKeyDown}
           >
             {presets.map((preset) => (
               <button

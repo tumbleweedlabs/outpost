@@ -195,7 +195,7 @@ export function TaskTagEditor({
             }}
           />
           {popupVisible && (
-            <ul
+            <div
               id={listboxID}
               role="listbox"
               aria-label="Tag suggestions"
@@ -205,10 +205,11 @@ export function TaskTagEditor({
               {options.map((option, idx) => {
                 const selected = idx === Math.min(activeIndex, options.length - 1);
                 return (
-                  <li
+                  <div
                     key={option.key}
                     id={`${listboxID}-${option.key}`}
                     role="option"
+                    tabIndex={-1}
                     aria-selected={selected}
                     className="tasks-tag-suggest-option"
                     data-active={selected || undefined}
@@ -233,10 +234,10 @@ export function TaskTagEditor({
                         )}
                       </>
                     )}
-                  </li>
+                  </div>
                 );
               })}
-            </ul>
+            </div>
           )}
         </div>
       ) : (
@@ -427,7 +428,7 @@ export function TaskTagActionDialog({
             }}
           />
           {popupVisible && (
-            <ul
+            <div
               id={listboxID}
               role="listbox"
               aria-label="Tag suggestions"
@@ -437,10 +438,11 @@ export function TaskTagActionDialog({
               {options.map((option, idx) => {
                 const selected = idx === Math.min(activeIndex, options.length - 1);
                 return (
-                  <li
+                  <div
                     key={option.key}
                     id={`${listboxID}-${option.key}`}
                     role="option"
+                    tabIndex={-1}
                     aria-selected={selected}
                     className="tasks-tag-suggest-option"
                     data-active={selected || undefined}
@@ -465,10 +467,10 @@ export function TaskTagActionDialog({
                         )}
                       </>
                     )}
-                  </li>
+                  </div>
                 );
               })}
-            </ul>
+            </div>
           )}
         </div>
 

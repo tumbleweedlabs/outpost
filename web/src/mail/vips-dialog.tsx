@@ -215,7 +215,7 @@ export function ManageVIPsDialog({
             />
 
             {suggestions.length > 0 && (
-              <ul
+              <div
                 id={listID}
                 role="listbox"
                 aria-label="VIP suggestions"
@@ -226,17 +226,20 @@ export function ManageVIPsDialog({
                   const Icon = item.source === 'contact' ? BookUser : Clock;
                   const key = item.contact_id ? `contact:${item.contact_id}` : `email:${item.address}`;
                   return (
-                    <li
+                    <div
                       key={key}
                       id={suggestionOptionID(listID, index)}
                       role="option"
+                      tabIndex={-1}
                       aria-selected={index === boundedActive}
                       className="mail-vips-suggestion"
                       data-source={item.source}
                       data-testid="mail-vip-suggestion"
                       onPointerMove={() => setActiveIndex(index)}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => pickSuggestion(item)}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        pickSuggestion(item);
+                      }}
                     >
                       <Icon size={14} strokeWidth={1.75} aria-hidden="true" className="mail-vips-suggestion-icon" />
                       <span className="mail-vips-suggestion-text">
@@ -246,10 +249,10 @@ export function ManageVIPsDialog({
                       <span className="mail-vips-suggestion-source">
                         {item.source === 'contact' ? item.address_book || 'Contact' : 'Recent'}
                       </span>
-                    </li>
+                    </div>
                   );
                 })}
-              </ul>
+              </div>
             )}
           </div>
           <button

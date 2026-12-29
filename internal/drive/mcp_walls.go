@@ -66,14 +66,6 @@ func strictAncestorPaths(relPath string) []string {
 	return ancestors
 }
 
-func (s *Service) checkShareLinkWriteWall(
-	ctx context.Context,
-	workspaceID, itemID, relPath string,
-	includeDescendants bool,
-) error {
-	return s.checkShareLinkWriteWallTx(ctx, s.store.Queries().DB(), workspaceID, itemID, relPath, includeDescendants)
-}
-
 func (s *Service) checkShareLinkWriteWallTx(
 	ctx context.Context,
 	dbtx sqlcgen.DBTX,

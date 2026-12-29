@@ -420,3 +420,29 @@ test("App controller dispatches confirm_trash_revoke_shares and cancel_trash_kee
     ]
   );
 });
+
+test("App controller surfaces rejected tracked IPC calls as an error notice without unhandled rejection", async () => {
+  const doc = createFakeDocument();
+  buildHostDom(doc);
+  const bridge = makeFakeBridge();
+  const origInvoke = bridge.invoke;
+
+  bridge.invoke = async (cmd, args = {}) => {
+    if (cmd === "close_window") {
+      bridge.calls.push({ cmd, args });
+      throw new Error("window already closed");
+    }
+    return origInvoke(cmd, args);
+  };
+
+  const app = createOfflineManagerApp({ doc, bridge, storage: null });
+  await app.start();
+
+  app.handleGlobalKeydown({ key: "Escape" });
+  await app.flushPending();
+
+  assert.deepEqual(app.store.getState().notice, {
+    tone: "err",
+    message: "window already closed",
+  });
+});

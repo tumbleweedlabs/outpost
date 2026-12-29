@@ -75,6 +75,18 @@ export function enqueueCalendarCacheWrite(
 export function scheduleOrAwaitCalendarCacheWrite(
   cacheStore: CacheStore,
   laneKey: string,
+  background: true,
+  task: () => Promise<void>,
+): void;
+export function scheduleOrAwaitCalendarCacheWrite(
+  cacheStore: CacheStore,
+  laneKey: string,
+  background: boolean | undefined,
+  task: () => Promise<void>,
+): Promise<void> | void;
+export function scheduleOrAwaitCalendarCacheWrite(
+  cacheStore: CacheStore,
+  laneKey: string,
   background: boolean | undefined,
   task: () => Promise<void>,
 ): Promise<void> | void {

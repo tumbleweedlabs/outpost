@@ -486,7 +486,6 @@ func (s *Service) enabledRuleProfileForAccount(ctx context.Context, workspaceID,
 		hasRules = true
 		for _, cond := range decodeRuleConditions(row.ConditionsJson) {
 			if cond.Field == RuleFieldBody {
-				hasBodyRules = true
 				return true, true
 			}
 		}

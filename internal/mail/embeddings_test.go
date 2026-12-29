@@ -864,7 +864,7 @@ func TestMailEmbeddingsProviderTextFallbackSanitizationAndBackfill(t *testing.T)
 		}
 		listed = append(listed, page...)
 		last := page[len(page)-1]
-		cursor = embeddings.BackfillCursor{WorkspaceID: last.WorkspaceID, ItemID: last.ItemID}
+		cursor = embeddings.BackfillCursor(last)
 		if len(page) < 2 {
 			break
 		}

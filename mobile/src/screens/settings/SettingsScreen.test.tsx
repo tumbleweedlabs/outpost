@@ -2,7 +2,6 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-
 import * as Application from 'expo-application';
 import * as Clipboard from 'expo-clipboard';
 import * as Updates from 'expo-updates';
-import React from 'react';
 import { Dimensions } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -44,14 +43,12 @@ function setMockAppVersionMetadata(metadata: {
   readonly marketingVersion: string | null;
   readonly buildNumber: string | null;
 }) {
-  Object.defineProperty(Application, 'nativeApplicationVersion', {
-    configurable: true,
-    value: metadata.marketingVersion,
-  });
-  Object.defineProperty(Application, 'nativeBuildVersion', {
-    configurable: true,
-    value: metadata.buildNumber,
-  });
+  const mutableApplication = Application as {
+    nativeApplicationVersion: string | null;
+    nativeBuildVersion: string | null;
+  };
+  mutableApplication.nativeApplicationVersion = metadata.marketingVersion;
+  mutableApplication.nativeBuildVersion = metadata.buildNumber;
 }
 
 function createDisabledUpdatesAdapter(): DogfoodOtaUpdatesAdapter {

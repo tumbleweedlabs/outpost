@@ -190,7 +190,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version check-drive-packaging-pins test-drive-packaging-pins check-repo-contracts test-repo-contracts ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e lint-workflows preflight
+.PHONY: preflight-setup fmt lint ci-go ci-go-vet test-ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-lint ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version check-js-tool-versions test-check-js-tool-versions check-root-hygiene test-check-root-hygiene check-drive-packaging-pins test-drive-packaging-pins check-repo-contracts test-repo-contracts ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e lint-scripts test-lint-scripts lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -213,10 +213,26 @@ ci-go: ci-go-vet
 # GitHub runs the Go suite as several jobs side by side
 # (.github/workflows/ci.yml): the vets, internal/app in slices, internal/drive
 # in slices, and every other package. Together they cover what ci-go covers.
+# golangci-lint follows the external-binary convention: fail hard when CI is
+# set, warn and skip locally only when golangci-lint is absent, and fail
+# locally whenever an installed golangci-lint reports violations.
 ci-go-vet:
 	go vet ./...
 	go vet -tags=interop $(INTEROP_PACKAGES)
 	scripts/check-repo-contracts --only go-tests
+	@if command -v golangci-lint >/dev/null 2>&1; then \
+		golangci-lint run ./... && \
+		golangci-lint run --build-tags=interop $(INTEROP_PACKAGES); \
+	elif [ -n "$$CI" ]; then \
+		echo "golangci-lint is required in CI" >&2; exit 1; \
+	else \
+		echo "golangci-lint not found; skipping Go lint (CI runs it; install with 'brew install golangci-lint')" >&2; \
+	fi
+
+# Lints scripts/ci-go-vet.test.sh and verifies make ci-go-vet's missing-binary
+# fallback locally vs. fail-hard behavior under CI and Go vet workflow wiring.
+test-ci-go-vet:
+	scripts/ci-go-vet.test.sh
 
 # Packages slow enough to need slicing.
 GO_SLICED_PACKAGE = ./internal/app/
@@ -462,10 +478,41 @@ check-packaging:
 		bash scripts/test-docker.sh --compose reference && \
 		bash scripts/test-docker-prebuilt.sh --platform "$$docker_platform" --compose both --skip-web-build
 
+# Formats Go (excluding generated sqlcgen and byte-exact testdata) and JS/TS/CSS
+# across web, all six shared packages, Outpost Drive tray UI/tests, and mobile
+# using root .oxfmtrc.json exclusions (keeping zero node_modules in drive/tray).
+fmt:
+	git ls-files -z --cached --others --exclude-standard '*.go' ':!internal/db/sqlcgen/**' ':!testdata/**' ':!**/testdata/**' | xargs -0 gofmt -s -w
+	npm --prefix web exec -- oxfmt --write web packages drive/tray
+	npm --prefix mobile exec -- oxfmt --write mobile
+
+# Runs all static lint checks across Go, web/shared/tray, mobile (Oxlint and
+# ESLint), tracked shell scripts, and GitHub Actions workflows.
+lint: ci-go-vet ci-contract-web-lint lint-scripts lint-workflows
+	npm --prefix mobile exec -- oxlint --type-aware --deny-warnings mobile
+	npm --prefix mobile run lint
+
+# Dynamically discovers every tracked .sh file and every tracked extensionless
+# sh/bash-shebang script across the repo and lints them with shellcheck -x.
+# Fails hard when CI is set; warns and skips locally only when shellcheck is absent.
+lint-scripts:
+	scripts/lint-scripts
+
+# Lints scripts/lint-scripts and exercises repo-wide script discovery,
+# workflow linting, and shellcheck/actionlint external-binary conventions.
+test-lint-scripts:
+	scripts/lint-scripts.test.sh
+
 # Lints every GitHub Actions workflow under .github/workflows/.
+# Fails hard when CI is set; warns and skips locally only when actionlint is absent.
 lint-workflows:
-	@command -v actionlint >/dev/null 2>&1 || { echo "actionlint is required (install with 'brew install actionlint')" >&2; exit 1; }
-	actionlint
+	@if command -v actionlint >/dev/null 2>&1; then \
+		actionlint; \
+	elif [ -n "$$CI" ]; then \
+		echo "actionlint is required in CI" >&2; exit 1; \
+	else \
+		echo "actionlint not found; skipping workflow lint (CI runs it; install with 'brew install actionlint')" >&2; \
+	fi
 
 # Lints the interop scripts. CI requires shellcheck.
 check-interop-scripts:
@@ -486,7 +533,9 @@ ci-contract: ci-contract-checks
 # oversubscribed.
 CONTRACT_JOBS = $(shell (nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null) | awk '{n=int($$1); if (n<1) n=4; if (n>8) n=8; print n} END {if (NR==0) print 4}')
 ci-contract-scripts:
-	$(MAKE) -j$(CONTRACT_JOBS) check-interop-scripts check-node-version test-check-node-version \
+	$(MAKE) -j$(CONTRACT_JOBS) lint-scripts lint-workflows test-lint-scripts test-ci-go-vet check-interop-scripts check-node-version test-check-node-version \
+		check-js-tool-versions test-check-js-tool-versions \
+		check-root-hygiene test-check-root-hygiene \
 		test-go-test-shard test-e2e-shard test-refresh-ci-weights test-ci-plan test-build-release test-ghcr-manifest \
 		test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade \
 		test-check-deploy test-check-binary test-check-new-tests test-pre-pr test-report-flakes \
@@ -497,12 +546,16 @@ ci-contract-web-typecheck:
 	npm --prefix web run check:api
 	npm --prefix web run typecheck
 
+ci-contract-web-lint:
+	npm --prefix web exec -- oxlint --type-aware --deny-warnings web packages drive/tray
+
 ci-contract-web-test:
 	npm --prefix web test
 
-# Runs OpenAPI client check, web TypeScript typecheck, and Vitest sequentially
-# so tsc --noEmit and Vitest workers do not oversubscribe 4-vCPU CI runners.
-ci-contract-web: ci-contract-web-typecheck ci-contract-web-test
+# Runs OpenAPI client check, web TypeScript typecheck, Oxlint (web, shared
+# packages, and Outpost Drive tray), and Vitest sequentially so tsc --noEmit,
+# oxlint, and Vitest workers do not oversubscribe 4-vCPU CI runners.
+ci-contract-web: ci-contract-web-typecheck ci-contract-web-lint ci-contract-web-test
 
 # Checks that consume the built binaries and web/build bundle (reuses prebuilt
 # artifacts when OUTPOST_PREBUILT=1; builds from source locally).
@@ -527,8 +580,24 @@ check-node-version:
 test-check-node-version:
 	scripts/check-node-version.test.sh
 
+# Verifies web and mobile pin identical exact devDependency versions for TypeScript and Oxc tooling.
+check-js-tool-versions:
+	scripts/check-js-tool-versions
+
+# Lints scripts/check-js-tool-versions and runs it against throwaway fixture repositories.
+test-check-js-tool-versions:
+	scripts/check-js-tool-versions.test.sh
+
+# Verifies CLAUDE.md -> AGENTS.md symlink, advisory .coderabbit.yaml four-tool policy, and .git-blame-ignore-revs SHAs.
+check-root-hygiene:
+	scripts/check-root-hygiene
+
+# Lints scripts/check-root-hygiene and runs it against throwaway fixture repositories and the real repo.
+test-check-root-hygiene:
+	scripts/check-root-hygiene.test.sh
+
 # Mobile static checks: Node pin sync, design-token drift & unit tests,
-# licenses, identity manifest, TypeScript, and ESLint.
+# licenses, identity manifest, TypeScript, Oxlint, and ESLint.
 ci-mobile-static: check-node-version test-check-node-version
 	scripts/check-repo-contracts --only mobile-modules
 	npm --prefix mobile run tokens:check
@@ -536,6 +605,7 @@ ci-mobile-static: check-node-version test-check-node-version
 	npm --prefix mobile run check:licenses
 	npm --prefix mobile run check:manifest
 	npm --prefix mobile run typecheck
+	npm --prefix mobile exec -- oxlint --type-aware --deny-warnings mobile
 	npm --prefix mobile run lint
 
 # Mobile Jest unit tests. With SHARD=1/2, runs one Jest shard; without SHARD,

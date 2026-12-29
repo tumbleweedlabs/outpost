@@ -55,7 +55,7 @@ func DefaultSeedSize() SeedSize {
 // Run builds the seeded Workspace, measures cold starts and idle memory, runs
 // the concurrent load and returns what it measured with every check
 // evaluated. An error means the gate could not run, not that a check failed.
-func Run(ctx context.Context, cfg Config) (*Results, error) {
+func Run(ctx context.Context, cfg Config) (_ *Results, retErr error) {
 	if cfg.ColdStarts < 1 {
 		return nil, errors.New("at least one cold start is required")
 	}
@@ -77,7 +77,11 @@ func Run(ctx context.Context, cfg Config) (*Results, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer fakeLog.Close()
+	defer func() {
+		if cerr := fakeLog.Close(); cerr != nil && retErr == nil {
+			retErr = cerr
+		}
+	}()
 
 	r := &Results{
 		Runner:    cfg.Runner,
@@ -145,7 +149,7 @@ func Run(ctx context.Context, cfg Config) (*Results, error) {
 		}
 		inst, took, err := startInstance(ctx, cfg.OutpostBin, env, client, logFile)
 		if inst == nil {
-			logFile.Close()
+			_ = logFile.Close()
 			return nil, fmt.Errorf("cold start %d: %w", i+1, err)
 		}
 		if err == nil && i == 0 {
@@ -156,12 +160,15 @@ func Run(ctx context.Context, cfg Config) (*Results, error) {
 		}
 		stopErr := inst.stop()
 		collectBusy(inst)
-		logFile.Close()
+		closeErr := logFile.Close()
 		if err != nil {
 			return nil, fmt.Errorf("cold start %d: %w", i+1, err)
 		}
 		if stopErr != nil {
 			return nil, fmt.Errorf("cold start %d: %w", i+1, stopErr)
+		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("cold start %d: close log: %w", i+1, closeErr)
 		}
 		starts = append(starts, took)
 		r.ColdStartsMS = append(r.ColdStartsMS, millis(took))
@@ -174,7 +181,11 @@ func Run(ctx context.Context, cfg Config) (*Results, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer logFile.Close()
+	defer func() {
+		if cerr := logFile.Close(); cerr != nil && retErr == nil {
+			retErr = cerr
+		}
+	}()
 	inst, _, err := startInstance(ctx, cfg.OutpostBin, env, client, logFile)
 	if err != nil {
 		if inst != nil {
@@ -261,12 +272,16 @@ func Run(ctx context.Context, cfg Config) (*Results, error) {
 	return r, nil
 }
 
-func runSeed(ctx context.Context, cfg Config, dataDir string, fm *fakeMail, logPath string) error {
+func runSeed(ctx context.Context, cfg Config, dataDir string, fm *fakeMail, logPath string) (retErr error) {
 	logFile, err := os.Create(logPath)
 	if err != nil {
 		return err
 	}
-	defer logFile.Close()
+	defer func() {
+		if cerr := logFile.Close(); cerr != nil && retErr == nil {
+			retErr = cerr
+		}
+	}()
 	cmd := exec.CommandContext(ctx, cfg.SeedBin,
 		"-data-dir", dataDir,
 		"-imap-addr", fm.IMAPAddr,

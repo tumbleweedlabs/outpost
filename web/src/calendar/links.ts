@@ -32,7 +32,7 @@ const jaasRoomPathPattern = /^\/[^/]+\/[^/]+/;
 export function safeHttpURL(raw?: string): string | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();
-  if (!trimmed || /[\x00-\x1f\x7f\s]/.test(trimmed)) return undefined;
+  if (!trimmed || /(?=\p{ASCII})\p{Cc}|\s/u.test(trimmed)) return undefined;
   if (!/^https?:\/\/[^/\\]/i.test(trimmed)) return undefined;
   try {
     const parsed = new URL(trimmed);

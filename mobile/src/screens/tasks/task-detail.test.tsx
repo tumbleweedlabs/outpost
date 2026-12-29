@@ -1069,8 +1069,8 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
       (i) => i.id === pending2.id,
     );
     expect(retried?.ifMatch).toBe('"etag-server-v2"');
-    expect((retried?.payload as Record<string, unknown>).forceOverwrite).toBe(true);
-    expect((retried?.payload as Record<string, unknown>).baseDescription).toBe(
+    expect((retried?.payload as Record<string, unknown> | undefined)?.forceOverwrite).toBe(true);
+    expect((retried?.payload as Record<string, unknown> | undefined)?.baseDescription).toBe(
       'Server prose edited on desktop',
     );
   });

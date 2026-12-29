@@ -11,7 +11,7 @@ import { preferencesQuery } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { recordQuerySeq } from '../api/query-seq';
-import { bootstrapAppearance, themeIDs, type Appearance, type ModePref } from './theme';
+import { bootstrapAppearance, themeIDs, type Appearance } from './theme';
 import {
   applyAppearance,
   applyServerAppearance,

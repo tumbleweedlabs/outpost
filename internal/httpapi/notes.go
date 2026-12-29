@@ -524,10 +524,10 @@ func mapNoteError(ctx context.Context, deps Dependencies, err error) error {
 	case errors.As(err, &conflict) && conflict.Stale && !errors.Is(err, drive.ErrPartialMutation):
 		p := NewProblem(http.StatusPreconditionFailed, "version_conflict", "This note changed in storage.")
 		if conflict.Name != "" {
-			p.WithExtension("existing_name", conflict.Name)
+			p = p.WithExtension("existing_name", conflict.Name)
 		}
 		if conflict.ETag != "" {
-			p.WithExtension("etag", conflict.ETag).
+			p = p.WithExtension("etag", conflict.ETag).
 				WithExtension("current_etag", conflict.ETag).
 				WithExtension("updated_at", conflict.ModifiedAt).
 				WithHeader("ETag", conflict.ETag)

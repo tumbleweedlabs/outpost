@@ -144,11 +144,56 @@ jobs:
           restore-keys: |
             go-vet-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
             go-vet-build-${{ runner.os }}-
-      - name: Run Go vet
+      - name: Install pinned golangci-lint
+        env:
+          GOLANGCI_LINT_VERSION: "2.16.0"
+          GOLANGCI_LINT_SHA256_AMD64: "9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758"
+          GOLANGCI_LINT_SHA256_ARM64: "528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066"
+        run: |
+          set -euo pipefail
+          arch="$(dpkg --print-architecture)"
+          case "$arch" in
+            amd64)
+              tarball="golangci-lint-${GOLANGCI_LINT_VERSION}-linux-amd64.tar.gz"
+              expected_sha="${GOLANGCI_LINT_SHA256_AMD64}"
+              ;;
+            arm64)
+              tarball="golangci-lint-${GOLANGCI_LINT_VERSION}-linux-arm64.tar.gz"
+              expected_sha="${GOLANGCI_LINT_SHA256_ARM64}"
+              ;;
+            *)
+              echo "Unsupported architecture for golangci-lint: $arch" >&2
+              exit 1
+              ;;
+          esac
+          tools_dir="${RUNNER_TEMP}/golangci-lint-bin"
+          tmp_dir="$(mktemp -d "${RUNNER_TEMP}/golangci-lint.XXXXXX")"
+          trap 'rm -rf -- "$tmp_dir"' EXIT
+          mkdir -p "$tools_dir"
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT_VERSION}/${tarball}" \
+            -o "${tmp_dir}/${tarball}"
+          echo "${expected_sha}  ${tmp_dir}/${tarball}" | sha256sum -c -
+          tar --strip-components=1 -C "$tools_dir" -xzf "${tmp_dir}/${tarball}" \
+            "golangci-lint-${GOLANGCI_LINT_VERSION}-linux-${arch}/golangci-lint"
+          chmod 0755 "${tools_dir}/golangci-lint"
+          echo "$tools_dir" >> "$GITHUB_PATH"
+          "${tools_dir}/golangci-lint" --version
+      - name: Restore golangci-lint analysis cache
+        id: cache-golangci-lint
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/golangci-lint-cache
+          key: golangci-lint-${{ runner.os }}-v2.16.0-${{ hashFiles('.golangci.yml', 'go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            golangci-lint-${{ runner.os }}-v2.16.0-${{ hashFiles('.golangci.yml', 'go.mod', 'go.sum') }}-
+            golangci-lint-${{ runner.os }}-v2.16.0-
+      - name: Run Go vet and lint
         env:
           GOCACHE: ${{ runner.temp }}/go-vet-cache
+          GOLANGCI_LINT_CACHE: ${{ runner.temp }}/golangci-lint-cache
         run: |
-          mkdir -p "$GOCACHE"
+          mkdir -p "$GOCACHE" "$GOLANGCI_LINT_CACHE"
           make ci-go-vet
       - name: Save Go module cache (main only)
         if: github.ref == 'refs/heads/main' && steps.cache-mod.outputs.cache-hit != 'true'
@@ -162,6 +207,12 @@ jobs:
         with:
           path: ${{ runner.temp }}/go-vet-cache
           key: ${{ steps.cache-build.outputs.cache-primary-key }}
+      - name: Save golangci-lint analysis cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.cache-golangci-lint.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/golangci-lint-cache
+          key: ${{ steps.cache-golangci-lint.outputs.cache-primary-key }}
 
   # internal/app runs in slices so it finishes alongside go-rest.
   # scripts/go-test-shard packs tests longest-first using
@@ -640,6 +691,40 @@ jobs:
           # modules; disable setup-go caching so it never populates the shared
           # go.sum cache key with a near-empty Go module/build cache.
           cache: false
+      - name: Install pinned actionlint
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256_AMD64: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          ACTIONLINT_SHA256_ARM64: "325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"
+        run: |
+          set -euo pipefail
+          arch="$(dpkg --print-architecture)"
+          case "$arch" in
+            amd64)
+              tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+              expected_sha="${ACTIONLINT_SHA256_AMD64}"
+              ;;
+            arm64)
+              tarball="actionlint_${ACTIONLINT_VERSION}_linux_arm64.tar.gz"
+              expected_sha="${ACTIONLINT_SHA256_ARM64}"
+              ;;
+            *)
+              echo "Unsupported architecture for actionlint: $arch" >&2
+              exit 1
+              ;;
+          esac
+          tools_dir="${RUNNER_TEMP}/actionlint-bin"
+          tmp_dir="$(mktemp -d "${RUNNER_TEMP}/actionlint.XXXXXX")"
+          trap 'rm -rf -- "$tmp_dir"' EXIT
+          mkdir -p "$tools_dir"
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}" \
+            -o "${tmp_dir}/${tarball}"
+          echo "${expected_sha}  ${tmp_dir}/${tarball}" | sha256sum -c -
+          tar -C "$tools_dir" -xzf "${tmp_dir}/${tarball}" actionlint
+          chmod 0755 "${tools_dir}/actionlint"
+          echo "$tools_dir" >> "$GITHUB_PATH"
+          "${tools_dir}/actionlint" --version
       - run: make ci-contract-scripts
       - name: Check OpenAPI breaking changes
         if: ${{ !cancelled() }}

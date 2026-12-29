@@ -1,5 +1,5 @@
 import { MessageSquare, Send, VolumeX } from 'lucide-react-native';
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { SwipeDismissSheet } from '@/surfaces';

@@ -387,7 +387,11 @@ func TransactionalCreation(cfg TransactionalCreationConfig) func(huma.Context, f
 
 		principal, err := RequirePrincipal(ctx)
 		if err != nil {
-			WriteProblem(w, r, err.(*Problem))
+			var prob *Problem
+			if !errors.As(err, &prob) {
+				prob = NewProblemWithContext(ctx, http.StatusUnauthorized, "unauthenticated", "authentication required")
+			}
+			WriteProblem(w, r, prob)
 			return
 		}
 		if cfg.PreCheck != nil {

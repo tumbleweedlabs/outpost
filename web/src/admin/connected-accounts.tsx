@@ -238,7 +238,7 @@ function InstantUpdates({ settings, save }: { settings: Settings; save: (patch: 
         <ActionError error={action.error} />
       </div>
       <label className="admin-switch">
-        <input type="checkbox" role="switch" checked={wanted ?? settings.google_webhooks} disabled={locked || action.pending}
+        <input type="checkbox" role="switch" aria-checked={wanted ?? settings.google_webhooks} checked={wanted ?? settings.google_webhooks} disabled={locked || action.pending}
           aria-describedby={hintID} onChange={(event) => {
             const on = event.currentTarget.checked;
             setWanted(on);

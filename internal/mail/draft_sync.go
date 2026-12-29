@@ -174,13 +174,6 @@ func BuildDraftMessage(m OutgoingMessage) (BuiltMessage, error) {
 	return BuiltMessage{Raw: raw, MessageID: messageID, Text: text}, nil
 }
 
-// composeEditorHTML cleans HTML from a remote draft against the composer's own
-// allowlist (without inline styles or wrapper document) so it loads safely into
-// the rich-text editor.
-func composeEditorHTML(raw string) string {
-	return composeEditorHTMLWithImages(raw, nil)
-}
-
 // composeEditorHTMLWithImages cleans HTML from a remote draft against the
 // composer's allowlist, rewriting matched inline <img> references via
 // resolveImage while preserving alt text and bounded pixel widths (from HTML
@@ -1623,11 +1616,11 @@ SELECT account_id, count(*) FROM all_drafts GROUP BY account_id`, workspaceID, w
 		if err != nil {
 			return fmt.Errorf("count drafts view: %w", err)
 		}
+		defer countRows.Close()
 		for countRows.Next() {
 			var acctID string
 			var cnt int
 			if err := countRows.Scan(&acctID, &cnt); err != nil {
-				countRows.Close()
 				return err
 			}
 			out.AccountCounts[acctID] = cnt
@@ -1635,10 +1628,10 @@ SELECT account_id, count(*) FROM all_drafts GROUP BY account_id`, workspaceID, w
 				out.TotalCount += cnt
 			}
 		}
-		if err := countRows.Close(); err != nil {
+		if err := countRows.Err(); err != nil {
 			return err
 		}
-		if err := countRows.Err(); err != nil {
+		if err := countRows.Close(); err != nil {
 			return err
 		}
 
@@ -1653,6 +1646,7 @@ LIMIT ?`
 		if err != nil {
 			return fmt.Errorf("list drafts view: %w", err)
 		}
+		defer rows.Close()
 		var items []MailDraftsViewItem
 		for rows.Next() {
 			var (
@@ -1660,16 +1654,15 @@ LIMIT ?`
 				toJSON string
 			)
 			if err := rows.Scan(&item.Kind, &item.ID, &item.AccountID, &toJSON, &item.Subject, &item.Snippet, &item.Date); err != nil {
-				rows.Close()
 				return err
 			}
 			item.To = decodeAddressList(toJSON)
 			items = append(items, item)
 		}
-		if err := rows.Close(); err != nil {
+		if err := rows.Err(); err != nil {
 			return err
 		}
-		if err := rows.Err(); err != nil {
+		if err := rows.Close(); err != nil {
 			return err
 		}
 		page, err := pagination.BuildPage(items, normLimit, func(it MailDraftsViewItem) pagination.Cursor {

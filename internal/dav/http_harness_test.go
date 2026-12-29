@@ -20,7 +20,6 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
-	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
@@ -416,58 +415,6 @@ func createCalendarEventHTTP(t *testing.T, f davFixture, payload any, key string
 	return event
 }
 
-func seedLegacyCalendarEvent(t *testing.T, ti *testutil.TestInstance, workspaceID, raw string) (string, string) {
-	t.Helper()
-	const calendarID = "cal_00000000-0000-7000-8000-000000000001"
-	const eventID = "evt_00000000-0000-7000-8000-000000000001"
-	_, err := ti.DB.Writer().ExecContext(t.Context(),
-		"INSERT INTO calendars (id, workspace_id, slug, name) VALUES (?, ?, 'personal', 'Personal')", calendarID, workspaceID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = ti.DB.Writer().ExecContext(t.Context(), `INSERT INTO calendar_events
-		(id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring)
-		VALUES (?, ?, ?, 'fixture@example.test', ?, 'Garden day', '2027-03-14', '', 0, 0)`, eventID, workspaceID, calendarID, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return calendarID, eventID
-}
-
-func seedLegacyAddressBook(t *testing.T, ti *testutil.TestInstance, workspaceID, slug, name string) string {
-	t.Helper()
-	bookID := id.MustNew(id.PrefixAddressBook)
-	if _, err := ti.DB.Writer().ExecContext(t.Context(),
-		"INSERT INTO address_books (id, workspace_id, name, slug) VALUES (?, ?, ?, ?)", bookID, workspaceID, name, slug); err != nil {
-		t.Fatal(err)
-	}
-	return bookID
-}
-
-func seedLegacyContact(t *testing.T, ti *testutil.TestInstance, workspaceID, bookID, contactID, uid, firstName, card string) {
-	t.Helper()
-	if _, err := ti.DB.Writer().ExecContext(t.Context(), `INSERT INTO contacts
-		(id, workspace_id, address_book_id, first_name, last_name, organization, card, uid) VALUES (?, ?, ?, ?, '', '', ?, ?)`,
-		contactID, workspaceID, bookID, firstName, card, uid); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func seedLegacyContactGroup(t *testing.T, ti *testutil.TestInstance, workspaceID, bookID, groupID, uid, name, card string, members ...string) {
-	t.Helper()
-	if _, err := ti.DB.Writer().ExecContext(t.Context(), `INSERT INTO contact_groups
-		(id, workspace_id, address_book_id, uid, name, card) VALUES (?, ?, ?, ?, ?, ?)`,
-		groupID, workspaceID, bookID, uid, name, card); err != nil {
-		t.Fatal(err)
-	}
-	for _, member := range members {
-		if _, err := ti.DB.Writer().ExecContext(t.Context(),
-			"INSERT INTO contact_group_members (group_id, member_uid) VALUES (?, ?)", groupID, member); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 type addressBookFixture struct {
 	ID, Slug string
 }
@@ -772,8 +719,12 @@ func (f twoWayFixture) awaitIdle(t *testing.T) {
 		_ = f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT j.last_error FROM sync_connections c
 			JOIN jobs j ON j.id = c.job_id WHERE c.id = ?`, f.connectionID).Scan(&jobError)
 		var pushes []string
-		rows, err := f.TI.DB.Reader().QueryContext(t.Context(), `SELECT href, op, attempts, error, next_attempt_at FROM dav_pushes WHERE connection_id = ?`, f.connectionID)
-		if err == nil {
+		func() {
+			rows, err := f.TI.DB.Reader().QueryContext(t.Context(), `SELECT href, op, attempts, error, next_attempt_at FROM dav_pushes WHERE connection_id = ?`, f.connectionID)
+			if err != nil {
+				return
+			}
+			defer rows.Close()
 			for rows.Next() {
 				var href, op, pushErr, next string
 				var attempts int
@@ -781,8 +732,7 @@ func (f twoWayFixture) awaitIdle(t *testing.T) {
 					pushes = append(pushes, fmt.Sprintf("%s %s attempts=%d next=%s error=%q", op, href, attempts, next, pushErr))
 				}
 			}
-			_ = rows.Close()
-		}
+		}()
 		return fmt.Sprintf("the connection never settled: job %v (%s), %d changes due: %v", status, jobError.String, due, pushes)
 	}, func() bool {
 		now := f.TI.Clock.Now().UTC().Format("2006-01-02T15:04:05.000000Z")

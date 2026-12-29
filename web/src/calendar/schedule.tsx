@@ -93,21 +93,23 @@ function BirthdayPopoverButton({
   content: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const descID = useId();
   return (
-    <Popover
-      label={name}
-      title={name}
-      side="right"
-      open={open}
-      onOpenChange={setOpen}
-      className="calendar-event-popover"
-      testID="calendar-birthday-popover"
-      trigger={
-        <button {...buttonProps} type="button" disabled={busy} aria-label={name} aria-description={description}>
-          {content}
-        </button>
-      }
-    >
+    <>
+      <Popover
+        label={name}
+        title={name}
+        side="right"
+        open={open}
+        onOpenChange={setOpen}
+        className="calendar-event-popover"
+        testID="calendar-birthday-popover"
+        trigger={
+          <button {...buttonProps} type="button" disabled={busy} aria-label={name} aria-describedby={description ? descID : undefined}>
+            {content}
+          </button>
+        }
+      >
       <p className="calendar-event-when">
         <span>{eventRange(item.firstDay, addDays(item.lastDay, 1), format).day}</span>
       </p>
@@ -153,7 +155,9 @@ function BirthdayPopoverButton({
           />
         )}
       </div>
-    </Popover>
+      </Popover>
+      {description && <span id={descID} className="sr-only">{description}</span>}
+    </>
   );
 }
 
@@ -176,6 +180,7 @@ function EventButton({ userID, birthdayAddToTasksExtra, item, format, busy, onEv
   short?: boolean;
   onDrag?: (event: PointerEvent<HTMLButtonElement>) => void;
 }) {
+  const descID = useId();
   if (isScheduledTask(item)) {
     const { task, done, overdue } = item;
     const taskBusy = busy || Boolean(pendingTaskIDs?.has(task.id));
@@ -221,7 +226,7 @@ function EventButton({ userID, birthdayAddToTasksExtra, item, format, busy, onEv
           className="calendar-task-open"
           disabled={taskBusy}
           aria-label={name}
-          aria-description={description}
+          aria-describedby={description ? descID : undefined}
           onPointerDown={taskBusy ? undefined : onDrag}
           onClick={() => onTask?.(task)}
         >
@@ -229,6 +234,7 @@ function EventButton({ userID, birthdayAddToTasksExtra, item, format, busy, onEv
           {showTime && !item.allDay && <span className="calendar-event-time">{eventCardTime(item, format)}</span>}
           {task.has_recurrence && <Repeat size={11} className="calendar-task-repeat" aria-hidden="true" />}
         </button>
+        {description && <span id={descID} className="sr-only">{description}</span>}
       </div>
     );
   }
@@ -264,13 +270,18 @@ function EventButton({ userID, birthdayAddToTasksExtra, item, format, busy, onEv
     />
   );
   const isOptimistic = isOptimisticCalendarEventID(item.event.id);
-  return <button {...props} type="button" disabled={busy || isOptimistic} aria-label={name} aria-description={description}
-    data-event-key={occurrenceKey(item)}
-    data-draggable={(!isOptimistic && !!onDrag) || undefined} onPointerDown={isOptimistic ? undefined : onDrag}
-    onClick={isOptimistic ? undefined : () => onEvent(item.event)}
-    onDoubleClick={readOnly || isOptimistic ? undefined : () => onEvent(item.event, { edit: true })}>{content}
-    {!isOptimistic && onDrag && <span className="calendar-resize-handle" aria-hidden="true" />}
-  </button>;
+  return (
+    <>
+      <button {...props} type="button" disabled={busy || isOptimistic} aria-label={name} aria-describedby={description ? descID : undefined}
+        data-event-key={occurrenceKey(item)}
+        data-draggable={(!isOptimistic && !!onDrag) || undefined} onPointerDown={isOptimistic ? undefined : onDrag}
+        onClick={isOptimistic ? undefined : () => onEvent(item.event)}
+        onDoubleClick={readOnly || isOptimistic ? undefined : () => onEvent(item.event, { edit: true })}>{content}
+        {!isOptimistic && onDrag && <span className="calendar-resize-handle" aria-hidden="true" />}
+      </button>
+      {description && <span id={descID} className="sr-only">{description}</span>}
+    </>
+  );
 }
 
 // "9 AM" on a 12-hour clock, "09:00" on a 24-hour one.
@@ -308,11 +319,12 @@ export function TimeGrid({ userID, birthdayAddToTasksExtra, days, events, today,
     observer.observe(target);
     return () => observer.disconnect();
   }, []);
+  const initialNowRef = useRef(now);
   useLayoutEffect(() => {
     if (!scroller.current || !grid.current) return;
-    scroller.current.scrollTop = scroll.current ?? grid.current.offsetHeight * openingHour(now) / 24;
+    scroller.current.scrollTop = scroll.current ?? grid.current.offsetHeight * openingHour(initialNowRef.current) / 24;
     // Only the first layout picks the opening hour; later ones keep the user's place.
-  }, []);
+  }, [scroll]);
   // Enable native horizontal touch panning only while the time grid actually
   // overflows horizontally (e.g. a docked Workbench squeezing Week view), so
   // non-overflowing views keep `touch-action: pan-y pinch-zoom` for period swipes.
@@ -335,15 +347,19 @@ export function TimeGrid({ userID, birthdayAddToTasksExtra, days, events, today,
   }, [dayCount]);
   // Keep an active timed draft visible inside the time grid when its start/end moves
   // (e.g. moving QuickCreate Start near midnight) so its anchored popover stays in view.
+  const draftDay = draft?.day;
+  const draftStart = draft?.start;
+  const draftEnd = draft?.end;
+  const draftAllDay = draft?.allDay;
   useLayoutEffect(() => {
-    if (!draft || draft.allDay || !days.includes(draft.day) || !scroller.current || !grid.current) return;
+    if (draftDay === undefined || draftStart === undefined || draftEnd === undefined || draftAllDay || !days.includes(draftDay) || !scroller.current || !grid.current) return;
     const container = scroller.current;
     const headerHeight = header.current?.offsetHeight ?? 0;
     const gridTop = grid.current.offsetTop;
     const gridHeight = grid.current.offsetHeight;
     if (!gridHeight) return;
-    const draftTop = gridTop + (draft.start / 1440) * gridHeight;
-    const draftBottom = gridTop + (Math.max(draft.start + 15, draft.end) / 1440) * gridHeight;
+    const draftTop = gridTop + (draftStart / 1440) * gridHeight;
+    const draftBottom = gridTop + (Math.max(draftStart + 15, draftEnd) / 1440) * gridHeight;
     const pad = 16;
     const visibleTop = container.scrollTop + headerHeight + pad;
     const visibleBottom = container.scrollTop + container.clientHeight - pad;
@@ -355,7 +371,7 @@ export function TimeGrid({ userID, birthdayAddToTasksExtra, days, events, today,
       container.scrollTop = Math.min(target, Math.max(0, draftTop - headerHeight - pad));
       scroll.current = container.scrollTop;
     }
-  }, [draft?.day, draft?.start, draft?.end, draft?.allDay, days]);
+  }, [draftDay, draftStart, draftEnd, draftAllDay, days, scroll]);
 
   const strips = layoutDayStrips(events, days);
   const maxStripRow = strips.reduce((max, { row }) => Math.max(max, row), -1);
@@ -605,6 +621,7 @@ export function MonthGrid({ userID, birthdayAddToTasksExtra, days, events, today
             <div className="calendar-month-week-days">
               {week.dayCells.map((cell) => {
                 const { day, reservedLanes, visibleSingleDay, overflowCount, allItems } = cell;
+                const dayCountID = picked === undefined ? undefined : `calendar-month-day-count-${day}`;
                 return (
                   <div
                     className="calendar-month-day"
@@ -615,10 +632,7 @@ export function MonthGrid({ userID, birthdayAddToTasksExtra, days, events, today
                     data-drop-target={dropDay === day || undefined}
                     data-outside={day.slice(0, 7) !== date.slice(0, 7) || undefined}
                     data-picked={day === picked || undefined}
-                    onClick={picked === undefined ? undefined : (event) => {
-                      // On a phone a tap anywhere in the day picks it, as its date button does.
-                      if (!(event.target instanceof Element && event.target.closest('button, input'))) onDay(day);
-                    }}
+                    data-phone-day={picked !== undefined || undefined}
                   >
                     <button
                       className="calendar-date-button"
@@ -626,11 +640,12 @@ export function MonthGrid({ userID, birthdayAddToTasksExtra, days, events, today
                       aria-label={formatDate(day, { dateStyle: 'full' })}
                       aria-current={day === today ? 'date' : undefined}
                       aria-pressed={picked === undefined ? undefined : day === picked}
-                      aria-description={picked === undefined ? undefined : eventCount(allItems.length)}
+                      aria-describedby={dayCountID}
                       onClick={() => onDay(day)}
                     >
                       {Number(day.slice(-2))}
                     </button>
+                    {dayCountID && <span id={dayCountID} className="sr-only">{eventCount(allItems.length)}</span>}
                     {picked === undefined ? (
                       <>
                         {reservedLanes > 0 && (

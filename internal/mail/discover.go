@@ -199,7 +199,7 @@ func probeMailServer(ctx context.Context, policy outbound.Policy, c DiscoveredMa
 		if err != nil {
 			return false
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		setProbeDeadline(ctx, conn)
 		reader := bufio.NewReader(io.LimitReader(conn, probeReadLimit))
 		_, ok := readGreeting(reader, c.Protocol)
@@ -209,7 +209,7 @@ func probeMailServer(ctx context.Context, policy outbound.Policy, c DiscoveredMa
 	if err != nil {
 		return false
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	setProbeDeadline(ctx, conn)
 	// The plain-text exchange is short; the TLS handshake reads conn itself.
 	reader := bufio.NewReader(io.LimitReader(conn, probeReadLimit))

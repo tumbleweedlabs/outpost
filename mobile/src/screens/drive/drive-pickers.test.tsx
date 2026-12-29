@@ -5,7 +5,6 @@ import path from 'node:path';
 import { createOutpostClient, type components } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import React from 'react';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import type { CoreRuntimeContextValue } from '@/core';

@@ -173,7 +173,7 @@ func (s *dispatchStubS3) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusPreconditionFailed)
 			return
 		}
-		sum := md5.Sum(raw)
+		sum := md5.Sum(raw) //nolint:gosec // S3 stub computes MD5 ETag per S3 protocol
 		etag := hex.EncodeToString(sum[:])
 		s.objects[key] = dispatchStubS3Object{
 			data:     append([]byte(nil), raw...),

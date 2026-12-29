@@ -111,7 +111,7 @@ func (s *Service) InspectSharedFolder(ctx context.Context, loc SharedLocation) (
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	defer a.Close()
+	defer func() { _ = a.Close() }()
 	modified, err = a.inspectSharedFolder(ctx, root)
 	if err == nil && item.ID != root.ID {
 		modified, err = a.inspectSharedFolder(ctx, item)
@@ -155,7 +155,7 @@ func (s *Service) ListSharedFolder(ctx context.Context, loc SharedLocation, filt
 		unlock()
 		return result, err
 	}
-	defer a.Close()
+	defer func() { _ = a.Close() }()
 	if folder.Kind != "folder" {
 		unlock()
 		return result, ErrNotFound
@@ -214,7 +214,7 @@ func (s *Service) OpenSharedContent(ctx context.Context, loc SharedLocation) (*C
 	if err != nil {
 		return nil, err
 	}
-	defer a.Close()
+	defer func() { _ = a.Close() }()
 	return a.openSharedFile(ctx, root, item, loc.Path)
 }
 

@@ -1824,6 +1824,7 @@ func (m *Manager) RunNowByKind(ctx context.Context, workspaceID, kind string) er
 		if err != nil {
 			return err
 		}
+		defer sqlRows.Close()
 		var rows []sqlcgen.Job
 		for sqlRows.Next() {
 			var r sqlcgen.Job
@@ -1833,13 +1834,11 @@ func (m *Manager) RunNowByKind(ctx context.Context, workspaceID, kind string) er
 				&r.LeaseOwner, &r.LeaseExpiresAt, &r.ProgressJson, &r.LastError,
 				&r.CreatedAt, &r.UpdatedAt, &r.CancelRequestedAt, &r.ClearedAt,
 			); err != nil {
-				_ = sqlRows.Close()
 				return err
 			}
 			rows = append(rows, r)
 		}
 		if err := sqlRows.Err(); err != nil {
-			_ = sqlRows.Close()
 			return err
 		}
 		if err := sqlRows.Close(); err != nil {
@@ -1967,17 +1966,16 @@ func (m *Manager) RequestCancelActiveByKinds(ctx context.Context, kinds ...strin
 		if err != nil {
 			return fmt.Errorf("jobs: list active jobs by kind for cancel: %w", err)
 		}
+		defer rows.Close()
 		var jobIDs []string
 		for rows.Next() {
 			var jobID string
 			if err := rows.Scan(&jobID); err != nil {
-				_ = rows.Close()
 				return fmt.Errorf("jobs: scan active job id for cancel: %w", err)
 			}
 			jobIDs = append(jobIDs, jobID)
 		}
 		if err := rows.Err(); err != nil {
-			_ = rows.Close()
 			return fmt.Errorf("jobs: iterate active jobs for cancel: %w", err)
 		}
 		if err := rows.Close(); err != nil {

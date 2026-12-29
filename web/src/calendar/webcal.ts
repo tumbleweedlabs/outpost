@@ -6,7 +6,7 @@ export const MAX_WEBCAL_URL_LENGTH = 4096;
 
 // Control characters (C0, DEL, C1), Unicode line/paragraph separators, and
 // bidirectional override controls that could smuggle headers or spoof hosts.
-const UNSAFE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
+const UNSAFE_CONTROL_RE = /[\p{Cc}\u2028\u2029]/u;
 const BIDI_CONTROL_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 
 // Matches internal/outbound/provider.go dnsName: at least two LDH labels.

@@ -234,7 +234,10 @@ export function NotesPage({
   const selectedID = isVirtualInView(search.in) ? undefined : search.in ?? openedParent ?? root?.id;
   const selectedRoot = folders.find((folder) => folder.id === selectedID);
   const selectedListing = useListing(userID, selectedID, true, undefined, Boolean(selectedID) && !selectedRoot);
-  const crumbs = selectedListing.data?.pages[0]?.breadcrumbs ?? [];
+  const crumbs = useMemo(
+    () => selectedListing.data?.pages[0]?.breadcrumbs ?? [],
+    [selectedListing.data?.pages],
+  );
   // A stale link can name a folder that has since left the Notes tree; offer no New folder or New note there.
   const insideNotes = Boolean(selectedRoot) || crumbs.some((crumb) => folders.some((folder) => folder.id === crumb.id));
   const selectedFolder: NoteFolder | undefined = selectedID === undefined ? undefined : selectedRoot ?? {
@@ -292,10 +295,15 @@ export function NotesPage({
     pinned: true,
     enabled: searching && Boolean(root) && !deletedView,
   });
+  const {
+    hasNextPage: pinnedHasNextPage,
+    isFetchingNextPage: pinnedIsFetchingNextPage,
+    fetchNextPage: fetchNextPinnedPage,
+  } = pinnedSearchQuery;
   useEffect(() => {
-    if (!searching || !pinnedSearchQuery.hasNextPage || pinnedSearchQuery.isFetchingNextPage) return;
-    void pinnedSearchQuery.fetchNextPage();
-  }, [searching, pinnedSearchQuery.hasNextPage, pinnedSearchQuery.isFetchingNextPage, pinnedSearchQuery.fetchNextPage]);
+    if (!searching || !pinnedHasNextPage || pinnedIsFetchingNextPage) return;
+    void fetchNextPinnedPage();
+  }, [fetchNextPinnedPage, pinnedHasNextPage, pinnedIsFetchingNextPage, searching]);
   const pinnedSearchIDs = useMemo(
     () => new Set(pinnedSearchQuery.data?.pages.flatMap((page) => (page.items ?? []).map((note) => note.id)) ?? []),
     [pinnedSearchQuery.data],

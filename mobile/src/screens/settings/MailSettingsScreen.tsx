@@ -1,5 +1,4 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import { useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import * as WebBrowser from 'expo-web-browser';
 import {
@@ -10,13 +9,14 @@ import {
   ExternalLink,
   KeyRound,
 } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { MOBILE_CAPABILITIES, type CapabilitySource } from '@/auth';
 import {
   CapabilityGateNotice,
   useOptionalCoreRuntime,
+  useOptionalQueryClient,
   type AuthSessionProvider,
 } from '@/core';
 import {
@@ -70,14 +70,6 @@ const ROW_DENSITY_OPTIONS: readonly { readonly value: MailRowDensity; readonly l
   { value: 'compact', label: 'Compact' },
   { value: 'comfortable', label: 'Comfortable' },
 ] as const;
-
-function useOptionalQueryClient() {
-  try {
-    return useQueryClient();
-  } catch {
-    return null;
-  }
-}
 
 async function defaultOpenWebBrowser(url: string): Promise<void> {
   try {

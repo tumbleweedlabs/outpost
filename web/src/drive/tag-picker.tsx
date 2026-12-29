@@ -276,7 +276,6 @@ export function DriveItemTagEditor({
                     <span
                       className="drive-tag-source-icon"
                       role="img"
-                      tabIndex={0}
                       title={CONTENT_TAG_TOOLTIP}
                       aria-label={CONTENT_TAG_TOOLTIP}
                     >
@@ -306,7 +305,6 @@ export function DriveItemTagEditor({
                 role="note"
                 data-source="content"
                 data-testid={`drive-details-content-tag-${tag}`}
-                tabIndex={0}
                 title={CONTENT_TAG_TOOLTIP}
                 aria-label={`#${tag} — ${CONTENT_TAG_TOOLTIP}`}
               >
@@ -384,7 +382,7 @@ export function DriveItemTagEditor({
             }}
           />
           {popupVisible && (
-            <ul
+            <div
               id={listboxID}
               role="listbox"
               aria-label="Tag suggestions"
@@ -394,10 +392,11 @@ export function DriveItemTagEditor({
               {options.map((option, idx) => {
                 const selected = idx === Math.min(activeIndex, options.length - 1);
                 return (
-                  <li
+                  <div
                     key={option.key}
                     id={`${listboxID}-${option.key}`}
                     role="option"
+                    tabIndex={-1}
                     aria-selected={selected}
                     className="drive-tag-suggest-option"
                     data-active={selected || undefined}
@@ -422,10 +421,10 @@ export function DriveItemTagEditor({
                         )}
                       </>
                     )}
-                  </li>
+                  </div>
                 );
               })}
-            </ul>
+            </div>
           )}
         </div>
       ) : (
@@ -682,7 +681,7 @@ export function DriveTagActionDialog({
             }}
           />
           {popupVisible && (
-            <ul
+            <div
               id={listboxID}
               role="listbox"
               aria-label="Tag suggestions"
@@ -692,10 +691,11 @@ export function DriveTagActionDialog({
               {options.map((option, idx) => {
                 const selected = idx === Math.min(activeIndex, options.length - 1);
                 return (
-                  <li
+                  <div
                     key={option.key}
                     id={`${listboxID}-${option.key}`}
                     role="option"
+                    tabIndex={-1}
                     aria-selected={selected}
                     className="drive-tag-suggest-option"
                     data-active={selected || undefined}
@@ -720,10 +720,10 @@ export function DriveTagActionDialog({
                         )}
                       </>
                     )}
-                  </li>
+                  </div>
                 );
               })}
-            </ul>
+            </div>
           )}
         </div>
 
@@ -799,7 +799,6 @@ export function DriveTagActionDialog({
                     className="tag-pill drive-tag-chip drive-tag-chip-readonly"
                     role="note"
                     data-source="content"
-                    tabIndex={0}
                     title={CONTENT_TAG_TOOLTIP}
                     aria-label={`#${tag} — ${CONTENT_TAG_TOOLTIP}`}
                   >

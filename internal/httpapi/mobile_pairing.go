@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -107,8 +108,10 @@ func registerMobilePairingRoutes(api huma.API, stepUpAPI huma.API, deps Dependen
 		}
 		principal, err := requirePrincipal(ctx)
 		if err != nil {
-			if prob, ok := err.(*Problem); ok {
-				prob.WithHeader("Cache-Control", "no-store")
+			var prob *Problem
+			if errors.As(err, &prob) {
+				prob = prob.WithHeader("Cache-Control", "no-store")
+				return nil, prob
 			}
 			return nil, err
 		}

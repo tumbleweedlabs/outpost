@@ -9,6 +9,7 @@ import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { getBrowserTimeZone, useDateTimePreferences, type DateFormat } from '../lib/date-time';
+import { useAutoFocus } from '../lib/use-auto-focus';
 import { refreshNow, useNow } from '../lib/use-now';
 import { hasVisibleElement } from '../lib/overlay-selectors';
 import { accountKinds } from '../settings/sync-accounts';
@@ -455,15 +456,18 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const linkedForm = useMemo<EventForm | undefined>(() => linkedEvent ? { selection: linkedEvent, anchor: null } : undefined, [linkedEvent]);
   const eventForm = search.event && search.event !== dismissedLinkedEvent ? linkedForm : localEvent;
   const openEventItem = eventForm && eventForm.selection !== 'new' ? eventForm.selection : undefined;
+  const openEventID = openEventItem?.id;
+  const openEventStart = openEventItem?.start;
+  const openEventSummary = openEventItem?.summary;
   useEffect(() => {
-    if (!openEventItem) return;
+    if (!openEventID) return;
     recordRecentItem(userID, {
       kind: 'event',
-      id: openEventItem.id,
-      title: openEventItem.summary || 'Untitled event',
-      subtitle: openEventItem.start?.slice(0, 10) || undefined,
+      id: openEventID,
+      title: openEventSummary || 'Untitled event',
+      subtitle: openEventStart?.slice(0, 10) || undefined,
     });
-  }, [openEventItem?.id, openEventItem?.start, openEventItem?.summary, userID]);
+  }, [openEventID, openEventStart, openEventSummary, userID]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -737,7 +741,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         setTaskPending(task.id, false);
       }
     })();
-  }, [client, format, setTaskPending, snoozeTaskMutation, today, userID]);
+  }, [client, clock.zone, format, setTaskPending, snoozeTaskMutation, today, userID]);
 
   const taskActionExtensions = useMemo<TaskActionExtensions>(() => ({
     renderSnoozeSubmenu: ({ task, portalContainer }) => (
@@ -1270,32 +1274,47 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   );
   const trashRetentionDays = trashQuery.data?.pages[0]?.retention_days ?? calendarTrashQuery.data?.pages[0]?.retention_days ?? 30;
 
+  const {
+    hasNextPage: trashHasNextPage,
+    isFetching: trashIsFetching,
+    isFetchingNextPage: trashIsFetchingNextPage,
+    isFetchNextPageError: trashIsFetchNextPageError,
+    fetchNextPage: fetchNextTrashPage,
+  } = trashQuery;
+  const {
+    hasNextPage: calendarTrashHasNextPage,
+    isFetching: calendarTrashIsFetching,
+    isFetchingNextPage: calendarTrashIsFetchingNextPage,
+    isFetchNextPageError: calendarTrashIsFetchNextPageError,
+    fetchNextPage: fetchNextCalendarTrashPage,
+  } = calendarTrashQuery;
+
   const trashPagedList = useMemo(() => ({
-    hasNextPage: Boolean(trashQuery.hasNextPage || calendarTrashQuery.hasNextPage),
-    isFetching: trashQuery.isFetching || calendarTrashQuery.isFetching,
-    isFetchingNextPage: trashQuery.isFetchingNextPage || calendarTrashQuery.isFetchingNextPage,
-    isFetchNextPageError: trashQuery.isFetchNextPageError || calendarTrashQuery.isFetchNextPageError,
+    hasNextPage: Boolean(trashHasNextPage || calendarTrashHasNextPage),
+    isFetching: trashIsFetching || calendarTrashIsFetching,
+    isFetchingNextPage: trashIsFetchingNextPage || calendarTrashIsFetchingNextPage,
+    isFetchNextPageError: trashIsFetchNextPageError || calendarTrashIsFetchNextPageError,
     fetchNextPage: async () => {
       const jobs: Array<Promise<unknown>> = [];
-      if (trashQuery.hasNextPage && !trashQuery.isFetchingNextPage) {
-        jobs.push(trashQuery.fetchNextPage());
+      if (trashHasNextPage && !trashIsFetchingNextPage) {
+        jobs.push(fetchNextTrashPage());
       }
-      if (calendarTrashQuery.hasNextPage && !calendarTrashQuery.isFetchingNextPage) {
-        jobs.push(calendarTrashQuery.fetchNextPage());
+      if (calendarTrashHasNextPage && !calendarTrashIsFetchingNextPage) {
+        jobs.push(fetchNextCalendarTrashPage());
       }
       await Promise.all(jobs);
     },
   }), [
-    trashQuery.hasNextPage,
-    trashQuery.isFetching,
-    trashQuery.isFetchingNextPage,
-    trashQuery.isFetchNextPageError,
-    trashQuery.fetchNextPage,
-    calendarTrashQuery.hasNextPage,
-    calendarTrashQuery.isFetching,
-    calendarTrashQuery.isFetchingNextPage,
-    calendarTrashQuery.isFetchNextPageError,
-    calendarTrashQuery.fetchNextPage,
+    trashHasNextPage,
+    trashIsFetching,
+    trashIsFetchingNextPage,
+    trashIsFetchNextPageError,
+    fetchNextTrashPage,
+    calendarTrashHasNextPage,
+    calendarTrashIsFetching,
+    calendarTrashIsFetchingNextPage,
+    calendarTrashIsFetchNextPageError,
+    fetchNextCalendarTrashPage,
   ]);
 
   const loadTrashCalendarDetail = useCallback(async (id: string) => requireData(
@@ -1916,8 +1935,12 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   };
 
   // Read-only calendars from subscriptions, not from a two-way account.
-  const subscribed = calendars.data?.filter((calendar) => !!calendar.sync_connection_id &&
-    !subscriptions.data?.some(({ id, kind }) => id === calendar.sync_connection_id && accountKinds.includes(kind))) ?? [];
+  const subscribed = useMemo(
+    () =>
+      calendars.data?.filter((calendar) => !!calendar.sync_connection_id &&
+        !subscriptions.data?.some(({ id, kind }) => id === calendar.sync_connection_id && accountKinds.includes(kind))) ?? [],
+    [calendars.data, subscriptions.data],
+  );
   const subscriptionsAttention = useMemo(() => {
     const ids = new Set(subscribed.map((calendar) => calendar.sync_connection_id).filter(Boolean));
     return subscriptionsAttentionTarget(
@@ -2242,24 +2265,30 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           {error && !eventForm && !draft && !calendarForm && <p role="alert">{error}</p>}
           {calendarForm && (() => {
             const title = calendarForm === 'new' ? 'New calendar' : 'Edit calendar';
-            const form = <form className="calendar-editor" key={calendarForm === 'new' ? `new:${calendarSeedName}` : JSON.stringify([calendarForm.id, calendarForm.name, calendarForm.color, calendarForm.dav_exposed])} onSubmit={submitCalendar}>
-              <fieldset disabled={pending}>
-                <legend className="sr-only">{title}</legend>
-                <label>Calendar name<input name="name" required maxLength={128} autoFocus defaultValue={calendarForm === 'new' ? calendarSeedName : calendarForm.name} /></label>
-                <CalendarColorChoice suggested={calendarForm === 'new'} frozen={pending} initial={calendarForm === 'new' ? nextCalendarColor((calendars.data ?? []).map(({ color }) => color)) : calendarForm.color} />
-                {calendarForm !== 'new' && <label><input type="checkbox" role="switch" name="dav_exposed" defaultChecked={calendarForm.dav_exposed} /> Show to DAV clients</label>}
-                {calendarFieldsChanged && <p role="status">The Calendar settings changed. Reload the Calendar before saving.</p>}
-                {calendarFieldsChanged && currentCalendar && <button className="secondary-button" type="button" onClick={() => {
+            const formKey = calendarForm === 'new'
+              ? `new:${calendarSeedName}`
+              : JSON.stringify([calendarForm.id, calendarForm.name, calendarForm.color, calendarForm.dav_exposed]);
+            const form = (
+              <CalendarEditorForm
+                key={formKey}
+                title={title}
+                isNew={calendarForm === 'new'}
+                defaultName={calendarForm === 'new' ? calendarSeedName : calendarForm.name}
+                initialColor={calendarForm === 'new' ? nextCalendarColor((calendars.data ?? []).map(({ color }) => color)) : calendarForm.color}
+                initialDavExposed={calendarForm === 'new' ? false : calendarForm.dav_exposed}
+                pending={pending}
+                calendarFieldsChanged={Boolean(calendarFieldsChanged)}
+                canReload={Boolean(calendarFieldsChanged && currentCalendar)}
+                error={error}
+                onSubmit={submitCalendar}
+                onReload={() => {
+                  if (!currentCalendar) return;
                   setCalendarForm(currentCalendar);
                   setError('');
-                }}>Reload Calendar</button>}
-                {error && <p role="alert">{error}</p>}
-                <div className="calendar-event-actions">
-                  <button className="secondary-button" type="button" onClick={closeForms}>Cancel</button>
-                  <button className="primary-button" type="submit" disabled={!!calendarFieldsChanged}>Save calendar</button>
-                </div>
-              </fieldset>
-            </form>;
+                }}
+                onCancel={closeForms}
+              />
+            );
             // A small popover beside the button it came from; a sheet on a phone.
             return narrow
               ? <Sheet title={title} testID="calendar-form" phoneForm="sheet" close={() => { if (pending) return false; closeForms(); }} finalFocus={() => false}>{form}</Sheet>
@@ -2422,5 +2451,65 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         />
       )}
     </>
+  );
+}
+
+function CalendarEditorForm({
+  title,
+  isNew,
+  defaultName,
+  initialColor,
+  initialDavExposed,
+  pending,
+  calendarFieldsChanged,
+  canReload,
+  error,
+  onSubmit,
+  onReload,
+  onCancel,
+}: {
+  title: string;
+  isNew: boolean;
+  defaultName: string;
+  initialColor: string;
+  initialDavExposed: boolean;
+  pending: boolean;
+  calendarFieldsChanged: boolean;
+  canReload: boolean;
+  error: string;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onReload: () => void;
+  onCancel: () => void;
+}) {
+  const nameRef = useAutoFocus<HTMLInputElement>();
+  const [davExposed, setDavExposed] = useState(initialDavExposed);
+
+  return (
+    <form className="calendar-editor" onSubmit={onSubmit}>
+      <fieldset disabled={pending}>
+        <legend className="sr-only">{title}</legend>
+        <label>Calendar name<input ref={nameRef} name="name" required maxLength={128} defaultValue={defaultName} /></label>
+        <CalendarColorChoice suggested={isNew} frozen={pending} initial={initialColor} />
+        {!isNew && (
+          <label>
+            <input
+              type="checkbox"
+              role="switch"
+              name="dav_exposed"
+              checked={davExposed}
+              aria-checked={davExposed}
+              onChange={(event) => setDavExposed(event.currentTarget.checked)}
+            /> Show to DAV clients
+          </label>
+        )}
+        {calendarFieldsChanged && <p role="status">The Calendar settings changed. Reload the Calendar before saving.</p>}
+        {canReload && <button className="secondary-button" type="button" onClick={onReload}>Reload Calendar</button>}
+        {error && <p role="alert">{error}</p>}
+        <div className="calendar-event-actions">
+          <button className="secondary-button" type="button" onClick={onCancel}>Cancel</button>
+          <button className="primary-button" type="submit" disabled={calendarFieldsChanged}>Save calendar</button>
+        </div>
+      </fieldset>
+    </form>
   );
 }

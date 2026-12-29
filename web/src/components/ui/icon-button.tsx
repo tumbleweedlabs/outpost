@@ -99,7 +99,7 @@ export function IconButton({
         ref={setTriggerNode}
         // The trigger's own `disabled` only turns the tooltip off, so the
         // button gets it directly.
-        render={<button type={type} disabled={disabled} />}
+        render={<button type={type} disabled={disabled} aria-label={props['aria-label'] ?? label} />}
         {...props}
         className={'ui-icon-button' + (className ? ' ' + className : '')}
         data-tone={tone}

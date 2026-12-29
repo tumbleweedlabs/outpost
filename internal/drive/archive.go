@@ -65,7 +65,7 @@ func (s *Service) PrepareArchive(ctx context.Context, workspaceID string, ids []
 	}
 	archive := &Archive{readStorage: &readStorage{backend: backend}}
 	if err := s.planArchive(ctx, workspaceID, archive, rows, cfg, false, folderContents); err != nil {
-		archive.Close()
+		_ = archive.Close()
 		return nil, err
 	}
 	return archive, nil
@@ -89,7 +89,7 @@ func (s *Service) PrepareSharedArchive(ctx context.Context, loc SharedLocation, 
 		err = s.planArchive(ctx, loc.WorkspaceID, a, []sqlcgen.DriveItem{folder}, cfg, true, false)
 	}
 	if err != nil {
-		a.Close()
+		_ = a.Close()
 		return nil, "", err
 	}
 	a.validateEntry = func(ctx context.Context, entry archiveEntry) error {

@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MailIdentity } from '../identities';
 import {
   cleanDraftCalendarInvite,
   draftBody,
@@ -80,7 +79,7 @@ class FakeElement extends FakeNode {
     return null;
   }
 
-  private serialize(): string {
+  serialize(): string {
     const tag = this.tagName.toLowerCase();
     const attrText = Array.from(this.attrs.entries())
       .map(([k, v]) => ` ${k}="${v}"`)

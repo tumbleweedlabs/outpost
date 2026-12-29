@@ -18,7 +18,7 @@ export function ComposeLink({ address, name = '', className = 'compose-link', on
     <button type="button" className={className} title={`Write to ${address}`}
       onClick={() => {
         onOpen?.();
-        openCompose({ to: [formatRecipient({ name, address })] });
+        void openCompose({ to: [formatRecipient({ name, address })] });
       }}>
       {children ?? address}
     </button>

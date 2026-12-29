@@ -5,6 +5,7 @@ import {
   lazy,
   Suspense,
   useEffect,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -12,13 +13,14 @@ import {
   useState,
   type DragEvent,
   type MutableRefObject,
-  type ReactNode,
   type Ref,
   type RefObject,
 } from 'react';
 import { APIError } from '../api/result';
 import type { SelectionController } from '../components/selection';
 import { hasVisibleElement } from '../lib/overlay-selectors';
+import { useAutoFocus } from '../lib/use-auto-focus';
+import { useContainerKeyDown } from '../lib/use-container-key-down';
 import {
   buildStickyRangeExtractor,
   DEFAULT_VIRTUAL_INITIAL_RECT,
@@ -292,14 +294,15 @@ function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors, renamin
   const openState = nav.open[folder.id];
   const expanded = hasSubfolders && (openState ?? (top || nav.ancestors.has(folder.id)));
 
+  const { clearOpen } = nav;
   const prevHasSubfolders = useRef(folder.has_subfolders);
   useEffect(() => {
     const hadSubfolders = prevHasSubfolders.current;
     prevHasSubfolders.current = folder.has_subfolders;
     if (hadSubfolders !== false && folder.has_subfolders === false && openState !== undefined) {
-      nav.clearOpen?.(folder.id);
+      clearOpen?.(folder.id);
     }
-  }, [folder.has_subfolders, folder.id, openState, nav.clearOpen]);
+  }, [clearOpen, folder.has_subfolders, folder.id, openState]);
 
   const query = useListing(nav.userID, folder.id, true, undefined, expanded);
   const children: TreeNoteFolder[] = (query.data?.pages.flatMap((page) => page.items ?? []) ?? [])
@@ -342,6 +345,8 @@ function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors, renamin
     };
   });
 
+  const countDescID = useId();
+
   return (
     <li>
       <div className="notes-tree-row" data-folder-id={folder.id} aria-current={current || undefined} data-menu={hasMenu ? true : undefined}
@@ -362,7 +367,7 @@ function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors, renamin
         )}
         {renaming && rename ? <RenameFolder folder={folder} rename={rename} done={() => setRenamingID(undefined)} /> : <>
           <button type="button" className="notes-folder-button" aria-current={current || undefined}
-            aria-description={count === 1 ? '1 note' : `${count} notes`}
+            aria-describedby={countDescID}
             draggable={draggable}
             onDragStart={(event) => nav.startFolderDrag?.(event, { ...folder, parent_id: parentID }, top)}
             onDragEnd={() => nav.endDrag?.()}
@@ -379,6 +384,7 @@ function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors, renamin
             <Folder size={16} strokeWidth={1.5} aria-hidden="true" /><bdi>{folder.name}</bdi>
             {count > 0 && <span className="notes-count" aria-hidden="true">{count}</span>}
           </button>
+          <span id={countDescID} className="sr-only">{count === 1 ? '1 note' : `${count} notes`}</span>
           {hasMenu && <FolderMoreMenu folderName={folder.name} menuTarget={menuTarget} />}
         </>}
       </div>
@@ -817,12 +823,6 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
           transform: `translateY(${offsetY}px)`,
         }}
         {...itemProps}
-        onFocus={() => setFocusedNoteID(note.id)}
-        onBlur={(event) => {
-          if (!groupsRef.current?.contains(event.relatedTarget as Node | null)) {
-            setFocusedNoteID(null);
-          }
-        }}
       >
         <SwipeableRow
           rowId={note.id}
@@ -915,63 +915,85 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
   const othersSectionHeight =
     othersHeaderIndex >= 0 ? Math.max(1, totalSize - othersSectionTop) : 0;
 
+  useEffect(() => {
+    const groupsEl = groupsRef.current;
+    if (!groupsEl) return;
+    const handleFocusIn = (event: FocusEvent) => {
+      const rowEl = (event.target as Element | null)?.closest<HTMLElement>('[data-note-id]');
+      const id = rowEl?.dataset.noteId;
+      if (id) setFocusedNoteID(id);
+    };
+    const handleFocusOut = (event: FocusEvent) => {
+      if (!groupsEl.contains(event.relatedTarget as Node | null)) {
+        setFocusedNoteID(null);
+      }
+    };
+    groupsEl.addEventListener('focusin', handleFocusIn);
+    groupsEl.addEventListener('focusout', handleFocusOut);
+    return () => {
+      groupsEl.removeEventListener('focusin', handleFocusIn);
+      groupsEl.removeEventListener('focusout', handleFocusOut);
+    };
+  }, [groupsRef, setFocusedNoteID]);
+
+  const setGroupsRef = useContainerKeyDown<HTMLDivElement>((event) => {
+    if (event.defaultPrevented || event.isComposing) return;
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    const onLink = Boolean(target?.matches('.notes-list-link'));
+    const rowEl = target?.closest<HTMLElement>('[data-note-id]') ?? null;
+    const rowID = rowEl?.dataset.noteId;
+
+    // Ctrl/⌘+A selects every note in the list.
+    if (event.key.toLowerCase() === 'a' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+      if (notes.length === 0) return;
+      event.preventDefault();
+      selection.selectAll(true);
+      return;
+    }
+
+    // Escape clears the active selection unless a menu or dialog is open to claim it.
+    if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && selection.hasSelection) {
+      if (document.querySelector('[role="menu"], [role="dialog"], [data-popup-open]')) return;
+      event.preventDefault();
+      selection.clear();
+      return;
+    }
+
+    // ↑ and ↓ move between notes, Home and End to the first and last;
+    // Shift extends selection; Enter opens the focused one, as any link does.
+    const step = { ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity }[event.key];
+    if (step !== undefined && !event.altKey && !event.ctrlKey && !event.metaKey && onLink) {
+      const nextID = resolveNextNoteID(notes, rowID, step);
+      event.preventDefault();
+      if (nextID) {
+        scrollToNote(nextID, { focus: true, focusTarget: 'link', align: 'auto' });
+        if (event.shiftKey) {
+          if (!selection.anchor && rowID) selection.setSingle(rowID);
+          selection.select(nextID, 'range');
+        } else {
+          selection.setSingle(nextID);
+        }
+      }
+      return;
+    }
+
+    // `x` toggles the focused row in selection.
+    if (event.key.toLowerCase() === 'x' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && onLink && rowID) {
+      event.preventDefault();
+      selection.select(rowID, 'toggle');
+      return;
+    }
+  }, groupsRef);
+
   return (
     <div
       className="notes-list-groups"
-      ref={groupsRef}
+      ref={setGroupsRef}
       data-testid="notes-list"
       data-layout={comfortable ? 'comfortable' : 'compact'}
       data-virtualized="true"
       aria-rowcount={notes.length}
       style={{ height: `${totalSize}px`, position: 'relative' }}
-      onKeyDown={(event) => {
-        if (event.defaultPrevented || event.nativeEvent.isComposing) return;
-        const target = event.target instanceof HTMLElement ? event.target : null;
-        const onLink = Boolean(target?.matches('.notes-list-link'));
-        const rowEl = target?.closest<HTMLElement>('[data-note-id]') ?? null;
-        const rowID = rowEl?.dataset.noteId;
-
-        // Ctrl/⌘+A selects every note in the list.
-        if (event.key.toLowerCase() === 'a' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
-          if (notes.length === 0) return;
-          event.preventDefault();
-          selection.selectAll(true);
-          return;
-        }
-
-        // Escape clears the active selection unless a menu or dialog is open to claim it.
-        if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && selection.hasSelection) {
-          if (document.querySelector('[role="menu"], [role="dialog"], [data-popup-open]')) return;
-          event.preventDefault();
-          selection.clear();
-          return;
-        }
-
-        // ↑ and ↓ move between notes, Home and End to the first and last;
-        // Shift extends selection; Enter opens the focused one, as any link does.
-        const step = { ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity }[event.key];
-        if (step !== undefined && !event.altKey && !event.ctrlKey && !event.metaKey && onLink) {
-          const nextID = resolveNextNoteID(notes, rowID, step);
-          event.preventDefault();
-          if (nextID) {
-            scrollToNote(nextID, { focus: true, focusTarget: 'link', align: 'auto' });
-            if (event.shiftKey) {
-              if (!selection.anchor && rowID) selection.setSingle(rowID);
-              selection.select(nextID, 'range');
-            } else {
-              selection.setSingle(nextID);
-            }
-          }
-          return;
-        }
-
-        // `x` toggles the focused row in selection.
-        if (event.key.toLowerCase() === 'x' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && onLink && rowID) {
-          event.preventDefault();
-          selection.select(rowID, 'toggle');
-          return;
-        }
-      }}
     >
       {model.grouped ? (
         <>
@@ -1005,7 +1027,7 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
             ) : (
               <h3 className="sr-only" id="notes-group-pinned">Pinned</h3>
             )}
-            <ul className="notes-list" role="list" aria-rowcount={pinned.length}>
+            <ul className="notes-list" data-row-count={pinned.length}>
               {pinnedRowVItems.map(({ vItem, item }) => renderNoteRow(vItem, item, pinnedSectionTop))}
             </ul>
           </section>
@@ -1040,14 +1062,14 @@ function NotesVirtualListBody<TScrollElement extends Element | Window>({
               ) : (
                 <h3 className="sr-only" id="notes-group-others">Notes</h3>
               )}
-              <ul className="notes-list" role="list" aria-rowcount={others.length}>
+              <ul className="notes-list" data-row-count={others.length}>
                 {othersRowVItems.map(({ vItem, item }) => renderNoteRow(vItem, item, othersSectionTop))}
               </ul>
             </section>
           )}
         </>
       ) : (
-        <ul className="notes-list" role="list" aria-rowcount={notes.length}>
+        <ul className="notes-list" data-row-count={notes.length}>
           {flatRowVItems.map(({ vItem, item }) => renderNoteRow(vItem, item, 0))}
         </ul>
       )}
@@ -1068,6 +1090,7 @@ function RenameFolder({ folder, rename, done }: {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const cancelled = useRef(false);
+  const inputRef = useAutoFocus<HTMLInputElement>();
   async function save() {
     const next = name.trim();
     if (pending || cancelled.current) return;
@@ -1084,7 +1107,7 @@ function RenameFolder({ folder, rename, done }: {
   return (
     <form className="notes-new-folder-form notes-rename-folder" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <Folder size={16} strokeWidth={1.5} aria-hidden="true" />
-      <input autoFocus aria-label={`Rename folder ${folder.name}`} value={name} maxLength={255} disabled={pending}
+      <input ref={inputRef} aria-label={`Rename folder ${folder.name}`} value={name} maxLength={255} disabled={pending}
         aria-invalid={error ? true : undefined}
         onFocus={(event) => event.currentTarget.select()}
         onChange={(event) => { setName(event.currentTarget.value); setError(undefined); }}

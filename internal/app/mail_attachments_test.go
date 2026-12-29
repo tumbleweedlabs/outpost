@@ -187,16 +187,16 @@ func TestMailAttachmentsPreviewAndDownloadHTTP(t *testing.T) {
 
 	// SVG shows only where the browser loads it as an image, which runs no script.
 	svgPath := partPath(recent.ID, detail.Attachments[8].PartID) + "?disposition=inline"
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, svgPath, nil, f.aliceCookie, map[string]string{"Sec-Fetch-Dest": "image"})
+	resp, _ := doJSONReq(t, f.ti, http.MethodGet, svgPath, nil, f.aliceCookie, map[string]string{"Sec-Fetch-Dest": "image"})
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Disposition") != "inline" || resp.Header.Get("Content-Type") != "image/svg+xml" {
 		t.Fatalf("SVG as image: %d %v", resp.StatusCode, resp.Header)
 	}
 
 	// The PDF viewer reads ranges pinned to the inspected version.
 	pdfPath := partPath(recent.ID, detail.Attachments[1].PartID) + "?disposition=inline"
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, pdfPath, nil, f.aliceCookie, nil)
+	resp, _ = doJSONReq(t, f.ti, http.MethodGet, pdfPath, nil, f.aliceCookie, nil)
 	etag := resp.Header.Get("ETag")
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, pdfPath, nil, f.aliceCookie, map[string]string{"Range": "bytes=0-3", "If-Match": etag})
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, pdfPath, nil, f.aliceCookie, map[string]string{"Range": "bytes=0-3", "If-Match": etag})
 	if resp.StatusCode != http.StatusPartialContent || string(body) != "%PDF" {
 		t.Fatalf("PDF range: %d %q", resp.StatusCode, body)
 	}
@@ -275,7 +275,7 @@ func TestMailAttachmentsPreviewAndDownloadHTTP(t *testing.T) {
 	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
 
 	// A Share Link unlock cookie is not a session.
-	shareCookie := &http.Cookie{Name: "outpost_share_unlock", Value: "not-a-session"}
+	shareCookie := requestCookie("outpost_share_unlock", "not-a-session")
 	for _, p := range []string{zipPath, partPath(recent.ID, detail.Attachments[0].PartID) + "/metadata"} {
 		resp, body = doJSONReq(t, f.ti, http.MethodGet, p, nil, shareCookie, nil)
 		assertAccountStatus(t, resp, body, http.StatusUnauthorized, "unauthenticated")

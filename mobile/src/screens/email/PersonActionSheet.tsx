@@ -1,7 +1,7 @@
 import { newIdempotencyKey, type OutpostApiClient } from '@outpost/api-client';
 import * as Clipboard from 'expo-clipboard';
 import { Copy, Crown, Mail, UserPlus, X } from 'lucide-react-native';
-import React, { useCallback, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { openComposer } from '@/navigation';

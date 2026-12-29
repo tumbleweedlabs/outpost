@@ -895,18 +895,17 @@ func TestRulesSyncIMAPEligibilityAndSuppression(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query store_flags jobs: %v", err)
 	}
+	defer rows.Close()
 	var targetJobID string
 	var targetPayload string
 	var matchedItem *storeFlagsItem
 	for rows.Next() {
 		var jid, raw string
 		if err := rows.Scan(&jid, &raw); err != nil {
-			_ = rows.Close()
 			t.Fatal(err)
 		}
 		var pl storeFlagsPayload
 		if err := json.Unmarshal([]byte(raw), &pl); err != nil {
-			_ = rows.Close()
 			t.Fatal(err)
 		}
 		for i := range pl.Items {

@@ -5,6 +5,7 @@ COPY packages/mail-composer-core/package.json /src/packages/mail-composer-core/p
 COPY packages/notes-editor-core/package.json /src/packages/notes-editor-core/package.json
 COPY packages/swipe-math/package.json /src/packages/swipe-math/package.json
 COPY packages/tasks-quick-add/package.json /src/packages/tasks-quick-add/package.json
+COPY web/compat/openapi-typescript/package.json web/compat/openapi-typescript/bin.mjs ./compat/openapi-typescript/
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY packages/api-client/src/ /src/packages/api-client/src/

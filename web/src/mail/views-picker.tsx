@@ -251,7 +251,7 @@ export function MailViewsPickerDialog({
         </p>
       ) : (
         <div className="mail-move-picker-list mail-views-picker-list">
-          <ul id={listID} role="listbox" aria-label="Mail views">
+          <div id={listID} role="listbox" aria-label="Mail views">
             {filteredViews.map((view, index) => {
               const Icon = mailViewIcon(view);
               const state = membershipByView.get(view.id) ?? 'loading';
@@ -261,16 +261,23 @@ export function MailViewsPickerDialog({
               const unknown = state === 'unknown';
               const actionLabel = loading ? 'Checking…' : checked ? 'Remove' : 'Add';
               return (
-                <li
+                <div
                   key={view.id}
                   id={`${listID}-${view.id}`}
                   role="option"
+                  tabIndex={-1}
                   aria-selected={index === clampedIndex}
                   aria-disabled={loading ? 'true' : undefined}
                   data-mail-view-option={view.id}
                   data-member-state={state}
                   onMouseMove={() => setActiveIndex(index)}
                   onClick={() => choose(view)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      choose(view);
+                    }
+                  }}
                 >
                   <span className="mail-views-picker-check" aria-hidden="true">
                     {checked ? (
@@ -307,10 +314,10 @@ export function MailViewsPickerDialog({
                   ) : (
                     <span className="mail-views-picker-action">{actionLabel}</span>
                   )}
-                </li>
+                </div>
               );
             })}
-          </ul>
+          </div>
         </div>
       )}
     </dialog>

@@ -258,7 +258,7 @@ export function TaskWaitingOnEditor({
     setErrorMsg(null);
   }, [task.id]);
 
-  const blockers = task.waiting_on ?? [];
+  const blockers = useMemo(() => task.waiting_on ?? [], [task.waiting_on]);
   const existingKeys = useMemo(
     () => new Set(blockers.map((b) => `${b.kind}:${b.target_id}`)),
     [blockers],
@@ -806,7 +806,7 @@ export function TaskWaitingOnEditor({
               </div>
 
               {popupVisible && (
-                <ul
+                <div
                   id={listboxID}
                   role="listbox"
                   aria-label="Waiting On suggestions"
@@ -814,7 +814,7 @@ export function TaskWaitingOnEditor({
                   data-testid="task-waiting-suggestions"
                 >
                   {options.length === 0 ? (
-                    <li className="task-waiting-empty" role="status">
+                    <div className="task-waiting-empty" role="status">
                       {effectiveMode === 'contact'
                         ? 'No matching contacts'
                         : effectiveMode === 'email'
@@ -822,13 +822,14 @@ export function TaskWaitingOnEditor({
                           : effectiveMode === 'task'
                             ? 'No matching tasks'
                             : 'No matches'}
-                    </li>
+                    </div>
                   ) : (
                     options.map((opt, idx) => (
-                      <li
+                      <div
                         key={opt.key}
                         id={`${listboxID}-${opt.key}`}
                         role="option"
+                        tabIndex={-1}
                         aria-selected={idx === clampedIndex}
                         className="task-waiting-option"
                         data-kind={opt.kind}
@@ -857,10 +858,10 @@ export function TaskWaitingOnEditor({
                               : opt.label}
                         </span>
                         {opt.subtitle && <span className="task-waiting-opt-meta">{opt.subtitle}</span>}
-                      </li>
+                      </div>
                     ))
                   )}
-                </ul>
+                </div>
               )}
             </div>
           )}

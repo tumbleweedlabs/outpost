@@ -218,9 +218,11 @@ export function NoteEditorPane({
   const titleErrorID = useId();
   const editorOrigin = useId();
 
+  const { onChange: onSessionChange, dirty: isSessionDirty } = session;
+
   const handleEditorChange = useCallback((nextContent: string) => {
-    session.onChange(nextContent, editorOrigin);
-  }, [editorOrigin, session.onChange]);
+    onSessionChange(nextContent, editorOrigin);
+  }, [editorOrigin, onSessionChange]);
 
   const shownTitle = (title: string | undefined) => title === undefined || placeholderTitle.test(title) ? '' : title;
   useEffect(() => {
@@ -228,23 +230,30 @@ export function NoteEditorPane({
     setRenameError('');
   }, [doc?.title]);
 
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const docID = doc?.id;
+  const docPath = doc?.path;
+  const docTitle = doc?.title;
+  const problemKind = problem?.kind;
+
   const reveal = useEffectEvent((loaded: NoteDocument) => onOpen?.(loaded));
   useEffect(() => {
-    if (doc && problem?.kind !== 'missing') reveal(doc);
+    if (docPath !== undefined && docRef.current && problemKind !== 'missing') reveal(docRef.current);
     // A body save must not reset the folder the user is browsing.
-  }, [doc?.path, problem?.kind]);
+  }, [docPath, problemKind]);
 
   useEffect(() => {
-    if (!doc || problem?.kind === 'missing') return;
+    if (!docID || problemKind === 'missing') return;
     recordRecentItem(userID, {
       kind: surface === 'notes' ? 'note' : 'file',
-      id: doc.id,
-      title: doc.title,
-      subtitle: doc.path,
+      id: docID,
+      title: docTitle ?? '',
+      subtitle: docPath,
     });
-  }, [doc?.id, doc?.path, doc?.title, problem?.kind, surface, userID]);
+  }, [docID, docPath, docTitle, problemKind, surface, userID]);
 
-  function navigateToNote(note: NoteDocument) {
+  const navigateToNote = useCallback((note: NoteDocument) => {
     const options = { replace: true, ignoreBlocker: true };
     if (note.in_note_folder) {
       return navigate({ ...options, to: '/notes/$noteId', params: { noteId: note.id } });
@@ -253,17 +262,17 @@ export function NoteEditorPane({
       ...options, to: '/drive',
       search: { folder: note.parent_id || undefined, file: note.id },
     });
-  }
+  }, [navigate]);
 
   useEffect(() => {
-    if (!doc || problem || working || session.dirty()) return;
+    if (!doc || problem || working || isSessionDirty()) return;
     if ((surface === 'notes') !== doc.in_note_folder ||
         (surface === 'drive' && backFolder !== (doc.parent_id || undefined))) {
       void navigateToNote(doc);
     }
-  }, [doc, surface, backFolder, problem, working]);
+  }, [doc, surface, backFolder, problem, working, isSessionDirty, navigateToNote]);
 
-  function focusTitle() {
+  const focusTitle = useCallback(() => {
     const view = editorViewRef.current;
     // The heading that is the title: select its text, without the `#` marks.
     const heading = titleInBody && view ? leadingHeadingRange(view.state.doc.toString()) : null;
@@ -274,7 +283,7 @@ export function NoteEditorPane({
     }
     titleInputRef.current?.focus();
     titleInputRef.current?.select();
-  }
+  }, [titleInBody]);
 
   useImperativeHandle(handleRef, () => ({
     flush: async () => {
@@ -292,7 +301,7 @@ export function NoteEditorPane({
       focusTitle();
     }
     onTitleFocused?.();
-  }, [autoFocusTitle, doc, editorReady, onTitleFocused]);
+  }, [autoFocusTitle, doc, editorReady, focusTitle, onTitleFocused]);
 
   useEffect(() => () => clearTimeout(copyTimerRef.current), []);
 
@@ -523,8 +532,8 @@ export function NoteEditorPane({
     }
   }
 
-  function closeNote() {
-    session.discard();
+  async function closeNote() {
+    await session.discard();
     const options = { replace: true, ignoreBlocker: true };
     if (surface === 'notes') {
       void navigate({ ...options, to: '/notes' });
@@ -861,8 +870,8 @@ export function NoteEditorPane({
           destructive
           history={false}
           testID="leave-unsaved-dialog"
-          onConfirm={() => {
-            session.discard();
+          onConfirm={async () => {
+            await session.discard();
             setTitleValue(shownTitle(doc.title));
             setRenameError('');
             if (surface === 'notes') {

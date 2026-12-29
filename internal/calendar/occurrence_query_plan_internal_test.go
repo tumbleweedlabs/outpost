@@ -46,8 +46,9 @@ func (e *explainPlanDB) QueryContext(ctx context.Context, query string, args ...
 	if err := planRows.Err(); err != nil {
 		return nil, err
 	}
+	_ = planRows.Close()
 	e.plans = append(e.plans, strings.Join(details, "\n"))
-	return e.db.QueryContext(ctx, query, args...)
+	return e.db.QueryContext(ctx, query, args...) //nolint:sqlclosecheck // sqlcgen.DBTX wrapper returns rows to caller, which defers Close.
 }
 
 func (e *explainPlanDB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {

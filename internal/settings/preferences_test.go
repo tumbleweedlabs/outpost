@@ -428,29 +428,6 @@ func TestTasksPreferencesValidationAndFloatSource(t *testing.T) {
 	}
 }
 
-func (e *prefTestEnv) insertNoteFixture(t *testing.T, workspaceID, relPath, name, kind string, registerFolder bool) string {
-	t.Helper()
-	ctx := t.Context()
-	itemID := id.MustNew(id.PrefixItem)
-	now := e.clock.Now().UTC().UnixNano()
-	if _, err := e.store.Writer().ExecContext(ctx, `
-		INSERT INTO drive_items (id, workspace_id, parent_id, rel_path, name, kind, size_bytes, modified_ns, classification, missing_since)
-		VALUES (?, ?, '', ?, ?, ?, 0, ?, 'visible', 0)`,
-		itemID, workspaceID, relPath, name, kind, now,
-	); err != nil {
-		t.Fatalf("insert drive_item %s: %v", relPath, err)
-	}
-	if registerFolder {
-		if _, err := e.store.Writer().ExecContext(ctx, `
-			INSERT INTO note_folders (workspace_id, item_id, position) VALUES (?, ?, 0)`,
-			workspaceID, itemID,
-		); err != nil {
-			t.Fatalf("insert note_folder %s: %v", relPath, err)
-		}
-	}
-	return itemID
-}
-
 func TestWorkbenchPreferencesValidationLegacyFallbackAndPruning(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -3,7 +3,7 @@ import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { showToast } from '../components/ui/toast';
 import type { FolderDialogState } from './folder-manage-api';
 import { rowNoun, sharedFolderRole } from './mail-list-rows';
-import type { MailRuleInitialDraft } from './rule-dialog';
+import { buildMailRuleDraftFromMessage, type MailRulePrefillSource } from './rule-prefill';
 import type { MailRuleRunPreview } from './rule-run-dialog';
 import { SnoozePickerDialog } from './snooze/snooze-menu';
 import type { MailReadingController } from './use-mail-reading';
@@ -48,7 +48,7 @@ interface MailDialogsProps {
   onCloseFolderDialog: () => void;
   manageVIPsOpen: boolean;
   onCloseManageVIPs: () => void;
-  ruleDialog: { key: number; initial: MailRuleInitialDraft } | null;
+  ruleDialog: { key: number; source: MailRulePrefillSource } | null;
   onCloseRuleDialog: () => void;
   ruleRunPreview: MailRuleRunPreview | null;
   onOpenRuleRunPreview: (preview: MailRuleRunPreview) => void;
@@ -220,7 +220,7 @@ export function MailDialogs({
           <MailRuleDialog
             key={ruleDialog.key}
             userID={userID}
-            initial={ruleDialog.initial}
+            initial={buildMailRuleDraftFromMessage(ruleDialog.source)}
             close={onCloseRuleDialog}
             onSaved={(created) => {
               showToast({ message: `Created rule "${created.name}"` });

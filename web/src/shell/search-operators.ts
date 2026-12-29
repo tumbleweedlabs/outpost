@@ -10,6 +10,8 @@
 import { foldTagPrefix, normalizeCanonicalTag } from '../lib/tags';
 import type { SearchPillar } from './search-entries';
 
+const ASCII_RE = /^\p{ASCII}*$/u;
+
 export interface SearchLexeme {
   /** Exact slice from the input string (including leading `-` and quotes). */
   raw: string;
@@ -250,9 +252,9 @@ function formatMailAccountInToken(
   const usableName = lowerName !== '' && !lowerName.includes('"') && !duplicateName && !collidesWithRole && !collidesWithApp;
   // SQLite COLLATE NOCASE only folds ASCII A-Z, so preserve original casing
   // when an account name contains non-ASCII letters (e.g. "Ärbeit").
-  const formattedName = /^[\x00-\x7f]*$/.test(trimmedName) ? lowerName : trimmedName;
+  const formattedName = ASCII_RE.test(trimmedName) ? lowerName : trimmedName;
   const trimmedEmail = account.email.trim();
-  const formattedEmail = /^[\x00-\x7f]*$/.test(trimmedEmail) ? trimmedEmail.toLowerCase() : trimmedEmail;
+  const formattedEmail = ASCII_RE.test(trimmedEmail) ? trimmedEmail.toLowerCase() : trimmedEmail;
   const rawValue = usableName
     ? formattedName
     : (formattedEmail !== '' && !formattedEmail.includes('"') ? formattedEmail : account.id);
@@ -1625,7 +1627,7 @@ export function formatOperatorChipLabel(op: ParsedOperator, _pillar?: SearchPill
   if (op.key === 'tag') {
     return `${prefix}#${op.canonicalValue}`;
   }
-  const value = /^[\x00-\x7f]*$/.test(op.value) ? op.canonicalValue.toLowerCase() : op.value;
+  const value = ASCII_RE.test(op.value) ? op.canonicalValue.toLowerCase() : op.value;
   const formatted = /\s/.test(value) ? `"${value}"` : value;
   return `${prefix}${op.key}:${formatted}`;
 }

@@ -268,7 +268,7 @@ export function FollowUpRescheduleMenu({
   const menu = useFollowUpMenuState({ zone, currentRemindAt, onSelectTime });
 
   const menuItemsContent = (
-    <div role="menu" aria-labelledby={menu.triggerID} onKeyDown={menu.onMenuKeyDown}>
+    <div role="menu" tabIndex={-1} aria-labelledby={menu.triggerID} onKeyDown={menu.onMenuKeyDown}>
       <p className="mail-follow-up-heading">Reschedule follow-up…</p>
       {menu.presets.map((preset) => (
         <button
@@ -497,7 +497,7 @@ export const MailFollowUpControl = forwardRef<FollowUpControlHandle, MailFollowU
       : '';
 
     const menuItemsContent = (
-      <div role="menu" aria-labelledby={menu.triggerID} onKeyDown={menu.onMenuKeyDown}>
+      <div role="menu" tabIndex={-1} aria-labelledby={menu.triggerID} onKeyDown={menu.onMenuKeyDown}>
         {followUp ? (
           <>
             <p className="mail-follow-up-heading">

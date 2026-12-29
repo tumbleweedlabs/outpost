@@ -70,7 +70,7 @@ function sanitizeTitleCandidate(rawLine: string): string {
 
   const cleaned = stripInlineMarkdown(withoutBlockPrefix)
     // Remove filesystem-illegal and control characters.
-    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, ' ')
+    .replace(/[<>:"/\\|?*]|(?=\p{ASCII})\p{Cc}/gu, ' ')
     .replace(/\s+/g, ' ')
     .replace(/^\.+|\.+$/g, '')
     .trim();

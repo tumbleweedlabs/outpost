@@ -197,6 +197,8 @@ export function PDFViewer({
 
   // Debounce canvas redraws during rapid zoom gestures while CSS scales existing canvases immediately.
   const [settledScale, setSettledScale] = useState(effectiveScale);
+  const effectiveScaleRef = useRef(effectiveScale);
+  effectiveScaleRef.current = effectiveScale;
   const hasMountedScaleRef = useRef(false);
   useEffect(() => {
     if (!hasMountedScaleRef.current) {
@@ -213,7 +215,7 @@ export function PDFViewer({
   // Reset initial settled scale immediately when switching documents so first paint has zero debounce.
   useEffect(() => {
     hasMountedScaleRef.current = false;
-    setSettledScale(effectiveScale);
+    setSettledScale(effectiveScaleRef.current);
   }, [doc]);
 
   // Update passive `Page X of N` smoothly while scrolling.
@@ -602,7 +604,6 @@ export function PDFViewer({
         data-testid="preview-pdf-scroller"
         role="region"
         aria-label="PDF pages"
-        tabIndex={0}
       >
         <div className="preview-pdf-pages" style={{ gap: `${PAGE_GAP_PX}px` }}>
           {pageNumbers.map((pageNumber) => {

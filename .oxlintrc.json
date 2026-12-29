@@ -1,0 +1,91 @@
+{
+  "$schema": "./web/node_modules/oxlint/configuration_schema.json",
+  "plugins": ["eslint", "typescript", "promise", "react"],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "error",
+    "react/set-state-in-effect": "off",
+    "react/refs": "off",
+    "react/immutability": "off",
+    "react/purity": "off",
+    "react/preserve-manual-memoization": "off",
+    "react/incompatible-library": "off",
+    "react/use-memo": "off",
+    "react/set-state-in-render": "off",
+    "react/static-components": "off",
+    "react/globals": "off",
+    "react/error-boundaries": "off",
+    "react/void-use-memo": "off",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": [
+      "error",
+      {
+        "checksVoidReturn": {
+          "attributes": false
+        }
+      }
+    ],
+    "typescript/await-thenable": "off",
+    "typescript/no-array-delete": "off",
+    "typescript/no-base-to-string": "off",
+    "typescript/no-duplicate-type-constituents": "off",
+    "typescript/no-for-in-array": "off",
+    "typescript/no-implied-eval": "off",
+    "typescript/no-meaningless-void-operator": "off",
+    "typescript/no-misused-spread": "off",
+    "typescript/no-redundant-type-constituents": "off",
+    "typescript/no-unsafe-unary-minus": "off",
+    "typescript/no-useless-default-assignment": "off",
+    "typescript/require-array-sort-compare": "off",
+    "typescript/restrict-template-expressions": "off",
+    "typescript/unbound-method": "off"
+  },
+  "overrides": [
+    {
+      "files": ["web/**", "packages/**", "drive/tray/**"],
+      "plugins": ["jsx-a11y"],
+      "rules": {
+        "jsx-a11y/prefer-tag-over-role": "off"
+      }
+    },
+    {
+      "files": [
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/*.e2e.*",
+        "**/__tests__/**",
+        "web/e2e/**",
+        "mobile/tests/**",
+        "mobile/jest.setup.ts",
+        "drive/tray/tests/**"
+      ],
+      "rules": {
+        "typescript/no-floating-promises": "off",
+        "typescript/no-misused-promises": "off"
+      }
+    },
+    {
+      "files": ["web/e2e/**"],
+      "rules": {
+        "react/rules-of-hooks": "off"
+      }
+    }
+  ],
+  "ignorePatterns": [
+    "**/node_modules/**",
+    "**/compat/**",
+    "web/build/**",
+    "web/dist/**",
+    "web/test-results/**",
+    "mobile/.expo/**",
+    "mobile/android/**",
+    "mobile/dist/**",
+    "mobile/ios/**",
+    "packages/api-client/src/schema.d.ts",
+    "packages/design-tokens/src/generated.ts",
+    "drive/tray/src-tauri/**"
+  ]
+}

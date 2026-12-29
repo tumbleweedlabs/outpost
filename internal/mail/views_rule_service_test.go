@@ -583,6 +583,7 @@ func TestRuleBackedViewsPositionOrderStopProcessingAndExternalMove(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var vid string
 		if err := rows.Scan(&vid); err != nil {

@@ -14,24 +14,24 @@
   }
 
   .shared-device-label {
-    @apply w-full cursor-pointer items-start gap-2.5;
+    @apply grid w-full cursor-pointer items-start;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 0.625rem;
+    row-gap: 0.125rem;
   }
 
   .shared-device-label input {
     @apply mt-0.5 size-4 shrink-0;
+    grid-row: 1 / 3;
     accent-color: var(--accent);
   }
 
-  .shared-device-copy {
-    @apply grid min-w-0 gap-0.5;
-  }
-
-  .shared-device-copy > strong {
+  .shared-device-title {
     @apply text-sm font-medium;
     color: var(--text-primary);
   }
 
-  .shared-device-copy > small {
+  .shared-device-hint {
     @apply text-xs leading-snug;
     color: var(--text-secondary);
   }
@@ -91,7 +91,11 @@
 
   :root[data-surface="phone"] .shared-device-label {
     min-block-size: var(--phone-row-min-height);
-    align-items: center;
+    align-content: center;
+  }
+
+  :root[data-surface="phone"] .shared-device-label input {
+    align-self: center;
   }
 
   :root[data-surface="phone"] .shared-device-mfa-note {
