@@ -1,6 +1,16 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { todayKey } from './date-time';
-import { createNowClock, msUntilNextMidnight, type NowClockEnvironment } from './use-now';
+import {
+  createNowClock,
+  msUntilNextMidnight,
+  refreshNow,
+  useNow,
+  useNowMs,
+  useToday,
+  type NowClockEnvironment,
+} from './use-now';
 
 function createFakeEnv() {
   const windowListeners = new Map<string, Set<() => void>>();
@@ -178,5 +188,34 @@ describe('use-now shared wall clock', () => {
     unsub();
     expect(fake.listenerCount()).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('exposes live timezone-aware values through useNow, useNowMs, useToday, and refreshNow across DST rollover', () => {
+    function Probe({ zone }: { zone: string }) {
+      const now = useNow(zone);
+      const ms = useNowMs(zone);
+      const today = useToday(zone);
+      return createElement('div', null, `${now.toISOString()}|${ms}|${today}`);
+    }
+
+    // Before New York spring-forward midnight (2027-03-14 23:59:55 EDT = 2027-03-15T03:59:55Z).
+    const beforeMidnight = new Date('2027-03-15T03:59:55Z');
+    vi.setSystemTime(beforeMidnight);
+    expect(refreshNow().getTime()).toBe(beforeMidnight.getTime());
+    expect(renderToStaticMarkup(createElement(Probe, { zone: 'America/New_York' }))).toContain(
+      `${beforeMidnight.toISOString()}|${beforeMidnight.getTime()}|2027-03-14`,
+    );
+    // In Asia/Tokyo it is already 2027-03-15 at the exact same instant.
+    expect(renderToStaticMarkup(createElement(Probe, { zone: 'Asia/Tokyo' }))).toContain(
+      `${beforeMidnight.toISOString()}|${beforeMidnight.getTime()}|2027-03-15`,
+    );
+
+    // Advance 10 seconds across New York midnight -> refreshNow updates shared hook snapshots immediately.
+    const afterMidnight = new Date('2027-03-15T04:00:05Z');
+    vi.setSystemTime(afterMidnight);
+    expect(refreshNow().getTime()).toBe(afterMidnight.getTime());
+    expect(renderToStaticMarkup(createElement(Probe, { zone: 'America/New_York' }))).toContain(
+      `${afterMidnight.toISOString()}|${afterMidnight.getTime()}|2027-03-15`,
+    );
   });
 });

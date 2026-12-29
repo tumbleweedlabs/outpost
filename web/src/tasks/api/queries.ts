@@ -5,12 +5,11 @@ import {
   useQueryClient,
   type InfiniteData,
 } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
 import { apiClient } from '../../api/client';
 import { requireData } from '../../api/result';
 import type { TimeFormat, WeekStart } from '../../calendar/dates';
 import { useDateTimePreferences } from '../../lib/date-time';
-import { useToday } from '../../lib/use-now';
+import { useOnLocalDayRollover } from '../../lib/use-now';
 import type { TasksView } from '../search-params';
 import {
   invalidateTaskSurfaces,
@@ -43,23 +42,9 @@ export function useTasksCalendarPrefs(userID: string): {
  */
 export function useLocalToday(userID: string, timeZone: string): string {
   const queryClient = useQueryClient();
-  const today = useToday(timeZone);
-  const lastSeenRef = useRef<{ userID: string; timeZone: string; today: string }>({
-    userID,
-    timeZone,
-    today,
+  return useOnLocalDayRollover(timeZone, userID, () => {
+    invalidateTaskSurfaces(queryClient, userID);
   });
-
-  useEffect(() => {
-    const prev = lastSeenRef.current;
-    const sameContext = prev.userID === userID && prev.timeZone === timeZone;
-    lastSeenRef.current = { userID, timeZone, today };
-    if (sameContext && prev.today !== today) {
-      invalidateTaskSurfaces(queryClient, userID);
-    }
-  }, [queryClient, timeZone, today, userID]);
-
-  return today;
 }
 
 export async function fetchActiveTasks(timezone?: string, signal?: AbortSignal): Promise<Task[]> {

@@ -1,7 +1,7 @@
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 import { admin, expect, post, setPreferences, test } from './instance';
 
-test.use({ preSeedAdmin: true });
+test.use({ preSeedAdmin: true, viewport: { width: 1440, height: 900 } });
 
 async function setDocumentHidden(page: Page, hidden: boolean) {
   await page.evaluate((nextHidden) => {
@@ -14,10 +14,41 @@ async function setDocumentHidden(page: Page, hidden: boolean) {
   }, hidden);
 }
 
-async function openClockedCalendar(page: Page, startISO: string, url: string) {
+async function setupClockedCalendar(
+  page: Page,
+  context: BrowserContext,
+  origin: string,
+  startISO: string,
+  url: string,
+) {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, {
+    calendar_timezone: 'UTC',
+    calendar_week_start: 'sunday',
+    calendar_time_format: '24h',
+  });
   await page.clock.install({ time: new Date(startISO) });
   await page.goto(url);
   await expect(page.locator('.calendar-period').getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+  await page.getByTestId('workbench-toggle').click();
+  const workbenchMini = page.getByTestId('workbench-mini-calendar');
+  const sidebarMini = page.locator('#workspace-main .calendar-mini');
+  await expect(workbenchMini).toBeVisible();
+  return { workbenchMini, sidebarMini };
+}
+
+async function expectTodayRendered(
+  page: Page,
+  sidebarMini: ReturnType<Page['locator']>,
+  workbenchMini: ReturnType<Page['locator']>,
+  ymd: string,
+  nowPrefix: RegExp,
+) {
+  await expect(page.locator(`.calendar-time-column[data-calendar-day="${ymd}"]`)).toHaveAttribute('data-today', 'true');
+  await expect(page.locator(`.calendar-time-column[data-calendar-day="${ymd}"] .calendar-now`)).toBeVisible();
+  await expect(page.locator('.calendar-now')).toHaveAttribute('datetime', nowPrefix);
+  await expect(sidebarMini.locator('[aria-current="date"]')).toHaveAttribute('data-date', ymd);
+  await expect(workbenchMini.locator('[aria-current="date"]')).toHaveAttribute('data-date', ymd);
 }
 
 test('explicit midnight rollover updates Calendar and Workbench without waiting for the 30s interval', async ({
@@ -25,63 +56,57 @@ test('explicit midnight rollover updates Calendar and Workbench without waiting 
   context,
   origin,
 }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, {
-    calendar_timezone: 'UTC',
-    calendar_week_start: 'sunday',
-    calendar_time_format: '24h',
-  });
-
-  await openClockedCalendar(page, '2027-03-14T23:59:50Z', '/calendar?view=week&date=2027-03-14');
-  await page.getByTestId('workbench-toggle').click();
-  const workbenchMini = page.getByTestId('workbench-mini-calendar');
-  const sidebarMini = page.locator('#workspace-main .calendar-mini');
+  const { sidebarMini, workbenchMini } = await setupClockedCalendar(
+    page,
+    context,
+    origin,
+    '2027-03-14T23:59:50Z',
+    '/calendar?view=week&date=2027-03-14',
+  );
   await expect(sidebarMini.locator('[aria-current="date"]')).toHaveAttribute('data-date', '2027-03-14');
   await expect(workbenchMini.locator('[aria-current="date"]')).toHaveAttribute('data-date', '2027-03-14');
 
   // Advance 15 seconds across midnight (shorter than the 30-second periodic tick).
   await page.clock.runFor(15_000);
-  await expect(page.locator('.calendar-time-column[data-calendar-day="2027-03-15"]')).toHaveAttribute('data-today', 'true');
   await expect(page.locator('.calendar-time-column[data-calendar-day="2027-03-14"]')).not.toHaveAttribute('data-today', 'true');
-  await expect(page.locator('.calendar-time-column[data-calendar-day="2027-03-15"] .calendar-now')).toBeVisible();
-  await expect(page.locator('.calendar-now')).toHaveAttribute('datetime', /^2027-03-15T00:00:/);
-  await expect(sidebarMini.locator('[aria-current="date"]')).toHaveAttribute('data-date', '2027-03-15');
-  await expect(workbenchMini.locator('[aria-current="date"]')).toHaveAttribute('data-date', '2027-03-15');
+  await expectTodayRendered(page, sidebarMini, workbenchMini, '2027-03-15', /^2027-03-15T00:00:/);
 });
 
-test('hidden tab jumping two days with no timer ticks updates on return and when pressing Today', async ({
+test('hidden tab jumping two days updates independently on visibilitychange and when Today is clicked before any wake event', async ({
   page,
   context,
   origin,
 }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, {
-    calendar_timezone: 'UTC',
-    calendar_week_start: 'sunday',
-    calendar_time_format: '24h',
-  });
-
-  await openClockedCalendar(page, '2027-03-14T10:00:00Z', '/calendar?view=week&date=2027-03-01');
-  await page.getByTestId('workbench-toggle').click();
-  const workbenchMini = page.getByTestId('workbench-mini-calendar');
-  const sidebarMini = page.locator('#workspace-main .calendar-mini');
+  const { sidebarMini, workbenchMini } = await setupClockedCalendar(
+    page,
+    context,
+    origin,
+    '2027-03-14T10:00:00Z',
+    '/calendar?view=week&date=2027-03-01',
+  );
   await expect(workbenchMini.locator('[aria-current="date"]')).toHaveAttribute('data-date', '2027-03-14');
 
-  // Tab stays hidden across two days with no timers firing; pressing Today reads fresh Date()
-  // and returning via visibilitychange updates highlights and current-time line without reload.
+  // 1. Hide tab, jump two days with no timers, then return via visibilitychange BEFORE any Today click.
   await setDocumentHidden(page, true);
   await page.clock.setSystemTime(new Date('2027-03-16T09:15:00Z'));
-  await page.locator('.calendar-period').getByRole('button', { name: 'Today', exact: true }).click();
-  await expect(page).toHaveURL(/date=2027-03-16/);
-
   await setDocumentHidden(page, false);
-  await expect(page.locator('.calendar-time-column[data-calendar-day="2027-03-16"]')).toHaveAttribute('data-today', 'true');
-  await expect(page.locator('.calendar-time-column[data-calendar-day="2027-03-16"] .calendar-now')).toBeVisible();
-  await expect(page.locator('.calendar-now')).toHaveAttribute('datetime', /^2027-03-16T09:15:/);
   await expect(sidebarMini.locator('[aria-current="date"]')).toHaveAttribute('data-date', '2027-03-16');
   await expect(workbenchMini.locator('[aria-current="date"]')).toHaveAttribute('data-date', '2027-03-16');
+
+  // Clicking Today navigates to 2027-03-16 with the highlight and current-time line in place.
+  await page.locator('.calendar-period').getByRole('button', { name: 'Today', exact: true }).click();
+  await expect(page).toHaveURL(/date=2027-03-16/);
+  await expectTodayRendered(page, sidebarMini, workbenchMini, '2027-03-16', /^2027-03-16T09:15:/);
+
+  // 2. Hide tab again, jump two more days, and click Today WITHOUT unhiding or ticking timers:
+  //    the Today button reads a fresh Date() and navigates to 2027-03-18 (never stale 2027-03-16).
+  await page.getByRole('button', { name: 'Previous period', exact: true }).click();
+  await expect(page).toHaveURL(/date=2027-03-09/);
+  await setDocumentHidden(page, true);
+  await page.clock.setSystemTime(new Date('2027-03-18T11:20:00Z'));
+  await page.locator('.calendar-period').getByRole('button', { name: 'Today', exact: true }).click();
+  await expect(page).toHaveURL(/date=2027-03-18/);
+  await expectTodayRendered(page, sidebarMini, workbenchMini, '2027-03-18', /^2027-03-18T11:20:/);
 });
 
 test('Page Lifecycle freeze and resume across two days updates Calendar and Workbench without reload', async ({
@@ -89,18 +114,13 @@ test('Page Lifecycle freeze and resume across two days updates Calendar and Work
   context,
   origin,
 }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, {
-    calendar_timezone: 'UTC',
-    calendar_week_start: 'sunday',
-    calendar_time_format: '24h',
-  });
-
-  await openClockedCalendar(page, '2027-03-14T10:00:00Z', '/calendar?view=week&date=2027-03-01');
-  await page.getByTestId('workbench-toggle').click();
-  const workbenchMini = page.getByTestId('workbench-mini-calendar');
-  const sidebarMini = page.locator('#workspace-main .calendar-mini');
+  const { sidebarMini, workbenchMini } = await setupClockedCalendar(
+    page,
+    context,
+    origin,
+    '2027-03-14T10:00:00Z',
+    '/calendar?view=week&date=2027-03-01',
+  );
   await expect(workbenchMini.locator('[aria-current="date"]')).toHaveAttribute('data-date', '2027-03-14');
 
   // Freeze tab, jump two days with no timers and NO visibilitychange, then fire Page Lifecycle resume.
@@ -112,22 +132,20 @@ test('Page Lifecycle freeze and resume across two days updates Calendar and Work
   await expect(workbenchMini.locator('[aria-current="date"]')).toHaveAttribute('data-date', '2027-03-16');
   await page.locator('.calendar-period').getByRole('button', { name: 'Today', exact: true }).click();
   await expect(page).toHaveURL(/date=2027-03-16/);
-  await expect(page.locator('.calendar-time-column[data-calendar-day="2027-03-16"]')).toHaveAttribute('data-today', 'true');
-  await expect(page.locator('.calendar-time-column[data-calendar-day="2027-03-16"] .calendar-now')).toBeVisible();
-  await expect(page.locator('.calendar-now')).toHaveAttribute('datetime', /^2027-03-16T14:30:/);
+  await expectTodayRendered(page, sidebarMini, workbenchMini, '2027-03-16', /^2027-03-16T14:30:/);
 });
 
-test('long gap with no timer ticks (sleep/Wayland workspace) updates on focus, pageshow, Today shortcut, Agenda heading, and New Event defaults', async ({
+test('long gap with no timer ticks (sleep/Wayland workspace) updates independently on focus, pageshow, Today shortcut, Agenda heading, and New Event defaults', async ({
   page,
   context,
   origin,
 }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
   for (const [summary, start, end] of [
     ['Standup Tue', '20270316T100000Z', '20270316T103000Z'],
     ['Standup Thu', '20270318T100000Z', '20270318T103000Z'],
+    ['Standup Sat', '20270320T100000Z', '20270320T103000Z'],
   ] as const) {
     const icalendar = [
       'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
@@ -143,38 +161,43 @@ test('long gap with no timer ticks (sleep/Wayland workspace) updates on focus, p
     calendar_time_format: '24h',
   });
 
-  await openClockedCalendar(page, '2027-03-14T10:00:00Z', '/calendar?view=week&date=2027-03-01');
+  await page.clock.install({ time: new Date('2027-03-14T10:00:00Z') });
+  await page.goto('/calendar?view=week&date=2027-03-01');
+  await expect(page.locator('.calendar-period').getByRole('button', { name: 'Today', exact: true })).toBeVisible();
   await page.getByTestId('workbench-toggle').click();
   const workbenchMini = page.getByTestId('workbench-mini-calendar');
   const sidebarMini = page.locator('#workspace-main .calendar-mini');
 
-  // Jump two days with no timer ticks and no visibilitychange; press `t` shortcut immediately.
+  // 1. Jump two days with no timer ticks and no visibilitychange; verify window `focus` refreshes independently BEFORE any Today action.
   await page.clock.setSystemTime(new Date('2027-03-16T16:45:00Z'));
-  await page.keyboard.press('t');
-  await expect(page).toHaveURL(/date=2027-03-16/);
-
-  // Focus (and imperative refresh from `t`) keeps highlights, current-time line, and mini calendars current.
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await expect(page.locator('.calendar-time-column[data-calendar-day="2027-03-16"]')).toHaveAttribute('data-today', 'true');
-  await expect(page.locator('.calendar-time-column[data-calendar-day="2027-03-16"] .calendar-now')).toBeVisible();
-  await expect(page.locator('.calendar-now')).toHaveAttribute('datetime', /^2027-03-16T16:45:/);
   await expect(sidebarMini.locator('[aria-current="date"]')).toHaveAttribute('data-date', '2027-03-16');
   await expect(workbenchMini.locator('[aria-current="date"]')).toHaveAttribute('data-date', '2027-03-16');
 
-  // Switch to Agenda view and advance two more days + pageshow: Today heading rolls over without reload.
+  // 2. Jump two more days with NO wake events and NO timer ticks; verify `t` shortcut reads fresh Date() immediately.
+  await page.clock.setSystemTime(new Date('2027-03-18T08:05:00Z'));
+  await page.keyboard.press('t');
+  await expect(page).toHaveURL(/date=2027-03-18/);
+  await expectTodayRendered(page, sidebarMini, workbenchMini, '2027-03-18', /^2027-03-18T08:05:/);
+
+  // 3. Switch to Agenda view, jump two more days, and fire `pageshow`: Today heading rolls over without reload.
   await page.keyboard.press('a');
   await expect(page).toHaveURL(/view=agenda/);
-  await expect(page.locator('.calendar-agenda h3[aria-current="date"] time')).toHaveAttribute('datetime', '2027-03-16');
-  await page.clock.setSystemTime(new Date('2027-03-18T08:05:00Z'));
-  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
   await expect(page.locator('.calendar-agenda h3[aria-current="date"] time')).toHaveAttribute('datetime', '2027-03-18');
+  await page.clock.setSystemTime(new Date('2027-03-20T08:05:00Z'));
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await expect(page.locator('.calendar-agenda h3[aria-current="date"] time')).toHaveAttribute('datetime', '2027-03-20');
   await expect(page.locator('.calendar-agenda h3[aria-current="date"] .calendar-agenda-today')).toHaveText('Today');
 
-  // New event shortcut reads fresh time (next whole hour on 2027-03-18: 09:00..10:00).
+  // 4. Open /calendar with no ?date= param, jump across a week boundary with no wake events, and press `n`:
+  //    New event defaults to the fresh date (next whole hour on 2027-03-29: 10:00), never stale render-time date.
+  await page.goto('/calendar?view=day');
+  await expect(page.locator('.calendar-time-column[data-calendar-day="2027-03-20"]')).toHaveAttribute('data-today', 'true');
+  await page.clock.setSystemTime(new Date('2027-03-29T09:15:00Z'));
   await page.keyboard.press('n');
   const dialog = page.getByRole('dialog', { name: 'New event' });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('button', { name: /Start date/i })).toContainText(/Mar 18, 2027|18 Mar 2027|2027-03-18/);
-  await expect(dialog.getByRole('combobox', { name: 'Start time', exact: true })).toHaveValue('09:00');
+  await expect(dialog.getByRole('button', { name: /Start date/i })).toContainText(/Mar 29, 2027|29 Mar 2027|2027-03-29/);
+  await expect(dialog.getByRole('combobox', { name: 'Start time', exact: true })).toHaveValue('10:00');
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 });

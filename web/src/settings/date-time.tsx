@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
@@ -21,6 +21,7 @@ import {
   type TimeFormat,
   type WeekStart,
 } from '../lib/date-time';
+import { useNow } from '../lib/use-now';
 import { savePreferences } from './save-preferences';
 import './date-time.css';
 import './settings.css';
@@ -80,16 +81,7 @@ export function DateTimeSettings({ userID }: { userID: string }) {
   const timeFormat: TimeFormat = parseTimeFormat(draft.calendar_time_format ?? prefs?.calendar_time_format);
   const weekStart: WeekStart = parseWeekStart(draft.calendar_week_start ?? prefs?.calendar_week_start);
 
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const interval = window.setInterval(() => setNow(new Date()), 30_000);
-    const refresh = () => { if (!document.hidden) setNow(new Date()); };
-    document.addEventListener('visibilitychange', refresh);
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', refresh);
-    };
-  }, []);
+  const now = useNow(timeZone || browserZone);
 
   const dateFormatID = useId();
   const timeFormatID = useId();

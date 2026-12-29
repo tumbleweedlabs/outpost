@@ -6,7 +6,6 @@ import {
   toDayKey,
   useDateTimePreferences,
 } from '../../lib/date-time';
-export { msUntilNextMidnight } from '../../lib/use-now';
 
 export function browserTimezone(): string {
   return getBrowserTimeZone();

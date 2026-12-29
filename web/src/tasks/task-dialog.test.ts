@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { resetDateTimePreferencesForTests, setDateTimePreferences } from '../lib/date-time';
-import { msUntilNextMidnight, todayDateString } from './api/counts';
+import { msUntilNextMidnight } from '../lib/use-now';
+import { todayDateString } from './api/counts';
 import { formatDueDate, formatTaskTime } from './api/format';
 import type { Task, TaskColumn } from './api/types';
 import {

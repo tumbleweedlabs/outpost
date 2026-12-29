@@ -892,8 +892,10 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   function newOnPhone() {
     const freshWall = clock.wallClock(refreshNow());
     const currentToday = freshWall.slice(0, 10);
+    const activeDate = search.date ?? currentToday;
+    const activeDays = search.date ? days : visibleDays(currentToday, view, weekStart);
     const next = Math.floor(wallMinutes(freshWall) / 60) * 60 + 60;
-    const day = !days.includes(currentToday) ? date : next >= 1440 ? addDays(currentToday, 1) : currentToday;
+    const day = !activeDays.includes(currentToday) ? activeDate : next >= 1440 ? addDays(currentToday, 1) : currentToday;
     startDraft({ start: wallTime(day, next % 1440) });
   }
 
@@ -962,15 +964,23 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       },
     });
   }
+  const openDesktopNewEvent = useCallback(() => {
+    const currentInstant = refreshNow();
+    const currentToday = clock.wallClock(currentInstant).slice(0, 10);
+    const activeDate = search.date ?? currentToday;
+    const activeDays = search.date ? days : visibleDays(currentToday, view, weekStart);
+    openEvent('new', { createTime: desktopNewEventRange(currentInstant, clock.wallClock, activeDate, activeDays, currentToday) });
+  }, [clock, days, openEvent, search.date, view, weekStart]);
   const goToDate = useCallback((next: string) => onNavigate({ view: search.view, date: next }), [onNavigate, search.view]);
   const goToView = useCallback((next: CalendarView, nextDate = date) => onNavigate({ view: next, date: nextDate }), [onNavigate, date]);
   const selectViewTab = useCallback((next: CalendarView) => {
     const currentToday = freshToday();
+    const activeDate = search.date ?? currentToday;
     const nextDate = resolveCalendarViewTabDate({
       nextView: next,
       currentView: view,
       inTrash: Boolean(search.trash),
-      currentDate: date,
+      currentDate: activeDate,
       today: currentToday,
     });
     onNavigate({ view: next, date: nextDate });
@@ -981,7 +991,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
       });
     }
-  }, [date, freshToday, onNavigate, search.trash, view]);
+  }, [freshToday, onNavigate, search.date, search.trash, view]);
 
   function buildSeedEventTiming(seed: CreateActionSeed): EventTiming {
     const seedTitle = seed.title?.trim();
@@ -1073,9 +1083,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       } else if (narrow) {
         if (!draft) newOnPhone();
       } else {
-        const currentInstant = refreshNow();
-        const currentToday = clock.wallClock(currentInstant).slice(0, 10);
-        openEvent('new', { createTime: desktopNewEventRange(currentInstant, clock.wallClock, date, days, currentToday) });
+        openDesktopNewEvent();
       }
     },
     newCalendar: (seed?: CreateActionSeed) => {
@@ -1118,11 +1126,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     if (pending || eventForm || calendarForm || openTaskRef || confirmReplaceDraftSeed) return;
     switch (action) {
       case 'calendar.newEvent':
-        if (canCreate) {
-          const currentInstant = refreshNow();
-          const currentToday = clock.wallClock(currentInstant).slice(0, 10);
-          openEvent('new', { createTime: desktopNewEventRange(currentInstant, clock.wallClock, date, days, currentToday) });
-        }
+        if (canCreate) openDesktopNewEvent();
         break;
       case 'calendar.today': goToDate(todayForView(freshToday(), view)); break;
       case 'calendar.previous': goToDate(stepDate(date, view, -1)); break;
@@ -1133,7 +1137,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       case 'calendar.agenda': goToView('agenda'); break;
       case 'calendar.delete': deleteSelectedKey.current(); break;
     }
-  }, [shellAction, pending, eventForm, calendarForm, openTaskRef, confirmReplaceDraftSeed, canCreate, openEvent, clock, date, days, freshToday, goToDate, goToView, view, narrow]);
+  }, [shellAction, pending, eventForm, calendarForm, openTaskRef, confirmReplaceDraftSeed, canCreate, openDesktopNewEvent, date, freshToday, goToDate, goToView, view, narrow]);
   useShortcuts(onShortcut, false, shortcuts);
 
   async function save(action: () => Promise<void>, scope: 'editor' | 'calendar' | 'preferences' | 'grid' | 'response' = 'editor') {
@@ -1989,7 +1993,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   // from the month button on a phone.
   const settingsLink = <SidebarSettingsLink to="/settings/calendar" label="Calendar settings" testID="calendar-settings-link" />;
   const sidebar = <>
-      <MiniMonth {...{ date, today, weekStart }} getToday={freshToday} onDate={(day) => { setCalendarsSheet(false); goToDate(day); }} />
+      <MiniMonth {...{ date, today, weekStart }} onDate={(day) => { setCalendarsSheet(false); goToDate(day); }} />
       <ContextMenu<Calendar>
         triggerClassName="calendar-sidebar-context"
         disabled={pending}

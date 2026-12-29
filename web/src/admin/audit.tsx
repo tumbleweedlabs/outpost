@@ -13,7 +13,8 @@ import { ActionError, Field, SelectField } from '../account/controls';
 import { DateTime } from '../account/pagination';
 import { DatePicker } from '../components/ui/date-picker';
 import { ListEnd } from '../components/ui/list-end';
-import { todayKey, useDateTimePreferences } from '../lib/date-time';
+import { useDateTimePreferences } from '../lib/date-time';
+import { useToday } from '../lib/use-now';
 import { useInvites } from './users';
 import './audit.css';
 
@@ -51,8 +52,7 @@ function shiftDay(dayKey: string, delta: number): string {
   return new Date(Date.UTC(y, m - 1, d + delta)).toISOString().slice(0, 10);
 }
 
-function rangeFor(when: When, custom: { from: string; to: string }, timezone: string) {
-  const today = todayKey({ timezone });
+function rangeFor(when: When, custom: { from: string; to: string }, today: string) {
   if (when === 'today') return { from: today, to: today };
   if (when === '7') return { from: shiftDay(today, -6), to: today };
   if (when === '30') return { from: shiftDay(today, -29), to: today };
@@ -119,7 +119,7 @@ export function AdminAudit({ userID }: { userID: string }) {
   const toID = useId();
   const toLabelID = useId();
   const rangeErrorID = useId();
-  const today = todayKey({ timezone });
+  const today = useToday(timezone);
 
   useEffect(() => () => exportRequest.current?.abort(), []);
 
@@ -131,7 +131,7 @@ export function AdminAudit({ userID }: { userID: string }) {
     return () => window.clearTimeout(timer);
   }, [actorInput, actor]);
 
-  const range = rangeFor(when, custom, timezone);
+  const range = rangeFor(when, custom, today);
   const rangeError = range.from && range.to && range.from > range.to
     ? new Error('The start date is after the end date.') : null;
   const filters: AuditFilters = { action, actor, ...range };
@@ -266,7 +266,6 @@ export function AdminAudit({ userID }: { userID: string }) {
                     popoverLabel="Choose start date"
                     clearLabel="Clear start date"
                     value={custom.from}
-                    today={today}
                     dateFormat={dateFormat}
                     weekStart={weekStart}
                     max={custom.to || undefined}
@@ -287,7 +286,6 @@ export function AdminAudit({ userID }: { userID: string }) {
                     popoverLabel="Choose end date"
                     clearLabel="Clear end date"
                     value={custom.to}
-                    today={today}
                     dateFormat={dateFormat}
                     weekStart={weekStart}
                     min={custom.from || undefined}

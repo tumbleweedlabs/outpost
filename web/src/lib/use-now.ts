@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { resolveTimeZone, todayKey, toWallClock } from './date-time';
 
 const TICK_INTERVAL_MS = 30_000;
@@ -239,13 +239,7 @@ export function useNow(timeZone?: string): Date {
 
 /** Epoch milliseconds from the shared reactive wall clock. */
 export function useNowMs(timeZone?: string): number {
-  const resolvedZone = resolveTimeZone(timeZone);
-  useEffect(() => sharedClock.subscribeTimeZone(resolvedZone), [resolvedZone]);
-  return useSyncExternalStore(
-    sharedClock.subscribe,
-    () => sharedClock.getSnapshot().getTime(),
-    () => sharedClock.getSnapshot().getTime(),
-  );
+  return useNow(timeZone).getTime();
 }
 
 /**
@@ -262,4 +256,37 @@ export function useToday(timeZone?: string): string {
     return key || snap.toISOString().slice(0, 10);
   };
   return useSyncExternalStore(sharedClock.subscribe, getToday, getToday);
+}
+
+/**
+ * Subscribes to today's civil date in `timeZone` and invokes `onRollover` when
+ * the local date advances within the same `contextKey` (skipping initial mount
+ * and context/timezone switches).
+ */
+export function useOnLocalDayRollover(
+  timeZone: string | undefined,
+  contextKey: string,
+  onRollover: (nextToday: string) => void,
+  enabled = true,
+): string {
+  const resolvedZone = resolveTimeZone(timeZone);
+  const today = useToday(resolvedZone);
+  const onRolloverRef = useRef(onRollover);
+  onRolloverRef.current = onRollover;
+  const lastSeenRef = useRef<{ contextKey: string; zone: string; today: string }>({
+    contextKey,
+    zone: resolvedZone,
+    today,
+  });
+
+  useEffect(() => {
+    const prev = lastSeenRef.current;
+    const sameContext = prev.contextKey === contextKey && prev.zone === resolvedZone;
+    lastSeenRef.current = { contextKey, zone: resolvedZone, today };
+    if (enabled && sameContext && prev.today !== today) {
+      onRolloverRef.current(today);
+    }
+  }, [contextKey, enabled, resolvedZone, today]);
+
+  return today;
 }
