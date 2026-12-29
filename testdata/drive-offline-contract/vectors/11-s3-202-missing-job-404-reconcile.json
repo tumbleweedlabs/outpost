@@ -1,0 +1,365 @@
+{
+  "metadata": {
+    "id": "11-s3-202-missing-job-404-reconcile",
+    "title": "S3 202 missing-job 404 3-retry reconciliation with folder-target verification",
+    "description": "When GET /api/v1/jobs/{id} returns 404 across 3 lookup retries, every client preserves the job_id through all 3 retries and then reconciles against live server state: completing and unblocking dependents only when the target folder itself reflects the completed rename, and refusing to mark an unapplied folder rename complete even if a child item appears under the target path.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000001101",
+        "parent_id": null,
+        "name": "OldFolder",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "OldFolder",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000001102",
+        "parent_id": "itm_0195a000000070008000000000001101",
+        "name": "doc.txt",
+        "kind": "file",
+        "size_bytes": 8,
+        "path": "OldFolder/doc.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"s3:child-1\"",
+        "content_sha256": "16620c13519f0294a5681960e0ad82189dd31846621e7d9dea10d9d842d36a5f",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000001103",
+        "parent_id": null,
+        "name": "PendingFolder",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "PendingFolder",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000001104",
+        "parent_id": "itm_0195a000000070008000000000001103",
+        "name": "partial-child.txt",
+        "kind": "file",
+        "size_bytes": 8,
+        "path": "PendingFolder/partial-child.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"s3:partial-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "child_v2",
+        "content_utf8": "child v2 after folder rename",
+        "content_sha256": "6d41e63cf9698b924297f89609f3a52e53ff16acd5c22c494f9e99d67d59ad76",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_folder_applied",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000001101",
+        "parent_id": null,
+        "previous_name": "OldFolder",
+        "name": "NewFolder"
+      },
+      {
+        "id": "chg_child_after_folder",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000001102",
+        "parent_id": "itm_0195a000000070008000000000001101",
+        "name": "doc.txt",
+        "staged_file_ref": "child_v2",
+        "base_write_etag": "\"s3:child-1\"",
+        "base_content_sha256": "16620c13519f0294a5681960e0ad82189dd31846621e7d9dea10d9d842d36a5f"
+      },
+      {
+        "id": "chg_folder_unapplied",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000001103",
+        "parent_id": null,
+        "previous_name": "PendingFolder",
+        "name": "TargetFolder"
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "rename_folder_applied_202",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001101",
+          "body_json": {
+            "name": "NewFolder"
+          }
+        },
+        "respond": {
+          "status": 202,
+          "headers": {
+            "Location": "/api/v1/jobs/job_0195a000000070008000000000001101",
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "job_id": "job_0195a000000070008000000000001101"
+          }
+        }
+      },
+      {
+        "id": "get_folder_applied_live",
+        "after_stub": "rename_folder_applied_202",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001101"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001101",
+            "name": "NewFolder",
+            "kind": "folder",
+            "size_bytes": 0,
+            "path": "NewFolder",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "edit_child_ok",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000001101",
+            "name": "doc.txt",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"s3:child-2\""
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001102",
+            "parent_id": "itm_0195a000000070008000000000001101",
+            "name": "doc.txt",
+            "kind": "file",
+            "size_bytes": 28,
+            "modified_at": "2026-12-01T12:00:05Z",
+            "path": "NewFolder/doc.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"s3:child-2\"",
+            "etag": "\"s3:child-2\"",
+            "content_sha256": "6d41e63cf9698b924297f89609f3a52e53ff16acd5c22c494f9e99d67d59ad76",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "rename_folder_unapplied_202",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001103",
+          "body_json": {
+            "name": "TargetFolder"
+          }
+        },
+        "respond": {
+          "status": 202,
+          "headers": {
+            "Location": "/api/v1/jobs/job_0195a000000070008000000000001102",
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "job_id": "job_0195a000000070008000000000001102"
+          }
+        }
+      },
+      {
+        "id": "get_folder_unapplied_live",
+        "after_stub": "rename_folder_unapplied_202",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001103"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001103",
+            "name": "PendingFolder",
+            "kind": "folder",
+            "size_bytes": 0,
+            "path": "PendingFolder",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "get_partial_child_live",
+        "after_stub": "rename_folder_unapplied_202",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001104"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001104",
+            "parent_id": "itm_0195a000000070008000000000001103",
+            "name": "partial-child.txt",
+            "kind": "file",
+            "size_bytes": 8,
+            "modified_at": "2026-12-01T12:00:02Z",
+            "path": "TargetFolder/partial-child.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"s3:partial-1\"",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      }
+    ],
+    "job_transitions": [
+      {
+        "job_id": "job_0195a000000070008000000000001101",
+        "kind": "drive.s3_mutation",
+        "operation": "rename",
+        "item_name": "NewFolder",
+        "min_job_lookups": 3,
+        "steps": [
+          {
+            "http_status": 404,
+            "error_code": "not_found"
+          },
+          {
+            "http_status": 404,
+            "error_code": "not_found"
+          },
+          {
+            "http_status": 404,
+            "error_code": "not_found",
+            "repeat": true
+          }
+        ]
+      },
+      {
+        "job_id": "job_0195a000000070008000000000001102",
+        "kind": "drive.s3_mutation",
+        "operation": "rename",
+        "item_name": "TargetFolder",
+        "min_job_lookups": 3,
+        "steps": [
+          {
+            "http_status": 404,
+            "error_code": "not_found"
+          },
+          {
+            "http_status": 404,
+            "error_code": "not_found"
+          },
+          {
+            "http_status": 404,
+            "error_code": "not_found",
+            "repeat": true
+          }
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "request_order": [
+      {
+        "before": "rename_folder_applied_202",
+        "after": "edit_child_ok"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "rename_folder_applied_202",
+        "calls": 1
+      },
+      {
+        "stub_id": "get_folder_applied_live",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "edit_child_ok",
+        "calls": 1
+      },
+      {
+        "stub_id": "rename_folder_unapplied_202",
+        "calls": 1
+      },
+      {
+        "stub_id": "get_folder_unapplied_live",
+        "min_calls": 1
+      }
+    ],
+    "expect_no_conflicts": true,
+    "change_outcomes": [
+      {
+        "change_id": "chg_folder_applied",
+        "status": "completed",
+        "job_id_cleared": true
+      },
+      {
+        "change_id": "chg_child_after_folder",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_folder_unapplied",
+        "engine_class_outcome": {
+          "interactive": "parked_failed",
+          "headless_extension": "retained_retryable"
+        },
+        "job_id_cleared": true,
+        "idempotency_key_rotated": true
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000001101",
+        "name": "NewFolder",
+        "kind": "folder"
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000001102",
+        "parent_id": "itm_0195a000000070008000000000001101",
+        "name": "doc.txt",
+        "write_etag": "\"s3:child-2\""
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000001103",
+        "name": "PendingFolder",
+        "kind": "folder"
+      }
+    ]
+  }
+}

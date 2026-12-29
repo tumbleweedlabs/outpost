@@ -1,0 +1,314 @@
+{
+  "metadata": {
+    "id": "09-s3-202-job-failure-remote-divergence-conflict",
+    "title": "S3 202 async job failure promotes remote divergence and destination collision to Sync Conflict",
+    "description": "When an S3 202 async job fails with a generic non-keyword error string, every client must clear the dead job_id, rotate its Idempotency-Key, inspect live server state (never matching English error substrings), and stage a version_conflict when remote write_etag diverged or a name_collision when the destination name is occupied.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000000901",
+        "parent_id": null,
+        "name": "plan.txt",
+        "kind": "file",
+        "size_bytes": 18,
+        "path": "plan.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"s3:plan-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000902",
+        "parent_id": null,
+        "name": "draft.txt",
+        "kind": "file",
+        "size_bytes": 14,
+        "path": "draft.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"s3:draft-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_rename_div",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000000901",
+        "parent_id": null,
+        "previous_name": "plan.txt",
+        "name": "plan-v2.txt",
+        "base_write_etag": "\"s3:plan-1\""
+      },
+      {
+        "id": "chg_rename_collision",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000000902",
+        "parent_id": null,
+        "previous_name": "draft.txt",
+        "name": "taken.txt",
+        "base_write_etag": "\"s3:draft-1\""
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "rename_div_202",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000901",
+          "body_json": {
+            "name": "plan-v2.txt"
+          }
+        },
+        "respond": {
+          "status": 202,
+          "headers": {
+            "Location": "/api/v1/jobs/job_0195a000000070008000000000000901",
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "job_id": "job_0195a000000070008000000000000901"
+          }
+        }
+      },
+      {
+        "id": "get_item_diverged",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000901"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000000901",
+            "name": "plan.txt",
+            "kind": "file",
+            "size_bytes": 22,
+            "modified_at": "2026-12-01T11:50:00Z",
+            "path": "plan.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"s3:plan-remote\"",
+            "last_modified_device_name": "iPad Air",
+            "last_modified_source": "mobile",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "rename_collision_202",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000902",
+          "body_json": {
+            "name": "taken.txt"
+          }
+        },
+        "respond": {
+          "status": 202,
+          "headers": {
+            "Location": "/api/v1/jobs/job_0195a000000070008000000000000902",
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "job_id": "job_0195a000000070008000000000000902"
+          }
+        }
+      },
+      {
+        "id": "get_item_collision_unchanged",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000902"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000000902",
+            "name": "draft.txt",
+            "kind": "file",
+            "size_bytes": 14,
+            "modified_at": "2026-12-01T10:00:00Z",
+            "path": "draft.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"s3:draft-1\"",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "list_root_with_taken_collision",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000000901",
+                "name": "plan.txt",
+                "kind": "file",
+                "size_bytes": 22,
+                "modified_at": "2026-12-01T11:50:00Z",
+                "path": "plan.txt",
+                "mime_type": "text/plain",
+                "write_etag": "\"s3:plan-remote\"",
+                "last_modified_device_name": "iPad Air",
+                "last_modified_source": "mobile",
+                "starred": false,
+                "hidden": false
+              },
+              {
+                "id": "itm_0195a000000070008000000000000902",
+                "name": "draft.txt",
+                "kind": "file",
+                "size_bytes": 14,
+                "modified_at": "2026-12-01T10:00:00Z",
+                "path": "draft.txt",
+                "mime_type": "text/plain",
+                "write_etag": "\"s3:draft-1\"",
+                "starred": false,
+                "hidden": false
+              },
+              {
+                "id": "itm_0195a000000070008000000000000903",
+                "name": "taken.txt",
+                "kind": "file",
+                "size_bytes": 19,
+                "modified_at": "2026-12-01T11:52:00Z",
+                "path": "taken.txt",
+                "mime_type": "text/plain",
+                "write_etag": "\"s3:taken-remote\"",
+                "last_modified_device_name": "Web Browser",
+                "last_modified_source": "web",
+                "starred": false,
+                "hidden": false
+              }
+            ],
+            "breadcrumbs": [],
+            "next_cursor": "",
+            "has_more": false
+          }
+        }
+      }
+    ],
+    "job_transitions": [
+      {
+        "job_id": "job_0195a000000070008000000000000901",
+        "kind": "drive.s3_mutation",
+        "operation": "rename",
+        "item_name": "plan-v2.txt",
+        "steps": [
+          {
+            "status": "failed",
+            "attempts": 1,
+            "max_attempts": 3,
+            "last_error": "storage operation failed"
+          }
+        ]
+      },
+      {
+        "job_id": "job_0195a000000070008000000000000902",
+        "kind": "drive.s3_mutation",
+        "operation": "rename",
+        "item_name": "taken.txt",
+        "steps": [
+          {
+            "status": "failed",
+            "attempts": 1,
+            "max_attempts": 3,
+            "last_error": "storage operation failed"
+          }
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "must_call": [
+      {
+        "stub_id": "rename_div_202",
+        "calls": 1
+      },
+      {
+        "stub_id": "get_item_diverged",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "rename_collision_202",
+        "calls": 1
+      },
+      {
+        "stub_id": "list_root_with_taken_collision",
+        "min_calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_equals",
+        "stub_id": "rename_div_202",
+        "header": "If-Match",
+        "value": "\"s3:plan-1\""
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "rename_collision_202",
+        "header": "If-Match",
+        "value": "\"s3:draft-1\""
+      }
+    ],
+    "change_outcomes": [
+      {
+        "change_id": "chg_rename_div",
+        "status": "conflict",
+        "job_id_cleared": true,
+        "idempotency_key_rotated": true
+      },
+      {
+        "change_id": "chg_rename_collision",
+        "status": "conflict",
+        "job_id_cleared": true,
+        "idempotency_key_rotated": true
+      }
+    ],
+    "conflicts": [
+      {
+        "item_id": "itm_0195a000000070008000000000000901",
+        "kind": "version_conflict",
+        "state": "staged",
+        "remote_write_etag": "\"s3:plan-remote\"",
+        "last_modified_device_name": "iPad Air",
+        "last_modified_source": "mobile"
+      },
+      {
+        "item_id": "itm_0195a000000070008000000000000902",
+        "kind": "name_collision",
+        "state": "staged",
+        "remote_write_etag": "\"s3:taken-remote\"",
+        "last_modified_device_name": "Web Browser",
+        "last_modified_source": "web"
+      }
+    ]
+  }
+}

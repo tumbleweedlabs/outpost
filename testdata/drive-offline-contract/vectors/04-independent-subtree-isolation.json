@@ -1,0 +1,304 @@
+{
+  "metadata": {
+    "id": "04-independent-subtree-isolation",
+    "title": "Independent subtree isolation when one item stages a Sync Conflict",
+    "description": "When one file hits 412 version_conflict and blocks its own dependent rename, unrelated folders and files in independent subtrees must continue syncing to completion without stalling.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000000401",
+        "parent_id": null,
+        "name": "Work",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Work",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000402",
+        "parent_id": null,
+        "name": "Personal",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Personal",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000403",
+        "parent_id": "itm_0195a000000070008000000000000401",
+        "name": "budget.txt",
+        "kind": "file",
+        "size_bytes": 9,
+        "path": "Work/budget.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:a-1\"",
+        "content_sha256": "436390fd22457e0aab9a156dc4511b2791d7a33014ed8ac4d1802858b2e38b3e",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000404",
+        "parent_id": "itm_0195a000000070008000000000000402",
+        "name": "journal.txt",
+        "kind": "file",
+        "size_bytes": 10,
+        "path": "Personal/journal.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:b-1\"",
+        "content_sha256": "88cf340b180c5bf2d0b993c73f2e7b8b73087d28d3052387a7166cd13e04b9a3",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "budget_v2",
+        "content_utf8": "budget v2 local",
+        "content_sha256": "e4b777f7b4898ff87179d259fabad69082d08d574b5f108d4c8cd1d953d1540a",
+        "mime_type": "text/plain"
+      },
+      {
+        "ref": "journal_v2",
+        "content_utf8": "journal v2 local",
+        "content_sha256": "528d2b377f556cfd04d2792aacfcdc65dea5ad744a7ceeb77382a05c756b318a",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_edit_a",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000000403",
+        "parent_id": "itm_0195a000000070008000000000000401",
+        "name": "budget.txt",
+        "staged_file_ref": "budget_v2",
+        "base_write_etag": "\"v1:a-1\"",
+        "base_content_sha256": "436390fd22457e0aab9a156dc4511b2791d7a33014ed8ac4d1802858b2e38b3e"
+      },
+      {
+        "id": "chg_rename_a",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000000403",
+        "parent_id": "itm_0195a000000070008000000000000401",
+        "previous_name": "budget.txt",
+        "name": "budget-2027.txt"
+      },
+      {
+        "id": "chg_edit_b",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000000404",
+        "parent_id": "itm_0195a000000070008000000000000402",
+        "name": "journal.txt",
+        "staged_file_ref": "journal_v2",
+        "base_write_etag": "\"v1:b-1\"",
+        "base_content_sha256": "88cf340b180c5bf2d0b993c73f2e7b8b73087d28d3052387a7166cd13e04b9a3"
+      },
+      {
+        "id": "chg_create_folder_b",
+        "op": "create_folder",
+        "item_id": "tmp_folder_b",
+        "parent_id": "itm_0195a000000070008000000000000402",
+        "name": "Trips"
+      }
+    ]
+  },
+  "scripted_server": {
+    "bindings": {
+      "tmp_folder_b": "itm_0195a000000070008000000000000405"
+    },
+    "stubs": [
+      {
+        "id": "edit_file_a_conflict",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000000401",
+            "name": "budget.txt",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "ETag": "\"v1:a-remote\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "The existing file changed. Choose how to handle the latest version.",
+            "existing_name": "budget.txt",
+            "etag": "\"v1:a-remote\"",
+            "updated_at": "2026-12-01T11:30:00Z"
+          }
+        }
+      },
+      {
+        "id": "get_file_a_live",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000403"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000000403",
+            "parent_id": "itm_0195a000000070008000000000000401",
+            "name": "budget.txt",
+            "kind": "file",
+            "size_bytes": 16,
+            "modified_at": "2026-12-01T11:30:00Z",
+            "path": "Work/budget.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:a-remote\"",
+            "content_sha256": "c4349dcd887b7ca171b899fe92fc7a505d4e7abc3a0715313f8a1c9169a0e125",
+            "last_modified_device_name": "MacBook Pro",
+            "last_modified_source": "desktop",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "edit_file_b_ok",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000000402",
+            "name": "journal.txt",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"v1:b-2\""
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000000404",
+            "parent_id": "itm_0195a000000070008000000000000402",
+            "name": "journal.txt",
+            "kind": "file",
+            "size_bytes": 16,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "path": "Personal/journal.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:b-2\"",
+            "etag": "\"v1:b-2\"",
+            "content_sha256": "528d2b377f556cfd04d2792aacfcdc65dea5ad744a7ceeb77382a05c756b318a",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "create_folder_b_ok",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/folders",
+          "body_json": {
+            "parent_id": "itm_0195a000000070008000000000000402",
+            "name": "Trips"
+          }
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "{{tmp_folder_b}}",
+            "parent_id": "itm_0195a000000070008000000000000402",
+            "name": "Trips",
+            "kind": "folder",
+            "size_bytes": 0,
+            "path": "Personal/Trips",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      }
+    ]
+  },
+  "expected": {
+    "must_call": [
+      {
+        "stub_id": "edit_file_a_conflict",
+        "calls": 1
+      },
+      {
+        "stub_id": "edit_file_b_ok",
+        "calls": 1
+      },
+      {
+        "stub_id": "create_folder_b_ok",
+        "calls": 1
+      }
+    ],
+    "must_not_call": [
+      {
+        "method": "PATCH",
+        "path": "/api/v1/drive/items/itm_0195a000000070008000000000000403"
+      }
+    ],
+    "change_outcomes": [
+      {
+        "change_id": "chg_edit_a",
+        "status": "conflict"
+      },
+      {
+        "change_id": "chg_rename_a",
+        "status": "blocked_by_conflict"
+      },
+      {
+        "change_id": "chg_edit_b",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_create_folder_b",
+        "status": "completed"
+      }
+    ],
+    "conflicts": [
+      {
+        "item_id": "itm_0195a000000070008000000000000403",
+        "kind": "version_conflict",
+        "state": "staged",
+        "remote_write_etag": "\"v1:a-remote\"",
+        "last_modified_device_name": "MacBook Pro",
+        "last_modified_source": "desktop"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000000404",
+        "parent_id": "itm_0195a000000070008000000000000402",
+        "name": "journal.txt",
+        "write_etag": "\"v1:b-2\""
+      },
+      {
+        "logical_id": "tmp_folder_b",
+        "server_id": "itm_0195a000000070008000000000000405",
+        "parent_id": "itm_0195a000000070008000000000000402",
+        "name": "Trips",
+        "kind": "folder"
+      }
+    ]
+  }
+}

@@ -1,0 +1,265 @@
+{
+  "metadata": {
+    "id": "07-s3-202-async-job-happy-path-and-dependent-wait",
+    "title": "S3 202 Accepted async job happy path and dependent mutation wait",
+    "description": "When an S3 rename returns 202 Accepted with a durable job_id, every client must wait for the job to succeed and observe the refreshed write_etag before sending a dependent move on that file.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000000701",
+        "parent_id": null,
+        "name": "Inbox",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Inbox",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000702",
+        "parent_id": null,
+        "name": "Published",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Published",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000703",
+        "parent_id": "itm_0195a000000070008000000000000701",
+        "name": "deck.txt",
+        "kind": "file",
+        "size_bytes": 24,
+        "path": "Inbox/deck.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"s3:etag-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_s3_rename",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000000703",
+        "parent_id": "itm_0195a000000070008000000000000701",
+        "previous_name": "deck.txt",
+        "name": "deck-final.txt",
+        "base_write_etag": "\"s3:etag-1\""
+      },
+      {
+        "id": "chg_s3_move",
+        "op": "move",
+        "item_id": "itm_0195a000000070008000000000000703",
+        "parent_id": "itm_0195a000000070008000000000000701",
+        "destination_parent_id": "itm_0195a000000070008000000000000702",
+        "name": "deck-final.txt"
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "rename_s3_202",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000703",
+          "body_json": {
+            "name": "deck-final.txt"
+          }
+        },
+        "respond": {
+          "status": 202,
+          "headers": {
+            "Location": "/api/v1/jobs/job_0195a000000070008000000000000701",
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "job_id": "job_0195a000000070008000000000000701"
+          }
+        }
+      },
+      {
+        "id": "move_s3_202",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/transfer",
+          "body_json": {
+            "destination_id": "itm_0195a000000070008000000000000702",
+            "item_ids": [
+              "itm_0195a000000070008000000000000703"
+            ],
+            "operation": "move"
+          }
+        },
+        "respond": {
+          "status": 202,
+          "headers": {
+            "Location": "/api/v1/jobs/job_0195a000000070008000000000000702",
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "job_id": "job_0195a000000070008000000000000702"
+          }
+        }
+      },
+      {
+        "id": "get_item_after_move",
+        "after_stub": "move_s3_202",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000703"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000000703",
+            "parent_id": "itm_0195a000000070008000000000000702",
+            "name": "deck-final.txt",
+            "kind": "file",
+            "size_bytes": 24,
+            "modified_at": "2026-12-01T12:00:02Z",
+            "path": "Published/deck-final.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"s3:etag-3\"",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "get_item_after_rename",
+        "after_stub": "rename_s3_202",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000703"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000000703",
+            "parent_id": "itm_0195a000000070008000000000000701",
+            "name": "deck-final.txt",
+            "kind": "file",
+            "size_bytes": 24,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "path": "Inbox/deck-final.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"s3:etag-2\"",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      }
+    ],
+    "job_transitions": [
+      {
+        "job_id": "job_0195a000000070008000000000000701",
+        "kind": "drive.s3_mutation",
+        "operation": "rename",
+        "item_name": "deck-final.txt",
+        "steps": [
+          {
+            "status": "running",
+            "attempts": 1,
+            "max_attempts": 3,
+            "progress": {
+              "completed": 0,
+              "total": 1
+            }
+          },
+          {
+            "status": "succeeded",
+            "attempts": 1,
+            "max_attempts": 3,
+            "progress": {
+              "completed": 1,
+              "total": 1
+            }
+          }
+        ]
+      },
+      {
+        "job_id": "job_0195a000000070008000000000000702",
+        "kind": "drive.s3_mutation",
+        "operation": "move",
+        "item_name": "deck-final.txt",
+        "steps": [
+          {
+            "status": "succeeded",
+            "attempts": 1,
+            "max_attempts": 3,
+            "progress": {
+              "completed": 1,
+              "total": 1
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "request_order": [
+      {
+        "before": "rename_s3_202",
+        "after": "move_s3_202"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "rename_s3_202",
+        "calls": 1
+      },
+      {
+        "stub_id": "move_s3_202",
+        "calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_equals",
+        "stub_id": "rename_s3_202",
+        "header": "If-Match",
+        "value": "\"s3:etag-1\""
+      },
+      {
+        "kind": "json_field_equals",
+        "stub_id": "move_s3_202",
+        "path": "expected_write_etag.itm_0195a000000070008000000000000703",
+        "value": "\"s3:etag-2\""
+      }
+    ],
+    "expect_no_conflicts": true,
+    "change_outcomes": [
+      {
+        "change_id": "chg_s3_rename",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_s3_move",
+        "status": "completed"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000000703",
+        "parent_id": "itm_0195a000000070008000000000000702",
+        "name": "deck-final.txt",
+        "write_etag": "\"s3:etag-3\""
+      }
+    ]
+  }
+}
