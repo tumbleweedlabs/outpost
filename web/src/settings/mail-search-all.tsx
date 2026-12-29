@@ -194,7 +194,20 @@ export function MailSearchAll({ userID, account }: { userID: string; account: Ma
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [saves, setSaves] = useState(0);
 
-  if (account.protocol === 'pop3') return null;
+  const isPop3 = account.protocol === 'pop3';
+
+  const sheet = usePhoneNativeDialog({
+    open: !isPop3 && confirmOpen,
+    dialogRef: dialog,
+    busy: action.pending,
+    onClose: () => {
+      if (dialog.current) dialog.current.returnValue = '';
+      setConfirmOpen(false);
+      action.clearError();
+    },
+  });
+
+  if (isPop3) return null;
 
   const checked = enabling ?? account.search_all_mail;
   const view = getSearchArchiveView(account.search_all_mail, account.search_archive);
@@ -242,17 +255,6 @@ export function MailSearchAll({ userID, account }: { userID: string; account: Ma
       }
     });
   }
-
-  const sheet = usePhoneNativeDialog({
-    open: confirmOpen,
-    dialogRef: dialog,
-    busy: action.pending,
-    onClose: () => {
-      if (dialog.current) dialog.current.returnValue = '';
-      setConfirmOpen(false);
-      action.clearError();
-    },
-  });
 
   function closeDialog() {
     if (action.pending) return;

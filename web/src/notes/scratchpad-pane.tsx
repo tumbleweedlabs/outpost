@@ -65,16 +65,18 @@ export function NotesScratchpadPane({ userID, back, onFilterTag }: NotesScratchp
   useEffect(() => () => clearTimeout(copyTimerRef.current), []);
   useUnloadBlocker(() => session.dirty() || session.pending());
 
+  const { onChange: onSessionChange, dirty: isSessionDirty, flushSave: flushSessionSave } = session;
+
   const handleEditorChange = useCallback((nextContent: string) => {
     clearPromoteError();
-    session.onChange(nextContent, editorOrigin);
-  }, [clearPromoteError, editorOrigin, session.onChange]);
+    onSessionChange(nextContent, editorOrigin);
+  }, [clearPromoteError, editorOrigin, onSessionChange]);
 
   const handleEditorBlur = useCallback(() => {
-    if (session.dirty()) {
-      void session.flushSave();
+    if (isSessionDirty()) {
+      void flushSessionSave();
     }
-  }, [session.dirty, session.flushSave]);
+  }, [flushSessionSave, isSessionDirty]);
 
   const handleCopyUnsaved = async () => {
     const text = session.draft();

@@ -91,7 +91,7 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
       startValidRef.current = true;
       endValidRef.current = true;
       setTimingError(undefined);
-    } else if (timingError && !validateQuickTiming(draft)) {
+    } else if (timingError && !validateQuickTiming({ allDay: draft.allDay, start: draft.start, end: draft.end })) {
       setTimingError(undefined);
     }
   }, [draft.allDay, draft.start, draft.end, timingError]);
@@ -331,6 +331,7 @@ export function QuickCreate({ draft, calendars, format, pending, error, showDay 
     const clampedLeft = Math.min(Math.max(rect.left, pad), Math.max(pad, window.innerWidth - pad - 1));
     const clampedRight = Math.min(Math.max(rect.right, clampedLeft + 1), window.innerWidth - pad);
     return new DOMRect(clampedLeft, clampedTop, clampedRight - clampedLeft, clampedBottom - clampedTop);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- draft timing fields intentionally invalidate resolveAnchor identity so Popover repositions when the draft block moves
   }, [anchor, draft.day, draft.start, draft.end, draft.allDay]);
 
   function closed(open: boolean, reason?: string, event?: Event) {

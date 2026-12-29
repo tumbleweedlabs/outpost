@@ -346,6 +346,7 @@ export function ContactList({
     onRevealScrolled?.(revealTarget.seq);
   }, [revealTarget, listHidden, entries, pageScroll, onRevealScrolled]);
 
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- intentionally runs after each commit to flush one-shot ref-queued focus and edge-jump targets (refs are cleared immediately so state updates cannot loop)
   useLayoutEffect(() => {
     const pendingEdge = pendingEdgeJumpRef.current;
     if (pendingEdge && rows.length > 0) {

@@ -1,7 +1,7 @@
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
 import { ChevronLeft, Clock, Download, Ellipsis, HardDrive, FolderInput, Library, Link2, Star, Tag, Trash2, X } from 'lucide-react';
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import { requireDriveData } from '../realtime/drive-seq';
@@ -194,9 +194,15 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const missing = query.error instanceof APIError && query.error.status === 404;
   const showListing = query.data && !unavailable && !missing;
   const crumbs = showListing ? query.data?.pages[0]?.breadcrumbs ?? [] : [];
-  const items = searchActive
-    ? searchResults.hits.filter((hit) => !hit.in_trash)
-    : showListing ? query.data?.pages.flatMap((page) => page.items ?? []) ?? [] : [];
+  const items = useMemo(
+    () =>
+      searchActive
+        ? searchResults.hits.filter((hit) => !hit.in_trash)
+        : showListing
+          ? query.data?.pages.flatMap((page) => page.items ?? []) ?? []
+          : [],
+    [searchActive, searchResults.hits, showListing, query.data?.pages],
+  );
   const label = inTrash ? 'Trash' : view ? viewLabels[view] : crumbs.at(-1)?.name ?? (folder ? 'Folder' : 'All files');
   const paneHeading = drivePaneHeading({ searchActive, search, label });
   const trail = new Set(crumbs.map((crumb) => crumb.id));
@@ -265,15 +271,19 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   if (openedFile && !previewFiles.some((item) => item.id === openedFile.id)) previewFiles.push(openedFile);
   const activePreviewID = previewID ?? previewFileID;
   const previewItem = activePreviewID ? previewFiles.find((item) => item.id === activePreviewID) : undefined;
+  const previewItemID = previewItem?.id;
+  const previewItemKind = previewItem?.kind;
+  const previewItemName = previewItem?.name;
+  const previewItemPath = previewItem?.path;
   useEffect(() => {
-    if (!previewItem || previewItem.kind !== 'file') return;
+    if (!previewItemID || previewItemKind !== 'file') return;
     recordRecentItem(userID, {
       kind: 'file',
-      id: previewItem.id,
-      title: previewItem.name,
-      subtitle: previewItem.path,
+      id: previewItemID,
+      title: previewItemName ?? '',
+      subtitle: previewItemPath,
     });
-  }, [previewItem?.id, previewItem?.kind, previewItem?.name, previewItem?.path, userID]);
+  }, [previewItemID, previewItemKind, previewItemName, previewItemPath, userID]);
   const detailsID = useId();
   const detailsButton = useRef<HTMLButtonElement>(null);
   const folderLayout = folder ? query.data?.pages[0]?.folder_layout ?? 'default' : prefs.rootLayout;
@@ -685,41 +695,47 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     if (focusTimer.current !== undefined) clearTimeout(focusTimer.current);
   }, []);
 
-  function focusItem(id: string, attempts = 20, scroll: false | ScrollLogicalPosition = false) {
-    if (focusTimer.current !== undefined) {
-      clearTimeout(focusTimer.current);
-      focusTimer.current = undefined;
-    }
-    if (!searchActive && entriesHandleRef.current && items.some((item) => item.id === id)) {
-      entriesHandleRef.current.scrollToItem(id, {
-        focus: true,
-        align: scroll === 'center' ? 'center' : 'auto',
-      });
-      return;
-    }
-    const selector = `[data-drive-item="${CSS.escape(id)}"]`;
-    const row = listContainerRef.current?.querySelector<HTMLElement>(selector)
-      ?? document.querySelector<HTMLElement>(selector);
-    const link = row?.querySelector<HTMLElement>('.drive-item-name');
-    if (row && link) {
-      if (scroll) {
-        row.scrollIntoView({ block: scroll, inline: 'nearest' });
-        link.focus({ preventScroll: true });
-      } else {
-        link.focus();
+  const focusItem = useCallback(
+    function focusItemAttempt(id: string, attempts = 20, scroll: false | ScrollLogicalPosition = false) {
+      if (focusTimer.current !== undefined) {
+        clearTimeout(focusTimer.current);
+        focusTimer.current = undefined;
       }
-    } else if (attempts > 0) {
-      focusTimer.current = window.setTimeout(() => focusItem(id, attempts - 1, scroll), 50);
-    }
-  }
+      if (!searchActive && entriesHandleRef.current && items.some((item) => item.id === id)) {
+        entriesHandleRef.current.scrollToItem(id, {
+          focus: true,
+          align: scroll === 'center' ? 'center' : 'auto',
+        });
+        return;
+      }
+      const selector = `[data-drive-item="${CSS.escape(id)}"]`;
+      const row = listContainerRef.current?.querySelector<HTMLElement>(selector)
+        ?? document.querySelector<HTMLElement>(selector);
+      const link = row?.querySelector<HTMLElement>('.drive-item-name');
+      if (row && link) {
+        if (scroll) {
+          row.scrollIntoView({ block: scroll, inline: 'nearest' });
+          link.focus({ preventScroll: true });
+        } else {
+          link.focus();
+        }
+      } else if (attempts > 0) {
+        focusTimer.current = window.setTimeout(() => focusItemAttempt(id, attempts - 1, scroll), 50);
+      }
+    },
+    [items, searchActive],
+  );
 
-  function scheduleFocusItem(id: string, scroll: false | ScrollLogicalPosition = false) {
-    if (focusFrame.current !== undefined) cancelAnimationFrame(focusFrame.current);
-    focusFrame.current = requestAnimationFrame(() => {
-      focusFrame.current = undefined;
-      focusItem(id, 20, scroll);
-    });
-  }
+  const scheduleFocusItem = useCallback(
+    (id: string, scroll: false | ScrollLogicalPosition = false) => {
+      if (focusFrame.current !== undefined) cancelAnimationFrame(focusFrame.current);
+      focusFrame.current = requestAnimationFrame(() => {
+        focusFrame.current = undefined;
+        focusItem(id, 20, scroll);
+      });
+    },
+    [focusItem],
+  );
 
   async function leaveTrashedFolder(trashed: Item[]) {
     if (view || !folder) return;
@@ -908,12 +924,20 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     setTagDialog(undefined);
     clearDriveTrashWarnings();
     setPreviewID(undefined);
-  }, [selectionLocation, previewFileID]);
+  }, [clearDriveTrashWarnings, selectionLocation, previewFileID]);
   // A search result's path or Notes' Show in Drive lands here: page until the
   // folder lists the item (or runs out of pages), select and scroll it into
   // view without opening a preview, then drop the one-shot param from the URL.
   const handledSelect = useRef<string>(undefined);
   const requestedRevealPages = useRef<{ key: string; pages: number }>(undefined);
+  const { setSingle: selectSingleItem } = selection;
+  const {
+    data: listingData,
+    hasNextPage: listingHasNextPage,
+    isFetching: listingIsFetching,
+    isFetchNextPageError: listingIsFetchNextPageError,
+    fetchNextPage: fetchNextListingPage,
+  } = query;
   useEffect(() => {
     const selectKey = selectRequest ? `${folder ?? ''}:${selectRequest}` : undefined;
     if (!selectKey) {
@@ -921,29 +945,29 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
       requestedRevealPages.current = undefined;
       return;
     }
-    const pages = query.data?.pages ?? [];
+    const pages = listingData?.pages ?? [];
     const decision = decideRevealStep({
       targetId: selectRequest,
       disabled: searchActive || handledSelect.current === selectKey,
       ready: Boolean(showListing),
       items,
       cursors: pages.map((page) => page.next_cursor),
-      hasNextPage: Boolean(query.hasNextPage),
-      isFetching: query.isFetching,
-      isFetchNextPageError: query.isFetchNextPageError,
+      hasNextPage: Boolean(listingHasNextPage),
+      isFetching: listingIsFetching,
+      isFetchNextPageError: listingIsFetchNextPageError,
     });
     if (decision.kind === 'wait') return;
     if (decision.kind === 'fetch-next') {
       const pageKey = `${selectKey}:${sort}:${order}:${prefs.showHidden ? 1 : 0}`;
       if (requestedRevealPages.current?.key === pageKey && requestedRevealPages.current.pages === pages.length) return;
       requestedRevealPages.current = { key: pageKey, pages: pages.length };
-      void query.fetchNextPage();
+      void fetchNextListingPage();
       return;
     }
     handledSelect.current = selectKey;
     requestedRevealPages.current = undefined;
     if (decision.kind === 'select') {
-      selection.setSingle(decision.id);
+      selectSingleItem(decision.id);
       scheduleFocusItem(decision.id, 'center');
     }
     void router.navigate({ to: '/drive', search: folder ? { folder } : {}, replace: true, resetScroll: false });
@@ -952,15 +976,16 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     searchActive,
     showListing,
     items,
-    query.data,
-    query.hasNextPage,
-    query.isFetching,
-    query.isFetchNextPageError,
-    query.fetchNextPage,
+    listingData,
+    listingHasNextPage,
+    listingIsFetching,
+    listingIsFetchNextPageError,
+    fetchNextListingPage,
     sort,
     order,
     prefs.showHidden,
-    selection.setSingle,
+    selectSingleItem,
+    scheduleFocusItem,
     folder,
     router,
   ]);

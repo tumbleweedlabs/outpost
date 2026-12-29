@@ -258,7 +258,7 @@ export function TaskWaitingOnEditor({
     setErrorMsg(null);
   }, [task.id]);
 
-  const blockers = task.waiting_on ?? [];
+  const blockers = useMemo(() => task.waiting_on ?? [], [task.waiting_on]);
   const existingKeys = useMemo(
     () => new Set(blockers.map((b) => `${b.kind}:${b.target_id}`)),
     [blockers],

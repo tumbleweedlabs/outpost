@@ -291,14 +291,15 @@ function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors, renamin
   const openState = nav.open[folder.id];
   const expanded = hasSubfolders && (openState ?? (top || nav.ancestors.has(folder.id)));
 
+  const { clearOpen } = nav;
   const prevHasSubfolders = useRef(folder.has_subfolders);
   useEffect(() => {
     const hadSubfolders = prevHasSubfolders.current;
     prevHasSubfolders.current = folder.has_subfolders;
     if (hadSubfolders !== false && folder.has_subfolders === false && openState !== undefined) {
-      nav.clearOpen?.(folder.id);
+      clearOpen?.(folder.id);
     }
-  }, [folder.has_subfolders, folder.id, openState, nav.clearOpen]);
+  }, [clearOpen, folder.has_subfolders, folder.id, openState]);
 
   const query = useListing(nav.userID, folder.id, true, undefined, expanded);
   const children: TreeNoteFolder[] = (query.data?.pages.flatMap((page) => page.items ?? []) ?? [])

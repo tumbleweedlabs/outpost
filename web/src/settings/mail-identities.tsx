@@ -15,7 +15,8 @@ import './mail-identities.css';
 export function MailIdentities({ userID, account }: { userID: string; account: MailAccount }) {
   const headingID = useId();
   const identities = (useMailIdentities(userID).data ?? []).filter(({ account_id }) => account_id === account.id);
-  const signatures = useMailSignatures(userID).data ?? [];
+  const signaturesData = useMailSignatures(userID).data;
+  const signatures = useMemo(() => signaturesData ?? [], [signaturesData]);
   const signatureNames = useMemo(() => new Map(signatures.map((sig) => [sig.id, sig.name])), [signatures]);
   const ownName = useOwnName();
   // The identity being edited, 'new' while adding one, or null.

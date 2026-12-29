@@ -399,7 +399,7 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
         // Some browsers expose the API but cannot construct tab notifications.
       }
     }
-  }, [data, dismissalsReady, dismissedMap, inTabDesktop, webPush.ready, dismiss, navigate, seen, seenStorageKey]);
+  }, [data, dismissalsReady, dismissedMap, inTabDesktop, webPush.ready, dismiss, navigate, seen, seenStorageKey, userID]);
 
   // Report visible in-tab reminder toasts as open notification targets so the
   // service worker skips showing a duplicate system notification while a

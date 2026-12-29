@@ -636,15 +636,34 @@ export function AdminJobs({ userID }: { userID: string }) {
     nextPageErrorTracker.getFailedCursor,
     nextPageErrorTracker.getFailedCursor,
   );
+  const {
+    data: jobsData,
+    hasNextPage: jobsHasNextPage,
+    isFetching: jobsIsFetching,
+    isFetchingNextPage: jobsIsFetchingNextPage,
+    isFetchNextPageError: jobsIsFetchNextPageError,
+    fetchNextPage: fetchNextJobsPage,
+  } = query;
   const pagedList = useMemo<PagedList>(
-    () => buildAdminJobsPagedList(query, failedNextPageCursor),
+    () =>
+      buildAdminJobsPagedList(
+        {
+          data: jobsData,
+          hasNextPage: jobsHasNextPage,
+          isFetching: jobsIsFetching,
+          isFetchingNextPage: jobsIsFetchingNextPage,
+          isFetchNextPageError: jobsIsFetchNextPageError,
+          fetchNextPage: fetchNextJobsPage,
+        },
+        failedNextPageCursor,
+      ),
     [
-      query.data,
-      query.hasNextPage,
-      query.isFetching,
-      query.isFetchingNextPage,
-      query.isFetchNextPageError,
-      query.fetchNextPage,
+      jobsData,
+      jobsHasNextPage,
+      jobsIsFetching,
+      jobsIsFetchingNextPage,
+      jobsIsFetchNextPageError,
+      fetchNextJobsPage,
       failedNextPageCursor,
     ],
   );
