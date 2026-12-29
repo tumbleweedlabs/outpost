@@ -30,8 +30,7 @@ import { MailReadingPane } from './mail-reading-pane';
 import { MailSidebar } from './mail-sidebar';
 import { useMailDensity, useMailLayout } from './reading-layout';
 import { MailReadingSplit } from './reading-split';
-import type { MailRuleInitialDraft } from './rule-dialog';
-import { buildMailRuleDraftFromMessage, type CreateRuleFromMessageRequest } from './rule-prefill';
+import type { CreateRuleFromMessageRequest, MailRulePrefillSource } from './rule-prefill';
 import type { MailRuleRunPreview } from './rule-run-dialog';
 import type { MailPhoneScreen, MailSearchLink } from './search';
 import type { MailRouteView } from './search-query';
@@ -143,7 +142,7 @@ export function MailPage({
   );
   const [folderDialog, setFolderDialog] = useState<FolderDialogState | null>(null);
   const [manageVIPsOpen, setManageVIPsOpen] = useState(false);
-  const [ruleDialog, setRuleDialog] = useState<{ key: number; initial: MailRuleInitialDraft } | null>(null);
+  const [ruleDialog, setRuleDialog] = useState<{ key: number; source: MailRulePrefillSource } | null>(null);
   const [ruleRunPreview, setRuleRunPreview] = useState<MailRuleRunPreview | null>(null);
   const [followUpDialogTarget, setFollowUpDialogTarget] = useState<{
     messageID: string;
@@ -309,18 +308,18 @@ export function MailPage({
   function handleCreateRuleFromMessage(req: CreateRuleFromMessageRequest) {
     const seq = ++ruleDialogSeqRef.current;
     if (req.listID !== undefined) {
-      setRuleDialog({ key: seq, initial: buildMailRuleDraftFromMessage(req) });
+      setRuleDialog({ key: seq, source: req });
       return;
     }
     const cached = queryClient.getQueryData<MailMessageDetail>(mailMessageKey(userID, req.messageID));
     if (cached) {
       setRuleDialog({
         key: seq,
-        initial: buildMailRuleDraftFromMessage({
+        source: {
           accountID: cached.account_id || req.accountID,
           from: cached.from ?? req.from,
           listID: cached.list_id ?? '',
-        }),
+        },
       });
       return;
     }
@@ -339,18 +338,18 @@ export function MailPage({
         if (!mountedRef.current || ruleDialogSeqRef.current !== seq) return;
         setRuleDialog({
           key: seq,
-          initial: buildMailRuleDraftFromMessage({
+          source: {
             accountID: detail.account_id || req.accountID,
             from: detail.from ?? req.from,
             listID: detail.list_id ?? '',
-          }),
+          },
         });
       })
       .catch(() => {
         if (!mountedRef.current || ruleDialogSeqRef.current !== seq) return;
         setRuleDialog({
           key: seq,
-          initial: buildMailRuleDraftFromMessage(req),
+          source: req,
         });
       });
   }

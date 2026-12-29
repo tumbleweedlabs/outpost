@@ -107,92 +107,100 @@ export function buildMailCalendarSeed(
  * does not drop the action, while navigating away from Mail or clicking Cancel
  * cleanly aborts without hijacking the screen.
  */
+export function runAddMailToCalendar(
+  message: MailCalendarSeedSource,
+  timezone: string | undefined,
+  navigate: ReturnType<typeof useNavigate>,
+) {
+  const seq = ++activeRequestSeq;
+  activeRequestController?.abort();
+  clearPendingToast();
+
+  const messageID = message.id?.trim();
+  if (!messageID) {
+    activeRequestController = null;
+    useCreateRegistry.getState().queuePendingCreate('calendar.newEvent', buildMailCalendarSeed(message));
+    void navigate({ to: '/calendar' });
+    return;
+  }
+
+  const startedInMail = window.location.pathname === '/mail' || window.location.pathname.startsWith('/mail/');
+  const controller = new AbortController();
+  activeRequestController = controller;
+  let timedOut = false;
+  let cancelledByUser = false;
+
+  const timeoutTimer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, SUGGESTION_TIMEOUT_MS);
+
+  activePendingToastTimer = window.setTimeout(() => {
+    activePendingToastTimer = null;
+    if (activeRequestSeq !== seq || controller.signal.aborted) return;
+    showToast({
+      id: PENDING_TOAST_ID,
+      message: 'Preparing calendar event…',
+      duration: 0,
+      action: {
+        label: 'Cancel',
+        run: () => {
+          cancelledByUser = true;
+          controller.abort();
+        },
+      },
+    });
+  }, PENDING_TOAST_DELAY_MS);
+
+  void (async () => {
+    let suggestion: MailCalendarSuggestion | undefined;
+    try {
+      const result = await apiClient.GET('/api/v1/mail/messages/{id}/calendar-suggestion', {
+        signal: controller.signal,
+        params: {
+          path: { id: messageID },
+          query: timezone ? { timezone } : undefined,
+        },
+      });
+      if (!result.error && result.data) {
+        suggestion = result.data;
+      }
+    } catch {
+      // Graceful fallback on network error, non-2xx, or timeout.
+    } finally {
+      window.clearTimeout(timeoutTimer);
+      if (activeRequestSeq === seq) {
+        activeRequestController = null;
+        clearPendingToast();
+      }
+    }
+
+    // Superseded by a newer click or explicitly cancelled by the user.
+    if (activeRequestSeq !== seq || cancelledByUser) {
+      return;
+    }
+    // Aborted by something other than our timeout.
+    if (controller.signal.aborted && !timedOut) {
+      return;
+    }
+    // If the user already navigated away from Mail while waiting, do not hijack them back to Calendar.
+    if (startedInMail && !(window.location.pathname === '/mail' || window.location.pathname.startsWith('/mail/'))) {
+      return;
+    }
+
+    const seed = buildMailCalendarSeed(message, suggestion);
+    useCreateRegistry.getState().queuePendingCreate('calendar.newEvent', seed);
+    void navigate({ to: '/calendar' });
+  })();
+}
+
 export function useAddMailToCalendar() {
   const navigate = useNavigate();
   const { timezone } = useDateTimePreferences();
 
   return useCallback(
     (message: MailCalendarSeedSource) => {
-      const seq = ++activeRequestSeq;
-      activeRequestController?.abort();
-      clearPendingToast();
-
-      const messageID = message.id?.trim();
-      if (!messageID) {
-        activeRequestController = null;
-        useCreateRegistry.getState().queuePendingCreate('calendar.newEvent', buildMailCalendarSeed(message));
-        void navigate({ to: '/calendar' });
-        return;
-      }
-
-      const startedInMail = window.location.pathname === '/mail' || window.location.pathname.startsWith('/mail/');
-      const controller = new AbortController();
-      activeRequestController = controller;
-      let timedOut = false;
-      let cancelledByUser = false;
-
-      const timeoutTimer = window.setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-      }, SUGGESTION_TIMEOUT_MS);
-
-      activePendingToastTimer = window.setTimeout(() => {
-        activePendingToastTimer = null;
-        if (activeRequestSeq !== seq || controller.signal.aborted) return;
-        showToast({
-          id: PENDING_TOAST_ID,
-          message: 'Preparing calendar event…',
-          duration: 0,
-          action: {
-            label: 'Cancel',
-            run: () => {
-              cancelledByUser = true;
-              controller.abort();
-            },
-          },
-        });
-      }, PENDING_TOAST_DELAY_MS);
-
-      void (async () => {
-        let suggestion: MailCalendarSuggestion | undefined;
-        try {
-          const result = await apiClient.GET('/api/v1/mail/messages/{id}/calendar-suggestion', {
-            signal: controller.signal,
-            params: {
-              path: { id: messageID },
-              query: timezone ? { timezone } : undefined,
-            },
-          });
-          if (!result.error && result.data) {
-            suggestion = result.data;
-          }
-        } catch {
-          // Graceful fallback on network error, non-2xx, or timeout.
-        } finally {
-          window.clearTimeout(timeoutTimer);
-          if (activeRequestSeq === seq) {
-            activeRequestController = null;
-            clearPendingToast();
-          }
-        }
-
-        // Superseded by a newer click or explicitly cancelled by the user.
-        if (activeRequestSeq !== seq || cancelledByUser) {
-          return;
-        }
-        // Aborted by something other than our timeout.
-        if (controller.signal.aborted && !timedOut) {
-          return;
-        }
-        // If the user already navigated away from Mail while waiting, do not hijack them back to Calendar.
-        if (startedInMail && !(window.location.pathname === '/mail' || window.location.pathname.startsWith('/mail/'))) {
-          return;
-        }
-
-        const seed = buildMailCalendarSeed(message, suggestion);
-        useCreateRegistry.getState().queuePendingCreate('calendar.newEvent', seed);
-        void navigate({ to: '/calendar' });
-      })();
+      runAddMailToCalendar(message, timezone, navigate);
     },
     [navigate, timezone],
   );

@@ -15,7 +15,7 @@ import {
   type MailConversationMessage,
   type MailFolder,
 } from './api';
-import { useAddMailToCalendar } from './add-to-calendar';
+import { useAddMailToCalendar } from './use-add-to-calendar';
 const LazyMailAttachments = lazy(() =>
   import('./attachments').then((mod) => ({ default: mod.MailAttachments })),
 );

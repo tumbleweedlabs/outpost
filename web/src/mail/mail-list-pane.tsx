@@ -54,7 +54,7 @@ import {
   useWindowScrollMargin,
 } from '../lib/virtual-list';
 import type { useAddToTasksController } from '../tasks/add-to-tasks';
-import { useAddMailToCalendar } from './add-to-calendar';
+import { useAddMailToCalendar } from './use-add-to-calendar';
 import { openReply } from './compose/reply';
 import { openDraft, type ReplyKind } from './compose/store';
 import type { FolderDialogState } from './folder-manage';

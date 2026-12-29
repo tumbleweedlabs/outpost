@@ -570,79 +570,26 @@ function MailDesktopBar({
   const inlineCandidates = actions.filter((action): action is Extract<DesktopAction, { renderInline: () => ReactNode }> => action.tier !== 'menu-only');
   const menuOnlyActions = actions.filter((action) => action.tier === 'menu-only');
 
-  const hasMove = Boolean(onMove);
-  const hasAddToTasks = Boolean(addToTasks);
-  const hasAddToCalendar = Boolean(onAddToCalendar);
-  const hasPrint = Boolean(onPrint);
-  const hasMailViews = Boolean(onMailViews);
-  const hasVipAction = Boolean(vipAction);
-  const hasRemoveFromView = Boolean(removeFromView);
-  const hasCreateRule = Boolean(onCreateRule);
-  const hasViewSource = Boolean(onViewSource);
+  const actionSpecKey =
+    `${first.label}\0${second.label}\0` +
+    actions.map((a) => `${a.id}|${a.group}|${a.labelled ? 1 : 0}|${a.tier ?? 'inline'}`).join('\n');
 
-  const actionSpec = useMemo<
-    Array<{ id: string; group: ThreadBarGroup; labelled: boolean; tier: ThreadBarTier; label?: string }>
-  >(
-    () => [
-      { id: 'primary', group: 'move', labelled: true, tier: 'inline', label: first.label },
-      { id: 'trash', group: 'move', labelled: true, tier: 'inline', label: second.label },
-      ...(hasMove ? [{ id: 'move', group: 'move' as const, labelled: true, tier: 'inline' as const }] : []),
-      ...(hasExtraMoveToInbox
-        ? [{ id: 'move_to_inbox', group: 'move' as const, labelled: true, tier: 'inline' as const }]
-        : []),
-      { id: 'snooze', group: 'mark', labelled: false, tier: 'inline' },
-      ...(hasAddToTasks ? [{ id: 'add_to_tasks', group: 'mark' as const, labelled: false, tier: 'inline' as const }] : []),
-      ...(hasAddToCalendar
-        ? [{ id: 'add_to_calendar', group: 'mark' as const, labelled: false, tier: 'inline' as const }]
-        : []),
-      { id: 'pin', group: 'mark', labelled: false, tier: 'inline' },
-      { id: 'flag', group: 'mark', labelled: false, tier: 'inline' },
-      { id: 'toggle_read', group: 'mark', labelled: false, tier: 'inline' },
-      ...(hasMailViews && mailViewsPlacement === 'inline'
-        ? [{ id: 'mail_views', group: 'mark' as const, labelled: false, tier: 'inline' as const }]
-        : []),
-      ...(hasVipAction && vipPlacement === 'inline'
-        ? [{ id: 'vip', group: 'mark' as const, labelled: false, tier: 'inline' as const }]
-        : []),
-      ...(hasSpam ? [{ id: 'spam', group: 'secondary' as const, labelled: false, tier: 'inline' as const }] : []),
-      ...(hasSecondaryDelete
-        ? [{ id: 'delete_secondary', group: 'secondary' as const, labelled: false, tier: 'inline' as const }]
-        : []),
-      ...(hasPrint ? [{ id: 'print', group: 'secondary' as const, labelled: false, tier: 'inline' as const }] : []),
-      ...(hasMailViews && mailViewsPlacement !== 'inline'
-        ? [{ id: 'mail_views', group: 'secondary' as const, labelled: false, tier: 'menu-only' as const }]
-        : []),
-      ...(hasVipAction && vipPlacement !== 'inline'
-        ? [{ id: 'vip', group: 'secondary' as const, labelled: false, tier: 'menu-only' as const }]
-        : []),
-      ...(hasRemoveFromView
-        ? [{ id: 'remove_from_view', group: 'secondary' as const, labelled: false, tier: 'menu-only' as const }]
-        : []),
-      ...(hasCreateRule
-        ? [{ id: 'create_rule', group: 'secondary' as const, labelled: false, tier: 'menu-only' as const }]
-        : []),
-      ...(hasViewSource
-        ? [{ id: 'view_source', group: 'secondary' as const, labelled: false, tier: 'menu-only' as const }]
-        : []),
-    ],
-    [
-      first.label,
-      second.label,
-      hasMove,
-      hasExtraMoveToInbox,
-      hasAddToTasks,
-      hasAddToCalendar,
-      hasSpam,
-      hasSecondaryDelete,
-      hasPrint,
-      hasMailViews,
-      mailViewsPlacement,
-      hasVipAction,
-      vipPlacement,
-      hasRemoveFromView,
-      hasCreateRule,
-      hasViewSource,
-    ],
+  const actionSpec = useMemo(
+    () =>
+      actionSpecKey
+        .slice(actionSpecKey.indexOf('\0', actionSpecKey.indexOf('\0') + 1) + 1)
+        .split('\n')
+        .filter(Boolean)
+        .map((entry) => {
+          const [id, group, labelled, tier] = entry.split('|');
+          return {
+            id: id!,
+            group: group as ThreadBarGroup,
+            labelled: labelled === '1',
+            tier: tier as ThreadBarTier,
+          };
+        }),
+    [actionSpecKey],
   );
 
   const [layout, setLayout] = useState<ThreadBarLayoutResult>(() => ({
