@@ -733,10 +733,10 @@ func (i *Instance) IsReady(ctx context.Context) bool {
 }
 
 // IsInitialized reports whether the Instance has completed initial Admin setup.
-func (i *Instance) IsInitialized(ctx context.Context) bool {
+func (i *Instance) IsInitialized(ctx context.Context) (bool, error) {
 	svc := i.Auth()
 	if svc == nil {
-		return false
+		return false, errors.New("app: auth service not started")
 	}
 	return svc.IsInitialized(ctx)
 }

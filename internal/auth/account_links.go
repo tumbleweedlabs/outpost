@@ -498,7 +498,14 @@ func (s *Service) RevokeInvite(ctx context.Context, p *authctx.Principal, invite
 func (s *Service) RegisterUser(ctx context.Context, input NewAccount, inviteToken, clientIP string) (User, error) {
 	var user User
 	cfg := s.cfgFn()
-	if !s.IsInitialized(ctx) || !cfg.BuiltInLoginEnabled() || (inviteToken == "" && cfg.AuthRegistrationMode != "open") {
+	if !cfg.BuiltInLoginEnabled() || (inviteToken == "" && cfg.AuthRegistrationMode != "open") {
+		return user, ErrRegistrationClosed
+	}
+	initialized, err := s.IsInitialized(ctx)
+	if err != nil {
+		return user, err
+	}
+	if !initialized {
 		return user, ErrRegistrationClosed
 	}
 	var tokenHash string
@@ -716,7 +723,14 @@ func (s *Service) CreateResetLink(ctx context.Context, p *authctx.Principal, use
 func (s *Service) RequestPasswordReset(ctx context.Context, rawEmail, clientIP string) error {
 	cfg := s.cfgFn()
 	queue := s.emailQueue()
-	if !s.IsInitialized(ctx) || cfg == nil || !cfg.BuiltInLoginEnabled() || queue == nil || !queue.SMTPConfigured() {
+	if cfg == nil || !cfg.BuiltInLoginEnabled() || queue == nil || !queue.SMTPConfigured() {
+		return ErrPasswordResetDisabled
+	}
+	initialized, err := s.IsInitialized(ctx)
+	if err != nil {
+		return err
+	}
+	if !initialized {
 		return ErrPasswordResetDisabled
 	}
 	email, err := normalizeAndValidateEmail(rawEmail)

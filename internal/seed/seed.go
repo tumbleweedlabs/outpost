@@ -459,7 +459,11 @@ func openSeedInstance(
 }
 
 func ensureSeedUser(ctx context.Context, inst *app.Instance, opts Options) (user seedUser, bootstrapped bool, err error) {
-	if !inst.IsInitialized(ctx) {
+	initialized, err := inst.IsInitialized(ctx)
+	if err != nil {
+		return seedUser{}, false, fmt.Errorf("seed: check instance initialization: %w", err)
+	}
+	if !initialized {
 		user, _, err := inst.Auth().BootstrapHeadless(ctx, auth.SetupInput{
 			Email:        opts.Email,
 			Username:     opts.Username,

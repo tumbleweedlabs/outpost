@@ -57,7 +57,7 @@ type Dependencies struct {
 	Logger          *slog.Logger
 	Clock           clock.Clock
 	IsReady         func(ctx context.Context) bool
-	IsInitialized   func(ctx context.Context) bool
+	IsInitialized   func(ctx context.Context) (bool, error)
 	Authenticator   func() authctx.Authenticator
 	Auth            func() *auth.Service
 	Settings        func() *settings.Service
