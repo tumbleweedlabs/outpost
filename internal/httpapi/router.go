@@ -181,6 +181,8 @@ func NewRouter(deps Dependencies) (*Router, error) {
 		deps.StaticFS = web.DistFS()
 	}
 
+	gate := newDefaultClientProtocolGate(deps.MobileProtocol, deps.DriveProtocol)
+
 	root := chi.NewRouter()
 	root.Use(logging.RequestIDMiddleware(deps.Logger, func() time.Time { return deps.Clock.Now() }))
 	root.Use(metricsMiddleware(deps.SystemCounters))
@@ -191,8 +193,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 		return nil
 	}))
 	root.Use(httpsRequestContextMiddleware(deps.Config))
-	root.Use(mobileProtocolContextMiddleware(deps.MobileProtocol))
-	root.Use(driveProtocolContextMiddleware(deps.DriveProtocol))
+	root.Use(clientProtocolGateContextMiddleware(gate))
 	root.Use(HSTSMiddleware(deps.Config))
 	root.Use(recoverMiddleware(deps.Logger))
 	root.Use(dav.Middleware(deps.DAV))
@@ -238,7 +239,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 
 	humaCfg := huma.DefaultConfig("Outpost API", version.ServerVersion)
 	humaCfg.OpenAPI.OpenAPI = "3.1.0"
-	humaCfg.OpenAPI.Info.Description = "Outpost personal workspace and productivity suite HTTP API. Mobile clients send X-Outpost-Mobile-Protocol (integer revision); requests below min_mobile_protocol_revision are refused before token validation with HTTP 426 Upgrade Required and RFC 9457 code app_too_old (carrying min_mobile_protocol_revision)."
+	humaCfg.OpenAPI.Info.Description = "Outpost personal workspace and productivity suite HTTP API. First-party native clients send their integer protocol revision header (X-Outpost-Mobile-Protocol for mobile, X-Outpost-Drive-Protocol for Outpost Drive); requests below the client's minimum supported revision (min_mobile_protocol_revision or min_drive_protocol_revision) are refused before token validation with HTTP 426 Upgrade Required and RFC 9457 code app_too_old."
 	// Disable Huma's default SchemaLinkTransformer hook so responses omit bogus
 	// $schema links when schemas are disabled and custom MarshalJSON (RFC 9457
 	// Problem Details extensions such as pruned_before_seq / current_etag) is preserved.
@@ -260,7 +261,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 
 	api := humachi.New(root, humaCfg)
 
-	registerMetaRoute(api, deps)
+	registerMetaRoute(api, deps, gate)
 
 	authedAPI := huma.NewGroup(api)
 	authedAPI.UseMiddleware(humaAuthMiddleware(api, deps.Authenticator, deps.Config))
@@ -289,10 +290,10 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	stepUpAPI := huma.NewGroup(authedAPI)
 	stepUpAPI.UseMiddleware(humaStepUpMiddleware(api, deps.Clock))
 
-	registerOAuthRoutes(root, authedAPI, deps)
+	registerOAuthRoutes(root, authedAPI, deps, gate)
 	registerAuthRoutes(api, authedAPI, stepUpAPI, deps)
 	registerDevicesRoutes(authedAPI, deps)
-	registerMobilePairingRoutes(api, stepUpAPI, deps)
+	registerMobilePairingRoutes(api, stepUpAPI, deps, gate)
 	registerPreferences(authedAPI, deps)
 	registerNotifications(authedAPI, deps)
 	registerProfile(authedAPI, deps)

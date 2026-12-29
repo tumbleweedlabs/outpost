@@ -52,7 +52,10 @@ type metaOutput struct {
 	Body         MetaResponseBody
 }
 
-func registerMetaRoute(api huma.API, deps Dependencies) {
+func registerMetaRoute(api huma.API, deps Dependencies, gate *clientProtocolGate) {
+	if gate == nil {
+		gate = newDefaultClientProtocolGate(deps.MobileProtocol, deps.DriveProtocol)
+	}
 	// Explicitly exempt from Enforce-mode HTTPS refusal so browsers and clients
 	// can inspect sign_in_refused_reason and https_url before showing sign-in forms.
 	huma.Register(api, huma.Operation{
@@ -103,8 +106,8 @@ func registerMetaRoute(api huma.API, deps Dependencies) {
 		}
 		forgotPasswordEnabled := initialized && cur != nil && cur.BuiltInLoginEnabled() &&
 			deps.Mailer != nil && deps.Mailer() != nil && deps.Mailer().Configured()
-		protoPolicy := mobileProtocolPolicy(deps)
-		driveProtoPolicy := driveProtocolPolicy(deps)
+		protoPolicy, _ := gate.policyForClient(auth.ClientIDMobile)
+		driveProtoPolicy, _ := gate.policyForClient(auth.ClientIDDrive)
 		return &metaOutput{
 			CacheControl: "no-store",
 			Body: MetaResponseBody{
