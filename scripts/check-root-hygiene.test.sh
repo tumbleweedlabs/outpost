@@ -216,6 +216,19 @@ test_rejects_unknown_argument() {
     local status=0
     run_check --bogus >/dev/null 2>&1 || status=$?
     [[ $status -eq 2 ]] || fail "expected exit 2 for unknown arg, got $status"
+
+    status=0
+    run_check --root "$scratch/does-not-exist" >/dev/null 2>&1 || status=$?
+    [[ $status -eq 2 ]] || fail "expected exit 2 for nonexistent --root, got $status"
+}
+
+test_resolves_relative_root_from_caller_cwd() {
+    local repo="$scratch/relative-cwd-fixture"
+    make_fixture_repo "$repo"
+
+    local out
+    out=$(cd -- "$scratch" && run_check --root ./relative-cwd-fixture 2>&1) || fail "expected relative --root to resolve from caller cwd: $out"
+    assert_contains "$out" "all checks passed"
 }
 
 test_passes_on_real_repo() {
@@ -235,6 +248,7 @@ run test_rejects_invalid_coderabbit_yaml
 run test_rejects_non_advisory_coderabbit_flags
 run test_rejects_disallowed_tool_enabled_or_default_tool_omitted
 run test_rejects_unknown_argument
+run test_resolves_relative_root_from_caller_cwd
 run test_passes_on_real_repo
 
 if ((failures > 0)); then

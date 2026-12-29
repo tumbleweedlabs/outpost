@@ -46,6 +46,12 @@ while (($# > 0)); do
     esac
 done
 
+if [[ ! -d $target_root ]]; then
+    printf 'check-root-hygiene: root directory does not exist: %s\n' "$target_root" >&2
+    exit 2
+fi
+target_root=$(cd -- "$target_root" && pwd -P)
+
 if [[ -n ${OUTPOST_ROOT_HYGIENE_BIN:-} ]]; then
     if [[ ! -x $OUTPOST_ROOT_HYGIENE_BIN ]]; then
         printf 'check-root-hygiene: OUTPOST_ROOT_HYGIENE_BIN is not executable: %s\n' "$OUTPOST_ROOT_HYGIENE_BIN" >&2
