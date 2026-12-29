@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Verifies that web/package.json and mobile/package.json pin identical exact
+# devDependency versions for shared JS/TS toolchain packages (typescript,
+# oxlint, oxlint-tsgolint, oxfmt), that lockfiles (when present) match those
+# pins at the workspace root, and that drive/tray/ stays zero-dependency.
+set -euo pipefail
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: scripts/check-js-tool-versions
+
+Verifies that:
+  1. web/package.json and mobile/package.json both declare exact X.Y.Z pins in
+     devDependencies for: typescript, oxlint, oxlint-tsgolint, and oxfmt.
+  2. Each tool's pinned version matches identically across web and mobile.
+  3. When web/package-lock.json or mobile/package-lock.json is present, its
+     root node_modules/<tool> entry matches the manifest pin (preventing stale
+     lockfiles or silent downgrades).
+  4. drive/tray/ contains no JS lockfile or node_modules directory.
+EOF
+}
+
+if (($# > 0)); then
+    case "$1" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            printf 'check-js-tool-versions: unexpected argument: %s\n' "$1" >&2
+            usage
+            exit 2
+            ;;
+    esac
+fi
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd -- "$root"
+
+command -v python3 >/dev/null 2>&1 || {
+    echo "check-js-tool-versions: python3 is required" >&2
+    exit 2
+}
+
+python3 -I - <<'PY'
+import json
+import os
+import re
+import sys
+
+REQUIRED_TOOLS = (
+    "typescript",
+    "oxlint",
+    "oxlint-tsgolint",
+    "oxfmt",
+)
+
+EXACT_SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+MANIFESTS = (
+    ("web", "web/package.json", "web/package-lock.json"),
+    ("mobile", "mobile/package.json", "mobile/package-lock.json"),
+)
+
+errors = []
+loaded_manifests = {}
+loaded_locks = {}
+
+for label, pkg_path, lock_path in MANIFESTS:
+    if not os.path.isfile(pkg_path):
+        errors.append(f"missing {pkg_path}")
+        continue
+    try:
+        with open(pkg_path, encoding="utf-8") as fh:
+            pkg = json.load(fh)
+    except Exception as exc:
+        errors.append(f"failed to parse {pkg_path}: {exc}")
+        continue
+    if not isinstance(pkg, dict):
+        errors.append(f"{pkg_path} must contain a JSON object")
+        continue
+    loaded_manifests[label] = (pkg_path, pkg)
+
+    if os.path.isfile(lock_path):
+        try:
+            with open(lock_path, encoding="utf-8") as fh:
+                lock = json.load(fh)
+        except Exception as exc:
+            errors.append(f"failed to parse {lock_path}: {exc}")
+            continue
+        if not isinstance(lock, dict) or not isinstance(lock.get("packages"), dict):
+            errors.append(f"{lock_path} must contain a v2/v3 packages map")
+            continue
+        loaded_locks[label] = (lock_path, lock["packages"])
+
+pinned_summary = []
+
+if len(loaded_manifests) == len(MANIFESTS):
+    for tool in REQUIRED_TOOLS:
+        resolved = {}
+        for label, (pkg_path, pkg) in loaded_manifests.items():
+            dev_deps = pkg.get("devDependencies")
+            deps = pkg.get("dependencies")
+            raw = dev_deps.get(tool) if isinstance(dev_deps, dict) else None
+            if raw is None:
+                if isinstance(deps, dict) and tool in deps:
+                    errors.append(
+                        f"{pkg_path} declares {tool!r} in dependencies instead of devDependencies; "
+                        f"move it to devDependencies with an exact X.Y.Z pin matching the other workspace"
+                    )
+                else:
+                    errors.append(
+                        f"{pkg_path} is missing devDependencies.{tool} (must pin an exact X.Y.Z version matching the other workspace)"
+                    )
+                continue
+            if not isinstance(raw, str) or not EXACT_SEMVER_RE.fullmatch(raw):
+                errors.append(
+                    f"{pkg_path} devDependencies.{tool} must be an exact X.Y.Z version pin (no ^, ~, range, or alias), got {raw!r}"
+                )
+                continue
+            resolved[label] = raw
+
+            if label in loaded_locks:
+                lock_path, lock_packages = loaded_locks[label]
+                lock_key = f"node_modules/{tool}"
+                entry = lock_packages.get(lock_key)
+                if not isinstance(entry, dict):
+                    errors.append(
+                        f"{lock_path} is missing {lock_key!r} (expected version {raw} matching {pkg_path}); run `npm --prefix {label} install`"
+                    )
+                else:
+                    lock_ver = entry.get("version")
+                    if lock_ver != raw:
+                        errors.append(
+                            f"{lock_path} {lock_key} resolves version {lock_ver!r}, expected {raw!r} from {pkg_path}; run `npm --prefix {label} install`"
+                        )
+                    lock_name = entry.get("name")
+                    if lock_name is not None and lock_name != tool:
+                        errors.append(
+                            f"{lock_path} {lock_key} aliases package {lock_name!r}, expected canonical {tool!r}"
+                        )
+
+        if "web" in resolved and "mobile" in resolved:
+            if resolved["web"] != resolved["mobile"]:
+                errors.append(
+                    f"version drift for {tool!r}: web/package.json pins {resolved['web']!r} "
+                    f"but mobile/package.json pins {resolved['mobile']!r}; align both devDependencies to the same exact X.Y.Z version"
+                )
+            else:
+                pinned_summary.append(f"{tool}={resolved['web']}")
+
+for forbidden_path in (
+    "drive/tray/package-lock.json",
+    "drive/tray/bun.lock",
+    "drive/tray/bun.lockb",
+    "drive/tray/pnpm-lock.yaml",
+    "drive/tray/yarn.lock",
+    "drive/tray/node_modules",
+):
+    if os.path.exists(forbidden_path):
+        errors.append(
+            f"{forbidden_path} must not exist: drive/tray/ must remain zero-dependency with no lockfile or node_modules"
+        )
+
+if errors:
+    for err in errors:
+        sys.stderr.write(f"check-js-tool-versions: {err}\n")
+    sys.stderr.write(f"check-js-tool-versions: {len(errors)} violation(s) found\n")
+    sys.exit(1)
+
+print(f"JS dev-tool version parity check passed ({', '.join(pinned_summary)}).")
+PY

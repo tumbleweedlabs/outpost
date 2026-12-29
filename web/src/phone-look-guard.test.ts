@@ -1,13 +1,21 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import * as ts from 'typescript/ast';
+import { API as TypeScriptAPI } from 'typescript/sync';
+import { afterAll, describe, expect, it } from 'vitest';
 import { PHONE_MEDIA_QUERY } from './lib/phone';
 
 const srcRoot = dirname(fileURLToPath(import.meta.url));
 const ALLOWED_PHONE_QUERY_FILE = 'lib/phone.ts';
 const ALLOWED_SURFACE_WRITER_FILE = 'appearance/theme.ts';
+
+let tsApi: TypeScriptAPI | null = null;
+
+afterAll(() => {
+  tsApi?.close();
+  tsApi = null;
+});
 
 function walkSourceFiles(dir: string): string[] {
   const files: string[] = [];
@@ -153,55 +161,62 @@ export function scanTsForPhoneViolations(relPath: string, source: string): strin
   }
 
   const violations: string[] = [];
-  const kind = relPath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  const ast = ts.createSourceFile(relPath, source, ts.ScriptTarget.Latest, false, kind);
+  tsApi ??= new TypeScriptAPI();
+  const scriptKind = relPath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const rootedPath = relPath.startsWith('/') ? relPath : `/${relPath.replace(/^\/+/, '')}`;
+  const retained = tsApi.createSourceFile(rootedPath, source, { scriptKind });
+  try {
+    const ast = retained.sourceFile;
 
-  const checkText = (node: ts.Node, text: string) => {
-    if (relPath === ALLOWED_PHONE_QUERY_FILE) return;
-    if (matchesPhoneMediaCondition(text)) {
-      const line = lineNumberAt(source, node.getStart(ast));
-      violations.push(`${relPath}:${line}: raw phone media query string (${JSON.stringify(text)}) — import from lib/phone.ts`);
-    }
-  };
-
-  const visit = (node: ts.Node) => {
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-      checkText(node, node.text);
-    } else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
-      checkText(node, node.text);
-    }
-
-    if (relPath !== ALLOWED_SURFACE_WRITER_FILE) {
-      // Catch `...dataset.surface = ...`
-      if (
-        ts.isBinaryExpression(node)
-        && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
-        && ts.isPropertyAccessExpression(node.left)
-        && node.left.name.text === 'surface'
-        && ts.isPropertyAccessExpression(node.left.expression)
-        && node.left.expression.name.text === 'dataset'
-      ) {
+    const checkText = (node: ts.Node, text: string) => {
+      if (relPath === ALLOWED_PHONE_QUERY_FILE) return;
+      if (matchesPhoneMediaCondition(text)) {
         const line = lineNumberAt(source, node.getStart(ast));
-        violations.push(`${relPath}:${line}: direct dataset.surface write outside ${ALLOWED_SURFACE_WRITER_FILE}`);
+        violations.push(`${relPath}:${line}: raw phone media query string (${JSON.stringify(text)}) — import from lib/phone.ts`);
       }
-      // Catch `...setAttribute('data-surface', ...)`
-      if (
-        ts.isCallExpression(node)
-        && ts.isPropertyAccessExpression(node.expression)
-        && node.expression.name.text === 'setAttribute'
-        && node.arguments.length >= 1
-        && ts.isStringLiteral(node.arguments[0]!)
-        && node.arguments[0]!.text === 'data-surface'
-      ) {
-        const line = lineNumberAt(source, node.getStart(ast));
-        violations.push(`${relPath}:${line}: direct setAttribute("data-surface") outside ${ALLOWED_SURFACE_WRITER_FILE}`);
+    };
+
+    const visit = (node: ts.Node) => {
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+        checkText(node, node.text);
+      } else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+        checkText(node, node.text);
       }
-    }
 
-    ts.forEachChild(node, visit);
-  };
+      if (relPath !== ALLOWED_SURFACE_WRITER_FILE) {
+        // Catch `...dataset.surface = ...`
+        if (
+          ts.isBinaryExpression(node)
+          && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+          && ts.isPropertyAccessExpression(node.left)
+          && node.left.name.text === 'surface'
+          && ts.isPropertyAccessExpression(node.left.expression)
+          && node.left.expression.name.text === 'dataset'
+        ) {
+          const line = lineNumberAt(source, node.getStart(ast));
+          violations.push(`${relPath}:${line}: direct dataset.surface write outside ${ALLOWED_SURFACE_WRITER_FILE}`);
+        }
+        // Catch `...setAttribute('data-surface', ...)`
+        if (
+          ts.isCallExpression(node)
+          && ts.isPropertyAccessExpression(node.expression)
+          && node.expression.name.text === 'setAttribute'
+          && node.arguments.length >= 1
+          && ts.isStringLiteral(node.arguments[0]!)
+          && node.arguments[0]!.text === 'data-surface'
+        ) {
+          const line = lineNumberAt(source, node.getStart(ast));
+          violations.push(`${relPath}:${line}: direct setAttribute("data-surface") outside ${ALLOWED_SURFACE_WRITER_FILE}`);
+        }
+      }
 
-  visit(ast);
+      node.forEachChild(visit);
+    };
+
+    visit(ast);
+  } finally {
+    retained.dispose();
+  }
   return violations;
 }
 
