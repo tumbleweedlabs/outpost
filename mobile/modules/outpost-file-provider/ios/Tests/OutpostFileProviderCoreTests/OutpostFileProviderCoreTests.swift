@@ -2385,8 +2385,442 @@ final class OutpostFileProviderCoreTests: XCTestCase {
     )
 
     XCTAssertEqual(allFinished.wait(timeout: .now() + 2.0), .success)
-    XCTAssertEqual(outcomeB.get(), .conflict(currentETag: nil))
+    XCTAssertEqual(outcomeB.get(), .versionConflict(currentETag: nil))
     XCTAssertEqual(dispatcher.activeHandlerCount, 0)
+  }
+
+  func testTusEventDispatcherMapsPermanentHTTPFailuresAndNonConflict412ToTypedErrors() throws {
+    let dispatcher = FileProviderTusEventDispatcher()
+
+    func dispatchFailure(
+      transferId: String,
+      errorBody: [String: Any]
+    ) throws -> FileProviderTusUploadOutcome {
+      try dispatcher.executeUpload(transferId: transferId, timeoutSeconds: 2.0) {
+        dispatcher.handleEvent(
+          eventName: FileProviderTusEventDispatcher.defaultStateChangeEventName,
+          body: [
+            "transferId": transferId,
+            "state": "failed",
+            "error": errorBody,
+          ]
+        )
+      }
+    }
+
+    // 412 version_conflict -> .versionConflict (TransferErrorInfo.toDictionary emits code/message/httpStatus only).
+    XCTAssertEqual(
+      try dispatchFailure(
+        transferId: "tx_412_vc_plain",
+        errorBody: ["code": "version_conflict", "httpStatus": 412, "message": "Changed"]
+      ),
+      .versionConflict(currentETag: nil)
+    )
+
+    // 409 already_exists -> .nameCollision (no longer .offline).
+    XCTAssertEqual(
+      try dispatchFailure(
+        transferId: "tx_409_exists",
+        errorBody: ["code": "already_exists", "httpStatus": 409, "message": "Already exists"]
+      ),
+      .nameCollision
+    )
+
+    // 409 storage_job_conflict -> .storageJobConflict.
+    XCTAssertEqual(
+      try dispatchFailure(
+        transferId: "tx_409_busy",
+        errorBody: ["code": "storage_job_conflict", "httpStatus": 409, "message": "Storage job running"]
+      ),
+      .storageJobConflict("Storage job running")
+    )
+
+    // Other permanent 409 -> cannotSynchronize.
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_409_other",
+        errorBody: ["code": "protected_notes", "httpStatus": 409, "message": "Protected folder"]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .cannotSynchronize(reason: "Protected folder", conflictId: nil))
+    }
+
+    // 410 -> noSuchItem (matching StreamingTusFileProviderUploader).
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_410",
+        errorBody: ["code": "gone", "httpStatus": 410, "message": "Gone"]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .noSuchItem(""))
+    }
+
+    // 412 non-conflict codes (tus_version_unsupported, empty code, fallback upload_failed, unknown code)
+    // must NOT be misclassified as version conflict.
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_412_tus_ver",
+        errorBody: ["code": "tus_version_unsupported", "httpStatus": 412, "message": "Supply Tus-Resumable: 1.0.0."]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .cannotSynchronize(reason: "Supply Tus-Resumable: 1.0.0.", conflictId: nil))
+    }
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_412_empty",
+        errorBody: ["code": "", "httpStatus": 412, "message": "Request failed with HTTP 412"]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .cannotSynchronize(reason: "Request failed with HTTP 412", conflictId: nil))
+    }
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_412_fallback",
+        errorBody: ["code": "upload_failed", "httpStatus": 412, "message": "Request failed with HTTP 412"]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .cannotSynchronize(reason: "Request failed with HTTP 412", conflictId: nil))
+    }
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_412_other",
+        errorBody: ["code": "precondition_failed", "httpStatus": 412, "message": "Unsupported precondition"]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .cannotSynchronize(reason: "Unsupported precondition", conflictId: nil))
+    }
+
+    // 404 -> noSuchItem (required for edit-vs-remote-delete on tus-sized uploads).
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_404",
+        errorBody: ["code": "not_found", "httpStatus": 404, "message": "Item not found"]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .noSuchItem(""))
+    }
+
+    // 403 storage_read_only -> readOnlyServer.
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_403_ro",
+        errorBody: ["code": "storage_read_only", "httpStatus": 403, "message": "Read-only storage"]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .readOnlyServer)
+    }
+
+    // 403 insufficient_quota -> insufficientQuota.
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_403_quota",
+        errorBody: ["code": "insufficient_quota", "httpStatus": 403, "message": "Quota exceeded"]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .insufficientQuota("Quota exceeded"))
+    }
+
+    // 403 generic -> cannotSynchronize.
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_403_forbidden",
+        errorBody: ["code": "forbidden", "httpStatus": 403, "message": "Forbidden"]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .cannotSynchronize(reason: "Forbidden", conflictId: nil))
+    }
+
+    // 413 body_too_large / upload_length_exceeded -> cannotSynchronize; other 413 -> insufficientQuota.
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_413_body",
+        errorBody: ["code": "body_too_large", "httpStatus": 413, "message": "Too large"]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .cannotSynchronize(reason: "Too large", conflictId: nil))
+    }
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_413_len",
+        errorBody: ["code": "upload_length_exceeded", "httpStatus": 413, "message": "Length exceeded"]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .cannotSynchronize(reason: "Length exceeded", conflictId: nil))
+    }
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_413_quota",
+        errorBody: ["code": "quota_exceeded", "httpStatus": 413, "message": "Quota full"]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .insufficientQuota("Quota full"))
+    }
+
+    // 422 invalid_name -> invalidName; other 422 -> cannotSynchronize.
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_422_name",
+        errorBody: ["code": "invalid_name", "httpStatus": 422, "message": "Invalid filename"]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .invalidName("Invalid filename"))
+    }
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_422_other",
+        errorBody: ["code": "validation_error", "httpStatus": 422, "message": "Invalid metadata"]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .cannotSynchronize(reason: "Invalid metadata", conflictId: nil))
+    }
+
+    // 507 -> insufficientQuota.
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_507",
+        errorBody: ["code": "insufficient_storage", "httpStatus": 507, "message": "Storage full"]
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .insufficientQuota("Storage full"))
+    }
+
+    // 426 / app_too_old -> appTooOld.
+    XCTAssertThrowsError(
+      try dispatchFailure(
+        transferId: "tx_426",
+        errorBody: ["code": "app_too_old", "httpStatus": 426, "message": "Update Outpost"]
+      )
+    ) { error in
+      XCTAssertEqual(
+        error as? FileProviderError,
+        .appTooOld(minProtocolRevision: nil, serverVersion: nil, message: "Update Outpost")
+      )
+    }
+
+    // 401 / unauthenticated / refresh_rejected -> .unauthenticated.
+    XCTAssertEqual(
+      try dispatchFailure(
+        transferId: "tx_401",
+        errorBody: ["code": "unauthorized", "httpStatus": 401, "message": "Unauthorized"]
+      ),
+      .unauthenticated
+    )
+    XCTAssertEqual(
+      try dispatchFailure(
+        transferId: "tx_unauth",
+        errorBody: ["code": "unauthenticated", "message": "Signed out"]
+      ),
+      .unauthenticated
+    )
+    XCTAssertEqual(
+      try dispatchFailure(
+        transferId: "tx_refresh_rej",
+        errorBody: ["code": "refresh_rejected", "message": "Refresh rejected"]
+      ),
+      .unauthenticated
+    )
+
+    // Retryable 5xx / 429 / 408 / 409 upload_offset_mismatch / network_error -> .offline.
+    XCTAssertEqual(
+      try dispatchFailure(
+        transferId: "tx_503",
+        errorBody: ["code": "service_unavailable", "httpStatus": 503, "message": "Busy"]
+      ),
+      .offline("Busy")
+    )
+    XCTAssertEqual(
+      try dispatchFailure(
+        transferId: "tx_429",
+        errorBody: ["code": "rate_limited", "httpStatus": 429, "message": "Slow down"]
+      ),
+      .offline("Slow down")
+    )
+    XCTAssertEqual(
+      try dispatchFailure(
+        transferId: "tx_offset",
+        errorBody: ["code": "upload_offset_mismatch", "httpStatus": 409, "message": "Offset mismatch"]
+      ),
+      .offline("Offset mismatch")
+    )
+    XCTAssertEqual(
+      try dispatchFailure(
+        transferId: "tx_net",
+        errorBody: ["code": "network_error", "message": "Offline"]
+      ),
+      .offline("Offline")
+    )
+  }
+
+  func testMobileTusEventDispatcherPathsHandleNameCollisionStorageBusyAndEditVsRemoteDelete() throws {
+    final class ScriptedDispatcherUploader: FileProviderBackgroundUploader, @unchecked Sendable {
+      let dispatcher = FileProviderTusEventDispatcher()
+      private let lock = NSLock()
+      private var nextErrorBody: [String: Any]?
+
+      func setNextError(_ body: [String: Any]) {
+        lock.lock()
+        nextErrorBody = body
+        lock.unlock()
+      }
+
+      func uploadViaTus(_ request: FileProviderTusUploadRequest) throws -> FileProviderTusUploadOutcome {
+        let errorBody: [String: Any] = {
+          lock.lock()
+          defer { lock.unlock() }
+          return nextErrorBody ?? ["code": "network_error", "message": "Offline"]
+        }()
+        return try dispatcher.executeUpload(transferId: request.transferId, timeoutSeconds: 2.0) {
+          dispatcher.handleEvent(
+            eventName: FileProviderTusEventDispatcher.defaultStateChangeEventName,
+            body: [
+              "transferId": request.transferId,
+              "state": "failed",
+              "error": errorBody,
+            ]
+          )
+        }
+      }
+    }
+
+    let h = makeHarness()
+    let dispatcherUploader = ScriptedDispatcherUploader()
+    let service = FileProviderService(
+      authStore: h.authStore,
+      httpClient: h.http,
+      stateStore: h.stateStore,
+      conflictHandoffStore: h.conflictStore,
+      backgroundUploader: dispatcherUploader,
+      simpleUploadThresholdBytes: 4,
+      clock: { Date(timeIntervalSince1970: 1_800_000_000) }
+    )
+
+    let largeCreateURL = try writeTempFile("collision-big.bin", contents: Data("local-big-create-bytes".utf8))
+    let largeEditURL = try writeTempFile("edit-big.bin", contents: Data("local-big-edit-bytes".utf8))
+
+    // 1. Offline fileCreate > threshold hitting 409 storage_job_conflict preserves offline-retry behavior.
+    dispatcherUploader.setNextError(["code": "network_error", "message": "Offline"])
+    let queuedCreate = try service.createItem(
+      parentIdentifier: FileProviderConstants.rootIdentifier,
+      filename: "collision-big.bin",
+      isFolder: false,
+      contentsURL: largeCreateURL
+    )
+    XCTAssertTrue(queuedCreate.queuedOffline)
+
+    dispatcherUploader.setNextError([
+      "code": "storage_job_conflict",
+      "httpStatus": 409,
+      "message": "Storage job running",
+    ])
+    let busyCreateReplay = service.replayPendingSaves(temporaryDirectoryURL: tempDir)
+    XCTAssertEqual(busyCreateReplay.retainedOfflineIds.count, 1)
+    XCTAssertTrue(busyCreateReplay.handedOffConflictIds.isEmpty)
+    XCTAssertEqual(h.stateStore.listPendingMutations().count, 1)
+
+    // 2. Next replay hits 409 already_exists -> reaches resolveFileCreateCollision and stages name_collision!
+    let remoteFileURL = try writeTempFile("remote-collision-big.bin", contents: Data("server-different-bytes".utf8))
+    h.http.onSend = { req in
+      if req.method == "GET" && req.url.path == "/api/v1/drive/items" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data(#"{"items":[{"id":"itm_remote_big","name":"collision-big.bin","kind":"file","size_bytes":22,"write_etag":"\"etag-rem-1\""}],"has_more":false}"#.utf8)
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 404)
+    }
+    h.http.onDownload = { _, destURL in
+      try FileManager.default.copyItem(at: remoteFileURL, to: destURL)
+      return FileProviderDownloadResponse(
+        statusCode: 200,
+        headers: ["X-Outpost-Write-ETag": "\"etag-rem-1\""],
+        fileURL: destURL
+      )
+    }
+    dispatcherUploader.setNextError([
+      "code": "already_exists",
+      "httpStatus": 409,
+      "message": "An item with this name already exists.",
+    ])
+    let collisionReplay = service.replayPendingSaves(temporaryDirectoryURL: tempDir)
+    XCTAssertEqual(collisionReplay.handedOffConflictIds.count, 1)
+    XCTAssertTrue(h.stateStore.listPendingMutations().isEmpty)
+    let collisionEnvelope = try XCTUnwrap(h.conflictStore.listConflictEnvelopes().first)
+    XCTAssertEqual(collisionEnvelope.conflictKind, .nameCollision)
+
+    // 3. Offline fileEdit > threshold hitting 409 storage_job_conflict stays retained offline;
+    //    then hitting 404 throws noSuchItem and stages edit_vs_remote_delete!
+    h.stateStore.saveWriteETag("\"etag-edit-1\"", for: "itm_edit_big", name: "edit-big.bin", parentId: nil)
+    dispatcherUploader.setNextError(["code": "network_error", "message": "Offline"])
+    let queuedEdit = try service.modifyItem(
+      itemIdentifier: "itm_edit_big",
+      parentIdentifier: FileProviderConstants.rootIdentifier,
+      filename: "edit-big.bin",
+      parentChanged: false,
+      filenameChanged: false,
+      contentsChanged: true,
+      baseWriteETag: "\"etag-edit-1\"",
+      contentsURL: largeEditURL,
+      temporaryDirectoryURL: tempDir
+    )
+    XCTAssertTrue(queuedEdit.queuedOffline)
+
+    dispatcherUploader.setNextError([
+      "code": "storage_job_conflict",
+      "httpStatus": 409,
+      "message": "Storage job running",
+    ])
+    let busyEditReplay = service.replayPendingSaves(temporaryDirectoryURL: tempDir)
+    XCTAssertEqual(busyEditReplay.retainedOfflineIds.count, 1)
+    XCTAssertTrue(busyEditReplay.handedOffConflictIds.isEmpty)
+
+    dispatcherUploader.setNextError([
+      "code": "not_found",
+      "httpStatus": 404,
+      "message": "Item deleted remotely",
+    ])
+    let deletedEditReplay = service.replayPendingSaves(temporaryDirectoryURL: tempDir)
+    XCTAssertEqual(deletedEditReplay.handedOffConflictIds.count, 1)
+    XCTAssertTrue(h.stateStore.listPendingMutations().isEmpty)
+    let editDeleteEnvelope = try XCTUnwrap(
+      h.conflictStore.listConflictEnvelopes().first { $0.itemId == "itm_edit_big" }
+    )
+    XCTAssertEqual(editDeleteEnvelope.conflictKind, .editVsRemoteDelete)
+
+    // 4. Online modifyItem > threshold hitting 412 version_conflict stages version_conflict via resolve412Conflict!
+    h.stateStore.saveWriteETag("\"etag-vc-1\"", for: "itm_vc_big", name: "vc-big.bin", parentId: nil)
+    h.http.onSend = { req in
+      if req.method == "GET" && req.url.path == "/api/v1/drive/items/itm_vc_big" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data(#"{"id":"itm_vc_big","name":"vc-big.bin","kind":"file","size_bytes":22,"write_etag":"\"etag-vc-2\""}"#.utf8)
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 404)
+    }
+    dispatcherUploader.setNextError([
+      "code": "version_conflict",
+      "httpStatus": 412,
+      "message": "Remote changed",
+    ])
+    let vcOutcome = try service.modifyItem(
+      itemIdentifier: "itm_vc_big",
+      parentIdentifier: FileProviderConstants.rootIdentifier,
+      filename: "vc-big.bin",
+      parentChanged: false,
+      filenameChanged: false,
+      contentsChanged: true,
+      baseWriteETag: "\"etag-vc-1\"",
+      contentsURL: largeEditURL,
+      temporaryDirectoryURL: tempDir
+    )
+    guard case .handedOffConflict = vcOutcome.conflictResolution else {
+      XCTFail("Expected .handedOffConflict for 412 version_conflict on tus edit, got \(String(describing: vcOutcome.conflictResolution))")
+      return
+    }
+    let vcEnvelope = try XCTUnwrap(
+      h.conflictStore.listConflictEnvelopes().first { $0.itemId == "itm_vc_big" }
+    )
+    XCTAssertEqual(vcEnvelope.conflictKind, .versionConflict)
   }
 
   // MARK: - 7. Shared Files-Provider Conflict Hand-Off Store Contract (#1289)
