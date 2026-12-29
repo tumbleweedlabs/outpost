@@ -322,24 +322,13 @@ func (s *Service) recordUploadedTx(ctx context.Context, q *sqlcgen.Queries, coll
 // returns the event when it still lives in the Calendar, or preserves the
 // trash_event_id link when a declined event sits in Calendar Trash.
 func (s *Service) recordEventUploaded(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, etag string) (string, error) {
-	eventID := sql.NullString{}
-	trashEventID := sql.NullString{}
-	if event, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: collection.WorkspaceID, ID: sent.EventID}); err == nil && event.CalendarID == collection.CalendarID.String {
-		eventID = sql.NullString{String: event.ID, Valid: true}
-	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	target, err := s.calendar.ResolveUploadedEventTargetTx(ctx, q, collection.WorkspaceID, collection.CalendarID.String, sent.EventID)
+	if err != nil {
 		return "", err
-	} else if collection.CalendarID.Valid {
-		if trashed, terr := q.GetTrashedDeclinedEventByID(ctx, sqlcgen.GetTrashedDeclinedEventByIDParams{
-			WorkspaceID: collection.WorkspaceID,
-			ID:          sent.EventID,
-			CalendarID:  collection.CalendarID,
-		}); terr == nil {
-			trashEventID = sql.NullString{String: trashed.ID, Valid: true}
-		} else if !errors.Is(terr, sql.ErrNoRows) {
-			return "", terr
-		}
 	}
-	return eventID.String, q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
+	eventID := sql.NullString{String: target.EventID, Valid: target.EventID != ""}
+	trashEventID := sql.NullString{String: target.TrashEventID, Valid: target.TrashEventID != ""}
+	return target.EventID, q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
 		CollectionID: collection.ID, Href: sent.Href, Etag: etag, Kind: "event", EventID: eventID, TrashEventID: trashEventID,
 	})
 }
@@ -465,7 +454,7 @@ func (s *Service) keepRemoteTx(ctx context.Context, q *sqlcgen.Queries, collecti
 		if err != nil {
 			return err
 		}
-		livePayload, err = s.reconcileSyncedDeclinedOccurrencesTx(ctx, q, collection.WorkspaceID, calendarID, accountAddress, sent.Href, payload)
+		livePayload, err = s.calendar.ReconcileRemoteDeclinedOccurrencesTx(ctx, q, collection.WorkspaceID, calendarID, accountAddress, sent.Href, payload, calendar.ReconcileDeclinedOccurrencesOptions{})
 		if err != nil {
 			return err
 		}
@@ -579,33 +568,20 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 		if err := q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: sent.Href}); err != nil {
 			return err
 		}
-		if err := q.DeleteCalendarDeclineSuppressionsByHref(ctx, sqlcgen.DeleteCalendarDeclineSuppressionsByHrefParams{
-			WorkspaceID: collection.WorkspaceID,
-			CalendarID:  calendarID,
-			DavHref:     sent.Href,
+		eventID, trashEventID := "", ""
+		if hasLive {
+			eventID = liveEvent.ID
+		} else if hasTrash {
+			trashEventID = trashed.ID
+		}
+		if err := s.calendar.DeleteRemoteEventTx(ctx, q, calendar.DeleteRemoteEventInput{
+			WorkspaceID:  collection.WorkspaceID,
+			CalendarID:   calendarID,
+			DavHref:      sent.Href,
+			EventID:      eventID,
+			TrashEventID: trashEventID,
 		}); err != nil {
 			return err
-		}
-		if hasLive {
-			if liveEvent.Uid != "" {
-				if err := s.markTrashedDeclineOccurrencesCancelledTx(ctx, q, collection.WorkspaceID, calendarID, liveEvent.Uid); err != nil {
-					return err
-				}
-				if err := q.DeleteCalendarDeclineSuppressionsByUID(ctx, sqlcgen.DeleteCalendarDeclineSuppressionsByUIDParams{
-					WorkspaceID: collection.WorkspaceID,
-					CalendarID:  calendarID,
-					Uid:         liveEvent.Uid,
-				}); err != nil {
-					return err
-				}
-			}
-			if err := s.calendar.DeleteEventTx(ctx, q, calendar.OriginProviderMirror(), liveEvent); err != nil {
-				return err
-			}
-		} else if hasTrash {
-			if err := s.markTrashedDeclineCancelledTx(ctx, q, collection.WorkspaceID, calendarID, trashed.ID); err != nil {
-				return err
-			}
 		}
 		return refreshConflicts(ctx, q, collection.ID, sent.Href, "", "", "")
 	}
@@ -644,7 +620,7 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 			return err
 		}
 		if occRID != "" && payload.UID != "" {
-			if err := s.markTrashedDeclineOccurrencesCancelledTx(ctx, q, collection.WorkspaceID, calendarID, payload.UID); err != nil {
+			if err := s.calendar.MarkTrashedDeclinedOccurrencesCancelledTx(ctx, q, collection.WorkspaceID, calendarID, payload.UID); err != nil {
 				return err
 			}
 		}
@@ -659,7 +635,7 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 			if cancelledAt == "" {
 				cancelledAt = s.Now()
 			}
-			if err := s.updateTrashedDeclineTx(ctx, q, collection.WorkspaceID, trashed.ID, payload, cancelledAt); err != nil {
+			if err := s.calendar.UpdateTrashedDeclineTx(ctx, q, collection.WorkspaceID, trashed.ID, payload, cancelledAt); err != nil {
 				return err
 			}
 		}
@@ -719,7 +695,7 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 			}); err != nil {
 				return err
 			}
-			livePayload, rerr := s.reconcileSyncedDeclinedOccurrencesTx(ctx, q, collection.WorkspaceID, calendarID, accountAddress, sent.Href, payload)
+			livePayload, rerr := s.calendar.ReconcileRemoteDeclinedOccurrencesTx(ctx, q, collection.WorkspaceID, calendarID, accountAddress, sent.Href, payload, calendar.ReconcileDeclinedOccurrencesOptions{})
 			if rerr != nil {
 				return rerr
 			}
@@ -791,9 +767,9 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 					rebasedSeries = updated
 				}
 				if rebasedOK {
-					livePayload, recErr := s.reconcileSyncedDeclinedOccurrencesWithOptionsTx(
+					livePayload, recErr := s.calendar.ReconcileRemoteDeclinedOccurrencesTx(
 						ctx, q, collection.WorkspaceID, calendarID, accountAddress, sent.Href, rebasedSeries,
-						reconcileDeclineOptions{pendingDeclineRIDs: pendingSet},
+						calendar.ReconcileDeclinedOccurrencesOptions{PendingDeclineRIDs: pendingSet},
 					)
 					if recErr != nil {
 						return recErr
@@ -863,11 +839,11 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 			return err
 		}
 		if hasLive {
-			livePayload, recErr := s.reconcileSyncedDeclinedOccurrencesWithOptionsTx(
+			livePayload, recErr := s.calendar.ReconcileRemoteDeclinedOccurrencesTx(
 				ctx, q, collection.WorkspaceID, calendarID, accountAddress, sent.Href, payload,
-				reconcileDeclineOptions{
-					pendingDeclineRIDs:     pendingSet,
-					preserveTrashOnPending: true,
+				calendar.ReconcileDeclinedOccurrencesOptions{
+					PendingDeclineRIDs:     pendingSet,
+					PreserveTrashOnPending: true,
 				},
 			)
 			if recErr != nil {
@@ -928,7 +904,7 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 						}
 					}
 				} else if hasTrash {
-					if err := s.updateTrashedDeclineTx(ctx, q, collection.WorkspaceID, trashed.ID, rebased, ""); err != nil {
+					if err := s.calendar.UpdateTrashedDeclineTx(ctx, q, collection.WorkspaceID, trashed.ID, rebased, ""); err != nil {
 						return err
 					}
 				}
