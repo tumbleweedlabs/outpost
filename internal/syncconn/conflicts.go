@@ -493,7 +493,7 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 			}
 		}
 		if hasTrash {
-			if err := s.updateTrashedDeclineTx(ctx, q, row.WorkspaceID, trashed.ID, payload, ""); err != nil {
+			if err := s.calendar.UpdateTrashedDeclineTx(ctx, q, row.WorkspaceID, trashed.ID, payload, ""); err != nil {
 				return err
 			}
 			if hasDAVObj {
@@ -521,7 +521,7 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 		push.Ical, push.Summary = wireWholeDecline(payload.Raw), payload.Summary
 		return s.savePush(ctx, q, collection, push)
 	}
-	livePayload, err := s.hideDeclinedOccurrencesOnLocalPayloadTx(ctx, q, row.WorkspaceID, calendarID, payload)
+	livePayload, err := s.calendar.HideDeclinedOccurrencesOnLocalPayloadTx(ctx, q, row.WorkspaceID, calendarID, payload)
 	if err != nil {
 		return err
 	}
