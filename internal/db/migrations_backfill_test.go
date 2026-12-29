@@ -1880,8 +1880,8 @@ func TestSQLMigrationBackfills(t *testing.T) {
 
 	s = migrateThrough("calendar_and_birthday_indexes")
 	for _, want := range []struct {
-		cid, ws, summary    string
-		month, day, mmdd    int
+		cid, ws, summary string
+		month, day, mmdd int
 	}{
 		{bdayAda, wsID, "Ada Lovelace’s birthday", 12, 10, 1210},
 		{bdayLeap, wsID, "Leap Year’s birthday", 2, 29, 229},

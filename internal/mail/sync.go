@@ -601,11 +601,11 @@ func (s *Service) syncAccountMailbox(
 		_ = conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
 		cutoff := localCopyCutoff(acct.LocalCopyWindow, s.clock.Now().UTC())
 		authCtx := batchAuthContext{
-			ctx:         ctx,
-			accountID:   acct.ID,
-			provider:    acct.Provider,
-			imapHost:    acct.ImapHost,
-			folderRole:  folder.Role,
+			ctx:        ctx,
+			accountID:  acct.ID,
+			provider:   acct.Provider,
+			imapHost:   acct.ImapHost,
+			folderRole: folder.Role,
 		}
 		staged, err := s.fetchMessageBatch(client, bs, acct.WorkspaceID, uidValidity, batchUIDs, cutoff, authCtx, false, 0)
 		if err != nil {

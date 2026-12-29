@@ -424,7 +424,7 @@ func TestRunCLISubcommands(t *testing.T) {
 
 	root := t.TempDir()
 	fakeInput := Input{
-		GoDeps: []GoDep{{Name: "example.com/a", Version: "v1.0.0", License: "MIT", LicenseText: "MIT A"}},
+		GoDeps:  []GoDep{{Name: "example.com/a", Version: "v1.0.0", License: "MIT", LicenseText: "MIT A"}},
 		WebDeps: []WebDep{{Name: "pkg-b", Version: "2.0.0", License: "ISC", LicenseText: "ISC B"}},
 		Adapted: []AdaptedNotice{{Name: "emersion/go-webdav", License: "MIT", SourcePath: "internal/dav/LICENSE.go-webdav", Text: "MIT WebDAV"}},
 	}

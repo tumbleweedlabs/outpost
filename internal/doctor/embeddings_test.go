@@ -514,23 +514,23 @@ func TestEmbeddingsCheckExternalMode(t *testing.T) {
 	}
 
 	type externalCase struct {
-		name            string
-		tlsHost         string
-		handler         http.HandlerFunc
-		urlForServer    func(srv *httptest.Server) string
-		model           string
-		apiKey          string
-		privateOrigins  []string
-		rawOriginsJSON  string
-		removeDB        bool
-		lookupIP        func(ctx context.Context, network, host string) ([]netip.Addr, error)
-		dialErr         error
-		wantStatus      doctor.Status
-		wantOK          bool
-		wantNoDial      bool
-		wantMsgParts    []string
-		forbidMsgParts  []string
-		wantFixParts    []string
+		name           string
+		tlsHost        string
+		handler        http.HandlerFunc
+		urlForServer   func(srv *httptest.Server) string
+		model          string
+		apiKey         string
+		privateOrigins []string
+		rawOriginsJSON string
+		removeDB       bool
+		lookupIP       func(ctx context.Context, network, host string) ([]netip.Addr, error)
+		dialErr        error
+		wantStatus     doctor.Status
+		wantOK         bool
+		wantNoDial     bool
+		wantMsgParts   []string
+		forbidMsgParts []string
+		wantFixParts   []string
 	}
 
 	cases := []externalCase{
@@ -806,7 +806,7 @@ func TestEmbeddingsCheckExternalMode(t *testing.T) {
 			wantFixParts: []string{"rate limits"},
 		},
 		{
-			name:    "probe HTTP 500 server error fails",
+			name: "probe HTTP 500 server error fails",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusInternalServerError)
 				_, _ = io.WriteString(w, "model not found")
@@ -1004,7 +1004,7 @@ func TestEmbeddingsCheckExternalDBEncryptedAPIKey(t *testing.T) {
 	t.Parallel()
 
 	const (
-		dbPlainKey   = "sk-db-encrypted-doctor-key-42"
+		dbPlainKey    = "sk-db-encrypted-doctor-key-42"
 		jsonShapedKey = `{"version":1,"alg":"xchacha20poly1305","literal":"env-or-toml"}`
 	)
 

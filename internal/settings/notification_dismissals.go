@@ -25,10 +25,10 @@ const (
 	NotificationPillar                = "notifications"
 	NotificationDismissalResourceType = "notification_dismissal"
 
-	maxNotificationDismissalBatch   = 200
-	maxNotificationDismissalIDLen   = 256
-	maxNotificationDismissalRevLen  = 512
-	maxNotificationDismissalTagLen  = 256
+	maxNotificationDismissalBatch  = 200
+	maxNotificationDismissalIDLen  = 256
+	maxNotificationDismissalRevLen = 512
+	maxNotificationDismissalTagLen = 256
 )
 
 // NotificationDismissal represents a persisted Notification Bell or reminder dismissal.

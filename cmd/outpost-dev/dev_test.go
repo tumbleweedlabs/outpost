@@ -161,11 +161,11 @@ func TestBackendEnv(t *testing.T) {
 func TestClassify(t *testing.T) {
 	repo := filepath.FromSlash("/src/outpost")
 	for path, want := range map[string]changeKind{
-		"internal/drive/files.go":                changeBackend,
-		"internal/db/migrations/00048_thing.sql": changeBackend,
-		"cmd/outpost/main.go":                    changeBackend,
-		"go.mod":                                 changeBackend,
-		"go.sum":                                 changeBackend,
+		"internal/drive/files.go":                           changeBackend,
+		"internal/db/migrations/00048_thing.sql":            changeBackend,
+		"cmd/outpost/main.go":                               changeBackend,
+		"go.mod":                                            changeBackend,
+		"go.sum":                                            changeBackend,
 		"web/embed.go":                                      changeBackend,
 		"web/package-lock.json":                             changeWebDeps,
 		"packages/api-client/package.json":                  changeWebDeps,
@@ -175,15 +175,15 @@ func TestClassify(t *testing.T) {
 		"packages/api-client/node_modules/foo/package.json": 0,
 		"packages/api-client/.package.json.swp":             0,
 		"internal/drive/files_test.go":                      0,
-		"internal/drive/testdata/sample.pdf":     0,
-		"internal/drive/.files.go.swp":           0,
-		"internal/drive/files.go~":               0,
-		"cmd/outpost-dev/main.go":                0,
-		"web/src/App.tsx":                        0,
-		"web/package.json":                       0,
-		"web/embed_test.go":                      0,
-		"README.md":                              0,
-		"docs/adr/0001.md":                       0,
+		"internal/drive/testdata/sample.pdf":                0,
+		"internal/drive/.files.go.swp":                      0,
+		"internal/drive/files.go~":                          0,
+		"cmd/outpost-dev/main.go":                           0,
+		"web/src/App.tsx":                                   0,
+		"web/package.json":                                  0,
+		"web/embed_test.go":                                 0,
+		"README.md":                                         0,
+		"docs/adr/0001.md":                                  0,
 	} {
 		if got := classify(repo, filepath.Join(repo, filepath.FromSlash(path))); got != want {
 			t.Errorf("classify(%s) = %d, want %d", path, got, want)

@@ -157,12 +157,12 @@ func verifyAndExtract(ctx context.Context, archivePath, destDBPath, tempParentOv
 	tr := tar.NewReader(gz)
 
 	var (
-		manifest          Manifest
-		hasManifest       bool
-		hasSnapshot       bool
-		extractedPath     string
-		extractedSize     int64
-		extractedSHA256   string
+		manifest        Manifest
+		hasManifest     bool
+		hasSnapshot     bool
+		extractedPath   string
+		extractedSize   int64
+		extractedSHA256 string
 	)
 
 	for {

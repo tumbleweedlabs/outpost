@@ -1388,15 +1388,15 @@ func TestMobilePushDeliverAllTriggersAndErrorsHTTP(t *testing.T) {
 
 	// Enable all 4 categories, set badge_mode = "count", leave calendar_timezone empty (uses mobile device TZ).
 	patchAlicePushPrefsHTTP(t, ti, f.aliceCookie, map[string]any{
-		"mail_desktop_notifications":           true,
-		"mail_followup_desktop_notifications":  true,
-		"calendar_desktop_notifications":       true,
-		"tasks_desktop_notifications":          true,
-		"badge_mode":                           "count",
-		"calendar_timezone":                    "",
-		"tasks_default_timed_reminder":         "at_time",
-		"tasks_default_date_reminder":          "none",
-		"tasks_date_reminder_time":             "09:00",
+		"mail_desktop_notifications":          true,
+		"mail_followup_desktop_notifications": true,
+		"calendar_desktop_notifications":      true,
+		"tasks_desktop_notifications":         true,
+		"badge_mode":                          "count",
+		"calendar_timezone":                   "",
+		"tasks_default_timed_reminder":        "at_time",
+		"tasks_default_date_reminder":         "none",
+		"tasks_date_reminder_time":            "09:00",
 	})
 
 	// Seed a floating LA Calendar event & floating LA Task (also makes 1 due-today open task for badge count!).

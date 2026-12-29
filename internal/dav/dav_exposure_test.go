@@ -368,6 +368,7 @@ func TestDAVExposureConnectedCollectionsHTTP(t *testing.T) {
 		t.Fatal("a hidden Address Book stopped syncing")
 	}
 }
+
 // TestCardDAVStartupRepairSyncCollectionHTTP verifies that upgrading from
 // before the one-time CardDAV UID repair marker runs the startup repair across
 // both local and Google-mirrored Address Books, delivers updated bare-UID

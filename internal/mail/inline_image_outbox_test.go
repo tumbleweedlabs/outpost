@@ -512,10 +512,10 @@ func TestDeferredInlineImageDownscaleSendRetryAndSentAppend(t *testing.T) {
 	}
 	parts := parseAllMIMEParts(t, smtpMsgs[0].Data)
 	var (
-		htmlStr  string
-		jpgPart  *parsedLeafPart
-		pngPart  *parsedLeafPart
-		gifPart  *parsedLeafPart
+		htmlStr string
+		jpgPart *parsedLeafPart
+		pngPart *parsedLeafPart
+		gifPart *parsedLeafPart
 	)
 	for i := range parts {
 		p := &parts[i]

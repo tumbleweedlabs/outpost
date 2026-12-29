@@ -1460,7 +1460,7 @@ func (s *Service) OpenRemoteDraft(ctx context.Context, workspaceID, userID, mess
 			CreatedAt:         createdAt,
 			// Preserve the remote draft's original timestamp on adoption so merely
 			// opening a remote draft without editing does not bump its thread.
-			UpdatedAt:         createdAt,
+			UpdatedAt: createdAt,
 		})
 		if err != nil {
 			return err

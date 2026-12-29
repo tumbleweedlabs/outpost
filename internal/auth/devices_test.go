@@ -932,5 +932,3 @@ func TestLockedDriveAmbiguousReSignInLateWipeAndSuspendDeleteUpgrade(t *testing.
 		t.Fatalf("deleted user's Drive revocation kept device_name=%q, want empty", delName)
 	}
 }
-
-

@@ -111,8 +111,8 @@ type driveBodyTask struct {
 }
 
 type driveBodyBatch struct {
-	text           []driveBodyTask
-	pdf            []driveBodyTask
+	text            []driveBodyTask
+	pdf             []driveBodyTask
 	embeddingsDirty bool
 }
 

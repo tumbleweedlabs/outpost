@@ -1355,14 +1355,14 @@ func TestPublicURLAndProxyConsistency(t *testing.T) {
 	}
 
 	cases := []struct {
-		name           string
-		env            map[string]string
-		loadTLS        func(string, string) (tls.Certificate, error)
-		wantStatus     doctor.Status
-		wantMsgSubstr  []string
-		wantFixSubstr  []string
-		wantMCPStatus  doctor.Status // empty means mcp_transport must be omitted
-		wantReportOK   bool
+		name          string
+		env           map[string]string
+		loadTLS       func(string, string) (tls.Certificate, error)
+		wantStatus    doctor.Status
+		wantMsgSubstr []string
+		wantFixSubstr []string
+		wantMCPStatus doctor.Status // empty means mcp_transport must be omitted
+		wantReportOK  bool
 	}{
 		{
 			name: "https without direct TLS or trusted_proxies warns in warn mode (MCP disabled)",

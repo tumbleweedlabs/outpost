@@ -919,10 +919,10 @@ func TestSweepOrphansAndVectorValidation(t *testing.T) {
 	// Vector validation cases.
 	for _, bad := range [][]float32{
 		nil,
-		{1, 0, 0},                        // wrong dim
-		{0, 0, 0, 0},                     // zero norm
-		{float32(math.NaN()), 1, 0, 0},   // NaN
-		{float32(math.Inf(1)), 1, 0, 0},  // +Inf
+		{1, 0, 0},                       // wrong dim
+		{0, 0, 0, 0},                    // zero norm
+		{float32(math.NaN()), 1, 0, 0},  // NaN
+		{float32(math.Inf(1)), 1, 0, 0}, // +Inf
 	} {
 		if _, err := embeddings.EncodeFloat32Vector(bad, 4); !errors.Is(err, embeddings.ErrInvalidVector) {
 			t.Errorf("EncodeFloat32Vector(%v) err = %v, want ErrInvalidVector", bad, err)

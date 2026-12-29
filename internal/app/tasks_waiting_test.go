@@ -509,10 +509,14 @@ func TestTasksWaitingSelfCascadeArchiveContactSyncAndMoveDone(t *testing.T) {
 	dupID := createContactWithEmail(t, f, f.aliceCookie, book.ID, "Maya", "Duplicate", "maya2@example.test", http.StatusCreated, "")
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, contactsPath+"/"+survID, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	survDoc := decodeIsolation[struct{ ETag string `json:"etag"` }](t, body)
+	survDoc := decodeIsolation[struct {
+		ETag string `json:"etag"`
+	}](t, body)
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, contactsPath+"/"+dupID, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	dupDoc := decodeIsolation[struct{ ETag string `json:"etag"` }](t, body)
+	dupDoc := decodeIsolation[struct {
+		ETag string `json:"etag"`
+	}](t, body)
 
 	waitDupOnly := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
 		"title":      "Waits on duplicate contact",

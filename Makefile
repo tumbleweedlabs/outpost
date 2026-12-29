@@ -213,10 +213,20 @@ ci-go: ci-go-vet
 # GitHub runs the Go suite as several jobs side by side
 # (.github/workflows/ci.yml): the vets, internal/app in slices, internal/drive
 # in slices, and every other package. Together they cover what ci-go covers.
+# gofmt -s -l is enforced strictly everywhere (never warn-and-skip).
 # golangci-lint follows the external-binary convention: fail hard when CI is
 # set, warn and skip locally only when golangci-lint is absent, and fail
 # locally whenever an installed golangci-lint reports violations.
 ci-go-vet:
+	@set -e; \
+	unformatted=$$( \
+		git rev-parse --is-inside-work-tree >/dev/null; \
+		git ls-files -z --cached --others --exclude-standard '*.go' ':!internal/db/sqlcgen/**' ':!testdata/**' ':!**/testdata/**' | \
+		xargs -0 sh -c 'if [ "$$#" -gt 0 ]; then gofmt -s -l "$$@"; fi' _); \
+	if [ -n "$$unformatted" ]; then \
+		printf 'Unformatted Go files (run make fmt):\n%s\n' "$$unformatted" >&2; \
+		exit 1; \
+	fi
 	go vet ./...
 	go vet -tags=interop $(INTEROP_PACKAGES)
 	scripts/check-repo-contracts --only go-tests

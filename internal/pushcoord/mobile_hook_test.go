@@ -318,8 +318,8 @@ func TestMobilePushHookMobileOnlyAllFourTriggersAndDismissals(t *testing.T) {
 		_, err := q.InsertTask(ctx, sqlcgen.InsertTaskParams{
 			ID: taskID, WorkspaceID: aliceWS, ColumnID: taskColID, TaskNumber: 1,
 			Title: "LA Task", Priority: "none",
-			DueDate: sql.NullString{String: "2027-04-10", Valid: true},
-			DueTime: sql.NullString{String: "10:00", Valid: true},
+			DueDate:            sql.NullString{String: "2027-04-10", Valid: true},
+			DueTime:            sql.NullString{String: "10:00", Valid: true},
 			RecurrenceInterval: 1, RecurrenceWeekdays: "[]",
 			ReminderKind: "at_time", FollowKind: "", Position: "a0",
 			CreatedAt: db.FormatTime(start), UpdatedAt: db.FormatTime(start),
