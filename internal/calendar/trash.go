@@ -576,11 +576,10 @@ func (s *Service) RestoreTrashEventToCalendar(ctx context.Context, p *authctx.Pr
 				out.OccurrenceDetails = &occ
 			}
 		}
-		outboxState, err := s.outbox.EventOutboxStateTx(ctx, q, workspace, restored.CalendarID, restored.ID)
+		out.SyncState, out.SyncDetail, err = s.syncedEventSyncStateTx(ctx, q, workspace, restored.CalendarID, restored.ID)
 		if err != nil {
 			return err
 		}
-		out.SyncState, out.SyncDetail = outboxState.SyncState, outboxState.SyncDetail
 		out.Participation, err = EventParticipationForOccurrenceTx(ctx, q, restored, detailRecurrenceID)
 		if err != nil {
 			return err

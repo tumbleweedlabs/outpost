@@ -1261,8 +1261,9 @@ func TestSyncedOccurrenceDeclineCriticRegressionsHTTP(t *testing.T) {
 		<-started
 
 		// 2. While the quiet decline is still queued, perform a non-decline edit
-		//    on the same series (e.g. mark Apr 19 tentative). noteDAVPut merges
-		//    into dav_pushes and MUST preserve notify=false and Apr 12's comment.
+		//    on the same series (e.g. mark Apr 19 tentative). Calendar's outbound
+		//    composition merges into dav_pushes and MUST preserve notify=false and
+		//    Apr 12's comment.
 		latest := f.event(t, series.ID)
 		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
 			"status":        "tentative",

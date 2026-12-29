@@ -178,7 +178,7 @@ func TestSyncconnOutboxPersistenceTrashLinksAndPreUpgradeState(t *testing.T) {
 		t.Fatalf("create local cal: %v", err)
 	}
 
-	// 1. Non-synced Calendar silently no-ops.
+	// 1. Non-synced Calendar silently no-ops and writes zero dav_pushes rows.
 	if err := env.store.WriteTx(env.ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		return env.svc.QueueEventPushTx(ctx, q, calendar.EventPushIntent{
 			WorkspaceID: env.workspaceID,
@@ -192,6 +192,13 @@ func TestSyncconnOutboxPersistenceTrashLinksAndPreUpgradeState(t *testing.T) {
 		})
 	}); err != nil {
 		t.Fatalf("local QueueEventPushTx: %v", err)
+	}
+	var pushCount int
+	if err := env.store.Reader().QueryRowContext(env.ctx, `SELECT COUNT(*) FROM dav_pushes`).Scan(&pushCount); err != nil {
+		t.Fatalf("count dav_pushes after local no-op: %v", err)
+	}
+	if pushCount != 0 {
+		t.Fatalf("local Calendar QueueEventPushTx wrote %d dav_pushes rows, want 0", pushCount)
 	}
 
 	// 2. Never-uploaded event deleted via EventPushDelete cleans up queued PUT
@@ -432,8 +439,41 @@ func TestSyncconnOutboxPersistenceTrashLinksAndPreUpgradeState(t *testing.T) {
 		t.Fatalf("EventOutboxStateTx(pre-upgrade): %v", err)
 	}
 	if preState.PendingDecline == nil || preState.PendingDecline.Notify || preState.PendingDecline.Comment != "Pre-upgrade note" ||
-		preState.PendingDecline.RecurrenceID != preRID || len(preState.PendingDecline.OccurrenceRSVP) != 0 {
+		preState.PendingDecline.RecurrenceID != preRID || len(preState.PendingDecline.OccurrenceRSVP) != 0 || preState.PendingDecline.Ical == "" {
 		t.Fatalf("unexpected pre-upgrade PendingDecline: %+v", preState.PendingDecline)
+	}
+
+	// 4b. Failed sync badge still surfaces via EventOutboxStateTx after the
+	// account's connection loses write access (grant_read_only = TRUE).
+	if _, err := env.store.Writer().ExecContext(env.ctx,
+		`UPDATE dav_pushes SET error = '403 insufficient scope' WHERE collection_id = ? AND href = ?`,
+		colID, row.Uid,
+	); err != nil {
+		t.Fatalf("mark push failed: %v", err)
+	}
+	if _, err := env.store.Writer().ExecContext(env.ctx,
+		`UPDATE dav_connections SET grant_read_only = TRUE WHERE connection_id = ?`,
+		connID,
+	); err != nil {
+		t.Fatalf("set grant_read_only: %v", err)
+	}
+	var roState calendar.EventOutboxState
+	if err := env.store.ReadTx(env.ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		roState, err = env.svc.EventOutboxStateTx(ctx, q, env.workspaceID, calID, restoredID)
+		return err
+	}); err != nil {
+		t.Fatalf("EventOutboxStateTx(read-only): %v", err)
+	}
+	if roState.SyncState != "failed" || roState.SyncDetail != "403 insufficient scope" {
+		t.Fatalf("read-only EventOutboxStateTx = %+v, want failed badge preserved", roState)
+	}
+	// Restore grant_read_only = FALSE before contact push check on the same connection.
+	if _, err := env.store.Writer().ExecContext(env.ctx,
+		`UPDATE dav_connections SET grant_read_only = FALSE WHERE connection_id = ?`,
+		connID,
+	); err != nil {
+		t.Fatalf("clear grant_read_only: %v", err)
 	}
 
 	// 5. Contact pushes always persist '{}' in occurrence_rsvp_json.

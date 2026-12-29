@@ -349,11 +349,10 @@ func (s *Service) EditEventWithLink(ctx context.Context, p *authctx.Principal, o
 		if scope.Scope == "occurrence" {
 			detailRecurrenceID = scope.RecurrenceID
 		}
-		outboxState, err := s.outbox.EventOutboxStateTx(ctx, q, workspace, result.CalendarID, result.ID)
+		out.SyncState, out.SyncDetail, err = s.syncedEventSyncStateTx(ctx, q, workspace, result.CalendarID, result.ID)
 		if err != nil {
 			return err
 		}
-		out.SyncState, out.SyncDetail = outboxState.SyncState, outboxState.SyncDetail
 		out.Participation, err = EventParticipationForOccurrenceTx(ctx, q, result, detailRecurrenceID)
 		if err != nil {
 			return err
@@ -834,11 +833,10 @@ func (s *Service) RespondToEventWithOptions(ctx context.Context, p *authctx.Prin
 			}
 		}
 		out.Row = result
-		outboxState, err := s.outbox.EventOutboxStateTx(ctx, q, workspace, result.CalendarID, result.ID)
+		out.SyncState, out.SyncDetail, err = s.syncedEventSyncStateTx(ctx, q, workspace, result.CalendarID, result.ID)
 		if err != nil {
 			return err
 		}
-		out.SyncState, out.SyncDetail = outboxState.SyncState, outboxState.SyncDetail
 		out.Participation = ParticipationForOccurrence(result.Ical, address, scope.RecurrenceID)
 		if err := s.HydrateEventGuestsTx(ctx, q, result, scope.RecurrenceID, &out); err != nil {
 			return err
@@ -924,11 +922,10 @@ func (s *Service) CounterEvent(ctx context.Context, p *authctx.Principal, origin
 			return err
 		}
 		out.Row = result
-		outboxState, err := s.outbox.EventOutboxStateTx(ctx, q, workspace, result.CalendarID, result.ID)
+		out.SyncState, out.SyncDetail, err = s.syncedEventSyncStateTx(ctx, q, workspace, result.CalendarID, result.ID)
 		if err != nil {
 			return err
 		}
-		out.SyncState, out.SyncDetail = outboxState.SyncState, outboxState.SyncDetail
 		out.Participation = ParticipationForOccurrence(result.Ical, invited.AttendeeAddress, proposal.RecurrenceID)
 		if err := s.HydrateEventGuestsTx(ctx, q, result, proposal.RecurrenceID, &out); err != nil {
 			return err
@@ -1822,11 +1819,11 @@ func (s *Service) buildDeclinedEventDetailTx(
 		Participation: ParticipationDeclined,
 		TrashID:       trashID,
 	}
-	outboxState, err := s.outbox.EventOutboxStateTx(ctx, q, responseRow.WorkspaceID, responseRow.CalendarID, responseRow.ID)
+	var err error
+	out.SyncState, out.SyncDetail, err = s.syncedEventSyncStateTx(ctx, q, responseRow.WorkspaceID, responseRow.CalendarID, responseRow.ID)
 	if err != nil {
 		return out, err
 	}
-	out.SyncState, out.SyncDetail = outboxState.SyncState, outboxState.SyncDetail
 	if err := s.HydrateEventGuestsTx(ctx, q, guestRow, recurrenceID, &out); err != nil {
 		return out, err
 	}

@@ -144,9 +144,10 @@ func (s *Service) UpdateEventTrashLinkTx(ctx context.Context, q *sqlcgen.Queries
 
 // EventOutboxStateTx implements calendar.ProviderOutbox. It reports the upload
 // state, pending-delete flag, and any queued decline metadata for eventID
-// strictly scoped to calendarID's synced collection.
+// strictly scoped to calendarID's synced collection (including read-only
+// grants so existing failed pushes still surface).
 func (s *Service) EventOutboxStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, eventID string) (calendar.EventOutboxState, error) {
-	collection, ok, err := davTarget(ctx, q, workspaceID, calendarID)
+	collection, ok, err := davCollectionForCalendar(ctx, q, workspaceID, calendarID)
 	if !ok || err != nil {
 		return calendar.EventOutboxState{}, err
 	}
@@ -170,6 +171,7 @@ func (s *Service) EventOutboxStateTx(ctx context.Context, q *sqlcgen.Queries, wo
 			Comment:        strings.TrimSpace(push.Comment),
 			RecurrenceID:   calendar.NormalizeRecurrenceID(push.RecurrenceID),
 			OccurrenceRSVP: calendar.DecodeOccurrenceRSVP(push.OccurrenceRsvpJson),
+			Ical:           push.Ical,
 		}
 	}
 	return state, nil
@@ -266,6 +268,18 @@ func collectionPushForEventTx(ctx context.Context, q *sqlcgen.Queries, collectio
 		return sqlcgen.DavPush{}, false, nil
 	}
 	return push, err == nil, err
+}
+
+// davCollectionForCalendar is the followed collection behind a synced
+// Calendar regardless of whether the account currently has write access.
+func davCollectionForCalendar(ctx context.Context, q *sqlcgen.Queries, workspace, calendarID string) (sqlcgen.DavCollection, bool, error) {
+	collection, err := q.GetDAVCollectionForCalendarAny(ctx, sqlcgen.GetDAVCollectionForCalendarAnyParams{
+		WorkspaceID: workspace, CalendarID: sql.NullString{String: calendarID, Valid: true},
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return collection, false, nil
+	}
+	return collection, err == nil, err
 }
 
 // davTarget is the followed collection behind a synced Calendar.

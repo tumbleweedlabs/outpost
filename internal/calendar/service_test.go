@@ -128,6 +128,7 @@ func (o *recordingOutbox) QueueEventPushTx(_ context.Context, _ *sqlcgen.Queries
 				Comment:        copied.Comment,
 				RecurrenceID:   copied.RecurrenceID,
 				OccurrenceRSVP: cloneOccurrenceRSVP(copied.OccurrenceRSVP),
+				Ical:           copied.Ical,
 			}
 		}
 		o.states[key] = st

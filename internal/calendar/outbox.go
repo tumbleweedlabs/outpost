@@ -56,7 +56,22 @@ func recomposeSyncedEventICalTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	return RecomposeDeclinedOccurrences(ctx, rawICal, overrides)
 }
 
-func pendingDeclineOccurrenceRSVP(pending *PendingEventDecline) map[string]OccurrenceRSVPIntent {
+// syncedEventSyncStateTx returns the queued/failed provider sync state for an
+// event only when its Calendar is synced, avoiding outbox-state reads on local
+// Calendar write paths.
+func (s *Service) syncedEventSyncStateTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, eventID string) (string, string, error) {
+	synced, err := isSyncedCalendarTx(ctx, q, workspaceID, calendarID)
+	if err != nil || !synced {
+		return "", "", err
+	}
+	st, err := s.outbox.EventOutboxStateTx(ctx, q, workspaceID, calendarID, eventID)
+	if err != nil {
+		return "", "", err
+	}
+	return st.SyncState, st.SyncDetail, nil
+}
+
+func pendingDeclineOccurrenceRSVP(pending *PendingEventDecline, accountAddress string) map[string]OccurrenceRSVPIntent {
 	if pending == nil {
 		return nil
 	}
@@ -76,15 +91,32 @@ func pendingDeclineOccurrenceRSVP(pending *PendingEventDecline) map[string]Occur
 			return out
 		}
 	}
+	out := map[string]OccurrenceRSVPIntent{}
 	if rid := NormalizeRecurrenceID(pending.RecurrenceID); rid != "" {
-		return map[string]OccurrenceRSVPIntent{
-			rid: {
-				Notify:  pending.Notify,
-				Comment: strings.TrimSpace(pending.Comment),
-			},
+		comment := strings.TrimSpace(pending.Comment)
+		if comment == "" && pending.Ical != "" {
+			comment = RSVPCommentForOccurrence(pending.Ical, rid)
+		}
+		out[rid] = OccurrenceRSVPIntent{
+			Notify:  pending.Notify,
+			Comment: comment,
 		}
 	}
-	return nil
+	if accountAddress != "" && pending.Ical != "" {
+		for _, rid := range DeclinedOverrideRecurrenceIDs(pending.Ical, accountAddress) {
+			if _, seen := out[rid]; seen {
+				continue
+			}
+			out[rid] = OccurrenceRSVPIntent{
+				Notify:  pending.Notify,
+				Comment: RSVPCommentForOccurrence(pending.Ical, rid),
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func sortedOccurrenceRSVPKeys(m map[string]OccurrenceRSVPIntent) []string {
@@ -142,7 +174,7 @@ func (s *Service) queueEventPutTx(ctx context.Context, q *sqlcgen.Queries, event
 				stillDeclined[rid] = true
 			}
 		}
-		prevOcc := pendingDeclineOccurrenceRSVP(state.PendingDecline)
+		prevOcc := pendingDeclineOccurrenceRSVP(state.PendingDecline, accountAddress)
 		prevRID := NormalizeRecurrenceID(state.PendingDecline.RecurrenceID)
 		ordered := make([]string, 0, len(prevOcc))
 		if prevRID != "" && stillDeclined[prevRID] {
@@ -238,7 +270,7 @@ func (s *Service) queueEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, e
 					stillDeclined[declinedRID] = true
 				}
 			}
-			prevOcc := pendingDeclineOccurrenceRSVP(state.PendingDecline)
+			prevOcc := pendingDeclineOccurrenceRSVP(state.PendingDecline, accountAddress)
 			for _, prevRID := range sortedOccurrenceRSVPKeys(prevOcc) {
 				if prevRID == rid {
 					continue

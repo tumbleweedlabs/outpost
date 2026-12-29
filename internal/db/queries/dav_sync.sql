@@ -101,6 +101,13 @@ SELECT * FROM dav_collections
 WHERE dav_collections.workspace_id = ? AND dav_collections.calendar_id = ?
     AND NOT EXISTS (SELECT 1 FROM dav_connections d WHERE d.connection_id = dav_collections.connection_id AND d.grant_read_only);
 
+-- The followed collection behind a Calendar regardless of whether the account
+-- currently grants write access, used to read queued/failed sync badges even
+-- after a read-only re-auth.
+-- name: GetDAVCollectionForCalendarAny :one
+SELECT * FROM dav_collections
+WHERE workspace_id = ? AND calendar_id = ?;
+
 -- name: GetDAVCollectionForAddressBook :one
 SELECT * FROM dav_collections WHERE workspace_id = ? AND address_book_id = ?;
 
@@ -275,9 +282,6 @@ WHERE d.connection_id = ?;
 
 -- name: GetDAVPush :one
 SELECT * FROM dav_pushes WHERE collection_id = ? AND href = ?;
-
--- name: GetDAVPushForEvent :one
-SELECT * FROM dav_pushes WHERE workspace_id = ? AND event_id = ? AND item_kind = 'event' ORDER BY updated_at DESC LIMIT 1;
 
 -- name: GetCollectionPushForEvent :one
 SELECT * FROM dav_pushes WHERE collection_id = ? AND event_id = ? AND item_kind = 'event' LIMIT 1;

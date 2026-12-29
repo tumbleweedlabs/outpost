@@ -166,7 +166,8 @@ func TestOutboxLocalCalendarGatingSkipsCompositionAndStateReads(t *testing.T) {
 		t.Fatalf("local import unexpectedly recomposed synced suppression:\n%s", pushes[0].Ical)
 	}
 
-	// 2. Edit local event -> skips recomposition and EventOutboxStateTx reads.
+	// 2. Edit local event via both ReplaceEventTx and non-Tx EditEventWithLink ->
+	// skips recomposition and EventOutboxStateTx reads (including post-write badge lookup).
 	h.outbox.reset()
 	updatedSummary := "Local Renamed"
 	patched, err := calendar.Patch(imported.Ical, calendar.Fields{Summary: &updatedSummary}, true)
@@ -182,26 +183,48 @@ func TestOutboxLocalCalendarGatingSkipsCompositionAndStateReads(t *testing.T) {
 		t.Fatalf("replace local event: %v", err)
 	}
 	if reads := h.outbox.snapshotStateReads(); len(reads) != 0 {
-		t.Fatalf("local edit must skip EventOutboxStateTx reads, got %+v", reads)
+		t.Fatalf("local ReplaceEventTx must skip EventOutboxStateTx reads, got %+v", reads)
 	}
 	pushes = h.outbox.snapshotPushes()
 	if len(pushes) != 1 || pushes[0].Op != calendar.EventPushPut || strings.Contains(pushes[0].Ical, "Stray Declined Override") {
 		t.Fatalf("local edit push = %+v", pushes)
 	}
 
-	// 3. Delete local event -> skips EventOutboxStateTx reads and keeps Notify: true.
 	h.outbox.reset()
-	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		return h.svc.DeleteEventTx(ctx, q, calendar.OriginDAV(), edited)
-	}); err != nil {
-		t.Fatalf("delete local event: %v", err)
+	renamedAgain := "Local Renamed via EditEventWithLink"
+	editedDetail, err := h.svc.EditEventWithLink(ctx, h.principal, calendar.OriginUser(h.principal.UserID, calendar.InvitationOptions{}),
+		edited.ID, calendar.CollectionETag(edited.ID, edited.Version),
+		calendar.EventScope{Scope: "series"}, calendar.Fields{Summary: &renamedAgain}, nil, calendar.LinkedEmailPatch{},
+	)
+	if err != nil {
+		t.Fatalf("EditEventWithLink local event: %v", err)
 	}
 	if reads := h.outbox.snapshotStateReads(); len(reads) != 0 {
-		t.Fatalf("local delete must skip EventOutboxStateTx reads, got %+v", reads)
+		t.Fatalf("local EditEventWithLink must skip EventOutboxStateTx reads, got %+v", reads)
+	}
+	edited = editedDetail.Row
+
+	// 3. Delete and restore local event via non-Tx DeleteEvent + RestoreTrashEvent ->
+	// zero EventOutboxStateTx reads and plain delete keeps Notify: true.
+	h.outbox.reset()
+	if err := h.svc.DeleteEvent(ctx, h.principal, calendar.OriginUser(h.principal.UserID, calendar.InvitationOptions{}),
+		edited.ID, calendar.CollectionETag(edited.ID, edited.Version), calendar.EventScope{Scope: "series"},
+	); err != nil {
+		t.Fatalf("DeleteEvent local event: %v", err)
+	}
+	if reads := h.outbox.snapshotStateReads(); len(reads) != 0 {
+		t.Fatalf("local DeleteEvent must skip EventOutboxStateTx reads, got %+v", reads)
 	}
 	pushes = h.outbox.snapshotPushes()
 	if len(pushes) != 1 || pushes[0].Op != calendar.EventPushDelete || !pushes[0].Notify {
 		t.Fatalf("local delete push = %+v, want delete with Notify=true", pushes)
+	}
+	h.outbox.reset()
+	if _, err := h.svc.RestoreTrashEvent(ctx, h.principal, edited.ID); err != nil {
+		t.Fatalf("RestoreTrashEvent local event: %v", err)
+	}
+	if reads := h.outbox.snapshotStateReads(); len(reads) != 0 {
+		t.Fatalf("local RestoreTrashEvent must skip EventOutboxStateTx reads, got %+v", reads)
 	}
 }
 
@@ -670,12 +693,11 @@ func TestOutboxMultiOccurrenceDeclineMergingAndNonDeclineEditPreservation(t *tes
 
 		// Mark Apr 26 tentative while Apr 12 quiet decline is still queued.
 		h.outbox.reset()
-		d2, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), d1.Row.ID,
+		if _, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), d1.Row.ID,
 			calendar.CollectionETag(d1.Row.ID, d1.Row.Version), calendar.ParticipationTentative,
 			calendar.EventScope{Scope: "occurrence", RecurrenceID: apr26},
 			calendar.RespondEventOptions{},
-		)
-		if err != nil {
+		); err != nil {
 			t.Fatalf("tentative Apr 26: %v", err)
 		}
 		pushes := h.outbox.snapshotPushes()
@@ -718,7 +740,65 @@ func TestOutboxMultiOccurrenceDeclineMergingAndNonDeclineEditPreservation(t *tes
 		if calendar.RSVPCommentForOccurrence(p.Ical, apr12) != "" {
 			t.Fatalf("accepted occurrence must not retain stale RSVP comment:\n%s", p.Ical)
 		}
-		_ = d2
+	})
+
+	t.Run("quiet occurrence decline -> quiet whole-series decline -> restore -> rename preserves quiet occurrence decline", func(t *testing.T) {
+		row := makeSeries("merge-whole-restore-rename@example.test")
+		h.outbox.reset()
+		h.outbox.clearStates()
+
+		// 1. Quietly decline Apr 12.
+		d1, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), row.ID,
+			calendar.CollectionETag(row.ID, row.Version), calendar.ParticipationDeclined,
+			calendar.EventScope{Scope: "occurrence", RecurrenceID: apr12},
+			calendar.RespondEventOptions{Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false), Comment: "Dentist"}},
+		)
+		if err != nil {
+			t.Fatalf("quiet decline Apr 12: %v", err)
+		}
+
+		// 2. Before push drains, quietly decline the whole series (emits empty OccurrenceRSVP per spec).
+		h.outbox.reset()
+		dWhole, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), d1.Row.ID,
+			calendar.CollectionETag(d1.Row.ID, d1.Row.Version), calendar.ParticipationDeclined,
+			calendar.EventScope{Scope: "series"},
+			calendar.RespondEventOptions{Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false), Comment: "Skipping series"}},
+		)
+		if err != nil {
+			t.Fatalf("quiet whole-series decline: %v", err)
+		}
+		wholePushes := h.outbox.snapshotPushes()
+		if len(wholePushes) != 1 || len(wholePushes[0].OccurrenceRSVP) != 0 || wholePushes[0].Notify || !wholePushes[0].IsDecline {
+			t.Fatalf("whole-series decline must emit empty OccurrenceRSVP and Notify=false, got %+v", wholePushes)
+		}
+
+		// 3. Before push drains, restore whole series from Trash (local Trash link only).
+		restored, err := h.svc.RestoreTrashEvent(ctx, h.principal, dWhole.TrashID)
+		if err != nil {
+			t.Fatalf("restore whole series: %v", err)
+		}
+
+		// 4. Before push drains, rename the restored series -> must preserve quiet Apr 12 decline.
+		h.outbox.reset()
+		renamed := "Weekly Planning Renamed"
+		if _, err := h.svc.EditEvent(ctx, h.principal, calendar.OriginUser(h.principal.UserID, calendar.InvitationOptions{}),
+			restored.Row.ID, calendar.CollectionETag(restored.Row.ID, restored.Row.Version),
+			calendar.EventScope{Scope: "series"}, calendar.Fields{Summary: &renamed}, nil,
+		); err != nil {
+			t.Fatalf("rename restored series: %v", err)
+		}
+		pushes := h.outbox.snapshotPushes()
+		if len(pushes) != 1 {
+			t.Fatalf("expected 1 push after rename, got %d", len(pushes))
+		}
+		p := pushes[0]
+		if !p.IsDecline || p.Notify || p.RecurrenceID != apr12 {
+			t.Fatalf("rename after whole-series quiet decline + restore must preserve quiet Apr 12, got %+v", p)
+		}
+		occ, ok := p.OccurrenceRSVP[apr12]
+		if !ok || occ.Notify {
+			t.Fatalf("OccurrenceRSVP must contain quiet Apr 12, got %+v", p.OccurrenceRSVP)
+		}
 	})
 
 	t.Run("restore and quiet re-decline on sole occurrence stays quiet", func(t *testing.T) {
@@ -1042,7 +1122,6 @@ func TestOutboxMailInvitationReplyReDeclinePaths(t *testing.T) {
 	t.Parallel()
 	h := newTestHarness(t)
 	ctx := t.Context()
-	wsID := h.principal.WorkspaceID
 
 	calID, _, _ := seedSyncedCalendarForOutboxTest(t, h, "Work", "caldav", "alice@synced.test")
 	acctID := seedMailAccountForCalendarTest(t, h, "alice@synced.test", "smtp.example.test")
@@ -1167,5 +1246,4 @@ func TestOutboxMailInvitationReplyReDeclinePaths(t *testing.T) {
 	if calendar.RSVPCommentForOccurrence(p.Ical, apr12) != "Revised First" || calendar.RSVPCommentForOccurrence(p.Ical, apr19) != "Sibling" {
 		t.Fatalf("occ mail re-decline wire payload missing merged comments:\n%s", p.Ical)
 	}
-	_ = wsID
 }

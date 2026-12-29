@@ -84,12 +84,16 @@ type EventTrashLink struct {
 }
 
 // PendingEventDecline describes an unsent decline PUT currently queued for an
-// event in its synced collection.
+// event in its synced collection. Ical carries the verbatim queued payload so
+// Calendar can inspect declined occurrence overrides when OccurrenceRSVP is
+// empty (for example, a whole-series decline restored and then edited before
+// the push drains, or a pre-upgrade row).
 type PendingEventDecline struct {
 	Notify         bool
 	Comment        string
 	RecurrenceID   string
 	OccurrenceRSVP map[string]OccurrenceRSVPIntent
+	Ical           string
 }
 
 // EventOutboxState summarizes the provider outbox state for one event strictly
