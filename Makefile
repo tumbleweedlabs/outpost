@@ -190,7 +190,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup fmt lint ci-go ci-go-vet test-ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-lint ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version check-js-tool-versions test-check-js-tool-versions check-root-hygiene test-check-root-hygiene check-drive-packaging-pins test-drive-packaging-pins check-repo-contracts test-repo-contracts ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-gocache-trim test-prune-ci-caches test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e lint-scripts test-lint-scripts lint-workflows preflight
+.PHONY: preflight-setup fmt lint ci-go ci-go-vet test-ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-lint ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version check-js-tool-versions test-check-js-tool-versions check-root-hygiene test-check-root-hygiene check-drive-packaging-pins test-drive-packaging-pins test-drive-compat check-repo-contracts test-repo-contracts ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-gocache-trim test-prune-ci-caches test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e lint-scripts test-lint-scripts lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -446,8 +446,12 @@ check-drive-packaging-pins:
 test-drive-packaging-pins:
 	scripts/check-drive-packaging-pins.test.sh
 
-# Enforces deterministic repo contract checks (wired script tests, mobile native
-# module CI test lists, Go test hygiene, and shell pipefail early-exit guards).
+# Lints Outpost Drive two-edge compat scripts and runs unit tests + workflow guards (.github/workflows/drive-compat.yml).
+test-drive-compat:
+	drive/ci/11-compat.sh
+
+# Enforces deterministic repo contract checks (wired script tests, script routing
+# parity, mobile native module CI test lists, Go test hygiene, and shell pipefail guards).
 check-repo-contracts:
 	scripts/check-repo-contracts
 
@@ -560,7 +564,7 @@ ci-contract-scripts:
 		test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade \
 		test-check-deploy test-check-binary test-check-new-tests test-pre-pr test-report-flakes \
 		test-report-perf-drift test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e \
-		test-drive-packaging-pins test-repo-contracts
+		test-drive-packaging-pins test-drive-compat test-repo-contracts
 
 ci-contract-web-typecheck:
 	npm --prefix web run check:api
