@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Offline root repo-hygiene sanity check:
+#   1. CLAUDE.md is a valid symlink targeting AGENTS.md (and AGENTS.md exists).
+#   2. .coderabbit.yaml parses as valid YAML with advisory-only flags
+#      (request_changes_workflow: false, commit_status: false) and the exact
+#      four-tool policy (gitleaks, semgrep, zizmor, hadolint enabled; every
+#      other Schema V2 default-on tool explicitly disabled).
+#   3. .git-blame-ignore-revs (when present and populated) contains valid
+#      40-char commit SHAs that exist in git history.
+set -euo pipefail
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+module_root=$(cd -- "$script_dir/.." && pwd)
+target_root=$module_root
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: scripts/check-root-hygiene [--root <dir>]
+
+Verifies repository root hygiene contracts offline:
+  1. CLAUDE.md is a symlink targeting AGENTS.md (and AGENTS.md is a non-empty file).
+  2. .coderabbit.yaml is valid YAML with advisory-only flags and the four-tool policy.
+  3. .git-blame-ignore-revs (when present and populated) lists valid 40-char commit SHAs in git history.
+EOF
+}
+
+while (($# > 0)); do
+    case "$1" in
+        --root)
+            (($# >= 2)) || {
+                echo "check-root-hygiene: --root requires a path" >&2
+                exit 2
+            }
+            target_root=$2
+            shift 2
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            printf 'check-root-hygiene: unknown argument: %s\n' "$1" >&2
+            usage
+            exit 2
+            ;;
+    esac
+done
+
+if [[ ! -d $target_root ]]; then
+    printf 'check-root-hygiene: root directory does not exist: %s\n' "$target_root" >&2
+    exit 2
+fi
+target_root=$(cd -- "$target_root" && pwd -P)
+
+if [[ -n ${OUTPOST_ROOT_HYGIENE_BIN:-} ]]; then
+    if [[ ! -x $OUTPOST_ROOT_HYGIENE_BIN ]]; then
+        printf 'check-root-hygiene: OUTPOST_ROOT_HYGIENE_BIN is not executable: %s\n' "$OUTPOST_ROOT_HYGIENE_BIN" >&2
+        exit 2
+    fi
+    exec "$OUTPOST_ROOT_HYGIENE_BIN" "$target_root"
+fi
+
+command -v go >/dev/null 2>&1 || {
+    echo "check-root-hygiene: go is required" >&2
+    exit 2
+}
+
+exec go -C "$module_root" run "$script_dir/check-root-hygiene.go" "$target_root"

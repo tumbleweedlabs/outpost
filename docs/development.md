@@ -45,7 +45,7 @@ The container image bundles FFmpeg, libvips with the libheif/libde265 HEIC decod
 
 ## Verification and testing
 
-Use the Go version in `go.mod` (`1.27.5`) and Node 26. From a checkout or worktree, run:
+Use the Go version in `go.mod` (`1.27.5`) and Node 26 (web, mobile, and shared packages typecheck with Go-native TypeScript 7.1, `typescript@7.1.2`, pinned identically across `web/package.json` and `mobile/package.json`). From a checkout or worktree, run:
 
 ```sh
 make preflight-setup   # first use and after web/package-lock.json changes
@@ -68,8 +68,28 @@ Common targets:
 - `make check-new-tests BASE=origin/main` — full stress check for newly added or changed Go tests (`-race -count=5 -shuffle=on`) and Playwright specs (`--repeat-each=3`), then rerun under CPU load (`scripts/under-load`), useful when reproducing a suspected flake
 - `make test-loaded` — run the full Go suite and all Playwright scenarios once under CPU load
 - `make test-smoke` — build the embedded binary and run Chromium end-to-end tests against fresh temporary Instances (fails if Chromium requests any external HTTP origin; traces and logs saved to `web/test-results/` on failure)
+- `make fmt` / `make lint` — format Go (`gofmt -s`) and JS/TS/CSS (`oxfmt`) surfaces, or run Go, JS/TS, shell, and workflow linters repo-wide
 - `make lint-workflows` — lint `.github/workflows/` with `actionlint`
-- Script self-tests: `make check-interop-scripts`, `make test-go-test-shard`, `make test-e2e-shard`, `make test-refresh-ci-weights`, `make test-ci-plan`, `make check-node-version`, `make test-check-node-version`, `make check-drive-packaging-pins`, `make test-drive-packaging-pins`, `make test-build-release`, `make test-ghcr-manifest`, `make test-updates-release`, `make test-plan-vps-edge`, `make test-check-vulns`, `make test-check-api-break`, `make test-release-upgrade`, `make test-check-deploy`, `make test-check-binary`, `make test-check-new-tests`, `make test-pre-pr`, `make test-report-flakes`, `make test-report-perf-drift`, `make test-mobile-compat`, `make test-mobile-cd-workflows`, `make test-run-mobile-e2e`
+- Script self-tests: `make check-interop-scripts`, `make test-go-test-shard`, `make test-e2e-shard`, `make test-refresh-ci-weights`, `make test-ci-plan`, `make check-node-version`, `make test-check-node-version`, `make check-root-hygiene`, `make test-check-root-hygiene`, `make check-drive-packaging-pins`, `make test-drive-packaging-pins`, `make test-build-release`, `make test-ghcr-manifest`, `make test-updates-release`, `make test-plan-vps-edge`, `make test-check-vulns`, `make test-check-api-break`, `make test-release-upgrade`, `make test-check-deploy`, `make test-check-binary`, `make test-check-new-tests`, `make test-pre-pr`, `make test-report-flakes`, `make test-report-perf-drift`, `make test-mobile-compat`, `make test-mobile-cd-workflows`, `make test-run-mobile-e2e`
+
+### Linting, formatting, and advisory CodeRabbit reviews
+
+- **TypeScript 7.1 & Oxc toolchain:** `web/` and `mobile/` pin `typescript@7.1.2`, `oxlint`, `oxlint-tsgolint`, and `oxfmt` to identical versions (enforced in CI) with `noUnusedLocals` and `noUnusedParameters` enabled.
+- **Go linting & formatting (`.golangci.yml`):** A single always-on v2 `.golangci.yml` runs inside `make ci-go-vet` alongside `go vet` (default + `interop`) and `gofmt -s`.
+- **JS/TS/CSS linting & formatting (`.oxlintrc.json`, `.oxfmtrc.json`, `.editorconfig`):** Root `.oxlintrc.json` (`oxlint --deny-warnings`, including type-aware `oxlint-tsgolint` promise checks on production code) covers `web/`, `mobile/`, `packages/*`, and zero-dependency `drive/tray/` (via web's installed binaries), running alongside mobile's ESLint 9 configuration and custom AST rules. Root `.oxfmtrc.json` formats JS/TS/CSS (single quotes in JS/TS, double quotes in CSS, 100-column width, AST-preserving without import/class sorting) while excluding generated files, lockfiles, notices, and byte-exact `testdata/` fixtures (paired with `.editorconfig`).
+- **Top-level commands & external binaries:** Run `make fmt` to format and `make lint` to lint across surfaces (`make pre-pr` inherits these gates automatically). External binaries outside `node_modules` (`golangci-lint`, `actionlint`, `shellcheck`) fail hard when `CI` is set and warn-and-skip locally if absent; `gofmt`, `tsc`, `oxlint`, and `oxfmt` always run strictly.
+- **Git blame ignore setup (`.git-blame-ignore-revs`):** GitHub's web Blame view applies `.git-blame-ignore-revs` automatically. Configure local `git blame` once per checkout to skip bulk formatting commits:
+
+  ```sh
+  git config blame.ignoreRevsFile .git-blame-ignore-revs
+  ```
+
+- **Advisory CodeRabbit PR reviews & optional local CLI:** Root [`.coderabbit.yaml`](../.coderabbit.yaml) configures CodeRabbit strictly as an advisory reviewer (`request_changes_workflow: false`, `commit_status: false`, never a required merge check) with complementary `gitleaks`, `semgrep`, `zizmor`, and `hadolint` analyzers and `path_filters` keeping normal spec PRs under CodeRabbit's 500-file review limit. For oversized >500-file mega-spec PRs, contributors and agents may optionally run scoped local reviews per surface before opening the PR (never gated in CI):
+
+  ```sh
+  coderabbit review --committed --dir <surface> --agent
+  # Example surfaces: internal/, web/, mobile/
+  ```
 
 ### Local HTTPS in Go and Playwright tests
 
