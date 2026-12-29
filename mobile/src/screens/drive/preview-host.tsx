@@ -179,11 +179,10 @@ function getRegistrations(): readonly Registration[] {
 export interface DrivePreviewHostProps extends Omit<DrivePreviewRenderProps, 'request'> {
   /** `null` keeps the host closed. */
   readonly request: DrivePreviewRequest | null;
-  readonly testID?: string;
 }
 
 /** Renders the open preview through the first registered renderer that handles it. */
-export function DrivePreviewHost({ request, testID = 'drive-preview-host', ...rest }: DrivePreviewHostProps) {
+export function DrivePreviewHost({ request, ...rest }: DrivePreviewHostProps) {
   const entries = useSyncExternalStore(subscribe, getRegistrations, getRegistrations);
   if (!request) {
     return null;

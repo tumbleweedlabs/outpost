@@ -1,5 +1,4 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import { useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { Monitor, Moon, RefreshCw, Sun, type LucideIcon } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -7,7 +6,11 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-nat
 
 import { useDeferAppIconSync } from '../../../modules/outpost-app-icon/src';
 import type { PreFirstPaintAppearanceStore } from '@/auth';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalCoreRuntime,
+  useOptionalMobileRuntime,
+  useOptionalQueryClient,
+} from '@/core';
 import { useIsShellRouteActive } from '@/navigation';
 import {
   shadowTokenToStyle,
@@ -41,14 +44,6 @@ const MODE_ICONS: Readonly<Record<ModePreference, LucideIcon>> = {
 export interface AppearanceScreenProps {
   readonly apiClient?: OutpostApiClient | null;
   readonly appearanceCacheStore?: PreFirstPaintAppearanceStore | null;
-}
-
-function useOptionalQueryClient() {
-  try {
-    return useQueryClient();
-  } catch {
-    return null;
-  }
 }
 
 /**

@@ -563,7 +563,7 @@ test-check-root-hygiene:
 	scripts/check-root-hygiene.test.sh
 
 # Mobile static checks: Node pin sync, design-token drift & unit tests,
-# licenses, identity manifest, TypeScript, and ESLint.
+# licenses, identity manifest, TypeScript, Oxlint, and ESLint.
 ci-mobile-static: check-node-version test-check-node-version
 	scripts/check-repo-contracts --only mobile-modules
 	npm --prefix mobile run tokens:check
@@ -571,6 +571,7 @@ ci-mobile-static: check-node-version test-check-node-version
 	npm --prefix mobile run check:licenses
 	npm --prefix mobile run check:manifest
 	npm --prefix mobile run typecheck
+	npm --prefix mobile exec -- oxlint --type-aware --deny-warnings mobile
 	npm --prefix mobile run lint
 
 # Mobile Jest unit tests. With SHARD=1/2, runs one Jest shard; without SHARD,

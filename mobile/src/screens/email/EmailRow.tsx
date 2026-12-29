@@ -296,7 +296,7 @@ export const EmailRow = memo(function EmailRow({
         return;
       }
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
-      onExecuteSwipeAction(item, action);
+      Promise.resolve(onExecuteSwipeAction(item, action)).catch(() => undefined);
     },
     [isOffline, item, onExecuteSwipeAction, onOpenSwipeChange],
   );

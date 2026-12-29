@@ -119,7 +119,7 @@ export async function writeScopedCacheFile(
     options.subDir,
     options.filename,
   );
-  file.write(options.bytes);
+  await file.write(options.bytes);
   return {
     uri: file.uri,
     file,
