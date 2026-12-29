@@ -65,7 +65,7 @@ func noStoreAuthError(ctx context.Context, logger *slog.Logger, err error) *Prob
 
 func registerMobilePairingRoutes(api huma.API, stepUpAPI huma.API, deps Dependencies, gate *clientProtocolGate) {
 	if gate == nil {
-		gate = newDefaultClientProtocolGate(deps.MobileProtocol, deps.DriveProtocol)
+		panic("httpapi: nil clientProtocolGate")
 	}
 	resolveAuth := func(ctx context.Context) (*auth.Service, error) {
 		if deps.Auth != nil {

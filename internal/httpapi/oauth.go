@@ -20,7 +20,7 @@ import (
 
 func registerOAuthRoutes(root chi.Router, authedAPI huma.API, deps Dependencies, gate *clientProtocolGate) {
 	if gate == nil {
-		gate = newDefaultClientProtocolGate(deps.MobileProtocol, deps.DriveProtocol)
+		panic("httpapi: nil clientProtocolGate")
 	}
 	registerOAuthDiscoveryRoutes(root, deps)
 	registerOAuthConsentRoutes(authedAPI, deps)

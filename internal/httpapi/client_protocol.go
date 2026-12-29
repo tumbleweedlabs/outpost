@@ -93,6 +93,33 @@ func (p *clientProtocolProfile) paramValues(params url.Values) []string {
 	return params[p.ParamName]
 }
 
+func (p *clientProtocolProfile) signalLabel(r *http.Request, params url.Values, extraClientID string) (string, bool) {
+	hasHdr := p.hasHeader(r)
+	hasParam := len(p.paramValues(params)) > 0 || (extraClientID != "" && p.ClientID == extraClientID)
+	switch {
+	case hasHdr && hasParam:
+		if p.HeaderName != "" && p.ParamName != "" {
+			return p.HeaderName + "/" + p.ParamName, true
+		}
+		if p.HeaderName != "" {
+			return p.HeaderName, true
+		}
+		return p.ParamName, true
+	case hasHdr:
+		if p.HeaderName != "" {
+			return p.HeaderName, true
+		}
+		return p.ClientID, true
+	case hasParam:
+		if p.ParamName != "" {
+			return p.ParamName, true
+		}
+		return p.ClientID, true
+	default:
+		return "", false
+	}
+}
+
 func (p *clientProtocolProfile) hasSignal(r *http.Request, params url.Values) bool {
 	return p.hasHeader(r) || len(p.paramValues(params)) > 0
 }
@@ -222,7 +249,7 @@ type clientProtocolGateCtxKey struct{}
 
 func clientProtocolGateContextMiddleware(gate *clientProtocolGate) func(http.Handler) http.Handler {
 	if gate == nil {
-		gate = newDefaultClientProtocolGate(nil, nil)
+		panic("httpapi: nil clientProtocolGate")
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -242,9 +269,6 @@ func clientProtocolGateFromContext(ctx context.Context) *clientProtocolGate {
 }
 
 func (g *clientProtocolGate) profileByClientID(clientID string) *clientProtocolProfile {
-	if g == nil {
-		return nil
-	}
 	for i := range g.profiles {
 		if g.profiles[i].ClientID == clientID {
 			return &g.profiles[i]
@@ -263,36 +287,24 @@ func (g *clientProtocolGate) policyForClient(clientID string) (version.ClientPro
 	return p.policy(), true
 }
 
-func (g *clientProtocolGate) conflictingProfiles(r *http.Request, params url.Values, extraClientID string) []*clientProtocolProfile {
-	if g == nil {
-		return nil
-	}
-	var present []*clientProtocolProfile
+func (g *clientProtocolGate) conflictingSignals(r *http.Request, params url.Values, extraClientID string) []string {
+	var signals []string
 	for i := range g.profiles {
-		p := &g.profiles[i]
-		if p.hasSignal(r, params) || (extraClientID != "" && p.ClientID == extraClientID) {
-			present = append(present, p)
+		if label, ok := g.profiles[i].signalLabel(r, params, extraClientID); ok {
+			signals = append(signals, label)
 		}
 	}
-	if len(present) < 2 {
+	if len(signals) < 2 {
 		return nil
 	}
-	return present
+	return signals
 }
 
-func formatProtocolConflictMessage(profiles []*clientProtocolProfile) string {
-	names := make([]string, len(profiles))
-	for i, p := range profiles {
-		if p.HeaderName != "" {
-			names[i] = p.HeaderName
-		} else {
-			names[i] = p.ClientID
-		}
+func formatProtocolConflictMessage(signals []string) string {
+	if len(signals) == 2 {
+		return "conflicting protocol headers: " + signals[0] + " and " + signals[1] + " cannot both be sent"
 	}
-	if len(names) == 2 {
-		return "conflicting protocol headers: " + names[0] + " and " + names[1] + " cannot both be sent"
-	}
-	return "conflicting protocol headers: " + strings.Join(names, ", ") + " cannot be combined"
+	return "conflicting protocol headers: " + strings.Join(signals, ", ") + " cannot be combined"
 }
 
 func protocolConflictProblem(r *http.Request, msg string) *Problem {
@@ -307,10 +319,7 @@ func protocolConflictProblem(r *http.Request, msg string) *Problem {
 // and validates any explicitly supplied registered profile header (400/426)
 // strictly before token or session authentication.
 func (g *clientProtocolGate) checkAPIRequestPreAuth(r *http.Request) *Problem {
-	if g == nil {
-		return nil
-	}
-	if conflicts := g.conflictingProfiles(r, nil, ""); len(conflicts) > 0 {
+	if conflicts := g.conflictingSignals(r, nil, ""); len(conflicts) > 0 {
 		return protocolConflictProblem(r, formatProtocolConflictMessage(conflicts))
 	}
 	for i := range g.profiles {
@@ -330,7 +339,7 @@ func (g *clientProtocolGate) checkAPIRequestPreAuth(r *http.Request) *Problem {
 // (such as outpost-drive), refusing with 426 app_too_old without revoking
 // tokens.
 func (g *clientProtocolGate) checkAPIRequestPostAuth(r *http.Request, principal *authctx.Principal) *Problem {
-	if g == nil || principal == nil || principal.AuthKind != authctx.AuthKindOAuthBearer {
+	if principal == nil || principal.AuthKind != authctx.AuthKindOAuthBearer {
 		return nil
 	}
 	p := g.profileByClientID(principal.OAuthClientID)
@@ -360,10 +369,7 @@ func (g *clientProtocolGate) enforceOAuthAuthorize(
 	clientID, redirectURI, issuer string,
 	verifyRedirect func(context.Context, string, string) error,
 ) bool {
-	if g == nil {
-		return true
-	}
-	if conflicts := g.conflictingProfiles(r, query, ""); len(conflicts) > 0 {
+	if conflicts := g.conflictingSignals(r, query, ""); len(conflicts) > 0 {
 		writeOAuthErrorDescription(w, http.StatusBadRequest, "invalid_request", formatProtocolConflictMessage(conflicts))
 		return false
 	}
@@ -399,10 +405,7 @@ func (g *clientProtocolGate) enforceOAuthAuthorize(
 //
 // Returns true when the request may proceed, or false after writing the refusal.
 func (g *clientProtocolGate) enforceOAuthTokenPreLookup(w http.ResponseWriter, r *http.Request, form url.Values) bool {
-	if g == nil {
-		return true
-	}
-	if conflicts := g.conflictingProfiles(r, form, ""); len(conflicts) > 0 {
+	if conflicts := g.conflictingSignals(r, form, ""); len(conflicts) > 0 {
 		writeOAuthErrorDescription(w, http.StatusBadRequest, "invalid_request", formatProtocolConflictMessage(conflicts))
 		return false
 	}
@@ -425,9 +428,6 @@ func (g *clientProtocolGate) enforceOAuthTokenPreLookup(w http.ResponseWriter, r
 //
 // Returns true when the request may proceed, or false after writing the refusal.
 func (g *clientProtocolGate) enforceOAuthTokenPostLookup(w http.ResponseWriter, r *http.Request, form url.Values, clientID string) bool {
-	if g == nil {
-		return true
-	}
 	p := g.profileByClientID(clientID)
 	if p == nil {
 		return true
@@ -446,19 +446,16 @@ func (g *clientProtocolGate) enforceOAuthTokenPostLookup(w http.ResponseWriter, 
 //  2. Enforces the required outpost-mobile protocol revision across the header
 //     and/or JSON integer field.
 func (g *clientProtocolGate) checkPairingExchange(r *http.Request, bodyRevision *int) *Problem {
-	if g == nil {
-		return nil
-	}
 	extraClientID := ""
 	if bodyRevision != nil {
 		extraClientID = auth.ClientIDMobile
 	}
-	if conflicts := g.conflictingProfiles(r, nil, extraClientID); len(conflicts) > 0 {
+	if conflicts := g.conflictingSignals(r, nil, extraClientID); len(conflicts) > 0 {
 		return protocolConflictProblem(r, formatProtocolConflictMessage(conflicts))
 	}
 	p := g.profileByClientID(auth.ClientIDMobile)
 	if p == nil {
-		return nil
+		panic("httpapi: clientProtocolGate missing outpost-mobile profile")
 	}
 	if bodyRevision == nil {
 		return p.evaluate(r, nil, true).problem(r)

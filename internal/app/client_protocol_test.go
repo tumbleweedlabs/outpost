@@ -313,13 +313,13 @@ func TestClientProtocolOAuthSymmetricOptionalAndCrossClientChecks(t *testing.T) 
 	// status codes and min_*_protocol_revision fields on /authorize (never 302
 	// even with verified registered redirect URIs) and /token.
 	crossCases := []struct {
-		name           string
-		authQuery      url.Values
-		authHeaders    map[string]string
-		tokenForm      url.Values
-		tokenHeaders   map[string]string
-		wantMinField   string
-		wantMinRev     int
+		name         string
+		authQuery    url.Values
+		authHeaders  map[string]string
+		tokenForm    url.Values
+		tokenHeaders map[string]string
+		wantMinField string
+		wantMinRev   int
 	}{
 		{
 			name: "drive client with stale mobile param",

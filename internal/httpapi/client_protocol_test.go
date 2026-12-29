@@ -303,28 +303,33 @@ func TestClientProtocolMultiClientConflicts(t *testing.T) {
 	t.Run("2-way and 3-way OAuth mixed header and param conflicts", func(t *testing.T) {
 		t.Parallel()
 		cases := []struct {
-			name    string
-			headers map[string]string
-			params  url.Values
+			name     string
+			headers  map[string]string
+			params   url.Values
+			wantDesc string
 		}{
 			{
-				name:    "mobile header + drive param",
-				headers: map[string]string{HeaderMobileProtocolRevision: "1"},
-				params:  url.Values{ParamDriveProtocolRevision: {"1"}},
+				name:     "mobile header + drive param",
+				headers:  map[string]string{HeaderMobileProtocolRevision: "1"},
+				params:   url.Values{ParamDriveProtocolRevision: {"1"}},
+				wantDesc: "conflicting protocol headers: X-Outpost-Mobile-Protocol and drive_protocol_revision cannot both be sent",
 			},
 			{
-				name:    "drive header + mobile param",
-				headers: map[string]string{HeaderDriveProtocolRevision: "1"},
-				params:  url.Values{ParamMobileProtocolRevision: {"1"}},
+				name:     "drive header + mobile param",
+				headers:  map[string]string{HeaderDriveProtocolRevision: "1"},
+				params:   url.Values{ParamMobileProtocolRevision: {"1"}},
+				wantDesc: "conflicting protocol headers: mobile_protocol_revision and X-Outpost-Drive-Protocol cannot both be sent",
 			},
 			{
-				name:   "mobile param + desktop param",
-				params: url.Values{ParamMobileProtocolRevision: {"1"}, testDesktopParam: {"1"}},
+				name:     "mobile param + desktop param",
+				params:   url.Values{ParamMobileProtocolRevision: {"1"}, testDesktopParam: {"1"}},
+				wantDesc: "conflicting protocol headers: mobile_protocol_revision and desktop_protocol_revision cannot both be sent",
 			},
 			{
-				name:    "3-way mobile header + drive param + desktop header",
-				headers: map[string]string{HeaderMobileProtocolRevision: "1", testDesktopHeader: "1"},
-				params:  url.Values{ParamDriveProtocolRevision: {"1"}},
+				name:     "3-way mobile header + drive param + desktop header",
+				headers:  map[string]string{HeaderMobileProtocolRevision: "1", testDesktopHeader: "1"},
+				params:   url.Values{ParamDriveProtocolRevision: {"1"}},
+				wantDesc: "conflicting protocol headers: X-Outpost-Mobile-Protocol, drive_protocol_revision, X-Outpost-Desktop-Protocol cannot be combined",
 			},
 		}
 
@@ -348,8 +353,8 @@ func TestClientProtocolMultiClientConflicts(t *testing.T) {
 				t.Fatalf("%s: error = %v, want invalid_request", tc.name, body["error"])
 			}
 			desc, _ := body["error_description"].(string)
-			if !strings.HasPrefix(desc, "conflicting protocol headers:") {
-				t.Fatalf("%s: error_description = %q, want conflicting protocol headers: prefix", tc.name, desc)
+			if desc != tc.wantDesc {
+				t.Fatalf("%s: error_description = %q, want %q", tc.name, desc, tc.wantDesc)
 			}
 		}
 	})
@@ -365,8 +370,9 @@ func TestClientProtocolMultiClientConflicts(t *testing.T) {
 				if prob == nil || prob.Status != http.StatusBadRequest || prob.Code != "invalid_request" {
 					t.Fatalf("header=%s body=%d: prob = %+v, want 400 invalid_request", otherHeader, bodyVal, prob)
 				}
-				if !strings.HasPrefix(prob.Detail, "conflicting protocol headers:") {
-					t.Fatalf("header=%s body=%d: detail = %q, want conflicting protocol headers: prefix", otherHeader, bodyVal, prob.Detail)
+				wantDetail := "conflicting protocol headers: mobile_protocol_revision and " + otherHeader + " cannot both be sent"
+				if prob.Detail != wantDetail {
+					t.Fatalf("header=%s body=%d: detail = %q, want %q", otherHeader, bodyVal, prob.Detail, wantDetail)
 				}
 				if prob.RequestID != testSyntheticReqID || prob.GetHeaders().Get("Cache-Control") != "no-store" {
 					t.Fatalf("header=%s body=%d: missing RequestID or no-store: id=%q cc=%q", otherHeader, bodyVal, prob.RequestID, prob.GetHeaders().Get("Cache-Control"))

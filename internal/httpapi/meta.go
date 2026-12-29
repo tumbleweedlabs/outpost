@@ -54,7 +54,7 @@ type metaOutput struct {
 
 func registerMetaRoute(api huma.API, deps Dependencies, gate *clientProtocolGate) {
 	if gate == nil {
-		gate = newDefaultClientProtocolGate(deps.MobileProtocol, deps.DriveProtocol)
+		panic("httpapi: nil clientProtocolGate")
 	}
 	// Explicitly exempt from Enforce-mode HTTPS refusal so browsers and clients
 	// can inspect sign_in_refused_reason and https_url before showing sign-in forms.
