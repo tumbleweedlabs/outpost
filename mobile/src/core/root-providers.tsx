@@ -3415,6 +3415,7 @@ export function RootProviders({
       });
       unregisterDriveRules = registerDriveReplayRules(queueRegistry, {
         durableStore: storage.durable,
+        cacheStore: storage.cache,
         driveStagingStore,
         binaryFiles: binaryFileStore,
         filesystem,
