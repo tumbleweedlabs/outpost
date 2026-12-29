@@ -11,6 +11,14 @@ import {
   loadNativeCompatMarker,
 } from './compute-fingerprint.mjs';
 
+// Jest's CJS VM does not support Node 26's native require(esm) for
+// typescript@7.1.2's ESM `typescript/sync` subpath loaded by
+// `@expo/require-utils` when evaluating `app.config.ts`. Returning `null`
+// lets `@expo/require-utils` fall through to Node 26's built-in
+// `module.stripTypeScriptTypes` inside Jest, while the subprocess assertions
+// below still verify byte-exact parity against real Node 26 + `typescript@7.1.2`.
+jest.mock('typescript/sync', () => null);
+
 const MOBILE_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(MOBILE_ROOT, '..');
 const SCRIPT_PATH = path.resolve(__dirname, 'compute-fingerprint.mjs');
