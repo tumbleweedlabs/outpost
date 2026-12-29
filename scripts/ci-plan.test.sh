@@ -1756,6 +1756,455 @@ EOF
     assert_eq "$(kv "$out" go_rest_matrix)" "[1,2,3,4]"
 }
 
+test_spec_1528_hygiene_tray_script_and_linter_routing() {
+    local repo="$scratch/$current/repo"
+    new_repo "$repo"
+
+    # Seed Spec #1528 configs, tray UI/tests/Rust, tracked shell scripts, and
+    # root repo-hygiene files onto main so PR/push diffs exercise focused routing.
+    mkdir -p \
+        "$repo/drive/ci" \
+        "$repo/drive/linux/folio-plugin" \
+        "$repo/drive/macos/ci" \
+        "$repo/drive/packaging/appimage" \
+        "$repo/drive/tray/src-tauri/src" \
+        "$repo/drive/tray/tests" \
+        "$repo/drive/tray/ui"
+    printf 'version: "2"\n' >"$repo/.golangci.yml"
+    printf '{"rules":{}}\n' >"$repo/.oxlintrc.json"
+    printf '{"singleQuote":true}\n' >"$repo/.oxfmtrc.json"
+    printf 'root = true\n' >"$repo/.editorconfig"
+    printf '# Agents\n' >"$repo/AGENTS.md"
+    ln -s AGENTS.md "$repo/CLAUDE.md"
+    printf 'reviews:\n  request_changes_workflow: false\n' >"$repo/.coderabbit.yaml"
+    printf '# blame ignore\n' >"$repo/.git-blame-ignore-revs"
+    printf '{"name":"outpost-drive-ui"}\n' >"$repo/drive/tray/package.json"
+    printf 'export const app = 1;\n' >"$repo/drive/tray/ui/app.js"
+    printf 'body { color: inherit; }\n' >"$repo/drive/tray/ui/styles.css"
+    printf 'import assert from "node:assert";\n' >"$repo/drive/tray/tests/components.test.mjs"
+    printf 'pub fn tray_main() {}\n' >"$repo/drive/tray/src-tauri/src/lib.rs"
+    printf '#!/usr/bin/env bash\necho tray\n' >"$repo/drive/ci/07-tray-ui.sh"
+    printf '#!/usr/bin/env bash\necho macos\n' >"$repo/drive/macos/ci/01-macos-build-and-test.sh"
+    printf '#!/bin/sh\nexec ./usr/bin/outpost-drive "$@"\n' >"$repo/drive/packaging/appimage/AppRun"
+    printf '#!/usr/bin/env python3\nprint("ok")\n' >"$repo/drive/linux/folio-plugin/action"
+    printf 'name: Release\n' >"$repo/.github/workflows/release.yml"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "seed spec 1528 paths"
+
+    local base_sha out shadow_out off_out push_out dispatch_out p
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+
+    # 1. .golangci.yml -> Go vet ONLY in enforce, full core in shadow/off/push, unconditional full on dispatch.
+    printf '# tweak\n' >>"$repo/.golangci.yml"
+    git -C "$repo" add .golangci.yml
+    git -C "$repo" commit -q -m "edit .golangci.yml"
+
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" ".golangci.yml enforce"
+    assert_eq "$(kv "$out" docs_only)" "false"
+    assert_eq "$(kv "$out" plan_scope)" "focused"
+    assert_eq "$(kv "$out" run_go_vet)" "true" ".golangci.yml must run go-vet"
+    assert_eq "$(kv "$out" run_go_app)" "false" ".golangci.yml skips go-app"
+    assert_eq "$(kv "$out" run_go_drive)" "false" ".golangci.yml skips go-drive"
+    assert_eq "$(kv "$out" run_go_rest)" "false" ".golangci.yml skips go-rest"
+    assert_eq "$(kv "$out" expected_go_jobs)" "1" ".golangci.yml expected_go_jobs=1"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "0" ".golangci.yml expected_contract_jobs=0"
+    assert_eq "$(kv "$out" expected_e2e_shards)" "0"
+
+    shadow_out=$("$script" --repo "$repo" --event pull_request --selection-mode shadow 2>/dev/null)
+    assert_plan_invariants "$shadow_out" ".golangci.yml shadow"
+    assert_eq "$(kv "$shadow_out" plan_scope)" "full"
+    assert_eq "$(kv "$shadow_out" expected_go_jobs)" "11"
+    assert_eq "$(kv "$shadow_out" expected_contract_jobs)" "18"
+    assert_eq "$(kv "$shadow_out" shadow_mode_active)" "true"
+    assert_eq "$(kv "$shadow_out" shadow_scope)" "focused"
+    assert_eq "$(kv "$shadow_out" shadow_expected_go_jobs)" "1"
+    assert_eq "$(kv "$shadow_out" shadow_expected_contract_jobs)" "0"
+    assert_not_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "go-vet"
+    assert_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "go-app"
+    assert_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "contract-scripts"
+
+    off_out=$("$script" --repo "$repo" --event pull_request --selection-mode off 2>/dev/null)
+    assert_plan_invariants "$off_out" ".golangci.yml off"
+    assert_eq "$(kv "$off_out" plan_scope)" "full"
+    assert_eq "$(kv "$off_out" expected_go_jobs)" "11"
+    assert_eq "$(kv "$off_out" expected_contract_jobs)" "18"
+    assert_eq "$(kv "$off_out" shadow_mode_active)" "false"
+
+    push_out=$("$script" --repo "$repo" --event push --before "$base_sha" --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$push_out" ".golangci.yml main push"
+    assert_eq "$(kv "$push_out" docs_only)" "false"
+    assert_eq "$(kv "$push_out" plan_scope)" "full"
+    assert_eq "$(kv "$push_out" expected_go_jobs)" "11"
+    assert_eq "$(kv "$push_out" expected_contract_jobs)" "18"
+
+    dispatch_out=$("$script" --repo "$repo" --event workflow_dispatch --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$dispatch_out" ".golangci.yml dispatch"
+    assert_eq "$(kv "$dispatch_out" expected_go_jobs)" "11"
+    assert_eq "$(kv "$dispatch_out" expected_contract_jobs)" "22"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 2. .oxlintrc.json, .oxfmtrc.json, .editorconfig -> web static (contract-web) + mobile static (mobile-checks).
+    for p in ".oxlintrc.json" ".oxfmtrc.json" ".editorconfig"; do
+        printf '\n' >>"$repo/$p"
+        git -C "$repo" add "$p"
+        git -C "$repo" commit -q -m "edit $p"
+
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "$p enforce"
+        assert_eq "$(kv "$out" docs_only)" "false"
+        assert_eq "$(kv "$out" plan_scope)" "focused"
+        assert_eq "$(kv "$out" expected_go_jobs)" "0" "$p skips Go"
+        assert_eq "$(kv "$out" run_contract_web)" "true" "$p must run contract-web"
+        assert_eq "$(kv "$out" run_mobile_checks)" "true" "$p must run mobile-checks"
+        assert_eq "$(kv "$out" run_mobile_unit)" "false" "$p skips mobile-unit"
+        assert_eq "$(kv "$out" run_mobile_integration)" "false" "$p skips mobile-integration"
+        assert_eq "$(kv "$out" run_contract_scripts)" "false" "$p skips contract-scripts"
+        assert_eq "$(kv "$out" run_build_binaries)" "false" "$p skips build-binaries"
+        assert_eq "$(kv "$out" run_e2e)" "false" "$p skips e2e"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "2" "$p expected_contract_jobs=2"
+
+        if [[ $p == ".oxlintrc.json" ]]; then
+            shadow_out=$("$script" --repo "$repo" --event pull_request --selection-mode shadow 2>/dev/null)
+            assert_plan_invariants "$shadow_out" "$p shadow"
+            assert_eq "$(kv "$shadow_out" shadow_scope)" "focused"
+            assert_eq "$(kv "$shadow_out" shadow_expected_go_jobs)" "0"
+            assert_eq "$(kv "$shadow_out" shadow_expected_contract_jobs)" "2"
+            assert_not_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "contract-web"
+            assert_not_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "mobile-checks"
+            assert_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "mobile-unit"
+            assert_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "contract-scripts"
+        fi
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # 3. Outpost Drive tray UI and tests -> contract-web + drive-checks.
+    for p in \
+        "drive/tray/ui/app.js" \
+        "drive/tray/ui/styles.css" \
+        "drive/tray/tests/components.test.mjs" \
+        "drive/tray/package.json" \
+        "drive/tray/helper.mjs"; do
+        printf '// tray edit %s\n' "$p" >>"$repo/$p"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "edit $p"
+
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "tray $p enforce"
+        assert_eq "$(kv "$out" docs_only)" "false"
+        assert_eq "$(kv "$out" plan_scope)" "focused"
+        assert_eq "$(kv "$out" expected_go_jobs)" "0"
+        assert_eq "$(kv "$out" run_contract_web)" "true" "$p must run contract-web"
+        assert_eq "$(kv "$out" run_drive_checks)" "true" "$p must run drive-checks"
+        assert_eq "$(kv "$out" run_drive_macos_checks)" "false"
+        assert_eq "$(kv "$out" run_contract_scripts)" "false" "$p skips contract-scripts"
+        assert_eq "$(kv "$out" run_build_binaries)" "false"
+        assert_eq "$(kv "$out" run_e2e)" "false"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "2" "$p expected_contract_jobs=2"
+
+        if [[ $p == "drive/tray/ui/app.js" ]]; then
+            shadow_out=$("$script" --repo "$repo" --event pull_request --selection-mode shadow 2>/dev/null)
+            assert_plan_invariants "$shadow_out" "tray $p shadow"
+            assert_eq "$(kv "$shadow_out" expected_contract_jobs)" "19"
+            assert_eq "$(kv "$shadow_out" run_drive_checks)" "true"
+            assert_eq "$(kv "$shadow_out" shadow_expected_contract_jobs)" "2"
+            assert_not_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "contract-web"
+            assert_not_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "drive-checks"
+            assert_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "contract-scripts"
+        fi
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # 4. Pure Rust Outpost Drive changes (including tray src-tauri Rust and
+    #    non-shell extensionless Python scripts) continue skipping contract-web and contract-scripts.
+    for p in \
+        "drive/crates/core/src/lib.rs" \
+        "drive/tray/src-tauri/src/lib.rs" \
+        "drive/linux/folio-plugin/action"; do
+        printf '\n' >>"$repo/$p"
+        git -C "$repo" add "$p"
+        git -C "$repo" commit -q -m "edit pure drive $p"
+
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "pure drive $p enforce"
+        assert_eq "$(kv "$out" plan_scope)" "focused"
+        assert_eq "$(kv "$out" expected_go_jobs)" "0"
+        assert_eq "$(kv "$out" run_drive_checks)" "true"
+        assert_eq "$(kv "$out" run_contract_web)" "false" "$p must skip contract-web"
+        assert_eq "$(kv "$out" run_contract_scripts)" "false" "$p must skip contract-scripts"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "1"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # 5. Tracked shell scripts (*.sh and extensionless shebang scripts) route
+    #    additively to contract-scripts alongside their surface job.
+    for p in \
+        "drive/ci/07-tray-ui.sh" \
+        "drive/packaging/appimage/AppRun"; do
+        printf '# shell tweak\n' >>"$repo/$p"
+        git -C "$repo" add "$p"
+        git -C "$repo" commit -q -m "edit drive shell $p"
+
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "drive shell $p enforce"
+        assert_eq "$(kv "$out" plan_scope)" "focused"
+        assert_eq "$(kv "$out" expected_go_jobs)" "0"
+        assert_eq "$(kv "$out" run_drive_checks)" "true" "$p must run drive-checks"
+        assert_eq "$(kv "$out" run_contract_scripts)" "true" "$p must add contract-scripts"
+        assert_eq "$(kv "$out" run_contract_web)" "false"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "2"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # macOS Drive shell script -> drive-macos-checks + contract-scripts (skipping Linux drive-checks).
+    printf '# macos shell tweak\n' >>"$repo/drive/macos/ci/01-macos-build-and-test.sh"
+    git -C "$repo" add drive/macos/ci/01-macos-build-and-test.sh
+    git -C "$repo" commit -q -m "edit macos drive shell script"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "macos drive shell enforce"
+    assert_eq "$(kv "$out" run_drive_macos_checks)" "true"
+    assert_eq "$(kv "$out" run_drive_checks)" "false"
+    assert_eq "$(kv "$out" run_contract_scripts)" "true"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "2"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # Non-release mobile *.sh script -> mobile surface + additive contract-scripts.
+    printf '#!/usr/bin/env bash\necho helper\n' >"$repo/mobile/scripts/custom-helper.sh"
+    git -C "$repo" add mobile/scripts/custom-helper.sh
+    git -C "$repo" commit -q -m "add mobile custom shell script"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "mobile custom shell enforce"
+    assert_eq "$(kv "$out" plan_scope)" "focused"
+    assert_eq "$(kv "$out" expected_go_jobs)" "0"
+    assert_eq "$(kv "$out" run_mobile_checks)" "true"
+    assert_eq "$(kv "$out" run_mobile_unit)" "true"
+    assert_eq "$(kv "$out" run_mobile_integration)" "true"
+    assert_eq "$(kv "$out" run_contract_scripts)" "true" "mobile shell script must add contract-scripts"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "6"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # Shell script inside docs/ (both .sh and extensionless) must NOT be docs_only!
+    for p in "docs/example.sh" "docs/run-example"; do
+        printf '#!/usr/bin/env bash\necho doc-script\n' >"$repo/$p"
+        git -C "$repo" add "$p"
+        git -C "$repo" commit -q -m "add $p"
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "docs shell script $p"
+        assert_eq "$(kv "$out" docs_only)" "false" "$p must not be docs_only"
+        assert_eq "$(kv "$out" run_contract_scripts)" "true" "$p must run contract-scripts"
+        assert_eq "$(kv "$out" expected_go_jobs)" "0"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "1"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # 6. Web & mobile manifest edits trigger contract-scripts (JS tool version-parity check) alongside surface jobs.
+    for p in "web/package.json" "mobile/package.json"; do
+        printf '\n' >>"$repo/$p"
+        git -C "$repo" add "$p"
+        git -C "$repo" commit -q -m "edit $p"
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "manifest $p enforce"
+        assert_eq "$(kv "$out" plan_scope)" "full"
+        assert_eq "$(kv "$out" run_contract_scripts)" "true" "$p must run contract-scripts"
+        assert_eq "$(kv "$out" run_contract_web)" "true" "$p must run contract-web"
+        assert_eq "$(kv "$out" run_mobile_checks)" "true" "$p must run mobile-checks"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # 7. Root repo-hygiene files (AGENTS.md, CLAUDE.md symlink, .coderabbit.yaml, .git-blame-ignore-revs)
+    #    route to fast contract-scripts ONLY (never docs_only, never fail-closed full under enforce).
+    for p in "AGENTS.md" ".coderabbit.yaml" ".git-blame-ignore-revs"; do
+        printf '# update\n' >>"$repo/$p"
+        git -C "$repo" add "$p"
+        git -C "$repo" commit -q -m "edit $p"
+
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "hygiene $p enforce"
+        assert_eq "$(kv "$out" docs_only)" "false" "$p must NOT be docs_only"
+        assert_eq "$(kv "$out" plan_scope)" "focused" "$p must NOT fail closed to full"
+        assert_eq "$(kv "$out" expected_go_jobs)" "0" "$p skips Go"
+        assert_eq "$(kv "$out" run_contract_scripts)" "true" "$p must run contract-scripts"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "1" "$p runs ONLY contract-scripts"
+        assert_eq "$(kv "$out" expected_e2e_shards)" "0"
+
+        shadow_out=$("$script" --repo "$repo" --event pull_request --selection-mode shadow 2>/dev/null)
+        assert_plan_invariants "$shadow_out" "hygiene $p shadow"
+        assert_eq "$(kv "$shadow_out" plan_scope)" "full"
+        assert_eq "$(kv "$shadow_out" expected_go_jobs)" "11"
+        assert_eq "$(kv "$shadow_out" expected_contract_jobs)" "18"
+        assert_eq "$(kv "$shadow_out" shadow_mode_active)" "true"
+        assert_eq "$(kv "$shadow_out" shadow_scope)" "focused"
+        assert_eq "$(kv "$shadow_out" shadow_expected_go_jobs)" "0"
+        assert_eq "$(kv "$shadow_out" shadow_expected_contract_jobs)" "1"
+        assert_not_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "contract-scripts"
+        assert_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "go-vet"
+        assert_contains "$(kv "$shadow_out" shadow_would_skip_jobs)" "contract-web"
+
+        off_out=$("$script" --repo "$repo" --event pull_request --selection-mode off 2>/dev/null)
+        assert_plan_invariants "$off_out" "hygiene $p off"
+        assert_eq "$(kv "$off_out" plan_scope)" "full"
+        assert_eq "$(kv "$off_out" expected_contract_jobs)" "18"
+        assert_eq "$(kv "$off_out" shadow_mode_active)" "false"
+
+        push_out=$("$script" --repo "$repo" --event push --before "$base_sha" --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$push_out" "hygiene $p main push"
+        assert_eq "$(kv "$push_out" docs_only)" "false"
+        assert_eq "$(kv "$push_out" plan_scope)" "full"
+        assert_eq "$(kv "$push_out" expected_go_jobs)" "11"
+        assert_eq "$(kv "$push_out" expected_contract_jobs)" "18"
+
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # CLAUDE.md symlink change (replacing symlink target) routes to fast contract-scripts ONLY.
+    rm -f "$repo/CLAUDE.md"
+    ln -s ./AGENTS.md "$repo/CLAUDE.md"
+    git -C "$repo" add CLAUDE.md
+    git -C "$repo" commit -q -m "update CLAUDE.md symlink"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "CLAUDE.md symlink enforce"
+    assert_eq "$(kv "$out" docs_only)" "false" "CLAUDE.md must NOT be docs_only"
+    assert_eq "$(kv "$out" plan_scope)" "focused"
+    assert_eq "$(kv "$out" expected_go_jobs)" "0"
+    assert_eq "$(kv "$out" run_contract_scripts)" "true"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "1"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 8. Mixed changes, deletions, renames, ambiguous/near-miss paths, and git ls-tree error fail-closed.
+    git -C "$repo" config diff.renames copies
+
+    # 8a. Mixed .golangci.yml + AGENTS.md -> go-vet + contract-scripts only.
+    printf '# edit\n' >>"$repo/.golangci.yml"
+    printf '# edit\n' >>"$repo/AGENTS.md"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "mixed golangci and agents"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "mixed golangci+agents"
+    assert_eq "$(kv "$out" plan_scope)" "focused"
+    assert_eq "$(kv "$out" run_go_vet)" "true"
+    assert_eq "$(kv "$out" run_contract_scripts)" "true"
+    assert_eq "$(kv "$out" expected_go_jobs)" "1"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "1"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 8b. Mixed drive/tray/ui/app.js + drive/packaging/appimage/AppRun -> drive-checks + contract-web + contract-scripts.
+    printf '// edit\n' >>"$repo/drive/tray/ui/app.js"
+    printf '# edit\n' >>"$repo/drive/packaging/appimage/AppRun"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "mixed tray ui and AppRun"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "mixed tray+AppRun"
+    assert_eq "$(kv "$out" plan_scope)" "focused"
+    assert_eq "$(kv "$out" run_drive_checks)" "true"
+    assert_eq "$(kv "$out" run_contract_web)" "true"
+    assert_eq "$(kv "$out" run_contract_scripts)" "true"
+    assert_eq "$(kv "$out" expected_go_jobs)" "0"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "3"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 8c. Mixed AGENTS.md + README.md -> NOT docs_only, runs contract-scripts.
+    printf '# edit\n' >>"$repo/AGENTS.md"
+    printf '# edit\n' >>"$repo/README.md"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "mixed agents and readme"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "mixed agents+readme"
+    assert_eq "$(kv "$out" docs_only)" "false"
+    assert_eq "$(kv "$out" run_contract_scripts)" "true"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "1"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 8d. Deleting extensionless shell script drive/packaging/appimage/AppRun still triggers contract-scripts + drive-checks!
+    git -C "$repo" rm -q drive/packaging/appimage/AppRun
+    git -C "$repo" commit -q -m "delete AppRun"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "delete extensionless AppRun"
+    assert_eq "$(kv "$out" run_drive_checks)" "true"
+    assert_eq "$(kv "$out" run_contract_scripts)" "true" "deleting extensionless shell script must still run contract-scripts"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "2"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 8e. Renaming AppRun -> docs/AppRun.md (with diff.renames=copies) -> NOT docs_only, runs drive-checks + contract-scripts!
+    git -C "$repo" mv drive/packaging/appimage/AppRun docs/AppRun.md
+    git -C "$repo" commit -q -m "rename AppRun into docs"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "rename AppRun into docs"
+    assert_eq "$(kv "$out" docs_only)" "false"
+    assert_eq "$(kv "$out" run_drive_checks)" "true"
+    assert_eq "$(kv "$out" run_contract_scripts)" "true"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "2"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 8f. Changing AppRun shebang from #!/bin/sh to #!/usr/bin/env python3 still triggers contract-scripts (base had #!/bin/sh).
+    printf '#!/usr/bin/env python3\nprint("changed")\n' >"$repo/drive/packaging/appimage/AppRun"
+    git -C "$repo" add drive/packaging/appimage/AppRun
+    git -C "$repo" commit -q -m "change AppRun shebang to python"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "shebang changed from sh to python"
+    assert_eq "$(kv "$out" run_drive_checks)" "true"
+    assert_eq "$(kv "$out" run_contract_scripts)" "true"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "2"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 8g. Deleting a workflow file preserves fail-closed behavior (including contract-scripts).
+    git -C "$repo" rm -q .github/workflows/release.yml
+    git -C "$repo" commit -q -m "delete release workflow"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "delete workflow fail-closed"
+    assert_eq "$(kv "$out" plan_scope)" "full"
+    assert_eq "$(kv "$out" run_contract_scripts)" "true"
+    assert_eq "$(kv "$out" expected_go_jobs)" "11"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "18"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 8h. Ambiguous / near-miss paths and mixed unmapped paths fail closed to full core.
+    for p in \
+        "sub/AGENTS.md" \
+        "sub/.golangci.yml" \
+        ".coderabbit.yml" \
+        ".golangci.yaml" \
+        "web/.oxlintrc.json"; do
+        mkdir -p "$repo/$(dirname -- "$p")"
+        printf 'ambiguous\n' >"$repo/$p"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "add near-miss $p"
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "near-miss $p fail-closed"
+        assert_eq "$(kv "$out" docs_only)" "false"
+        assert_eq "$(kv "$out" plan_scope)" "full" "'$p' must fail closed to full"
+        assert_eq "$(kv "$out" expected_go_jobs)" "11"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "18"
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # 8i. Simulated git ls-tree failure during extensionless shebang inspection fails closed to full!
+    printf '#!/bin/sh\necho ok\n' >"$repo/docs/run-check"
+    git -C "$repo" add docs/run-check
+    git -C "$repo" commit -q -m "add extensionless file under docs"
+    local fake_git_dir="$scratch/$current/fake-git"
+    mkdir -p "$fake_git_dir"
+    local real_git
+    real_git=$(command -v git)
+    cat >"$fake_git_dir/git" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+    if [[ \$arg == ls-tree ]]; then
+        echo "simulated ls-tree failure" >&2
+        exit 128
+    fi
+done
+exec "$real_git" "\$@"
+EOF
+    chmod +x "$fake_git_dir/git"
+    out=$(PATH="$fake_git_dir:$PATH" "$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "ls-tree failure fail-closed"
+    assert_eq "$(kv "$out" docs_only)" "false" "ls-tree failure must never fast-path docs_only"
+    assert_eq "$(kv "$out" plan_scope)" "full" "ls-tree failure must fail closed to full"
+    assert_eq "$(kv "$out" expected_go_jobs)" "11"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "18"
+    git -C "$repo" reset -q --hard "$base_sha"
+}
+
 lint
 run_case test_docs_only_pr_push_and_ci_verified_docs
 run_case test_push_to_main_workflow_dispatch_and_unresolvable_base_always_full
@@ -1767,6 +2216,7 @@ run_case test_shared_plumbing_and_unmapped_paths_fail_closed
 run_case test_dynamic_shard_sizing_uses_manifest_median_and_no_manifest_fallback
 run_case test_outputs_json_and_cli_validation
 run_case test_spec_1530_cd_and_updates_paths
+run_case test_spec_1528_hygiene_tray_script_and_linter_routing
 
 if ((failures > 0)); then
     printf '%d ci-plan test(s) failed\n' "$failures" >&2

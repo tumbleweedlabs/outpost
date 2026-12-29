@@ -120,6 +120,34 @@ test('parsePalettesCss parses all 14 real palettes and cross-checks theme.ts', (
   }
 });
 
+test('parsePalettesCss accepts single quotes, double quotes, and multiline formatted CSS', () => {
+  const { palettesCssPath, themeTsPath } = resolveDefaultPaths(repoRoot);
+  const palettesCss = fs.readFileSync(palettesCssPath, 'utf8');
+  const themeTs = fs.readFileSync(themeTsPath, 'utf8');
+  const baseline = parsePalettesCss(palettesCss, themeTs);
+
+  // Multiline selectors and wrapped shadow declarations (as emitted by CSS formatters).
+  const multilineDoubleQuotes = palettesCss
+    .replaceAll(':root, [data-palette-preview]', ':root,\n[data-palette-preview]')
+    .replace(/(:root\[data-theme="[^"]+"\])\s*,\s*(\[data-palette-preview="[^"]+"\])/g, '$1,\n$2')
+    .replace(/(--shadow-(?:sheet|overlay):)\s*([^;]+);/g, (_, prop, val) => `${prop}\n    ${val.replace(', 0 0 0', ',\n    0 0 0')};`);
+  assert.deepEqual(parsePalettesCss(multilineDoubleQuotes, themeTs), baseline);
+
+  // Single-quoted multiline selectors.
+  const multilineSingleQuotes = multilineDoubleQuotes.replace(
+    /\[(data-(?:theme|palette-preview|mode))="([^"]+)"\]/g,
+    "[$1='$2']",
+  );
+  assert.deepEqual(parsePalettesCss(multilineSingleQuotes, themeTs), baseline);
+
+  // Mismatched quotes remain rejected rather than silently parsed.
+  const mismatchedQuotes = palettesCss.replace(':root[data-theme="cobalt"]', ':root[data-theme="cobalt\']');
+  assert.throws(
+    () => parsePalettesCss(mismatchedQuotes, themeTs),
+    /missing in palettes\.css: cobalt/,
+  );
+});
+
 test('parsePalettesCss fails when theme.ts and palettes.css disagree on palette IDs', () => {
   const { palettesCssPath, themeTsPath } = resolveDefaultPaths(repoRoot);
   const palettesCss = fs.readFileSync(palettesCssPath, 'utf8');

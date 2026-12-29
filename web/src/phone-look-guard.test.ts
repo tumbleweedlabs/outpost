@@ -80,13 +80,93 @@ function extractBraceBlock(source: string, openBraceIndex: number): string {
 }
 
 /**
+ * Extracts each rule preamble preceding `{` (excluding `@...` at-rules),
+ * preserving exact 1-indexed start line numbers across multiline selectors.
+ */
+function extractCssSelectorPreambles(stripped: string): Array<{ preamble: string; line: number }> {
+  const preambles: Array<{ preamble: string; line: number }> = [];
+  let segmentStart = 0;
+  let quote: '"' | "'" | null = null;
+
+  for (let i = 0; i < stripped.length; i += 1) {
+    const ch = stripped[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === ';' || ch === '}') {
+      segmentStart = i + 1;
+      continue;
+    }
+    if (ch === '{') {
+      const raw = stripped.slice(segmentStart, i);
+      const leadingWs = raw.match(/^\s*/)?.[0].length ?? 0;
+      const trimmed = raw.trim();
+      const line = lineNumberAt(stripped, segmentStart + leadingWs);
+      if (trimmed.length > 0 && !trimmed.startsWith('@')) {
+        preambles.push({ preamble: trimmed, line });
+      }
+      segmentStart = i + 1;
+    }
+  }
+
+  return preambles;
+}
+
+/** Splits a CSS selector list on top-level commas outside `(...)`, `[...]`, and strings. */
+function splitTopLevelCommaSelectors(selectorList: string): string[] {
+  const parts: string[] = [];
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote: '"' | "'" | null = null;
+  let start = 0;
+
+  for (let i = 0; i < selectorList.length; i += 1) {
+    const ch = selectorList[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') parenDepth += 1;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth += 1;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === ',' && parenDepth === 0 && bracketDepth === 0) {
+      const part = selectorList.slice(start, i).trim();
+      if (part.length > 0) parts.push(part);
+      start = i + 1;
+    }
+  }
+
+  const tail = selectorList.slice(start).trim();
+  if (tail.length > 0) parts.push(tail);
+  return parts;
+}
+
+/**
  * Scans CSS source for:
  * 1. Stray phone-layout `@media` queries (all phone styling must key off
  *    `[data-surface="phone"]` or `:root:not([data-surface="phone"])`).
  * 2. Phone-side Surface branching (combining phone queries or
  *    `[data-surface="phone"]` with desktop Surface styles `inset`/`hybrid`/`flat`,
  *    except sharing an identical flat edge-to-edge rule via
- *    `:is([data-surface="flat"], [data-surface="phone"])`).
+ *    `:is([data-surface="flat"], [data-surface="phone"])` or top-level comma lists).
  */
 export function scanCssForPhoneViolations(relPath: string, source: string): string[] {
   const stripped = stripCssComments(source);
@@ -106,40 +186,49 @@ export function scanCssForPhoneViolations(relPath: string, source: string): stri
     }
   }
 
-  // Inspect each selector preamble before `{` for phone-side Surface branching.
-  const lines = stripped.split('\n');
-  for (let idx = 0; idx < lines.length; idx += 1) {
-    const lineText = lines[idx]!;
-    if (!lineText.includes('data-surface')) continue;
-    const line = idx + 1;
+  // Inspect each full selector preamble before `{` for phone-side Surface branching.
+  const sharedFlatAndPhoneRe =
+    /:(?:is|where)\(\s*(?:\[data-surface=(["'])flat\1\]\s*,\s*\[data-surface=(["'])phone\2\]|\[data-surface=(["'])phone\3\]\s*,\s*\[data-surface=(["'])flat\4\])\s*\)/g;
+
+  for (const { preamble, line } of extractCssSelectorPreambles(stripped)) {
+    if (!preamble.includes('data-surface')) continue;
+    const normalized = preamble.replace(/\s+/g, ' ');
 
     // Phone must never share inset or hybrid rules.
     if (
-      /data-surface=["']phone["']/.test(lineText)
-      && /data-surface=["'](?:inset|hybrid)["']/.test(lineText)
+      /data-surface=["']phone["']/.test(normalized)
+      && /data-surface=["'](?:inset|hybrid)["']/.test(normalized)
     ) {
       violations.push(`${relPath}:${line}: phone selector mixes with inset/hybrid Surface style`);
       continue;
     }
 
     // Pairing `[data-surface="phone"]` and `[data-surface="flat"]` is only valid
-    // inside `:is(...)` / `:where(...)` to share an identical edge-to-edge rule,
-    // never as a compound/descendant branch.
+    // inside `:is(...)` / `:where(...)` or separate comma-separated selectors to
+    // share an identical edge-to-edge rule, never as a compound/descendant branch.
     if (
-      /data-surface=["']phone["']/.test(lineText)
-      && /data-surface=["']flat["']/.test(lineText)
+      /data-surface=["']phone["']/.test(normalized)
+      && /data-surface=["']flat["']/.test(normalized)
     ) {
-      const normalized = lineText.replace(/\s+/g, ' ');
-      const sharedFlatAndPhone = /:(?:is|where)\(\s*\[data-surface=["'](?:flat|phone)["']\]\s*,\s*\[data-surface=["'](?:flat|phone)["']\]\s*\)/.test(normalized);
-      if (!sharedFlatAndPhone) {
+      const hasBranchingSelector = splitTopLevelCommaSelectors(normalized).some((selector) => {
+        if (
+          !/data-surface=["']phone["']/.test(selector)
+          || !/data-surface=["']flat["']/.test(selector)
+        ) {
+          return false;
+        }
+        const withoutShared = selector.replace(sharedFlatAndPhoneRe, '');
+        return /data-surface=["'](?:phone|flat)["']/.test(withoutShared);
+      });
+      if (hasBranchingSelector) {
         violations.push(`${relPath}:${line}: phone selector branches with flat Surface style`);
       }
     }
 
     // Reject phone rules that inspect a saved/preferred Surface attribute.
     if (
-      /data-surface=["']phone["']/.test(lineText)
-      && /data-(?:saved|preferred|user)-surface/i.test(lineText)
+      /data-surface=["']phone["']/.test(normalized)
+      && /data-(?:saved|preferred|user)-surface/i.test(normalized)
     ) {
       violations.push(`${relPath}:${line}: phone selector branches on saved Surface attribute`);
     }
@@ -260,6 +349,37 @@ describe('phone look source-scan guard', () => {
       'fake/f.css:1: phone selector branches with flat Surface style',
     ]);
     expect(scanCssForPhoneViolations('fake/g.css', ':root:is([data-surface="flat"], [data-surface="phone"]) .work-surface { margin: 0; }')).toEqual([]);
+    // Multiline formatted selectors across `{` preambles are allowed when sharing flat+phone and caught when branching/mixing.
+    expect(
+      scanCssForPhoneViolations(
+        'fake/h.css',
+        '@layer components.shell {\n  :root:is(\n    [data-surface="flat"],\n    [data-surface="phone"]\n  ) .work-surface {\n    margin: 0;\n  }\n}',
+      ),
+    ).toEqual([]);
+    expect(
+      scanCssForPhoneViolations(
+        'fake/i.css',
+        ':root:is(\n  [data-surface="inset"],\n  [data-surface="phone"]\n) .x {\n  margin: 0;\n}',
+      ),
+    ).toEqual(['fake/i.css:1: phone selector mixes with inset/hybrid Surface style']);
+    expect(
+      scanCssForPhoneViolations(
+        'fake/j.css',
+        ':root[data-surface="hybrid"] .x,\n:root[data-surface="phone"] .x {\n  margin: 0;\n}',
+      ),
+    ).toEqual(['fake/j.css:1: phone selector mixes with inset/hybrid Surface style']);
+    expect(
+      scanCssForPhoneViolations(
+        'fake/k.css',
+        ':root[data-surface="phone"]\n  [data-surface="flat"] .x {\n  margin: 0;\n}',
+      ),
+    ).toEqual(['fake/k.css:1: phone selector branches with flat Surface style']);
+    expect(
+      scanCssForPhoneViolations(
+        'fake/l.css',
+        ':root[data-surface="phone"]\n  [data-saved-surface="inset"] .x {\n  margin: 0;\n}',
+      ),
+    ).toEqual(['fake/l.css:1: phone selector branches on saved Surface attribute']);
 
     expect(
       scanTsForPhoneViolations('fake/phone.ts', `const q = window.matchMedia('(width < 768px)'); document.documentElement.dataset.surface = 'inset';`),
