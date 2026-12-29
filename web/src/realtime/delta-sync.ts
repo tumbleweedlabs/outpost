@@ -501,7 +501,11 @@ function buildDeleteSpec(userID: string, change: SyncChangeItem): DeleteSpec | n
       return {
         app: 'contacts',
         entityType: 'address_book',
-        detailPrefixes: [['contacts', userID, 'list', id]],
+        detailPrefixes: [
+          ['contacts', userID, 'list', id],
+          ['contacts', userID, 'groups', id],
+          ['contacts', userID, 'memberships', id],
+        ],
         listPredicate: (qk) => qk[0] === 'contacts' && qk[1] === userID && qk[2] === 'books',
         itemMatches: (item) => item.id === id,
         etagPaths: [],
