@@ -287,6 +287,10 @@ var startupColumns = []startupColumn{
 		tableFrom: "caldav_two_way_sync", columnFrom: "dav_pushes_decline_transport"},
 	{table: "dav_objects", column: "trash_event_id", definition: "TEXT",
 		tableFrom: "dav_sync_connections", columnFrom: "dav_pushes_decline_transport"},
+	{table: "dav_pushes", column: "occurrence_rsvp_json", definition: "TEXT NOT NULL DEFAULT '{}'",
+		tableFrom: "caldav_two_way_sync", columnFrom: "dav_pushes_occurrence_rsvp_json"},
+	{table: "sync_conflicts", column: "occurrence_rsvp_json", definition: "TEXT NOT NULL DEFAULT '{}'",
+		tableFrom: "caldav_two_way_sync", columnFrom: "dav_pushes_occurrence_rsvp_json"},
 }
 
 // startupTables is the same loan for whole tables. Creating an account gives

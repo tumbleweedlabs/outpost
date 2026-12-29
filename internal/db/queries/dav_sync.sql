@@ -221,6 +221,9 @@ SELECT * FROM dav_objects WHERE collection_id = ? AND href = ?;
 -- name: GetDAVObjectForEvent :one
 SELECT * FROM dav_objects WHERE collection_id = ? AND event_id = ? AND kind = 'event' LIMIT 1;
 
+-- name: GetDAVObjectForTrashEvent :one
+SELECT * FROM dav_objects WHERE collection_id = ? AND trash_event_id = ? AND kind = 'event' LIMIT 1;
+
 -- name: SetDAVConnectionReadOnly :exec
 UPDATE dav_connections SET read_only = sqlc.arg(read_only)
 WHERE connection_id = sqlc.arg(connection_id)
@@ -281,13 +284,13 @@ SELECT * FROM dav_pushes WHERE collection_id = sqlc.arg(collection_id) AND item_
 
 -- name: UpsertDAVPush :exec
 INSERT INTO dav_pushes (collection_id, href, workspace_id, connection_id, item_kind, event_id, op, base_etag, ical, summary,
-    notify, comment, is_decline, recurrence_id, next_attempt_at, updated_at)
+    notify, comment, is_decline, recurrence_id, occurrence_rsvp_json, next_attempt_at, updated_at)
 VALUES (sqlc.arg(collection_id), sqlc.arg(href), sqlc.arg(workspace_id), sqlc.arg(connection_id), sqlc.arg(item_kind), sqlc.arg(event_id),
     sqlc.arg(op), sqlc.arg(base_etag), sqlc.arg(ical), sqlc.arg(summary),
-    sqlc.arg(notify), sqlc.arg(comment), sqlc.arg(is_decline), sqlc.arg(recurrence_id), sqlc.arg(now), sqlc.arg(now))
+    sqlc.arg(notify), sqlc.arg(comment), sqlc.arg(is_decline), sqlc.arg(recurrence_id), sqlc.arg(occurrence_rsvp_json), sqlc.arg(now), sqlc.arg(now))
 ON CONFLICT (collection_id, href) DO UPDATE SET item_kind = excluded.item_kind, event_id = excluded.event_id, op = excluded.op, ical = excluded.ical,
     summary = excluded.summary, notify = excluded.notify, comment = excluded.comment, is_decline = excluded.is_decline,
-    recurrence_id = excluded.recurrence_id,
+    recurrence_id = excluded.recurrence_id, occurrence_rsvp_json = excluded.occurrence_rsvp_json,
     revision = dav_pushes.revision + 1, attempts = 0, overrides = 0, error = '',
     next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at;
 
@@ -336,8 +339,8 @@ DELETE FROM dav_pushes WHERE collection_id = ?;
 
 -- name: CreateSyncConflict :exec
 INSERT INTO sync_conflicts (id, workspace_id, connection_id, collection_id, href, item_kind, event_id, summary, reason, detail,
-    local_op, local_ical, remote_ical, remote_etag, notify, comment, is_decline, recurrence_id, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    local_op, local_ical, remote_ical, remote_etag, notify, comment, is_decline, recurrence_id, occurrence_rsvp_json, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: ListSyncConflicts :many
 SELECT * FROM sync_conflicts WHERE workspace_id = sqlc.arg(workspace_id) AND connection_id = sqlc.arg(connection_id)
@@ -389,6 +392,10 @@ UPDATE dav_pushes
 SET base_etag = sqlc.arg(base_etag),
     ical = sqlc.arg(ical),
     summary = sqlc.arg(summary),
+    notify = sqlc.arg(notify),
+    comment = sqlc.arg(comment),
+    recurrence_id = sqlc.arg(recurrence_id),
+    occurrence_rsvp_json = sqlc.arg(occurrence_rsvp_json),
     overrides = overrides + 1,
     attempts = 0,
     error = '',
