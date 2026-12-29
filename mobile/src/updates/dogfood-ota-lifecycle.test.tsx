@@ -4,7 +4,6 @@ import path from 'node:path';
 
 import { act, render, screen, waitFor } from '@testing-library/react-native';
 import * as Updates from 'expo-updates';
-import React from 'react';
 import { Text } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 

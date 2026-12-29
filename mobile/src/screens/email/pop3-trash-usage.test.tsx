@@ -1,5 +1,4 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import React from 'react';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES, type CapabilitySource } from '@/auth/capabilities';

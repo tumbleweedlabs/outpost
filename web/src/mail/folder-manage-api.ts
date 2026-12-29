@@ -2,7 +2,6 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { newIdempotencyKey } from '../api/idempotency';
 import { mailAccountsKey, type MailAccount } from './accounts-query';
 import { mailFoldersKey, type MailFolder } from './api';
 import { beginDiscardOpenDrafts, closeDiscardedCompose } from './compose/store';

@@ -8,7 +8,6 @@ import { formatBulkTrashToast, formatSingleTrashToast } from '../components/ui/t
 import type { AddressBook, BulkAction } from './contact-bulk-dialog';
 import { useContactDraft, type ContactDraftSession } from './contact-draft-store';
 import { refreshContactGroups, useAddContactsToGroup } from './contact-groups';
-import { displayName } from './contact-list';
 import { executeOptimisticContactSave } from './optimistic';
 import {
   contactsQueryRoot,
@@ -26,7 +25,6 @@ import { runBatchedRequests } from '../tasks/archive-trash-views';
 export interface UseContactsMutationsOptions {
   userID: string;
   activeBook: string;
-  groupID: string;
   contactID: string;
   mode: 'new' | 'edit' | undefined;
   restoredDraft: ContactDraftSession | undefined;
@@ -49,7 +47,6 @@ export interface UseContactsMutationsOptions {
 export function useContactsMutations({
   userID,
   activeBook,
-  groupID,
   contactID,
   mode,
   restoredDraft,

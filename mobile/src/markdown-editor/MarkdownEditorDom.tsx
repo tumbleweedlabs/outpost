@@ -24,7 +24,7 @@ import {
 } from '@outpost/notes-editor-core';
 import { loadEmojiDataset } from '@outpost/notes-editor-core/emoji';
 import { useDOMImperativeHandle, type DOMProps } from 'expo/dom';
-import React, { forwardRef, useCallback, useEffect, useRef } from 'react';
+import { forwardRef, useCallback, useEffect, useRef } from 'react';
 
 import { buildEditorDomCsp, ensureDomCspMeta } from '../editor-dom/csp';
 import { createDebouncedChangeFlusher } from '../editor-dom/revision-sync';

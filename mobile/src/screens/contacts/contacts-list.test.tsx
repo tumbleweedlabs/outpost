@@ -6,7 +6,6 @@ import { createOutpostClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import * as Haptics from 'expo-haptics';
-import React from 'react';
 import { Dimensions } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -1587,7 +1586,7 @@ describe('ContactsScreen end-to-end directory integration', () => {
     ['flat', 'dark'],
   ])(
     'renders tablet 2-pane framing cleanly for %s surface in %s mode',
-    async (surface, mode) => {
+    async (_surface, mode) => {
       const metrics = mockViewport(1024, 768);
       const server = createFakeContactsServer();
       const queryClient = new QueryClient({

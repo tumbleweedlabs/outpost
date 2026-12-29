@@ -1,6 +1,5 @@
 import * as Haptics from 'expo-haptics';
 import { Check } from 'lucide-react-native';
-import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useResponsiveLayout } from '@/layout';

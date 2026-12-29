@@ -1669,7 +1669,7 @@ describe('Wave 2 Unified Search (#1127)', () => {
     },
   ])(
     'renders single Phone look with all four safe-area insets for $label',
-    async ({ width, height, insets, surface, mode }) => {
+    async ({ width, height, insets, mode }) => {
       const initialMetrics = setViewport(width, height, insets);
       const qc = createTestQueryClient();
       const { client } = createRichSearchApiClient();

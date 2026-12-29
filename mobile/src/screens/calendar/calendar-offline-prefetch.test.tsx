@@ -5,7 +5,6 @@ import path from 'node:path';
 import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react-native';
-import React from 'react';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import type { CalendarResource } from '@/calendar-primitives';

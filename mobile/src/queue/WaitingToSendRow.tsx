@@ -5,7 +5,7 @@ import {
   Clock,
   RefreshCw,
 } from 'lucide-react-native';
-import React, { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { HairlineDivider } from '../surfaces';

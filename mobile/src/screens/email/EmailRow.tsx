@@ -15,7 +15,7 @@ import {
   Star,
   Trash2,
 } from 'lucide-react-native';
-import React, { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import {
   Pressable,
   StyleSheet,

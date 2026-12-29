@@ -14,7 +14,7 @@ import { closeHistory } from '@tiptap/pm/history';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import { useDOMImperativeHandle, type DOMProps } from 'expo/dom';
-import React, { forwardRef, useCallback, useEffect, useMemo, useRef } from 'react';
+import { forwardRef, useCallback, useEffect, useMemo, useRef } from 'react';
 
 import { buildEditorDomCsp, ensureDomCspMeta } from '../../editor-dom/csp';
 import {

@@ -1,5 +1,5 @@
 import { CircleAlert, X } from 'lucide-react-native';
-import React, {
+import {
   useContext,
   useEffect,
   useId,

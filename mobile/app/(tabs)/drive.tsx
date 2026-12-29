@@ -1,5 +1,4 @@
 import { useLocalSearchParams } from 'expo-router';
-import React from 'react';
 
 import { parseDriveFolderParams } from '../../src/navigation';
 import { DriveScreen } from '../../src/screens/drive';

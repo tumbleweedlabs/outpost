@@ -1,5 +1,4 @@
 import { useRouter } from 'expo-router';
-import React from 'react';
 
 import { useOptionalAuthStore } from '@/auth';
 import { QrPairingScannerScreen } from '@/screens/auth';

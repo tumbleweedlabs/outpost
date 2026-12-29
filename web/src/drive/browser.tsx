@@ -3,7 +3,7 @@ import { Link, useRouter } from '@tanstack/react-router';
 import { ChevronLeft, Clock, Download, Ellipsis, HardDrive, FolderInput, Library, Link2, Star, Tag, Trash2, X } from 'lucide-react';
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { apiClient } from '../api/client';
-import { APIError, checkResponse, requireData } from '../api/result';
+import { APIError, requireData } from '../api/result';
 import { requireDriveData } from '../realtime/drive-seq';
 import { SelectionCount, useSelectionController } from '../components/selection';
 import { defineContextMenuActions } from '../components/ui/context-menu';

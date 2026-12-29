@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { BrowserContext, Page } from '@playwright/test';
+import type { BrowserContext } from '@playwright/test';
 import { admin, blockExternalRequests, expect, newTestContext, openAdminUser, pickDate, pickTime, post, previewPDF, regularUser, searchableMultiPagePDF, setPreferences, test, trackCSPViolations } from './instance';
 import { surfaceStyles, type SurfaceStyle } from './surface-manifest';
 import type { components } from '../src/api/schema';

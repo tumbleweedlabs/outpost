@@ -20,7 +20,6 @@ import {
   fontFamilies,
   resolveTheme,
   type ResolvedColorMode,
-  type SurfaceStyle,
 } from '@/theme';
 
 import {
@@ -253,12 +252,10 @@ const INITIAL_METRICS = {
 function TestProviders({
   children,
   mode = 'light',
-  surface = 'flat',
   metrics = INITIAL_METRICS,
 }: {
   readonly children: React.ReactNode;
   readonly mode?: ResolvedColorMode;
-  readonly surface?: SurfaceStyle;
   readonly metrics?: typeof INITIAL_METRICS;
 }) {
   return (
@@ -2214,7 +2211,7 @@ describe('MarkdownEditorSheet (warm DOM host, Styled/Raw toggle, readOnly sync, 
     const sheetRef = React.createRef<MarkdownEditorSheetHandle>();
 
     await render(
-      <TestProviders mode="dark" surface="hybrid">
+      <TestProviders mode="dark">
         <MarkdownEditorSheet
           ref={sheetRef}
           visible

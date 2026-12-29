@@ -9,7 +9,7 @@ import {
   Sun,
   type LucideIcon,
 } from 'lucide-react-native';
-import React, {
+import {
   useCallback,
   useContext,
   useEffect,

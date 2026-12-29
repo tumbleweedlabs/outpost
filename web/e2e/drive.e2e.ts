@@ -209,7 +209,6 @@ test.describe('Drive', () => {
     await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
     const reports = page.getByRole('table', { name: 'Reports list' });
-    const budget = reports.getByRole('link', { name: 'Budget [draft].txt', exact: true });
     const summary = reports.getByRole('link', { name: 'Summary.txt', exact: true });
     const rowOf = (name: string) => reports.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) });
     const selectRow = (name: string) => rowOf(name).getByRole('cell').nth(1).click();
@@ -436,7 +435,7 @@ test.describe('Drive', () => {
     test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
     /** Rows wholly on screen and above the tab bar. */
-    const rowsOnScreen = (page: Page, table: Locator) => table.evaluate((element) => {
+    const rowsOnScreen = (table: Locator) => table.evaluate((element) => {
       const tabs = document.querySelector('[aria-label="Workspace navigation"]')!.getBoundingClientRect().top;
       return [...element.querySelectorAll('tbody tr')].filter((row) => {
         const box = row.getBoundingClientRect();
@@ -464,7 +463,7 @@ test.describe('Drive', () => {
       await expect(root.getByRole('link', { name: 'Files', exact: true })).toBeVisible();
       await expect(page.getByRole('navigation', { name: 'Drive views' })).toHaveCount(0);
       await expect(page.getByRole('heading', { name: 'Drive', level: 1 })).toBeHidden();
-      expect(await rowsOnScreen(page, root)).toBeGreaterThanOrEqual(6);
+      expect(await rowsOnScreen(root)).toBeGreaterThanOrEqual(6);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
       // Folder rows carry the same second line as file rows: how many items, then the newest item's date.
       const rootRow = (name: string) => root.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) });
@@ -515,7 +514,7 @@ test.describe('Drive', () => {
       const reports = page.getByRole('table', { name: 'Reports list', exact: true });
       await expect(reports.getByRole('link', { name: longName, exact: true })).toBeVisible();
       await expect(page.getByRole('link', { name: 'Back to Files', exact: true })).toBeVisible();
-      expect(await rowsOnScreen(page, reports)).toBeGreaterThanOrEqual(6);
+      expect(await rowsOnScreen(reports)).toBeGreaterThanOrEqual(6);
       // A long name stays on one line, cut short with an ellipsis, over its size and date.
       const longRow = reports.getByRole('row').filter({ has: page.getByRole('link', { name: longName, exact: true }) });
       const nameBox = (await longRow.getByRole('link').boundingBox())!;
