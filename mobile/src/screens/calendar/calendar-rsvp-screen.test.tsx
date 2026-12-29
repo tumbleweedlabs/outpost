@@ -119,7 +119,10 @@ function buildCalendarScreenApi(options: {
   return {
     GET: jest.fn(async (reqPath: string) => {
       if (reqPath === '/api/v1/calendars') {
-        return { data: { items: [LOCAL_CAL] }, response: { ok: true, status: 200, headers: new Headers() } };
+        return {
+          data: { items: [LOCAL_CAL] },
+          response: { ok: true, status: 200, headers: new Headers() },
+        };
       }
       if (reqPath === '/api/v1/calendar/trash') {
         return {
@@ -146,23 +149,25 @@ function buildCalendarScreenApi(options: {
         response: { ok: true, status: 200, headers: new Headers() },
       };
     }),
-    POST: jest.fn(async (reqPath: string, opts: { params?: { path?: { id?: string } }; body?: unknown }) => {
-      if (reqPath === '/api/v1/calendar/trash/{id}/restore') {
-        const id = opts?.params?.path?.id ?? '';
-        return {
-          data: options.restoreResponseById[id] ?? makeRestoreResponse({ id }),
-          response: { ok: true, status: 200, headers: new Headers() },
-        };
-      }
-      if (reqPath === '/api/v1/calendar/events/{id}/response') {
-        options.onRespond?.(reqPath, opts);
-        return {
-          data: makeRestoreResponse({ participation: 'accepted', etag: '"restored-2"' }),
-          response: { ok: true, status: 200, headers: new Headers() },
-        };
-      }
-      return { data: {}, response: { ok: true, status: 200, headers: new Headers() } };
-    }),
+    POST: jest.fn(
+      async (reqPath: string, opts: { params?: { path?: { id?: string } }; body?: unknown }) => {
+        if (reqPath === '/api/v1/calendar/trash/{id}/restore') {
+          const id = opts?.params?.path?.id ?? '';
+          return {
+            data: options.restoreResponseById[id] ?? makeRestoreResponse({ id }),
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
+        }
+        if (reqPath === '/api/v1/calendar/events/{id}/response') {
+          options.onRespond?.(reqPath, opts);
+          return {
+            data: makeRestoreResponse({ participation: 'accepted', etag: '"restored-2"' }),
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
+        }
+        return { data: {}, response: { ok: true, status: 200, headers: new Headers() } };
+      },
+    ),
   } as unknown as OutpostApiClient;
 }
 
@@ -298,7 +303,10 @@ describe('Ticket #1435 — CalendarScreen Trash restore reconciliation & persist
     const apiClient = {
       GET: jest.fn(async (reqPath: string) => {
         if (reqPath === '/api/v1/calendars') {
-          return { data: { items: [LOCAL_CAL] }, response: { ok: true, status: 200, headers: new Headers() } };
+          return {
+            data: { items: [LOCAL_CAL] },
+            response: { ok: true, status: 200, headers: new Headers() },
+          };
         }
         if (reqPath === '/api/v1/calendar/occurrences') {
           return {
@@ -314,13 +322,19 @@ describe('Ticket #1435 — CalendarScreen Trash restore reconciliation & persist
         }
         if (reqPath === '/api/v1/mail/accounts') {
           return {
-            data: { items: [{ id: 'mac_1', email: 'me@example.com', has_smtp: true, state: 'ready' }] },
+            data: {
+              items: [{ id: 'mac_1', email: 'me@example.com', has_smtp: true, state: 'ready' }],
+            },
             response: { ok: true, status: 200, headers: new Headers() },
           };
         }
         if (reqPath === '/api/v1/mail/identities') {
           return {
-            data: { items: [{ id: 'sid_1', account_id: 'mac_1', email: 'me@example.com', is_primary: true }] },
+            data: {
+              items: [
+                { id: 'sid_1', account_id: 'mac_1', email: 'me@example.com', is_primary: true },
+              ],
+            },
             response: { ok: true, status: 200, headers: new Headers() },
           };
         }

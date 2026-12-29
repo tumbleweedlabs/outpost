@@ -4,26 +4,16 @@ import path from 'node:path';
 
 import { QueryClient } from '@tanstack/react-query';
 
-import {
-  createDurableWave2StagingStore,
-  openDurableDatabase,
-} from '../storage';
+import { createDurableWave2StagingStore, openDurableDatabase } from '../storage';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
 import { executeTaskListOps } from '../screens/tasks/tasks-queries';
 import { TASKS_QUERY_KEYS } from '../screens/tasks/query-keys';
 import type { TaskResource } from '../screens/tasks/types';
 import { createPendingChangesEngine } from './engine';
 import { createPendingChangesRegistry } from './registry';
-import {
-  enqueueTaskListOps,
-  registerTaskReplayRules,
-} from './tasks-replay-rules';
+import { enqueueTaskListOps, registerTaskReplayRules } from './tasks-replay-rules';
 import type { QueueAuthSession, QueueClock } from './types';
-import {
-  LOCAL_TASK_ID_PREFIX,
-  isLocalTaskId,
-  waitingOnKey,
-} from './waiting-on-key';
+import { LOCAL_TASK_ID_PREFIX, isLocalTaskId, waitingOnKey } from './waiting-on-key';
 
 function createClock(): QueueClock {
   let now = Date.parse('2026-12-20T12:00:00.000Z');
@@ -74,15 +64,9 @@ describe('waitingOnKey canonical helper (J2)', () => {
   it('normalizes #Design and design to identical keys for tag Waiting On items', () => {
     expect(waitingOnKey({ kind: 'tag', target_id: '#Design' })).toBe('tag:design');
     expect(waitingOnKey({ kind: 'tag', target_id: 'design' })).toBe('tag:design');
-    expect(waitingOnKey({ kind: 'tag', target_id: '  #Work/Design  ' })).toBe(
-      'tag:work/design',
-    );
-    expect(waitingOnKey({ kind: 'text', label: '  Legal Review ' })).toBe(
-      'text:legal review',
-    );
-    expect(waitingOnKey({ kind: 'text', target_id: 'legal review' })).toBe(
-      'text:legal review',
-    );
+    expect(waitingOnKey({ kind: 'tag', target_id: '  #Work/Design  ' })).toBe('tag:work/design');
+    expect(waitingOnKey({ kind: 'text', label: '  Legal Review ' })).toBe('text:legal review');
+    expect(waitingOnKey({ kind: 'text', target_id: 'legal review' })).toBe('text:legal review');
     expect(waitingOnKey({ kind: 'contact', target_id: 'cnt_1' })).toBe('contact:cnt_1');
     expect(isLocalTaskId(`${LOCAL_TASK_ID_PREFIX}abc`)).toBe(true);
     expect(isLocalTaskId('tsk_123')).toBe(false);
@@ -112,11 +96,7 @@ describe('waitingOnKey canonical helper (J2)', () => {
       clock,
       fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
         const url =
-          typeof input === 'string'
-            ? input
-            : input instanceof URL
-              ? input.href
-              : input.url;
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         const method = (init?.method ?? 'GET').toUpperCase();
         if (method === 'GET' && url.includes('/api/v1/tasks/tsk_w1')) {
           return new Response(
@@ -127,9 +107,7 @@ describe('waitingOnKey canonical helper (J2)', () => {
               etag: '"etag-1"',
               tags: [],
               links: [],
-              waiting_on: [
-                { kind: 'tag', target_id: 'design', label: 'design', status: 'live' },
-              ],
+              waiting_on: [{ kind: 'tag', target_id: 'design', label: 'design', status: 'live' }],
             }),
             { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"etag-1"' } },
           );
@@ -177,9 +155,7 @@ describe('waitingOnKey canonical helper (J2)', () => {
         updated_at: '2026-12-20T00:00:00Z',
         tags: [],
         links: [],
-        waiting_on: [
-          { kind: 'tag', target_id: 'design', label: 'design', status: 'live' },
-        ],
+        waiting_on: [{ kind: 'tag', target_id: 'design', label: 'design', status: 'live' }],
       };
 
       queryClient.setQueryData(TASKS_QUERY_KEYS.detail('tsk_w1'), baseTask);

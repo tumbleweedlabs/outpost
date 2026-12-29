@@ -41,9 +41,7 @@ describe('OAuth identity, PKCE, and device metadata', () => {
 
   it('computes a valid RFC 7636 S256 PKCE code challenge (43-char base64url SHA-256)', async () => {
     const verifier = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~';
-    const expectedChallenge = createHash('sha256')
-      .update(verifier, 'ascii')
-      .digest('base64url');
+    const expectedChallenge = createHash('sha256').update(verifier, 'ascii').digest('base64url');
 
     const challenge = await createPkceChallenge(verifier);
     expect(challenge).toBe(expectedChallenge);
@@ -64,7 +62,9 @@ describe('OAuth identity, PKCE, and device metadata', () => {
     });
 
     const parsed = new URL(url);
-    expect(parsed.origin + parsed.pathname).toBe('https://outpost.example.com/api/v1/oauth/authorize');
+    expect(parsed.origin + parsed.pathname).toBe(
+      'https://outpost.example.com/api/v1/oauth/authorize',
+    );
     expect(parsed.searchParams.get('response_type')).toBe('code');
     expect(parsed.searchParams.get('client_id')).toBe('outpost-mobile');
     expect(parsed.searchParams.get('redirect_uri')).toBe(
@@ -146,7 +146,10 @@ describe('OAuth identity, PKCE, and device metadata', () => {
 
 describe('signInWithBrowserOAuth', () => {
   it('refuses http:// Instance URLs without opening the browser or sending requests', async () => {
-    const bridge = createMemoryAuthStoreBridge({ initialInstallMarker: true, now: () => BASE_TIME_MS });
+    const bridge = createMemoryAuthStoreBridge({
+      initialInstallMarker: true,
+      now: () => BASE_TIME_MS,
+    });
     const store = createAuthStore({ bridge, now: () => BASE_TIME_MS });
     const openAuthSession = jest.fn();
     const fetchMock = jest.fn();
@@ -167,12 +170,16 @@ describe('signInWithBrowserOAuth', () => {
   });
 
   it('completes Authorization Code + PKCE, verifies state, exchanges the code, and saves credentials via store.ts', async () => {
-    const bridge = createMemoryAuthStoreBridge({ initialInstallMarker: true, now: () => BASE_TIME_MS });
+    const bridge = createMemoryAuthStoreBridge({
+      initialInstallMarker: true,
+      now: () => BASE_TIME_MS,
+    });
     const store = createAuthStore({ bridge, now: () => BASE_TIME_MS });
     const identity = getOAuthIdentityConfig('development');
 
     let capturedAuthorizeUrl = '';
-    const tokenRequests: { url: string; headers: Record<string, string>; body: URLSearchParams }[] = [];
+    const tokenRequests: { url: string; headers: Record<string, string>; body: URLSearchParams }[] =
+      [];
 
     const result = await signInWithBrowserOAuth({
       instanceUrl: 'https://outpost.example.com',
@@ -257,7 +264,10 @@ describe('signInWithBrowserOAuth', () => {
   });
 
   it('rejects callback redirects with a mismatched OAuth state parameter without calling /token', async () => {
-    const bridge = createMemoryAuthStoreBridge({ initialInstallMarker: true, now: () => BASE_TIME_MS });
+    const bridge = createMemoryAuthStoreBridge({
+      initialInstallMarker: true,
+      now: () => BASE_TIME_MS,
+    });
     const store = createAuthStore({ bridge, now: () => BASE_TIME_MS });
     const fetchMock = jest.fn();
 
@@ -281,7 +291,10 @@ describe('signInWithBrowserOAuth', () => {
   });
 
   it('rejects callback redirects with a missing or mismatched RFC 9207 iss parameter and honors advertised expectedIssuer', async () => {
-    const bridge = createMemoryAuthStoreBridge({ initialInstallMarker: true, now: () => BASE_TIME_MS });
+    const bridge = createMemoryAuthStoreBridge({
+      initialInstallMarker: true,
+      now: () => BASE_TIME_MS,
+    });
     const store = createAuthStore({ bridge, now: () => BASE_TIME_MS });
     const fetchMock = jest.fn();
 
@@ -354,7 +367,10 @@ describe('signInWithBrowserOAuth', () => {
   });
 
   it('handles user cancellation from browser dismissal and from access_denied redirect', async () => {
-    const bridge = createMemoryAuthStoreBridge({ initialInstallMarker: true, now: () => BASE_TIME_MS });
+    const bridge = createMemoryAuthStoreBridge({
+      initialInstallMarker: true,
+      now: () => BASE_TIME_MS,
+    });
     const store = createAuthStore({ bridge, now: () => BASE_TIME_MS });
 
     const dismissed = await signInWithBrowserOAuth({
@@ -381,7 +397,10 @@ describe('signInWithBrowserOAuth', () => {
   });
 
   it('surfaces app_too_old from redirect or token exchange without wiping credentials', async () => {
-    const bridge = createMemoryAuthStoreBridge({ initialInstallMarker: true, now: () => BASE_TIME_MS });
+    const bridge = createMemoryAuthStoreBridge({
+      initialInstallMarker: true,
+      now: () => BASE_TIME_MS,
+    });
     const store = createAuthStore({ bridge, now: () => BASE_TIME_MS });
 
     const fromRedirect = await signInWithBrowserOAuth({

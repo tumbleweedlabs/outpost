@@ -332,16 +332,25 @@ describe('calendar-primitives/wall-clock', () => {
     });
 
     it('validates timed ranges and preserves duration on start shift and all-day round-trip', () => {
-      expect(validateTimedRange('2026-06-10T09:00:00', '2026-06-10T10:00:00', 'America/New_York')).toEqual({
+      expect(
+        validateTimedRange('2026-06-10T09:00:00', '2026-06-10T10:00:00', 'America/New_York'),
+      ).toEqual({
         valid: true,
         durationMs: 3_600_000,
       });
-      expect(validateTimedRange('2026-06-10T10:00:00', '2026-06-10T09:00:00', 'America/New_York').valid).toBe(false);
+      expect(
+        validateTimedRange('2026-06-10T10:00:00', '2026-06-10T09:00:00', 'America/New_York').valid,
+      ).toBe(false);
       expect(validateTimedRange('2026-06-10T10:00:00', '2026-06-10T10:00:00').valid).toBe(false);
 
       // Shift timed event start preserves 90-minute duration
       expect(
-        shiftEndForStartChange('2026-06-10T09:00:00', '2026-06-10T10:30:00', '2026-06-10T13:00:00', false),
+        shiftEndForStartChange(
+          '2026-06-10T09:00:00',
+          '2026-06-10T10:30:00',
+          '2026-06-10T13:00:00',
+          false,
+        ),
       ).toBe('2026-06-10T14:30:00');
       // Shift all-day start preserves 3-day span
       expect(shiftEndForStartChange('2026-06-10', '2026-06-13', '2026-06-20', true)).toBe(
@@ -382,9 +391,7 @@ describe('calendar-primitives/wall-clock', () => {
 
     it('computes next whole-hour 1-hour range in the given timezone', () => {
       // 2026-06-15T13:20:00Z = 09:20 EDT in America/New_York -> next whole hour is 10:00-11:00
-      expect(
-        nextWholeHourWallRange(new Date('2026-06-15T13:20:00Z'), 'America/New_York'),
-      ).toEqual({
+      expect(nextWholeHourWallRange(new Date('2026-06-15T13:20:00Z'), 'America/New_York')).toEqual({
         start: '2026-06-15T10:00:00',
         end: '2026-06-15T11:00:00',
         timezone: 'America/New_York',

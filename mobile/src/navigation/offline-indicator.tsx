@@ -267,9 +267,7 @@ export function OfflineIndicator({
   const { colors, spacing, typography, radii, surfaceMetrics } = theme;
 
   const queueEngine =
-    explicitQueueEngine !== undefined
-      ? explicitQueueEngine
-      : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
   const stagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
@@ -422,8 +420,9 @@ export function OfflineIndicator({
         }
       : null;
 
-  const [stabilizedOffline, setStabilizedOffline] =
-    useState<DisplayedOfflineBannerState | null>(incomingOfflineVariant);
+  const [stabilizedOffline, setStabilizedOffline] = useState<DisplayedOfflineBannerState | null>(
+    incomingOfflineVariant,
+  );
 
   if (incomingOfflineVariant === null) {
     if (stabilizedOffline !== null) {
@@ -443,8 +442,7 @@ export function OfflineIndicator({
   const needsDeferredCommit =
     incomingStatus !== null &&
     stabilizedOffline !== null &&
-    (stabilizedOffline.status !== incomingStatus ||
-      stabilizedOffline.reason !== incomingReason);
+    (stabilizedOffline.status !== incomingStatus || stabilizedOffline.reason !== incomingReason);
 
   useEffect(() => {
     if (!needsDeferredCommit || incomingStatus === null) {
@@ -463,9 +461,7 @@ export function OfflineIndicator({
   }, [needsDeferredCommit, incomingStatus, incomingReason]);
 
   const displayedOffline =
-    incomingOfflineVariant === null
-      ? null
-      : stabilizedOffline ?? incomingOfflineVariant;
+    incomingOfflineVariant === null ? null : (stabilizedOffline ?? incomingOfflineVariant);
 
   const showSyncIssuesBanner = syncIssues.length > 0;
   const hasUnreviewedHeldCalendar =
@@ -473,12 +469,7 @@ export function OfflineIndicator({
     appState === 'foreground' &&
     heldPromptItems.some((item) => !effectiveDismissedPromptIds.has(item.id));
 
-  if (
-    !showOfflineBanner &&
-    !showSyncIssuesBanner &&
-    !sheetOpen &&
-    !hasUnreviewedHeldCalendar
-  ) {
+  if (!showOfflineBanner && !showSyncIssuesBanner && !sheetOpen && !hasUnreviewedHeldCalendar) {
     return null;
   }
 
@@ -538,9 +529,7 @@ export function OfflineIndicator({
             <Text style={[typography.secondary, styles.title, { color: colors.textPrimary }]}>
               {copy.title}
             </Text>
-            <Text style={[typography.caption, { color: colors.textSecondary }]}>
-              {copy.detail}
-            </Text>
+            <Text style={[typography.caption, { color: colors.textSecondary }]}>{copy.detail}</Text>
           </View>
           {onRetry ? (
             <Pressable
@@ -576,8 +565,7 @@ export function OfflineIndicator({
       activeSyncingCount,
       heldCalendarItems.length,
     );
-    const issueToneColor =
-      issueCopy.tone === 'danger' ? colors.statusErr : colors.statusWarn;
+    const issueToneColor = issueCopy.tone === 'danger' ? colors.statusErr : colors.statusWarn;
 
     syncIssuesBanner = (
       <View style={[styles.container, { backgroundColor: colors.bgSubtle }]}>
@@ -598,12 +586,7 @@ export function OfflineIndicator({
             },
           ]}
         >
-          <AlertTriangle
-            size={16}
-            color={issueToneColor}
-            strokeWidth={2}
-            style={styles.icon}
-          />
+          <AlertTriangle size={16} color={issueToneColor} strokeWidth={2} style={styles.icon} />
           <View style={styles.copy}>
             <Text
               numberOfLines={1}
@@ -611,10 +594,7 @@ export function OfflineIndicator({
             >
               {issueCopy.title}
             </Text>
-            <Text
-              numberOfLines={1}
-              style={[typography.caption, { color: colors.textSecondary }]}
-            >
+            <Text numberOfLines={1} style={[typography.caption, { color: colors.textSecondary }]}>
               {issueCopy.detail}
             </Text>
           </View>

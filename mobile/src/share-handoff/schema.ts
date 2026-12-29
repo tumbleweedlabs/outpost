@@ -296,7 +296,11 @@ function parseStagedFile(raw: unknown): ShareHandoffStagedFile | null {
   if (obj.byteSize !== undefined) {
     if (obj.byteSize === null) {
       byteSize = null;
-    } else if (typeof obj.byteSize === 'number' && Number.isFinite(obj.byteSize) && obj.byteSize >= 0) {
+    } else if (
+      typeof obj.byteSize === 'number' &&
+      Number.isFinite(obj.byteSize) &&
+      obj.byteSize >= 0
+    ) {
       byteSize = Math.floor(obj.byteSize);
     } else {
       return null;
@@ -341,11 +345,19 @@ export function parseShareHandoffCapture(rawInput: string | unknown): ParseShare
 
   const obj = asObject(raw);
   if (!obj) {
-    return { ok: false, reason: 'invalid_schema', message: 'Capture payload must be a JSON object.' };
+    return {
+      ok: false,
+      reason: 'invalid_schema',
+      message: 'Capture payload must be a JSON object.',
+    };
   }
 
   if (typeof obj.schemaVersion !== 'number' || !Number.isInteger(obj.schemaVersion)) {
-    return { ok: false, reason: 'invalid_schema', message: 'Capture schemaVersion must be an integer.' };
+    return {
+      ok: false,
+      reason: 'invalid_schema',
+      message: 'Capture schemaVersion must be an integer.',
+    };
   }
   if (obj.schemaVersion !== SHARE_HANDOFF_SCHEMA_VERSION) {
     return {
@@ -357,7 +369,11 @@ export function parseShareHandoffCapture(rawInput: string | unknown): ParseShare
 
   const captureId = nonEmptyString(obj.captureId);
   if (!captureId || !SAFE_CAPTURE_ID_RE.test(captureId)) {
-    return { ok: false, reason: 'invalid_schema', message: 'Capture captureId is missing or unsafe.' };
+    return {
+      ok: false,
+      reason: 'invalid_schema',
+      message: 'Capture captureId is missing or unsafe.',
+    };
   }
 
   const rawInstanceUrl = nonEmptyString(obj.instanceUrl);
@@ -382,7 +398,11 @@ export function parseShareHandoffCapture(rawInput: string | unknown): ParseShare
 
   const createdAt = nonEmptyString(obj.createdAt);
   if (!createdAt || !isValidIsoTimestamp(createdAt)) {
-    return { ok: false, reason: 'invalid_schema', message: 'Capture createdAt must be a valid ISO timestamp.' };
+    return {
+      ok: false,
+      reason: 'invalid_schema',
+      message: 'Capture createdAt must be a valid ISO timestamp.',
+    };
   }
 
   const idempotencyKey = nonEmptyString(obj.idempotencyKey);
@@ -393,14 +413,22 @@ export function parseShareHandoffCapture(rawInput: string | unknown): ParseShare
   let sourcePlatform: ShareHandoffSourcePlatform | undefined;
   if (obj.sourcePlatform !== undefined) {
     if (obj.sourcePlatform !== 'ios' && obj.sourcePlatform !== 'android') {
-      return { ok: false, reason: 'invalid_schema', message: 'Capture sourcePlatform must be ios or android.' };
+      return {
+        ok: false,
+        reason: 'invalid_schema',
+        message: 'Capture sourcePlatform must be ios or android.',
+      };
     }
     sourcePlatform = obj.sourcePlatform;
   }
 
   const payloadObj = asObject(obj.payload);
   if (!payloadObj) {
-    return { ok: false, reason: 'invalid_schema', message: 'Capture payload must be a JSON object.' };
+    return {
+      ok: false,
+      reason: 'invalid_schema',
+      message: 'Capture payload must be a JSON object.',
+    };
   }
 
   const base: ShareHandoffEnvelopeBase = {
@@ -421,7 +449,10 @@ export function parseShareHandoffCapture(rawInput: string | unknown): ParseShare
             .map((id) => nonEmptyString(id))
             .filter((id): id is string => id !== null)
         : undefined;
-      if (!files || (files.length === 0 && (!nativeTransferIds || nativeTransferIds.length === 0))) {
+      if (
+        !files ||
+        (files.length === 0 && (!nativeTransferIds || nativeTransferIds.length === 0))
+      ) {
         return {
           ok: false,
           reason: 'invalid_schema',
@@ -524,7 +555,12 @@ export function parseShareHandoffCapture(rawInput: string | unknown): ParseShare
 
     case 'mail_compose': {
       const subject = optionalString(payloadObj.subject);
-      const body = typeof payloadObj.body === 'string' ? payloadObj.body : payloadObj.body === null ? null : undefined;
+      const body =
+        typeof payloadObj.body === 'string'
+          ? payloadObj.body
+          : payloadObj.body === null
+            ? null
+            : undefined;
       const to = Array.isArray(payloadObj.to)
         ? payloadObj.to
             .map((addr) => nonEmptyString(addr))
@@ -641,7 +677,9 @@ export function serializeShareHandoffCapture(capture: ShareHandoffCapture): stri
 }
 
 /** Extracts all staged file references from a parsed capture (if any). */
-export function listCaptureStagedFiles(capture: ShareHandoffCapture): readonly ShareHandoffStagedFile[] {
+export function listCaptureStagedFiles(
+  capture: ShareHandoffCapture,
+): readonly ShareHandoffStagedFile[] {
   switch (capture.kind) {
     case 'drive_upload':
       return capture.payload.files;

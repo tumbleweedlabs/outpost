@@ -438,10 +438,10 @@ describe('Wave 3 Mail <-> Drive TLS integration against live outpost + outpost-f
       folderId: allSavesFolder.id,
       idempotencyKey: newIdempotencyKey(),
     });
-    assert.deepEqual(
-      allSavedSecond.items.map((item) => item.name).sort(),
-      ['quarterly-report (1).pdf', 'release-notes (1).txt'],
-    );
+    assert.deepEqual(allSavedSecond.items.map((item) => item.name).sort(), [
+      'quarterly-report (1).pdf',
+      'release-notes (1).txt',
+    ]);
 
     // 4. Upload a Drive file, attach it to a Mail draft via POST /api/v1/mail/drafts/{id}/attachments/from-drive,
     //    save the draft, send over live SMTP, and verify exact attachment delivery on outpost-fakemail.

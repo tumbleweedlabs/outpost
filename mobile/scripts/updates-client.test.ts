@@ -159,7 +159,11 @@ describe('mobile/scripts/updates-client.mjs', () => {
           throw new Error('simulated ECONNRESET');
         }
         if (attempt === 2) {
-          return jsonResponse(503, { error: 'unavailable', message: 'try again' }, { 'retry-after': '0' });
+          return jsonResponse(
+            503,
+            { error: 'unavailable', message: 'try again' },
+            { 'retry-after': '0' },
+          );
         }
         return jsonResponse(200, {
           status: 'published',
@@ -403,7 +407,11 @@ describe('mobile/scripts/updates-client.mjs', () => {
       if (method === 'PUT' && url.endsWith('/api/delivery-state/ios')) {
         putDsAttempt += 1;
         if (putDsAttempt === 1) {
-          return jsonResponse(429, { error: 'rate_limited', message: 'slow down' }, { 'retry-after': '0' });
+          return jsonResponse(
+            429,
+            { error: 'rate_limited', message: 'slow down' },
+            { 'retry-after': '0' },
+          );
         }
         return jsonResponse(200, {
           status: 'updated',
@@ -449,7 +457,9 @@ describe('mobile/scripts/updates-client.mjs', () => {
     expect(fpRes.status).toBe('updated');
     expect(fpRes.nativeSequence).toBe(2);
 
-    const fpCalls = calls.filter((c) => c.method === 'PUT' && c.url.endsWith('/api/fingerprints/ios'));
+    const fpCalls = calls.filter(
+      (c) => c.method === 'PUT' && c.url.endsWith('/api/fingerprints/ios'),
+    );
     expect(fpCalls).toHaveLength(2);
     expect(fpCalls[0]?.headers.get('idempotency-key')).toBe('fp-ios-seq-2');
     expect(fpCalls[1]?.headers.get('idempotency-key')).toBe('fp-ios-seq-2');
@@ -488,7 +498,8 @@ describe('mobile/scripts/updates-client.mjs', () => {
   });
 
   it('runs CLI subcommands end-to-end against a real local HTTP server without mobile/node_modules', async () => {
-    const received: { method: string; url: string; auth: string; idemp: string; body: Buffer }[] = [];
+    const received: { method: string; url: string; auth: string; idemp: string; body: Buffer }[] =
+      [];
     const server = http.createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -656,7 +667,11 @@ describe('mobile/scripts/updates-client.mjs', () => {
                   new Response(body, {
                     status: res.statusCode ?? 500,
                     headers: Object.entries(res.headers).flatMap(([k, v]) =>
-                      v === undefined ? [] : Array.isArray(v) ? v.map((x) => [k, x] as [string, string]) : [[k, v] as [string, string]],
+                      v === undefined
+                        ? []
+                        : Array.isArray(v)
+                          ? v.map((x) => [k, x] as [string, string])
+                          : [[k, v] as [string, string]],
                     ),
                   }),
                 );

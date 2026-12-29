@@ -658,8 +658,14 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
   });
 
   it('detects disk-full errors, halts subsequent chunked bulk writes cleanly, and rethrows non-disk-full errors', async () => {
-    expect(isDiskFullError(Object.assign(new Error('SQLITE_FULL: database or disk is full'), { errcode: 13 }))).toBe(true);
-    expect(isDiskFullError(Object.assign(new Error('write failed'), { code: 'ENOSPC' }))).toBe(true);
+    expect(
+      isDiskFullError(
+        Object.assign(new Error('SQLITE_FULL: database or disk is full'), { errcode: 13 }),
+      ),
+    ).toBe(true);
+    expect(isDiskFullError(Object.assign(new Error('write failed'), { code: 'ENOSPC' }))).toBe(
+      true,
+    );
     expect(
       isDiskFullError(
         new Error('wrapper', {
@@ -1126,9 +1132,12 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
         },
       ]);
       expect(
-        (await listCachedMailConversations(store, { viewId: 'vip', excludeFolderIds: ['fld_trash'] })).map(
-          (c) => c.threadId,
-        ),
+        (
+          await listCachedMailConversations(store, {
+            viewId: 'vip',
+            excludeFolderIds: ['fld_trash'],
+          })
+        ).map((c) => c.threadId),
       ).toEqual(['thr_vip_1']);
       expect(await listCachedMailConversations(store, { viewId: 'purchases' })).toEqual([]);
 
@@ -1149,10 +1158,9 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
         { minLatestAtMs: Date.parse('2026-12-20T00:00:00.000Z') },
       );
       expect(reconciledConv).toEqual({ removedLinks: 1, stoppedOnDiskFull: false });
-      expect((await listCachedMailConversations(store, { viewId: 'vip' })).map((c) => c.threadId)).toEqual([
-        'thr_vip_1',
-        'thr_old_vip',
-      ]);
+      expect(
+        (await listCachedMailConversations(store, { viewId: 'vip' })).map((c) => c.threadId),
+      ).toEqual(['thr_vip_1', 'thr_old_vip']);
 
       // 2. Populate message views from additive summary.views / detail.views and query in flat mode.
       await upsertCachedMailMessages(store, [
@@ -1204,7 +1212,9 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
           ['vip'],
         ),
       );
-      expect(convPlan.map((r) => r.detail).join('\n')).toContain('idx_mail_cached_conv_views_lookup');
+      expect(convPlan.map((r) => r.detail).join('\n')).toContain(
+        'idx_mail_cached_conv_views_lookup',
+      );
 
       const msgPlan = await store.withDatabase((db) =>
         db.getAll<{ detail: string }>(
@@ -1406,20 +1416,18 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
       expect(delParent.deletedCount).toBe(2);
       expect(await getCachedTaskItem(store, 'tsk_1')).toBeNull();
       expect(await getCachedTaskItem(store, 'sub_keep')).toBeNull();
-      expect((await listCachedTasksForView(store, { viewName: 'today' })).map((r) => r.taskId)).toEqual(
-        [],
-      );
-      expect((await listCachedTasksForView(store, { viewName: 'all' })).map((r) => r.taskId)).toEqual(
-        ['tsk_2'],
-      );
+      expect(
+        (await listCachedTasksForView(store, { viewName: 'today' })).map((r) => r.taskId),
+      ).toEqual([]);
+      expect(
+        (await listCachedTasksForView(store, { viewName: 'all' })).map((r) => r.taskId),
+      ).toEqual(['tsk_2']);
 
       // Single upsert updates payload in place without disturbing view order.
-      await upsertCachedTaskItems(store, [
-        toInput({ ...task2, title: 'Ship zero-wait cache v2' }),
-      ]);
-      expect((await listCachedTasksForView<FakeTask>(store, { viewName: 'all' }))[0]?.payload.title).toBe(
-        'Ship zero-wait cache v2',
-      );
+      await upsertCachedTaskItems(store, [toInput({ ...task2, title: 'Ship zero-wait cache v2' })]);
+      expect(
+        (await listCachedTasksForView<FakeTask>(store, { viewName: 'all' }))[0]?.payload.title,
+      ).toBe('Ship zero-wait cache v2');
 
       // Older updatedAt upsert must NOT overwrite a newer row in tasks_cached_items (#1404).
       await upsertCachedTaskItems(store, [
@@ -1458,18 +1466,15 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
           });
         }),
       };
-      const diskFullRes = await replaceCachedTaskViewOrder(
-        failingStore,
-        'all',
-        [toInput(task1)],
-        { diskFullGuard },
-      );
+      const diskFullRes = await replaceCachedTaskViewOrder(failingStore, 'all', [toInput(task1)], {
+        diskFullGuard,
+      });
       expect(diskFullRes).toEqual({ writtenCount: 0, stoppedOnDiskFull: true });
       expect(diskFullGuard.isDiskFull()).toBe(true);
       // Original 'all' view order remains intact on disk.
-      expect((await listCachedTasksForView(store, { viewName: 'all' })).map((r) => r.taskId)).toEqual(
-        ['tsk_2'],
-      );
+      expect(
+        (await listCachedTasksForView(store, { viewName: 'all' })).map((r) => r.taskId),
+      ).toEqual(['tsk_2']);
 
       // Clear a single view order cleanly.
       const cleared = await deleteCachedTaskViewOrder(store, 'archive');

@@ -3,7 +3,9 @@ import React from 'react';
 import * as ReactNative from 'react-native';
 import * as JsxRuntime from 'react/jsx-runtime';
 
-const nativeView = jest.fn((props: Record<string, unknown>) => <ReactNative.View {...props} testID="native-pdf" />);
+const nativeView = jest.fn((props: Record<string, unknown>) => (
+  <ReactNative.View {...props} testID="native-pdf" />
+));
 
 /** Loads the wrapper fresh while sharing this file's React and renderer. */
 function loadViewer(nativeAvailable: boolean): typeof import('./index') {
@@ -13,7 +15,8 @@ function loadViewer(nativeAvailable: boolean): typeof import('./index') {
     jest.doMock('react/jsx-runtime', () => JsxRuntime);
     jest.doMock('react-native', () => ReactNative);
     jest.doMock('expo-modules-core', () => ({
-      requireOptionalNativeModule: (name: string) => (nativeAvailable && name === 'OutpostPdfViewer' ? {} : null),
+      requireOptionalNativeModule: (name: string) =>
+        nativeAvailable && name === 'OutpostPdfViewer' ? {} : null,
       requireNativeViewManager: () => {
         return nativeView;
       },
@@ -42,7 +45,12 @@ describe('OutpostPdfViewer', () => {
     const onPageChange = jest.fn();
     const onError = jest.fn();
     const screen = await render(
-      <mod.OutpostPdfViewer uri="file:///doc.pdf" page={-2.7} onPageChange={onPageChange} onError={onError} />
+      <mod.OutpostPdfViewer
+        uri="file:///doc.pdf"
+        page={-2.7}
+        onPageChange={onPageChange}
+        onError={onError}
+      />,
     );
     const host = screen.getByTestId('native-pdf');
     expect(host.props.page).toBe(0);
@@ -57,7 +65,9 @@ describe('OutpostPdfViewer', () => {
     expect(mod.isLocalPdfUri('https://example.com/a.pdf')).toBe(false);
     expect(mod.isLocalPdfUri('content://media/1')).toBe(true);
     const onError = jest.fn();
-    const screen = await render(<mod.OutpostPdfViewer uri="https://example.com/a.pdf" onError={onError} />);
+    const screen = await render(
+      <mod.OutpostPdfViewer uri="https://example.com/a.pdf" onError={onError} />,
+    );
     expect(screen.getByTestId('native-pdf').props.uri).toBeNull();
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'unsupported_uri' }));
   });

@@ -89,14 +89,11 @@ export function BottomTabBar({
         const Icon = app.icon;
         const tint = highlighted ? colors.accentText : colors.textSecondary;
         const badgeCount =
-          app.id === 'email'
-            ? badges.mailUnread
-            : app.id === 'tasks'
-              ? badges.tasksDue
-              : 0;
-        const badgeTarget =
-          app.id === 'email' ? 'mail' : app.id === 'tasks' ? 'tasks' : null;
-        const badge = badgeTarget ? formatShellBadge(badgeCount, badges.mode) : { kind: 'none' as const };
+          app.id === 'email' ? badges.mailUnread : app.id === 'tasks' ? badges.tasksDue : 0;
+        const badgeTarget = app.id === 'email' ? 'mail' : app.id === 'tasks' ? 'tasks' : null;
+        const badge = badgeTarget
+          ? formatShellBadge(badgeCount, badges.mode)
+          : { kind: 'none' as const };
         const accessibilityLabel = badgeTarget
           ? formatShellBadgeAccessibilityLabel(app.label, badgeTarget, badgeCount, badges.mode)
           : app.label;
@@ -191,9 +188,7 @@ export function BottomTabBar({
                 styles.label,
                 {
                   color: tint,
-                  fontFamily: highlighted
-                    ? fontFamilies.sans.semibold
-                    : fontFamilies.sans.medium,
+                  fontFamily: highlighted ? fontFamilies.sans.semibold : fontFamilies.sans.medium,
                   fontSize: isNarrowPhone ? 9.5 : 10.5,
                   lineHeight: isNarrowPhone ? 12 : 13,
                 },

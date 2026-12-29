@@ -378,9 +378,12 @@ const ComposeEditorDom = forwardRef<ComposeEditorDomRef, ComposeEditorDomProps>(
     ]);
 
     const changeFlusherRef = useRef(
-      createDebouncedChangeFlusher<{ html: string; revision: number }>(180, ({ html, revision }) => {
-        onHtmlChangeRef.current(html, revision);
-      }),
+      createDebouncedChangeFlusher<{ html: string; revision: number }>(
+        180,
+        ({ html, revision }) => {
+          onHtmlChangeRef.current(html, revision);
+        },
+      ),
     );
 
     useEffect(() => {
@@ -495,7 +498,9 @@ const ComposeEditorDom = forwardRef<ComposeEditorDomRef, ComposeEditorDomProps>(
               return true;
             });
             if (foundPos === null) return false;
-            view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, foundPos)));
+            view.dispatch(
+              view.state.tr.setSelection(NodeSelection.create(view.state.doc, foundPos)),
+            );
             view.focus();
             return true;
           },

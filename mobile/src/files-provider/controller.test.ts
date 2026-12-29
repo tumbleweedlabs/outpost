@@ -68,14 +68,34 @@ describe('FilesProviderController', () => {
 
   describe('sync change classification', () => {
     it('matches Drive items and Drive-backed Notes while ignoring non-Drive pillars and scratchpad/pins', () => {
-      expect(isFilesProviderDriveSyncChange(makeChange({ pillar: 'drive', resource_type: 'file' }))).toBe(true);
-      expect(isFilesProviderDriveSyncChange(makeChange({ pillar: 'DRIVE', resource_type: 'folder' }))).toBe(true);
-      expect(isFilesProviderDriveSyncChange(makeChange({ pillar: 'notes', resource_type: 'note' }))).toBe(true);
-      expect(isFilesProviderDriveSyncChange(makeChange({ pillar: 'notes', resource_type: 'note_metadata' }))).toBe(true);
-      expect(isFilesProviderDriveSyncChange(makeChange({ pillar: 'notes', resource_type: 'scratchpad' }))).toBe(false);
-      expect(isFilesProviderDriveSyncChange(makeChange({ pillar: 'notes', resource_type: 'note_pin' }))).toBe(false);
-      expect(isFilesProviderDriveSyncChange(makeChange({ pillar: 'mail', resource_type: 'message' }))).toBe(false);
-      expect(isFilesProviderDriveSyncChange(makeChange({ pillar: 'calendar', resource_type: 'event' }))).toBe(false);
+      expect(
+        isFilesProviderDriveSyncChange(makeChange({ pillar: 'drive', resource_type: 'file' })),
+      ).toBe(true);
+      expect(
+        isFilesProviderDriveSyncChange(makeChange({ pillar: 'DRIVE', resource_type: 'folder' })),
+      ).toBe(true);
+      expect(
+        isFilesProviderDriveSyncChange(makeChange({ pillar: 'notes', resource_type: 'note' })),
+      ).toBe(true);
+      expect(
+        isFilesProviderDriveSyncChange(
+          makeChange({ pillar: 'notes', resource_type: 'note_metadata' }),
+        ),
+      ).toBe(true);
+      expect(
+        isFilesProviderDriveSyncChange(
+          makeChange({ pillar: 'notes', resource_type: 'scratchpad' }),
+        ),
+      ).toBe(false);
+      expect(
+        isFilesProviderDriveSyncChange(makeChange({ pillar: 'notes', resource_type: 'note_pin' })),
+      ).toBe(false);
+      expect(
+        isFilesProviderDriveSyncChange(makeChange({ pillar: 'mail', resource_type: 'message' })),
+      ).toBe(false);
+      expect(
+        isFilesProviderDriveSyncChange(makeChange({ pillar: 'calendar', resource_type: 'event' })),
+      ).toBe(false);
     });
   });
 
@@ -103,18 +123,14 @@ describe('FilesProviderController', () => {
           displayName: DEFAULT_FILE_PROVIDER_DISPLAY_NAME,
         },
       ]);
-      expect(
-        await settings.getBoolean(DEVICE_SETTING_KEYS.driveInFilesApp, false),
-      ).toBe(true);
+      expect(await settings.getBoolean(DEVICE_SETTING_KEYS.driveInFilesApp, false)).toBe(true);
 
       const disableRes = await controller.setEnabled(false, settings);
       expect(disableRes).toEqual({ ok: true });
       expect(controller.isEnabled()).toBe(false);
       expect(await fileProvider.listDomains()).toEqual([]);
       expect(fileProvider.getClearStateCount()).toBeGreaterThanOrEqual(1);
-      expect(
-        await settings.getBoolean(DEVICE_SETTING_KEYS.driveInFilesApp, true),
-      ).toBe(false);
+      expect(await settings.getBoolean(DEVICE_SETTING_KEYS.driveInFilesApp, true)).toBe(false);
     });
 
     it('reconciles persisted enabled state on startup hydrateFromSettings', async () => {
@@ -185,7 +201,9 @@ describe('FilesProviderController', () => {
       const [r1, r2, r3] = await Promise.all([
         controller.notifyDriveChanges([makeChange({ seq: 10, resource_id: 'itm_1' })]),
         controller.notifyDriveChanges([makeChange({ seq: 11, resource_id: 'itm_2' })]),
-        controller.notifyDriveChanges([makeChange({ seq: 12, pillar: 'notes', resource_type: 'note' })]),
+        controller.notifyDriveChanges([
+          makeChange({ seq: 12, pillar: 'notes', resource_type: 'note' }),
+        ]),
       ]);
       expect([r1, r2, r3]).toEqual([true, true, true]);
       expect(fileProvider.getSignals()).toEqual([
@@ -257,18 +275,14 @@ describe('FilesProviderController', () => {
       expect(enableRes).toEqual({ ok: true });
       expect(controller.isEnabled()).toBe(true);
       expect(await documentsProvider.isEnabled()).toBe(true);
-      expect(
-        await settings.getBoolean(DEVICE_SETTING_KEYS.driveInFilesApp, false),
-      ).toBe(true);
+      expect(await settings.getBoolean(DEVICE_SETTING_KEYS.driveInFilesApp, false)).toBe(true);
 
       const disableRes = await controller.setEnabled(false, settings);
       expect(disableRes).toEqual({ ok: true });
       expect(controller.isEnabled()).toBe(false);
       expect(await documentsProvider.isEnabled()).toBe(false);
       expect(documentsProvider.getClearStateCount()).toBeGreaterThanOrEqual(1);
-      expect(
-        await settings.getBoolean(DEVICE_SETTING_KEYS.driveInFilesApp, true),
-      ).toBe(false);
+      expect(await settings.getBoolean(DEVICE_SETTING_KEYS.driveInFilesApp, true)).toBe(false);
     });
 
     it('reconciles persisted enabled state on startup hydrateFromSettings', async () => {
@@ -303,7 +317,9 @@ describe('FilesProviderController', () => {
         controller.notifyDriveChanges([makeChange({ seq: 1, parent_id: 'itm_dir_a' })]),
         controller.notifyDriveChanges([makeChange({ seq: 2, parent_id: 'itm_dir_a' })]),
         controller.notifyDriveChanges([makeChange({ seq: 3, parent_id: null })]),
-        controller.notifyDriveChanges([makeChange({ seq: 4, pillar: 'tasks', resource_type: 'task' })]),
+        controller.notifyDriveChanges([
+          makeChange({ seq: 4, pillar: 'tasks', resource_type: 'task' }),
+        ]),
       ]);
 
       expect(documentsProvider.getDocumentNotifications()).toEqual([
@@ -355,9 +371,9 @@ describe('FilesProviderController', () => {
       jest.spyOn(fileProvider, 'removeAllDomains').mockRejectedValueOnce(new Error('domain err'));
       const iosClearSpy = jest.spyOn(fileProvider, 'clearState');
 
-      await expect(
-        teardownNativeFilesProviders({ platform: 'ios', fileProvider }),
-      ).rejects.toThrow('domain err');
+      await expect(teardownNativeFilesProviders({ platform: 'ios', fileProvider })).rejects.toThrow(
+        'domain err',
+      );
       expect(iosClearSpy).toHaveBeenCalledTimes(1);
 
       const documentsProvider = createMemoryDocumentsProviderBridge({ initialEnabled: true });

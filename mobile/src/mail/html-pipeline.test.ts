@@ -178,7 +178,9 @@ describe('mail html-pipeline: CSP & native firewall policy', () => {
     expect(prepared.securityPolicy.allowedProxyPrefix).toBe(
       'https://mail.outpost.test:8443/api/v1/mail/remote-image?',
     );
-    expect(prepared.contentSecurityPolicy).toContain('img-src data: https://mail.outpost.test:8443;');
+    expect(prepared.contentSecurityPolicy).toContain(
+      'img-src data: https://mail.outpost.test:8443;',
+    );
     expect(prepared.contentSecurityPolicy).not.toContain("'self'");
     expect(prepared.html).toContain(
       'src="https://mail.outpost.test:8443/api/v1/mail/remote-image?u=https%3A%2F%2Fcdn.example%2Fa.png&amp;sig=abc"',
@@ -186,9 +188,7 @@ describe('mail html-pipeline: CSP & native firewall policy', () => {
     expect(prepared.html).toContain(
       '&#34;https://mail.outpost.test:8443/api/v1/mail/remote-image?u=b&amp;sig=def&#34;',
     );
-    expect(prepared.html).toContain(
-      `content="${prepared.contentSecurityPolicy}"`,
-    );
+    expect(prepared.html).toContain(`content="${prepared.contentSecurityPolicy}"`);
 
     // Path-scoped GET allowlist:
     expect(
@@ -267,7 +267,14 @@ describe('mail html-pipeline: CSP & native firewall policy', () => {
       }).allowed,
     ).toBe(true);
 
-    for (const resourceType of ['script', 'fetch', 'frame', 'font', 'media', 'stylesheet'] as const) {
+    for (const resourceType of [
+      'script',
+      'fetch',
+      'frame',
+      'font',
+      'media',
+      'stylesheet',
+    ] as const) {
       expect(
         evaluateFirewallRequest(policy, {
           url: 'https://cdn.sender.example/asset',
@@ -281,7 +288,9 @@ describe('mail html-pipeline: CSP & native firewall policy', () => {
 });
 
 // Minimal valid raster headers for magic-byte sniffing tests.
-const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+const PNG_BYTES = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+]);
 const JPEG_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
 const GIF_BYTES = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00]);
 const WEBP_BYTES = new Uint8Array([
@@ -291,15 +300,20 @@ const AVIF_BYTES = new Uint8Array([
   0x00, 0x00, 0x00, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66,
 ]);
 const BMP_BYTES = new Uint8Array([0x42, 0x4d, 0x36, 0x00, 0x00, 0x00, 0x00, 0x00]);
-const SVG_BYTES = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
-const HTML_BYTES = new TextEncoder().encode('<!DOCTYPE html><html><script>alert(1)</script></html>');
+const SVG_BYTES = new TextEncoder().encode(
+  '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+);
+const HTML_BYTES = new TextEncoder().encode(
+  '<!DOCTYPE html><html><script>alert(1)</script></html>',
+);
 
 function makeBinaryResponse(bytes: Uint8Array, contentType: string, status = 200): Response {
   return {
     ok: status >= 200 && status < 300,
     status,
     headers: new Headers({ 'Content-Type': contentType }),
-    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    arrayBuffer: async () =>
+      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
     json: async () => {
       throw new Error('not json');
     },
@@ -361,29 +375,33 @@ describe('mail html-pipeline: MIME allowlist, 48 MiB budget, and cid: substituti
       sender_always_loads: false,
     };
 
-    const fetchImpl: typeof fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      const headers = new Headers(init?.headers);
-      seenRequests.push({
-        url,
-        auth: headers.get('Authorization'),
-        protocol: headers.get('X-Outpost-Mobile-Protocol'),
-      });
-      if (url === 'https://mail.outpost.test/api/v1/mail/messages/msg_42/html') {
-        return makeJsonResponse(resource);
-      }
-      if (url === 'https://mail.outpost.test/api/v1/mail/messages/msg_42/inline?cid=logo') {
-        return makeBinaryResponse(PNG_BYTES, 'image/png');
-      }
-      if (url === 'https://mail.outpost.test/api/v1/mail/messages/msg_42/inline?cid=svg-evil') {
-        return makeBinaryResponse(SVG_BYTES, 'image/svg+xml');
-      }
-      if (url === 'https://mail.outpost.test/api/v1/mail/messages/msg_42/inline?cid=spoofed-html') {
-        // Claims image/png in header, but bytes are HTML!
-        return makeBinaryResponse(HTML_BYTES, 'image/png');
-      }
-      throw new Error(`Unexpected fetch URL: ${url}`);
-    }) as unknown as typeof fetch;
+    const fetchImpl: typeof fetch = jest.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const headers = new Headers(init?.headers);
+        seenRequests.push({
+          url,
+          auth: headers.get('Authorization'),
+          protocol: headers.get('X-Outpost-Mobile-Protocol'),
+        });
+        if (url === 'https://mail.outpost.test/api/v1/mail/messages/msg_42/html') {
+          return makeJsonResponse(resource);
+        }
+        if (url === 'https://mail.outpost.test/api/v1/mail/messages/msg_42/inline?cid=logo') {
+          return makeBinaryResponse(PNG_BYTES, 'image/png');
+        }
+        if (url === 'https://mail.outpost.test/api/v1/mail/messages/msg_42/inline?cid=svg-evil') {
+          return makeBinaryResponse(SVG_BYTES, 'image/svg+xml');
+        }
+        if (
+          url === 'https://mail.outpost.test/api/v1/mail/messages/msg_42/inline?cid=spoofed-html'
+        ) {
+          // Claims image/png in header, but bytes are HTML!
+          return makeBinaryResponse(HTML_BYTES, 'image/png');
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      },
+    ) as unknown as typeof fetch;
 
     const prepared = await fetchAndPrepareMailHtml({
       instanceUrl: 'https://mail.outpost.test',
@@ -472,7 +490,7 @@ describe('mail html-pipeline: MIME allowlist, 48 MiB budget, and cid: substituti
       id: 'msg_remote',
       html:
         '<!DOCTYPE html><html><head>' +
-        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: \'self\'; script-src \'none\'"/>' +
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: 'self'; script-src 'none'\"/>" +
         '</head><body><img src="/api/v1/mail/remote-image?u=1&amp;sig=xyz"/></body></html>',
       content_security_policy: "default-src 'none'; img-src data: 'self'; script-src 'none'",
       remote_content_blocked: false,
@@ -593,10 +611,19 @@ describe('mail html-pipeline: MIME allowlist, 48 MiB budget, and cid: substituti
       blocked_remote_count: 0,
       inline_images: [
         // Already inlined (not present in HTML anymore) -> must be skipped with 0 fetches.
-        { content_id: 'small-logo', url: '/api/v1/mail/messages/msg_mixed_cid/inline?cid=small-logo' },
+        {
+          content_id: 'small-logo',
+          url: '/api/v1/mail/messages/msg_mixed_cid/inline?cid=small-logo',
+        },
         // Larger images still served on /inline URLs -> use existing fallback & remaining budget.
-        { content_id: 'large-hero', url: '/api/v1/mail/messages/msg_mixed_cid/inline?cid=large-hero' },
-        { content_id: 'over-budget', url: '/api/v1/mail/messages/msg_mixed_cid/inline?cid=over-budget' },
+        {
+          content_id: 'large-hero',
+          url: '/api/v1/mail/messages/msg_mixed_cid/inline?cid=large-hero',
+        },
+        {
+          content_id: 'over-budget',
+          url: '/api/v1/mail/messages/msg_mixed_cid/inline?cid=over-budget',
+        },
       ],
       remote_images_loaded: false,
       remote_image_count: 0,

@@ -79,11 +79,7 @@ import {
   type DeclineChoicePayload,
   type MapsHandoffDeps,
 } from '@/calendar-primitives';
-import {
-  CapabilityGateNotice,
-  useOptionalCoreRuntime,
-  useOptionalMobileRuntime,
-} from '@/core';
+import { CapabilityGateNotice, useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
 import { useResponsiveLayout } from '@/layout';
 import {
   openComposer,
@@ -110,10 +106,7 @@ import {
 } from '@/screens/email';
 import { AddToTasksSheet, LinkedTasksSection } from '@/screens/tasks';
 import type { DurableWave2StagingStore } from '@/storage';
-import {
-  removeScopedCacheFile,
-  writeScopedCacheFile,
-} from '@/storage/scoped-cache-file';
+import { removeScopedCacheFile, writeScopedCacheFile } from '@/storage/scoped-cache-file';
 import {
   ActionSheet,
   ConfirmSheet,
@@ -127,10 +120,7 @@ import {
   useSwipeDismissSheet,
   type ActionSheetAction,
 } from '@/surfaces';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-} from '@/theme';
+import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
 import {
   resolveRecurringDeleteScopeCopy,
@@ -206,7 +196,10 @@ function trimTrailingDelimiters(raw: string): string {
       candidate = candidate.slice(0, -1);
       continue;
     }
-    if (last === ')' && (candidate.match(/\(/g)?.length ?? 0) < (candidate.match(/\)/g)?.length ?? 0)) {
+    if (
+      last === ')' &&
+      (candidate.match(/\(/g)?.length ?? 0) < (candidate.match(/\)/g)?.length ?? 0)
+    ) {
       candidate = candidate.slice(0, -1);
       continue;
     }
@@ -338,9 +331,7 @@ export interface CalendarEventDetailPaneProps {
   /** Injectable `.ics` exporter (defaults to event iCalendar / server export + `expo-sharing`). */
   readonly exportIcs?: (eventId: string, summary: string) => Promise<void> | void;
   /** Optional handler when tapping the private Linked Email chip (defaults to `openInAppLink`). */
-  readonly onOpenLinkedEmail?: (
-    linked: NonNullable<CalendarEventDocument['linked_email']>,
-  ) => void;
+  readonly onOpenLinkedEmail?: (linked: NonNullable<CalendarEventDocument['linked_email']>) => void;
   /** Optional handler when tapping `'Open Contact'` on Birthday detail (defaults to `openInAppLink`). */
   readonly onOpenContact?: (contactId: string, name?: string) => void;
   /** Invoked after duplicating an event from the `⋯` menu. */
@@ -487,9 +478,7 @@ export function CalendarEventDetailPane({
   const apiClient =
     explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined
-      ? explicitQueueEngine
-      : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
   const wave2StagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
@@ -510,8 +499,7 @@ export function CalendarEventDetailPane({
     coreRuntime?.authSession.state.status === 'app_too_old'
       ? coreRuntime.authSession.state.instanceUrl
       : null;
-  const instanceUrl =
-    explicitInstanceUrl !== undefined ? explicitInstanceUrl : sessionInstanceUrl;
+  const instanceUrl = explicitInstanceUrl !== undefined ? explicitInstanceUrl : sessionInstanceUrl;
   const openExternal = useOpenExternalLink({
     instanceUrl,
     openBrowser: openWebBrowser,
@@ -532,10 +520,10 @@ export function CalendarEventDetailPane({
     isOffline,
     enabled: Boolean(
       (apiClient || detailCacheStore) &&
-        resolvedEventId &&
-        !providedDocument &&
-        (!isOffline || Boolean(detailCacheStore)) &&
-        !isDeletedScope,
+      resolvedEventId &&
+      !providedDocument &&
+      (!isOffline || Boolean(detailCacheStore)) &&
+      !isDeletedScope,
     ),
   });
 
@@ -564,9 +552,7 @@ export function CalendarEventDetailPane({
 
   // B1/B2: Distinguish a full EventDocument (preloaded, freshly fetched, or cached in TanStack Query
   // offline) from the partial occurrence list fallback stand-in which lacks attendees/reminders/following_task_count.
-  const hasFullEventDocument = Boolean(
-    activeOverrideDoc || providedDocument || detailQuery.data,
-  );
+  const hasFullEventDocument = Boolean(activeOverrideDoc || providedDocument || detailQuery.data);
 
   const activeDoc = useMemo<CalendarEventDocument | null>(() => {
     if (activeOverrideDoc) return activeOverrideDoc;
@@ -578,11 +564,7 @@ export function CalendarEventDetailPane({
 
   const calendar = useMemo(() => {
     const calId = activeDoc?.calendar_id ?? item?.event.calendar_id;
-    return (
-      calendars.find((c) => c.id === calId) ??
-      item?.calendar ??
-      null
-    );
+    return calendars.find((c) => c.id === calId) ?? item?.calendar ?? null;
   }, [activeDoc?.calendar_id, calendars, item?.calendar, item?.event.calendar_id]);
 
   const isReadOnly = Boolean(calendar?.read_only ?? item?.readOnly ?? false);
@@ -653,7 +635,8 @@ export function CalendarEventDetailPane({
     }
     return [];
   }, [guestList]);
-  const showAttendeesSection = attendeeRows.length > 0 || (isReceived && Boolean(activeDoc?.organizer));
+  const showAttendeesSection =
+    attendeeRows.length > 0 || (isReceived && Boolean(activeDoc?.organizer));
 
   const externalGuestRecipients = useMemo(
     () => extractEmailGuestsRecipients(activeDoc, ownEmails),
@@ -711,7 +694,9 @@ export function CalendarEventDetailPane({
           ? instantToWallClock(Date.parse(rawEnd), dualTimeZone.deviceZone)
           : (activeDoc?.wall_end ?? rawEnd);
     const firstDay = item?.firstDay ?? startWall.slice(0, 10);
-    const lastDay = item?.lastDay ?? (isAllDay ? allDayExclusiveEndToInclusive(endWall.slice(0, 10)) : endWall.slice(0, 10));
+    const lastDay =
+      item?.lastDay ??
+      (isAllDay ? allDayExclusiveEndToInclusive(endWall.slice(0, 10)) : endWall.slice(0, 10));
     const sourceZone = activeDoc?.timezone ?? activeDoc?.start_zone ?? item?.sourceZone ?? null;
 
     const label = formatDualEventTime(
@@ -778,10 +763,7 @@ export function CalendarEventDetailPane({
     enabled: mapsEnabled,
     openLocation: openLocationInMaps,
     chooserElement: mapsChooser,
-  } = useMapsHandoff(
-    mapsHandoffDeps,
-    { apiClient, capabilities },
-  );
+  } = useMapsHandoff(mapsHandoffDeps, { apiClient, capabilities });
   const locationMapsQuery = useMemo(() => {
     const plainText = locationSegments
       .filter((seg) => seg.kind === 'text')
@@ -879,14 +861,14 @@ export function CalendarEventDetailPane({
     readonly status: CalendarEventResponseStatus;
   } | null>(null);
   const activeParticipation =
-    queuedRsvp && queuedRsvp.key === docScopeKey
-      ? queuedRsvp.status
-      : activeDoc?.participation;
+    queuedRsvp && queuedRsvp.key === docScopeKey ? queuedRsvp.status : activeDoc?.participation;
   const isAnsweredRsvp = isAnsweredParticipation(activeParticipation);
   const rsvpStatusLabel = formatRsvpStatusLabel(activeParticipation);
   const [editingRsvpScopeKey, setEditingRsvpScopeKey] = useState<string | null>(null);
   const isEditingRsvp = editingRsvpScopeKey === docScopeKey;
-  const [rsvpScopePending, setRsvpScopePending] = useState<CalendarEventResponseStatus | null>(null);
+  const [rsvpScopePending, setRsvpScopePending] = useState<CalendarEventResponseStatus | null>(
+    null,
+  );
   const [declinePrompt, setDeclinePrompt] = useState<null | {
     readonly source: 'delete' | 'rsvp';
     readonly scope?: CalendarEventEditScope;
@@ -912,7 +894,9 @@ export function CalendarEventDetailPane({
   const [counterEndDate, setCounterEndDate] = useState('');
   const [counterEndTime, setCounterEndTime] = useState('10:00');
   const [counterTimezone, setCounterTimezone] = useState(dualTimeZone.deviceZone);
-  const [counterAvailability, setCounterAvailability] = useState<'tentative' | 'declined'>('tentative');
+  const [counterAvailability, setCounterAvailability] = useState<'tentative' | 'declined'>(
+    'tentative',
+  );
   const [counterComment, setCounterComment] = useState('');
   const [counterPicker, setCounterPicker] = useState<
     null | 'startDate' | 'endDate' | 'startTime' | 'endTime'
@@ -1394,10 +1378,7 @@ export function CalendarEventDetailPane({
         counterStartDate.trim(),
         counterStartTime.trim().slice(0, 5),
       );
-      const endWall = combineWallDateTime(
-        counterEndDate.trim(),
-        counterEndTime.trim().slice(0, 5),
-      );
+      const endWall = combineWallDateTime(counterEndDate.trim(), counterEndTime.trim().slice(0, 5));
       const start = counterAllDay
         ? counterStartDate.trim()
         : startWall.length === 16
@@ -1629,9 +1610,14 @@ export function CalendarEventDetailPane({
         const isSeriesDelete = Boolean(isRecurring && resolvedDeleteScope === 'series');
         const notifyAttendees = !isDeclineDelete && Boolean(options.notifyAttendees);
         const deletedLinkedTasks = options.followingTasksAction === 'delete';
-        if (!suppressDeleteToast && !movedToTrash && (resolvedDeleteScope === 'occurrence' || resolvedDeleteScope === 'following')) {
+        if (
+          !suppressDeleteToast &&
+          !movedToTrash &&
+          (resolvedDeleteScope === 'occurrence' || resolvedDeleteScope === 'following')
+        ) {
           showToast({
-            message: resolvedDeleteScope === 'following' ? 'Following events deleted' : 'Event deleted',
+            message:
+              resolvedDeleteScope === 'following' ? 'Following events deleted' : 'Event deleted',
           });
         }
         if (!suppressDeleteToast && movedToTrash) {
@@ -1921,10 +1907,7 @@ export function CalendarEventDetailPane({
 
   const writableCalendars = useMemo(() => filterWritableCalendars(calendars), [calendars]);
   const moveCalendarTargets = useMemo(
-    () =>
-      activeDoc
-        ? writableCalendars.filter((cal) => cal.id !== activeDoc.calendar_id)
-        : [],
+    () => (activeDoc ? writableCalendars.filter((cal) => cal.id !== activeDoc.calendar_id) : []),
     [activeDoc, writableCalendars],
   );
   const duplicateTargetCalendar = useMemo(() => {
@@ -2166,13 +2149,9 @@ export function CalendarEventDetailPane({
       id: 'export-ics',
       label: 'Export .ics',
       detail:
-        !exportIcs && !activeDoc.icalendar?.trim() && isOffline
-          ? 'Needs connection'
-          : undefined,
+        !exportIcs && !activeDoc.icalendar?.trim() && isOffline ? 'Needs connection' : undefined,
       icon: Download,
-      disabled:
-        Boolean(busyAction) ||
-        (!exportIcs && !activeDoc.icalendar?.trim() && isOffline),
+      disabled: Boolean(busyAction) || (!exportIcs && !activeDoc.icalendar?.trim() && isOffline),
       onPress: () => void handleExportIcs(),
     });
     return actions;
@@ -2198,12 +2177,7 @@ export function CalendarEventDetailPane({
         label: cal.name,
         detail: cal.sync_connection_id ? 'Synced calendar' : undefined,
         renderIcon: () => (
-          <View
-            style={[
-              styles.colorDot,
-              { backgroundColor: safeSwatchColor(cal.color) },
-            ]}
-          />
+          <View style={[styles.colorDot, { backgroundColor: safeSwatchColor(cal.color) }]} />
         ),
         onPress: () => void handleMoveToCalendar(cal),
       })),
@@ -2359,13 +2333,23 @@ export function CalendarEventDetailPane({
             ]}
           >
             <View style={styles.metaRow}>
-              <Clock size={15} color={colors.textSecondary} strokeWidth={1.9} style={styles.metaIcon} />
+              <Clock
+                size={15}
+                color={colors.textSecondary}
+                strokeWidth={1.9}
+                style={styles.metaIcon}
+              />
               <Text style={[typography.bodyMedium, { color: colors.textPrimary, flex: 1 }]}>
                 {birthdayDateLabel} · All day
               </Text>
             </View>
             <View style={styles.metaRow}>
-              <Cake size={15} color={birthday.color || accentColor} strokeWidth={1.9} style={styles.metaIcon} />
+              <Cake
+                size={15}
+                color={birthday.color || accentColor}
+                strokeWidth={1.9}
+                style={styles.metaIcon}
+              />
               <Text style={[typography.secondary, { color: colors.textSecondary, flex: 1 }]}>
                 Birthdays · Read only
               </Text>
@@ -2680,7 +2664,12 @@ export function CalendarEventDetailPane({
           ]}
         >
           <View style={styles.metaRow}>
-            <Clock size={15} color={colors.textSecondary} strokeWidth={1.9} style={styles.metaIcon} />
+            <Clock
+              size={15}
+              color={colors.textSecondary}
+              strokeWidth={1.9}
+              style={styles.metaIcon}
+            />
             <View style={styles.metaContent}>
               <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
                 {timeInfo.dateLabel}
@@ -2722,7 +2711,12 @@ export function CalendarEventDetailPane({
 
           {recurrenceLabel ? (
             <View style={styles.metaRow}>
-              <Repeat size={15} color={colors.textSecondary} strokeWidth={1.9} style={styles.metaIcon} />
+              <Repeat
+                size={15}
+                color={colors.textSecondary}
+                strokeWidth={1.9}
+                style={styles.metaIcon}
+              />
               <Text style={[typography.secondary, { color: colors.textSecondary, flex: 1 }]}>
                 {recurrenceLabel}
               </Text>
@@ -2734,9 +2728,7 @@ export function CalendarEventDetailPane({
             <Text style={[typography.secondary, { color: colors.textPrimary, flex: 1 }]}>
               {calendarName}
             </Text>
-            {isReadOnly ? (
-              <Lock size={14} color={colors.textMuted} strokeWidth={1.85} />
-            ) : null}
+            {isReadOnly ? <Lock size={14} color={colors.textMuted} strokeWidth={1.85} /> : null}
           </View>
 
           {activeDoc.availability ? (
@@ -2749,7 +2741,7 @@ export function CalendarEventDetailPane({
         <HairlineDivider />
 
         {/* Conference, Location & Event URL links (strictly HTTPS-validated) */}
-        {(safeConferenceUrl || activeDoc.location || safeEventUrl) ? (
+        {safeConferenceUrl || activeDoc.location || safeEventUrl ? (
           <View
             testID="calendar-detail-links-section"
             style={[
@@ -2794,7 +2786,9 @@ export function CalendarEventDetailPane({
               <View style={styles.metaRow}>
                 <MapPin
                   size={15}
-                  color={mapsEnabled && locationMapsQuery ? colors.accentText : colors.textSecondary}
+                  color={
+                    mapsEnabled && locationMapsQuery ? colors.accentText : colors.textSecondary
+                  }
                   strokeWidth={1.9}
                   style={styles.metaIcon}
                 />
@@ -2867,7 +2861,12 @@ export function CalendarEventDetailPane({
                 onPress={() => void openExternal(safeEventUrl)}
                 style={styles.metaRow}
               >
-                <Link2 size={15} color={colors.accentText} strokeWidth={1.9} style={styles.metaIcon} />
+                <Link2
+                  size={15}
+                  color={colors.accentText}
+                  strokeWidth={1.9}
+                  style={styles.metaIcon}
+                />
                 <Text
                   numberOfLines={1}
                   style={[
@@ -2900,7 +2899,9 @@ export function CalendarEventDetailPane({
           >
             <View style={styles.sectionHeaderRow}>
               <Users size={15} color={colors.textSecondary} strokeWidth={1.9} />
-              <Text style={[typography.caption, styles.sectionHeading, { color: colors.textSecondary }]}>
+              <Text
+                style={[typography.caption, styles.sectionHeading, { color: colors.textSecondary }]}
+              >
                 Guests ({attendeeRows.length})
               </Text>
             </View>
@@ -3024,7 +3025,12 @@ export function CalendarEventDetailPane({
             ]}
           >
             <View style={styles.metaRow}>
-              <Bell size={15} color={colors.textSecondary} strokeWidth={1.9} style={styles.metaIcon} />
+              <Bell
+                size={15}
+                color={colors.textSecondary}
+                strokeWidth={1.9}
+                style={styles.metaIcon}
+              />
               <View style={styles.metaContent}>
                 {activeDoc.alarm_offsets.map((alarm, idx) => (
                   <Text
@@ -3056,7 +3062,12 @@ export function CalendarEventDetailPane({
             ]}
           >
             <View style={styles.metaRow}>
-              <FileText size={15} color={colors.textSecondary} strokeWidth={1.9} style={styles.metaIcon} />
+              <FileText
+                size={15}
+                color={colors.textSecondary}
+                strokeWidth={1.9}
+                style={styles.metaIcon}
+              />
               <Text style={[typography.secondary, { color: colors.textPrimary, flex: 1 }]}>
                 {activeDoc.description}
               </Text>
@@ -3093,9 +3104,7 @@ export function CalendarEventDetailPane({
               <Mail
                 size={15}
                 color={
-                  activeDoc.linked_email.status === 'deleted'
-                    ? colors.textMuted
-                    : colors.accentText
+                  activeDoc.linked_email.status === 'deleted' ? colors.textMuted : colors.accentText
                 }
                 strokeWidth={1.9}
                 style={styles.metaIcon}
@@ -3257,7 +3266,9 @@ export function CalendarEventDetailPane({
                     },
                   ]}
                 >
-                  <Text style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}>
+                  <Text
+                    style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}
+                  >
                     All events
                   </Text>
                 </Pressable>
@@ -3309,7 +3320,9 @@ export function CalendarEventDetailPane({
                   },
                 ]}
               >
-                <Text style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}>
+                <Text
+                  style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}
+                >
                   Edit RSVP
                 </Text>
               </Pressable>
@@ -3320,8 +3333,7 @@ export function CalendarEventDetailPane({
                 {RSVP_CHOICE_BUTTONS.map(({ status, label }) => {
                   const selected = activeParticipation === status;
                   const disabled =
-                    Boolean(busyAction) ||
-                    (isOffline && (isRecurring || !hasResponseIdempotency));
+                    Boolean(busyAction) || (isOffline && (isRecurring || !hasResponseIdempotency));
                   return (
                     <Pressable
                       key={status}
@@ -3397,7 +3409,9 @@ export function CalendarEventDetailPane({
                   ]}
                 >
                   <CalendarClock size={14} color={colors.textSecondary} strokeWidth={1.9} />
-                  <Text style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}>
+                  <Text
+                    style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}
+                  >
                     Propose new time
                   </Text>
                 </Pressable>
@@ -3430,9 +3444,7 @@ export function CalendarEventDetailPane({
         sheetTestID="calendar-counter-modal"
       >
         <View style={[styles.modalHeader, { borderBottomColor: colors.borderHairline }]}>
-          <Text style={[typography.heading, { color: colors.textPrimary }]}>
-            Propose new time
-          </Text>
+          <Text style={[typography.heading, { color: colors.textPrimary }]}>Propose new time</Text>
           <Pressable
             testID="calendar-counter-close"
             onPress={() => setCounterOpen(false)}

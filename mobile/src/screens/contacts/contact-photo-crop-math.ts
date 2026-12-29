@@ -113,9 +113,10 @@ export function computeBaseCoverSize(
  * Clamps pan offsets (`translateX`, `translateY`) for the current zoom scale so
  * the image always fully covers the square crop viewport with zero empty border.
  */
-export function clampCropTranslation(
-  input: CropTranslationInput,
-): { readonly translateX: number; readonly translateY: number } {
+export function clampCropTranslation(input: CropTranslationInput): {
+  readonly translateX: number;
+  readonly translateY: number;
+} {
   'worklet';
   const safeScale = clampCropScale(input.scale);
   const safeViewport =
@@ -144,9 +145,7 @@ export function clampCropTranslation(
  * the user's fingers `(focalX, focalY)` stays pinned under the fingers while
  * zooming, then clamps translation strictly inside the crop viewport bounds.
  */
-export function computePinchCropTransform(
-  input: PinchCropInput,
-): CropTransformState {
+export function computePinchCropTransform(input: PinchCropInput): CropTransformState {
   'worklet';
   const safeStartScale = clampCropScale(input.startScale);
   const safeGestureScale =
@@ -190,9 +189,7 @@ export function computePinchCropTransform(
  * - Otherwise zooms to `CONTACT_PHOTO_DOUBLE_TAP_SCALE` anchored toward the tap
  *   point and clamped inside the viewport bounds.
  */
-export function computeDoubleTapCropTransform(
-  input: DoubleTapCropInput,
-): CropTransformState {
+export function computeDoubleTapCropTransform(input: DoubleTapCropInput): CropTransformState {
   'worklet';
   const safeCurrent = clampCropScale(input.currentScale);
   if (safeCurrent > 1.05) {

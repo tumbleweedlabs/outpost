@@ -79,12 +79,7 @@ export function CompatibilityBanner({
           },
         ]}
       >
-        <AlertTriangle
-          size={17}
-          color={colors.statusWarn}
-          strokeWidth={2}
-          style={styles.icon}
-        />
+        <AlertTriangle size={17} color={colors.statusWarn} strokeWidth={2} style={styles.icon} />
         <View style={styles.copy}>
           <Text style={[typography.bodySemibold, { color: colors.textPrimary }]}>
             {resolvedNotice.title}

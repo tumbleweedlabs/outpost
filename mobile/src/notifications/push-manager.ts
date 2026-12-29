@@ -50,31 +50,18 @@ export const PENDING_TROUBLESHOOTING_HINT_DELAY_MS = 20_000;
  * `registrationState === 'pending'` (total ~30s, never re-POSTing challenges).
  */
 export const PENDING_FALLBACK_POLL_DELAYS_MS: readonly number[] = [
-  2_000,
-  3_000,
-  5_000,
-  5_000,
-  5_000,
-  10_000,
+  2_000, 3_000, 5_000, 5_000, 5_000, 10_000,
 ];
 
 /**
  * Bounded event-driven in-memory cooldown schedule for failing push registration
  * POSTs (`429`, `5xx`, `422`), capped at 5 minutes and keyed to `(tokenHash, appId)`.
  */
-export const PUSH_REGISTRATION_COOLDOWN_DELAYS_MS: readonly number[] = [
-  60_000,
-  120_000,
-  300_000,
-];
+export const PUSH_REGISTRATION_COOLDOWN_DELAYS_MS: readonly number[] = [60_000, 120_000, 300_000];
 
 export type PushOsPermissionState = 'granted' | 'undetermined' | 'denied' | 'unknown';
 
-export type PushRegistrationStatus =
-  | 'unregistered'
-  | 'pending'
-  | 'active'
-  | 'needs_reregister';
+export type PushRegistrationStatus = 'unregistered' | 'pending' | 'active' | 'needs_reregister';
 
 export type PushInstanceStatus =
   | 'unknown'
@@ -156,7 +143,8 @@ export function createDurablePushManagerPersistence(
             ? obj.lastConfirmedActiveAt
             : null;
         return {
-          deviceId: typeof obj.deviceId === 'string' && obj.deviceId.trim() ? obj.deviceId.trim() : null,
+          deviceId:
+            typeof obj.deviceId === 'string' && obj.deviceId.trim() ? obj.deviceId.trim() : null,
           relayInstanceIdHash:
             typeof obj.relayInstanceIdHash === 'string' && obj.relayInstanceIdHash.trim()
               ? obj.relayInstanceIdHash.trim()
@@ -331,7 +319,11 @@ function computeRemotePushCoverage(fields: {
   if (fields.instancePushStatus === 'unknown' && fields.lastKnownCoverage) {
     // Offline/cold-launch before first check-in settled: preserve last confirmed
     // coverage so an unreachable Instance never causes duplicate local alerts.
-    if (fields.lastKnownCoverage === 'active' && fields.deviceEnabled && fields.osNotificationsEnabled) {
+    if (
+      fields.lastKnownCoverage === 'active' &&
+      fields.deviceEnabled &&
+      fields.osNotificationsEnabled
+    ) {
       return 'active';
     }
     if (fields.lastKnownCoverage === 'inactive') {
@@ -480,15 +472,11 @@ function findCurrentMobileDevice(
     return null;
   }
   return (
-    items.find(
-      (item) => item.current && (item.kind === 'ios' || item.kind === 'android'),
-    ) ?? null
+    items.find((item) => item.current && (item.kind === 'ios' || item.kind === 'android')) ?? null
   );
 }
 
-function normalizeRegistrationState(
-  raw: string | null | undefined,
-): PushRegistrationStatus {
+function normalizeRegistrationState(raw: string | null | undefined): PushRegistrationStatus {
   if (raw === 'active' || raw === 'pending' || raw === 'needs_reregister') {
     return raw;
   }
@@ -502,7 +490,11 @@ function tokenErrorsEqual(a: PushTokenError | null, b: PushTokenError | null): b
   if (!a || !b) {
     return false;
   }
-  return a.reason === b.reason && a.permanent === b.permanent && (a.message ?? null) === (b.message ?? null);
+  return (
+    a.reason === b.reason &&
+    a.permanent === b.permanent &&
+    (a.message ?? null) === (b.message ?? null)
+  );
 }
 
 function statesEqual(a: PushManagerState, b: PushManagerState): boolean {
@@ -740,11 +732,8 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
       ...patch,
     };
     const isWaitingForPending =
-      merged.registrationState === 'pending' ||
-      merged.tokenError?.reason === 'apns_token_pending';
-    const nextPendingSinceMs = isWaitingForPending
-      ? (merged.pendingSinceMs ?? clock.now())
-      : null;
+      merged.registrationState === 'pending' || merged.tokenError?.reason === 'apns_token_pending';
+    const nextPendingSinceMs = isWaitingForPending ? (merged.pendingSinceMs ?? clock.now()) : null;
     const nextPendingManualRetry = isWaitingForPending ? merged.pendingManualRetry : false;
     const nextCoverage = computeRemotePushCoverage({
       initialized: merged.initialized,
@@ -755,10 +744,7 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
       nativePushUnavailable,
       lastKnownCoverage,
     });
-    if (
-      merged.instancePushStatus === 'enabled' &&
-      merged.registrationState === 'active'
-    ) {
+    if (merged.instancePushStatus === 'enabled' && merged.registrationState === 'active') {
       lastKnownCoverage = 'active';
     } else if (
       merged.instancePushStatus === 'disabled' ||
@@ -1330,9 +1316,7 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
         return updateState({
           initialized: true,
           busy: false,
-          ...(capabilities && !capEnabled
-            ? { instancePushStatus: 'disabled' }
-            : {}),
+          ...(capabilities && !capEnabled ? { instancePushStatus: 'disabled' } : {}),
           lastCheckInAt: clock.nowIso(),
           lastError: `Could not check push devices (${devicesRes.response.status})`,
         });
@@ -1492,9 +1476,7 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
         // and the user has never been prompted yet on this session.
         let effectiveOsPermission = osPermission;
         let effectiveOsEnabled = osNotificationsEnabled;
-        const featureMobilePushEnabled = capabilities
-          ? isMobilePushEnabled(capabilities)
-          : true;
+        const featureMobilePushEnabled = capabilities ? isMobilePushEnabled(capabilities) : true;
         if (
           effectiveOsPermission === 'undetermined' &&
           !postSignInPermissionPrompted &&
@@ -1674,10 +1656,7 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
       const timezoneChanged =
         Boolean(currentTimeZone) && (currentDevice.timezone ?? '') !== currentTimeZone;
       const shouldPatch =
-        trigger === 'foreground' ||
-        trigger === 'manual' ||
-        osStateChanged ||
-        timezoneChanged;
+        trigger === 'foreground' || trigger === 'manual' || osStateChanged || timezoneChanged;
 
       if (shouldPatch) {
         const patchOutcome = await patchActiveDeviceCheckIn({
@@ -1818,10 +1797,7 @@ export function createPushManager(options: CreatePushManagerOptions): PushManage
     if (disposed) {
       return state;
     }
-    const [checkInState] = await Promise.all([
-      scheduleCheckIn(trigger),
-      sweepDelivered(),
-    ]);
+    const [checkInState] = await Promise.all([scheduleCheckIn(trigger), sweepDelivered()]);
     return checkInState;
   }
 

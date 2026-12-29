@@ -482,10 +482,7 @@ export function createAppLockController(
     }
 
     await settingsStore?.setBoolean(DEVICE_SETTING_KEYS.appLockEnabled, true);
-    await settingsStore?.setNumber(
-      DEVICE_SETTING_KEYS.appLockTimeoutSeconds,
-      state.timeoutSeconds,
-    );
+    await settingsStore?.setNumber(DEVICE_SETTING_KEYS.appLockTimeoutSeconds, state.timeoutSeconds);
     await Promise.all([
       sharedMetadataMirror?.writeEnabled(true).catch(() => undefined),
       screenPrivacy.setEnabled(true).catch(() => undefined),

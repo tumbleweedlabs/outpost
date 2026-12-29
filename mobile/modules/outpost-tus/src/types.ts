@@ -8,13 +8,7 @@ export type TransferKind = 'upload' | 'download';
 
 export type TransferProcess = 'app' | 'share-extension' | 'file-provider';
 
-export type TransferState =
-  | 'queued'
-  | 'running'
-  | 'paused'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
+export type TransferState = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
 export type CollisionPolicy = 'keep_both' | 'replace';
 

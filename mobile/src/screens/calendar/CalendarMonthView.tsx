@@ -20,14 +20,8 @@ import {
   type CalendarWeekStart,
 } from '@/calendar-primitives';
 import { useResponsiveLayout } from '@/layout';
-import {
-  SwipeDismissSheet,
-  SwipeDismissSheetFlatList,
-  TaskCheckMotion,
-} from '@/surfaces';
-import {
-  useTheme,
-} from '@/theme';
+import { SwipeDismissSheet, SwipeDismissSheetFlatList, TaskCheckMotion } from '@/surfaces';
+import { useTheme } from '@/theme';
 
 import {
   CALENDAR_LONG_PRESS_MIN_DURATION_MS,
@@ -66,7 +60,11 @@ export interface CalendarMonthViewProps {
   readonly onSelectBirthday?: (item: ProjectedBirthdayItem) => void;
   readonly onToggleTask?: (item: ProjectedTaskItem, nextDone: boolean) => void;
   /** Called when a writable event chip is dragged day-to-day across Month cells (#1122). */
-  readonly onDropEventDay?: (item: ProjectedEventItem, targetDate: string, originDate: string) => void;
+  readonly onDropEventDay?: (
+    item: ProjectedEventItem,
+    targetDate: string,
+    originDate: string,
+  ) => void;
   /** Called when a `Tasks calendar` chip is dragged to another Month cell to Snooze (#1122). */
   readonly onDropTaskDay?: (item: ProjectedTaskItem, targetDate: string) => void;
   /** Called when a user long-presses a Month date (or press-hold-drags across dates) to create an event (#1217). */
@@ -107,7 +105,11 @@ interface DraggableMonthGridChipProps {
   readonly cellWidth: number;
   readonly cellHeight: number;
   readonly blocksExternalGesture?: MonthPanGesture | null;
-  readonly onDropEventDay?: (item: ProjectedEventItem, targetDate: string, originDate: string) => void;
+  readonly onDropEventDay?: (
+    item: ProjectedEventItem,
+    targetDate: string,
+    originDate: string,
+  ) => void;
   readonly onDropTaskDay?: (item: ProjectedTaskItem, targetDate: string) => void;
   readonly onActiveDragChange: (drag: ActiveMonthDrag | null) => void;
 }
@@ -266,7 +268,11 @@ interface DraggableMonthSpanBarProps {
   readonly onSelectEvent?: (item: ProjectedEventItem) => void;
   readonly onSelectTask?: (item: ProjectedTaskItem) => void;
   readonly onSelectBirthday?: (item: ProjectedBirthdayItem) => void;
-  readonly onDropEventDay?: (item: ProjectedEventItem, targetDate: string, originDate: string) => void;
+  readonly onDropEventDay?: (
+    item: ProjectedEventItem,
+    targetDate: string,
+    originDate: string,
+  ) => void;
   readonly onDropTaskDay?: (item: ProjectedTaskItem, targetDate: string) => void;
   readonly onActiveDragChange: (drag: ActiveMonthDrag | null) => void;
 }
@@ -392,11 +398,7 @@ const DraggableMonthSpanBar = React.memo(function DraggableMonthSpanBar({
 
   const allDayFillBg = HEX_COLOR_RE.test(chipColor) ? `${chipColor}1F` : colors.bgSubtle;
   const itemTestSegmentId =
-    item.kind === 'event'
-      ? item.event.id
-      : item.kind === 'task'
-        ? item.task.ref
-        : item.contactId;
+    item.kind === 'event' ? item.event.id : item.kind === 'task' ? item.task.ref : item.contactId;
 
   const bar = (
     <Pressable
@@ -474,7 +476,11 @@ interface MonthWeekRowProps {
   readonly onSelectEvent?: (item: ProjectedEventItem) => void;
   readonly onSelectTask?: (item: ProjectedTaskItem) => void;
   readonly onSelectBirthday?: (item: ProjectedBirthdayItem) => void;
-  readonly onDropEventDay?: (item: ProjectedEventItem, targetDate: string, originDate: string) => void;
+  readonly onDropEventDay?: (
+    item: ProjectedEventItem,
+    targetDate: string,
+    originDate: string,
+  ) => void;
   readonly onDropTaskDay?: (item: ProjectedTaskItem, targetDate: string) => void;
   readonly onLongPressCreate?: (range: MonthCreateDateRange) => void;
   readonly onActiveDragChange: (drag: ActiveMonthDrag | null) => void;
@@ -584,8 +590,8 @@ const MonthWeekRow = React.memo(function MonthWeekRow({
         const isDropTarget = activeDragTargetDate === cell.date;
         const isCreateRangeSelected = Boolean(
           activeCreateRange &&
-            cell.date >= activeCreateRange.startDate &&
-            cell.date <= activeCreateRange.endDate,
+          cell.date >= activeCreateRange.startDate &&
+          cell.date <= activeCreateRange.endDate,
         );
         const cellCreateGesture = cellCreateGestures[dayIdx] ?? null;
         const barFallbackOverflow = Math.max(0, cell.items.length - cell.visibleItems.length);
@@ -621,15 +627,9 @@ const MonthWeekRow = React.memo(function MonthWeekRow({
               },
             ]}
           >
-            <View
-              testID={`calendar-month-day-header-${cell.date}`}
-              style={styles.dayHeaderRow}
-            >
+            <View testID={`calendar-month-day-header-${cell.date}`} style={styles.dayHeaderRow}>
               <View
-                style={[
-                  styles.dayNumberBadge,
-                  cell.isToday && { backgroundColor: colors.accent },
-                ]}
+                style={[styles.dayNumberBadge, cell.isToday && { backgroundColor: colors.accent }]}
               >
                 <Text
                   numberOfLines={1}
@@ -654,15 +654,10 @@ const MonthWeekRow = React.memo(function MonthWeekRow({
 
             {useBarFallback ? (
               cell.items.length > 0 ? (
-                <View
-                  testID={`calendar-month-bars-${cell.date}`}
-                  style={styles.barsContainer}
-                >
+                <View testID={`calendar-month-bars-${cell.date}`} style={styles.barsContainer}>
                   {cell.visibleItems.map((item) => {
                     const barColor =
-                      item.kind === 'task' && item.isOverdue
-                        ? colors.statusErr
-                        : item.color;
+                      item.kind === 'task' && item.isOverdue ? colors.statusErr : item.color;
                     return (
                       <View
                         key={item.key}
@@ -670,8 +665,7 @@ const MonthWeekRow = React.memo(function MonthWeekRow({
                           styles.colorBarFallback,
                           {
                             backgroundColor: barColor,
-                            opacity:
-                              item.kind === 'task' && item.isCompletedToday ? 0.45 : 1,
+                            opacity: item.kind === 'task' && item.isCompletedToday ? 0.45 : 1,
                           },
                         ]}
                       />
@@ -695,8 +689,7 @@ const MonthWeekRow = React.memo(function MonthWeekRow({
                     testID={`calendar-month-span-spacer-${cell.date}`}
                     pointerEvents="none"
                     style={{
-                      height:
-                        cell.reservedLanes * MONTH_SPAN_LANE_STRIDE - MONTH_SPAN_LANE_GAP,
+                      height: cell.reservedLanes * MONTH_SPAN_LANE_STRIDE - MONTH_SPAN_LANE_GAP,
                     }}
                   />
                 ) : null}
@@ -819,9 +812,12 @@ function CalendarMonthViewInner({
     onDaySheetOpenChange?.(selectedDay !== null);
   }, [onDaySheetOpenChange, selectedDay]);
 
-  useEffect(() => () => {
-    onDaySheetOpenChange?.(false);
-  }, [onDaySheetOpenChange]);
+  useEffect(
+    () => () => {
+      onDaySheetOpenChange?.(false);
+    },
+    [onDaySheetOpenChange],
+  );
   const [activeDrag, setActiveDrag] = useState<ActiveMonthDrag | null>(null);
   const [activeCreateRange, setActiveCreateRange] = useState<MonthCreateDateRange | null>(null);
   const activeChipDragRef = useRef(false);
@@ -930,8 +926,7 @@ function CalendarMonthViewInner({
       const count = selectedCell?.items.length ?? 0;
       const isLast = index === count - 1;
       const timeLabel = formatDualEventTime(item, dualTimeZone, dateTimePrefs);
-      const accentColor =
-        item.kind === 'task' && item.isOverdue ? colors.statusErr : item.color;
+      const accentColor = item.kind === 'task' && item.isOverdue ? colors.statusErr : item.color;
 
       const rowSurfaceStyle = isCard
         ? {
@@ -994,9 +989,7 @@ function CalendarMonthViewInner({
                 accessibilityRole="checkbox"
                 accessibilityState={{ checked: item.isCompletedToday, disabled: !canToggle }}
                 accessibilityLabel={
-                  item.isCompletedToday
-                    ? `Mark ${item.title} not done`
-                    : `Check off ${item.title}`
+                  item.isCompletedToday ? `Mark ${item.title} not done` : `Check off ${item.title}`
                 }
               >
                 <TaskCheckMotion
@@ -1167,10 +1160,7 @@ function CalendarMonthViewInner({
   return (
     <View
       testID={testID}
-      style={[
-        styles.root,
-        { backgroundColor: isCard ? colors.bgSubtle : colors.bgCanvas },
-      ]}
+      style={[styles.root, { backgroundColor: isCard ? colors.bgSubtle : colors.bgCanvas }]}
     >
       {/* Weekday header row */}
       <View
@@ -1211,9 +1201,13 @@ function CalendarMonthViewInner({
               },
             ]}
           >
-            <Text numberOfLines={1} style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}>
+            <Text
+              numberOfLines={1}
+              style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
+            >
               {activeDrag.kind === 'task' ? 'Snooze' : 'Move'} “{activeDrag.title}” to{' '}
-              {formatWallDate(activeDrag.targetDate, dateTimePrefs, 'medium') || activeDrag.targetDate}
+              {formatWallDate(activeDrag.targetDate, dateTimePrefs, 'medium') ||
+                activeDrag.targetDate}
             </Text>
           </View>
         ) : null}
@@ -1230,7 +1224,10 @@ function CalendarMonthViewInner({
               },
             ]}
           >
-            <Text numberOfLines={1} style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}>
+            <Text
+              numberOfLines={1}
+              style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
+            >
               {activeCreateRange.isMultiDay
                 ? `New all-day event · ${formatWallDate(activeCreateRange.startDate, dateTimePrefs, 'short') || activeCreateRange.startDate} – ${formatWallDate(activeCreateRange.endDate, dateTimePrefs, 'short') || activeCreateRange.endDate} (${activeCreateRange.dayCount} days)`
                 : `New event · ${formatWallDate(activeCreateRange.startDate, dateTimePrefs, 'medium') || activeCreateRange.startDate}`}
@@ -1340,9 +1337,7 @@ function CalendarMonthViewInner({
                 data={selectedCell.items}
                 keyExtractor={(item) => item.key}
                 renderItem={renderSheetItem}
-                contentContainerStyle={
-                  isCard ? { paddingVertical: spacing.sm } : undefined
-                }
+                contentContainerStyle={isCard ? { paddingVertical: spacing.sm } : undefined}
                 style={styles.sheetList}
               />
             )}

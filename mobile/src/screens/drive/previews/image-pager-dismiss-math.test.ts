@@ -69,9 +69,9 @@ describe('image-pager-dismiss-math', () => {
     ).toBe(false);
 
     // Drag past threshold dismisses.
-    expect(
-      shouldDismissImageDrag({ translationY: threshold, velocityY: 0, viewportHeight }),
-    ).toBe(true);
+    expect(shouldDismissImageDrag({ translationY: threshold, velocityY: 0, viewportHeight })).toBe(
+      true,
+    );
 
     // Fast downward flick dismisses once past minimum flick distance.
     expect(
@@ -99,9 +99,9 @@ describe('image-pager-dismiss-math', () => {
     ).toBe(false);
 
     // Upward drag never dismisses.
-    expect(
-      shouldDismissImageDrag({ translationY: -120, velocityY: 1200, viewportHeight }),
-    ).toBe(false);
+    expect(shouldDismissImageDrag({ translationY: -120, velocityY: 1200, viewportHeight })).toBe(
+      false,
+    );
   });
 
   it('clamps close and settle velocities and computes offscreen exit target', () => {

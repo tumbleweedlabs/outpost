@@ -1,10 +1,7 @@
 import * as authStoreModule from '../../modules/outpost-auth-store/src';
 import { createMemoryTextFileStore } from '../auth/wipe';
 import type { StorageFilesystem } from '../storage/types';
-import {
-  createDurableIntakeStore,
-  type StagedIntakeFileRecord,
-} from './intake-storage';
+import { createDurableIntakeStore, type StagedIntakeFileRecord } from './intake-storage';
 
 function createMemoryFs(): StorageFilesystem & { readonly files: Map<string, string> } {
   const files = new Map<string, string>();
@@ -170,9 +167,13 @@ describe('DurableIntakeStore (#1240)', () => {
       now: () => '2026-12-22T09:05:00Z',
     });
 
-    const staged = await store.stageIncomingUri('content://com.android.providers.downloads/document/77');
+    const staged = await store.stageIncomingUri(
+      'content://com.android.providers.downloads/document/77',
+    );
 
-    expect(nativeCopy).toHaveBeenCalledWith('content://com.android.providers.downloads/document/77');
+    expect(nativeCopy).toHaveBeenCalledWith(
+      'content://com.android.providers.downloads/document/77',
+    );
     expect(staged.kind).toBe('vcf');
     expect(staged.originalName).toBe('ada.vcf');
     expect(await store.readStagedContent(staged)).toBe(vcfPayload);

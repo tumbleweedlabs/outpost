@@ -384,7 +384,11 @@ export function validateLinkInstanceOrigin(
   linkInstanceOrigin: string | null | undefined,
   signedInInstanceUrl: string | null | undefined,
 ): LinkInstanceOriginValidation {
-  if (linkInstanceOrigin === undefined || linkInstanceOrigin === null || linkInstanceOrigin === '') {
+  if (
+    linkInstanceOrigin === undefined ||
+    linkInstanceOrigin === null ||
+    linkInstanceOrigin === ''
+  ) {
     return { valid: true };
   }
   const expectedOrigin = normalizeInstanceOrigin(linkInstanceOrigin);
@@ -463,10 +467,7 @@ function extractWorkspacePathQueryParams(rawUrl: string): Map<string, string> {
   return parseQueryString(candidate.slice(queryIdx + 1));
 }
 
-function parseWorkspacePathOnly(
-  rawPath: string,
-  label?: string,
-): WorkspaceLinkTarget | null {
+function parseWorkspacePathOnly(rawPath: string, label?: string): WorkspaceLinkTarget | null {
   const trimmed = rawPath.trim();
   if (!trimmed.startsWith('/')) {
     return null;
@@ -710,16 +711,12 @@ function parseWorkspacePathOnly(
       }
       return null;
     }
-    const isFolderRoute =
-      segments.length === 3 && (second === 'folders' || second === 'folder');
+    const isFolderRoute = segments.length === 3 && (second === 'folders' || second === 'folder');
     const id =
       segments.length === 2
         ? segments[1]
         : segments.length === 3 &&
-            (second === 'files' ||
-              second === 'file' ||
-              second === 'folders' ||
-              second === 'folder')
+            (second === 'files' || second === 'file' || second === 'folders' || second === 'folder')
           ? segments[2]
           : undefined;
     if (!isValidItemId(id)) {
@@ -906,8 +903,7 @@ export function resolvePushTargetFields(
         };
       }
       case 'mail': {
-        const isThread =
-          urlTarget?.kind === 'email-thread' || rawTargetId.startsWith('thr_');
+        const isThread = urlTarget?.kind === 'email-thread' || rawTargetId.startsWith('thr_');
         const accountId =
           (urlTarget?.appId === 'email' ? urlTarget.accountId : undefined) ??
           urlParams.get('account_id') ??
@@ -977,7 +973,10 @@ export function resolvePushTargetFields(
             }),
           };
         }
-        if (urlTarget && (urlTarget.kind === 'email-thread' || urlTarget.kind === 'email-message')) {
+        if (
+          urlTarget &&
+          (urlTarget.kind === 'email-thread' || urlTarget.kind === 'email-message')
+        ) {
           return {
             ...urlTarget,
             ...(label && !urlTarget.label ? { label } : {}),
@@ -1637,7 +1636,9 @@ export interface ResolveCalendarEventOverlayParams {
   readonly isOffline?: boolean;
   readonly signal?: AbortSignal;
   /** Optional online SQLite-first callback fired immediately when a cached copy exists before server reconciliation completes. */
-  readonly onCachedHit?: (hit: Extract<CalendarEventOverlayResolution, { kind: 'cached-offline' }>) => void;
+  readonly onCachedHit?: (
+    hit: Extract<CalendarEventOverlayResolution, { kind: 'cached-offline' }>,
+  ) => void;
 }
 
 export interface ResolveTaskOverlayParams {
@@ -1819,8 +1820,7 @@ function lookupCalendarEventInQueryCache(
     const found =
       items.find(
         (ev) =>
-          ev.id === target.id &&
-          (!target.occurrence || ev.recurrence_id === target.occurrence),
+          ev.id === target.id && (!target.occurrence || ev.recurrence_id === target.occurrence),
       ) ?? items.find((ev) => ev.id === target.id);
     if (found) {
       return {
@@ -1996,7 +1996,15 @@ async function findEventInCalendarTrash(
 export async function resolveCalendarEventOverlayTarget(
   params: ResolveCalendarEventOverlayParams,
 ): Promise<CalendarEventOverlayResolution> {
-  const { target, apiClient, queryClient, cacheStore, isOffline = false, signal, onCachedHit } = params;
+  const {
+    target,
+    apiClient,
+    queryClient,
+    cacheStore,
+    isOffline = false,
+    signal,
+    onCachedHit,
+  } = params;
 
   if (isOffline || !apiClient) {
     return lookupCalendarEventOffline(target, queryClient, cacheStore);
@@ -2363,8 +2371,7 @@ async function lookupTaskOffline(
   cacheStore?: CacheStore | null,
 ): Promise<TaskOverlayResolution> {
   const cached =
-    lookupTaskInQueryCache(queryClient, target) ??
-    (await lookupTaskInCacheDb(cacheStore, target));
+    lookupTaskInQueryCache(queryClient, target) ?? (await lookupTaskInCacheDb(cacheStore, target));
   if (!cached) {
     return {
       kind: 'offline-unavailable',
@@ -2767,11 +2774,7 @@ function enrichDriveTarget(
 }
 
 function normalizeWikilinkMatchKey(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^\/+/, '')
-    .replace(/\.md$/iu, '')
-    .toLowerCase();
+  return raw.trim().replace(/^\/+/, '').replace(/\.md$/iu, '').toLowerCase();
 }
 
 interface RawCachedNoteRow {
@@ -2849,7 +2852,8 @@ async function lookupNoteOffline(
       message: OFFLINE_UNAVAILABLE_OVERLAY_MESSAGE,
     };
   }
-  const title = cached.title || cached.name.replace(/\.md$/iu, '') || target.label || cached.note_id;
+  const title =
+    cached.title || cached.name.replace(/\.md$/iu, '') || target.label || cached.note_id;
   return {
     kind: 'cached-offline',
     noteId: cached.note_id,
@@ -3024,7 +3028,11 @@ function buildFallbackDriveItemFromResolution(
   return {
     id: resolved.target_id,
     name: resolved.title || nameFromPath || fallbackName || resolved.target_id,
-    path: relPath ? (relPath.startsWith('/') ? relPath : `/${relPath}`) : `/${resolved.title || resolved.target_id}`,
+    path: relPath
+      ? relPath.startsWith('/')
+        ? relPath
+        : `/${relPath}`
+      : `/${resolved.title || resolved.target_id}`,
     kind: resolved.is_folder ? 'folder' : 'file',
     size_bytes: 0,
     starred: false,
@@ -3337,7 +3345,15 @@ export async function resolveNoteOverlayTarget(
 export async function resolveDriveOverlayTarget(
   params: ResolveDriveOverlayParams,
 ): Promise<DriveOverlayResolution> {
-  const { target, apiClient, queryClient, cacheStore, isOffline = false, signal, onCachedHit } = params;
+  const {
+    target,
+    apiClient,
+    queryClient,
+    cacheStore,
+    isOffline = false,
+    signal,
+    onCachedHit,
+  } = params;
 
   if (isOffline || !apiClient) {
     return lookupDriveItemOffline(target, queryClient, cacheStore);

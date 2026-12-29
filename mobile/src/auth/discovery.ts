@@ -351,10 +351,7 @@ type ParseMetaOutcome =
       readonly message: string;
     };
 
-function parseOutpostMeta(
-  body: Record<string, unknown>,
-  instanceUrl: string,
-): ParseMetaOutcome {
+function parseOutpostMeta(body: Record<string, unknown>, instanceUrl: string): ParseMetaOutcome {
   const instanceName = typeof body.instance_name === 'string' ? body.instance_name.trim() : '';
   const serverVersion = typeof body.server_version === 'string' ? body.server_version.trim() : '';
   const apiVersion = typeof body.api_version === 'string' ? body.api_version.trim() : '';
@@ -467,7 +464,9 @@ function parseOutpostMeta(
       oauth: {
         authorizationEndpoint: validAuth.url,
         tokenEndpoint: validToken.url,
-        revocationEndpoint: validRevoke?.ok ? validRevoke.url : `${instanceUrl}/api/v1/oauth/revoke`,
+        revocationEndpoint: validRevoke?.ok
+          ? validRevoke.url
+          : `${instanceUrl}/api/v1/oauth/revoke`,
       },
       ...(suggestedHttpsUrl ? { httpsUrl: suggestedHttpsUrl } : {}),
     },
@@ -562,8 +561,7 @@ export async function discoverInstance(
     return {
       status: 'unreachable',
       instanceUrl: normalizedUrl,
-      message:
-        'This Instance is temporarily unavailable. Wait a moment and try connecting again.',
+      message: 'This Instance is temporarily unavailable. Wait a moment and try connecting again.',
     };
   }
 

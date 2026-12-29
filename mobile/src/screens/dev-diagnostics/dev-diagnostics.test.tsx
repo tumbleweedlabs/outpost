@@ -158,9 +158,7 @@ describe('DevSyncDiagnosticsScreen', () => {
     expect(screen.getByTestId('diag-sync-reachability')).toHaveTextContent(
       /offline.*instance_unreachable/i,
     );
-    expect(screen.getByTestId('diag-sync-last-sync')).toHaveTextContent(
-      '2026-12-19T01:12:00.000Z',
-    );
+    expect(screen.getByTestId('diag-sync-last-sync')).toHaveTextContent('2026-12-19T01:12:00.000Z');
     expect(screen.getByTestId('diag-sync-last-error')).toHaveTextContent('connect ECONNREFUSED');
 
     // Queued item details

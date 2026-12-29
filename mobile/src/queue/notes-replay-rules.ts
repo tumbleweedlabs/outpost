@@ -260,9 +260,7 @@ const scratchpadMergedSaveListeners = new Set<ScratchpadMergedSaveListener>();
  * silently 3-way merged remote lines on replay so the open editor reflects the
  * merged text immediately without an extra network round-trip.
  */
-export function subscribeScratchpadMergedSave(
-  listener: ScratchpadMergedSaveListener,
-): () => void {
+export function subscribeScratchpadMergedSave(listener: ScratchpadMergedSaveListener): () => void {
   scratchpadMergedSaveListeners.add(listener);
   return () => {
     scratchpadMergedSaveListeners.delete(listener);
@@ -942,7 +940,8 @@ export function registerNoteReplayRules(
                 renamed.content !== null ||
                 lastFetchedBody !== null ||
                 (existing !== null && Boolean(usedEtag) && existing.etag === usedEtag);
-              const contentToWrite = renamed.content ?? lastFetchedBody ?? existing?.content ?? null;
+              const contentToWrite =
+                renamed.content ?? lastFetchedBody ?? existing?.content ?? null;
               if (contentToWrite !== null) {
                 await writeNoteThroughToCache(
                   cacheStore,

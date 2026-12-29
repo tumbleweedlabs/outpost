@@ -297,10 +297,7 @@ export function createExpoNotificationsAdapter(): WaitingReminderNotificationsAd
 
     async getAllScheduledNotificationsAsync(): Promise<readonly ScheduledWaitingNotification[]> {
       const Notifications = await loadModule();
-      if (
-        !Notifications ||
-        typeof Notifications.getAllScheduledNotificationsAsync !== 'function'
-      ) {
+      if (!Notifications || typeof Notifications.getAllScheduledNotificationsAsync !== 'function') {
         return [];
       }
       const scheduled = await Notifications.getAllScheduledNotificationsAsync();
@@ -364,8 +361,7 @@ export async function cancelWaitingMailReminder(
         if (!data || data.kind !== WAITING_MAIL_REMINDER_KIND) {
           continue;
         }
-        const matchesPending =
-          pendingChangeId !== null && data.pendingChangeId === pendingChangeId;
+        const matchesPending = pendingChangeId !== null && data.pendingChangeId === pendingChangeId;
         const matchesDraft = localDraftId !== null && data.localDraftId === localDraftId;
         const matchesItemKey = itemKey !== null && data.itemKey === itemKey;
         if (matchesPending || matchesDraft || matchesItemKey) {

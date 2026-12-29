@@ -1,7 +1,11 @@
 import * as Updates from 'expo-updates';
 
 import { createMemoryOutpostBuildProvenanceBridge } from '../../modules/outpost-build-provenance/src';
-import type { ForegroundAppState, ForegroundLifecycleListener, ForegroundLifecycleSource } from '../core/contracts';
+import type {
+  ForegroundAppState,
+  ForegroundLifecycleListener,
+  ForegroundLifecycleSource,
+} from '../core/contracts';
 import {
   createDogfoodOtaController,
   type DogfoodOtaUpdatesAdapter,
@@ -339,9 +343,7 @@ describe('createDogfoodOtaController', () => {
         }),
       });
       expect(controllerA.getSnapshot().liveGitSha).toBe('1234567abcdef');
-      expect(controllerA.getSnapshot().activeUpdateId).toBe(
-        'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
-      );
+      expect(controllerA.getSnapshot().activeUpdateId).toBe('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
 
       const updatesWithBadSha = createFakeUpdatesAdapter({
         isEnabled: true,
@@ -504,7 +506,11 @@ describe('createDogfoodOtaController', () => {
         id: '22222222-3333-4444-8555-666666666666',
         createdAt: '2026-12-28T00:00:00.000Z',
         runtimeVersion: 'fp-aabbccdd',
-        launchAsset: { key: 'bundle', contentType: 'application/javascript', url: 'https://updates.example/a' },
+        launchAsset: {
+          key: 'bundle',
+          contentType: 'application/javascript',
+          url: 'https://updates.example/a',
+        },
         assets: [],
         metadata: {},
         extra: {
@@ -660,10 +666,7 @@ describe('createDogfoodOtaController', () => {
         reason: Updates.UpdateCheckResultNotAvailableReason.NO_UPDATE_AVAILABLE_ON_SERVER,
       });
 
-      const [outerOutcome, reentrantOutcome] = await Promise.all([
-        outerPromise,
-        reentrantPromise!,
-      ]);
+      const [outerOutcome, reentrantOutcome] = await Promise.all([outerPromise, reentrantPromise!]);
       expect(outerOutcome).toEqual({ kind: 'up_to_date' });
       expect(reentrantOutcome).toEqual({ kind: 'up_to_date' });
       expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(1);
@@ -752,9 +755,7 @@ describe('createDogfoodOtaController', () => {
       await controller.checkForUpdate();
       expect(updates.fetchUpdateAsync).toHaveBeenCalledTimes(2);
       expect(controller.getSnapshot().status).toBe('ready');
-      expect(controller.getSnapshot().pendingUpdateId).toBe(
-        '22222222-2222-4222-8222-222222222222',
-      );
+      expect(controller.getSnapshot().pendingUpdateId).toBe('22222222-2222-4222-8222-222222222222');
       expect(controller.getSnapshot().pendingGitSha).toBe(
         '2222222abcdef2222222abcdef2222222abcdef2',
       );
@@ -768,21 +769,17 @@ describe('createDogfoodOtaController', () => {
         isEnabled: true,
         isEmbeddedLaunch: false,
         updateId: '11111111-1111-4111-8111-111111111111',
-        checkForUpdateAsync: jest.fn(
-          async (): Promise<Updates.UpdateCheckResult> => ({
-            isAvailable: false,
-            manifest: undefined,
-            isRollBackToEmbedded: true,
-            reason: undefined,
-          }),
-        ),
-        fetchUpdateAsync: jest.fn(
-          async (): Promise<Updates.UpdateFetchResult> => ({
-            isNew: false,
-            manifest: undefined,
-            isRollBackToEmbedded: true,
-          }),
-        ),
+        checkForUpdateAsync: jest.fn(async (): Promise<Updates.UpdateCheckResult> => ({
+          isAvailable: false,
+          manifest: undefined,
+          isRollBackToEmbedded: true,
+          reason: undefined,
+        })),
+        fetchUpdateAsync: jest.fn(async (): Promise<Updates.UpdateFetchResult> => ({
+          isNew: false,
+          manifest: undefined,
+          isRollBackToEmbedded: true,
+        })),
       });
 
       const controller = createDogfoodOtaController({
@@ -918,14 +915,12 @@ describe('createDogfoodOtaController', () => {
     it('handles fetchUpdateAsync failures gracefully without throwing', async () => {
       const updates = createFakeUpdatesAdapter({
         isEnabled: true,
-        checkForUpdateAsync: jest.fn(
-          async (): Promise<Updates.UpdateCheckResult> => ({
-            isAvailable: true,
-            manifest: { id: '44444444-4444-4444-8444-444444444444' } as unknown as Updates.Manifest,
-            isRollBackToEmbedded: false,
-            reason: undefined,
-          }),
-        ),
+        checkForUpdateAsync: jest.fn(async (): Promise<Updates.UpdateCheckResult> => ({
+          isAvailable: true,
+          manifest: { id: '44444444-4444-4444-8444-444444444444' } as unknown as Updates.Manifest,
+          isRollBackToEmbedded: false,
+          reason: undefined,
+        })),
         fetchUpdateAsync: jest.fn(async () => {
           throw new Error('Code signing signature verification failed');
         }),
@@ -974,13 +969,11 @@ describe('createDogfoodOtaController', () => {
             reason: undefined,
           })
           .mockRejectedValueOnce('offline'),
-        fetchUpdateAsync: jest.fn(
-          async (): Promise<Updates.UpdateFetchResult> => ({
-            isNew: true,
-            manifest: manifest1,
-            isRollBackToEmbedded: false,
-          }),
-        ),
+        fetchUpdateAsync: jest.fn(async (): Promise<Updates.UpdateFetchResult> => ({
+          isNew: true,
+          manifest: manifest1,
+          isRollBackToEmbedded: false,
+        })),
         reloadAsync: jest
           .fn()
           .mockRejectedValueOnce(new Error('Reload rejected'))

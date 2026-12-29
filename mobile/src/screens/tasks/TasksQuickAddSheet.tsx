@@ -12,15 +12,7 @@ import {
   type QuickAddParserExtension,
 } from '@outpost/tasks-quick-add';
 import { useQueryClient } from '@tanstack/react-query';
-import {
-  ArrowUpRight,
-  Calendar,
-  Hash,
-  Link2,
-  Maximize2,
-  User,
-  X,
-} from 'lucide-react-native';
+import { ArrowUpRight, Calendar, Hash, Link2, Maximize2, User, X } from 'lucide-react-native';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -51,10 +43,7 @@ import {
   useSwipeDismissSheet,
 } from '@/surfaces';
 import { useSharedTagsQuery } from '@/tags';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-} from '@/theme';
+import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
 import {
   cleanPrefilledWaitingTitle,
@@ -62,10 +51,7 @@ import {
   matchSingleTokenContact,
   sanitizeWaitingOnForApi,
 } from './cross-app-helpers';
-import {
-  executeTaskCreate,
-  type TaskMutationOutcome,
-} from './tasks-queries';
+import { executeTaskCreate, type TaskMutationOutcome } from './tasks-queries';
 import {
   formatTaskDueLabel,
   formatTaskShortDate,
@@ -257,9 +243,7 @@ function buildChipRemoveKey(chip: QuickAddParsedChip, index: number): string {
   return `link-${slug}`;
 }
 
-function dedupeTaskLinks(
-  items: readonly TaskLinkInputPayload[],
-): TaskLinkInputPayload[] {
+function dedupeTaskLinks(items: readonly TaskLinkInputPayload[]): TaskLinkInputPayload[] {
   const seen = new Set<string>();
   const out: TaskLinkInputPayload[] = [];
   for (const item of items) {
@@ -272,9 +256,7 @@ function dedupeTaskLinks(
   return out;
 }
 
-function buildParserExtensions(
-  contacts: readonly QuickAddKnownContact[],
-): QuickAddParserExtension {
+function buildParserExtensions(contacts: readonly QuickAddKnownContact[]): QuickAddParserExtension {
   return {
     knownContacts: contacts,
     parseContact: (rawToken: string) => matchSingleTokenContact(rawToken, contacts),
@@ -365,9 +347,7 @@ export const TasksQuickAddSheet = memo(function TasksQuickAddSheet({
 
   const seededDue = useMemo(() => {
     if (draftSeed) {
-      return draftSeed.dueDate
-        ? { dueDate: draftSeed.dueDate, dueTime: draftSeed.dueTime }
-        : null;
+      return draftSeed.dueDate ? { dueDate: draftSeed.dueDate, dueTime: draftSeed.dueTime } : null;
     }
     return initialDueDate ? { dueDate: initialDueDate, dueTime: initialDueTime } : null;
   }, [draftSeed, initialDueDate, initialDueTime]);
@@ -448,9 +428,7 @@ export const TasksQuickAddSheet = memo(function TasksQuickAddSheet({
       return allKnownContacts;
     }
     const waitingIds = new Set(
-      waitingOnList
-        .filter((w) => w.kind === 'contact' && w.target_id)
-        .map((w) => w.target_id!),
+      waitingOnList.filter((w) => w.kind === 'contact' && w.target_id).map((w) => w.target_id!),
     );
     const waitingLabels = new Set(
       waitingOnList
@@ -508,10 +486,7 @@ export const TasksQuickAddSheet = memo(function TasksQuickAddSheet({
           });
           const items: QuickAddContactCandidate[] = (res.data?.items ?? []).map((item) => ({
             id: item.id,
-            label:
-              item.name_highlight?.text?.trim() ||
-              item.emails?.[0] ||
-              'Unnamed contact',
+            label: item.name_highlight?.text?.trim() || item.emails?.[0] || 'Unnamed contact',
             email: item.emails?.[0] ?? null,
             photoUrl: item.photo_url ?? null,
           }));
@@ -551,10 +526,7 @@ export const TasksQuickAddSheet = memo(function TasksQuickAddSheet({
     return merged
       .filter((c) => {
         if (!q) return true;
-        return (
-          c.label.toLowerCase().includes(q) ||
-          (c.email?.toLowerCase().includes(q) ?? false)
-        );
+        return c.label.toLowerCase().includes(q) || (c.email?.toLowerCase().includes(q) ?? false);
       })
       .slice(0, 6);
   }, [activeMentionTrigger, allKnownContacts, mentionPrefix, remoteContactState]);
@@ -639,9 +611,7 @@ export const TasksQuickAddSheet = memo(function TasksQuickAddSheet({
         ? { description: extraDraftFields.description }
         : {}),
       stageId: selectedStageId,
-      ...(extraDraftFields?.priority !== undefined
-        ? { priority: extraDraftFields.priority }
-        : {}),
+      ...(extraDraftFields?.priority !== undefined ? { priority: extraDraftFields.priority } : {}),
       tags: normalizedTags,
       dueDate: effectiveDueDate,
       dueTime: effectiveDueTime,
@@ -651,9 +621,7 @@ export const TasksQuickAddSheet = memo(function TasksQuickAddSheet({
       ...(extraDraftFields?.recurrence !== undefined
         ? { recurrence: extraDraftFields.recurrence }
         : {}),
-      ...(extraDraftFields?.reminder !== undefined
-        ? { reminder: extraDraftFields.reminder }
-        : {}),
+      ...(extraDraftFields?.reminder !== undefined ? { reminder: extraDraftFields.reminder } : {}),
       contacts: parsed.contacts,
       links: parsed.links,
       resolvedLinks: collectResolvedLinksFromChips(parsed.chips, seededLinks),
@@ -679,14 +647,13 @@ export const TasksQuickAddSheet = memo(function TasksQuickAddSheet({
 
   const hasExtraDraftFields = Boolean(
     extraDraftFields?.description?.trim() ||
-      (extraDraftFields?.priority && extraDraftFields.priority !== 'none') ||
-      extraDraftFields?.startDate ||
-      extraDraftFields?.recurrence ||
-      extraDraftFields?.reminder,
+    (extraDraftFields?.priority && extraDraftFields.priority !== 'none') ||
+    extraDraftFields?.startDate ||
+    extraDraftFields?.recurrence ||
+    extraDraftFields?.reminder,
   );
   const hasSeededOnlyLinks =
-    Boolean(draftSeed?.resolvedLinks.length) &&
-    seededLinks.length > initialLinks.length;
+    Boolean(draftSeed?.resolvedLinks.length) && seededLinks.length > initialLinks.length;
   const isDirty =
     inputText !== initialText ||
     selectedStageId !== defaultStageId ||
@@ -772,20 +739,18 @@ export const TasksQuickAddSheet = memo(function TasksQuickAddSheet({
               const exactFull = items.find((c) => {
                 const name = (c.name_highlight?.text ?? '').trim().toLowerCase();
                 return (
-                  name === lower ||
-                  (c.emails ?? []).some((e) => e.trim().toLowerCase() === lower)
+                  name === lower || (c.emails ?? []).some((e) => e.trim().toLowerCase() === lower)
                 );
               });
               const firstMatches = items.filter((c) => {
-                const first = (c.name_highlight?.text ?? '')
-                  .trim()
-                  .split(/\s+/)[0]
-                  ?.toLowerCase();
+                const first = (c.name_highlight?.text ?? '').trim().split(/\s+/)[0]?.toLowerCase();
                 return first === lower;
               });
-              const chosen =
-                exactFull ?? (firstMatches.length === 1 ? firstMatches[0] : undefined);
-              if (chosen && !extraContacts.some((c) => c.id === chosen.id && c.label.toLowerCase() === lower)) {
+              const chosen = exactFull ?? (firstMatches.length === 1 ? firstMatches[0] : undefined);
+              if (
+                chosen &&
+                !extraContacts.some((c) => c.id === chosen.id && c.label.toLowerCase() === lower)
+              ) {
                 extraContacts.push({ id: chosen.id, label: q });
               }
             } catch {
@@ -889,12 +854,7 @@ export const TasksQuickAddSheet = memo(function TasksQuickAddSheet({
   const sheetContent = (
     <>
       {/* Header */}
-      <View
-        style={[
-          styles.header,
-          { borderBottomColor: colors.borderHairline },
-        ]}
-      >
+      <View style={[styles.header, { borderBottomColor: colors.borderHairline }]}>
         <Text
           accessibilityRole="header"
           style={[typography.bodySemibold, { color: colors.textPrimary, flex: 1 }]}
@@ -918,9 +878,7 @@ export const TasksQuickAddSheet = memo(function TasksQuickAddSheet({
             ]}
           >
             <Maximize2 size={15} color={colors.textSecondary} strokeWidth={2} />
-            <Text style={[typography.caption, { color: colors.textSecondary }]}>
-              More
-            </Text>
+            <Text style={[typography.caption, { color: colors.textSecondary }]}>More</Text>
           </Pressable>
         ) : null}
 
@@ -973,9 +931,7 @@ export const TasksQuickAddSheet = memo(function TasksQuickAddSheet({
             {
               color: colors.textPrimary,
               backgroundColor: colors.bgElevated,
-              borderColor: isTokenOnly
-                ? colors.statusErr
-                : colors.borderHairline,
+              borderColor: isTokenOnly ? colors.statusErr : colors.borderHairline,
               borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
             },
           ]}
@@ -1021,10 +977,7 @@ export const TasksQuickAddSheet = memo(function TasksQuickAddSheet({
                     {contact.label}
                   </Text>
                   {contact.email ? (
-                    <Text
-                      numberOfLines={1}
-                      style={[typography.micro, { color: colors.textMuted }]}
-                    >
+                    <Text numberOfLines={1} style={[typography.micro, { color: colors.textMuted }]}>
                       {contact.email}
                     </Text>
                   ) : null}
@@ -1071,371 +1024,347 @@ export const TasksQuickAddSheet = memo(function TasksQuickAddSheet({
           </View>
         ) : null}
 
-              {/* Live removable token chips + pre-attached source / Shows follow chips */}
-              {parsed.chips.length > 0 ||
-              effectiveFollow ||
-              prefilledDue ||
-              initialAttachmentLabel ? (
-                <View testID="tasks-quick-add-chips" style={styles.chipsWrap}>
-                  {initialAttachmentLabel ? (
-                    <View
-                      testID="tasks-quick-add-chip-attachment"
-                      style={[
-                        styles.chip,
-                        {
-                          borderRadius: chipRadius,
-                          borderColor: colors.borderHairline,
-                          backgroundColor: colors.bgSubtle,
-                        },
-                      ]}
-                    >
-                      <Link2 size={11} color={colors.accentText} strokeWidth={2} />
-                      <Text
-                        numberOfLines={1}
-                        style={[typography.caption, { color: colors.textSecondary }]}
-                      >
-                        {initialAttachmentLabel}
-                      </Text>
-                    </View>
-                  ) : null}
-
-                  {!parsed.dueDate && prefilledDue ? (
-                    <View
-                      testID="tasks-quick-add-chip-prefilled-due"
-                      style={[
-                        styles.chip,
-                        {
-                          borderRadius: chipRadius,
-                          borderColor: colors.selectionBorder,
-                          backgroundColor: colors.selectionBg,
-                        },
-                      ]}
-                    >
-                      <Calendar size={11} color={colors.accentText} strokeWidth={2} />
-                      <Text
-                        numberOfLines={1}
-                        style={[typography.caption, { color: colors.accentText }]}
-                      >
-                        {formatTaskDueLabel(
-                          prefilledDue.dueDate,
-                          prefilledDue.dueTime,
-                          today,
-                          dateTimePrefs,
-                        ) ?? prefilledDue.dueDate}
-                      </Text>
-                      <Pressable
-                        testID="tasks-quick-add-chip-remove-prefilled-due"
-                        onPress={() => {
-                          setPrefilledDue(null);
-                          setActiveFollow(null);
-                          setShowsPickerOpen(false);
-                        }}
-                        hitSlop={6}
-                        accessibilityRole="button"
-                        accessibilityLabel="Remove due date"
-                      >
-                        <X size={12} color={colors.textMuted} strokeWidth={2.2} />
-                      </Pressable>
-                    </View>
-                  ) : null}
-
-                  {effectiveFollow ? (
-                    <View
-                      style={[
-                        styles.chip,
-                        {
-                          borderRadius: chipRadius,
-                          borderColor: colors.selectionBorder,
-                          backgroundColor: colors.selectionBg,
-                        },
-                      ]}
-                    >
-                      <Pressable
-                        testID="tasks-quick-add-chip-shows"
-                        onPress={() => setShowsPickerOpen((prev) => !prev)}
-                        accessibilityRole="button"
-                        accessibilityLabel="Change when task appears before event"
-                        style={styles.showsChipBtn}
-                      >
-                        <Calendar size={11} color={colors.accentText} strokeWidth={2} />
-                        <Text
-                          numberOfLines={1}
-                          style={[typography.caption, { color: colors.accentText }]}
-                        >
-                          {formatShowsChipLabel(
-                            typeof effectiveFollow.show_days_before === 'number'
-                              ? effectiveFollow.show_days_before
-                              : null,
-                          )}
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        testID="tasks-quick-add-chip-remove-shows"
-                        onPress={() => {
-                          setActiveFollow(null);
-                          setShowsPickerOpen(false);
-                        }}
-                        hitSlop={6}
-                        accessibilityRole="button"
-                        accessibilityLabel="Stop following schedule"
-                      >
-                        <X size={12} color={colors.textMuted} strokeWidth={2.2} />
-                      </Pressable>
-                    </View>
-                  ) : null}
-
-                  {parsed.chips.map((chip, idx) => {
-                    const removeKey = buildChipRemoveKey(chip, idx);
-                    const chipLabel =
-                      chip.kind === 'due' && chip.dueDate
-                        ? (formatTaskDueLabel(
-                            chip.dueDate,
-                            chip.dueTime,
-                            today,
-                            dateTimePrefs,
-                          ) ?? chip.label)
-                        : chip.label;
-
-                    return (
-                      <View
-                        key={`${chip.kind}-${chip.start}-${chip.end}`}
-                        testID={
-                          chip.kind === 'due'
-                            ? 'tasks-quick-add-chip-due'
-                            : `tasks-quick-add-chip-${removeKey}`
-                        }
-                        style={[
-                          styles.chip,
-                          {
-                            borderRadius: chipRadius,
-                            borderColor:
-                              chip.kind === 'due'
-                                ? colors.selectionBorder
-                                : colors.borderHairline,
-                            backgroundColor:
-                              chip.kind === 'due'
-                                ? colors.selectionBg
-                                : colors.bgSubtle,
-                          },
-                        ]}
-                      >
-                        {chip.kind === 'tag' ? (
-                          <Hash size={11} color={colors.accentText} strokeWidth={2} />
-                        ) : chip.kind === 'contact' ? (
-                          <User size={11} color={colors.accentText} strokeWidth={2} />
-                        ) : chip.kind === 'link' ? (
-                          <Link2 size={11} color={colors.accentText} strokeWidth={2} />
-                        ) : (
-                          <Calendar size={11} color={colors.accentText} strokeWidth={2} />
-                        )}
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            typography.caption,
-                            {
-                              color:
-                                chip.kind === 'due'
-                                  ? colors.accentText
-                                  : colors.textPrimary,
-                            },
-                          ]}
-                        >
-                          {chipLabel}
-                        </Text>
-                        <Pressable
-                          testID={`tasks-quick-add-chip-remove-${removeKey}`}
-                          onPress={() => handleRemoveChip(chip)}
-                          hitSlop={6}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Remove ${chipLabel}`}
-                        >
-                          <X size={12} color={colors.textMuted} strokeWidth={2.2} />
-                        </Pressable>
-                      </View>
-                    );
-                  })}
-                </View>
-              ) : null}
-
-              {/* Inline "Shows" lead-time picker for event/birthday following */}
-              {showsPickerOpen && effectiveFollow ? (
-                <View
-                  testID="tasks-quick-add-shows-picker"
-                  style={[
-                    styles.showsPickerRow,
-                    {
-                      backgroundColor: colors.bgSubtle,
-                      borderColor: colors.borderHairline,
-                      borderRadius: effectiveSurface === 'flat' ? radii.none : radii.sm,
-                    },
-                  ]}
-                >
-                  {FOLLOW_QUICK_ADD_LEAD_OPTIONS.map((opt) => {
-                    const currentDays =
-                      typeof effectiveFollow.show_days_before === 'number'
-                        ? effectiveFollow.show_days_before
-                        : null;
-                    const selected = currentDays === opt.days;
-                    return (
-                      <Pressable
-                        key={opt.key}
-                        testID={`tasks-quick-add-shows-option-${opt.key}`}
-                        onPress={() => {
-                          const { show_days_before: _prev, ...restFollow } = effectiveFollow;
-                          setActiveFollow(
-                            opt.days === null
-                              ? restFollow
-                              : { ...restFollow, show_days_before: opt.days },
-                          );
-                          setShowsPickerOpen(false);
-                        }}
-                        accessibilityRole="button"
-                        accessibilityLabel={opt.chipLabel}
-                        accessibilityState={{ selected }}
-                        style={[
-                          styles.showsOptionPill,
-                          {
-                            borderRadius: chipRadius,
-                            borderColor: selected ? colors.selectionBorder : colors.borderHairline,
-                            backgroundColor: selected ? colors.selectionBg : colors.bgElevated,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            typography.caption,
-                            { color: selected ? colors.accentText : colors.textPrimary },
-                          ]}
-                        >
-                          {opt.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              ) : null}
-
-              {/* Token-only refusal or submit error */}
-              {isTokenOnly ? (
+        {/* Live removable token chips + pre-attached source / Shows follow chips */}
+        {parsed.chips.length > 0 || effectiveFollow || prefilledDue || initialAttachmentLabel ? (
+          <View testID="tasks-quick-add-chips" style={styles.chipsWrap}>
+            {initialAttachmentLabel ? (
+              <View
+                testID="tasks-quick-add-chip-attachment"
+                style={[
+                  styles.chip,
+                  {
+                    borderRadius: chipRadius,
+                    borderColor: colors.borderHairline,
+                    backgroundColor: colors.bgSubtle,
+                  },
+                ]}
+              >
+                <Link2 size={11} color={colors.accentText} strokeWidth={2} />
                 <Text
-                  testID="tasks-quick-add-token-only-error"
-                  accessibilityRole="alert"
-                  style={[typography.caption, { color: colors.statusErr }]}
-                >
-                  Add a task title alongside your tags, people, or due date.
-                </Text>
-              ) : errorMessage ? (
-                <Text
-                  testID="tasks-quick-add-error"
-                  accessibilityRole="alert"
-                  style={[typography.caption, { color: colors.statusErr }]}
-                >
-                  {errorMessage}
-                </Text>
-              ) : isOffline ? (
-                <Text
-                  testID="tasks-quick-add-offline-note"
+                  numberOfLines={1}
                   style={[typography.caption, { color: colors.textSecondary }]}
                 >
-                  Offline — this task will save locally and sync when reconnected.
+                  {initialAttachmentLabel}
                 </Text>
-              ) : null}
+              </View>
+            ) : null}
 
-              {/* Stage selector row ("Stage", never "Column") */}
-              {stages.length > 0 ? (
-                <View style={styles.stageRow}>
-                  <Text style={[typography.micro, { color: colors.textMuted }]}>
-                    Stage
-                  </Text>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.stagePills}
-                  >
-                    {stages.map((stage) => {
-                      const active = stage.id === selectedStageId;
-                      return (
-                        <Pressable
-                          key={stage.id}
-                          testID={`tasks-quick-add-stage-${stage.id}`}
-                          onPress={() => setSelectedStageId(stage.id)}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Stage ${stage.name}`}
-                          accessibilityState={{ selected: active }}
-                          style={[
-                            styles.stagePill,
-                            {
-                              borderRadius: chipRadius,
-                              borderColor: active
-                                ? colors.selectionBorder
-                                : colors.borderHairline,
-                              backgroundColor: active
-                                ? colors.selectionBg
-                                : colors.bgSubtle,
-                            },
-                          ]}
-                        >
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              typography.caption,
-                              {
-                                color: active ? colors.accentText : colors.textSecondary,
-                              },
-                            ]}
-                          >
-                            {stage.name}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </ScrollView>
-                </View>
-              ) : null}
-
-              {/* Footer submit button */}
-              <View style={styles.footerRow}>
+            {!parsed.dueDate && prefilledDue ? (
+              <View
+                testID="tasks-quick-add-chip-prefilled-due"
+                style={[
+                  styles.chip,
+                  {
+                    borderRadius: chipRadius,
+                    borderColor: colors.selectionBorder,
+                    backgroundColor: colors.selectionBg,
+                  },
+                ]}
+              >
+                <Calendar size={11} color={colors.accentText} strokeWidth={2} />
+                <Text numberOfLines={1} style={[typography.caption, { color: colors.accentText }]}>
+                  {formatTaskDueLabel(
+                    prefilledDue.dueDate,
+                    prefilledDue.dueTime,
+                    today,
+                    dateTimePrefs,
+                  ) ?? prefilledDue.dueDate}
+                </Text>
                 <Pressable
-                  testID="tasks-quick-add-submit"
-                  disabled={!canSubmit}
-                  onPress={() => void handleSubmit()}
+                  testID="tasks-quick-add-chip-remove-prefilled-due"
+                  onPress={() => {
+                    setPrefilledDue(null);
+                    setActiveFollow(null);
+                    setShowsPickerOpen(false);
+                  }}
+                  hitSlop={6}
                   accessibilityRole="button"
-                  accessibilityLabel="Add task"
-                  accessibilityState={{ disabled: !canSubmit }}
-                  style={({ pressed }) => [
-                    styles.submitBtn,
+                  accessibilityLabel="Remove due date"
+                >
+                  <X size={12} color={colors.textMuted} strokeWidth={2.2} />
+                </Pressable>
+              </View>
+            ) : null}
+
+            {effectiveFollow ? (
+              <View
+                style={[
+                  styles.chip,
+                  {
+                    borderRadius: chipRadius,
+                    borderColor: colors.selectionBorder,
+                    backgroundColor: colors.selectionBg,
+                  },
+                ]}
+              >
+                <Pressable
+                  testID="tasks-quick-add-chip-shows"
+                  onPress={() => setShowsPickerOpen((prev) => !prev)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Change when task appears before event"
+                  style={styles.showsChipBtn}
+                >
+                  <Calendar size={11} color={colors.accentText} strokeWidth={2} />
+                  <Text
+                    numberOfLines={1}
+                    style={[typography.caption, { color: colors.accentText }]}
+                  >
+                    {formatShowsChipLabel(
+                      typeof effectiveFollow.show_days_before === 'number'
+                        ? effectiveFollow.show_days_before
+                        : null,
+                    )}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  testID="tasks-quick-add-chip-remove-shows"
+                  onPress={() => {
+                    setActiveFollow(null);
+                    setShowsPickerOpen(false);
+                  }}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel="Stop following schedule"
+                >
+                  <X size={12} color={colors.textMuted} strokeWidth={2.2} />
+                </Pressable>
+              </View>
+            ) : null}
+
+            {parsed.chips.map((chip, idx) => {
+              const removeKey = buildChipRemoveKey(chip, idx);
+              const chipLabel =
+                chip.kind === 'due' && chip.dueDate
+                  ? (formatTaskDueLabel(chip.dueDate, chip.dueTime, today, dateTimePrefs) ??
+                    chip.label)
+                  : chip.label;
+
+              return (
+                <View
+                  key={`${chip.kind}-${chip.start}-${chip.end}`}
+                  testID={
+                    chip.kind === 'due'
+                      ? 'tasks-quick-add-chip-due'
+                      : `tasks-quick-add-chip-${removeKey}`
+                  }
+                  style={[
+                    styles.chip,
                     {
-                      borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
-                      backgroundColor: !canSubmit
-                        ? colors.bgHover
-                        : pressed
-                          ? colors.accent
-                          : colors.accent,
-                      opacity: !canSubmit ? 0.5 : 1,
+                      borderRadius: chipRadius,
+                      borderColor:
+                        chip.kind === 'due' ? colors.selectionBorder : colors.borderHairline,
+                      backgroundColor: chip.kind === 'due' ? colors.selectionBg : colors.bgSubtle,
                     },
                   ]}
                 >
-                  {submitting ? (
-                    <ActivityIndicator size="small" color={colors.accentFg} />
+                  {chip.kind === 'tag' ? (
+                    <Hash size={11} color={colors.accentText} strokeWidth={2} />
+                  ) : chip.kind === 'contact' ? (
+                    <User size={11} color={colors.accentText} strokeWidth={2} />
+                  ) : chip.kind === 'link' ? (
+                    <Link2 size={11} color={colors.accentText} strokeWidth={2} />
                   ) : (
-                    <>
-                      <Text
-                        style={[
-                          typography.bodySemibold,
-                          { color: !canSubmit ? colors.textMuted : colors.accentFg },
-                        ]}
-                      >
-                        Add task
-                      </Text>
-                      <ArrowUpRight
-                        size={15}
-                        color={!canSubmit ? colors.textMuted : colors.accentFg}
-                        strokeWidth={2.2}
-                      />
-                    </>
+                    <Calendar size={11} color={colors.accentText} strokeWidth={2} />
                   )}
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      typography.caption,
+                      {
+                        color: chip.kind === 'due' ? colors.accentText : colors.textPrimary,
+                      },
+                    ]}
+                  >
+                    {chipLabel}
+                  </Text>
+                  <Pressable
+                    testID={`tasks-quick-add-chip-remove-${removeKey}`}
+                    onPress={() => handleRemoveChip(chip)}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${chipLabel}`}
+                  >
+                    <X size={12} color={colors.textMuted} strokeWidth={2.2} />
+                  </Pressable>
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+
+        {/* Inline "Shows" lead-time picker for event/birthday following */}
+        {showsPickerOpen && effectiveFollow ? (
+          <View
+            testID="tasks-quick-add-shows-picker"
+            style={[
+              styles.showsPickerRow,
+              {
+                backgroundColor: colors.bgSubtle,
+                borderColor: colors.borderHairline,
+                borderRadius: effectiveSurface === 'flat' ? radii.none : radii.sm,
+              },
+            ]}
+          >
+            {FOLLOW_QUICK_ADD_LEAD_OPTIONS.map((opt) => {
+              const currentDays =
+                typeof effectiveFollow.show_days_before === 'number'
+                  ? effectiveFollow.show_days_before
+                  : null;
+              const selected = currentDays === opt.days;
+              return (
+                <Pressable
+                  key={opt.key}
+                  testID={`tasks-quick-add-shows-option-${opt.key}`}
+                  onPress={() => {
+                    const { show_days_before: _prev, ...restFollow } = effectiveFollow;
+                    setActiveFollow(
+                      opt.days === null
+                        ? restFollow
+                        : { ...restFollow, show_days_before: opt.days },
+                    );
+                    setShowsPickerOpen(false);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={opt.chipLabel}
+                  accessibilityState={{ selected }}
+                  style={[
+                    styles.showsOptionPill,
+                    {
+                      borderRadius: chipRadius,
+                      borderColor: selected ? colors.selectionBorder : colors.borderHairline,
+                      backgroundColor: selected ? colors.selectionBg : colors.bgElevated,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      typography.caption,
+                      { color: selected ? colors.accentText : colors.textPrimary },
+                    ]}
+                  >
+                    {opt.label}
+                  </Text>
                 </Pressable>
-              </View>
+              );
+            })}
+          </View>
+        ) : null}
+
+        {/* Token-only refusal or submit error */}
+        {isTokenOnly ? (
+          <Text
+            testID="tasks-quick-add-token-only-error"
+            accessibilityRole="alert"
+            style={[typography.caption, { color: colors.statusErr }]}
+          >
+            Add a task title alongside your tags, people, or due date.
+          </Text>
+        ) : errorMessage ? (
+          <Text
+            testID="tasks-quick-add-error"
+            accessibilityRole="alert"
+            style={[typography.caption, { color: colors.statusErr }]}
+          >
+            {errorMessage}
+          </Text>
+        ) : isOffline ? (
+          <Text
+            testID="tasks-quick-add-offline-note"
+            style={[typography.caption, { color: colors.textSecondary }]}
+          >
+            Offline — this task will save locally and sync when reconnected.
+          </Text>
+        ) : null}
+
+        {/* Stage selector row ("Stage", never "Column") */}
+        {stages.length > 0 ? (
+          <View style={styles.stageRow}>
+            <Text style={[typography.micro, { color: colors.textMuted }]}>Stage</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.stagePills}
+            >
+              {stages.map((stage) => {
+                const active = stage.id === selectedStageId;
+                return (
+                  <Pressable
+                    key={stage.id}
+                    testID={`tasks-quick-add-stage-${stage.id}`}
+                    onPress={() => setSelectedStageId(stage.id)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Stage ${stage.name}`}
+                    accessibilityState={{ selected: active }}
+                    style={[
+                      styles.stagePill,
+                      {
+                        borderRadius: chipRadius,
+                        borderColor: active ? colors.selectionBorder : colors.borderHairline,
+                        backgroundColor: active ? colors.selectionBg : colors.bgSubtle,
+                      },
+                    ]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        typography.caption,
+                        {
+                          color: active ? colors.accentText : colors.textSecondary,
+                        },
+                      ]}
+                    >
+                      {stage.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        ) : null}
+
+        {/* Footer submit button */}
+        <View style={styles.footerRow}>
+          <Pressable
+            testID="tasks-quick-add-submit"
+            disabled={!canSubmit}
+            onPress={() => void handleSubmit()}
+            accessibilityRole="button"
+            accessibilityLabel="Add task"
+            accessibilityState={{ disabled: !canSubmit }}
+            style={({ pressed }) => [
+              styles.submitBtn,
+              {
+                borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
+                backgroundColor: !canSubmit
+                  ? colors.bgHover
+                  : pressed
+                    ? colors.accent
+                    : colors.accent,
+                opacity: !canSubmit ? 0.5 : 1,
+              },
+            ]}
+          >
+            {submitting ? (
+              <ActivityIndicator size="small" color={colors.accentFg} />
+            ) : (
+              <>
+                <Text
+                  style={[
+                    typography.bodySemibold,
+                    { color: !canSubmit ? colors.textMuted : colors.accentFg },
+                  ]}
+                >
+                  Add task
+                </Text>
+                <ArrowUpRight
+                  size={15}
+                  color={!canSubmit ? colors.textMuted : colors.accentFg}
+                  strokeWidth={2.2}
+                />
+              </>
+            )}
+          </Pressable>
+        </View>
       </SwipeDismissSheetScrollView>
     </>
   );

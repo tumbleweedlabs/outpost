@@ -68,10 +68,12 @@ describe('Auth screens (Flat Architectural)', () => {
     const discoverMock = jest.fn();
     await renderWithTheme(
       <SignInFlowScreen
-        discoverImpl={discoverMock as unknown as (
-          raw: string,
-          opts?: DiscoverInstanceOptions,
-        ) => Promise<InstanceDiscoveryResult>}
+        discoverImpl={
+          discoverMock as unknown as (
+            raw: string,
+            opts?: DiscoverInstanceOptions,
+          ) => Promise<InstanceDiscoveryResult>
+        }
       />,
     );
 
@@ -83,7 +85,9 @@ describe('Auth screens (Flat Architectural)', () => {
       expect(screen.getByTestId('auth-discovery-error')).toBeTruthy();
     });
     expect(screen.getByTestId('auth-discovery-error-title').props.children).toMatch(/HTTPS/i);
-    expect(screen.getByTestId('auth-discovery-error-message').props.children).toMatch(/https:\/\//i);
+    expect(screen.getByTestId('auth-discovery-error-message').props.children).toMatch(
+      /https:\/\//i,
+    );
     expect(discoverMock).not.toHaveBeenCalled();
   });
 
@@ -306,20 +310,18 @@ describe('Auth screens (Flat Architectural)', () => {
       },
     });
 
-    const browserOAuthImpl = jest
-      .fn<Promise<BrowserOAuthResult>, [unknown]>()
-      .mockResolvedValue({
-        status: 'signed_in',
-        record: {
-          instanceUrl: 'https://outpost.example.com',
-          clientId: 'outpost-mobile',
-          familyId: 'oaf_01UI',
-          refreshToken: 'rt_ui',
-          accessToken: 'at_ui',
-          accessExpiresAt: new Date(BASE_TIME_MS + 900 * 1000).toISOString(),
-          pendingAttemptId: null,
-        },
-      });
+    const browserOAuthImpl = jest.fn<Promise<BrowserOAuthResult>, [unknown]>().mockResolvedValue({
+      status: 'signed_in',
+      record: {
+        instanceUrl: 'https://outpost.example.com',
+        clientId: 'outpost-mobile',
+        familyId: 'oaf_01UI',
+        refreshToken: 'rt_ui',
+        accessToken: 'at_ui',
+        accessExpiresAt: new Date(BASE_TIME_MS + 900 * 1000).toISOString(),
+        pendingAttemptId: null,
+      },
+    });
 
     await renderWithTheme(
       <SignInFlowScreen
@@ -336,7 +338,9 @@ describe('Auth screens (Flat Architectural)', () => {
     await waitFor(() => {
       expect(screen.getByTestId('auth-method-choice-screen')).toBeTruthy();
     });
-    expect(screen.getByTestId('auth-discovered-instance-name').props.children).toBe('Studio Outpost');
+    expect(screen.getByTestId('auth-discovered-instance-name').props.children).toBe(
+      'Studio Outpost',
+    );
     expect(screen.getByTestId('auth-discovered-instance-url').props.children).toBe(
       'https://outpost.example.com',
     );

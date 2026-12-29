@@ -27,11 +27,7 @@ import {
   projectToViewerWallClock,
   type CalendarDateTimePreferences,
 } from '@/calendar-primitives';
-import {
-  ConfirmSheet,
-  SwipeDismissSheet,
-  SwipeDismissSheetScrollView,
-} from '@/surfaces';
+import { ConfirmSheet, SwipeDismissSheet, SwipeDismissSheetScrollView } from '@/surfaces';
 import { useTheme } from '@/theme';
 
 import {
@@ -105,10 +101,7 @@ export function CalendarSyncConflictBanner({
         >
           {banner.headline}
         </Text>
-        <Text
-          numberOfLines={2}
-          style={[typography.caption, { color: colors.textSecondary }]}
-        >
+        <Text numberOfLines={2} style={[typography.caption, { color: colors.textSecondary }]}>
           {banner.detail}
         </Text>
       </View>
@@ -127,7 +120,9 @@ export function CalendarSyncConflictBanner({
             },
           ]}
         >
-          <Text style={[typography.caption, styles.syncBannerBtnLabel, { color: colors.textPrimary }]}>
+          <Text
+            style={[typography.caption, styles.syncBannerBtnLabel, { color: colors.textPrimary }]}
+          >
             Open web Settings
           </Text>
           <ExternalLink size={12} color={colors.textPrimary} strokeWidth={2} />
@@ -262,8 +257,9 @@ export function CalendarTrashView({
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
   const [previewCalendar, setPreviewCalendar] =
     useState<CalendarCollectionTrashSummaryResource | null>(null);
-  const [previewDetail, setPreviewDetail] =
-    useState<CalendarCollectionTrashDetailResource | null>(null);
+  const [previewDetail, setPreviewDetail] = useState<CalendarCollectionTrashDetailResource | null>(
+    null,
+  );
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const previewReqSeqRef = useRef(0);
@@ -496,10 +492,7 @@ export function CalendarTrashView({
         : '';
 
       return (
-        <View
-          testID={`calendar-trash-row-${item.id}`}
-          style={[styles.row, rowContainerStyle]}
-        >
+        <View testID={`calendar-trash-row-${item.id}`} style={[styles.row, rowContainerStyle]}>
           <View style={styles.rowMain}>
             <View style={styles.rowTitleLine}>
               <View style={[styles.swatch, { backgroundColor: swatch }]} />
@@ -521,9 +514,7 @@ export function CalendarTrashView({
                   ]}
                 >
                   <Repeat size={11} color={colors.textSecondary} strokeWidth={2} />
-                  <Text style={[styles.badgeText, { color: colors.textSecondary }]}>
-                    Recurring
-                  </Text>
+                  <Text style={[styles.badgeText, { color: colors.textSecondary }]}>Recurring</Text>
                 </View>
               ) : null}
               {item.trash_kind === 'occurrence' || item.trash_kind === 'following' ? (
@@ -683,10 +674,7 @@ export function CalendarTrashView({
   return (
     <View
       testID={testID}
-      style={[
-        styles.root,
-        { backgroundColor: isCardSurface ? colors.bgSubtle : colors.bgCanvas },
-      ]}
+      style={[styles.root, { backgroundColor: isCardSurface ? colors.bgSubtle : colors.bgCanvas }]}
     >
       {/* Header bar with Back to Calendar + Empty Trash */}
       <View
@@ -907,7 +895,9 @@ export function CalendarTrashView({
                     },
                   ]}
                 >
-                  <Text style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}>
+                  <Text
+                    style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}
+                  >
                     Load more
                   </Text>
                 </Pressable>
@@ -981,7 +971,10 @@ export function CalendarTrashView({
                         ]}
                       >
                         <Text
-                          style={[typography.secondary, { color: colors.textPrimary, fontWeight: '500' }]}
+                          style={[
+                            typography.secondary,
+                            { color: colors.textPrimary, fontWeight: '500' },
+                          ]}
                         >
                           {evTitle}
                         </Text>

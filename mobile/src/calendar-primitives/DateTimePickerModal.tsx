@@ -1,12 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import { Check, ChevronLeft, ChevronRight } from 'lucide-react-native';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { SwipeDismissSheet, SwipeDismissSheetScrollView } from '../surfaces/SwipeDismissSheet';
 import { useTheme } from '../theme';
@@ -119,7 +114,10 @@ export function CalendarDatePickerModal({
       testID={testID}
     >
       <View style={[styles.header, { borderBottomColor: colors.borderHairline }]}>
-        <Text accessibilityRole="header" style={[typography.heading, { color: colors.textPrimary }]}>
+        <Text
+          accessibilityRole="header"
+          style={[typography.heading, { color: colors.textPrimary }]}
+        >
           {title}
         </Text>
         <View style={styles.headerRight}>
@@ -313,7 +311,10 @@ export function CalendarTimePickerModal({
       testID={testID}
     >
       <View style={[styles.header, { borderBottomColor: colors.borderHairline }]}>
-        <Text accessibilityRole="header" style={[typography.heading, { color: colors.textPrimary }]}>
+        <Text
+          accessibilityRole="header"
+          style={[typography.heading, { color: colors.textPrimary }]}
+        >
           {title}
         </Text>
       </View>

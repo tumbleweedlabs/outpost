@@ -74,10 +74,7 @@ export {
   MarkdownFormattingBar,
   type MarkdownFormattingBarProps,
 } from './MarkdownFormattingBar';
-export {
-  NativeMarkdownView,
-  type NativeMarkdownViewProps,
-} from './NativeMarkdownView';
+export { NativeMarkdownView, type NativeMarkdownViewProps } from './NativeMarkdownView';
 export {
   createMemoryPositionStore,
   sharedMarkdownPositionStore,

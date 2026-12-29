@@ -47,10 +47,7 @@ function encodeBase64Url(input: string): string {
   for (const byte of bytes) {
     binary += String.fromCharCode(byte);
   }
-  const base64 =
-    typeof btoa === 'function'
-      ? btoa(binary)
-      : Buffer.from(bytes).toString('base64');
+  const base64 = typeof btoa === 'function' ? btoa(binary) : Buffer.from(bytes).toString('base64');
   return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
@@ -117,7 +114,9 @@ export function createMemoryOutpostPushBridge(
       return tokenInfo ? { ...tokenInfo } : null;
     },
 
-    async getPushTokenStatus(reqOptions?: { readonly refresh?: boolean }): Promise<PushTokenStatus> {
+    async getPushTokenStatus(reqOptions?: {
+      readonly refresh?: boolean;
+    }): Promise<PushTokenStatus> {
       if (!available) {
         return {
           status: 'unavailable',

@@ -144,11 +144,7 @@ export function normalizeHttpRequestPriority(
   fallback: HttpRequestPriority = 'foreground',
 ): HttpRequestPriority {
   const normalized = raw?.trim().toLowerCase();
-  if (
-    normalized === 'critical' ||
-    normalized === 'foreground' ||
-    normalized === 'background'
-  ) {
+  if (normalized === 'critical' || normalized === 'foreground' || normalized === 'background') {
     return normalized;
   }
   return fallback;
@@ -177,9 +173,7 @@ interface HostBucket {
  * catch-up requests always run ahead of `background` startup hydration traffic
  * and stay strictly within Android OkHttp's per-host dispatcher budget.
  */
-export function createHostHttpScheduler(
-  options: HostHttpSchedulerOptions = {},
-): HostHttpScheduler {
+export function createHostHttpScheduler(options: HostHttpSchedulerOptions = {}): HostHttpScheduler {
   const maxConcurrentPerHost = Math.max(
     1,
     Math.floor(options.maxConcurrentPerHost ?? DEFAULT_MAX_CONCURRENT_REQUESTS_PER_HOST),
@@ -509,7 +503,11 @@ function wrapReadableBodyForLease(
       }
       if (prop === 'getReader') {
         return (...args: unknown[]) => {
-          const reader = Reflect.apply(target.getReader, target, args) as ReadableStreamDefaultReader<Uint8Array>;
+          const reader = Reflect.apply(
+            target.getReader,
+            target,
+            args,
+          ) as ReadableStreamDefaultReader<Uint8Array>;
           return new Proxy(reader, {
             get(readerTarget, readerProp) {
               if (readerProp === 'read') {
@@ -528,8 +526,9 @@ function wrapReadableBodyForLease(
                   );
               }
               if (readerProp === 'cancel') {
-                return (...cancelArgs: Parameters<ReadableStreamDefaultReader<Uint8Array>['cancel']>) =>
-                  readerTarget.cancel(...cancelArgs).finally(releaseOnce);
+                return (
+                  ...cancelArgs: Parameters<ReadableStreamDefaultReader<Uint8Array>['cancel']>
+                ) => readerTarget.cancel(...cancelArgs).finally(releaseOnce);
               }
               const value = Reflect.get(readerTarget, readerProp, readerTarget);
               return typeof value === 'function' ? value.bind(readerTarget) : value;
@@ -655,12 +654,7 @@ export function attachResponseSlotLease(
 export function createPrioritizedHostFetch(
   options: CreatePrioritizedHostFetchOptions,
 ): typeof fetch {
-  const {
-    scheduler,
-    baseFetch,
-    defaultPriority = 'foreground',
-    unreadBodyReleaseMs,
-  } = options;
+  const { scheduler, baseFetch, defaultPriority = 'foreground', unreadBodyReleaseMs } = options;
 
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const prepared = extractAndStripPriorityHeader(input, init, defaultPriority);
@@ -700,10 +694,7 @@ export function normalizeInstanceUrl(raw: string): string {
  * request rather than a network connectivity failure.
  */
 export function isAbortError(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    (error.name === 'AbortError' || /abort/i.test(error.message))
-  );
+  return error instanceof Error && (error.name === 'AbortError' || /abort/i.test(error.message));
 }
 
 /**

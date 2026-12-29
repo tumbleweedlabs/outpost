@@ -3,10 +3,7 @@ import { memo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { SwipeDismissSheet } from '@/surfaces';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-} from '@/theme';
+import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
 import {
   TASK_LIST_GROUP_BY_OPTIONS,
@@ -65,10 +62,8 @@ export const TasksToolbar = memo(function TasksToolbar({
     return null;
   }
 
-  const groupLabel =
-    TASK_LIST_GROUP_BY_OPTIONS.find((o) => o.id === groupBy)?.label ?? 'Stage';
-  const sortLabel =
-    TASK_LIST_SORT_BY_OPTIONS.find((o) => o.id === sortBy)?.label ?? 'Manual';
+  const groupLabel = TASK_LIST_GROUP_BY_OPTIONS.find((o) => o.id === groupBy)?.label ?? 'Stage';
+  const sortLabel = TASK_LIST_SORT_BY_OPTIONS.find((o) => o.id === sortBy)?.label ?? 'Manual';
 
   const chipRadius = effectiveSurface === 'flat' ? radii.xs : radii.pill;
 
@@ -106,18 +101,16 @@ export const TasksToolbar = memo(function TasksToolbar({
                   {
                     borderRadius: chipRadius,
                     borderColor:
-                      effectiveSurface === 'flat'
-                        ? colors.borderStrong
-                        : colors.borderHairline,
+                      effectiveSurface === 'flat' ? colors.borderStrong : colors.borderHairline,
                     backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
                   },
                 ]}
               >
                 <Layers size={13} color={colors.textSecondary} strokeWidth={1.9} />
-                <Text style={[typography.caption, { color: colors.textMuted }]}>
-                  Group:
-                </Text>
-                <Text style={[typography.caption, styles.controlValue, { color: colors.textPrimary }]}>
+                <Text style={[typography.caption, { color: colors.textMuted }]}>Group:</Text>
+                <Text
+                  style={[typography.caption, styles.controlValue, { color: colors.textPrimary }]}
+                >
                   {groupLabel}
                 </Text>
                 <ChevronDown size={13} color={colors.textMuted} strokeWidth={2} />
@@ -133,18 +126,16 @@ export const TasksToolbar = memo(function TasksToolbar({
                   {
                     borderRadius: chipRadius,
                     borderColor:
-                      effectiveSurface === 'flat'
-                        ? colors.borderStrong
-                        : colors.borderHairline,
+                      effectiveSurface === 'flat' ? colors.borderStrong : colors.borderHairline,
                     backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
                   },
                 ]}
               >
                 <ArrowUpDown size={13} color={colors.textSecondary} strokeWidth={1.9} />
-                <Text style={[typography.caption, { color: colors.textMuted }]}>
-                  Sort:
-                </Text>
-                <Text style={[typography.caption, styles.controlValue, { color: colors.textPrimary }]}>
+                <Text style={[typography.caption, { color: colors.textMuted }]}>Sort:</Text>
+                <Text
+                  style={[typography.caption, styles.controlValue, { color: colors.textPrimary }]}
+                >
                   {sortLabel}
                 </Text>
                 <ChevronDown size={13} color={colors.textMuted} strokeWidth={2} />
@@ -177,8 +168,7 @@ export const TasksToolbar = memo(function TasksToolbar({
                   styles.viewSwitchBtn,
                   {
                     borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.sm,
-                    backgroundColor:
-                      viewMode === 'list' ? colors.bgElevated : 'transparent',
+                    backgroundColor: viewMode === 'list' ? colors.bgElevated : 'transparent',
                   },
                 ]}
               >
@@ -206,8 +196,7 @@ export const TasksToolbar = memo(function TasksToolbar({
                   styles.viewSwitchBtn,
                   {
                     borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.sm,
-                    backgroundColor:
-                      viewMode === 'board' ? colors.bgElevated : 'transparent',
+                    backgroundColor: viewMode === 'board' ? colors.bgElevated : 'transparent',
                   },
                 ]}
               >
@@ -253,9 +242,7 @@ export const TasksToolbar = memo(function TasksToolbar({
                 },
               ]}
             >
-              <Text style={[typography.caption, { color: colors.accentText }]}>
-                {`#${tag}`}
-              </Text>
+              <Text style={[typography.caption, { color: colors.accentText }]}>{`#${tag}`}</Text>
               <X size={11} color={colors.accentText} strokeWidth={2.2} />
             </Pressable>
           ))}
@@ -267,9 +254,7 @@ export const TasksToolbar = memo(function TasksToolbar({
               accessibilityLabel="Clear all tag filters"
               style={styles.clearTagsButton}
             >
-              <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                Clear
-              </Text>
+              <Text style={[typography.caption, { color: colors.textSecondary }]}>Clear</Text>
             </Pressable>
           ) : null}
         </ScrollView>

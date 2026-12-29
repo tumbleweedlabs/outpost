@@ -7,7 +7,8 @@ import { HairlineDivider } from '@/surfaces';
 import { useTheme } from '@/theme';
 
 const IOS_STORE_URL = 'https://apps.apple.com/';
-const ANDROID_STORE_URL = 'https://play.google.com/store/apps/details?id=com.tumbleweedlabs.outpost';
+const ANDROID_STORE_URL =
+  'https://play.google.com/store/apps/details?id=com.tumbleweedlabs.outpost';
 
 export interface ServerTooOldScreenProps {
   readonly instanceUrl: string;
@@ -76,9 +77,7 @@ export function ServerTooOldScreen({
           </View>
           {serverVersion ? (
             <View style={styles.metaRow}>
-              <Text style={[typography.caption, { color: colors.textMuted }]}>
-                Current version
-              </Text>
+              <Text style={[typography.caption, { color: colors.textMuted }]}>Current version</Text>
               <Text style={[typography.mono, { color: colors.textSecondary }]}>
                 {`Outpost ${serverVersion}`}
               </Text>
@@ -109,9 +108,7 @@ export function ServerTooOldScreen({
               ]}
             >
               <RefreshCw size={16} color={colors.accentFg} strokeWidth={2} />
-              <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>
-                Check again
-              </Text>
+              <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>Check again</Text>
             </Pressable>
           ) : null}
 

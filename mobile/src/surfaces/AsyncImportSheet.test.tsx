@@ -147,9 +147,9 @@ describe('AsyncImportSheet (ADR-0038 / #1240)', () => {
       expect(onJobStarted).toHaveBeenCalledWith('job_cal_1');
       expect(screen.getByTestId('async-import-sheet-progress-bar')).toBeTruthy();
     });
-    expect(
-      screen.getByTestId('async-import-sheet-progress-bar').props.accessibilityValue.now,
-    ).toBe(50);
+    expect(screen.getByTestId('async-import-sheet-progress-bar').props.accessibilityValue.now).toBe(
+      50,
+    );
 
     await act(async () => {
       jest.advanceTimersByTime(500);

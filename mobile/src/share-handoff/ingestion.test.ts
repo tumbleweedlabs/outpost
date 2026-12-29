@@ -19,7 +19,10 @@ import {
   registerNoteReplayRules,
   registerTaskReplayRules,
 } from '../queue';
-import type { DriveTransferManager, EnqueueDriveUploadInput } from '../screens/drive/drive-transfer-manager';
+import type {
+  DriveTransferManager,
+  EnqueueDriveUploadInput,
+} from '../screens/drive/drive-transfer-manager';
 import {
   createDurableNotesStagingStore,
   createDurableUploadJobsStore,
@@ -335,9 +338,7 @@ describe('Share hand-off foreground ingestion (#1241)', () => {
 
       // Both capture files and staged bytes are deleted immediately.
       expect(await h.filesystem.exists(otherUserPath)).toBe(false);
-      expect(
-        await h.filesystem.exists(path.join(h.handoffRootDir, otherUserFile)),
-      ).toBe(false);
+      expect(await h.filesystem.exists(path.join(h.handoffRootDir, otherUserFile))).toBe(false);
       expect(await h.filesystem.exists(otherInstancePath)).toBe(false);
 
       // Zero side effects in durable storage, uploads, composer, or imports.
@@ -385,7 +386,9 @@ describe('Share hand-off foreground ingestion (#1241)', () => {
           captureId: 'cap_2_scratchpad',
           ...ACTIVE_SCOPE,
           createdAt: new Date(
-            Date.parse('2026-12-22T10:00:00.000Z') - SCRATCHPAD_APPEND_AUTO_REPLAY_WINDOW_MS - 1_000,
+            Date.parse('2026-12-22T10:00:00.000Z') -
+              SCRATCHPAD_APPEND_AUTO_REPLAY_WINDOW_MS -
+              1_000,
           ).toISOString(),
           idempotencyKey: '550e8400-e29b-41d4-a716-446655440102',
           kind: 'scratchpad_append',
@@ -539,9 +542,9 @@ describe('Share hand-off foreground ingestion (#1241)', () => {
       expect(scratchpadRow?.lastErrorCode).toBe(
         NOTE_QUEUE_ERROR_CODES.SCRATCHPAD_APPEND_EXPIRED_24H,
       );
-      expect(
-        h.fetchCalls.some((req) => req.url.includes('/api/v1/notes/scratchpad/append')),
-      ).toBe(false);
+      expect(h.fetchCalls.some((req) => req.url.includes('/api/v1/notes/scratchpad/append'))).toBe(
+        false,
+      );
 
       // Mail composer received durable copy of attachment in pendingUploadsDir!
       expect(h.composerSeeds).toHaveLength(1);
@@ -766,24 +769,25 @@ describe('Share hand-off foreground ingestion (#1241)', () => {
         getNotesStagingStore: () => null,
         getWave2StagingStore: () => null,
         getUploadJobsStore: () => h.uploadJobsStore,
-        getDriveTransferManager: () => ({
-          enqueueUpload: jest.fn(async (input: EnqueueDriveUploadInput) =>
-            h.uploadJobsStore.enqueueUploadJob({
-              id: input.id ?? 'upl_folder_test',
-              localRelPath: 'upl.bin',
-              targetParentId: input.parentId ?? null,
-              filename: input.fileName,
-              mimeType: input.mimeType ?? null,
-              byteSize: input.byteSize ?? 0,
-              idempotencyKey: input.idempotencyKey ?? 'idem_1',
-              tier: 'tus',
-              status: 'queued',
-              collisionPolicy: 'keep_both',
-              interactive: false,
-            }),
-          ),
-          reconcileNativeTransfers: jest.fn(async () => undefined),
-        } as unknown as DriveTransferManager),
+        getDriveTransferManager: () =>
+          ({
+            enqueueUpload: jest.fn(async (input: EnqueueDriveUploadInput) =>
+              h.uploadJobsStore.enqueueUploadJob({
+                id: input.id ?? 'upl_folder_test',
+                localRelPath: 'upl.bin',
+                targetParentId: input.parentId ?? null,
+                filename: input.fileName,
+                mimeType: input.mimeType ?? null,
+                byteSize: input.byteSize ?? 0,
+                idempotencyKey: input.idempotencyKey ?? 'idem_1',
+                tier: 'tus',
+                status: 'queued',
+                collisionPolicy: 'keep_both',
+                interactive: false,
+              }),
+            ),
+            reconcileNativeTransfers: jest.fn(async () => undefined),
+          }) as unknown as DriveTransferManager,
         getIntakeStore: () => h.intakeStore,
         openComposer: () => undefined,
         openWorkspaceUrl: () => undefined,

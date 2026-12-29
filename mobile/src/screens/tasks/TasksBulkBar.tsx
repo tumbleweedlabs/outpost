@@ -39,15 +39,9 @@ import {
   type BulkActionItem,
 } from '@/surfaces';
 import { normalizeTagList, TagPicker, type SharedTag } from '@/tags';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-} from '@/theme';
+import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
-import {
-  TaskWaitingOnPicker,
-  type TaskWaitingContactCandidate,
-} from './TaskWaitingOnPicker';
+import { TaskWaitingOnPicker, type TaskWaitingContactCandidate } from './TaskWaitingOnPicker';
 import {
   buildTaskSnoozePresets,
   canNestTaskAsSubtask,
@@ -223,17 +217,11 @@ export const TasksBulkBar = memo(function TasksBulkBar({
   }, [singleTask?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const overLimit = count > 100;
-  const canMove =
-    !overLimit &&
-    stages.length > 0 &&
-    selectedTasks.every((task) => !task.parent_id);
+  const canMove = !overLimit && stages.length > 0 && selectedTasks.every((task) => !task.parent_id);
   const allSelectedDone =
     count > 0 && selectedTasks.every((task) => isTaskEffectivelyDone(task, today));
 
-  const commonTags = useMemo(
-    () => computeCommonSelectedTags(selectedTasks),
-    [selectedTasks],
-  );
+  const commonTags = useMemo(() => computeCommonSelectedTags(selectedTasks), [selectedTasks]);
   const [optimisticTags, setOptimisticTags] = useState<string[] | null>(null);
   const displayedPickerTags = optimisticTags ?? commonTags;
 
@@ -241,9 +229,7 @@ export const TasksBulkBar = memo(function TasksBulkBar({
     if (!singleTask || singleTask.parent_id) {
       return EMPTY_TASKS;
     }
-    return allTasks.filter((candidate) =>
-      canNestTaskAsSubtask(singleTask, candidate, allTasks),
-    );
+    return allTasks.filter((candidate) => canNestTaskAsSubtask(singleTask, candidate, allTasks));
   }, [allTasks, singleTask]);
 
   const filteredParentTasks = useMemo(() => {
@@ -253,8 +239,7 @@ export const TasksBulkBar = memo(function TasksBulkBar({
     }
     return eligibleParentTasks.filter(
       (candidate) =>
-        candidate.title.toLowerCase().includes(q) ||
-        candidate.ref.toLowerCase().includes(q),
+        candidate.title.toLowerCase().includes(q) || candidate.ref.toLowerCase().includes(q),
     );
   }, [eligibleParentTasks, subtaskSearch]);
 
@@ -262,11 +247,7 @@ export const TasksBulkBar = memo(function TasksBulkBar({
     if (!singleTask || singleTask.parent_id) {
       return null;
     }
-    return getConvertSubtaskDisabledReason(
-      singleTask,
-      eligibleParentTasks.length,
-      allTasks,
-    );
+    return getConvertSubtaskDisabledReason(singleTask, eligibleParentTasks.length, allTasks);
   }, [allTasks, eligibleParentTasks.length, singleTask]);
 
   const handleCopyRef = useCallback(async () => {
@@ -640,12 +621,7 @@ export const TasksBulkBar = memo(function TasksBulkBar({
         testID="tasks-bulk-convert-subtask-sheet"
         sheetTestID="tasks-bulk-convert-subtask-surface"
       >
-        <View
-          style={[
-            styles.sheetHeader,
-            { borderBottomColor: colors.borderHairline },
-          ]}
-        >
+        <View style={[styles.sheetHeader, { borderBottomColor: colors.borderHairline }]}>
           <CornerDownRight size={16} color={colors.textSecondary} strokeWidth={2} />
           <Text
             accessibilityRole="header"
@@ -686,10 +662,7 @@ export const TasksBulkBar = memo(function TasksBulkBar({
           />
         </View>
 
-        <SwipeDismissSheetScrollView
-          style={styles.sheetList}
-          keyboardShouldPersistTaps="handled"
-        >
+        <SwipeDismissSheetScrollView style={styles.sheetList} keyboardShouldPersistTaps="handled">
           {filteredParentTasks.length === 0 ? (
             <View style={styles.emptyWrap}>
               <Text style={[typography.caption, { color: colors.textMuted }]}>

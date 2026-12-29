@@ -47,11 +47,7 @@ export interface RunVisiblePushWarmPrefetchOptions {
   readonly cacheStore: CacheStore;
   readonly queryClient?: QueryClient;
   readonly instanceUrl?: string | null;
-  readonly getAccessToken?: () =>
-    | Promise<string | null | undefined>
-    | string
-    | null
-    | undefined;
+  readonly getAccessToken?: () => Promise<string | null | undefined> | string | null | undefined;
   readonly fetchImpl?: typeof fetch;
   readonly protocolRevision?: number;
   readonly capabilities?: CapabilitySource;
@@ -138,11 +134,7 @@ async function runHeadlessPillarDeltaReconcile(options: {
 
   try {
     for (let page = 0; page < MAX_HEADLESS_DELTA_PAGES; page += 1) {
-      if (
-        signal?.aborted ||
-        isForeground?.() ||
-        localSince > BigInt(Number.MAX_SAFE_INTEGER)
-      ) {
+      if (signal?.aborted || isForeground?.() || localSince > BigInt(Number.MAX_SAFE_INTEGER)) {
         break;
       }
 

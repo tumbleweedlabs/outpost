@@ -11,10 +11,7 @@ import type { CacheStore } from '@/storage';
 
 import type { AddressBook, GroupSummary, MailAccountResource } from '../contacts';
 import { subscribeUnifiedSearchRequests } from './search-bus';
-import {
-  resolveDefaultSearchScope,
-  type UnifiedSearchScope,
-} from './search-query';
+import { resolveDefaultSearchScope, type UnifiedSearchScope } from './search-query';
 import { UnifiedSearchScreen } from './UnifiedSearchScreen';
 
 export interface UnifiedSearchHostProps {
@@ -106,11 +103,7 @@ export function UnifiedSearchHost({
   }
 
   return (
-    <View
-      testID="unified-search-host"
-      accessibilityViewIsModal
-      style={styles.overlay}
-    >
+    <View testID="unified-search-host" accessibilityViewIsModal style={styles.overlay}>
       <UnifiedSearchScreen
         key={session.openId}
         initialScope={session.scope}

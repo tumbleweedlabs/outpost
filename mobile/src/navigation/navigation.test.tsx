@@ -1,16 +1,21 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react-native';
 import React, { useMemo } from 'react';
 import { Dimensions, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import TabsLayout from '../../app/(tabs)/_layout';
 import { RootProviders, type AuthSessionProvider, type AuthSessionState } from '../core';
-import {
-  SignedInCompatibilityBanner,
-  resolveSignedInCompatibilityNotice,
-} from '../screens/auth';
+import { SignedInCompatibilityBanner, resolveSignedInCompatibilityNotice } from '../screens/auth';
 import {
   invalidateQueriesForChanges,
   invalidateQueriesForOperationalEvent,
@@ -97,10 +102,7 @@ jest.mock('expo-router', () => {
       hasScreenLayout: typeof props.screenLayout === 'function',
     });
 
-    const state = ReactMod.useMemo(
-      () => ({ key: 'tabs-nav-1', index, routes }),
-      [index, routes],
-    );
+    const state = ReactMod.useMemo(() => ({ key: 'tabs-nav-1', index, routes }), [index, routes]);
 
     const dispatch = ReactMod.useCallback(
       (action: unknown) => {
@@ -204,10 +206,7 @@ async function renderShell(
 
   const result = await render(
     <SafeAreaProvider initialMetrics={initialMetrics}>
-      <ThemeProvider
-        initialPaletteId="graphite"
-        initialMode="light"
-      >
+      <ThemeProvider initialPaletteId="graphite" initialMode="light">
         <AppShell activeRoute={activeRoute} onNavigate={onNavigate}>
           <Text testID="active-screen-body">{`Screen:${activeRoute}`}</Text>
         </AppShell>
@@ -354,7 +353,10 @@ describe('Unified six-App AppShell navigator', () => {
   });
 
   it('renders Navigation Rail with Outpost mark + 6 Apps only (no Workbench or Settings footer) on 600pt tablet', async () => {
-    const { onNavigate } = await renderShell({ width: 600, height: 800 }, { activeRoute: 'calendar' });
+    const { onNavigate } = await renderShell(
+      { width: 600, height: 800 },
+      { activeRoute: 'calendar' },
+    );
 
     expect(screen.getByTestId('shell-navigation-rail')).toBeTruthy();
     expect(screen.getByTestId('rail-outpost-mark')).toBeTruthy();
@@ -745,8 +747,7 @@ describe('Unified six-App AppShell navigator', () => {
       };
 
       const renderTree = (sessionState: AuthSessionState, dismissed = false) => {
-        const showBanner =
-          !dismissed && resolveSignedInCompatibilityNotice(sessionState) !== null;
+        const showBanner = !dismissed && resolveSignedInCompatibilityNotice(sessionState) !== null;
         return (
           <SafeAreaProvider initialMetrics={initialMetrics}>
             <ThemeProvider initialPaletteId="graphite" initialMode="light">
@@ -847,7 +848,9 @@ describe('Unified six-App AppShell navigator', () => {
     const TrackedSettingsScreen = React.memo(function TrackedSettingsScreen() {
       renderCounts.settings += 1;
       const isSettingsActive = useIsShellRouteActive('settings', false);
-      return <Text testID="tracked-scene-settings">{isSettingsActive ? 'active' : 'inactive'}</Text>;
+      return (
+        <Text testID="tracked-scene-settings">{isSettingsActive ? 'active' : 'inactive'}</Text>
+      );
     });
 
     function MultiTabPerfHarness() {
@@ -1124,8 +1127,20 @@ describe('TabsLayout Android performance & direct tab switching', () => {
   });
 
   it.each([
-    { label: 'tablet Navigation Rail', width: 768, height: 1024, targetTestID: 'nav-rail-notes', route: 'notes' },
-    { label: 'sideways icon strip', width: 568, height: 320, targetTestID: 'nav-strip-drive', route: 'drive' },
+    {
+      label: 'tablet Navigation Rail',
+      width: 768,
+      height: 1024,
+      targetTestID: 'nav-rail-notes',
+      route: 'notes',
+    },
+    {
+      label: 'sideways icon strip',
+      width: 568,
+      height: 320,
+      targetTestID: 'nav-strip-drive',
+      route: 'drive',
+    },
   ])(
     'switches tabs via direct JUMP_TO dispatch without router.navigate on $label taps',
     async ({ width, height, targetTestID, route }) => {
@@ -1225,7 +1240,9 @@ describe('Wave 1 AppShell & ShellHeader extension slots (#1085)', () => {
 
   it('tells a narrow App on a rail tablet that no phone bottom bar is drawn, so it keeps its own action bar', async () => {
     // iPad Split View, or an App beside a docked Workbench: under 768pt but still a rail tablet.
-    jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 700, height: 1000, scale: 2, fontScale: 1 });
+    jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 700, height: 1000, scale: 2, fontScale: 1 });
     const initialMetrics = {
       frame: { x: 0, y: 0, width: 700, height: 1000 },
       insets: { top: 20, right: 0, bottom: 20, left: 0 },
@@ -1460,10 +1477,7 @@ describe('Wave 1 AppShell & ShellHeader extension slots (#1085)', () => {
 
       return (
         <View style={{ flex: 1 }}>
-          <Pressable
-            testID="toggle-perf-minimize"
-            onPress={() => setShowMinimize((p) => !p)}
-          />
+          <Pressable testID="toggle-perf-minimize" onPress={() => setShowMinimize((p) => !p)} />
           <Pressable
             testID="toggle-perf-override"
             onPress={() => setShowBottomOverride((p) => !p)}
@@ -1731,11 +1745,11 @@ describe('Live shell badges across BottomTabBar, NavigationRail, SidewaysIconStr
     async ({ colorMode, badgeMode }) => {
       const expectedColors = getPaletteTokens('graphite', colorMode).colors;
 
-      await renderBadgedShell(
-        { width: 1024, height: 768 },
-        colorMode,
-        { mode: badgeMode, mailUnread: 9, tasksDue: 5 },
-      );
+      await renderBadgedShell({ width: 1024, height: 768 }, colorMode, {
+        mode: badgeMode,
+        mailUnread: 9,
+        tasksDue: 5,
+      });
 
       const railEmail = screen.getByTestId('nav-rail-email');
       const railTasks = screen.getByTestId('nav-rail-tasks');
@@ -1745,10 +1759,7 @@ describe('Live shell badges across BottomTabBar, NavigationRail, SidewaysIconStr
       expect(screen.queryByTestId('rail-settings-button')).toBeNull();
 
       if (badgeMode === 'dot') {
-        for (const id of [
-          'nav-rail-email-badge-dot',
-          'nav-rail-tasks-badge-dot',
-        ] as const) {
+        for (const id of ['nav-rail-email-badge-dot', 'nav-rail-tasks-badge-dot'] as const) {
           expect(StyleSheet.flatten(screen.getByTestId(id).props.style)).toMatchObject({
             backgroundColor: expectedColors.accent,
             borderColor: expectedColors.bgRail,
@@ -1763,10 +1774,7 @@ describe('Live shell badges across BottomTabBar, NavigationRail, SidewaysIconStr
         expect(railTasks.props.accessibilityLabel).toBe('Tasks, tasks due today');
         expect(headerWorkbench.props.accessibilityLabel).toBe('Workbench, tasks due today');
       } else if (badgeMode === 'count') {
-        for (const id of [
-          'nav-rail-email-badge-count',
-          'nav-rail-tasks-badge-count',
-        ] as const) {
+        for (const id of ['nav-rail-email-badge-count', 'nav-rail-tasks-badge-count'] as const) {
           expect(StyleSheet.flatten(screen.getByTestId(id).props.style)).toMatchObject({
             backgroundColor: expectedColors.accent,
             borderColor: expectedColors.bgRail,
@@ -1836,7 +1844,9 @@ describe('Live shell badges across BottomTabBar, NavigationRail, SidewaysIconStr
           return {
             response: { status: 200, ok: true },
             data: {
-              items: [{ id: 'mfl_1', account_id: 'mac_1', role: 'inbox', unread_count: inboxUnread }],
+              items: [
+                { id: 'mfl_1', account_id: 'mac_1', role: 'inbox', unread_count: inboxUnread },
+              ],
             },
           };
         }

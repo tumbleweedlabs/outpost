@@ -35,12 +35,21 @@ export interface NoteInfoContentProps {
   readonly inSheet?: boolean;
 }
 
-function SectionHeading({ label, action }: { readonly label: string; readonly action?: React.ReactNode }) {
+function SectionHeading({
+  label,
+  action,
+}: {
+  readonly label: string;
+  readonly action?: React.ReactNode;
+}) {
   const { theme } = useTheme();
   const { colors, typography } = theme;
   return (
     <View style={styles.sectionHeading}>
-      <Text accessibilityRole="header" style={[typography.caption, styles.sectionLabel, { color: colors.textSecondary }]}>
+      <Text
+        accessibilityRole="header"
+        style={[typography.caption, styles.sectionLabel, { color: colors.textSecondary }]}
+      >
         {label}
       </Text>
       {action}
@@ -89,24 +98,40 @@ function LinkRows({
               else onOpenFile({ id: target.id, name: target.name });
             }}
             accessibilityRole={target ? 'link' : 'text'}
-            style={({ pressed }) => [styles.linkRow, { paddingVertical: spacing.xs, opacity: pressed ? 0.6 : 1 }]}
+            style={({ pressed }) => [
+              styles.linkRow,
+              { paddingVertical: spacing.xs, opacity: pressed ? 0.6 : 1 },
+            ]}
           >
-            <Text numberOfLines={1} style={[typography.bodyMedium, { color: target ? colors.accentText : colors.textMuted }]}>
+            <Text
+              numberOfLines={1}
+              style={[
+                typography.bodyMedium,
+                { color: target ? colors.accentText : colors.textMuted },
+              ]}
+            >
               {relatedLinkLabel(link, incoming)}
             </Text>
             {incoming && link.excerpt ? (
-              <Text numberOfLines={2} style={[typography.secondary, { color: colors.textSecondary }]}>
+              <Text
+                numberOfLines={2}
+                style={[typography.secondary, { color: colors.textSecondary }]}
+              >
                 {link.excerpt}
               </Text>
             ) : null}
             {!incoming && !target ? (
-              <Text style={[typography.caption, { color: colors.textMuted }]}>Note or file unavailable</Text>
+              <Text style={[typography.caption, { color: colors.textMuted }]}>
+                Note or file unavailable
+              </Text>
             ) : null}
           </Pressable>
         );
       })}
       {truncated ? (
-        <Text style={[typography.caption, { color: colors.textMuted }]}>{`Showing the first ${links.length} links.`}</Text>
+        <Text
+          style={[typography.caption, { color: colors.textMuted }]}
+        >{`Showing the first ${links.length} links.`}</Text>
       ) : null}
     </View>
   );
@@ -160,13 +185,20 @@ export function NoteInfoContent({
               accessibilityRole="button"
               accessibilityLabel={`Go to ${heading.text}`}
               style={({ pressed }) => [
-                { paddingVertical: 3, paddingLeft: (heading.level - 1) * spacing.md, borderRadius: radii.xs },
+                {
+                  paddingVertical: 3,
+                  paddingLeft: (heading.level - 1) * spacing.md,
+                  borderRadius: radii.xs,
+                },
                 pressed ? { backgroundColor: colors.bgHover } : null,
               ]}
             >
               <Text
                 numberOfLines={1}
-                style={[heading.level <= 2 ? typography.bodyMedium : typography.secondary, { color: colors.textPrimary }]}
+                style={[
+                  heading.level <= 2 ? typography.bodyMedium : typography.secondary,
+                  { color: colors.textPrimary },
+                ]}
               >
                 {heading.text}
               </Text>
@@ -178,14 +210,24 @@ export function NoteInfoContent({
       <View testID="note-info-links" style={{ gap: spacing.xs }}>
         <SectionHeading label="Links" />
         {!savedOnServer ? (
-          <Text style={[typography.secondary, { color: colors.textMuted }]}>Links show once this note syncs.</Text>
+          <Text style={[typography.secondary, { color: colors.textMuted }]}>
+            Links show once this note syncs.
+          </Text>
         ) : isOffline ? (
-          <Text style={[typography.secondary, { color: colors.textMuted }]}>{`Links: ${NEEDS_CONNECTION_LABEL}`}</Text>
+          <Text
+            style={[typography.secondary, { color: colors.textMuted }]}
+          >{`Links: ${NEEDS_CONNECTION_LABEL}`}</Text>
         ) : related.isPending ? (
           <Text style={[typography.secondary, { color: colors.textMuted }]}>Loading links…</Text>
         ) : related.isError ? (
-          <Pressable testID="note-info-links-retry" onPress={() => void related.refetch()} accessibilityRole="button">
-            <Text style={[typography.secondary, { color: colors.statusErr }]}>Could not load links. Tap to retry.</Text>
+          <Pressable
+            testID="note-info-links-retry"
+            onPress={() => void related.refetch()}
+            accessibilityRole="button"
+          >
+            <Text style={[typography.secondary, { color: colors.statusErr }]}>
+              Could not load links. Tap to retry.
+            </Text>
           </Pressable>
         ) : (
           <View style={{ gap: spacing.sm }}>
@@ -235,7 +277,10 @@ export function NoteInfoContent({
                 hitSlop={8}
                 style={({ pressed }) => [
                   styles.addButton,
-                  { borderRadius: radii.xs, backgroundColor: pressed ? colors.bgHover : 'transparent' },
+                  {
+                    borderRadius: radii.xs,
+                    backgroundColor: pressed ? colors.bgHover : 'transparent',
+                  },
                 ]}
               >
                 <ListPlus size={15} color={colors.accentText} strokeWidth={2} />
@@ -247,7 +292,9 @@ export function NoteInfoContent({
         ) : (
           <>
             <SectionHeading label="Linked Tasks" />
-            <Text style={[typography.secondary, { color: colors.textMuted }]}>Linked tasks show once this note syncs.</Text>
+            <Text style={[typography.secondary, { color: colors.textMuted }]}>
+              Linked tasks show once this note syncs.
+            </Text>
           </>
         )}
       </View>
@@ -306,9 +353,16 @@ export function NoteInfoSidePanel({
     backgroundColor: colors.bgCanvas,
   };
   return (
-    <View testID="note-info-panel" accessibilityLabel="Note info" style={[styles.sidePanel, surfaceStyle]}>
+    <View
+      testID="note-info-panel"
+      accessibilityLabel="Note info"
+      style={[styles.sidePanel, surfaceStyle]}
+    >
       <View style={[styles.sheetHeader, { paddingHorizontal: spacing.md, paddingTop: spacing.sm }]}>
-        <Text numberOfLines={1} style={[typography.bodySemibold, styles.flex, { color: colors.textPrimary }]}>
+        <Text
+          numberOfLines={1}
+          style={[typography.bodySemibold, styles.flex, { color: colors.textPrimary }]}
+        >
           Info
         </Text>
         <Pressable

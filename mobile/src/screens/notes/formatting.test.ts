@@ -1,23 +1,12 @@
-import {
-  applyMarkdownFormat,
-  deriveNotePreview,
-} from './formatting';
+import { applyMarkdownFormat, deriveNotePreview } from './formatting';
 
 describe('applyMarkdownFormat', () => {
   it('wraps selected text with bold markers and toggles them off when already wrapped', () => {
-    const wrapped = applyMarkdownFormat(
-      'Review surface styles',
-      { start: 7, end: 14 },
-      'bold',
-    );
+    const wrapped = applyMarkdownFormat('Review surface styles', { start: 7, end: 14 }, 'bold');
     expect(wrapped.text).toBe('Review **surface** styles');
     expect(wrapped.selection).toEqual({ start: 9, end: 16 });
 
-    const unwrapped = applyMarkdownFormat(
-      wrapped.text,
-      wrapped.selection,
-      'bold',
-    );
+    const unwrapped = applyMarkdownFormat(wrapped.text, wrapped.selection, 'bold');
     expect(unwrapped.text).toBe('Review surface styles');
     expect(unwrapped.selection).toEqual({ start: 7, end: 14 });
   });
@@ -37,11 +26,7 @@ describe('applyMarkdownFormat', () => {
   });
 
   it('unwraps when the selection includes the surrounding markers', () => {
-    const result = applyMarkdownFormat(
-      'Check `PRAGMA` output',
-      { start: 6, end: 14 },
-      'code',
-    );
+    const result = applyMarkdownFormat('Check `PRAGMA` output', { start: 6, end: 14 }, 'code');
     expect(result.text).toBe('Check PRAGMA output');
     expect(result.selection).toEqual({ start: 6, end: 12 });
   });
@@ -55,42 +40,22 @@ describe('applyMarkdownFormat', () => {
     expect(added.text).toBe('First line\n## Architecture');
     expect(added.selection).toEqual({ start: 18, end: 18 });
 
-    const removed = applyMarkdownFormat(
-      added.text,
-      added.selection,
-      'heading',
-    );
+    const removed = applyMarkdownFormat(added.text, added.selection, 'heading');
     expect(removed.text).toBe('First line\nArchitecture');
     expect(removed.selection).toEqual({ start: 15, end: 15 });
 
-    const normalized = applyMarkdownFormat(
-      '### Deep Heading',
-      { start: 6, end: 6 },
-      'heading',
-    );
+    const normalized = applyMarkdownFormat('### Deep Heading', { start: 6, end: 6 }, 'heading');
     expect(normalized.text).toBe('## Deep Heading');
   });
 
   it('toggles bullet list, checklist, and quote prefixes across multi-line selections', () => {
-    const bullets = applyMarkdownFormat(
-      'One\nTwo\nThree',
-      { start: 0, end: 7 },
-      'bulletList',
-    );
+    const bullets = applyMarkdownFormat('One\nTwo\nThree', { start: 0, end: 7 }, 'bulletList');
     expect(bullets.text).toBe('- One\n- Two\nThree');
 
-    const checklist = applyMarkdownFormat(
-      bullets.text,
-      bullets.selection,
-      'checklist',
-    );
+    const checklist = applyMarkdownFormat(bullets.text, bullets.selection, 'checklist');
     expect(checklist.text).toBe('- [ ] One\n- [ ] Two\nThree');
 
-    const cleared = applyMarkdownFormat(
-      checklist.text,
-      checklist.selection,
-      'checklist',
-    );
+    const cleared = applyMarkdownFormat(checklist.text, checklist.selection, 'checklist');
     expect(cleared.text).toBe('One\nTwo\nThree');
 
     const quoted = applyMarkdownFormat(
@@ -100,11 +65,7 @@ describe('applyMarkdownFormat', () => {
     );
     expect(quoted.text).toBe('> Calm software stays out of the way.');
 
-    const unquoted = applyMarkdownFormat(
-      quoted.text,
-      quoted.selection,
-      'quote',
-    );
+    const unquoted = applyMarkdownFormat(quoted.text, quoted.selection, 'quote');
     expect(unquoted.text).toBe('Calm software stays out of the way.');
   });
 
@@ -113,11 +74,7 @@ describe('applyMarkdownFormat', () => {
     expect(collapsed.text).toBe('See [label](https://)');
     expect(collapsed.selection).toEqual({ start: 5, end: 10 });
 
-    const labelSelected = applyMarkdownFormat(
-      'Read Outpost docs',
-      { start: 5, end: 12 },
-      'link',
-    );
+    const labelSelected = applyMarkdownFormat('Read Outpost docs', { start: 5, end: 12 }, 'link');
     expect(labelSelected.text).toBe('Read [Outpost](https://) docs');
     expect(labelSelected.selection).toEqual({ start: 15, end: 23 });
 
@@ -131,11 +88,7 @@ describe('applyMarkdownFormat', () => {
   });
 
   it('handles out-of-bounds and reversed selections safely', () => {
-    const reversed = applyMarkdownFormat(
-      'hello world',
-      { start: 11, end: 6 },
-      'italic',
-    );
+    const reversed = applyMarkdownFormat('hello world', { start: 11, end: 6 }, 'italic');
     expect(reversed.text).toBe('hello _world_');
     expect(reversed.selection).toEqual({ start: 7, end: 12 });
   });
@@ -149,9 +102,7 @@ describe('applyMarkdownFormat', () => {
 
 describe('deriveNotePreview', () => {
   it('skips top-level heading and strips Markdown punctuation', () => {
-    const preview = deriveNotePreview(
-      '# Note Title\n\n## Section\n**Bold** and `inline` notes.',
-    );
+    const preview = deriveNotePreview('# Note Title\n\n## Section\n**Bold** and `inline` notes.');
     expect(preview).toBe('Section Bold and inline notes.');
   });
 

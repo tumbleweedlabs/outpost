@@ -50,7 +50,9 @@ function createSdk58TestKeyAndCert() {
 
 function createExportFixture(rootDir: string, platform: 'ios' | 'android' = 'ios') {
   const bundleRel = `_expo/static/js/${platform}/entry-abcdef123456.hbc`;
-  const bundleBytes = Buffer.from(`/* ${platform} hermes bundle payload */\nconsole.log("hello");\n`);
+  const bundleBytes = Buffer.from(
+    `/* ${platform} hermes bundle payload */\nconsole.log("hello");\n`,
+  );
 
   const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
   const pngMd5 = crypto.createHash('md5').update(pngBytes).digest('hex');
@@ -320,7 +322,9 @@ describe('mobile/scripts/ota-signer.mjs', () => {
         publishSequence: 1,
         allowInsecureHttp: true,
       });
-      expect(allowed.manifest.launchAsset.url).toMatch(/^http:\/\/127\.0\.0\.1:8080\/api\/assets\/[0-9a-f]{64}$/);
+      expect(allowed.manifest.launchAsset.url).toMatch(
+        /^http:\/\/127\.0\.0\.1:8080\/api\/assets\/[0-9a-f]{64}$/,
+      );
 
       // Rejects path traversal inside metadata.json
       const badMetaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'outpost-ota-traversal-'));
@@ -689,6 +693,8 @@ describe('mobile/scripts/ota-signer.mjs', () => {
 
     const byteSeqSfv = golden.malformedSfvSignatures[0];
     expect(byteSeqSfv).toContain('sig=:');
-    expect(() => parseExpoSignatureHeader(byteSeqSfv ?? '')).toThrow(/quoted string|byte sequences/i);
+    expect(() => parseExpoSignatureHeader(byteSeqSfv ?? '')).toThrow(
+      /quoted string|byte sequences/i,
+    );
   });
 });

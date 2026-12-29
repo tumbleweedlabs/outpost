@@ -344,7 +344,9 @@ describe('Ticket #1435 — CalendarEventDetailPane RSVP v2 & Delete Classificati
       GET: jest.fn(async (reqPath: string) => {
         if (reqPath === '/api/v1/mail/accounts') {
           return {
-            data: { items: [{ id: 'mac_1', email: 'me@local.test', has_smtp: false, state: 'ready' }] },
+            data: {
+              items: [{ id: 'mac_1', email: 'me@local.test', has_smtp: false, state: 'ready' }],
+            },
             response: { ok: true, status: 200, headers: new Headers() },
           };
         }
@@ -537,7 +539,10 @@ describe('Ticket #1435 — CalendarEventDetailPane RSVP v2 & Delete Classificati
 
     await renderDetail(
       <CalendarEventDetailPane
-        eventDocument={makeReceivedInviteDoc({ id: 'evt_undo_decline', participation: 'needs_action' })}
+        eventDocument={makeReceivedInviteDoc({
+          id: 'evt_undo_decline',
+          participation: 'needs_action',
+        })}
         calendars={[SYNCED_GOOGLE_CAL]}
         syncConnections={[GOOGLE_SYNC_CONN]}
         apiClient={apiClient}
@@ -652,10 +657,7 @@ describe('Ticket #1435 — CalendarEventDetailPane RSVP v2 & Delete Classificati
         response: { ok: true, status: 200, headers: new Headers() },
       })),
       POST: jest.fn(
-        async (
-          reqPath: string,
-          opts: { params?: { header?: Record<string, string> } },
-        ) => {
+        async (reqPath: string, opts: { params?: { header?: Record<string, string> } }) => {
           if (reqPath === '/api/v1/calendar/events/{id}/response') {
             attempt += 1;
             const key = opts.params?.header?.['Idempotency-Key'];
@@ -708,7 +710,11 @@ describe('Ticket #1435 — CalendarEventDetailPane RSVP v2 & Delete Classificati
   it('checks scope-aware participation when deleting a declined recurring occurrence ("This event only" skips prompt; "All events" prompts)', async () => {
     const deleteMock = jest.fn(async () => ({
       data: undefined,
-      response: { ok: true, status: 204, headers: new Headers({ 'X-Outpost-Trash-Id': 'trash_1' }) },
+      response: {
+        ok: true,
+        status: 204,
+        headers: new Headers({ 'X-Outpost-Trash-Id': 'trash_1' }),
+      },
     }));
     const apiClient = {
       GET: jest.fn(async () => ({

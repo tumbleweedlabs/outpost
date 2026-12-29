@@ -22,11 +22,12 @@ import {
   resolveAuthorizedImageTarget,
   sanitizeSvgXml,
 } from './AuthorizedImage';
+import { getEvictionOnlyVersionForUrl, getRetryVersionForUrl } from './authorized-image-cache';
 import {
-  getEvictionOnlyVersionForUrl,
-  getRetryVersionForUrl,
-} from './authorized-image-cache';
-import { MOBILE_PROTOCOL_HEADER, createHostHttpScheduler, createPrioritizedHostFetch } from './http';
+  MOBILE_PROTOCOL_HEADER,
+  createHostHttpScheduler,
+  createPrioritizedHostFetch,
+} from './http';
 import { MobileRuntimeProvider, type MobileRuntimeContextValue } from './mobile-runtime-context';
 import { RootProviders, createRuntimeApiFetch } from './root-providers';
 import { createInstanceReachabilityTracker } from '../sync';
@@ -91,10 +92,7 @@ describe('AuthorizedImage (Spec #13 & #1111)', () => {
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [calledUrl, calledInit] = (fetchMock as jest.Mock).mock.calls[0] as [
-      string,
-      RequestInit,
-    ];
+    const [calledUrl, calledInit] = (fetchMock as jest.Mock).mock.calls[0] as [string, RequestInit];
     expect(calledUrl).toBe('https://outpost.example.test/api/v1/contacts/cnt_42/photo');
     expect((calledInit.headers as Record<string, string>).Authorization).toBe(
       'Bearer secret-bearer-token',
@@ -567,7 +565,8 @@ describe('AuthorizedImage (Spec #13 & #1111)', () => {
       const latin1Svg = new Uint8Array(prefix.length + 1 + suffix.length);
       for (let i = 0; i < prefix.length; i += 1) latin1Svg[i] = prefix.charCodeAt(i);
       latin1Svg[prefix.length] = 0xa9;
-      for (let i = 0; i < suffix.length; i += 1) latin1Svg[prefix.length + 1 + i] = suffix.charCodeAt(i);
+      for (let i = 0; i < suffix.length; i += 1)
+        latin1Svg[prefix.length + 1 + i] = suffix.charCodeAt(i);
 
       let mode: 'online' | 'revalidate304' | 'offline' | 'server503' = 'online';
       const receivedIfNoneMatch: (string | null)[] = [];
@@ -589,7 +588,9 @@ describe('AuthorizedImage (Spec #13 & #1111)', () => {
           return {
             ok: false,
             status: 304,
-            headers: { get: (n: string) => (n.toLowerCase() === 'etag' ? '"bimi-cedar-v1"' : null) },
+            headers: {
+              get: (n: string) => (n.toLowerCase() === 'etag' ? '"bimi-cedar-v1"' : null),
+            },
             arrayBuffer: async () => new ArrayBuffer(0),
           };
         }
@@ -632,7 +633,9 @@ describe('AuthorizedImage (Spec #13 & #1111)', () => {
       // Stored disk bytes must be sanitized UTF-8 (no <script>, valid © UTF-8).
       const files = await filesystem.listFiles?.(storage.layout.automaticCacheDir);
       expect(files?.length).toBe(1);
-      const diskBytes = await binaryFiles.readBytes(path.join(storage.layout.automaticCacheDir, files![0]!));
+      const diskBytes = await binaryFiles.readBytes(
+        path.join(storage.layout.automaticCacheDir, files![0]!),
+      );
       const diskText = new TextDecoder('utf-8').decode(diskBytes!);
       expect(diskText).not.toContain('<script');
       expect(diskText).toContain('Cedar © Roasters');
@@ -705,7 +708,10 @@ describe('AuthorizedImage (Spec #13 & #1111)', () => {
 
   it('retries once on 401 via refreshSession, cancels the 401 body to free HostHttpScheduler slots, and does not loop on repeated 401', async () => {
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
-    const scheduler = createHostHttpScheduler({ maxConcurrentPerHost: 1, reservedCriticalSlotsPerHost: 0 });
+    const scheduler = createHostHttpScheduler({
+      maxConcurrentPerHost: 1,
+      reservedCriticalSlotsPerHost: 0,
+    });
     const receivedAuthHeaders: (string | null)[] = [];
     let bodyCancelledCount = 0;
 
@@ -828,7 +834,10 @@ describe('AuthorizedImage (Spec #13 & #1111)', () => {
 
   it('uses mobileRuntime.apiFetch (createRuntimeApiFetch + HostHttpScheduler) for 401 refresh and immediately releases slots on 404 errors', async () => {
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
-    const scheduler = createHostHttpScheduler({ maxConcurrentPerHost: 1, reservedCriticalSlotsPerHost: 0 });
+    const scheduler = createHostHttpScheduler({
+      maxConcurrentPerHost: 1,
+      reservedCriticalSlotsPerHost: 0,
+    });
     const reachability = createInstanceReachabilityTracker();
     let cancelled404 = 0;
 
@@ -1050,8 +1059,12 @@ describe('AuthorizedImage (Spec #13 & #1111)', () => {
       await waitFor(() => {
         expect(screen.getByTestId('pingpong-fb-a')).toBeTruthy();
         expect(screen.getByTestId('pingpong-fb-b')).toBeTruthy();
-        expect(callsByUrl['https://outpost.example.test/api/v1/contacts/cnt_pingpong_a/photo']).toBe(2);
-        expect(callsByUrl['https://outpost.example.test/api/v1/contacts/cnt_pingpong_b/photo']).toBe(2);
+        expect(
+          callsByUrl['https://outpost.example.test/api/v1/contacts/cnt_pingpong_a/photo'],
+        ).toBe(2);
+        expect(
+          callsByUrl['https://outpost.example.test/api/v1/contacts/cnt_pingpong_b/photo'],
+        ).toBe(2);
       });
 
       // Flush microtasks/effects and confirm zero extra ping-pong refreshes or fetches happen.
@@ -1059,15 +1072,23 @@ describe('AuthorizedImage (Spec #13 & #1111)', () => {
         await Promise.resolve();
       });
       expect(refreshSession).toHaveBeenCalledTimes(2);
-      expect(callsByUrl['https://outpost.example.test/api/v1/contacts/cnt_pingpong_a/photo']).toBe(2);
-      expect(callsByUrl['https://outpost.example.test/api/v1/contacts/cnt_pingpong_b/photo']).toBe(2);
+      expect(callsByUrl['https://outpost.example.test/api/v1/contacts/cnt_pingpong_a/photo']).toBe(
+        2,
+      );
+      expect(callsByUrl['https://outpost.example.test/api/v1/contacts/cnt_pingpong_b/photo']).toBe(
+        2,
+      );
 
       // An unrelated auth refresh does NOT wake suppressed post-refresh-401 URLs.
       await act(async () => {
         notifyAuthorizedImageAuthRefreshed();
       });
-      expect(callsByUrl['https://outpost.example.test/api/v1/contacts/cnt_pingpong_a/photo']).toBe(2);
-      expect(callsByUrl['https://outpost.example.test/api/v1/contacts/cnt_pingpong_b/photo']).toBe(2);
+      expect(callsByUrl['https://outpost.example.test/api/v1/contacts/cnt_pingpong_a/photo']).toBe(
+        2,
+      );
+      expect(callsByUrl['https://outpost.example.test/api/v1/contacts/cnt_pingpong_b/photo']).toBe(
+        2,
+      );
 
       // Explicit cache eviction (e.g. Contacts SSE) DOES lift suppression and allow recovery.
       allowSuccess = true;
@@ -1187,7 +1208,9 @@ describe('AuthorizedImage (Spec #13 & #1111)', () => {
         />,
       );
       await waitFor(() => {
-        expect((screen.getByTestId('disk-fb-426').props.source as { uri: string }).uri).toBe(cachedUri);
+        expect((screen.getByTestId('disk-fb-426').props.source as { uri: string }).uri).toBe(
+          cachedUri,
+        );
       });
       await v2.unmount();
 
@@ -1207,7 +1230,9 @@ describe('AuthorizedImage (Spec #13 & #1111)', () => {
         />,
       );
       await waitFor(() => {
-        expect((screen.getByTestId('disk-fb-401').props.source as { uri: string }).uri).toBe(cachedUri);
+        expect((screen.getByTestId('disk-fb-401').props.source as { uri: string }).uri).toBe(
+          cachedUri,
+        );
       });
       await v3.unmount();
     } finally {

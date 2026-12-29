@@ -45,8 +45,7 @@ export const TASK_PENDING_ACTIONS = {
   TASK_DELETE: 'tasks.task.delete',
 } as const;
 
-export type TaskPendingAction =
-  (typeof TASK_PENDING_ACTIONS)[keyof typeof TASK_PENDING_ACTIONS];
+export type TaskPendingAction = (typeof TASK_PENDING_ACTIONS)[keyof typeof TASK_PENDING_ACTIONS];
 
 /**
  * Actions that MUST remain strictly online-only in Wave 2 (ADR-0036 / #1117):
@@ -107,8 +106,7 @@ export class OnlineOnlyTaskActionError extends Error {
 
   constructor(action: string, message?: string) {
     super(
-      message ??
-        `Tasks action "${action}" is online-only and cannot be queued in Pending Changes.`,
+      message ?? `Tasks action "${action}" is online-only and cannot be queued in Pending Changes.`,
     );
     this.name = 'OnlineOnlyTaskActionError';
     this.action = action;
@@ -488,10 +486,7 @@ async function resolveWaitingOnTargetId(
   return { kind: 'resolved', item };
 }
 
-function applyTagListOps(
-  current: readonly string[],
-  ops: TaskTagListOps,
-): string[] {
+function applyTagListOps(current: readonly string[], ops: TaskTagListOps): string[] {
   const removeSet = new Set<string>();
   for (const tag of ops.remove ?? []) {
     const norm = normalizeCanonicalTagKey(tag);
@@ -641,8 +636,7 @@ function hasAnyListOps(payload: {
 }): boolean {
   const tagOps = (payload.tags?.add?.length ?? 0) + (payload.tags?.remove?.length ?? 0);
   const linkOps = (payload.links?.add?.length ?? 0) + (payload.links?.remove?.length ?? 0);
-  const waitOps =
-    (payload.waitingOn?.add?.length ?? 0) + (payload.waitingOn?.remove?.length ?? 0);
+  const waitOps = (payload.waitingOn?.add?.length ?? 0) + (payload.waitingOn?.remove?.length ?? 0);
   return tagOps + linkOps + waitOps > 0;
 }
 
@@ -688,7 +682,8 @@ function extractTaskSnapshot(
         .map(normalizeWaitingOnInput)
         .filter((item): item is TaskWaitingOnInputPayload => item !== null)
     : [];
-  const dueDate = typeof obj.due_date === 'string' && obj.due_date.trim() ? obj.due_date.trim() : null;
+  const dueDate =
+    typeof obj.due_date === 'string' && obj.due_date.trim() ? obj.due_date.trim() : null;
   const scheduledDueDate =
     typeof obj.scheduled_due_date === 'string' && obj.scheduled_due_date.trim()
       ? obj.scheduled_due_date.trim()
@@ -806,7 +801,11 @@ function evaluateCompletionOn412(
   const expectedOccurrenceDate =
     baseline.expectedScheduledDueDate?.trim() || baseline.expectedDueDate?.trim() || null;
   const serverOccurrenceDate = server.scheduledDueDate || server.dueDate;
-  if (expectedOccurrenceDate && serverOccurrenceDate && serverOccurrenceDate > expectedOccurrenceDate) {
+  if (
+    expectedOccurrenceDate &&
+    serverOccurrenceDate &&
+    serverOccurrenceDate > expectedOccurrenceDate
+  ) {
     // Cannot distinguish "completed & returned" from "rescheduled" without history baseline.
     return 'ambiguous_past_window';
   }
@@ -825,7 +824,9 @@ function evaluateCompletionOn412(
 
 function validateAndSanitizeScalarPatch(
   patch: unknown,
-): { readonly ok: true; readonly value: Record<string, unknown> } | { readonly ok: false; readonly code: string; readonly message: string } {
+):
+  | { readonly ok: true; readonly value: Record<string, unknown> }
+  | { readonly ok: false; readonly code: string; readonly message: string } {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
     return {
       ok: false,
@@ -877,10 +878,7 @@ async function fetchFreshTask(
       includeIfMatch: false,
     },
   );
-  if (
-    options.treatNotFoundAsDeleted &&
-    (response.status === 404 || response.status === 410)
-  ) {
+  if (options.treatNotFoundAsDeleted && (response.status === 404 || response.status === 410)) {
     return { kind: 'already_deleted', statusCode: response.status };
   }
   const outcome = await classifyHttpReplayResponse(response, { nowMs: ctx.nowMs() });
@@ -1025,9 +1023,7 @@ export function registerTaskReplayRules(
         const depItemKey = `${entityType}:${trimmed}`;
         const depItems = await durableStore.listPendingChanges({ itemKey: depItemKey });
         const expectedCreateAction =
-          entityType === 'task'
-            ? TASK_PENDING_ACTIONS.TASK_CREATE
-            : 'calendar.event.create';
+          entityType === 'task' ? TASK_PENDING_ACTIONS.TASK_CREATE : 'calendar.event.create';
         const depCreate = depItems.find((item) => item.action === expectedCreateAction);
         if (
           !depCreate ||
@@ -1060,7 +1056,7 @@ export function registerTaskReplayRules(
 
   const rules: PendingActionReplayRule<unknown>[] = [
     // 1. Task / Subtask create (POST /api/v1/tasks with UUID Idempotency-Key)
-    ({
+    {
       action: TASK_PENDING_ACTIONS.TASK_CREATE,
       description:
         'Creates a Task or 1-level Subtask via POST /api/v1/tasks with a UUID Idempotency-Key and persists localTaskId -> serverTaskId in durable.db.',
@@ -1241,10 +1237,10 @@ export function registerTaskReplayRules(
           settleInFlight();
         }
       },
-    } satisfies PendingActionReplayRule<TaskCreatePayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<TaskCreatePayload> as PendingActionReplayRule<unknown>,
 
     // 2. Scalar field-delta PATCH (If-Match, 412 LWW replaying ONLY changed scalar fields)
-    ({
+    {
       action: TASK_PENDING_ACTIONS.TASK_PATCH,
       description:
         'Applies a scalar field-delta PATCH via PATCH /api/v1/tasks/{id} with If-Match and last-write-wins 412 replay.',
@@ -1370,10 +1366,10 @@ export function registerTaskReplayRules(
         }
         return lastOutcome;
       },
-    } satisfies PendingActionReplayRule<TaskScalarPatchPayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<TaskScalarPatchPayload> as PendingActionReplayRule<unknown>,
 
     // 3. Op-based list replay (add / remove) for tags, links, and waiting_on (+ Add to Tasks link ops)
-    ({
+    {
       action: TASK_PENDING_ACTIONS.TASK_LIST_OPS,
       description:
         'Applies add/remove operations to Task tags, links, and/or waiting_on via PATCH /api/v1/tasks/{id} with If-Match.',
@@ -1387,7 +1383,8 @@ export function registerTaskReplayRules(
           return {
             kind: 'permanent_failed',
             code: TASK_QUEUE_ERROR_CODES.EMPTY_LIST_OPS,
-            message: 'tasks.task.list_ops requires at least one add or remove operation for tags, links, or waiting_on.',
+            message:
+              'tasks.task.list_ops requires at least one add or remove operation for tags, links, or waiting_on.',
           };
         }
 
@@ -1408,9 +1405,17 @@ export function registerTaskReplayRules(
           linkByLocal ?? (await stagingStore.getEntityLinkByServerId('task', resolvedServerId));
         const effectiveLocalKey = localTaskId || link?.localId || null;
 
-        const touchesTags = Boolean(payload.tags && ((payload.tags.add?.length ?? 0) + (payload.tags.remove?.length ?? 0) > 0));
-        const touchesLinks = Boolean(payload.links && ((payload.links.add?.length ?? 0) + (payload.links.remove?.length ?? 0) > 0));
-        const touchesWaiting = Boolean(payload.waitingOn && ((payload.waitingOn.add?.length ?? 0) + (payload.waitingOn.remove?.length ?? 0) > 0));
+        const touchesTags = Boolean(
+          payload.tags && (payload.tags.add?.length ?? 0) + (payload.tags.remove?.length ?? 0) > 0,
+        );
+        const touchesLinks = Boolean(
+          payload.links &&
+          (payload.links.add?.length ?? 0) + (payload.links.remove?.length ?? 0) > 0,
+        );
+        const touchesWaiting = Boolean(
+          payload.waitingOn &&
+          (payload.waitingOn.add?.length ?? 0) + (payload.waitingOn.remove?.length ?? 0) > 0,
+        );
         if (touchesWaiting && payload.waitingOn?.add && payload.waitingOn.add.length > 0) {
           const capBlocked = checkWaitingOnEmailCapability(payload.waitingOn.add);
           if (capBlocked) {
@@ -1550,10 +1555,10 @@ export function registerTaskReplayRules(
         }
         return lastOutcome;
       },
-    } satisfies PendingActionReplayRule<TaskListOpsPayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<TaskListOpsPayload> as PendingActionReplayRule<unknown>,
 
     // 4. Markdown description update with two-version conflict snapshot in durable.db (ADR-0036)
-    ({
+    {
       action: TASK_PENDING_ACTIONS.TASK_DESCRIPTION_UPDATE,
       description:
         'Updates a Task Markdown description via PATCH /api/v1/tasks/{id} with If-Match and preserves a two-version conflict snapshot in durable.db on 412.',
@@ -1722,7 +1727,10 @@ export function registerTaskReplayRules(
                 return {
                   kind: 'succeeded',
                   statusCode: 200,
-                  data: fresh.task.raw ?? { id: resolvedServerId, description: payload.description },
+                  data: fresh.task.raw ?? {
+                    id: resolvedServerId,
+                    description: payload.description,
+                  },
                   etag: fresh.task.etag,
                 };
               }
@@ -1747,10 +1755,10 @@ export function registerTaskReplayRules(
       onDiscardCache: async (_cache, record) => {
         await stagingStore.deleteTaskDescriptionConflictByPendingChangeId(record.id);
       },
-    } satisfies PendingActionReplayRule<TaskDescriptionUpdatePayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<TaskDescriptionUpdatePayload> as PendingActionReplayRule<unknown>,
 
     // 5. Complete task (Idempotency-Key + recurring post-24h 412 no-double-advance guard)
-    ({
+    {
       action: TASK_PENDING_ACTIONS.TASK_COMPLETE,
       description:
         'Checks off a Task or Subtask via POST /api/v1/tasks/{id}/complete with a UUID Idempotency-Key and If-Match.',
@@ -1940,17 +1948,16 @@ export function registerTaskReplayRules(
 
         return lastOutcome;
       },
-    } satisfies PendingActionReplayRule<TaskCompletePayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<TaskCompletePayload> as PendingActionReplayRule<unknown>,
 
     // 6. Uncomplete task (Idempotency-Key + 412 already-open check)
-    ({
+    {
       action: TASK_PENDING_ACTIONS.TASK_UNCOMPLETE,
       description:
         'Unchecks a completed Task or Subtask via POST /api/v1/tasks/{id}/uncomplete with a UUID Idempotency-Key and If-Match.',
       lateReplayPolicy:
         'Replays the same UUID Idempotency-Key on retry. On 412 Precondition Failed, re-reads GET /api/v1/tasks/{id}: if the Task is already open (or a recurring completion was already reverted), reconciles cleanly as succeeded without double-reverting history; otherwise retries with the fresh ETag and the same Idempotency-Key.',
-      conflictPolicy:
-        '404/410 routes to Sync issues (failed) without blocking unrelated Tasks.',
+      conflictPolicy: '404/410 routes to Sync issues (failed) without blocking unrelated Tasks.',
       execute: async (ctx: PendingReplayContext<TaskUncompletePayload>) => {
         const payload = ctx.record.payload ?? {};
         const localTaskId = payload.localTaskId?.trim() || null;
@@ -2067,17 +2074,16 @@ export function registerTaskReplayRules(
 
         return lastOutcome;
       },
-    } satisfies PendingActionReplayRule<TaskUncompletePayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<TaskUncompletePayload> as PendingActionReplayRule<unknown>,
 
     // 7. Move / reorder / reparent task (POST /api/v1/tasks/{id}/move, Idempotency-Key + 412 retry)
-    ({
+    {
       action: TASK_PENDING_ACTIONS.TASK_MOVE,
       description:
         'Moves a Task between Stages (columns), reorders it, or changes its Subtask parent via POST /api/v1/tasks/{id}/move with a UUID Idempotency-Key and If-Match.',
       lateReplayPolicy:
         'Replays the same UUID Idempotency-Key on retry and resolves any offline-created local sibling/parent task IDs via durable.db. On 412 Precondition Failed, re-reads GET /api/v1/tasks/{id} (applying the recurring completion guard when moving a recurring Task into Done) and retries with the fresh ETag.',
-      conflictPolicy:
-        '404/410 routes to Sync issues (failed) without blocking unrelated Tasks.',
+      conflictPolicy: '404/410 routes to Sync issues (failed) without blocking unrelated Tasks.',
       execute: async (ctx: PendingReplayContext<TaskMovePayload>) => {
         const payload = ctx.record.payload ?? {};
         const localTaskId = payload.localTaskId?.trim() || null;
@@ -2298,17 +2304,16 @@ export function registerTaskReplayRules(
 
         return lastOutcome;
       },
-    } satisfies PendingActionReplayRule<TaskMovePayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<TaskMovePayload> as PendingActionReplayRule<unknown>,
 
     // 8. Snooze task (POST /api/v1/tasks/{id}/snooze, Idempotency-Key + 412 retry)
-    ({
+    {
       action: TASK_PENDING_ACTIONS.TASK_SNOOZE,
       description:
         'Snoozes a Task to a target due_date (and optional due_time) via POST /api/v1/tasks/{id}/snooze with a UUID Idempotency-Key and If-Match.',
       lateReplayPolicy:
         'Replays the same UUID Idempotency-Key on retry. On 412 Precondition Failed, re-reads GET /api/v1/tasks/{id} to obtain the fresh ETag and retries POST /snooze while preserving scheduled_due_date and recurrence.',
-      conflictPolicy:
-        '404/410 routes to Sync issues (failed) without blocking unrelated Tasks.',
+      conflictPolicy: '404/410 routes to Sync issues (failed) without blocking unrelated Tasks.',
       execute: async (ctx: PendingReplayContext<TaskSnoozePayload>) => {
         const payload = ctx.record.payload;
         const dueDate = payload?.dueDate?.trim();
@@ -2406,17 +2411,16 @@ export function registerTaskReplayRules(
 
         return lastOutcome;
       },
-    } satisfies PendingActionReplayRule<TaskSnoozePayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<TaskSnoozePayload> as PendingActionReplayRule<unknown>,
 
     // 9. Archive task (POST /api/v1/tasks/{id}/archive, Idempotency-Key + 412 idempotent check)
-    ({
+    {
       action: TASK_PENDING_ACTIONS.TASK_ARCHIVE,
       description:
         'Archives a Task via POST /api/v1/tasks/{id}/archive with a UUID Idempotency-Key and If-Match.',
       lateReplayPolicy:
         'Replays the same UUID Idempotency-Key on retry. On 412 Precondition Failed, re-reads GET /api/v1/tasks/{id}: if archived_at is already set it reconciles cleanly as succeeded, otherwise retries with the fresh ETag.',
-      conflictPolicy:
-        '404/410 routes to Sync issues (failed) without blocking unrelated Tasks.',
+      conflictPolicy: '404/410 routes to Sync issues (failed) without blocking unrelated Tasks.',
       execute: async (ctx: PendingReplayContext<TaskArchivePayload>) => {
         const payload = ctx.record.payload ?? {};
         const localTaskId = payload.localTaskId?.trim() || null;
@@ -2502,17 +2506,16 @@ export function registerTaskReplayRules(
 
         return lastOutcome;
       },
-    } satisfies PendingActionReplayRule<TaskArchivePayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<TaskArchivePayload> as PendingActionReplayRule<unknown>,
 
     // 10. Unarchive task (POST /api/v1/tasks/{id}/unarchive, Idempotency-Key + 412 idempotent check)
-    ({
+    {
       action: TASK_PENDING_ACTIONS.TASK_UNARCHIVE,
       description:
         'Returns an archived Task to the Board via POST /api/v1/tasks/{id}/unarchive with a UUID Idempotency-Key and If-Match.',
       lateReplayPolicy:
         'Replays the same UUID Idempotency-Key on retry. On 412 Precondition Failed, re-reads GET /api/v1/tasks/{id}: if archived_at is already cleared it reconciles cleanly as succeeded, otherwise retries with the fresh ETag.',
-      conflictPolicy:
-        '404/410 routes to Sync issues (failed) without blocking unrelated Tasks.',
+      conflictPolicy: '404/410 routes to Sync issues (failed) without blocking unrelated Tasks.',
       execute: async (ctx: PendingReplayContext<TaskUnarchivePayload>) => {
         const payload = ctx.record.payload ?? {};
         const localTaskId = payload.localTaskId?.trim() || null;
@@ -2601,17 +2604,16 @@ export function registerTaskReplayRules(
 
         return lastOutcome;
       },
-    } satisfies PendingActionReplayRule<TaskUnarchivePayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<TaskUnarchivePayload> as PendingActionReplayRule<unknown>,
 
     // 11. Delete task (DELETE /api/v1/tasks/{id}, 404/410 treated as clean success)
-    ({
+    {
       action: TASK_PENDING_ACTIONS.TASK_DELETE,
       description:
         'Soft-deletes a Task (moving it to Trash) via DELETE /api/v1/tasks/{id} with If-Match.',
       lateReplayPolicy:
         'Treats HTTP 404 and 410 (already deleted on another device) as clean success rather than a Sync issue, and removes any persisted entity link and task_description_conflicts rows. On 412, re-reads GET /api/v1/tasks/{id} (treating 404/410 as clean success) and retries DELETE with the fresh ETag.',
-      conflictPolicy:
-        '404/410 reconcile quietly as succeeded without blocking unrelated Tasks.',
+      conflictPolicy: '404/410 reconcile quietly as succeeded without blocking unrelated Tasks.',
       execute: async (ctx: PendingReplayContext<TaskDeletePayload>) => {
         const payload = ctx.record.payload ?? {};
         const localTaskId = payload.localTaskId?.trim() || null;
@@ -2723,7 +2725,7 @@ export function registerTaskReplayRules(
 
         return lastOutcome;
       },
-    } satisfies PendingActionReplayRule<TaskDeletePayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<TaskDeletePayload> as PendingActionReplayRule<unknown>,
   ];
 
   const unregisters = rules.map((rule) => registry.register(rule));
@@ -3055,8 +3057,7 @@ export async function resolveTaskDescriptionConflictReloadLatest(
   stagingStore: DurableWave2StagingStore,
   pendingChangeId: string,
 ): Promise<ReloadLatestTaskDescriptionResult> {
-  const snapshot =
-    await stagingStore.getTaskDescriptionConflictByPendingChangeId(pendingChangeId);
+  const snapshot = await stagingStore.getTaskDescriptionConflictByPendingChangeId(pendingChangeId);
   if (!snapshot) {
     throw new Error(
       `No persisted Task description conflict found for pending change "${pendingChangeId}".`,
@@ -3093,8 +3094,7 @@ export async function resolveTaskDescriptionConflictOverwrite(
   pendingChangeId: string,
   options?: OverwriteTaskDescriptionConflictOptions,
 ): Promise<PendingChangeRecord | null> {
-  const snapshot =
-    await stagingStore.getTaskDescriptionConflictByPendingChangeId(pendingChangeId);
+  const snapshot = await stagingStore.getTaskDescriptionConflictByPendingChangeId(pendingChangeId);
   if (!snapshot) {
     throw new Error(
       `No persisted Task description conflict found for pending change "${pendingChangeId}".`,

@@ -120,12 +120,15 @@ async function downloadItemBytes(
   session: TestMobileSession,
   itemId: string,
 ): Promise<Uint8Array> {
-  const res = await fetch(`${server.baseUrl}/api/v1/drive/items/${encodeURIComponent(itemId)}/download`, {
-    headers: {
-      Authorization: `Bearer ${session.accessToken}`,
-      'X-Outpost-Mobile-Protocol': '1',
+  const res = await fetch(
+    `${server.baseUrl}/api/v1/drive/items/${encodeURIComponent(itemId)}/download`,
+    {
+      headers: {
+        Authorization: `Bearer ${session.accessToken}`,
+        'X-Outpost-Mobile-Protocol': '1',
+      },
     },
-  });
+  );
   if (res.status !== 200) {
     assert.fail(`GET download failed (${res.status}): ${await res.text()}`);
   }
@@ -314,17 +317,27 @@ describe('Wave 3 Drive Available Offline, simple vs tus uploads, and sign-out wi
     assert.equal(hiddenSummary.summary.total_bytes, 9 + 10 + 12 + 14);
 
     assert.equal(
-      shouldConfirmFolderOffline({ file_count: 1, folder_count: 0, total_bytes: AVAILABLE_OFFLINE_CONFIRM_BYTES - 1 }),
+      shouldConfirmFolderOffline({
+        file_count: 1,
+        folder_count: 0,
+        total_bytes: AVAILABLE_OFFLINE_CONFIRM_BYTES - 1,
+      }),
       false,
     );
     assert.equal(
-      shouldConfirmFolderOffline({ file_count: 1, folder_count: 0, total_bytes: AVAILABLE_OFFLINE_CONFIRM_BYTES }),
+      shouldConfirmFolderOffline({
+        file_count: 1,
+        folder_count: 0,
+        total_bytes: AVAILABLE_OFFLINE_CONFIRM_BYTES,
+      }),
       true,
     );
 
     // 4. Capability fallback: when drive_folder_summary is absent, never call summary endpoint.
     const requestsBeforeFallback = summaryRequests;
-    advertisedCaps = caps.capabilities.filter((c) => c !== MOBILE_CAPABILITIES.DRIVE_FOLDER_SUMMARY);
+    advertisedCaps = caps.capabilities.filter(
+      (c) => c !== MOBILE_CAPABILITIES.DRIVE_FOLDER_SUMMARY,
+    );
     const fallback = await manager.checkFolderOfflineSummary(projectFolder.id);
     assert.equal(fallback.kind, 'capability_missing');
     assert.match(fallback.message, /Needs Outpost server .+ or later/);
@@ -379,7 +392,10 @@ describe('Wave 3 Drive Available Offline, simple vs tus uploads, and sign-out wi
       interactive: true,
     });
     assert.equal(sharedUpdateCollision.status, 'collision');
-    const sharedReplaced = await manager.resolveUploadCollision(sharedUpdateCollision.id, 'replace');
+    const sharedReplaced = await manager.resolveUploadCollision(
+      sharedUpdateCollision.id,
+      'replace',
+    );
     assert.equal(sharedReplaced?.status, 'completed');
 
     requireData(
@@ -447,7 +463,10 @@ describe('Wave 3 Drive Available Offline, simple vs tus uploads, and sign-out wi
     // 9. Clear cache rebuilds cache.db & automatic-cache/ while preserving Available Offline + durable.db.
     await writeFile(path.join(storage.layout.automaticCacheDir, 'thumb.webp'), 'cache-bytes');
     await storage.clearCache();
-    assert.equal(await filesystem.exists(path.join(storage.layout.automaticCacheDir, 'thumb.webp')), false);
+    assert.equal(
+      await filesystem.exists(path.join(storage.layout.automaticCacheDir, 'thumb.webp')),
+      false,
+    );
     assert.equal(await filesystem.exists(sharedDiskPath), true);
     assert.equal(await offlineStore.isAvailableOffline(sharedUpload.targetItemId!), true);
 
@@ -477,11 +496,21 @@ describe('Wave 3 Drive Available Offline, simple vs tus uploads, and sign-out wi
 
     // 1. Planner honors real server limits (<=5 MiB simple, >5 MiB tus, 4 MiB cellular / 16 MiB Wi-Fi, 100 MiB Wi-Fi hold).
     assert.equal(planDriveUpload({ byteSize: 5 * MiB, network: 'wifi', limits }).tier, 'simple');
-    assert.equal(planDriveUpload({ byteSize: LARGE_UPLOAD_BYTES, network: 'cellular', limits }).tier, 'tus');
-    assert.equal(planDriveUpload({ byteSize: LARGE_UPLOAD_BYTES, network: 'cellular', limits }).chunkSizeBytes, 4 * MiB);
-    assert.equal(planDriveUpload({ byteSize: LARGE_UPLOAD_BYTES, network: 'wifi', limits }).chunkSizeBytes, Math.min(16 * MiB, caps.limits.tus_chunk_bytes));
     assert.equal(
-      planDriveUpload({ byteSize: CELLULAR_HOLD_BYTES + 1, network: 'cellular', limits }).initialStatus,
+      planDriveUpload({ byteSize: LARGE_UPLOAD_BYTES, network: 'cellular', limits }).tier,
+      'tus',
+    );
+    assert.equal(
+      planDriveUpload({ byteSize: LARGE_UPLOAD_BYTES, network: 'cellular', limits }).chunkSizeBytes,
+      4 * MiB,
+    );
+    assert.equal(
+      planDriveUpload({ byteSize: LARGE_UPLOAD_BYTES, network: 'wifi', limits }).chunkSizeBytes,
+      Math.min(16 * MiB, caps.limits.tus_chunk_bytes),
+    );
+    assert.equal(
+      planDriveUpload({ byteSize: CELLULAR_HOLD_BYTES + 1, network: 'cellular', limits })
+        .initialStatus,
       'waiting_wifi',
     );
 
@@ -627,7 +656,10 @@ describe('Wave 3 Drive Available Offline, simple vs tus uploads, and sign-out wi
       },
     });
     assert.equal(expiredCreate.status, 201);
-    const expiredUploadUrl = new URL(expiredCreate.headers.get('location')!, server.baseUrl).toString();
+    const expiredUploadUrl = new URL(
+      expiredCreate.headers.get('location')!,
+      server.baseUrl,
+    ).toString();
 
     // Remove the session on the server so HEAD returns real 404 (same recovery path as 24h expiry).
     const deleteExpired = await fetch(expiredUploadUrl, {
@@ -682,7 +714,10 @@ describe('Wave 3 Drive Available Offline, simple vs tus uploads, and sign-out wi
       },
     });
     assert.equal(cancelCreate.status, 201);
-    const cancelUploadUrl = new URL(cancelCreate.headers.get('location')!, server.baseUrl).toString();
+    const cancelUploadUrl = new URL(
+      cancelCreate.headers.get('location')!,
+      server.baseUrl,
+    ).toString();
     const cancelJobId = newIdempotencyKey();
     const cancelStagedPath = path.join(storage.layout.tusStagingDir, `${cancelJobId}.upload`);
     await binaryFiles.writeBytes(cancelStagedPath, new Uint8Array(64));
@@ -961,7 +996,10 @@ describe('Wave 3 Drive Available Offline, simple vs tus uploads, and sign-out wi
     const heldSnap = await engine.flush();
     assert.equal(heldSnap.counts.waitingUser, 1);
     assert.equal(heldSnap.items[0]!.id, queuedTrash.id);
-    assert.equal(heldSnap.items[0]!.lastErrorCode, DRIVE_QUEUE_ERROR_CODES.DELETE_ACTIVE_SHARE_HOLD);
+    assert.equal(
+      heldSnap.items[0]!.lastErrorCode,
+      DRIVE_QUEUE_ERROR_CODES.DELETE_ACTIVE_SHARE_HOLD,
+    );
     assert.equal(isHeldDriveTrashShareItem(heldSnap.items[0]!), true);
 
     await confirmDriveTrashRevokesShares(engine, queuedTrash.id);

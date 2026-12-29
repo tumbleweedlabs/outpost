@@ -41,7 +41,8 @@ export function planMobileItemLinkOpen(
     return { kind: 'notice', message: `This ${noun} was deleted.` };
   }
   const title = resolved.title || label;
-  const isNote = resolved.kind === 'note' || (resolved.kind === 'file' && resolved.in_note_folder === true);
+  const isNote =
+    resolved.kind === 'note' || (resolved.kind === 'file' && resolved.in_note_folder === true);
   if (isNote || resolved.kind === 'file') {
     const resolvedNoun = isNote ? 'note' : 'file';
     if (resolved.status === 'trashed') {

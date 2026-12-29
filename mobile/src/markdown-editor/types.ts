@@ -144,7 +144,11 @@ export interface MarkdownEditorDomRef extends DOMImperativeFactory {
    * Pass `fallbackOffset` (`>= 0` remembered offset, or `-1` for live caret / append)
    * ONLY when the WebView reloaded since the request began and wiped its tracked range.
    */
-  completeAttachment: (token: DomBridgeArg, source: DomBridgeArg, fallbackOffset?: DomBridgeArg) => void;
+  completeAttachment: (
+    token: DomBridgeArg,
+    source: DomBridgeArg,
+    fallbackOffset?: DomBridgeArg,
+  ) => void;
   /** Starts an attach request at the cursor (toolbar Attach button). */
   beginAttachmentAtCursor: () => void;
   /** Inserts a picked `@` Item Link candidate (JSON) at the cursor. */

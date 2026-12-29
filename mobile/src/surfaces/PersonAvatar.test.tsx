@@ -10,11 +10,7 @@ import {
 } from '@/core/AuthorizedImage';
 import { ThemeProvider } from '@/theme';
 
-import {
-  PersonAvatar,
-  personAvatarInitials,
-  personAvatarSwatch,
-} from './PersonAvatar';
+import { PersonAvatar, personAvatarInitials, personAvatarSwatch } from './PersonAvatar';
 
 let mockSvgXmlOverride: ((props: XmlProps) => React.ReactNode) | null = null;
 
@@ -203,7 +199,9 @@ describe('PersonAvatar (#1111)', () => {
 
       await waitFor(() => {
         expect(screen.getByTestId('avatar-bimi-broken-initials').props.children).toBe('CR');
-        const containerStyle = StyleSheet.flatten(screen.getByTestId('avatar-bimi-broken').props.style);
+        const containerStyle = StyleSheet.flatten(
+          screen.getByTestId('avatar-bimi-broken').props.style,
+        );
         expect(containerStyle.backgroundColor).toBe(
           personAvatarSwatch('orders@cedarroasters.example', false).bg,
         );

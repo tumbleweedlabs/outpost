@@ -172,13 +172,16 @@ describe('Calendar reminder unit math, caps, validation, and wire serialization'
       valid: false,
       expectedErrorSubstr: 'valid reminder',
     },
-  ])('validateAlarmDraft enforces cap and integer rules for $label', ({ draft, valid, expectedErrorSubstr }) => {
-    const res = validateAlarmDraft(draft);
-    expect(res.valid).toBe(valid);
-    if (!res.valid && expectedErrorSubstr) {
-      expect(res.error).toContain(expectedErrorSubstr);
-    }
-  });
+  ])(
+    'validateAlarmDraft enforces cap and integer rules for $label',
+    ({ draft, valid, expectedErrorSubstr }) => {
+      const res = validateAlarmDraft(draft);
+      expect(res.valid).toBe(valid);
+      if (!res.valid && expectedErrorSubstr) {
+        expect(res.error).toContain(expectedErrorSubstr);
+      }
+    },
+  );
 
   it('validateAlarmDrafts returns the first error across reminder rows or null when all valid', () => {
     expect(

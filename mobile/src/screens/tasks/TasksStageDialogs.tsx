@@ -12,24 +12,10 @@ import {
   X,
 } from 'lucide-react-native';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import {
-  InlineNoticeBanner,
-  SwipeDismissSheet,
-  SwipeDismissSheetScrollView,
-} from '@/surfaces';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-} from '@/theme';
+import { InlineNoticeBanner, SwipeDismissSheet, SwipeDismissSheetScrollView } from '@/surfaces';
+import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
 import {
   executeStageArchiveDone,
@@ -102,11 +88,7 @@ export const TasksStageDialogs = memo(function TasksStageDialogs({
 
   // S8: Key form initialization strictly on dialog mode identity so background
   // `stages` SSE reloads never wipe typed input or reset `busy`.
-  const modeKey = mode
-    ? 'stage' in mode
-      ? `${mode.kind}:${mode.stage.id}`
-      : mode.kind
-    : null;
+  const modeKey = mode ? ('stage' in mode ? `${mode.kind}:${mode.stage.id}` : mode.kind) : null;
   const latestModeRef = useRef(mode);
   const latestStagesRef = useRef(stages);
   latestModeRef.current = mode;
@@ -125,9 +107,7 @@ export const TasksStageDialogs = memo(function TasksStageDialogs({
       setNameInput(activeMode.stage.name);
     } else if (activeMode.kind === 'delete') {
       const currentStages = latestStagesRef.current;
-      const inbox = currentStages.find(
-        (s) => s.role === 'inbox' && s.id !== activeMode.stage.id,
-      );
+      const inbox = currentStages.find((s) => s.role === 'inbox' && s.id !== activeMode.stage.id);
       const fallback = currentStages.find((s) => s.id !== activeMode.stage.id);
       setTransferToStageId(inbox?.id ?? fallback?.id ?? '');
     }
@@ -167,9 +147,7 @@ export const TasksStageDialogs = memo(function TasksStageDialogs({
         return;
       }
       onNotice?.(
-        mode.kind === 'add'
-          ? `Added Stage “${trimmed}”`
-          : `Renamed Stage to “${trimmed}”`,
+        mode.kind === 'add' ? `Added Stage “${trimmed}”` : `Renamed Stage to “${trimmed}”`,
       );
       onClose();
     } finally {
@@ -220,8 +198,7 @@ export const TasksStageDialogs = memo(function TasksStageDialogs({
           setErrorMessage(outcome.message);
           return;
         }
-        const count =
-          outcome.status === 'sent' ? (outcome.data?.archived_count ?? 0) : 0;
+        const count = outcome.status === 'sent' ? (outcome.data?.archived_count ?? 0) : 0;
         onNotice?.(
           count > 0
             ? `Archived ${count} completed ${count === 1 ? 'task' : 'tasks'}`
@@ -307,12 +284,7 @@ export const TasksStageDialogs = memo(function TasksStageDialogs({
       sheetTestID="tasks-stage-dialog-surface"
     >
       {/* Header */}
-      <View
-        style={[
-          styles.header,
-          { borderBottomColor: colors.borderHairline },
-        ]}
-      >
+      <View style={[styles.header, { borderBottomColor: colors.borderHairline }]}>
         <Text
           accessibilityRole="header"
           numberOfLines={1}
@@ -334,409 +306,392 @@ export const TasksStageDialogs = memo(function TasksStageDialogs({
 
       {/* Body */}
       <View style={styles.body}>
-              {renderOfflineIndicator()}
+        {renderOfflineIndicator()}
 
-              {errorMessage ? (
-                <Text
-                  testID="tasks-stage-dialog-error"
-                  accessibilityRole="alert"
-                  style={[typography.caption, { color: colors.statusErr }]}
-                >
-                  {errorMessage}
+        {errorMessage ? (
+          <Text
+            testID="tasks-stage-dialog-error"
+            accessibilityRole="alert"
+            style={[typography.caption, { color: colors.statusErr }]}
+          >
+            {errorMessage}
+          </Text>
+        ) : null}
+
+        {mode?.kind === 'menu' ? (
+          <View style={styles.menuList}>
+            <Pressable
+              testID="tasks-stage-menu-add"
+              disabled={isOffline || busy}
+              onPress={() => onChangeMode({ kind: 'add', afterStageId: mode.stage.id })}
+              accessibilityRole="button"
+              accessibilityLabel="Add Stage"
+              accessibilityState={{ disabled: isOffline || busy }}
+              style={({ pressed }) => [
+                styles.menuRow,
+                {
+                  backgroundColor: pressed ? colors.bgHover : 'transparent',
+                  opacity: isOffline || busy ? 0.45 : 1,
+                },
+              ]}
+            >
+              <Plus size={16} color={colors.textSecondary} strokeWidth={2} />
+              <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>Add Stage</Text>
+            </Pressable>
+
+            <Pressable
+              testID="tasks-stage-menu-rename"
+              disabled={isOffline || busy}
+              onPress={() => onChangeMode({ kind: 'rename', stage: mode.stage })}
+              accessibilityRole="button"
+              accessibilityLabel="Rename Stage"
+              accessibilityState={{ disabled: isOffline || busy }}
+              style={({ pressed }) => [
+                styles.menuRow,
+                {
+                  backgroundColor: pressed ? colors.bgHover : 'transparent',
+                  opacity: isOffline || busy ? 0.45 : 1,
+                },
+              ]}
+            >
+              <Pencil size={16} color={colors.textSecondary} strokeWidth={2} />
+              <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
+                Rename Stage
+              </Text>
+            </Pressable>
+
+            <Pressable
+              testID="tasks-stage-menu-reorder"
+              disabled={isOffline || busy || stages.length < 2}
+              onPress={() => onChangeMode({ kind: 'reorder' })}
+              accessibilityRole="button"
+              accessibilityLabel="Reorder Stages"
+              accessibilityState={{ disabled: isOffline || busy || stages.length < 2 }}
+              style={({ pressed }) => [
+                styles.menuRow,
+                {
+                  backgroundColor: pressed ? colors.bgHover : 'transparent',
+                  opacity: isOffline || busy || stages.length < 2 ? 0.45 : 1,
+                },
+              ]}
+            >
+              <ArrowUpDown size={16} color={colors.textSecondary} strokeWidth={2} />
+              <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
+                Reorder Stages
+              </Text>
+            </Pressable>
+
+            {mode.stage.role === 'done' ? (
+              <Pressable
+                testID="tasks-stage-menu-archive-done"
+                disabled={isOffline || busy}
+                onPress={() => void handleArchiveAllDone(mode.stage)}
+                accessibilityRole="button"
+                accessibilityLabel="Archive all done"
+                accessibilityState={{ disabled: isOffline || busy }}
+                style={({ pressed }) => [
+                  styles.menuRow,
+                  {
+                    backgroundColor: pressed ? colors.bgHover : 'transparent',
+                    opacity: isOffline || busy ? 0.45 : 1,
+                  },
+                ]}
+              >
+                <Archive size={16} color={colors.accentText} strokeWidth={2} />
+                <Text style={[typography.bodyMedium, { color: colors.accentText }]}>
+                  Archive all done
                 </Text>
-              ) : null}
+              </Pressable>
+            ) : null}
 
-              {mode?.kind === 'menu' ? (
-                <View style={styles.menuList}>
-                  <Pressable
-                    testID="tasks-stage-menu-add"
-                    disabled={isOffline || busy}
-                    onPress={() => onChangeMode({ kind: 'add', afterStageId: mode.stage.id })}
-                    accessibilityRole="button"
-                    accessibilityLabel="Add Stage"
-                    accessibilityState={{ disabled: isOffline || busy }}
-                    style={({ pressed }) => [
-                      styles.menuRow,
-                      {
-                        backgroundColor: pressed ? colors.bgHover : 'transparent',
-                        opacity: isOffline || busy ? 0.45 : 1,
-                      },
-                    ]}
-                  >
-                    <Plus size={16} color={colors.textSecondary} strokeWidth={2} />
-                    <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-                      Add Stage
-                    </Text>
-                  </Pressable>
+            {!isProtectedStage(mode.stage) ? (
+              <Pressable
+                testID="tasks-stage-menu-delete"
+                disabled={isOffline || busy}
+                onPress={() => onChangeMode({ kind: 'delete', stage: mode.stage })}
+                accessibilityRole="button"
+                accessibilityLabel="Delete stage permanently"
+                accessibilityState={{ disabled: isOffline || busy }}
+                style={({ pressed }) => [
+                  styles.menuRow,
+                  styles.menuDividerTop,
+                  {
+                    borderTopColor: colors.borderHairline,
+                    backgroundColor: pressed ? colors.bgHover : 'transparent',
+                    opacity: isOffline || busy ? 0.45 : 1,
+                  },
+                ]}
+              >
+                <Trash2 size={16} color={colors.statusErr} strokeWidth={2} />
+                <Text style={[typography.bodyMedium, { color: colors.statusErr }]}>
+                  Delete stage permanently
+                </Text>
+              </Pressable>
+            ) : (
+              <View
+                testID="tasks-stage-protected-note"
+                style={[styles.protectedNote, { borderTopColor: colors.borderHairline }]}
+              >
+                <Text style={[typography.caption, { color: colors.textMuted }]}>
+                  {`${mode.stage.name} is a built-in Stage and cannot be deleted.`}
+                </Text>
+              </View>
+            )}
+          </View>
+        ) : null}
 
-                  <Pressable
-                    testID="tasks-stage-menu-rename"
-                    disabled={isOffline || busy}
-                    onPress={() => onChangeMode({ kind: 'rename', stage: mode.stage })}
-                    accessibilityRole="button"
-                    accessibilityLabel="Rename Stage"
-                    accessibilityState={{ disabled: isOffline || busy }}
-                    style={({ pressed }) => [
-                      styles.menuRow,
-                      {
-                        backgroundColor: pressed ? colors.bgHover : 'transparent',
-                        opacity: isOffline || busy ? 0.45 : 1,
-                      },
-                    ]}
-                  >
-                    <Pencil size={16} color={colors.textSecondary} strokeWidth={2} />
-                    <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-                      Rename Stage
-                    </Text>
-                  </Pressable>
-
-                  <Pressable
-                    testID="tasks-stage-menu-reorder"
-                    disabled={isOffline || busy || stages.length < 2}
-                    onPress={() => onChangeMode({ kind: 'reorder' })}
-                    accessibilityRole="button"
-                    accessibilityLabel="Reorder Stages"
-                    accessibilityState={{ disabled: isOffline || busy || stages.length < 2 }}
-                    style={({ pressed }) => [
-                      styles.menuRow,
-                      {
-                        backgroundColor: pressed ? colors.bgHover : 'transparent',
-                        opacity: isOffline || busy || stages.length < 2 ? 0.45 : 1,
-                      },
-                    ]}
-                  >
-                    <ArrowUpDown size={16} color={colors.textSecondary} strokeWidth={2} />
-                    <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-                      Reorder Stages
-                    </Text>
-                  </Pressable>
-
-                  {mode.stage.role === 'done' ? (
-                    <Pressable
-                      testID="tasks-stage-menu-archive-done"
-                      disabled={isOffline || busy}
-                      onPress={() => void handleArchiveAllDone(mode.stage)}
-                      accessibilityRole="button"
-                      accessibilityLabel="Archive all done"
-                      accessibilityState={{ disabled: isOffline || busy }}
-                      style={({ pressed }) => [
-                        styles.menuRow,
-                        {
-                          backgroundColor: pressed ? colors.bgHover : 'transparent',
-                          opacity: isOffline || busy ? 0.45 : 1,
-                        },
-                      ]}
-                    >
-                      <Archive size={16} color={colors.accentText} strokeWidth={2} />
-                      <Text style={[typography.bodyMedium, { color: colors.accentText }]}>
-                        Archive all done
-                      </Text>
-                    </Pressable>
-                  ) : null}
-
-                  {!isProtectedStage(mode.stage) ? (
-                    <Pressable
-                      testID="tasks-stage-menu-delete"
-                      disabled={isOffline || busy}
-                      onPress={() => onChangeMode({ kind: 'delete', stage: mode.stage })}
-                      accessibilityRole="button"
-                      accessibilityLabel="Delete stage permanently"
-                      accessibilityState={{ disabled: isOffline || busy }}
-                      style={({ pressed }) => [
-                        styles.menuRow,
-                        styles.menuDividerTop,
-                        {
-                          borderTopColor: colors.borderHairline,
-                          backgroundColor: pressed ? colors.bgHover : 'transparent',
-                          opacity: isOffline || busy ? 0.45 : 1,
-                        },
-                      ]}
-                    >
-                      <Trash2 size={16} color={colors.statusErr} strokeWidth={2} />
-                      <Text style={[typography.bodyMedium, { color: colors.statusErr }]}>
-                        Delete stage permanently
-                      </Text>
-                    </Pressable>
-                  ) : (
-                    <View
-                      testID="tasks-stage-protected-note"
-                      style={[
-                        styles.protectedNote,
-                        { borderTopColor: colors.borderHairline },
-                      ]}
-                    >
-                      <Text style={[typography.caption, { color: colors.textMuted }]}>
-                        {`${mode.stage.name} is a built-in Stage and cannot be deleted.`}
-                      </Text>
-                    </View>
-                  )}
-                </View>
-              ) : null}
-
-              {mode?.kind === 'add' || mode?.kind === 'rename' ? (
-                <View style={styles.formGap}>
-                  <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                    Stage name
+        {mode?.kind === 'add' || mode?.kind === 'rename' ? (
+          <View style={styles.formGap}>
+            <Text style={[typography.caption, { color: colors.textSecondary }]}>Stage name</Text>
+            <TextInput
+              testID="tasks-stage-name-input"
+              value={nameInput}
+              onChangeText={setNameInput}
+              onSubmitEditing={() => void handleSubmitName()}
+              placeholder="e.g. In Review"
+              placeholderTextColor={colors.textMuted}
+              maxLength={120}
+              autoFocus
+              editable={!isOffline && !busy}
+              accessibilityLabel="Stage name"
+              style={[
+                typography.bodyMedium,
+                styles.textInput,
+                {
+                  color: colors.textPrimary,
+                  backgroundColor: colors.bgElevated,
+                  borderColor: colors.borderHairline,
+                  borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
+                },
+              ]}
+            />
+            <View style={styles.actionsRow}>
+              <Pressable
+                testID="tasks-stage-name-cancel"
+                disabled={busy}
+                onPress={onClose}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel"
+                style={[
+                  styles.secondaryBtn,
+                  {
+                    borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
+                    borderColor: colors.borderHairline,
+                  },
+                ]}
+              >
+                <Text style={[typography.bodyMedium, { color: colors.textSecondary }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                testID="tasks-stage-name-submit"
+                disabled={isOffline || busy || nameInput.trim().length === 0}
+                onPress={() => void handleSubmitName()}
+                accessibilityRole="button"
+                accessibilityLabel={mode.kind === 'add' ? 'Create Stage' : 'Save Stage'}
+                accessibilityState={{
+                  disabled: isOffline || busy || nameInput.trim().length === 0,
+                }}
+                style={[
+                  styles.primaryBtn,
+                  {
+                    borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
+                    backgroundColor: colors.accent,
+                    opacity: isOffline || busy || nameInput.trim().length === 0 ? 0.5 : 1,
+                  },
+                ]}
+              >
+                {busy ? (
+                  <ActivityIndicator size="small" color={colors.accentFg} />
+                ) : (
+                  <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>
+                    {mode.kind === 'add' ? 'Add Stage' : 'Save'}
                   </Text>
-                  <TextInput
-                    testID="tasks-stage-name-input"
-                    value={nameInput}
-                    onChangeText={setNameInput}
-                    onSubmitEditing={() => void handleSubmitName()}
-                    placeholder="e.g. In Review"
-                    placeholderTextColor={colors.textMuted}
-                    maxLength={120}
-                    autoFocus
-                    editable={!isOffline && !busy}
-                    accessibilityLabel="Stage name"
-                    style={[
-                      typography.bodyMedium,
-                      styles.textInput,
-                      {
-                        color: colors.textPrimary,
-                        backgroundColor: colors.bgElevated,
-                        borderColor: colors.borderHairline,
-                        borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
-                      },
-                    ]}
-                  />
-                  <View style={styles.actionsRow}>
-                    <Pressable
-                      testID="tasks-stage-name-cancel"
-                      disabled={busy}
-                      onPress={onClose}
-                      accessibilityRole="button"
-                      accessibilityLabel="Cancel"
-                      style={[
-                        styles.secondaryBtn,
-                        {
-                          borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
-                          borderColor: colors.borderHairline,
-                        },
-                      ]}
-                    >
-                      <Text style={[typography.bodyMedium, { color: colors.textSecondary }]}>
-                        Cancel
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      testID="tasks-stage-name-submit"
-                      disabled={isOffline || busy || nameInput.trim().length === 0}
-                      onPress={() => void handleSubmitName()}
-                      accessibilityRole="button"
-                      accessibilityLabel={mode.kind === 'add' ? 'Create Stage' : 'Save Stage'}
-                      accessibilityState={{
-                        disabled: isOffline || busy || nameInput.trim().length === 0,
-                      }}
-                      style={[
-                        styles.primaryBtn,
-                        {
-                          borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
-                          backgroundColor: colors.accent,
-                          opacity:
-                            isOffline || busy || nameInput.trim().length === 0 ? 0.5 : 1,
-                        },
-                      ]}
-                    >
-                      {busy ? (
-                        <ActivityIndicator size="small" color={colors.accentFg} />
-                      ) : (
-                        <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>
-                          {mode.kind === 'add' ? 'Add Stage' : 'Save'}
-                        </Text>
-                      )}
-                    </Pressable>
-                  </View>
-                </View>
-              ) : null}
-
-              {mode?.kind === 'delete' ? (
-                <View style={styles.formGap}>
-                  <Text style={[typography.secondary, { color: colors.textSecondary }]}>
-                    {(() => {
-                      const count = stageTaskCounts[mode.stage.id] ?? mode.stage.task_count ?? 0;
-                      return count > 0
-                        ? `Choose which Stage receives the ${count} ${count === 1 ? 'task' : 'tasks'} currently in “${mode.stage.name}”:`
-                        : `Choose which Stage receives any tasks from “${mode.stage.name}”:`;
-                    })()}
-                  </Text>
-
-                  <SwipeDismissSheetScrollView style={styles.destList} showsVerticalScrollIndicator={false}>
-                    {deleteDestinations.map((dest) => {
-                      const selected = dest.id === transferToStageId;
-                      return (
-                        <Pressable
-                          key={dest.id}
-                          testID={`tasks-stage-delete-dest-${dest.id}`}
-                          disabled={isOffline || busy}
-                          onPress={() => setTransferToStageId(dest.id)}
-                          accessibilityRole="radio"
-                          accessibilityLabel={`Move tasks to ${dest.name} Stage`}
-                          accessibilityState={{ checked: selected, disabled: isOffline || busy }}
-                          style={[
-                            styles.destRow,
-                            {
-                              borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.sm,
-                              backgroundColor: selected ? colors.selectionBg : 'transparent',
-                              borderColor: selected
-                                ? colors.selectionBorder
-                                : colors.borderHairline,
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              selected ? typography.bodySemibold : typography.bodyMedium,
-                              styles.flexOne,
-                              { color: selected ? colors.accentText : colors.textPrimary },
-                            ]}
-                          >
-                            {dest.name}
-                          </Text>
-                          {selected ? (
-                            <Check size={16} color={colors.accentText} strokeWidth={2.2} />
-                          ) : null}
-                        </Pressable>
-                      );
-                    })}
-                  </SwipeDismissSheetScrollView>
-
-                  <View style={styles.actionsRow}>
-                    <Pressable
-                      testID="tasks-stage-delete-cancel"
-                      disabled={busy}
-                      onPress={onClose}
-                      accessibilityRole="button"
-                      accessibilityLabel="Cancel"
-                      style={[
-                        styles.secondaryBtn,
-                        {
-                          borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
-                          borderColor: colors.borderHairline,
-                        },
-                      ]}
-                    >
-                      <Text style={[typography.bodyMedium, { color: colors.textSecondary }]}>
-                        Cancel
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      testID="tasks-stage-delete-confirm"
-                      disabled={isOffline || busy || !transferToStageId}
-                      onPress={() => void handleConfirmDelete()}
-                      accessibilityRole="button"
-                      accessibilityLabel="Delete stage permanently"
-                      accessibilityState={{ disabled: isOffline || busy || !transferToStageId }}
-                      style={[
-                        styles.primaryBtn,
-                        {
-                          borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
-                          backgroundColor: colors.statusErr,
-                          opacity: isOffline || busy || !transferToStageId ? 0.5 : 1,
-                        },
-                      ]}
-                    >
-                      {busy ? (
-                        <ActivityIndicator size="small" color={colors.accentFg} />
-                      ) : (
-                        <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>
-                          Delete stage permanently
-                        </Text>
-                      )}
-                    </Pressable>
-                  </View>
-                </View>
-              ) : null}
-
-              {mode?.kind === 'reorder' ? (
-                <View style={styles.formGap}>
-                  <SwipeDismissSheetScrollView style={styles.destList} showsVerticalScrollIndicator={false}>
-                    {stages.map((stage, idx) => {
-                      const canUp = !isOffline && !busy && idx > 0;
-                      const canDown = !isOffline && !busy && idx < stages.length - 1;
-                      return (
-                        <View
-                          key={stage.id}
-                          testID={`tasks-stage-reorder-row-${stage.id}`}
-                          style={[
-                            styles.reorderRow,
-                            { borderBottomColor: colors.borderHairline },
-                          ]}
-                        >
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              typography.bodyMedium,
-                              styles.flexOne,
-                              { color: colors.textPrimary },
-                            ]}
-                          >
-                            {stage.name}
-                          </Text>
-                          <View style={styles.reorderButtons}>
-                            <Pressable
-                              testID={`tasks-stage-reorder-up-${stage.id}`}
-                              disabled={!canUp}
-                              onPress={() => void handleReorderStep(stage, -1)}
-                              accessibilityRole="button"
-                              accessibilityLabel={`Move ${stage.name} Stage earlier`}
-                              accessibilityState={{ disabled: !canUp }}
-                              style={[
-                                styles.iconSquareBtn,
-                                {
-                                  borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.sm,
-                                  borderColor: colors.borderHairline,
-                                  opacity: canUp ? 1 : 0.35,
-                                },
-                              ]}
-                            >
-                              <ArrowUp size={15} color={colors.textPrimary} strokeWidth={2} />
-                            </Pressable>
-                            <Pressable
-                              testID={`tasks-stage-reorder-down-${stage.id}`}
-                              disabled={!canDown}
-                              onPress={() => void handleReorderStep(stage, 1)}
-                              accessibilityRole="button"
-                              accessibilityLabel={`Move ${stage.name} Stage later`}
-                              accessibilityState={{ disabled: !canDown }}
-                              style={[
-                                styles.iconSquareBtn,
-                                {
-                                  borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.sm,
-                                  borderColor: colors.borderHairline,
-                                  opacity: canDown ? 1 : 0.35,
-                                },
-                              ]}
-                            >
-                              <ArrowDown size={15} color={colors.textPrimary} strokeWidth={2} />
-                            </Pressable>
-                          </View>
-                        </View>
-                      );
-                    })}
-                  </SwipeDismissSheetScrollView>
-                  <View style={styles.actionsRow}>
-                    <Pressable
-                      testID="tasks-stage-reorder-done"
-                      onPress={onClose}
-                      accessibilityRole="button"
-                      accessibilityLabel="Done reordering Stages"
-                      style={[
-                        styles.primaryBtn,
-                        {
-                          borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
-                          backgroundColor: colors.accent,
-                        },
-                      ]}
-                    >
-                      <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>
-                        Done
-                      </Text>
-                    </Pressable>
-                  </View>
-                </View>
-              ) : null}
+                )}
+              </Pressable>
             </View>
+          </View>
+        ) : null}
+
+        {mode?.kind === 'delete' ? (
+          <View style={styles.formGap}>
+            <Text style={[typography.secondary, { color: colors.textSecondary }]}>
+              {(() => {
+                const count = stageTaskCounts[mode.stage.id] ?? mode.stage.task_count ?? 0;
+                return count > 0
+                  ? `Choose which Stage receives the ${count} ${count === 1 ? 'task' : 'tasks'} currently in “${mode.stage.name}”:`
+                  : `Choose which Stage receives any tasks from “${mode.stage.name}”:`;
+              })()}
+            </Text>
+
+            <SwipeDismissSheetScrollView
+              style={styles.destList}
+              showsVerticalScrollIndicator={false}
+            >
+              {deleteDestinations.map((dest) => {
+                const selected = dest.id === transferToStageId;
+                return (
+                  <Pressable
+                    key={dest.id}
+                    testID={`tasks-stage-delete-dest-${dest.id}`}
+                    disabled={isOffline || busy}
+                    onPress={() => setTransferToStageId(dest.id)}
+                    accessibilityRole="radio"
+                    accessibilityLabel={`Move tasks to ${dest.name} Stage`}
+                    accessibilityState={{ checked: selected, disabled: isOffline || busy }}
+                    style={[
+                      styles.destRow,
+                      {
+                        borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.sm,
+                        backgroundColor: selected ? colors.selectionBg : 'transparent',
+                        borderColor: selected ? colors.selectionBorder : colors.borderHairline,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        selected ? typography.bodySemibold : typography.bodyMedium,
+                        styles.flexOne,
+                        { color: selected ? colors.accentText : colors.textPrimary },
+                      ]}
+                    >
+                      {dest.name}
+                    </Text>
+                    {selected ? (
+                      <Check size={16} color={colors.accentText} strokeWidth={2.2} />
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </SwipeDismissSheetScrollView>
+
+            <View style={styles.actionsRow}>
+              <Pressable
+                testID="tasks-stage-delete-cancel"
+                disabled={busy}
+                onPress={onClose}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel"
+                style={[
+                  styles.secondaryBtn,
+                  {
+                    borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
+                    borderColor: colors.borderHairline,
+                  },
+                ]}
+              >
+                <Text style={[typography.bodyMedium, { color: colors.textSecondary }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                testID="tasks-stage-delete-confirm"
+                disabled={isOffline || busy || !transferToStageId}
+                onPress={() => void handleConfirmDelete()}
+                accessibilityRole="button"
+                accessibilityLabel="Delete stage permanently"
+                accessibilityState={{ disabled: isOffline || busy || !transferToStageId }}
+                style={[
+                  styles.primaryBtn,
+                  {
+                    borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
+                    backgroundColor: colors.statusErr,
+                    opacity: isOffline || busy || !transferToStageId ? 0.5 : 1,
+                  },
+                ]}
+              >
+                {busy ? (
+                  <ActivityIndicator size="small" color={colors.accentFg} />
+                ) : (
+                  <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>
+                    Delete stage permanently
+                  </Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+
+        {mode?.kind === 'reorder' ? (
+          <View style={styles.formGap}>
+            <SwipeDismissSheetScrollView
+              style={styles.destList}
+              showsVerticalScrollIndicator={false}
+            >
+              {stages.map((stage, idx) => {
+                const canUp = !isOffline && !busy && idx > 0;
+                const canDown = !isOffline && !busy && idx < stages.length - 1;
+                return (
+                  <View
+                    key={stage.id}
+                    testID={`tasks-stage-reorder-row-${stage.id}`}
+                    style={[styles.reorderRow, { borderBottomColor: colors.borderHairline }]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[typography.bodyMedium, styles.flexOne, { color: colors.textPrimary }]}
+                    >
+                      {stage.name}
+                    </Text>
+                    <View style={styles.reorderButtons}>
+                      <Pressable
+                        testID={`tasks-stage-reorder-up-${stage.id}`}
+                        disabled={!canUp}
+                        onPress={() => void handleReorderStep(stage, -1)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Move ${stage.name} Stage earlier`}
+                        accessibilityState={{ disabled: !canUp }}
+                        style={[
+                          styles.iconSquareBtn,
+                          {
+                            borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.sm,
+                            borderColor: colors.borderHairline,
+                            opacity: canUp ? 1 : 0.35,
+                          },
+                        ]}
+                      >
+                        <ArrowUp size={15} color={colors.textPrimary} strokeWidth={2} />
+                      </Pressable>
+                      <Pressable
+                        testID={`tasks-stage-reorder-down-${stage.id}`}
+                        disabled={!canDown}
+                        onPress={() => void handleReorderStep(stage, 1)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Move ${stage.name} Stage later`}
+                        accessibilityState={{ disabled: !canDown }}
+                        style={[
+                          styles.iconSquareBtn,
+                          {
+                            borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.sm,
+                            borderColor: colors.borderHairline,
+                            opacity: canDown ? 1 : 0.35,
+                          },
+                        ]}
+                      >
+                        <ArrowDown size={15} color={colors.textPrimary} strokeWidth={2} />
+                      </Pressable>
+                    </View>
+                  </View>
+                );
+              })}
+            </SwipeDismissSheetScrollView>
+            <View style={styles.actionsRow}>
+              <Pressable
+                testID="tasks-stage-reorder-done"
+                onPress={onClose}
+                accessibilityRole="button"
+                accessibilityLabel="Done reordering Stages"
+                style={[
+                  styles.primaryBtn,
+                  {
+                    borderRadius: effectiveSurface === 'flat' ? radii.xs : radii.md,
+                    backgroundColor: colors.accent,
+                  },
+                ]}
+              >
+                <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>Done</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+      </View>
     </SwipeDismissSheet>
   );
 });

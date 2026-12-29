@@ -47,7 +47,8 @@ describe('HostHttpScheduler & createPrioritizedHostFetch', () => {
     const gates: Deferred<Response>[] = [];
 
     const baseFetch: typeof fetch = jest.fn(async (input) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const host = new URL(url).host;
       const next = (inFlightByHost.get(host) ?? 0) + 1;
       inFlightByHost.set(host, next);
@@ -120,7 +121,8 @@ describe('HostHttpScheduler & createPrioritizedHostFetch', () => {
     const gates = new Map<string, Deferred<Response>>();
 
     const baseFetch: typeof fetch = jest.fn(async (input) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const pathname = new URL(url).pathname;
       started.push(pathname);
       const gate = createDeferred<Response>();
@@ -185,7 +187,8 @@ describe('HostHttpScheduler & createPrioritizedHostFetch', () => {
     const gates = new Map<string, Deferred<Response>>();
 
     const baseFetch: typeof fetch = jest.fn(async (input) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const pathname = new URL(url).pathname;
       started.push(pathname);
       const gate = createDeferred<Response>();
@@ -257,7 +260,8 @@ describe('HostHttpScheduler & createPrioritizedHostFetch', () => {
     let bodyController!: ReadableStreamDefaultController<Uint8Array>;
 
     const baseFetch: typeof fetch = jest.fn(async (input) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const pathname = new URL(url).pathname;
       started.push(pathname);
       if (pathname === '/api/v1/streaming-body') {
@@ -350,7 +354,8 @@ describe('HostHttpScheduler & createPrioritizedHostFetch', () => {
     const gate = createDeferred<Response>();
 
     const baseFetch: typeof fetch = jest.fn(async (input) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       started.push(new URL(url).pathname);
       return gate.promise;
     });

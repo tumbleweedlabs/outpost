@@ -473,7 +473,8 @@ export async function runDurableMigrations(
   const targetVersion = migrations[migrations.length - 1]!.version;
 
   const userVersionRow = await db.getFirst<{ user_version?: number }>('PRAGMA user_version');
-  const userVersion = typeof userVersionRow?.user_version === 'number' ? userVersionRow.user_version : 0;
+  const userVersion =
+    typeof userVersionRow?.user_version === 'number' ? userVersionRow.user_version : 0;
 
   if (userVersion > targetVersion) {
     throw new DurableStorageMigrationError(
@@ -526,10 +527,11 @@ export async function runDurableMigrations(
         if (migration.up) {
           await migration.up(tx);
         }
-        await tx.run(
-          'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
-          [migration.version, migration.name, now()],
-        );
+        await tx.run('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)', [
+          migration.version,
+          migration.name,
+          now(),
+        ]);
         await tx.exec(`PRAGMA user_version = ${migration.version}`);
       });
     } catch (error) {

@@ -135,9 +135,7 @@ export function CapabilityGateNotice({
           {message}
         </Text>
         {description ? (
-          <Text style={[typography.caption, { color: colors.textMuted }]}>
-            {description}
-          </Text>
+          <Text style={[typography.caption, { color: colors.textMuted }]}>{description}</Text>
         ) : null}
       </View>
     </View>

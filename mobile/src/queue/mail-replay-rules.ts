@@ -50,8 +50,7 @@ export const MAIL_PENDING_ACTIONS = {
   INVITATION_RESPOND: 'mail.invitation.respond',
 } as const;
 
-export type MailPendingAction =
-  (typeof MAIL_PENDING_ACTIONS)[keyof typeof MAIL_PENDING_ACTIONS];
+export type MailPendingAction = (typeof MAIL_PENDING_ACTIONS)[keyof typeof MAIL_PENDING_ACTIONS];
 
 export type MailTriageSimpleAction =
   | typeof MAIL_PENDING_ACTIONS.MARK_READ
@@ -134,8 +133,7 @@ export function assertMailActionQueueable(action: string): void {
   }
 }
 
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isValidUuid(value: string): boolean {
   return UUID_REGEX.test(value.trim());
@@ -283,14 +281,16 @@ export interface MailReplayRulesDeps {
   readonly capabilityMinServerVersions?: Readonly<Record<string, string>>;
 }
 
-function normalizeMessageIdsSnapshot(payload: unknown): {
-  readonly ok: true;
-  readonly messageIds: string[];
-} | {
-  readonly ok: false;
-  readonly code: string;
-  readonly message: string;
-} {
+function normalizeMessageIdsSnapshot(payload: unknown):
+  | {
+      readonly ok: true;
+      readonly messageIds: string[];
+    }
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+    } {
   if (!payload || typeof payload !== 'object') {
     return {
       ok: false,
@@ -300,7 +300,9 @@ function normalizeMessageIdsSnapshot(payload: unknown): {
   }
   const obj = payload as Record<string, unknown>;
   if (
-    ('conversationIds' in obj && obj.conversationIds !== undefined && obj.conversationIds !== null) ||
+    ('conversationIds' in obj &&
+      obj.conversationIds !== undefined &&
+      obj.conversationIds !== null) ||
     ('conversation_ids' in obj &&
       obj.conversation_ids !== undefined &&
       obj.conversation_ids !== null)
@@ -370,9 +372,7 @@ function mergeUploadedAttachmentRefs(
   }
   const merged: MailDraftAttachmentRefPayload[] = existingRefs ? [...existingRefs] : [];
   const seenIds = new Set(
-    merged
-      .map((ref) => ref.id?.trim())
-      .filter((id): id is string => Boolean(id)),
+    merged.map((ref) => ref.id?.trim()).filter((id): id is string => Boolean(id)),
   );
   for (const item of uploadedRegular) {
     const attId = item.serverAttachmentId!;
@@ -447,7 +447,11 @@ async function flushStagedAttachmentsForDraft(
   localDraftId: string,
   serverDraftId: string,
 ): Promise<
-  | { readonly ok: true; readonly attachments: StagedMailAttachmentRecord[]; readonly uploadedAny: boolean }
+  | {
+      readonly ok: true;
+      readonly attachments: StagedMailAttachmentRecord[];
+      readonly uploadedAny: boolean;
+    }
   | { readonly ok: false; readonly outcome: PendingReplayOutcome }
 > {
   const initial = await stagingStore.listStagedAttachmentsForDraft(localDraftId);
@@ -737,7 +741,7 @@ export function registerMailReplayRules(
     }) as PendingActionReplayRule<unknown>,
 
     // Snooze (explicit snapshotted message_ids -> POST /api/v1/mail/snoozes)
-    ({
+    {
       action: MAIL_PENDING_ACTIONS.SNOOZE,
       description:
         'Snoozes an explicit snapshot of message_ids until wake_at via POST /api/v1/mail/snoozes (never conversation_ids).',
@@ -785,10 +789,10 @@ export function registerMailReplayRules(
         }
         return outcome;
       },
-    } satisfies PendingActionReplayRule<MailSnoozePayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<MailSnoozePayload> as PendingActionReplayRule<unknown>,
 
     // Draft create (POST /api/v1/mail/drafts with Idempotency-Key gated on mail_draft_idempotency)
-    ({
+    {
       action: MAIL_PENDING_ACTIONS.DRAFT_CREATE,
       description:
         'Creates an offline Mail draft via POST /api/v1/mail/drafts with a UUID Idempotency-Key (gated on mail_draft_idempotency) and records its durable localDraftId -> serverDraftId mapping.',
@@ -894,10 +898,10 @@ export function registerMailReplayRules(
 
         return outcome;
       },
-    } satisfies PendingActionReplayRule<MailDraftCreatePayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<MailDraftCreatePayload> as PendingActionReplayRule<unknown>,
 
     // Draft update + chained staged attachment/inline-image upload (PUT /api/v1/mail/drafts/{id})
-    ({
+    {
       action: MAIL_PENDING_ACTIONS.DRAFT_UPDATE,
       description:
         'Uploads any durably staged inline images/attachments for a draft (POST .../attachments?inline=true), rewrites local inline placeholders in body_html, fetches a fresh ETag via GET /api/v1/mail/drafts/{id} when unknown, and saves via PUT /api/v1/mail/drafts/{id} with If-Match.',
@@ -988,10 +992,10 @@ export function registerMailReplayRules(
 
         return outcome;
       },
-    } satisfies PendingActionReplayRule<MailDraftUpdatePayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<MailDraftUpdatePayload> as PendingActionReplayRule<unknown>,
 
     // Queued send (POST /api/v1/mail/drafts/{id}/send)
-    ({
+    {
       action: MAIL_PENDING_ACTIONS.DRAFT_SEND,
       description:
         'Sends a queued draft via POST /api/v1/mail/drafts/{id}/send with a step-specific UUID Idempotency-Key (exact-once SMTP delivery) and optional If-Match.',
@@ -1017,8 +1021,8 @@ export function registerMailReplayRules(
         // background and always require explicit foreground confirmation.
         const hasCalendarInvite = Boolean(
           payload.hasCalendarInvite ||
-            link?.hasCalendarInvite ||
-            hasDraftCalendarInvite(payload.draftForStagedFlush),
+          link?.hasCalendarInvite ||
+          hasDraftCalendarInvite(payload.draftForStagedFlush),
         );
         if (hasCalendarInvite) {
           if (!payload.foregroundSendConfirmed || getAppState() !== 'foreground') {
@@ -1063,7 +1067,8 @@ export function registerMailReplayRules(
         // needed, and PUT the draft BEFORE calling POST /send. Only remove staged rows and
         // bytes after PUT succeeds so a 503 retry never skips PUT.
         if (effectiveLocalKey) {
-          const existingStaged = await stagingStore.listStagedAttachmentsForDraft(effectiveLocalKey);
+          const existingStaged =
+            await stagingStore.listStagedAttachmentsForDraft(effectiveLocalKey);
           if (existingStaged.length > 0) {
             const flushResult = await flushStagedAttachmentsForDraft(
               ctx,
@@ -1148,7 +1153,11 @@ export function registerMailReplayRules(
         }
 
         const sendBody: Record<string, unknown> = {};
-        if (payload.deliverAt !== undefined && payload.deliverAt !== null && payload.deliverAt.trim()) {
+        if (
+          payload.deliverAt !== undefined &&
+          payload.deliverAt !== null &&
+          payload.deliverAt.trim()
+        ) {
           sendBody.deliver_at = payload.deliverAt.trim();
         }
         if (payload.followUpSet || payload.followUp !== undefined) {
@@ -1194,10 +1203,10 @@ export function registerMailReplayRules(
 
         return outcome;
       },
-    } satisfies PendingActionReplayRule<MailDraftSendPayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<MailDraftSendPayload> as PendingActionReplayRule<unknown>,
 
     // Single-event invitation reply (POST /api/v1/mail/messages/{id}/invitation/response)
-    ({
+    {
       action: MAIL_PENDING_ACTIONS.INVITATION_RESPOND,
       description:
         'Replies to a single-event email calendar invitation via POST /api/v1/mail/messages/{id}/invitation/response with a UUID Idempotency-Key (gated on mail_invitation_idempotency and calendar_rsvp_v2 for decline options).',
@@ -1257,9 +1266,7 @@ export function registerMailReplayRules(
         const isDecline = status === 'declined';
         const isQuietDecline = isDecline && notify === false;
         const trimmedComment =
-          isDecline && !isQuietDecline && typeof comment === 'string'
-            ? comment.trim()
-            : '';
+          isDecline && !isQuietDecline && typeof comment === 'string' ? comment.trim() : '';
         const requiresRsvpV2 = isQuietDecline || trimmedComment.length > 0;
         const supportsRsvpV2 = supportsCalendarRsvpV2(currentCapabilities);
         if (requiresRsvpV2 && !supportsRsvpV2) {
@@ -1312,7 +1319,7 @@ export function registerMailReplayRules(
           return outcome;
         }
       },
-    } satisfies PendingActionReplayRule<MailInvitationRespondPayload>) as PendingActionReplayRule<unknown>,
+    } satisfies PendingActionReplayRule<MailInvitationRespondPayload> as PendingActionReplayRule<unknown>,
   ];
 
   const unregisters = rules.map((rule) => registry.register(rule));
@@ -1454,7 +1461,8 @@ export async function enqueueOfflineDraftChain(
       localDraftId,
       draft: input.draft,
     },
-    displayLabel: input.displayLabel ?? (input.draft.subject ? `Save "${input.draft.subject}"` : 'Save draft'),
+    displayLabel:
+      input.displayLabel ?? (input.draft.subject ? `Save "${input.draft.subject}"` : 'Save draft'),
     onAfterDurableCommit: input.onAfterCreateDurableCommit,
   });
 
@@ -1526,9 +1534,7 @@ export async function enqueueSingleEventInvitationReply(
   const isDecline = input.status === 'declined';
   const isQuietDecline = isDecline && input.notify === false;
   const trimmedComment =
-    isDecline && !isQuietDecline && typeof input.comment === 'string'
-      ? input.comment.trim()
-      : '';
+    isDecline && !isQuietDecline && typeof input.comment === 'string' ? input.comment.trim() : '';
   if ([...trimmedComment].length > MAX_INVITATION_DECLINE_COMMENT_LENGTH) {
     throw new Error('Keep your decline note under 2,000 characters.');
   }

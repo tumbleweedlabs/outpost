@@ -138,10 +138,7 @@ export type MapsHandoffResult =
   | { readonly kind: 'empty' }
   | { readonly kind: 'failed' };
 
-async function tryOpen(
-  openURL: MapsHandoffDeps['openURL'],
-  url: string,
-): Promise<boolean> {
+async function tryOpen(openURL: MapsHandoffDeps['openURL'], url: string): Promise<boolean> {
   try {
     await openURL(url);
     return true;
@@ -208,9 +205,7 @@ const activeChooserPresenters: MapsChooserPresenter[] = [];
  * `presentIosMapsChooser()` calls route into the topmost active sheet host
  * (zero `ActionSheetIOS` usage).
  */
-export function registerMapsChooserPresenter(
-  presenter: MapsChooserPresenter,
-): () => void {
+export function registerMapsChooserPresenter(presenter: MapsChooserPresenter): () => void {
   activeChooserPresenters.push(presenter);
   return () => {
     const index = activeChooserPresenters.lastIndexOf(presenter);
@@ -235,9 +230,7 @@ export function presentIosMapsChooser(
   return presenter(options, query);
 }
 
-export function defaultMapsHandoffDeps(
-  overrides?: Partial<MapsHandoffDeps>,
-): MapsHandoffDeps {
+export function defaultMapsHandoffDeps(overrides?: Partial<MapsHandoffDeps>): MapsHandoffDeps {
   return {
     platform: overrides?.platform ?? (Platform.OS === 'ios' ? 'ios' : 'android'),
     canOpenURL: overrides?.canOpenURL ?? ((url) => Linking.canOpenURL(url)),
@@ -255,9 +248,7 @@ interface PendingMapsChooser {
 export interface UseMapsHandoff {
   /** `false` when the User or Admin turned optional external lookups off: show the Location as plain text. */
   readonly enabled: boolean;
-  readonly openLocation: (
-    location: string | null | undefined,
-  ) => Promise<MapsHandoffResult>;
+  readonly openLocation: (location: string | null | undefined) => Promise<MapsHandoffResult>;
   /** Shared `ActionSheet` chooser rendered by the host screen when multiple iOS maps apps are installed. */
   readonly chooserElement: React.ReactElement | null;
 }
@@ -281,19 +272,16 @@ export function useMapsHandoff(
     active.resolve(picked);
   }, []);
 
-  const presentChooser = useCallback<MapsChooserPresenter>(
-    (options, query) => {
-      if (pendingRef.current) {
-        pendingRef.current.resolve(null);
-      }
-      return new Promise<MapsAppId | null>((resolve) => {
-        const next: PendingMapsChooser = { options, query, resolve };
-        pendingRef.current = next;
-        setPendingChooser(next);
-      });
-    },
-    [],
-  );
+  const presentChooser = useCallback<MapsChooserPresenter>((options, query) => {
+    if (pendingRef.current) {
+      pendingRef.current.resolve(null);
+    }
+    return new Promise<MapsAppId | null>((resolve) => {
+      const next: PendingMapsChooser = { options, query, resolve };
+      pendingRef.current = next;
+      setPendingChooser(next);
+    });
+  }, []);
 
   useEffect(() => registerMapsChooserPresenter(presentChooser), [presentChooser]);
 

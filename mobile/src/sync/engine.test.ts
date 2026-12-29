@@ -265,18 +265,15 @@ describe('MobileSyncEngine', () => {
           catchUpStartedResolve();
           return catchUpGate;
         }
-        return new Response(
-          JSON.stringify({ items: [], latest_seq: 11, has_more: false }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], latest_seq: 11, has_more: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       if (url.includes('/api/v1/events')) {
         callOrder.push('sse');
         sseLastEventIds.push(headers.get('Last-Event-ID'));
-        const stream = createControllableSseStream(
-          { 'X-Outpost-Latest-Seq': '10' },
-          init?.signal,
-        );
+        const stream = createControllableSseStream({ 'X-Outpost-Latest-Seq': '10' }, init?.signal);
         streams.push(stream);
         return stream.response;
       }
@@ -500,10 +497,10 @@ describe('MobileSyncEngine', () => {
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/v1/sync/changes')) {
-        return new Response(
-          JSON.stringify({ items: [], latest_seq: 1, has_more: false }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], latest_seq: 1, has_more: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       const stream = createControllableSseStream({}, init?.signal);
       streams.push(stream);
@@ -570,10 +567,10 @@ describe('MobileSyncEngine', () => {
         if (attempt <= 2) {
           throw new TypeError('Instance unreachable');
         }
-        return new Response(
-          JSON.stringify({ items: [], latest_seq: attempt, has_more: false }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], latest_seq: attempt, has_more: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       const stream = createControllableSseStream({}, init?.signal);
       streams.push(stream);
@@ -660,10 +657,10 @@ describe('MobileSyncEngine', () => {
         const parsed = new URL(url);
         seenSinceParams.push(parsed.searchParams.get('since') ?? '');
         const latestSeq = parsed.searchParams.get('since') === '50' ? 50 : 2;
-        return new Response(
-          JSON.stringify({ items: [], latest_seq: latestSeq, has_more: false }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], latest_seq: latestSeq, has_more: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       const stream = createControllableSseStream({}, init?.signal);
       streams.push(stream);
@@ -718,10 +715,10 @@ describe('MobileSyncEngine', () => {
     const fetchImpl: typeof fetch = async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/v1/sync/changes')) {
-        return new Response(
-          JSON.stringify({ items: [], latest_seq: 1, has_more: false }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], latest_seq: 1, has_more: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       return new Response(
         JSON.stringify({
@@ -773,10 +770,10 @@ describe('MobileSyncEngine', () => {
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/v1/sync/changes')) {
-        return new Response(
-          JSON.stringify({ items: [], latest_seq: 1, has_more: false }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], latest_seq: 1, has_more: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       return createControllableSseStream({}, init?.signal).response;
     };
@@ -822,10 +819,10 @@ describe('MobileSyncEngine', () => {
     const fetchImpl: typeof fetch = async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/v1/sync/changes')) {
-        return new Response(
-          JSON.stringify({ items: [], latest_seq: 1, has_more: false }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], latest_seq: 1, has_more: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       return new Response(JSON.stringify({ code: 'unauthenticated' }), {
         status: 401,
@@ -869,10 +866,10 @@ describe('MobileSyncEngine', () => {
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/v1/sync/changes')) {
-        return new Response(
-          JSON.stringify({ items: [], latest_seq: 1, has_more: false }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], latest_seq: 1, has_more: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       if (sseStatus !== 200) {
         return new Response(JSON.stringify({ code: 'forbidden' }), {
@@ -932,10 +929,10 @@ describe('MobileSyncEngine', () => {
       }
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/v1/sync/changes')) {
-        return new Response(
-          JSON.stringify({ items: [], latest_seq: 2, has_more: false }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], latest_seq: 2, has_more: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       return createControllableSseStream({}, init?.signal).response;
     };
@@ -1437,10 +1434,10 @@ describe('MobileSyncEngine', () => {
         throw new TypeError('Network unavailable');
       }
       if (url.includes('/api/v1/sync/changes')) {
-        return new Response(
-          JSON.stringify({ items: [], latest_seq: latestSeq, has_more: false }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ items: [], latest_seq: latestSeq, has_more: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       const stream = createControllableSseStream({}, init?.signal);
       streams.push(stream);

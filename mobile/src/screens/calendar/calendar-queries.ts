@@ -289,7 +289,9 @@ export async function fetchCalendarOccurrencesRange(
           return;
         }
         if (typeof cacheStore.withTransaction === 'function') {
-          const mapped = items.map((item) => toCalendarCachedOccurrenceInput(item, options.timezone));
+          const mapped = items.map((item) =>
+            toCalendarCachedOccurrenceInput(item, options.timezone),
+          );
           if (!incomplete) {
             const utcStartMs = Date.parse(`${options.start}T00:00:00.000Z`);
             const utcEndMs = Date.parse(`${options.end}T00:00:00.000Z`);
@@ -356,7 +358,11 @@ export async function fetchCalendarTasksRange(
   apiClient: OutpostApiClient,
   options: FetchCalendarTasksRangeOptions,
 ): Promise<readonly CalendarTaskResource[]> {
-  if (!isValidCivilDate(options.from) || !isValidCivilDate(options.to) || options.from > options.to) {
+  if (
+    !isValidCivilDate(options.from) ||
+    !isValidCivilDate(options.to) ||
+    options.from > options.to
+  ) {
     return [];
   }
 
@@ -918,7 +924,10 @@ export async function fetchCalendarAttendeePhotos(
   signal?: AbortSignal,
 ): Promise<SenderPhotoRecord> {
   const seen = new Set<string>();
-  const batchItems: { readonly from: { readonly address: string }; readonly latestMessageId: string }[] = [];
+  const batchItems: {
+    readonly from: { readonly address: string };
+    readonly latestMessageId: string;
+  }[] = [];
   for (const raw of addresses) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
@@ -956,9 +965,7 @@ export function filterSendingIdentitiesForOrganizer(
     return identities;
   }
   const targetKey = normalizeOrganizerEmailKey(trimmed);
-  return identities.filter(
-    (identity) => normalizeOrganizerEmailKey(identity.email) === targetKey,
-  );
+  return identities.filter((identity) => normalizeOrganizerEmailKey(identity.email) === targetKey);
 }
 
 /** Fetches active Mail Sending Identities capable of emailing Calendar invitations. */
@@ -974,9 +981,7 @@ export async function fetchCalendarSendingIdentities(
     const accounts = accountsRes.response.ok ? (accountsRes.data?.items ?? []) : [];
     const identities = identitiesRes.response.ok ? (identitiesRes.data?.items ?? []) : [];
     const sendableAccountIds = new Set(
-      accounts
-        .filter((acc) => acc.has_smtp && acc.state === 'ready')
-        .map((acc) => acc.id),
+      accounts.filter((acc) => acc.has_smtp && acc.state === 'ready').map((acc) => acc.id),
     );
     if (sendableAccountIds.size === 0) {
       return [];
@@ -1014,9 +1019,7 @@ export function useCalendarEventDetailQuery(
   const explicitOffline = Boolean(options?.isOffline);
   const queryKey = CALENDAR_QUERY_KEYS.eventDetail(eventId ?? '', options?.recurrenceId);
   const enabled =
-    (Boolean(apiClient) || Boolean(cacheStore)) &&
-    Boolean(eventId) &&
-    (options?.enabled ?? true);
+    (Boolean(apiClient) || Boolean(cacheStore)) && Boolean(eventId) && (options?.enabled ?? true);
 
   const readCachedDetail = async (
     allowMasterFallback: boolean,
@@ -1103,11 +1106,7 @@ export function useCalendarAttendeePhotosQuery(
 ): UseQueryResult<SenderPhotoRecord, Error> {
   const normalized = useMemo(() => {
     const unique = Array.from(
-      new Set(
-        addresses
-          .map((addr) => addr.trim().toLowerCase())
-          .filter((addr) => addr.length > 0),
-      ),
+      new Set(addresses.map((addr) => addr.trim().toLowerCase()).filter((addr) => addr.length > 0)),
     ).sort();
     return unique;
   }, [addresses]);
@@ -1212,7 +1211,9 @@ function isCalendarNetworkFallbackError(error: unknown, explicitOffline?: boolea
   return !isAPIError(error) && !isAbortError(error);
 }
 
-function occurrenceDedupeKey(item: Pick<CalendarEventResource, 'id' | 'recurrence_id' | 'start'>): string {
+function occurrenceDedupeKey(
+  item: Pick<CalendarEventResource, 'id' | 'recurrence_id' | 'start'>,
+): string {
   return `${item.id}::${item.recurrence_id ?? ''}::${item.start}`;
 }
 
@@ -1588,7 +1589,12 @@ export async function readCachedOccurrencesFromDb(
     });
   }
 
-  const fromSearch = filterOccurrencesForRange(mapped, options.start, options.end, options.timezone);
+  const fromSearch = filterOccurrencesForRange(
+    mapped,
+    options.start,
+    options.end,
+    options.timezone,
+  );
   return {
     items: mergeCalendarOccurrences(bulkItems, fromSearch),
     incomplete: false,
@@ -1629,7 +1635,11 @@ export async function readCachedCalendarTasksFromDb(
   cacheStore: CacheStore,
   options: { readonly from: string; readonly to: string },
 ): Promise<readonly CalendarTaskResource[]> {
-  if (!isValidCivilDate(options.from) || !isValidCivilDate(options.to) || options.from > options.to) {
+  if (
+    !isValidCivilDate(options.from) ||
+    !isValidCivilDate(options.to) ||
+    options.from > options.to
+  ) {
     return [];
   }
 
@@ -1746,9 +1756,12 @@ export function useCalendarSyncConnectionsQuery(
       } = true,
 ): UseQueryResult<readonly CalendarSyncConnection[], Error> {
   const queryClient = useQueryClient();
-  const enabled = typeof enabledOrOptions === 'boolean' ? enabledOrOptions : (enabledOrOptions.enabled ?? true);
-  const explicitOffline = typeof enabledOrOptions === 'boolean' ? false : Boolean(enabledOrOptions.isOffline);
-  const cacheStore = typeof enabledOrOptions === 'boolean' ? null : (enabledOrOptions.cacheStore ?? null);
+  const enabled =
+    typeof enabledOrOptions === 'boolean' ? enabledOrOptions : (enabledOrOptions.enabled ?? true);
+  const explicitOffline =
+    typeof enabledOrOptions === 'boolean' ? false : Boolean(enabledOrOptions.isOffline);
+  const cacheStore =
+    typeof enabledOrOptions === 'boolean' ? null : (enabledOrOptions.cacheStore ?? null);
   return useQuery({
     queryKey: CALENDAR_QUERY_KEYS.syncConnections,
     enabled: Boolean(apiClient) && enabled,
@@ -2310,7 +2323,9 @@ export function useCalendarTasksQuery(
     placeholderData: (previousData) =>
       collectOverlappingCachedTasks(queryClient, { from, to }) ?? previousData,
     queryFn: async ({ signal }) => {
-      const readOfflineTasksFallback = async (): Promise<readonly CalendarTaskResource[] | null> => {
+      const readOfflineTasksFallback = async (): Promise<
+        readonly CalendarTaskResource[] | null
+      > => {
         const overlapping = collectOverlappingCachedTasks(queryClient, { from, to });
         const fromDb = cacheStore
           ? await readCachedCalendarTasksFromDb(cacheStore, { from, to }).catch(() => null)
@@ -2427,10 +2442,7 @@ export function createCalendarViewPreferencesStore(
     'persistentScopeDir' in layoutOrConfig
       ? layoutOrConfig
       : buildStorageLayout(layoutOrConfig.roots, layoutOrConfig.scope);
-  const filePath = joinStoragePath(
-    resolved.persistentScopeDir,
-    CALENDAR_VIEW_PREFERENCES_FILENAME,
-  );
+  const filePath = joinStoragePath(resolved.persistentScopeDir, CALENDAR_VIEW_PREFERENCES_FILENAME);
 
   return {
     filePath,
@@ -2710,8 +2722,7 @@ export interface TriggerCalendarUpstreamSyncOptions {
 export async function triggerCalendarUpstreamSync(
   options: TriggerCalendarUpstreamSyncOptions,
 ): Promise<UpstreamSyncJobsResult> {
-  const { apiClient, isOffline, connections, calendars, syncEngine, maxWaitMs, signal } =
-    options;
+  const { apiClient, isOffline, connections, calendars, syncEngine, maxWaitMs, signal } = options;
   if (isOffline || !apiClient || signal?.aborted) {
     return { enqueuedJobIds: [], completedJobIds: [], timedOut: false };
   }

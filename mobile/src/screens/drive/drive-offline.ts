@@ -45,7 +45,13 @@ export function createDriveAvailableOfflineController(
     listMarks: () => store.listMarks(),
     async mark(item) {
       const event = {
-        item: { id: item.id, kind: item.kind, name: item.name, path: item.path, size_bytes: item.size_bytes },
+        item: {
+          id: item.id,
+          kind: item.kind,
+          name: item.name,
+          path: item.path,
+          size_bytes: item.size_bytes,
+        },
       };
       const confirm = getDriveExtensions().confirmAvailableOffline;
       if (confirm && !(await confirm(event))) {
@@ -72,7 +78,9 @@ export function useDefaultAvailableOfflineController(
   return useMemo(
     () =>
       durableStore
-        ? createDriveAvailableOfflineController(createDurableAvailableOfflineStore({ durableStore }))
+        ? createDriveAvailableOfflineController(
+            createDurableAvailableOfflineStore({ durableStore }),
+          )
         : null,
     [durableStore],
   );
@@ -110,8 +118,11 @@ export function useAvailableOfflineMarks(
       if (!controller) {
         return null;
       }
-      const current = (queryClient.getQueryData<readonly AvailableOfflineMark[]>(AVAILABLE_OFFLINE_MARKS_QUERY_KEY) ??
-        EMPTY_MARKS).some((mark) => mark.itemId === item.id);
+      const current = (
+        queryClient.getQueryData<readonly AvailableOfflineMark[]>(
+          AVAILABLE_OFFLINE_MARKS_QUERY_KEY,
+        ) ?? EMPTY_MARKS
+      ).some((mark) => mark.itemId === item.id);
       let next: boolean | null;
       if (current) {
         await controller.unmark(item.id);
@@ -149,7 +160,9 @@ export function useDriveItemsByIdQuery(options: {
     networkMode: 'always',
     staleTime: 15_000,
     queryFn: async ({ signal }) => {
-      const cached = cacheStore ? await getDriveSearchItemsByIds(cacheStore, ids).catch(() => []) : [];
+      const cached = cacheStore
+        ? await getDriveSearchItemsByIds(cacheStore, ids).catch(() => [])
+        : [];
       const cachedById = new Map(cached.map((hit) => [hit.itemId, hit]));
       const live = new Map<string, DriveItem>();
       if (apiClient && !isOffline) {
@@ -245,7 +258,10 @@ export function projectPendingDriveChanges(
   const trashedIds = new Set<string>(settlingHiddenIds ?? []);
   const renamedNameById = new Map<string, string>();
   const movedDestById = new Map<string, string | null>();
-  const movedMetaById = new Map<string, { readonly name: string; readonly kind: 'file' | 'folder'; readonly modifiedAt: string }>();
+  const movedMetaById = new Map<
+    string,
+    { readonly name: string; readonly kind: 'file' | 'folder'; readonly modifiedAt: string }
+  >();
   const createdFolders: DriveItem[] = [];
   const createdFiles: DriveItem[] = [];
 
@@ -382,7 +398,11 @@ export function getPendingOfflineFolderChildren(
   parentId: string | null,
   pendingItems: readonly PendingChangeRecord[],
 ): DriveItem[] {
-  const projected = projectPendingDriveChanges([], { kind: 'folder', folderId: parentId }, pendingItems);
+  const projected = projectPendingDriveChanges(
+    [],
+    { kind: 'folder', folderId: parentId },
+    pendingItems,
+  );
   return projected.filter((item) => item.kind === 'folder');
 }
 

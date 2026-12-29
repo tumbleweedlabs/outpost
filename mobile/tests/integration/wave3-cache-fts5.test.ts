@@ -436,7 +436,10 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     // Attached hydrator automatically re-hydrated notes_offline_text after the 410 rebuild!
     await hydrator.waitForIdle();
     const rehydratedNote = await getOfflineNoteText(storage.cache, seededNote.id);
-    assert.ok(rehydratedNote, 'notes_offline_text must be re-hydrated automatically after 410 rebuild');
+    assert.ok(
+      rehydratedNote,
+      'notes_offline_text must be re-hydrated automatically after 410 rebuild',
+    );
     assert.ok(rehydratedNote.content.includes('Harbor recovery checklist'));
   });
 
@@ -463,11 +466,12 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     const n2 = await createNote(session, 'Beta.md', 'B'.repeat(120) + ' anchor');
     const n3 = await createNote(session, 'Gamma.md', 'C'.repeat(120) + ' rudder');
 
-    const listedBefore = requireData(
-      await session.apiClient.GET('/api/v1/notes', {
-        params: { query: { sort: 'modified', limit: 50 } },
-      }),
-    ).items ?? [];
+    const listedBefore =
+      requireData(
+        await session.apiClient.GET('/api/v1/notes', {
+          params: { query: { sort: 'modified', limit: 50 } },
+        }),
+      ).items ?? [];
     assert.equal(listedBefore.length, 3);
     const orderedIdsDesc = [...listedBefore]
       .sort((a, b) => {

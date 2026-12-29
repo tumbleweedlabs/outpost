@@ -7,8 +7,7 @@ const { AndroidConfig, withAndroidManifest, withInfoPlist } = require('@expo/con
  * - `IOS_BACKGROUND_PROCESSING_TASK_IDENTIFIER`: heavier overnight/charging
  *   `BGProcessingTask` backfill and queued-mail / Pending Changes flush.
  */
-const IOS_BACKGROUND_APP_REFRESH_TASK_IDENTIFIER =
-  'com.tumbleweedlabs.outpost.background.refresh';
+const IOS_BACKGROUND_APP_REFRESH_TASK_IDENTIFIER = 'com.tumbleweedlabs.outpost.background.refresh';
 const IOS_BACKGROUND_PROCESSING_TASK_IDENTIFIER =
   'com.tumbleweedlabs.outpost.background.processing';
 const IOS_BACKGROUND_TASK_IDENTIFIERS = [
@@ -121,7 +120,9 @@ function applyIosBackgroundAndPermissionInfoPlist(infoPlist) {
   // and keep strictly the modes Outpost declares and justifies for App Review.
   const allowedModes = new Set(IOS_ALLOWED_BACKGROUND_MODES);
   let backgroundModes = Array.isArray(infoPlist.UIBackgroundModes)
-    ? infoPlist.UIBackgroundModes.filter((mode) => typeof mode === 'string' && allowedModes.has(mode))
+    ? infoPlist.UIBackgroundModes.filter(
+        (mode) => typeof mode === 'string' && allowedModes.has(mode),
+      )
     : [];
   for (const mode of IOS_ALLOWED_BACKGROUND_MODES) {
     backgroundModes = mergeUniqueStrings(backgroundModes, mode);
@@ -204,8 +205,7 @@ function applyAndroidPermissionHygieneManifest(androidManifest) {
   }
   for (const permission of ANDROID_REQUIRED_PERMISSIONS) {
     const alreadyActive = keptUses.some(
-      (entry) =>
-        entry?.$?.['android:name'] === permission && entry?.$?.['tools:node'] !== 'remove',
+      (entry) => entry?.$?.['android:name'] === permission && entry?.$?.['tools:node'] !== 'remove',
     );
     if (!alreadyActive) {
       keptUses.push({ $: { 'android:name': permission } });
@@ -216,7 +216,10 @@ function applyAndroidPermissionHygieneManifest(androidManifest) {
 
   // Ensure Android 11+ <queries> declares ACTION_DIAL (tel:), SENDTO (sms:/smsto:/mailto:),
   // and VIEW (geo:) for the Maps chooser.
-  if (!Array.isArray(manifestWithTools.manifest.queries) || manifestWithTools.manifest.queries.length === 0) {
+  if (
+    !Array.isArray(manifestWithTools.manifest.queries) ||
+    manifestWithTools.manifest.queries.length === 0
+  ) {
     manifestWithTools.manifest.queries = [{ intent: [] }];
   }
   if (!Array.isArray(manifestWithTools.manifest.queries[0].intent)) {

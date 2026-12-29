@@ -1,11 +1,6 @@
 import { Check, ChevronDown, Globe, Search, X } from 'lucide-react-native';
 import { useCallback, useMemo, useState } from 'react';
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { SingleLineSearchInput } from '../surfaces/SingleLineSearchInput';
 import { SwipeDismissSheet, SwipeDismissSheetFlatList } from '../surfaces/SwipeDismissSheet';
@@ -36,7 +31,12 @@ export interface TimeZonePickerProps {
 }
 
 type PickerRow =
-  | { readonly kind: 'header'; readonly key: string; readonly title: string; readonly sectionId: string }
+  | {
+      readonly kind: 'header';
+      readonly key: string;
+      readonly title: string;
+      readonly sectionId: string;
+    }
   | { readonly kind: 'option'; readonly key: string; readonly option: TimeZoneOption };
 
 /**
@@ -71,7 +71,8 @@ export function TimeZonePicker({
   const selectedOption = useMemo(() => getTimeZoneOption(selectedZone), [selectedZone]);
 
   const allZones = useMemo(
-    () => (providedZones ? [...providedZones] : listIanaTimeZones(resolvedDeviceZone, selectedZone)),
+    () =>
+      providedZones ? [...providedZones] : listIanaTimeZones(resolvedDeviceZone, selectedZone),
     [providedZones, resolvedDeviceZone, selectedZone],
   );
 
@@ -212,16 +213,11 @@ export function TimeZonePicker({
             >
               {option.label}
             </Text>
-            <Text
-              numberOfLines={1}
-              style={[typography.caption, { color: colors.textMuted }]}
-            >
+            <Text numberOfLines={1} style={[typography.caption, { color: colors.textMuted }]}>
               {option.zone}
             </Text>
           </View>
-          {isSelected ? (
-            <Check size={16} color={colors.accentText} strokeWidth={2.2} />
-          ) : null}
+          {isSelected ? <Check size={16} color={colors.accentText} strokeWidth={2.2} /> : null}
         </Pressable>
       );
     },
@@ -255,10 +251,7 @@ export function TimeZonePicker({
       >
         <Globe size={16} color={colors.textSecondary} />
         <View style={styles.triggerTextWrap}>
-          <Text
-            numberOfLines={1}
-            style={[typography.bodyMedium, { color: colors.textPrimary }]}
-          >
+          <Text numberOfLines={1} style={[typography.bodyMedium, { color: colors.textPrimary }]}>
             {selectedOption.label}
           </Text>
           <Text numberOfLines={1} style={[typography.caption, { color: colors.textMuted }]}>
@@ -277,13 +270,11 @@ export function TimeZonePicker({
         testID={`${testID}-modal`}
         sheetTestID={`${testID}-sheet`}
       >
-        <View
-          style={[
-            styles.sheetHeader,
-            { borderBottomColor: colors.borderHairline },
-          ]}
-        >
-          <Text accessibilityRole="header" style={[typography.heading, { color: colors.textPrimary }]}>
+        <View style={[styles.sheetHeader, { borderBottomColor: colors.borderHairline }]}>
+          <Text
+            accessibilityRole="header"
+            style={[typography.heading, { color: colors.textPrimary }]}
+          >
             Choose time zone
           </Text>
         </View>

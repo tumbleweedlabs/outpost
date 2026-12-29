@@ -155,11 +155,19 @@ export function NotesDrawerContent({
             styles.navRow,
             {
               borderRadius: radii.sm,
-              backgroundColor: selected ? colors.selectionBg : pressed ? colors.bgHover : 'transparent',
+              backgroundColor: selected
+                ? colors.selectionBg
+                : pressed
+                  ? colors.bgHover
+                  : 'transparent',
             },
           ]}
         >
-          <Icon size={16} color={selected ? colors.accentText : colors.textSecondary} strokeWidth={1.85} />
+          <Icon
+            size={16}
+            color={selected ? colors.accentText : colors.textSecondary}
+            strokeWidth={1.85}
+          />
           <Text
             numberOfLines={1}
             style={[
@@ -217,7 +225,11 @@ export function NotesDrawerContent({
   const renderOfflineHint = (hintTestID: string, depth = 0) => (
     <Text
       testID={hintTestID}
-      style={[typography.caption, styles.hint, { color: colors.textMuted, paddingLeft: depth * 16 + 34 }]}
+      style={[
+        typography.caption,
+        styles.hint,
+        { color: colors.textMuted, paddingLeft: depth * 16 + 34 },
+      ]}
     >
       {NEEDS_CONNECTION_LABEL}
     </Text>
@@ -236,7 +248,11 @@ export function NotesDrawerContent({
           accessibilityLabel={`Rename ${folder.name}`}
           style={({ pressed }) => [
             styles.actionChip,
-            { borderRadius: radii.sm, borderColor: colors.borderHairline, backgroundColor: pressed ? colors.bgHover : colors.bgSubtle },
+            {
+              borderRadius: radii.sm,
+              borderColor: colors.borderHairline,
+              backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
+            },
           ]}
         >
           <Pencil size={13} color={colors.textSecondary} strokeWidth={2} />
@@ -252,7 +268,11 @@ export function NotesDrawerContent({
           accessibilityLabel={`Move ${folder.name} to Trash`}
           style={({ pressed }) => [
             styles.actionChip,
-            { borderRadius: radii.sm, borderColor: colors.borderHairline, backgroundColor: pressed ? colors.bgHover : colors.bgSubtle },
+            {
+              borderRadius: radii.sm,
+              borderColor: colors.borderHairline,
+              backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
+            },
           ]}
         >
           <Trash2 size={13} color={colors.statusErr} strokeWidth={2} />
@@ -341,34 +361,46 @@ export function NotesDrawerContent({
       {notesFolder ? (
         <View style={styles.section}>
           <HairlineDivider />
-          <Text style={[typography.micro, styles.heading, { color: colors.textMuted }]}>FOLDERS</Text>
+          <Text style={[typography.micro, styles.heading, { color: colors.textMuted }]}>
+            FOLDERS
+          </Text>
           {renderFolders(tree)}
-          {edit?.kind === 'create'
-            ? renderNameField('notes-folder-create-input', 0, 'New folder name')
-            : onCreateFolder ? (
-              <Pressable
-                testID="notes-folder-create"
-                disabled={isOffline}
-                onPress={() => beginEdit({ kind: 'create', parent: notesFolder })}
-                accessibilityRole="button"
-                accessibilityLabel={isOffline ? `New folder, ${NEEDS_CONNECTION_LABEL}` : 'New folder'}
-                accessibilityState={{ disabled: isOffline }}
-                style={({ pressed }) => [
-                  styles.navRow,
-                  { borderRadius: radii.sm, backgroundColor: pressed ? colors.bgHover : 'transparent' },
-                ]}
+          {edit?.kind === 'create' ? (
+            renderNameField('notes-folder-create-input', 0, 'New folder name')
+          ) : onCreateFolder ? (
+            <Pressable
+              testID="notes-folder-create"
+              disabled={isOffline}
+              onPress={() => beginEdit({ kind: 'create', parent: notesFolder })}
+              accessibilityRole="button"
+              accessibilityLabel={
+                isOffline ? `New folder, ${NEEDS_CONNECTION_LABEL}` : 'New folder'
+              }
+              accessibilityState={{ disabled: isOffline }}
+              style={({ pressed }) => [
+                styles.navRow,
+                {
+                  borderRadius: radii.sm,
+                  backgroundColor: pressed ? colors.bgHover : 'transparent',
+                },
+              ]}
+            >
+              <FolderPlus size={16} color={colors.textMuted} strokeWidth={1.85} />
+              <Text
+                style={[typography.bodyMedium, styles.navLabel, { color: colors.textSecondary }]}
               >
-                <FolderPlus size={16} color={colors.textMuted} strokeWidth={1.85} />
-                <Text style={[typography.bodyMedium, styles.navLabel, { color: colors.textSecondary }]}>
-                  New folder
+                New folder
+              </Text>
+              {isOffline ? (
+                <Text
+                  testID="notes-folder-create-offline"
+                  style={[typography.caption, { color: colors.textMuted }]}
+                >
+                  {NEEDS_CONNECTION_LABEL}
                 </Text>
-                {isOffline ? (
-                  <Text testID="notes-folder-create-offline" style={[typography.caption, { color: colors.textMuted }]}>
-                    {NEEDS_CONNECTION_LABEL}
-                  </Text>
-                ) : null}
-              </Pressable>
-            ) : null}
+              ) : null}
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
@@ -388,7 +420,9 @@ export function NotesDrawerContent({
             ) : (
               <ChevronRight size={14} color={colors.textMuted} strokeWidth={2} />
             )}
-            <Text style={[typography.micro, styles.headingText, { color: colors.textMuted }]}>TAGS</Text>
+            <Text style={[typography.micro, styles.headingText, { color: colors.textMuted }]}>
+              TAGS
+            </Text>
             {activeTags.length > 0 ? (
               <Text style={[typography.monoSmall, styles.tabular, { color: colors.accentText }]}>
                 {activeTags.length}
@@ -411,7 +445,9 @@ export function NotesDrawerContent({
           tags.length > 0 ? (
             <View testID="notes-drawer-tag-pills" style={styles.tagPills}>
               {tags.map((item) => {
-                const selected = activeTags.some((tag) => tag.toLowerCase() === item.tag.toLowerCase());
+                const selected = activeTags.some(
+                  (tag) => tag.toLowerCase() === item.tag.toLowerCase(),
+                );
                 return (
                   <Pressable
                     key={item.tag}
@@ -425,15 +461,34 @@ export function NotesDrawerContent({
                       {
                         borderRadius: radii.sm,
                         borderColor: selected ? colors.selectionBorder : colors.borderHairline,
-                        backgroundColor: selected ? colors.selectionBg : pressed ? colors.bgHover : colors.bgElevated,
+                        backgroundColor: selected
+                          ? colors.selectionBg
+                          : pressed
+                            ? colors.bgHover
+                            : colors.bgElevated,
                       },
                     ]}
                   >
-                    <Hash size={11} color={selected ? colors.accentText : colors.textMuted} strokeWidth={2} />
-                    <Text style={[typography.caption, { color: selected ? colors.accentText : colors.textPrimary }]}>
+                    <Hash
+                      size={11}
+                      color={selected ? colors.accentText : colors.textMuted}
+                      strokeWidth={2}
+                    />
+                    <Text
+                      style={[
+                        typography.caption,
+                        { color: selected ? colors.accentText : colors.textPrimary },
+                      ]}
+                    >
                       {item.tag}
                     </Text>
-                    <Text style={[typography.monoSmall, styles.tabular, { color: selected ? colors.accentText : colors.textMuted }]}>
+                    <Text
+                      style={[
+                        typography.monoSmall,
+                        styles.tabular,
+                        { color: selected ? colors.accentText : colors.textMuted },
+                      ]}
+                    >
                       {item.count}
                     </Text>
                   </Pressable>
@@ -441,7 +496,9 @@ export function NotesDrawerContent({
               })}
             </View>
           ) : (
-            <Text style={[typography.caption, styles.emptyTags, { color: colors.textMuted }]}>No tags yet</Text>
+            <Text style={[typography.caption, styles.emptyTags, { color: colors.textMuted }]}>
+              No tags yet
+            </Text>
           )
         ) : null}
       </View>

@@ -183,7 +183,10 @@ export function createDurableUploadJobsStore(
       const id = requireNonEmpty(input.id, 'enqueueUploadJob id');
       const localRelPath = requireNonEmpty(input.localRelPath, 'enqueueUploadJob localRelPath');
       const filename = requireNonEmpty(input.filename, 'enqueueUploadJob filename');
-      const idempotencyKey = requireNonEmpty(input.idempotencyKey, 'enqueueUploadJob idempotencyKey');
+      const idempotencyKey = requireNonEmpty(
+        input.idempotencyKey,
+        'enqueueUploadJob idempotencyKey',
+      );
       const byteSize = requireByteCount(input.byteSize, 'enqueueUploadJob byteSize');
       const timestamp = now();
       const interactive = input.interactive === false ? 0 : 1;

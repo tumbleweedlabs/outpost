@@ -78,18 +78,14 @@ export function createOsImportExternalIntentHandler(
         return await stageFileUri(url, context);
       } catch (error) {
         presentToast({
-          message:
-            error instanceof Error ? error.message : 'Could not open this import file.',
+          message: error instanceof Error ? error.message : 'Could not open this import file.',
           tone: 'error',
         });
         return null;
       }
     },
 
-    async handle(
-      url: string,
-      context: ExternalIntentHandlerContext,
-    ): Promise<boolean> {
+    async handle(url: string, context: ExternalIntentHandlerContext): Promise<boolean> {
       if (isWebcalUrl(url)) {
         openImport({ kind: 'webcal', url: url.trim() });
         return true;
@@ -128,8 +124,7 @@ export function createOsImportExternalIntentHandler(
         return true;
       } catch (error) {
         presentToast({
-          message:
-            error instanceof Error ? error.message : 'Could not open this import file.',
+          message: error instanceof Error ? error.message : 'Could not open this import file.',
           tone: 'error',
         });
         return true;

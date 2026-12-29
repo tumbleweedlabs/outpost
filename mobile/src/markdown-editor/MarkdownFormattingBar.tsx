@@ -17,29 +17,15 @@ import {
   Table2,
 } from 'lucide-react-native';
 import React, { useState } from 'react';
-import {
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
-import {
-  KeyboardStickyView,
-  useKeyboardState,
-} from 'react-native-keyboard-controller';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { KeyboardStickyView, useKeyboardState } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useResponsiveLayout } from '@/layout';
 import { HairlineDivider } from '@/surfaces';
 import { useTheme } from '@/theme';
 
-import type {
-  MarkdownEditorSurface,
-  MarkdownFormatCommand,
-  MarkdownFormatState,
-} from './types';
+import type { MarkdownEditorSurface, MarkdownFormatCommand, MarkdownFormatState } from './types';
 
 export const MARKDOWN_BAR_HEIGHT = 44;
 export const MARKDOWN_BAR_COMPACT_HEIGHT = 40;
@@ -124,9 +110,7 @@ export function MarkdownFormattingBar({
   const iconSize = isCompact ? 16 : 18;
   const closedBottomPadding = keyboardVisible || !applyBottomSafeArea ? 0 : insets.bottom;
   const effectiveOpenedOffset =
-    keyboardVisible && keyboardHeight > 0
-      ? Math.min(openedOffset, keyboardHeight)
-      : openedOffset;
+    keyboardVisible && keyboardHeight > 0 ? Math.min(openedOffset, keyboardHeight) : openedOffset;
   // Seals the bottom seam behind the software keyboard whenever the bar is
   // riding on top of a keyboard taller than the bottom chrome: 40pt on iOS
   // tucks behind iOS 26's rounded top corners, and 8dp on Android prevents
@@ -137,11 +121,7 @@ export function MarkdownFormattingBar({
   const capabilities = markdownFormatBarCapabilities(surface);
   const showAttach = capabilities.attach && Boolean(onAttach);
 
-  const runCommand = (
-    command: MarkdownFormatCommand,
-    disabled = false,
-    closeTrays = false,
-  ) => {
+  const runCommand = (command: MarkdownFormatCommand, disabled = false, closeTrays = false) => {
     if (disabled || formatState.readOnly) return;
     void Haptics.selectionAsync().catch(() => undefined);
     onCommand(command);
@@ -197,8 +177,7 @@ export function MarkdownFormattingBar({
                     styles.styleChip,
                     {
                       borderRadius: radii.sm,
-                      backgroundColor:
-                        active || pressed ? colors.selectionBg : colors.bgSubtle,
+                      backgroundColor: active || pressed ? colors.selectionBg : colors.bgSubtle,
                       borderColor: active ? colors.selectionBorder : colors.borderHairline,
                     },
                   ]}
@@ -274,8 +253,7 @@ export function MarkdownFormattingBar({
                 styles.iconChip,
                 {
                   borderRadius: radii.sm,
-                  backgroundColor:
-                    formatState.code || pressed ? colors.selectionBg : 'transparent',
+                  backgroundColor: formatState.code || pressed ? colors.selectionBg : 'transparent',
                 },
               ]}
             >
@@ -366,8 +344,7 @@ export function MarkdownFormattingBar({
                   minWidth: buttonSize + 4,
                   minHeight: buttonSize,
                   borderRadius: radii.sm,
-                  backgroundColor:
-                    formatState.bold || pressed ? colors.selectionBg : 'transparent',
+                  backgroundColor: formatState.bold || pressed ? colors.selectionBg : 'transparent',
                 },
               ]}
             >
@@ -430,11 +407,7 @@ export function MarkdownFormattingBar({
             >
               <ListTodo
                 size={iconSize}
-                color={
-                  formatState.block === 'checklist'
-                    ? colors.accentText
-                    : colors.textPrimary
-                }
+                color={formatState.block === 'checklist' ? colors.accentText : colors.textPrimary}
                 strokeWidth={1.9}
               />
             </Pressable>
@@ -460,11 +433,7 @@ export function MarkdownFormattingBar({
                 },
               ]}
             >
-              <ListIndentIncrease
-                size={iconSize}
-                color={colors.textPrimary}
-                strokeWidth={1.9}
-              />
+              <ListIndentIncrease size={iconSize} color={colors.textPrimary} strokeWidth={1.9} />
             </Pressable>
 
             {/* Outdent */}
@@ -488,11 +457,7 @@ export function MarkdownFormattingBar({
                 },
               ]}
             >
-              <ListIndentDecrease
-                size={iconSize}
-                color={colors.textPrimary}
-                strokeWidth={1.9}
-              />
+              <ListIndentDecrease size={iconSize} color={colors.textPrimary} strokeWidth={1.9} />
             </Pressable>
 
             {/* Link */}
@@ -609,7 +574,6 @@ export function MarkdownFormattingBar({
                 <Minus size={iconSize} color={colors.textPrimary} strokeWidth={1.9} />
               </Pressable>
             ) : null}
-
           </ScrollView>
 
           <HairlineDivider orientation="vertical" style={styles.dismissDivider} />
@@ -631,11 +595,7 @@ export function MarkdownFormattingBar({
                 },
               ]}
             >
-              <ChevronDown
-                size={iconSize + 2}
-                color={colors.textSecondary}
-                strokeWidth={2}
-              />
+              <ChevronDown size={iconSize + 2} color={colors.textSecondary} strokeWidth={2} />
             </Pressable>
           </View>
         </View>

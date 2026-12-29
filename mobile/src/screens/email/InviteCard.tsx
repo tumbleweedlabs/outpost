@@ -12,7 +12,15 @@ import {
   User,
   X,
 } from 'lucide-react-native';
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import {
@@ -93,7 +101,10 @@ function partyLabel(party: { readonly name?: string; readonly address: string })
   return party.name ? `${party.name} <${party.address}>` : party.address;
 }
 
-function initialCounterFields(invitation: MailInvitation, zone: string): {
+function initialCounterFields(
+  invitation: MailInvitation,
+  zone: string,
+): {
   readonly allDay: boolean;
   readonly startDate: string;
   readonly startTime: string;
@@ -206,8 +217,7 @@ export function deriveInviteCardState(
     if (!invitation.can_reply && invitation.reply_blocked_reason) {
       responseNote = invitation.reply_blocked_reason;
     } else if (noCalendar) {
-      responseNote =
-        'Add a local writable Calendar to save email invitations and answer them.';
+      responseNote = 'Add a local writable Calendar to save email invitations and answer them.';
     } else if (invitation.saved?.synced && invitation.can_reply) {
       responseNote = invitation.occurrence
         ? 'Your answer for this occurrence goes through your synced Calendar.'
@@ -257,8 +267,7 @@ export function deriveInviteCardState(
       untrustedWarning =
         'This message isn’t from the guest who proposed the new time, so it can’t change your Calendar.';
     } else if (method === 'declinecounter') {
-      untrustedWarning =
-        'This message isn’t from the event’s organizer, so it may not be genuine.';
+      untrustedWarning = 'This message isn’t from the event’s organizer, so it may not be genuine.';
     } else {
       untrustedWarning =
         'This message isn’t from the event’s organizer, so it can’t change your Calendar.';
@@ -443,9 +452,7 @@ export function InviteCard({
         if (cancelled || !res?.response?.ok || !Array.isArray(res.data?.items)) {
           return;
         }
-        setFetchedSyncConnections(
-          res.data.items.map((item) => ({ id: item.id, kind: item.kind })),
-        );
+        setFetchedSyncConnections(res.data.items.map((item) => ({ id: item.id, kind: item.kind })));
       })
       .catch(() => undefined);
     return () => {
@@ -657,9 +664,10 @@ export function InviteCard({
             },
             onUndoError: (err) => {
               showToast({
-                message: err instanceof Error && err.message.trim()
-                  ? err.message.trim()
-                  : 'Could not restore event.',
+                message:
+                  err instanceof Error && err.message.trim()
+                    ? err.message.trim()
+                    : 'Could not restore event.',
                 tone: 'error',
               });
             },
@@ -709,7 +717,14 @@ export function InviteCard({
       }
       void handleRsvp(status);
     },
-    [busyAction, handleRsvp, hasIdempotencyCapability, isOffline, state.isRecurring, supportsRsvpV2],
+    [
+      busyAction,
+      handleRsvp,
+      hasIdempotencyCapability,
+      isOffline,
+      state.isRecurring,
+      supportsRsvpV2,
+    ],
   );
 
   const handleApply = useCallback(async () => {
@@ -771,10 +786,7 @@ export function InviteCard({
         return;
       }
       setCounterOpen(false);
-      applyNextInvitation(
-        res.data?.invitation,
-        'New time proposal sent to the organizer.',
-      );
+      applyNextInvitation(res.data?.invitation, 'New time proposal sent to the organizer.');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Could not send time proposal.');
     } finally {
@@ -806,10 +818,9 @@ export function InviteCard({
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const res = await apiClient.POST(
-        '/api/v1/mail/messages/{id}/invitation/counter/accept',
-        { params: { path: { id: messageId } } },
-      );
+      const res = await apiClient.POST('/api/v1/mail/messages/{id}/invitation/counter/accept', {
+        params: { path: { id: messageId } },
+      });
       if (!res.response.ok) {
         setErrorMessage('Could not accept proposed time.');
         return;
@@ -838,13 +849,10 @@ export function InviteCard({
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const res = await apiClient.POST(
-        '/api/v1/mail/messages/{id}/invitation/counter/decline',
-        {
-          params: { path: { id: messageId } },
-          body: declineComment.trim() ? { comment: declineComment.trim() } : {},
-        },
-      );
+      const res = await apiClient.POST('/api/v1/mail/messages/{id}/invitation/counter/decline', {
+        params: { path: { id: messageId } },
+        body: declineComment.trim() ? { comment: declineComment.trim() } : {},
+      });
       if (!res.response.ok) {
         setErrorMessage('Could not decline proposed time.');
         return;
@@ -947,7 +955,10 @@ export function InviteCard({
         {invitation.summary || '(Untitled event)'}
       </Text>
 
-      <Text testID="invite-card-time" style={[typography.secondary, { color: colors.textSecondary }]}>
+      <Text
+        testID="invite-card-time"
+        style={[typography.secondary, { color: colors.textSecondary }]}
+      >
         {eventRange.summary}
       </Text>
 
@@ -1094,8 +1105,7 @@ export function InviteCard({
                 style={[
                   typography.bodyMedium,
                   {
-                    color:
-                      activeStatus === 'declined' ? colors.textSecondary : colors.textPrimary,
+                    color: activeStatus === 'declined' ? colors.textSecondary : colors.textPrimary,
                   },
                 ]}
               >
@@ -1128,12 +1138,9 @@ export function InviteCard({
           <View style={styles.buttonRow}>
             {RSVP_CHOICE_BUTTONS.map((opt) => {
               const selected = activeStatus === opt.status;
-              const disabledByNoSmtp =
-                state.canDeclineQuietlyOnly && opt.status !== 'declined';
+              const disabledByNoSmtp = state.canDeclineQuietlyOnly && opt.status !== 'declined';
               const disabled =
-                busyAction !== null ||
-                disabledByNoSmtp ||
-                (isOffline && state.isRecurring);
+                busyAction !== null || disabledByNoSmtp || (isOffline && state.isRecurring);
               return (
                 <Pressable
                   key={opt.status}
@@ -1529,9 +1536,7 @@ export function InviteCard({
                 ]}
               >
                 <Check size={14} color={colors.accentText} strokeWidth={2} />
-                <Text
-                  style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
-                >
+                <Text style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}>
                   Accept new time
                 </Text>
               </Pressable>
@@ -1637,7 +1642,10 @@ export function InviteCard({
       ) : null}
 
       {errorMessage ? (
-        <Text testID="invite-error-message" style={[typography.caption, { color: colors.statusErr }]}>
+        <Text
+          testID="invite-error-message"
+          style={[typography.caption, { color: colors.statusErr }]}
+        >
           {errorMessage}
         </Text>
       ) : null}

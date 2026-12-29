@@ -1,4 +1,9 @@
-import { imagePagerItems, mimeTypeForName, pickImageVariant, resolveDrivePreviewKind } from './preview-kind';
+import {
+  imagePagerItems,
+  mimeTypeForName,
+  pickImageVariant,
+  resolveDrivePreviewKind,
+} from './preview-kind';
 import { driveFile } from './preview-test-utils';
 
 describe('Drive preview kind', () => {
@@ -7,7 +12,9 @@ describe('Drive preview kind', () => {
     expect(resolveDrivePreviewKind(file, { handler: 'pdf' })).toBe('pdf');
     expect(resolveDrivePreviewKind(file, { handler: 'table' })).toBe('table');
     expect(resolveDrivePreviewKind(file, { handler: 'svg' })).toBe('text');
-    expect(resolveDrivePreviewKind(driveFile('itm_2', 'Budget.xlsx'), { handler: 'fallback' })).toBe('native');
+    expect(
+      resolveDrivePreviewKind(driveFile('itm_2', 'Budget.xlsx'), { handler: 'fallback' }),
+    ).toBe('native');
   });
 
   it('guesses from the name offline, and sends Office files to the OS', () => {
@@ -21,9 +28,13 @@ describe('Drive preview kind', () => {
   });
 
   it('opens .md files in the editor, but .markdown and hidden .md files read-only as text', () => {
-    expect(resolveDrivePreviewKind(driveFile('m', 'README.md'), { handler: 'text' })).toBe('markdown');
+    expect(resolveDrivePreviewKind(driveFile('m', 'README.md'), { handler: 'text' })).toBe(
+      'markdown',
+    );
     expect(resolveDrivePreviewKind(driveFile('n', 'notes.markdown'))).toBe('text');
-    expect(resolveDrivePreviewKind(driveFile('h', '.todo.md', { hidden: true }), { handler: 'text' })).toBe('text');
+    expect(
+      resolveDrivePreviewKind(driveFile('h', '.todo.md', { hidden: true }), { handler: 'text' }),
+    ).toBe('text');
   });
 
   it('pages only across the images in the folder, keeping on-screen order', () => {
@@ -36,18 +47,25 @@ describe('Drive preview kind', () => {
   });
 
   it('shows the original for animations and small images, the display preview otherwise', () => {
-    expect(pickImageVariant({ display_preview_supported: true, preserve_animation: true })).toBe('content');
+    expect(pickImageVariant({ display_preview_supported: true, preserve_animation: true })).toBe(
+      'content',
+    );
     expect(pickImageVariant({ display_preview_supported: true })).toBe('preview');
     expect(pickImageVariant({ display_preview_supported: false })).toBe('content');
     expect(pickImageVariant(null)).toBe('content');
   });
 
   it('gives the OS the server’s MIME type unless it is the generic octet-stream', () => {
-    expect(mimeTypeForName('Report.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')).toBe(
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    );
+    expect(
+      mimeTypeForName(
+        'Report.docx',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      ),
+    ).toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     expect(mimeTypeForName('Lease.pdf', 'application/octet-stream')).toBe('application/pdf');
-    expect(mimeTypeForName('Roadmap.key', 'application/octet-stream')).toBe('application/octet-stream');
+    expect(mimeTypeForName('Roadmap.key', 'application/octet-stream')).toBe(
+      'application/octet-stream',
+    );
     expect(mimeTypeForName('Roadmap.key')).toBeUndefined();
   });
 });

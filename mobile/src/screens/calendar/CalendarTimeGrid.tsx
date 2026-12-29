@@ -388,7 +388,8 @@ const DraggableTimedEventBlock = React.memo(function DraggableTimedEventBlock({
   const top = (block.startMinutes / 60) * HOUR_HEIGHT_PT;
   const durationHeight = ((block.endMinutes - block.startMinutes) / 60) * HOUR_HEIGHT_PT;
   const widthPct = `${(100 / block.columnCount).toFixed(4).replace(/\.?0+$/, '')}%` as `${number}%`;
-  const leftPct = `${((block.column * 100) / block.columnCount).toFixed(4).replace(/\.?0+$/, '')}%` as `${number}%`;
+  const leftPct =
+    `${((block.column * 100) / block.columnCount).toFixed(4).replace(/\.?0+$/, '')}%` as `${number}%`;
   const startLabel = formatWallTime(eventItem.start, dateTimePrefs);
   const remainingHeight = Math.max(15, 24 * HOUR_HEIGHT_PT - top);
   const blockHeight = Math.min(remainingHeight, Math.max(26, durationHeight));
@@ -449,7 +450,9 @@ const DraggableTimedEventBlock = React.memo(function DraggableTimedEventBlock({
           >
             {eventItem.title}
           </Text>
-          {eventItem.recurring ? <Repeat size={10} color={colors.textMuted} strokeWidth={2} /> : null}
+          {eventItem.recurring ? (
+            <Repeat size={10} color={colors.textMuted} strokeWidth={2} />
+          ) : null}
           {eventItem.readOnly ? <Lock size={10} color={colors.textMuted} strokeWidth={2} /> : null}
         </View>
         {showTimeLine ? (
@@ -664,9 +667,7 @@ const DraggableTimeGridTaskChip = React.memo(function DraggableTimeGridTaskChip(
       accessibilityRole="checkbox"
       accessibilityState={{ checked: taskItem.isCompletedToday, disabled: taskPending }}
       accessibilityLabel={
-        taskItem.isCompletedToday
-          ? `Mark ${taskItem.title} not done`
-          : `Complete ${taskItem.title}`
+        taskItem.isCompletedToday ? `Mark ${taskItem.title} not done` : `Complete ${taskItem.title}`
       }
     >
       <TaskCheckMotion
@@ -1307,10 +1308,7 @@ function CalendarTimeGridInner({
   return (
     <View
       testID={resolvedTestID}
-      style={[
-        styles.root,
-        { backgroundColor: isCardSurface ? colors.bgSubtle : colors.bgCanvas },
-      ]}
+      style={[styles.root, { backgroundColor: isCardSurface ? colors.bgSubtle : colors.bgCanvas }]}
     >
       {/* Sticky day column headers + dual-timezone gutter labels */}
       <View
@@ -1329,14 +1327,20 @@ function CalendarTimeGridInner({
               <Text
                 testID="calendar-time-grid-tz-secondary"
                 numberOfLines={1}
-                style={[styles.tzHeaderLabel, { color: colors.textMuted, width: SECONDARY_GUTTER_WIDTH }]}
+                style={[
+                  styles.tzHeaderLabel,
+                  { color: colors.textMuted, width: SECONDARY_GUTTER_WIDTH },
+                ]}
               >
                 {dualTimeZone.settingsAbbreviation}
               </Text>
               <Text
                 testID="calendar-time-grid-tz-primary"
                 numberOfLines={1}
-                style={[styles.tzHeaderLabel, { color: colors.textSecondary, width: PRIMARY_GUTTER_WIDTH }]}
+                style={[
+                  styles.tzHeaderLabel,
+                  { color: colors.textSecondary, width: PRIMARY_GUTTER_WIDTH },
+                ]}
               >
                 {dualTimeZone.deviceAbbreviation}
               </Text>
@@ -1381,10 +1385,7 @@ function CalendarTimeGridInner({
                   {weekday}
                 </Text>
                 <View
-                  style={[
-                    styles.dayNumberBadge,
-                    isToday && { backgroundColor: colors.accent },
-                  ]}
+                  style={[styles.dayNumberBadge, isToday && { backgroundColor: colors.accent }]}
                 >
                   <Text
                     style={[
@@ -1416,9 +1417,7 @@ function CalendarTimeGridInner({
           ]}
         >
           <View style={[styles.allDayGutter, { width: gutterWidth }]}>
-            <Text style={[styles.allDayGutterLabel, { color: colors.textMuted }]}>
-              All day
-            </Text>
+            <Text style={[styles.allDayGutterLabel, { color: colors.textMuted }]}>All day</Text>
           </View>
           <View style={styles.allDayColumns}>
             {days.map((day, dayIndex) => {
@@ -1480,7 +1479,11 @@ function CalendarTimeGridInner({
                           <Cake size={11} color={item.color} strokeWidth={2} />
                           <Text
                             numberOfLines={1}
-                            style={[typography.caption, styles.allDayChipText, { color: colors.textPrimary }]}
+                            style={[
+                              typography.caption,
+                              styles.allDayChipText,
+                              { color: colors.textPrimary },
+                            ]}
                           >
                             {item.title}
                           </Text>
@@ -1538,267 +1541,291 @@ function CalendarTimeGridInner({
             }}
             contentContainerStyle={{ height: 24 * HOUR_HEIGHT_PT }}
           >
-        <View style={[styles.gridCanvas, { height: 24 * HOUR_HEIGHT_PT }]}>
-          {/* Dual time-zone secondary hour-label column (only when device zone != calendar_timezone) */}
-          {dualTimeZone.isDual ? (
-            <View
-              testID="calendar-time-grid-secondary-gutter"
-              style={[
-                styles.hourGutter,
-                {
-                  width: SECONDARY_GUTTER_WIDTH,
-                  borderRightColor: colors.borderHairline,
-                  borderRightWidth: StyleSheet.hairlineWidth,
-                  backgroundColor: colors.bgSubtle,
-                },
-              ]}
-            >
-              {hourLabels.map(({ hour, secondaryLabel }) => (
-                <View key={hour} style={[styles.hourLabelCell, { height: HOUR_HEIGHT_PT }]}>
-                  <Text
-                    testID={`calendar-time-grid-secondary-hour-${hour}`}
-                    numberOfLines={1}
-                    style={[styles.hourLabelText, { color: colors.textMuted }]}
-                  >
-                    {secondaryLabel ?? ''}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          ) : null}
-
-          {/* Primary device-local hour-label column */}
-          <View
-            testID="calendar-time-grid-primary-gutter"
-            style={[
-              styles.hourGutter,
-              {
-                width: PRIMARY_GUTTER_WIDTH,
-                backgroundColor: colors.bgCanvas,
-              },
-            ]}
-          >
-            {hourLabels.map(({ hour, primaryLabel }) => (
-              <View key={hour} style={[styles.hourLabelCell, { height: HOUR_HEIGHT_PT }]}>
-                <Text
-                  testID={`calendar-time-grid-primary-hour-${hour}`}
-                  numberOfLines={1}
-                  style={[styles.hourLabelText, { color: colors.textSecondary }]}
-                >
-                  {primaryLabel}
-                </Text>
-              </View>
-            ))}
-          </View>
-
-          {/* Day columns */}
-          <View style={styles.dayColumnsRow} onLayout={handleColumnsLayout}>
-            {days.map((day, dayIndex) => {
-              const blocks = timedBlocksByDay.get(day) ?? [];
-              const isToday = day === today;
-              const previewForDay =
-                effectiveDragPreview &&
-                (effectiveDragPreview.date === day ||
-                  (days.length === 1 && effectiveDragPreview.mode !== 'create'))
-                  ? effectiveDragPreview
-                  : null;
-              const isCrossDaySingleDayPreview =
-                Boolean(previewForDay) && days.length === 1 && previewForDay!.date !== day;
-
-              return (
+            <View style={[styles.gridCanvas, { height: 24 * HOUR_HEIGHT_PT }]}>
+              {/* Dual time-zone secondary hour-label column (only when device zone != calendar_timezone) */}
+              {dualTimeZone.isDual ? (
                 <View
-                  key={day}
-                  testID={`calendar-grid-column-${day}`}
+                  testID="calendar-time-grid-secondary-gutter"
                   style={[
-                    styles.dayColumn,
+                    styles.hourGutter,
                     {
-                      borderLeftColor: colors.borderHairline,
-                      backgroundColor: isCardSurface ? colors.bgSubtle : colors.bgCanvas,
+                      width: SECONDARY_GUTTER_WIDTH,
+                      borderRightColor: colors.borderHairline,
+                      borderRightWidth: StyleSheet.hairlineWidth,
+                      backgroundColor: colors.bgSubtle,
                     },
                   ]}
                 >
-                  {/* 24 hourly slots with empty-slot long-press-and-drag + resize-edge proximity guard */}
-                  <DayColumnEmptySlotLayer
-                    day={day}
-                    blocks={blocks}
-                    scrollNativeGesture={scrollNativeGesture}
-                    isAnyDragActiveRef={isInternalDragActiveRef}
-                    onLongPressSlot={onLongPressSlot}
-                    onPreviewChange={setInternalDragPreview}
-                    onActiveDragChange={handleActiveDragChange}
-                  />
+                  {hourLabels.map(({ hour, secondaryLabel }) => (
+                    <View key={hour} style={[styles.hourLabelCell, { height: HOUR_HEIGHT_PT }]}>
+                      <Text
+                        testID={`calendar-time-grid-secondary-hour-${hour}`}
+                        numberOfLines={1}
+                        style={[styles.hourLabelText, { color: colors.textMuted }]}
+                      >
+                        {secondaryLabel ?? ''}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
 
-                  {/* Positioned overlapping timed events & timed tasks */}
-                  {blocks.map((block) => {
-                    const isSelected = selectedItemKey === block.item.key;
+              {/* Primary device-local hour-label column */}
+              <View
+                testID="calendar-time-grid-primary-gutter"
+                style={[
+                  styles.hourGutter,
+                  {
+                    width: PRIMARY_GUTTER_WIDTH,
+                    backgroundColor: colors.bgCanvas,
+                  },
+                ]}
+              >
+                {hourLabels.map(({ hour, primaryLabel }) => (
+                  <View key={hour} style={[styles.hourLabelCell, { height: HOUR_HEIGHT_PT }]}>
+                    <Text
+                      testID={`calendar-time-grid-primary-hour-${hour}`}
+                      numberOfLines={1}
+                      style={[styles.hourLabelText, { color: colors.textSecondary }]}
+                    >
+                      {primaryLabel}
+                    </Text>
+                  </View>
+                ))}
+              </View>
 
-                    if (block.item.kind === 'task') {
-                      const taskItem = block.item;
-                      const taskPending = Boolean(pendingTaskIds?.has(taskItem.task.id));
-                      return (
-                        <DraggableTimeGridTaskChip
-                          key={taskItem.key}
-                          taskItem={taskItem}
-                          variant="timed"
-                          block={block}
-                          day={day}
-                          dayIndex={dayIndex}
-                          days={days}
-                          columnWidth={effectiveColumnWidth}
-                          isSelected={isSelected}
-                          canTickTasks={canTickTasks}
-                          taskPending={taskPending}
-                          blockRadius={blockRadius}
-                          blockFillBg={blockFillBg}
-                          scrollNativeGesture={scrollNativeGesture}
-                          onSelectTask={onSelectTask}
-                          onToggleTask={onToggleTask}
-                          onLongPressTask={onLongPressTask}
-                          onDropTask={onDropTask}
-                          resolveAllDayTaskDrop={resolveAllDayTaskDrop}
-                          onPreviewChange={setInternalDragPreview}
-                          onActiveDragChange={handleActiveDragChange}
-                        />
-                      );
-                    }
+              {/* Day columns */}
+              <View style={styles.dayColumnsRow} onLayout={handleColumnsLayout}>
+                {days.map((day, dayIndex) => {
+                  const blocks = timedBlocksByDay.get(day) ?? [];
+                  const isToday = day === today;
+                  const previewForDay =
+                    effectiveDragPreview &&
+                    (effectiveDragPreview.date === day ||
+                      (days.length === 1 && effectiveDragPreview.mode !== 'create'))
+                      ? effectiveDragPreview
+                      : null;
+                  const isCrossDaySingleDayPreview =
+                    Boolean(previewForDay) && days.length === 1 && previewForDay!.date !== day;
 
-                    return (
-                      <DraggableTimedEventBlock
-                        key={block.item.key}
-                        block={block}
-                        eventItem={block.item}
+                  return (
+                    <View
+                      key={day}
+                      testID={`calendar-grid-column-${day}`}
+                      style={[
+                        styles.dayColumn,
+                        {
+                          borderLeftColor: colors.borderHairline,
+                          backgroundColor: isCardSurface ? colors.bgSubtle : colors.bgCanvas,
+                        },
+                      ]}
+                    >
+                      {/* 24 hourly slots with empty-slot long-press-and-drag + resize-edge proximity guard */}
+                      <DayColumnEmptySlotLayer
                         day={day}
-                        dayIndex={dayIndex}
-                        days={days}
-                        columnWidth={effectiveColumnWidth}
-                        displayTimeZone={dualTimeZone.deviceZone}
-                        dateTimePrefs={dateTimePrefs}
-                        isSelected={isSelected}
-                        blockRadius={blockRadius}
-                        blockFillBg={blockFillBg}
+                        blocks={blocks}
                         scrollNativeGesture={scrollNativeGesture}
-                        onSelectEvent={onSelectEvent}
-                        onLongPressEvent={onLongPressEvent}
-                        onResizeEventStart={onResizeEventStart}
-                        onDropEvent={onDropEvent}
-                        onResizeEventEnd={onResizeEventEnd}
+                        isAnyDragActiveRef={isInternalDragActiveRef}
+                        onLongPressSlot={onLongPressSlot}
                         onPreviewChange={setInternalDragPreview}
                         onActiveDragChange={handleActiveDragChange}
                       />
-                    );
-                  })}
 
-                  {/* Active drag/resize opaque elevated preview OR empty-slot dashed creation preview */}
-                  {previewForDay ? (
-                    previewForDay.mode === 'create' ? (
-                      <View
-                        testID="calendar-grid-create-preview"
-                        pointerEvents="none"
-                        style={[
-                          styles.createPreview,
-                          {
-                            top: (previewForDay.startMinutes / 60) * HOUR_HEIGHT_PT,
-                            height: Math.max(
-                              26,
-                              ((previewForDay.endMinutes - previewForDay.startMinutes) / 60) *
-                                HOUR_HEIGHT_PT,
-                            ),
-                            borderRadius: blockRadius,
-                            borderColor: colors.accent,
-                            backgroundColor: colors.selectionBg,
-                          },
-                        ]}
-                      >
-                        <Text
-                          numberOfLines={1}
-                          style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
-                        >
-                          {previewForDay.title || 'New event'}
-                        </Text>
-                        <Text
-                          numberOfLines={1}
-                          style={[styles.timedBlockTime, { color: colors.accentText }]}
-                        >
-                          {`${formatWallTime(
-                            formatWallClockAtMinutes(previewForDay.date, previewForDay.startMinutes),
-                            dateTimePrefs,
-                          )} – ${formatWallTime(
-                            formatWallClockAtMinutes(previewForDay.date, previewForDay.endMinutes),
-                            dateTimePrefs,
-                          )}`}
-                        </Text>
-                      </View>
-                    ) : (
-                      <View
-                        testID="calendar-grid-drag-preview"
-                        pointerEvents="none"
-                        style={[
-                          styles.dragPreview,
-                          {
-                            top: (previewForDay.startMinutes / 60) * HOUR_HEIGHT_PT,
-                            height: Math.max(
-                              26,
-                              ((previewForDay.endMinutes - previewForDay.startMinutes) / 60) *
-                                HOUR_HEIGHT_PT,
-                            ),
-                            borderRadius: blockRadius,
-                            borderColor: colors.accent,
-                            borderLeftColor: previewForDay.color,
-                            backgroundColor: colors.bgElevated,
-                          },
-                          shadowTokenToStyle(shadows.shadowOverlay),
-                        ]}
-                      >
-                        <Text
-                          numberOfLines={1}
-                          style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}
-                        >
-                          {previewForDay.title || 'New event'}
-                        </Text>
-                        <Text
-                          numberOfLines={1}
-                          style={[styles.timedBlockTime, { color: colors.textSecondary }]}
-                        >
-                          {isCrossDaySingleDayPreview
-                            ? `${formatWallDate(previewForDay.date, dateTimePrefs, 'short') || previewForDay.date} · ${formatWallTime(
-                                formatWallClockAtMinutes(previewForDay.date, previewForDay.startMinutes),
+                      {/* Positioned overlapping timed events & timed tasks */}
+                      {blocks.map((block) => {
+                        const isSelected = selectedItemKey === block.item.key;
+
+                        if (block.item.kind === 'task') {
+                          const taskItem = block.item;
+                          const taskPending = Boolean(pendingTaskIds?.has(taskItem.task.id));
+                          return (
+                            <DraggableTimeGridTaskChip
+                              key={taskItem.key}
+                              taskItem={taskItem}
+                              variant="timed"
+                              block={block}
+                              day={day}
+                              dayIndex={dayIndex}
+                              days={days}
+                              columnWidth={effectiveColumnWidth}
+                              isSelected={isSelected}
+                              canTickTasks={canTickTasks}
+                              taskPending={taskPending}
+                              blockRadius={blockRadius}
+                              blockFillBg={blockFillBg}
+                              scrollNativeGesture={scrollNativeGesture}
+                              onSelectTask={onSelectTask}
+                              onToggleTask={onToggleTask}
+                              onLongPressTask={onLongPressTask}
+                              onDropTask={onDropTask}
+                              resolveAllDayTaskDrop={resolveAllDayTaskDrop}
+                              onPreviewChange={setInternalDragPreview}
+                              onActiveDragChange={handleActiveDragChange}
+                            />
+                          );
+                        }
+
+                        return (
+                          <DraggableTimedEventBlock
+                            key={block.item.key}
+                            block={block}
+                            eventItem={block.item}
+                            day={day}
+                            dayIndex={dayIndex}
+                            days={days}
+                            columnWidth={effectiveColumnWidth}
+                            displayTimeZone={dualTimeZone.deviceZone}
+                            dateTimePrefs={dateTimePrefs}
+                            isSelected={isSelected}
+                            blockRadius={blockRadius}
+                            blockFillBg={blockFillBg}
+                            scrollNativeGesture={scrollNativeGesture}
+                            onSelectEvent={onSelectEvent}
+                            onLongPressEvent={onLongPressEvent}
+                            onResizeEventStart={onResizeEventStart}
+                            onDropEvent={onDropEvent}
+                            onResizeEventEnd={onResizeEventEnd}
+                            onPreviewChange={setInternalDragPreview}
+                            onActiveDragChange={handleActiveDragChange}
+                          />
+                        );
+                      })}
+
+                      {/* Active drag/resize opaque elevated preview OR empty-slot dashed creation preview */}
+                      {previewForDay ? (
+                        previewForDay.mode === 'create' ? (
+                          <View
+                            testID="calendar-grid-create-preview"
+                            pointerEvents="none"
+                            style={[
+                              styles.createPreview,
+                              {
+                                top: (previewForDay.startMinutes / 60) * HOUR_HEIGHT_PT,
+                                height: Math.max(
+                                  26,
+                                  ((previewForDay.endMinutes - previewForDay.startMinutes) / 60) *
+                                    HOUR_HEIGHT_PT,
+                                ),
+                                borderRadius: blockRadius,
+                                borderColor: colors.accent,
+                                backgroundColor: colors.selectionBg,
+                              },
+                            ]}
+                          >
+                            <Text
+                              numberOfLines={1}
+                              style={[
+                                typography.caption,
+                                { color: colors.accentText, fontWeight: '600' },
+                              ]}
+                            >
+                              {previewForDay.title || 'New event'}
+                            </Text>
+                            <Text
+                              numberOfLines={1}
+                              style={[styles.timedBlockTime, { color: colors.accentText }]}
+                            >
+                              {`${formatWallTime(
+                                formatWallClockAtMinutes(
+                                  previewForDay.date,
+                                  previewForDay.startMinutes,
+                                ),
                                 dateTimePrefs,
                               )} – ${formatWallTime(
-                                formatWallClockAtMinutes(previewForDay.date, previewForDay.endMinutes),
-                                dateTimePrefs,
-                              )}`
-                            : `${formatWallTime(
-                                formatWallClockAtMinutes(previewForDay.date, previewForDay.startMinutes),
-                                dateTimePrefs,
-                              )} – ${formatWallTime(
-                                formatWallClockAtMinutes(previewForDay.date, previewForDay.endMinutes),
+                                formatWallClockAtMinutes(
+                                  previewForDay.date,
+                                  previewForDay.endMinutes,
+                                ),
                                 dateTimePrefs,
                               )}`}
-                        </Text>
-                      </View>
-                    )
-                  ) : null}
+                            </Text>
+                          </View>
+                        ) : (
+                          <View
+                            testID="calendar-grid-drag-preview"
+                            pointerEvents="none"
+                            style={[
+                              styles.dragPreview,
+                              {
+                                top: (previewForDay.startMinutes / 60) * HOUR_HEIGHT_PT,
+                                height: Math.max(
+                                  26,
+                                  ((previewForDay.endMinutes - previewForDay.startMinutes) / 60) *
+                                    HOUR_HEIGHT_PT,
+                                ),
+                                borderRadius: blockRadius,
+                                borderColor: colors.accent,
+                                borderLeftColor: previewForDay.color,
+                                backgroundColor: colors.bgElevated,
+                              },
+                              shadowTokenToStyle(shadows.shadowOverlay),
+                            ]}
+                          >
+                            <Text
+                              numberOfLines={1}
+                              style={[
+                                typography.caption,
+                                { color: colors.textPrimary, fontWeight: '600' },
+                              ]}
+                            >
+                              {previewForDay.title || 'New event'}
+                            </Text>
+                            <Text
+                              numberOfLines={1}
+                              style={[styles.timedBlockTime, { color: colors.textSecondary }]}
+                            >
+                              {isCrossDaySingleDayPreview
+                                ? `${formatWallDate(previewForDay.date, dateTimePrefs, 'short') || previewForDay.date} · ${formatWallTime(
+                                    formatWallClockAtMinutes(
+                                      previewForDay.date,
+                                      previewForDay.startMinutes,
+                                    ),
+                                    dateTimePrefs,
+                                  )} – ${formatWallTime(
+                                    formatWallClockAtMinutes(
+                                      previewForDay.date,
+                                      previewForDay.endMinutes,
+                                    ),
+                                    dateTimePrefs,
+                                  )}`
+                                : `${formatWallTime(
+                                    formatWallClockAtMinutes(
+                                      previewForDay.date,
+                                      previewForDay.startMinutes,
+                                    ),
+                                    dateTimePrefs,
+                                  )} – ${formatWallTime(
+                                    formatWallClockAtMinutes(
+                                      previewForDay.date,
+                                      previewForDay.endMinutes,
+                                    ),
+                                    dateTimePrefs,
+                                  )}`}
+                            </Text>
+                          </View>
+                        )
+                      ) : null}
 
-                  {/* Current-time indicator line on today's column */}
-                  {isToday ? (
-                    <View
-                      testID="calendar-current-time-indicator"
-                      pointerEvents="none"
-                      style={[
-                        styles.nowIndicator,
-                        { top: (currentMinutes / 60) * HOUR_HEIGHT_PT },
-                      ]}
-                    >
-                      <View style={[styles.nowDot, { backgroundColor: colors.statusErr }]} />
-                      <View style={[styles.nowLine, { backgroundColor: colors.statusErr }]} />
+                      {/* Current-time indicator line on today's column */}
+                      {isToday ? (
+                        <View
+                          testID="calendar-current-time-indicator"
+                          pointerEvents="none"
+                          style={[
+                            styles.nowIndicator,
+                            { top: (currentMinutes / 60) * HOUR_HEIGHT_PT },
+                          ]}
+                        >
+                          <View style={[styles.nowDot, { backgroundColor: colors.statusErr }]} />
+                          <View style={[styles.nowLine, { backgroundColor: colors.statusErr }]} />
+                        </View>
+                      ) : null}
                     </View>
-                  ) : null}
-                </View>
-              );
-            })}
-          </View>
-        </View>
-        </ScrollView>
+                  );
+                })}
+              </View>
+            </View>
+          </ScrollView>
         </GestureDetector>
       </View>
     </View>

@@ -11,10 +11,7 @@ import type {
   SyncEngineSnapshot,
 } from '../sync';
 import { ThemeProvider } from '../theme';
-import {
-  MobileRuntimeProvider,
-  type MobileRuntimeContextValue,
-} from './mobile-runtime-context';
+import { MobileRuntimeProvider, type MobileRuntimeContextValue } from './mobile-runtime-context';
 import {
   DEFAULT_PULL_TO_REFRESH_TAIL_RESERVE_MS,
   DEFAULT_PULL_TO_REFRESH_TIMEOUT_MS,
@@ -456,9 +453,7 @@ describe('usePullToRefresh', () => {
   });
 
   it('kicks off onRefresh non-blocking when overall budget expires during catchUpNow while still mounted', async () => {
-    const sync = createMockSyncEngine(
-      () => new Promise<DeltaCatchUpResult>(() => undefined),
-    );
+    const sync = createMockSyncEngine(() => new Promise<DeltaCatchUpResult>(() => undefined));
     const customRefresh = jest.fn(() => new Promise<void>(() => undefined));
 
     let captured!: PullToRefreshResult;

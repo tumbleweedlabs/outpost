@@ -14,7 +14,15 @@ export type DrivePreviewMetadata = components['schemas']['PreviewMetadata'];
  * - `native`: everything else (Office, iWork, archives, unknown): the OS preview,
  *   or "Open in another app"
  */
-export type DrivePreviewKind = 'image' | 'pdf' | 'audio' | 'video' | 'text' | 'table' | 'markdown' | 'native';
+export type DrivePreviewKind =
+  | 'image'
+  | 'pdf'
+  | 'audio'
+  | 'video'
+  | 'text'
+  | 'table'
+  | 'markdown'
+  | 'native';
 
 function extensionOf(name: string): string {
   const dot = name.lastIndexOf('.');
@@ -30,14 +38,75 @@ export function isMarkdownFileName(name: string): boolean {
 // Used only to pick a viewer before the server's content-inspected `handler` arrives
 // (or with no connection). Office formats are never listed: those always go to the
 // OS, which decides at runtime whether it can show them.
-const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'avif', 'bmp', 'tif', 'tiff']);
-const AUDIO_EXTENSIONS = new Set(['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'oga', 'opus', 'aiff', 'aif']);
+const IMAGE_EXTENSIONS = new Set([
+  'jpg',
+  'jpeg',
+  'png',
+  'gif',
+  'webp',
+  'heic',
+  'heif',
+  'avif',
+  'bmp',
+  'tif',
+  'tiff',
+]);
+const AUDIO_EXTENSIONS = new Set([
+  'mp3',
+  'm4a',
+  'aac',
+  'wav',
+  'flac',
+  'ogg',
+  'oga',
+  'opus',
+  'aiff',
+  'aif',
+]);
 const VIDEO_EXTENSIONS = new Set(['mp4', 'm4v', 'mov', 'webm', 'mkv', '3gp']);
 const TABLE_EXTENSIONS = new Set(['csv', 'tsv']);
 const TEXT_EXTENSIONS = new Set([
-  'txt', 'log', 'json', 'yaml', 'yml', 'toml', 'ini', 'xml', 'html', 'htm', 'css', 'js', 'mjs', 'cjs', 'ts', 'tsx',
-  'jsx', 'go', 'py', 'rb', 'rs', 'java', 'kt', 'swift', 'c', 'h', 'cpp', 'hpp', 'cs', 'php', 'sh', 'zsh', 'bash',
-  'sql', 'env', 'conf', 'cfg', 'diff', 'patch', 'svg', 'markdown',
+  'txt',
+  'log',
+  'json',
+  'yaml',
+  'yml',
+  'toml',
+  'ini',
+  'xml',
+  'html',
+  'htm',
+  'css',
+  'js',
+  'mjs',
+  'cjs',
+  'ts',
+  'tsx',
+  'jsx',
+  'go',
+  'py',
+  'rb',
+  'rs',
+  'java',
+  'kt',
+  'swift',
+  'c',
+  'h',
+  'cpp',
+  'hpp',
+  'cs',
+  'php',
+  'sh',
+  'zsh',
+  'bash',
+  'sql',
+  'env',
+  'conf',
+  'cfg',
+  'diff',
+  'patch',
+  'svg',
+  'markdown',
 ]);
 
 /** Best guess from the file name alone (offline, or before metadata loads). */
@@ -88,8 +157,13 @@ export function resolveDrivePreviewKind(
 }
 
 /** The images in `siblings` (in on-screen order) for the swipe pager, always including `item`. */
-export function imagePagerItems(item: DriveItem, siblings: readonly DriveItem[]): readonly DriveItem[] {
-  const images = siblings.filter((entry) => entry.kind === 'file' && previewKindFromName(entry.name) === 'image');
+export function imagePagerItems(
+  item: DriveItem,
+  siblings: readonly DriveItem[],
+): readonly DriveItem[] {
+  const images = siblings.filter(
+    (entry) => entry.kind === 'file' && previewKindFromName(entry.name) === 'image',
+  );
   if (!images.some((entry) => entry.id === item.id)) {
     return [item];
   }
@@ -98,7 +172,10 @@ export function imagePagerItems(item: DriveItem, siblings: readonly DriveItem[])
 
 /** Which image bytes to show full-screen: the `1920 px` display preview or the original. */
 export function pickImageVariant(
-  metadata: Pick<DrivePreviewMetadata, 'display_preview_supported' | 'preserve_animation'> | null | undefined,
+  metadata:
+    | Pick<DrivePreviewMetadata, 'display_preview_supported' | 'preserve_animation'>
+    | null
+    | undefined,
 ): 'preview' | 'content' {
   if (metadata?.preserve_animation) return 'content';
   if (metadata?.display_preview_supported) return 'preview';

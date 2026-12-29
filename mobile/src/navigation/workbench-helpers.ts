@@ -256,7 +256,12 @@ export function reduceWorkbenchShellState(
     case 'toggle-pin': {
       const { open, docked } = resolveWorkbenchVisibility(state, ctx);
       if (state.pinned) {
-        return { ...state, pinned: false, dockOpen: false, floatingRequested: docked || state.floatingRequested };
+        return {
+          ...state,
+          pinned: false,
+          dockOpen: false,
+          floatingRequested: docked || state.floatingRequested,
+        };
       }
       return {
         ...state,
@@ -276,7 +281,11 @@ export function reduceWorkbenchShellState(
         ? { ...state, dockOpen: true, floatingRequested: false }
         : state;
     case 'hydrate':
-      return { ...state, pinned: action.prefs.pinned, dockOpen: action.prefs.pinned && action.prefs.dockOpen };
+      return {
+        ...state,
+        pinned: action.prefs.pinned,
+        dockOpen: action.prefs.pinned && action.prefs.dockOpen,
+      };
     default:
       return state;
   }
@@ -350,8 +359,7 @@ export function buildMiniCalendarMonthGrid({
   return {
     monthPrefix: firstOfMonth.slice(0, 7),
     monthLabel: `${MONTH_NAMES[monthIdx] ?? 'January'} ${year}`,
-    weekdayHeaders:
-      weekStart === 'monday' ? MONDAY_WEEKDAY_HEADERS : SUNDAY_WEEKDAY_HEADERS,
+    weekdayHeaders: weekStart === 'monday' ? MONDAY_WEEKDAY_HEADERS : SUNDAY_WEEKDAY_HEADERS,
     weeks,
   };
 }
@@ -605,8 +613,7 @@ export async function patchWorkbenchTaskFilterPreferences(input: {
       };
     }
 
-    const etag =
-      result.data.etag?.trim() || result.response.headers.get('ETag')?.trim() || null;
+    const etag = result.data.etag?.trim() || result.response.headers.get('ETag')?.trim() || null;
     queryClient?.setQueryData(PREFERENCES_QUERY_KEY, result.data);
     return {
       status: 'ok',
@@ -729,8 +736,7 @@ export function resolveWorkbenchDragTarget(input: {
 
   const pointerY = Math.max(0, Math.min(cursorY - 1, sourceMidY + translationY));
   const hit =
-    entries.find((e) => pointerY >= e.top && pointerY < e.bottom) ??
-    entries[entries.length - 1];
+    entries.find((e) => pointerY >= e.top && pointerY < e.bottom) ?? entries[entries.length - 1];
   if (!hit) {
     return null;
   }

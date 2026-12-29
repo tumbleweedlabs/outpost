@@ -1,10 +1,7 @@
 import type { ImportSheetRequest } from '../imports/import-bus';
 import type { DurableIntakeStore } from '../imports/intake-storage';
 import type { ComposerSeed, ComposerSeedAttachment } from '../navigation/composer-bus';
-import {
-  OUTPOST_LINK_SCHEMES,
-  buildOutpostOpenUrl,
-} from '../navigation/link-router';
+import { OUTPOST_LINK_SCHEMES, buildOutpostOpenUrl } from '../navigation/link-router';
 import {
   LOCAL_NOTE_ID_PREFIX,
   enqueueNoteCreate,
@@ -288,11 +285,7 @@ export function createShareHandoffIngestor(
           if (!pendingUploadsDir) {
             return false;
           }
-          const mailDestDir = joinStoragePath(
-            pendingUploadsDir,
-            'share-mail',
-            capture.captureId,
-          );
+          const mailDestDir = joinStoragePath(pendingUploadsDir, 'share-mail', capture.captureId);
           await options.filesystem.ensureDir(mailDestDir);
           for (let i = 0; i < files.length; i += 1) {
             const file = files[i]!;
@@ -434,8 +427,7 @@ export function createShareHandoffIngestor(
 
       const capture = entry.parsed.capture;
       const sameAccount =
-        capture.instanceUrl === activeScope.instanceUrl &&
-        capture.userId === activeScope.userId;
+        capture.instanceUrl === activeScope.instanceUrl && capture.userId === activeScope.userId;
 
       if (!sameAccount) {
         await options.store.deleteCaptureEntry(entry).catch(() => undefined);
@@ -482,8 +474,7 @@ export function createShareHandoffIngestor(
         lastResult = {
           ...(followUp.skippedReason ? { skippedReason: followUp.skippedReason } : {}),
           ingested: lastResult.ingested + followUp.ingested,
-          crossAccountDiscarded:
-            lastResult.crossAccountDiscarded + followUp.crossAccountDiscarded,
+          crossAccountDiscarded: lastResult.crossAccountDiscarded + followUp.crossAccountDiscarded,
           corruptDiscarded: lastResult.corruptDiscarded + followUp.corruptDiscarded,
           unsupportedSkipped: lastResult.unsupportedSkipped + followUp.unsupportedSkipped,
           failed: lastResult.failed + followUp.failed,

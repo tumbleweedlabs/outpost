@@ -1,19 +1,8 @@
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { Check, Minus, Plus, RotateCcw, X } from 'lucide-react-native';
 import { useCallback, useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  Modal,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
-import {
-  Gesture,
-  GestureDetector,
-  GestureHandlerRootView,
-} from 'react-native-gesture-handler';
+import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -55,12 +44,7 @@ export interface CroppedContactPhoto {
 
 export interface PhotoManipulatorLike {
   readonly manipulate: (uri: string) => {
-    readonly crop: (rect: {
-      originX: number;
-      originY: number;
-      width: number;
-      height: number;
-    }) => {
+    readonly crop: (rect: { originX: number; originY: number; width: number; height: number }) => {
       readonly resize: (size: { width?: number; height?: number }) => {
         readonly renderAsync: () => Promise<{
           readonly saveAsync: (options?: {
@@ -195,16 +179,13 @@ function ContactPhotoCropContent({
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
-  const syncTransformToJs = useCallback(
-    (nextScale: number, nextX: number, nextY: number) => {
-      setTransform({
-        scale: nextScale,
-        translateX: nextX,
-        translateY: nextY,
-      });
-    },
-    [],
-  );
+  const syncTransformToJs = useCallback((nextScale: number, nextX: number, nextY: number) => {
+    setTransform({
+      scale: nextScale,
+      translateX: nextX,
+      translateY: nextY,
+    });
+  }, []);
 
   const applyDiscreteTransform = useCallback(
     (nextScale: number, nextX: number, nextY: number) => {
@@ -457,12 +438,7 @@ function ContactPhotoCropContent({
           ) : (
             <>
               <Check size={15} color={colors.accentFg} strokeWidth={2.2} />
-              <Text
-                style={[
-                  typography.caption,
-                  { color: colors.accentFg, fontWeight: '600' },
-                ]}
-              >
+              <Text style={[typography.caption, { color: colors.accentFg, fontWeight: '600' }]}>
                 Use photo
               </Text>
             </>
@@ -553,8 +529,7 @@ function ContactPhotoCropContent({
               styles.controlBtn,
               {
                 borderRadius: radii.pill,
-                opacity:
-                  exporting || transform.scale <= CONTACT_PHOTO_MIN_SCALE + 0.01 ? 0.4 : 1,
+                opacity: exporting || transform.scale <= CONTACT_PHOTO_MIN_SCALE + 0.01 ? 0.4 : 1,
               },
             ]}
           >
@@ -591,8 +566,7 @@ function ContactPhotoCropContent({
               styles.controlBtn,
               {
                 borderRadius: radii.pill,
-                opacity:
-                  exporting || transform.scale >= CONTACT_PHOTO_MAX_SCALE - 0.01 ? 0.4 : 1,
+                opacity: exporting || transform.scale >= CONTACT_PHOTO_MAX_SCALE - 0.01 ? 0.4 : 1,
               },
             ]}
           >

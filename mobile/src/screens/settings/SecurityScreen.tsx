@@ -32,7 +32,11 @@ import {
   type AuthSessionProvider,
   type MobileUserProfile,
 } from '@/core';
-import { formatCapabilityGateMessage, hasCapability, MOBILE_CAPABILITIES } from '@/auth/capabilities';
+import {
+  formatCapabilityGateMessage,
+  hasCapability,
+  MOBILE_CAPABILITIES,
+} from '@/auth/capabilities';
 import { useResponsiveLayout } from '@/layout';
 import {
   APP_LOCK_FILES_DISCLOSURE,
@@ -166,7 +170,8 @@ export function SecurityScreen({
     !externalLookups.state.preferenceSupported && externalLookups.state.reason !== 'admin_disabled';
 
   const authSession = explicitAuthSession ?? coreRuntime?.authSession;
-  const apiClient = explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+  const apiClient =
+    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
   const userProfile =
     explicitUserProfile !== undefined ? explicitUserProfile : (mobileRuntime?.userProfile ?? null);
   const appLock =
@@ -214,9 +219,7 @@ export function SecurityScreen({
         }
       } catch (error) {
         setAppLockNotice(
-          error instanceof Error && error.message
-            ? error.message
-            : 'Could not update App Lock.',
+          error instanceof Error && error.message ? error.message : 'Could not update App Lock.',
         );
       } finally {
         setAppLockBusy(false);
@@ -236,9 +239,7 @@ export function SecurityScreen({
         await appLock.setTimeoutSeconds(seconds, deviceSettings);
       } catch (error) {
         setAppLockNotice(
-          error instanceof Error && error.message
-            ? error.message
-            : 'Could not save lock timeout.',
+          error instanceof Error && error.message ? error.message : 'Could not save lock timeout.',
         );
       }
     },
@@ -251,7 +252,8 @@ export function SecurityScreen({
       ? sessionState.instanceUrl
       : null;
   const currentFamilyId = sessionState?.status === 'signed_in' ? sessionState.familyId : null;
-  const sessionCapabilities = sessionState?.status === 'signed_in' ? sessionState.capabilities : null;
+  const sessionCapabilities =
+    sessionState?.status === 'signed_in' ? sessionState.capabilities : null;
   const canBulkSignOutOtherDevices = hasCapability(
     sessionCapabilities,
     MOBILE_CAPABILITIES.DRIVE_OAUTH,
@@ -435,9 +437,7 @@ export function SecurityScreen({
     try {
       await authSession.signOut();
     } catch (error) {
-      setActionMessage(
-        error instanceof Error ? error.message : 'Sign-out encountered an error.',
-      );
+      setActionMessage(error instanceof Error ? error.message : 'Sign-out encountered an error.');
     } finally {
       setSigningOut(false);
     }
@@ -529,7 +529,11 @@ export function SecurityScreen({
                   <Text
                     testID="security-family-id"
                     numberOfLines={1}
-                    style={[typography.monoSmall, styles.metaValue, { color: colors.textSecondary }]}
+                    style={[
+                      typography.monoSmall,
+                      styles.metaValue,
+                      { color: colors.textSecondary },
+                    ]}
                   >
                     {currentFamilyId}
                   </Text>
@@ -703,10 +707,7 @@ export function SecurityScreen({
                 disabled={appLockBusy}
                 accessibilityRole="button"
                 accessibilityLabel={`Lock timeout: ${formatAppLockTimeout(appLockState.timeoutSeconds)}`}
-                style={({ pressed }) => [
-                  styles.pickerRow,
-                  { opacity: pressed ? 0.72 : 1 },
-                ]}
+                style={({ pressed }) => [styles.pickerRow, { opacity: pressed ? 0.72 : 1 }]}
               >
                 <View style={styles.switchCopy}>
                   <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
@@ -1212,11 +1213,7 @@ export function SecurityScreen({
           )}
         </SurfaceSection>
 
-        <SurfaceSection
-          title="Privacy"
-          description="Synced across your devices."
-          grouped
-        >
+        <SurfaceSection title="Privacy" description="Synced across your devices." grouped>
           <SurfaceCard testID="security-external-lookups-card" isLast>
             <View style={{ gap: spacing.xs }}>
               <View style={styles.switchRow}>
@@ -1229,7 +1226,7 @@ export function SecurityScreen({
                     locations in Maps.
                   </Text>
                 </View>
-{externalLookupsNeedsUpdate ? null : (
+                {externalLookupsNeedsUpdate ? null : (
                   <Switch
                     testID="security-external-lookups-switch"
                     value={externalLookups.checked}

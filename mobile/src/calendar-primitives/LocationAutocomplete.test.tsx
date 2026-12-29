@@ -139,20 +139,25 @@ describe('LocationAutocomplete & LocationFromTitleChip (Spec #1426 / #1442)', ()
   it('enforces refocus privacy: does NOT query on focus when Location is pre-filled, but queries local-only q="" on focus when empty', async () => {
     const queries: { q?: string; session_token?: string }[] = [];
     const apiClient = {
-      GET: jest.fn(async (_path: string, opts?: { params?: { query?: { q?: string; session_token?: string } } }) => {
-        queries.push(opts?.params?.query ?? {});
-        const body: CalendarLocationSuggestionsResponse = {
-          items: [
-            {
-              source: 'past_event',
-              value: 'Blue Bottle Coffee',
-              label: 'Blue Bottle Coffee',
-            },
-          ],
-          outside_enabled: false,
-        };
-        return makeResponse(body);
-      }),
+      GET: jest.fn(
+        async (
+          _path: string,
+          opts?: { params?: { query?: { q?: string; session_token?: string } } },
+        ) => {
+          queries.push(opts?.params?.query ?? {});
+          const body: CalendarLocationSuggestionsResponse = {
+            items: [
+              {
+                source: 'past_event',
+                value: 'Blue Bottle Coffee',
+                label: 'Blue Bottle Coffee',
+              },
+            ],
+            outside_enabled: false,
+          };
+          return makeResponse(body);
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     // 1. Pre-filled non-empty Location -> focus must NOT query!
@@ -252,49 +257,58 @@ describe('LocationAutocomplete & LocationFromTitleChip (Spec #1426 / #1442)', ()
     expect(screen.getByTestId('location-local').props.value).toBe(
       '742 Evergreen Terrace, Springfield, OR 97477',
     );
-    expect(onValueChange).toHaveBeenLastCalledWith(
-      '742 Evergreen Terrace, Springfield, OR 97477',
-    );
+    expect(onValueChange).toHaveBeenLastCalledWith('742 Evergreen Terrace, Springfield, OR 97477');
     expect(screen.queryByTestId('location-local-dropdown')).toBeNull();
   });
 
   it('holds one ASCII UUIDv4 session_token across a typing session, applies immediate display fallback on two-step pick, upgrades on retrieve, renders provider attribution, and rotates token after selection or clear', async () => {
     const suggestionTokens: string[] = [];
     const retrieveCalls: { provider: string; place_id: string; session_token?: string }[] = [];
-    const retrieveDeferred = createDeferred<ReturnType<typeof makeResponse<CalendarLocationRetrieveResponse>>>();
+    const retrieveDeferred =
+      createDeferred<ReturnType<typeof makeResponse<CalendarLocationRetrieveResponse>>>();
 
     const apiClient = {
-      GET: jest.fn(async (_path: string, opts?: { params?: { query?: { q?: string; session_token?: string } } }) => {
-        const token = opts?.params?.query?.session_token ?? '';
-        suggestionTokens.push(token);
-        const body: CalendarLocationSuggestionsResponse = {
-          items: [
-            {
-              source: 'outside',
-              value: '',
-              label: 'Tamarind Tree',
-              subtitle: '1036 S Jackson St, Seattle, WA',
-              retrieve: {
-                provider: 'google_places',
-                place_id: 'ChIJ_tamarind_123',
-                session_token: token,
+      GET: jest.fn(
+        async (
+          _path: string,
+          opts?: { params?: { query?: { q?: string; session_token?: string } } },
+        ) => {
+          const token = opts?.params?.query?.session_token ?? '';
+          suggestionTokens.push(token);
+          const body: CalendarLocationSuggestionsResponse = {
+            items: [
+              {
+                source: 'outside',
+                value: '',
+                label: 'Tamarind Tree',
+                subtitle: '1036 S Jackson St, Seattle, WA',
+                retrieve: {
+                  provider: 'google_places',
+                  place_id: 'ChIJ_tamarind_123',
+                  session_token: token,
+                },
               },
+            ],
+            outside_enabled: true,
+            provider_attribution: {
+              provider: 'google_places',
+              label: 'Suggestions from Google',
             },
-          ],
-          outside_enabled: true,
-          provider_attribution: {
-            provider: 'google_places',
-            label: 'Suggestions from Google',
-          },
-        };
-        return makeResponse(body);
-      }),
-      POST: jest.fn(async (_path: string, opts?: { body?: { provider: string; place_id: string; session_token?: string } }) => {
-        if (opts?.body) {
-          retrieveCalls.push(opts.body);
-        }
-        return retrieveDeferred.promise;
-      }),
+          };
+          return makeResponse(body);
+        },
+      ),
+      POST: jest.fn(
+        async (
+          _path: string,
+          opts?: { body?: { provider: string; place_id: string; session_token?: string } },
+        ) => {
+          if (opts?.body) {
+            retrieveCalls.push(opts.body);
+          }
+          return retrieveDeferred.promise;
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     await renderWithTheme(
@@ -383,30 +397,33 @@ describe('LocationAutocomplete & LocationFromTitleChip (Spec #1426 / #1442)', ()
 
   it('cancels an in-flight two-step retrieve if the user edits input and rotates session_token without clobbering user text', async () => {
     const tokens: string[] = [];
-    const retrieveDeferred = createDeferred<ReturnType<typeof makeResponse<CalendarLocationRetrieveResponse>>>();
+    const retrieveDeferred =
+      createDeferred<ReturnType<typeof makeResponse<CalendarLocationRetrieveResponse>>>();
 
     const apiClient = {
-      GET: jest.fn(async (_path: string, opts?: { params?: { query?: { session_token?: string } } }) => {
-        const token = opts?.params?.query?.session_token ?? '';
-        tokens.push(token);
-        const body: CalendarLocationSuggestionsResponse = {
-          items: [
-            {
-              source: 'outside',
-              value: '',
-              label: 'Slow Cafe',
-              retrieve: {
-                provider: 'mapbox',
-                place_id: 'mbx_slow_1',
-                session_token: token,
+      GET: jest.fn(
+        async (_path: string, opts?: { params?: { query?: { session_token?: string } } }) => {
+          const token = opts?.params?.query?.session_token ?? '';
+          tokens.push(token);
+          const body: CalendarLocationSuggestionsResponse = {
+            items: [
+              {
+                source: 'outside',
+                value: '',
+                label: 'Slow Cafe',
+                retrieve: {
+                  provider: 'mapbox',
+                  place_id: 'mbx_slow_1',
+                  session_token: token,
+                },
               },
-            },
-          ],
-          outside_enabled: true,
-          provider_attribution: { provider: 'mapbox', label: 'Suggestions from Mapbox' },
-        };
-        return makeResponse(body);
-      }),
+            ],
+            outside_enabled: true,
+            provider_attribution: { provider: 'mapbox', label: 'Suggestions from Mapbox' },
+          };
+          return makeResponse(body);
+        },
+      ),
       POST: jest.fn(() => retrieveDeferred.promise),
     } as unknown as OutpostApiClient;
 
@@ -453,8 +470,10 @@ describe('LocationAutocomplete & LocationFromTitleChip (Spec #1426 / #1442)', ()
   });
 
   it('ignores stale out-of-order suggestion responses and clears stale list on error', async () => {
-    const first = createDeferred<ReturnType<typeof makeResponse<CalendarLocationSuggestionsResponse>>>();
-    const second = createDeferred<ReturnType<typeof makeResponse<CalendarLocationSuggestionsResponse>>>();
+    const first =
+      createDeferred<ReturnType<typeof makeResponse<CalendarLocationSuggestionsResponse>>>();
+    const second =
+      createDeferred<ReturnType<typeof makeResponse<CalendarLocationSuggestionsResponse>>>();
     let callIdx = 0;
 
     const apiClient = {
@@ -489,7 +508,13 @@ describe('LocationAutocomplete & LocationFromTitleChip (Spec #1426 / #1442)', ()
     await act(async () => {
       second.resolve(
         makeResponse({
-          items: [{ source: 'past_event', value: 'Seattle Public Library', label: 'Seattle Public Library' }],
+          items: [
+            {
+              source: 'past_event',
+              value: 'Seattle Public Library',
+              label: 'Seattle Public Library',
+            },
+          ],
           outside_enabled: false,
         }),
       );
@@ -577,34 +602,36 @@ describe('LocationAutocomplete & LocationFromTitleChip (Spec #1426 / #1442)', ()
     let getCallCount = 0;
 
     const apiClient = {
-      GET: jest.fn((_path: string, opts?: { params?: { query?: { q?: string; session_token?: string } } }) => {
-        getCallCount += 1;
-        getQueries.push(opts?.params?.query?.q ?? '');
-        if (getCallCount === 1) {
-          return firstDeferred.promise;
-        }
-        return Promise.resolve(
-          makeResponse({
-            items: [
-              {
-                source: 'outside',
-                value: '',
-                label: 'Tamarind Tree',
-                retrieve: {
-                  provider: 'google_places',
-                  place_id: 'ChIJ_blur_retrieve',
-                  session_token: opts?.params?.query?.session_token,
+      GET: jest.fn(
+        (_path: string, opts?: { params?: { query?: { q?: string; session_token?: string } } }) => {
+          getCallCount += 1;
+          getQueries.push(opts?.params?.query?.q ?? '');
+          if (getCallCount === 1) {
+            return firstDeferred.promise;
+          }
+          return Promise.resolve(
+            makeResponse({
+              items: [
+                {
+                  source: 'outside',
+                  value: '',
+                  label: 'Tamarind Tree',
+                  retrieve: {
+                    provider: 'google_places',
+                    place_id: 'ChIJ_blur_retrieve',
+                    session_token: opts?.params?.query?.session_token,
+                  },
                 },
+              ],
+              outside_enabled: true,
+              provider_attribution: {
+                provider: 'google_places',
+                label: 'Suggestions from Google',
               },
-            ],
-            outside_enabled: true,
-            provider_attribution: {
-              provider: 'google_places',
-              label: 'Suggestions from Google',
-            },
-          } satisfies CalendarLocationSuggestionsResponse),
-        );
-      }),
+            } satisfies CalendarLocationSuggestionsResponse),
+          );
+        },
+      ),
       POST: jest.fn(() => retrieveDeferred.promise),
     } as unknown as OutpostApiClient;
 
@@ -689,24 +716,29 @@ describe('LocationAutocomplete & LocationFromTitleChip (Spec #1426 / #1442)', ()
   it('re-queries local empty-field suggestions (q="") and rotates session_token when Clear button is pressed while focused', async () => {
     const calls: { q?: string; session_token?: string }[] = [];
     const apiClient = {
-      GET: jest.fn(async (_path: string, opts?: { params?: { query?: { q?: string; session_token?: string } } }) => {
-        calls.push(opts?.params?.query ?? {});
-        const body: CalendarLocationSuggestionsResponse = {
-          items: [
-            {
-              source: 'contact',
-              value: '742 Evergreen Terrace, Springfield, OR 97477',
-              label: '742 Evergreen Terrace, Springfield, OR 97477',
-              subtitle: 'Mom · Home',
-              contact_name: 'Mom',
-              address_label: 'Home',
-              contact_id: 'cnt_mom',
-            },
-          ],
-          outside_enabled: false,
-        };
-        return makeResponse(body);
-      }),
+      GET: jest.fn(
+        async (
+          _path: string,
+          opts?: { params?: { query?: { q?: string; session_token?: string } } },
+        ) => {
+          calls.push(opts?.params?.query ?? {});
+          const body: CalendarLocationSuggestionsResponse = {
+            items: [
+              {
+                source: 'contact',
+                value: '742 Evergreen Terrace, Springfield, OR 97477',
+                label: '742 Evergreen Terrace, Springfield, OR 97477',
+                subtitle: 'Mom · Home',
+                contact_name: 'Mom',
+                address_label: 'Home',
+                contact_id: 'cnt_mom',
+              },
+            ],
+            outside_enabled: false,
+          };
+          return makeResponse(body);
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     await renderWithTheme(

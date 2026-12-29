@@ -1,10 +1,5 @@
 import { getQuerySeq, parseLatestSeq, recordQuerySeqValue } from '@outpost/api-client';
-import {
-  hashKey,
-  type Query,
-  type QueryClient,
-  type QueryKey,
-} from '@tanstack/react-query';
+import { hashKey, type Query, type QueryClient, type QueryKey } from '@tanstack/react-query';
 
 import type { CacheStore, QuerySnapshotRecord } from './cache-db';
 
@@ -237,11 +232,7 @@ export function isCompactLaunchSnapshotQueryKey(
     }
     if (scope === 'list') {
       // Board (`all`), Today, Upcoming without tag filters (`['tasks', 'list', view, timezone]`).
-      return (
-        typeof arg2 === 'string' &&
-        COMPACT_TASK_VIEWS.has(arg2) &&
-        queryKey.length <= 4
-      );
+      return typeof arg2 === 'string' && COMPACT_TASK_VIEWS.has(arg2) && queryKey.length <= 4;
     }
     if (scope === 'paged') {
       // Recently completed archived tasks page 1 only (never Trash).
@@ -302,11 +293,7 @@ function serializeLatestSeq(value: bigint | string | null | undefined): string |
 }
 
 function isMailMessageHtmlKey(queryKey: QueryKey): boolean {
-  return (
-    Array.isArray(queryKey) &&
-    queryKey[0] === 'mail' &&
-    queryKey[1] === 'message-html'
-  );
+  return Array.isArray(queryKey) && queryKey[0] === 'mail' && queryKey[1] === 'message-html';
 }
 
 function buildSnapshotFromQuery(

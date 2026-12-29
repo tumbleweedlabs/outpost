@@ -108,17 +108,15 @@ describe('calendar-event-guests (Event <-> Invitation lifecycle)', () => {
         participation: 'accepted' as const,
         organizer: 'boss@external.org',
         attendees: ['me@gmail.com'],
-        attendee_statuses: [
-          { email: 'me@gmail.com', is_self: true, status: 'accepted' as const },
-        ],
+        attendee_statuses: [{ email: 'me@gmail.com', is_self: true, status: 'accepted' as const }],
       };
 
       expect(eventHasExternalGuests(oneOnOneInvite)).toBe(false);
       expect(isReceivedInvitation(oneOnOneInvite, ['me@gmail.com'])).toBe(true);
       expect(isSoloCalendarEvent(oneOnOneInvite, ['me@gmail.com'])).toBe(false);
-      expect(canDeleteEventImmediately({ ...oneOnOneInvite, recurring: false }, ['me@gmail.com'])).toBe(
-        false,
-      );
+      expect(
+        canDeleteEventImmediately({ ...oneOnOneInvite, recurring: false }, ['me@gmail.com']),
+      ).toBe(false);
     });
 
     it('falls back to Boolean(participation) when organizer is omitted', () => {
@@ -164,12 +162,20 @@ describe('calendar-event-guests (Event <-> Invitation lifecycle)', () => {
 
       // Promoting solo -> sent invitation preserves self in original position
       expect(
-        mergeAttendeesForPatch(['carol@example.org'], ['Alice.Sync@Gmail.COM'], ['Alice.Sync@Gmail.COM']),
+        mergeAttendeesForPatch(
+          ['carol@example.org'],
+          ['Alice.Sync@Gmail.COM'],
+          ['Alice.Sync@Gmail.COM'],
+        ),
       ).toEqual(['Alice.Sync@Gmail.COM', 'carol@example.org']);
 
       // Editing sent invitation preserves original order
       expect(
-        mergeAttendeesForPatch(['bob@example.org', 'carol@example.org'], split.hiddenSelf, originalWire),
+        mergeAttendeesForPatch(
+          ['bob@example.org', 'carol@example.org'],
+          split.hiddenSelf,
+          originalWire,
+        ),
       ).toEqual(['bob@example.org', 'Alice.Sync@Gmail.COM', 'carol@example.org']);
 
       // Reverting sent invitation -> solo event still preserves hidden self ATTENDEE line
@@ -228,9 +234,9 @@ describe('calendar-event-guests (Event <-> Invitation lifecycle)', () => {
         ],
       };
       expect(extractExternalAttendeeEmails(doc)).toEqual(['bob@example.org']);
-      expect(filterExternalAttendees(['ME@gmail.com', 'bob@example.org'], ['me@gmail.com'])).toEqual([
-        'bob@example.org',
-      ]);
+      expect(
+        filterExternalAttendees(['ME@gmail.com', 'bob@example.org'], ['me@gmail.com']),
+      ).toEqual(['bob@example.org']);
       expect(selfAttendeeKey('  Alice@Example.COM ')).toBe('alice@example.com');
       expect(attendeeKey('Alice@Example.COM')).toBe('Alice@example.com');
       expect(Array.from(selfEmailSet(doc.attendee_statuses, ['extra@work.test']))).toEqual([

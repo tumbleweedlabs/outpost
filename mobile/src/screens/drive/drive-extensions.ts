@@ -47,7 +47,9 @@ export interface DriveExtensions {
    */
   readonly confirmAvailableOffline?: (event: DriveAvailableOfflineEvent) => Promise<boolean>;
   /** The mark is saved in `durable.db`; start the OS-background download. */
-  readonly onAvailableOfflineMarked?: (event: DriveAvailableOfflineEvent & { readonly mark: AvailableOfflineMark }) => void;
+  readonly onAvailableOfflineMarked?: (
+    event: DriveAvailableOfflineEvent & { readonly mark: AvailableOfflineMark },
+  ) => void;
   /**
    * The mark is gone. `orphanedLocalRelPaths` are offline copies no other mark still
    * covers, for the caller to delete from disk.
@@ -75,7 +77,9 @@ function rebuildSnapshot(): void {
   } = {};
   const entryBuilders = registrations
     .map((registration) => registration.extensions.newMenuEntries)
-    .filter((builder): builder is NonNullable<DriveExtensions['newMenuEntries']> => Boolean(builder));
+    .filter((builder): builder is NonNullable<DriveExtensions['newMenuEntries']> =>
+      Boolean(builder),
+    );
   if (entryBuilders.length > 0) {
     merged.newMenuEntries = (context) => entryBuilders.flatMap((builder) => [...builder(context)]);
   }
@@ -86,9 +90,12 @@ function rebuildSnapshot(): void {
   ];
   for (const { extensions } of ordered) {
     if (extensions.TransfersIndicator) merged.TransfersIndicator = extensions.TransfersIndicator;
-    if (extensions.confirmAvailableOffline) merged.confirmAvailableOffline = extensions.confirmAvailableOffline;
-    if (extensions.onAvailableOfflineMarked) merged.onAvailableOfflineMarked = extensions.onAvailableOfflineMarked;
-    if (extensions.onAvailableOfflineUnmarked) merged.onAvailableOfflineUnmarked = extensions.onAvailableOfflineUnmarked;
+    if (extensions.confirmAvailableOffline)
+      merged.confirmAvailableOffline = extensions.confirmAvailableOffline;
+    if (extensions.onAvailableOfflineMarked)
+      merged.onAvailableOfflineMarked = extensions.onAvailableOfflineMarked;
+    if (extensions.onAvailableOfflineUnmarked)
+      merged.onAvailableOfflineUnmarked = extensions.onAvailableOfflineUnmarked;
   }
   snapshot = merged;
   for (const listener of listeners) {

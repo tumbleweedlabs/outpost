@@ -22,12 +22,7 @@ export interface SurfaceCardProps {
  * Content block that renders as an elevated rounded card on `inset` (Inset & Cards),
  * and as a flat hairline-divided row/block on `hybrid`, `flat`, and `phone`.
  */
-export function SurfaceCard({
-  children,
-  style,
-  isLast = false,
-  testID,
-}: SurfaceCardProps) {
+export function SurfaceCard({ children, style, isLast = false, testID }: SurfaceCardProps) {
   const { theme } = useTheme();
   const { colors, spacing, surfaceMetrics } = theme;
 

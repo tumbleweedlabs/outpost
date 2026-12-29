@@ -46,8 +46,7 @@ export function ShellHeaderPicker<T extends string = string>({
   const { theme } = useTheme();
   const { colors, chromeMetrics, radii, typography } = theme;
 
-  const selectedOption =
-    options.find((opt) => opt.id === selectedId) ?? options[0];
+  const selectedOption = options.find((opt) => opt.id === selectedId) ?? options[0];
 
   const ChevronIcon = open ? ChevronUp : ChevronDown;
   const activeCount = selectedOption?.count;
@@ -96,20 +95,12 @@ export function ShellHeaderPicker<T extends string = string>({
         {showTriggerCount && activeCount !== undefined ? (
           <Text
             testID={triggerCountTestID}
-            style={[
-              typography.monoSmall,
-              styles.tabular,
-              { color: colors.textMuted },
-            ]}
+            style={[typography.monoSmall, styles.tabular, { color: colors.textMuted }]}
           >
             {activeCount}
           </Text>
         ) : null}
-        <ChevronIcon
-          size={16}
-          color={colors.textSecondary}
-          strokeWidth={2}
-        />
+        <ChevronIcon size={16} color={colors.textSecondary} strokeWidth={2} />
       </Pressable>
 
       <SwipeDismissSheet
@@ -122,19 +113,8 @@ export function ShellHeaderPicker<T extends string = string>({
       >
         <View accessibilityRole="menu" style={styles.menu}>
           {menuTitle ? (
-            <View
-              style={[
-                styles.menuHeader,
-                { borderBottomColor: colors.borderHairline },
-              ]}
-            >
-              <Text
-                style={[
-                  typography.micro,
-                  styles.menuTitle,
-                  { color: colors.textMuted },
-                ]}
-              >
+            <View style={[styles.menuHeader, { borderBottomColor: colors.borderHairline }]}>
+              <Text style={[typography.micro, styles.menuTitle, { color: colors.textMuted }]}>
                 {menuTitle}
               </Text>
             </View>
@@ -151,9 +131,7 @@ export function ShellHeaderPicker<T extends string = string>({
                   onPress={() => handleSelectOption(option.id)}
                   accessibilityRole="menuitem"
                   accessibilityLabel={
-                    option.count !== undefined
-                      ? `${option.label}, ${option.count}`
-                      : option.label
+                    option.count !== undefined ? `${option.label}, ${option.count}` : option.label
                   }
                   accessibilityState={{ selected: isSelected }}
                   style={({ pressed }) => [
@@ -177,9 +155,7 @@ export function ShellHeaderPicker<T extends string = string>({
                       isSelected ? typography.bodySemibold : typography.bodyMedium,
                       styles.optionLabel,
                       {
-                        color: isSelected
-                          ? colors.accentText
-                          : colors.textPrimary,
+                        color: isSelected ? colors.accentText : colors.textPrimary,
                       },
                     ]}
                   >
@@ -194,9 +170,7 @@ export function ShellHeaderPicker<T extends string = string>({
                           typography.monoSmall,
                           styles.tabular,
                           {
-                            color: isSelected
-                              ? colors.accentText
-                              : colors.textMuted,
+                            color: isSelected ? colors.accentText : colors.textMuted,
                           },
                         ]}
                       >
@@ -204,11 +178,7 @@ export function ShellHeaderPicker<T extends string = string>({
                       </Text>
                     ) : null}
                     {isSelected ? (
-                      <Check
-                        size={15}
-                        color={colors.accentText}
-                        strokeWidth={2.2}
-                      />
+                      <Check size={15} color={colors.accentText} strokeWidth={2.2} />
                     ) : null}
                   </View>
                 </Pressable>

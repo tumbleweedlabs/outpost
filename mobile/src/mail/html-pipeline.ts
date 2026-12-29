@@ -338,7 +338,11 @@ export function evaluateFirewallRequest(
   }
 
   if (rawUrl.toLowerCase().startsWith('data:')) {
-    if (!request.isMainFrame && request.resourceType === 'image' && RASTER_DATA_URL_RE.test(rawUrl)) {
+    if (
+      !request.isMainFrame &&
+      request.resourceType === 'image' &&
+      RASTER_DATA_URL_RE.test(rawUrl)
+    ) {
       return { allowed: true, reason: 'inline_raster_data_url' };
     }
     return { allowed: false, reason: 'disallowed_data_url' };
@@ -809,7 +813,9 @@ export function mailHtmlCacheKey(workspaceId: string, messageId: string): string
   return `mail:html:${workspaceId}:${messageId}`;
 }
 
-function isStrictlyBlockedOfflineDoc(doc: PreparedMailHtml | null | undefined): doc is PreparedMailHtml {
+function isStrictlyBlockedOfflineDoc(
+  doc: PreparedMailHtml | null | undefined,
+): doc is PreparedMailHtml {
   if (!doc || typeof doc !== 'object') return false;
   if (doc.remoteImagesLoaded !== false) return false;
   if (!doc.securityPolicy || doc.securityPolicy.mode !== 'blocked') return false;
@@ -820,8 +826,7 @@ function isStrictlyBlockedOfflineDoc(doc: PreparedMailHtml | null | undefined): 
 
 function isBulkCacheCapable(storage: MailHtmlCacheStorage): storage is CacheStore {
   return (
-    typeof storage.withDatabase === 'function' &&
-    typeof storage.withTransaction === 'function'
+    typeof storage.withDatabase === 'function' && typeof storage.withTransaction === 'function'
   );
 }
 
@@ -887,12 +892,14 @@ export function createMailHtmlOfflineCache(
         }
       }
       const writeKv = async () => {
-        await storage.setValue(mailHtmlCacheKey(workspaceId, doc.messageId), doc, options?.updatedAt);
+        await storage.setValue(
+          mailHtmlCacheKey(workspaceId, doc.messageId),
+          doc,
+          options?.updatedAt,
+        );
         return true;
       };
-      const outcome = guard
-        ? await guard.run(writeKv)
-        : await runWithDiskFullGuard(writeKv);
+      const outcome = guard ? await guard.run(writeKv) : await runWithDiskFullGuard(writeKv);
       return outcome.ok ? outcome.value : false;
     },
 

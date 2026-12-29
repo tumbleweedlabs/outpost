@@ -71,18 +71,14 @@ export async function enqueueContactDelete(
       addressBookId: input.addressBookId.trim(),
       displayName,
       ifMatch,
-      ...(input.followingTasksAction
-        ? { followingTasksAction: input.followingTasksAction }
-        : {}),
+      ...(input.followingTasksAction ? { followingTasksAction: input.followingTasksAction } : {}),
     },
     displayLabel: `Move “${displayName}” to Trash`,
     onAfterDurableCommit: input.onAfterDurableCommit,
   });
 }
 
-export function registerContactsReplayRules(
-  registry: PendingChangesRegistry,
-): () => void {
+export function registerContactsReplayRules(registry: PendingChangesRegistry): () => void {
   const deleteRule: PendingActionReplayRule<ContactDeletePayload> = {
     action: CONTACTS_PENDING_ACTIONS.CONTACT_DELETE,
     description:

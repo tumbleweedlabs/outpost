@@ -5,11 +5,7 @@ import path from 'node:path';
 import { createOutpostClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
-import {
-  createAuthStore,
-  createMemoryAuthStoreBridge,
-  MOBILE_CAPABILITIES,
-} from '../auth';
+import { createAuthStore, createMemoryAuthStoreBridge, MOBILE_CAPABILITIES } from '../auth';
 import { AUTH_LOCK_TIMEOUT_ERROR_CODE } from '../auth/store';
 import type { AuthCredentialRecord, TerminalWipeEvent } from '../core/contracts';
 import {
@@ -328,9 +324,7 @@ function makeAuthRecord(
   };
 }
 
-function createFakeBackgroundTaskAdapter(options?: {
-  readonly status?: number;
-}) {
+function createFakeBackgroundTaskAdapter(options?: { readonly status?: number }) {
   const definedTasks = new Map<string, (body?: BackgroundTaskExecutionBody) => Promise<number>>();
   const registeredTasks = new Map<
     string,
@@ -445,9 +439,11 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
       clock: fakeClock.clock,
     });
 
-    const requests: { method: string; url: string; auth: string | null; idem: string | null }[] = [];
+    const requests: { method: string; url: string; auth: string | null; idem: string | null }[] =
+      [];
     const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const method = init?.method ?? 'GET';
       const headers = new Headers(init?.headers);
       requests.push({
@@ -565,7 +561,9 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
   it('skips the pass cleanly, sending nothing, when another refresh holds the sign-in lock', async () => {
     const fakeClock = createFakeClock('2026-12-19T12:00:00.000Z');
     await openTestStores(fakeClock.clock);
-    const fetchImpl = jest.fn(async () => jsonResponse({ error: 'unexpected' }, 500)) as unknown as typeof fetch;
+    const fetchImpl = jest.fn(async () =>
+      jsonResponse({ error: 'unexpected' }, 500),
+    ) as unknown as typeof fetch;
     const bridge = createMemoryAuthStoreBridge({
       initialRecord: makeAuthRecord(fakeClock.now()),
       initialInstallMarker: true,
@@ -590,7 +588,12 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
       fetchImpl,
     });
     await enqueueOfflineDraftChain(offlineEngine, stagingStore, {
-      draft: { account_id: 'mac_1', to: [{ address: 'alex@example.test' }], subject: 'Later', body_html: '<p>x</p>' },
+      draft: {
+        account_id: 'mac_1',
+        to: [{ address: 'alex@example.test' }],
+        subject: 'Later',
+        body_html: '<p>x</p>',
+      },
       send: true,
     });
     const before = await durableStore.listPendingChanges();
@@ -616,7 +619,11 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
       clock: fakeClock.clock,
     });
 
-    expect(pass).toMatchObject({ taskResult: 'success', haltedReason: 'auth_lock_busy', sentIds: [] });
+    expect(pass).toMatchObject({
+      taskResult: 'success',
+      haltedReason: 'auth_lock_busy',
+      sentIds: [],
+    });
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(await durableStore.listPendingChanges()).toEqual(before);
   });
@@ -634,7 +641,8 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
 
     const requests: string[] = [];
     const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const method = init?.method ?? 'GET';
       requests.push(`${method} ${new URL(url).pathname}`);
 
@@ -808,7 +816,9 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
     const fakeClock = createFakeClock('2026-12-19T12:00:00.000Z');
     await openTestStores(fakeClock.clock);
 
-    const fetchImpl = jest.fn(async () => jsonResponse({ error: 'must_not_be_called' }, 500)) as unknown as typeof fetch;
+    const fetchImpl = jest.fn(async () =>
+      jsonResponse({ error: 'must_not_be_called' }, 500),
+    ) as unknown as typeof fetch;
     const bridge = createMemoryAuthStoreBridge({
       initialRecord: makeAuthRecord(fakeClock.now()),
       initialInstallMarker: true,
@@ -889,7 +899,8 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
       if (!online) {
         throw new TypeError('Network request failed');
       }
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const method = init?.method ?? 'GET';
       if (method === 'POST' && url.endsWith('/api/v1/mail/drafts')) {
         return jsonResponse({ id: 'drf_fg_1', etag: '"e1"' }, 201, { ETag: '"e1"' });
@@ -968,7 +979,9 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
     await Promise.resolve();
 
     expect(notifications.requestPermissionCalls()).toBe(1);
-    expect(notifications.scheduled.has(buildWaitingMailReminderId(chain1.sendRecord!.id))).toBe(true);
+    expect(notifications.scheduled.has(buildWaitingMailReminderId(chain1.sendRecord!.id))).toBe(
+      true,
+    );
 
     // Queue email #2 while offline -> schedules reminder without re-prompting.
     const chain2 = await enqueueOfflineDraftChain(engine, stagingStore, {
@@ -984,19 +997,27 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
     await Promise.resolve();
 
     expect(notifications.requestPermissionCalls()).toBe(1);
-    expect(notifications.scheduled.has(buildWaitingMailReminderId(chain2.sendRecord!.id))).toBe(true);
+    expect(notifications.scheduled.has(buildWaitingMailReminderId(chain2.sendRecord!.id))).toBe(
+      true,
+    );
 
     // User cancels/edits email #2 -> reminder cancelled immediately!
     await engine.discardItem(chain2.sendRecord!.id);
     await Promise.resolve();
-    expect(notifications.scheduled.has(buildWaitingMailReminderId(chain2.sendRecord!.id))).toBe(false);
-    expect(notifications.scheduled.has(buildWaitingMailReminderId(chain1.sendRecord!.id))).toBe(true);
+    expect(notifications.scheduled.has(buildWaitingMailReminderId(chain2.sendRecord!.id))).toBe(
+      false,
+    );
+    expect(notifications.scheduled.has(buildWaitingMailReminderId(chain1.sendRecord!.id))).toBe(
+      true,
+    );
 
     // Connection returns -> email #1 sends in foreground -> reminder cancelled immediately!
     online = true;
     await engine.flush({ ignoreBackoff: true });
     await Promise.resolve();
-    expect(notifications.scheduled.has(buildWaitingMailReminderId(chain1.sendRecord!.id))).toBe(false);
+    expect(notifications.scheduled.has(buildWaitingMailReminderId(chain1.sendRecord!.id))).toBe(
+      false,
+    );
 
     detach();
     await engine.stop();
@@ -1010,7 +1031,8 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
 
     const wipeEvents: TerminalWipeEvent[] = [];
     const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.endsWith('/api/v1/oauth/token')) {
         return jsonResponse({ error: 'invalid_grant', error_description: 'Session revoked' }, 400);
       }
@@ -1083,7 +1105,8 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
 
     let sendAttempts = 0;
     const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const headers = new Headers(init?.headers);
       if (url.endsWith('/api/v1/oauth/token')) {
         return jsonResponse({
@@ -1142,7 +1165,8 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
 
     // Now test 426 app_too_old: preserves queued mail untouched and never wipes.
     const appTooOldFetch = jest.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.endsWith('/api/v1/mail/drafts/drf_426/send')) {
         return jsonResponse(
           { error: 'app_too_old', min_mobile_protocol_revision: 99, server_version: '2.0.0' },
@@ -1187,7 +1211,8 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
 
     // 1. Headless capability fetch for offline draft create + send chain.
     const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const method = init?.method ?? 'GET';
       if (url.endsWith('/api/v1/oauth/token')) {
         return jsonResponse({
@@ -1376,15 +1401,15 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
 
     // 2. App is backgrounded -> iOS daytime BGAppRefreshTask delivers short budget, BGProcessingTask & Android periodic deliver full budget.
     foreground = false;
-    await expect(
-      executor({ data: { trigger: 'app_refresh', platform: 'ios' } }),
-    ).resolves.toBe(BACKGROUND_TASK_RESULT.Success);
-    await expect(
-      executor({ data: { trigger: 'processing', platform: 'ios' } }),
-    ).resolves.toBe(BACKGROUND_TASK_RESULT.Success);
-    await expect(
-      executor({ data: { trigger: 'periodic', platform: 'android' } }),
-    ).resolves.toBe(BACKGROUND_TASK_RESULT.Success);
+    await expect(executor({ data: { trigger: 'app_refresh', platform: 'ios' } })).resolves.toBe(
+      BACKGROUND_TASK_RESULT.Success,
+    );
+    await expect(executor({ data: { trigger: 'processing', platform: 'ios' } })).resolves.toBe(
+      BACKGROUND_TASK_RESULT.Success,
+    );
+    await expect(executor({ data: { trigger: 'periodic', platform: 'android' } })).resolves.toBe(
+      BACKGROUND_TASK_RESULT.Success,
+    );
 
     expect(beginCalls).toHaveBeenCalledTimes(3);
     expect(endCalls).toHaveBeenCalledTimes(3);
@@ -1407,9 +1432,9 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
     setBackgroundForegroundStateReader(() => true);
     setActiveBackgroundMailSendProvider(null);
     setActiveBackgroundRefreshProvider(null);
-    await expect(
-      executor({ data: { trigger: 'periodic', platform: 'android' } }),
-    ).resolves.toBe(BACKGROUND_TASK_RESULT.Success);
+    await expect(executor({ data: { trigger: 'periodic', platform: 'android' } })).resolves.toBe(
+      BACKGROUND_TASK_RESULT.Success,
+    );
 
     // 2. App is foregrounded with ONLY the mail provider mounted (before refresh provider attaches):
     // must still defer and never invoke mail send or token refresh.
@@ -1418,9 +1443,9 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
     });
     setActiveBackgroundMailSendProvider(mailProviderSpy);
     setActiveBackgroundRefreshProvider(null);
-    await expect(
-      executor({ data: { trigger: 'periodic', platform: 'android' } }),
-    ).resolves.toBe(BACKGROUND_TASK_RESULT.Success);
+    await expect(executor({ data: { trigger: 'periodic', platform: 'android' } })).resolves.toBe(
+      BACKGROUND_TASK_RESULT.Success,
+    );
     expect(mailProviderSpy).not.toHaveBeenCalled();
   });
 
@@ -1534,7 +1559,8 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
     const notifications = createFakeNotificationsAdapter();
 
     const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.endsWith('/api/v1/mail/accounts')) {
         return jsonResponse({
           items: [
@@ -1823,7 +1849,12 @@ describe('Background 24-hour queued email send (ADR-0036 / #1089)', () => {
 
     const executor = taskAdapter.definedTasks.get(BACKGROUND_MAIL_SEND_TASK_NAME)!;
     const firstPromise = executor({
-      data: { trigger: 'push_new_mail', platform: 'ios', reference: 'prf_first', eventType: 'mail' },
+      data: {
+        trigger: 'push_new_mail',
+        platform: 'ios',
+        reference: 'prf_first',
+        eventType: 'mail',
+      },
     });
     await firstWakeStartedPromise;
 

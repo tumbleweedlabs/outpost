@@ -200,7 +200,9 @@ function validateManifestInvariants(manifest, options = {}) {
   const teamId = manifest.publisher?.iosTeamId;
   if (teamId !== null && teamId !== undefined) {
     if (typeof teamId !== 'string' || !APPLE_TEAM_ID_PATTERN.test(teamId)) {
-      errors.push(`publisher.iosTeamId must be null or 10 uppercase alphanumerics, got "${String(teamId)}"`);
+      errors.push(
+        `publisher.iosTeamId must be null or 10 uppercase alphanumerics, got "${String(teamId)}"`,
+      );
     }
   } else if (requireTeamId) {
     errors.push('publisher.iosTeamId is required when OUTPOST_REQUIRE_TEAM_ID=1');
@@ -399,7 +401,9 @@ function validateManifestInvariants(manifest, options = {}) {
 function validateAndroidNetworkSecurityXml(xml, variant) {
   const errors = [];
   if (!xml.includes('<base-config cleartextTrafficPermitted="false">')) {
-    errors.push(`${variant} main network_security_config.xml must disable cleartext traffic in base-config`);
+    errors.push(
+      `${variant} main network_security_config.xml must disable cleartext traffic in base-config`,
+    );
   }
   if (!xml.includes('<certificates src="system" />')) {
     errors.push(`${variant} main network_security_config.xml must trust system CAs`);
@@ -427,7 +431,8 @@ function validateBackupExclusionXml(backupRulesXml, dataExtractionRulesXml) {
     errors.push('data_extraction_rules.xml must contain <device-transfer>');
   }
 
-  const cloudSection = dataExtractionRulesXml.split('<cloud-backup>')[1]?.split('</cloud-backup>')[0] ?? '';
+  const cloudSection =
+    dataExtractionRulesXml.split('<cloud-backup>')[1]?.split('</cloud-backup>')[0] ?? '';
   const transferSection =
     dataExtractionRulesXml.split('<device-transfer>')[1]?.split('</device-transfer>')[0] ?? '';
 
@@ -450,7 +455,9 @@ function validateBackupExclusionXml(backupRulesXml, dataExtractionRulesXml) {
 function validateIosBackupExclusionSwift(swiftSource, appGroup) {
   const errors = [];
   if (!swiftSource.includes('URLResourceKey.isExcludedFromBackupKey')) {
-    errors.push('OutpostBackupExclusion.swift must set URLResourceKey.isExcludedFromBackupKey (NSURLIsExcludedFromBackupKey)');
+    errors.push(
+      'OutpostBackupExclusion.swift must set URLResourceKey.isExcludedFromBackupKey (NSURLIsExcludedFromBackupKey)',
+    );
   }
   if (!swiftSource.includes('.documentDirectory')) {
     errors.push('OutpostBackupExclusion.swift must exclude .documentDirectory');
@@ -475,7 +482,9 @@ function validateIosWave1InfoPlist(infoPlist, variant) {
   const allowedModes = new Set(IOS_ALLOWED_BACKGROUND_MODES);
   for (const mode of bgModes) {
     if (!allowedModes.has(mode)) {
-      errors.push(`${variant} iOS Info.plist declares unexpected UIBackgroundModes entry "${String(mode)}"`);
+      errors.push(
+        `${variant} iOS Info.plist declares unexpected UIBackgroundModes entry "${String(mode)}"`,
+      );
     }
   }
 
@@ -500,11 +509,16 @@ function validateIosWave1InfoPlist(infoPlist, variant) {
     : [];
   for (const scheme of IOS_MAPS_QUERY_SCHEMES) {
     if (!querySchemes.includes(scheme)) {
-      errors.push(`${variant} iOS Info.plist LSApplicationQueriesSchemes must include "${scheme}" for the Maps chooser`);
+      errors.push(
+        `${variant} iOS Info.plist LSApplicationQueriesSchemes must include "${scheme}" for the Maps chooser`,
+      );
     }
   }
 
-  if (typeof infoPlist?.NSCameraUsageDescription !== 'string' || infoPlist.NSCameraUsageDescription.trim() === '') {
+  if (
+    typeof infoPlist?.NSCameraUsageDescription !== 'string' ||
+    infoPlist.NSCameraUsageDescription.trim() === ''
+  ) {
     errors.push(`${variant} iOS Info.plist must set a non-empty NSCameraUsageDescription`);
   }
   if (
@@ -515,14 +529,20 @@ function validateIosWave1InfoPlist(infoPlist, variant) {
   }
   const micUsage = infoPlist?.NSMicrophoneUsageDescription;
   if (typeof micUsage !== 'string' || micUsage.trim() === '') {
-    errors.push(`${variant} iOS Info.plist must set a non-empty NSMicrophoneUsageDescription for Drive video capture`);
+    errors.push(
+      `${variant} iOS Info.plist must set a non-empty NSMicrophoneUsageDescription for Drive video capture`,
+    );
   } else if (!/video/i.test(micUsage) || !/Drive/.test(micUsage)) {
     // Library defaults ("Allow $(PRODUCT_NAME) to access your microphone") are not contextual.
-    errors.push(`${variant} iOS Info.plist NSMicrophoneUsageDescription must explain Drive video capture`);
+    errors.push(
+      `${variant} iOS Info.plist NSMicrophoneUsageDescription must explain Drive video capture`,
+    );
   }
   const faceIdUsage = infoPlist?.NSFaceIDUsageDescription;
   if (typeof faceIdUsage !== 'string' || faceIdUsage.trim() === '') {
-    errors.push(`${variant} iOS Info.plist must set a non-empty NSFaceIDUsageDescription for App Lock`);
+    errors.push(
+      `${variant} iOS Info.plist must set a non-empty NSFaceIDUsageDescription for App Lock`,
+    );
   } else if (!/app lock/i.test(faceIdUsage)) {
     // Library defaults ("Allow $(PRODUCT_NAME) to use Face ID") are not contextual.
     errors.push(`${variant} iOS Info.plist NSFaceIDUsageDescription must explain App Lock`);
@@ -555,15 +575,15 @@ function validateAndroidManifestPermissions(androidManifest, variant) {
   for (const entry of usesPermissionsSdk23) {
     const name = entry?.$?.['android:name'];
     if (name && blockedSet.has(name) && entry?.$?.['tools:node'] !== 'remove') {
-      errors.push(`${variant} AndroidManifest uses-permission-sdk-23 must not request restricted permission "${name}"`);
+      errors.push(
+        `${variant} AndroidManifest uses-permission-sdk-23 must not request restricted permission "${name}"`,
+      );
     }
   }
 
   for (const permission of ANDROID_BLOCKED_PERMISSIONS) {
     if (!removedNames.has(permission)) {
-      errors.push(
-        `${variant} AndroidManifest must block "${permission}" with tools:node="remove"`,
-      );
+      errors.push(`${variant} AndroidManifest must block "${permission}" with tools:node="remove"`);
     }
   }
 
@@ -606,19 +626,25 @@ function validateAndroidManifestPermissions(androidManifest, variant) {
   }
 
   const services = androidManifest?.manifest?.application?.[0]?.service ?? [];
-  const audioService = services.find((svc) => svc?.$?.['android:name'] === EXPO_AUDIO_PLAYBACK_SERVICE);
+  const audioService = services.find(
+    (svc) => svc?.$?.['android:name'] === EXPO_AUDIO_PLAYBACK_SERVICE,
+  );
   if (audioService?.$?.['android:foregroundServiceType'] !== 'mediaPlayback') {
     errors.push(
       `${variant} AndroidManifest must declare ${EXPO_AUDIO_PLAYBACK_SERVICE} with foregroundServiceType="mediaPlayback"`,
     );
   }
 
-  const pushService = services.find((svc) => svc?.$?.['android:name'] === ANDROID_PUSH_SERVICE_NAME);
+  const pushService = services.find(
+    (svc) => svc?.$?.['android:name'] === ANDROID_PUSH_SERVICE_NAME,
+  );
   if (!pushService) {
     errors.push(`${variant} AndroidManifest must declare ${ANDROID_PUSH_SERVICE_NAME}`);
   } else {
     if (pushService?.$?.['android:exported'] !== 'false') {
-      errors.push(`${variant} AndroidManifest must declare ${ANDROID_PUSH_SERVICE_NAME} with android:exported="false"`);
+      errors.push(
+        `${variant} AndroidManifest must declare ${ANDROID_PUSH_SERVICE_NAME} with android:exported="false"`,
+      );
     }
     const hasPriorityZeroMessagingFilter = (pushService['intent-filter'] ?? []).some(
       (filter) =>
@@ -729,12 +755,16 @@ function validateNativeModuleAndroidManifest(moduleName, xml) {
     const services = parseXmlTags(xml, 'service');
     const jobService = services.find((svc) => svc['android:name'] === OUTPOST_TUS_JOB_SERVICE);
     if (!jobService || jobService['android:permission'] !== 'android.permission.BIND_JOB_SERVICE') {
-      errors.push(`${label} must declare ${OUTPOST_TUS_JOB_SERVICE} guarded by android.permission.BIND_JOB_SERVICE`);
+      errors.push(
+        `${label} must declare ${OUTPOST_TUS_JOB_SERVICE} guarded by android.permission.BIND_JOB_SERVICE`,
+      );
     }
     if (jobService && jobService['android:exported'] !== 'false') {
       errors.push(`${label} must declare ${OUTPOST_TUS_JOB_SERVICE} with android:exported="false"`);
     }
-    const workService = services.find((svc) => svc['android:name'] === WORK_MANAGER_FOREGROUND_SERVICE);
+    const workService = services.find(
+      (svc) => svc['android:name'] === WORK_MANAGER_FOREGROUND_SERVICE,
+    );
     if (workService?.['android:foregroundServiceType'] !== 'dataSync') {
       errors.push(
         `${label} must merge ${WORK_MANAGER_FOREGROUND_SERVICE} with foregroundServiceType="dataSync" for the pre-Android 14 transfer fallback`,
@@ -749,9 +779,18 @@ function validateNativeModuleAndroidManifests(mobileRoot) {
   const errors = [];
   const modulesRoot = path.join(mobileRoot, 'modules');
   for (const moduleName of fs.readdirSync(modulesRoot).sort()) {
-    const manifestPath = path.join(modulesRoot, moduleName, 'android', 'src', 'main', 'AndroidManifest.xml');
+    const manifestPath = path.join(
+      modulesRoot,
+      moduleName,
+      'android',
+      'src',
+      'main',
+      'AndroidManifest.xml',
+    );
     if (fs.existsSync(manifestPath)) {
-      errors.push(...validateNativeModuleAndroidManifest(moduleName, fs.readFileSync(manifestPath, 'utf8')));
+      errors.push(
+        ...validateNativeModuleAndroidManifest(moduleName, fs.readFileSync(manifestPath, 'utf8')),
+      );
     } else if (moduleName === 'outpost-tus') {
       errors.push('modules/outpost-tus must ship android/src/main/AndroidManifest.xml');
     }
@@ -832,10 +871,7 @@ function findAndroidStringItem(stringsXml, name) {
 function hasLeadingUseDomDirective(source) {
   // Strip optional BOM, leading whitespace, and leading line/block comments only;
   // `'use dom'` / `"use dom"` must be the first executable directive statement.
-  const withoutLeadingTrivia = source.replace(
-    /^\uFEFF?(?:\s+|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*/,
-    '',
-  );
+  const withoutLeadingTrivia = source.replace(/^\uFEFF?(?:\s+|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*/, '');
   return /^(['"])use dom\1\s*(?:;|\r?\n|$)/.test(withoutLeadingTrivia);
 }
 
@@ -938,10 +974,14 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
   );
 
   if (exp.name !== expected.displayName) {
-    errors.push(`${label} app.config name ("${exp.name}") !== manifest displayName ("${expected.displayName}")`);
+    errors.push(
+      `${label} app.config name ("${exp.name}") !== manifest displayName ("${expected.displayName}")`,
+    );
   }
   if (exp.scheme !== expected.oauth.scheme) {
-    errors.push(`${label} app.config scheme ("${String(exp.scheme)}") !== manifest scheme ("${expected.oauth.scheme}")`);
+    errors.push(
+      `${label} app.config scheme ("${String(exp.scheme)}") !== manifest scheme ("${expected.oauth.scheme}")`,
+    );
   }
   if (exp.ios?.bundleIdentifier !== expected.ios.bundleIdentifier) {
     errors.push(
@@ -1017,10 +1057,7 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
         `${label} app.config updates.codeSigningMetadata mismatch: ${JSON.stringify(exp.updates?.codeSigningMetadata)}`,
       );
     }
-    if (
-      typeof exp.runtimeVersion !== 'object' ||
-      exp.runtimeVersion?.policy !== 'fingerprint'
-    ) {
+    if (typeof exp.runtimeVersion !== 'object' || exp.runtimeVersion?.policy !== 'fingerprint') {
       errors.push(
         `${label} app.config runtimeVersion must be { policy: "fingerprint" }, got ${JSON.stringify(exp.runtimeVersion)}`,
       );
@@ -1105,10 +1142,18 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
       if (!Array.isArray(appGroups) || !appGroups.includes(expected.ios.appGroup)) {
         errors.push(`${variant} iOS entitlements app group mismatch: ${JSON.stringify(appGroups)}`);
       }
-      if (!Array.isArray(keychainGroups) || !keychainGroups.includes(expected.ios.keychainAccessGroup)) {
-        errors.push(`${variant} iOS entitlements keychain group mismatch: ${JSON.stringify(keychainGroups)}`);
+      if (
+        !Array.isArray(keychainGroups) ||
+        !keychainGroups.includes(expected.ios.keychainAccessGroup)
+      ) {
+        errors.push(
+          `${variant} iOS entitlements keychain group mismatch: ${JSON.stringify(keychainGroups)}`,
+        );
       }
-      if (entitlements['aps-environment'] !== 'development' && entitlements['aps-environment'] !== 'production') {
+      if (
+        entitlements['aps-environment'] !== 'development' &&
+        entitlements['aps-environment'] !== 'production'
+      ) {
         errors.push(
           `${variant} iOS entitlements must set aps-environment to "development" or "production", got "${String(entitlements['aps-environment'])}"`,
         );
@@ -1161,28 +1206,40 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
           entry.CFBundleURLSchemes.includes(expected.oauth.scheme),
       );
       if (!hasScheme) {
-        errors.push(`${variant} iOS Info.plist CFBundleURLTypes missing OAuth scheme "${expected.oauth.scheme}"`);
+        errors.push(
+          `${variant} iOS Info.plist CFBundleURLTypes missing OAuth scheme "${expected.oauth.scheme}"`,
+        );
       }
       const hasMailtoScheme = urlTypes.some(
         (entry) =>
-          Array.isArray(entry.CFBundleURLSchemes) &&
-          entry.CFBundleURLSchemes.includes('mailto'),
+          Array.isArray(entry.CFBundleURLSchemes) && entry.CFBundleURLSchemes.includes('mailto'),
       );
       if (expected.entitlements.iosMailClient && !hasMailtoScheme) {
-        errors.push(`${variant} iOS Info.plist CFBundleURLTypes missing "mailto" scheme when iosMailClient is enabled`);
+        errors.push(
+          `${variant} iOS Info.plist CFBundleURLTypes missing "mailto" scheme when iosMailClient is enabled`,
+        );
       } else if (!expected.entitlements.iosMailClient && hasMailtoScheme) {
-        errors.push(`${variant} iOS Info.plist CFBundleURLTypes must not include "mailto" scheme when iosMailClient is disabled`);
+        errors.push(
+          `${variant} iOS Info.plist CFBundleURLTypes must not include "mailto" scheme when iosMailClient is disabled`,
+        );
       }
       if (Boolean(infoPlist.OutpostMailClientEnabled) !== expected.entitlements.iosMailClient) {
         errors.push(
           `${variant} iOS Info.plist OutpostMailClientEnabled (${String(infoPlist.OutpostMailClientEnabled)}) !== expected (${String(expected.entitlements.iosMailClient)})`,
         );
       }
-      if (variant === 'production' && infoPlist.NSAppTransportSecurity?.NSAllowsArbitraryLoads !== false) {
-        errors.push('production iOS Info.plist must set NSAppTransportSecurity.NSAllowsArbitraryLoads = false');
+      if (
+        variant === 'production' &&
+        infoPlist.NSAppTransportSecurity?.NSAllowsArbitraryLoads !== false
+      ) {
+        errors.push(
+          'production iOS Info.plist must set NSAppTransportSecurity.NSAllowsArbitraryLoads = false',
+        );
       }
       if (infoPlist.LSSupportsOpeningDocumentsInPlace === true) {
-        errors.push(`${variant} iOS Info.plist must keep LSSupportsOpeningDocumentsInPlace = false`);
+        errors.push(
+          `${variant} iOS Info.plist must keep LSSupportsOpeningDocumentsInPlace = false`,
+        );
       }
       const docTypes = Array.isArray(infoPlist.CFBundleDocumentTypes)
         ? infoPlist.CFBundleDocumentTypes
@@ -1280,7 +1337,9 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
         'EXUpdatesRuntimeVersion',
       ]) {
         if (expoPlist[forbiddenKey] !== undefined) {
-          errors.push(`${label} iOS Expo.plist must not define ${forbiddenKey} when OTA is disabled`);
+          errors.push(
+            `${label} iOS Expo.plist must not define ${forbiddenKey} when OTA is disabled`,
+          );
         }
       }
     }
@@ -1340,19 +1399,29 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
       }
       errors.push(...validateAndroidManifestPermissions(androidManifest, variant));
 
-      if (findAndroidMetaData(androidManifest, ANDROID_BUILD_CHANNEL_META_KEY) !== `@string/${ANDROID_BUILD_CHANNEL_STRING_NAME}`) {
+      if (
+        findAndroidMetaData(androidManifest, ANDROID_BUILD_CHANNEL_META_KEY) !==
+        `@string/${ANDROID_BUILD_CHANNEL_STRING_NAME}`
+      ) {
         errors.push(
           `${label} AndroidManifest must declare ${ANDROID_BUILD_CHANNEL_META_KEY}="@string/${ANDROID_BUILD_CHANNEL_STRING_NAME}"`,
         );
       }
       if (expectedGitSha) {
-        if (findAndroidMetaData(androidManifest, ANDROID_NATIVE_GIT_SHA_META_KEY) !== `@string/${ANDROID_NATIVE_GIT_SHA_STRING_NAME}`) {
+        if (
+          findAndroidMetaData(androidManifest, ANDROID_NATIVE_GIT_SHA_META_KEY) !==
+          `@string/${ANDROID_NATIVE_GIT_SHA_STRING_NAME}`
+        ) {
           errors.push(
             `${label} AndroidManifest must declare ${ANDROID_NATIVE_GIT_SHA_META_KEY}="@string/${ANDROID_NATIVE_GIT_SHA_STRING_NAME}"`,
           );
         }
-      } else if (findAndroidMetaData(androidManifest, ANDROID_NATIVE_GIT_SHA_META_KEY) !== undefined) {
-        errors.push(`${label} AndroidManifest must omit ${ANDROID_NATIVE_GIT_SHA_META_KEY} when unset`);
+      } else if (
+        findAndroidMetaData(androidManifest, ANDROID_NATIVE_GIT_SHA_META_KEY) !== undefined
+      ) {
+        errors.push(
+          `${label} AndroidManifest must omit ${ANDROID_NATIVE_GIT_SHA_META_KEY} when unset`,
+        );
       }
 
       if (dogfoodOta) {
@@ -1360,15 +1429,20 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
           errors.push(`${label} AndroidManifest expo.modules.updates.ENABLED must be "true"`);
         }
         if (
-          findAndroidMetaData(androidManifest, 'expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH') !==
-          'ERROR_RECOVERY_ONLY'
+          findAndroidMetaData(
+            androidManifest,
+            'expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH',
+          ) !== 'ERROR_RECOVERY_ONLY'
         ) {
           errors.push(
             `${label} AndroidManifest EXPO_UPDATES_CHECK_ON_LAUNCH must be "ERROR_RECOVERY_ONLY"`,
           );
         }
         if (
-          findAndroidMetaData(androidManifest, 'expo.modules.updates.EXPO_UPDATES_LAUNCH_WAIT_MS') !== '0'
+          findAndroidMetaData(
+            androidManifest,
+            'expo.modules.updates.EXPO_UPDATES_LAUNCH_WAIT_MS',
+          ) !== '0'
         ) {
           errors.push(`${label} AndroidManifest EXPO_UPDATES_LAUNCH_WAIT_MS must be "0"`);
         }
@@ -1379,7 +1453,8 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
           errors.push(`${label} AndroidManifest EXPO_UPDATE_URL mismatch`);
         }
         if (
-          findAndroidMetaData(androidManifest, 'expo.modules.updates.CODE_SIGNING_CERTIFICATE') !== certPem
+          findAndroidMetaData(androidManifest, 'expo.modules.updates.CODE_SIGNING_CERTIFICATE') !==
+          certPem
         ) {
           errors.push(`${label} AndroidManifest CODE_SIGNING_CERTIFICATE mismatch`);
         }
@@ -1393,15 +1468,19 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
           findAndroidMetaData(androidManifest, 'expo.modules.updates.EXPO_RUNTIME_VERSION') !==
           '@string/expo_runtime_version'
         ) {
-          errors.push(`${label} AndroidManifest EXPO_RUNTIME_VERSION must reference @string/expo_runtime_version`);
+          errors.push(
+            `${label} AndroidManifest EXPO_RUNTIME_VERSION must reference @string/expo_runtime_version`,
+          );
         }
       } else {
         if (findAndroidMetaData(androidManifest, 'expo.modules.updates.ENABLED') !== 'false') {
           errors.push(`${label} AndroidManifest expo.modules.updates.ENABLED must be "false"`);
         }
         if (
-          findAndroidMetaData(androidManifest, 'expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH') !==
-          'NEVER'
+          findAndroidMetaData(
+            androidManifest,
+            'expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH',
+          ) !== 'NEVER'
         ) {
           errors.push(`${label} AndroidManifest EXPO_UPDATES_CHECK_ON_LAUNCH must be "NEVER"`);
         }
@@ -1412,7 +1491,9 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
           'expo.modules.updates.EXPO_RUNTIME_VERSION',
         ]) {
           if (findAndroidMetaData(androidManifest, forbiddenMeta) !== undefined) {
-            errors.push(`${label} AndroidManifest must not define ${forbiddenMeta} when OTA is disabled`);
+            errors.push(
+              `${label} AndroidManifest must not define ${forbiddenMeta} when OTA is disabled`,
+            );
           }
         }
       }
@@ -1428,24 +1509,36 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
     if (!stringsXml) {
       errors.push(`${label} app.config did not register an Android strings mod`);
     } else {
-      if (findAndroidStringItem(stringsXml, ANDROID_BUILD_CHANNEL_STRING_NAME) !== expectedChannel) {
-        errors.push(
-          `${label} Android strings.xml ${ANDROID_BUILD_CHANNEL_STRING_NAME} mismatch`,
-        );
+      if (
+        findAndroidStringItem(stringsXml, ANDROID_BUILD_CHANNEL_STRING_NAME) !== expectedChannel
+      ) {
+        errors.push(`${label} Android strings.xml ${ANDROID_BUILD_CHANNEL_STRING_NAME} mismatch`);
       }
       if (expectedGitSha) {
-        if (findAndroidStringItem(stringsXml, ANDROID_NATIVE_GIT_SHA_STRING_NAME) !== expectedGitSha) {
-          errors.push(`${label} Android strings.xml ${ANDROID_NATIVE_GIT_SHA_STRING_NAME} mismatch`);
+        if (
+          findAndroidStringItem(stringsXml, ANDROID_NATIVE_GIT_SHA_STRING_NAME) !== expectedGitSha
+        ) {
+          errors.push(
+            `${label} Android strings.xml ${ANDROID_NATIVE_GIT_SHA_STRING_NAME} mismatch`,
+          );
         }
-      } else if (findAndroidStringItem(stringsXml, ANDROID_NATIVE_GIT_SHA_STRING_NAME) !== undefined) {
-        errors.push(`${label} Android strings.xml must omit ${ANDROID_NATIVE_GIT_SHA_STRING_NAME} when unset`);
+      } else if (
+        findAndroidStringItem(stringsXml, ANDROID_NATIVE_GIT_SHA_STRING_NAME) !== undefined
+      ) {
+        errors.push(
+          `${label} Android strings.xml must omit ${ANDROID_NATIVE_GIT_SHA_STRING_NAME} when unset`,
+        );
       }
       if (dogfoodOta) {
         if (findAndroidStringItem(stringsXml, 'expo_runtime_version') !== 'file:fingerprint') {
-          errors.push(`${label} Android strings.xml expo_runtime_version must be "file:fingerprint"`);
+          errors.push(
+            `${label} Android strings.xml expo_runtime_version must be "file:fingerprint"`,
+          );
         }
       } else if (findAndroidStringItem(stringsXml, 'expo_runtime_version') !== undefined) {
-        errors.push(`${label} Android strings.xml must not define expo_runtime_version when OTA is disabled`);
+        errors.push(
+          `${label} Android strings.xml must not define expo_runtime_version when OTA is disabled`,
+        );
       }
     }
 
@@ -1458,32 +1551,56 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
         exp,
       );
 
-      const mainNetSecPath = path.join(androidPlatformRoot, ANDROID_NETWORK_SECURITY_XML_RELATIVE_PATH);
-      const debugNetSecPath = path.join(androidPlatformRoot, ANDROID_NETWORK_SECURITY_DEBUG_XML_RELATIVE_PATH);
+      const mainNetSecPath = path.join(
+        androidPlatformRoot,
+        ANDROID_NETWORK_SECURITY_XML_RELATIVE_PATH,
+      );
+      const debugNetSecPath = path.join(
+        androidPlatformRoot,
+        ANDROID_NETWORK_SECURITY_DEBUG_XML_RELATIVE_PATH,
+      );
       const backupRulesPath = path.join(androidPlatformRoot, ANDROID_BACKUP_RULES_RELATIVE_PATH);
-      const dataExtractionPath = path.join(androidPlatformRoot, ANDROID_DATA_EXTRACTION_RULES_RELATIVE_PATH);
+      const dataExtractionPath = path.join(
+        androidPlatformRoot,
+        ANDROID_DATA_EXTRACTION_RULES_RELATIVE_PATH,
+      );
 
       if (!fs.existsSync(mainNetSecPath)) {
-        errors.push(`${variant} android.dangerous did not write ${ANDROID_NETWORK_SECURITY_XML_RELATIVE_PATH}`);
+        errors.push(
+          `${variant} android.dangerous did not write ${ANDROID_NETWORK_SECURITY_XML_RELATIVE_PATH}`,
+        );
       } else {
-        errors.push(...validateAndroidNetworkSecurityXml(fs.readFileSync(mainNetSecPath, 'utf8'), variant));
+        errors.push(
+          ...validateAndroidNetworkSecurityXml(fs.readFileSync(mainNetSecPath, 'utf8'), variant),
+        );
       }
 
       if (variant === 'production') {
         if (fs.existsSync(debugNetSecPath)) {
-          errors.push('production android.dangerous must not write debug network_security_config.xml');
+          errors.push(
+            'production android.dangerous must not write debug network_security_config.xml',
+          );
         }
       } else if (!fs.existsSync(debugNetSecPath)) {
-        errors.push('development android.dangerous must write debug network_security_config.xml overlay for LAN/Tailscale Metro');
+        errors.push(
+          'development android.dangerous must write debug network_security_config.xml overlay for LAN/Tailscale Metro',
+        );
       } else {
         const debugXml = fs.readFileSync(debugNetSecPath, 'utf8');
-        if (!debugXml.includes('cleartextTrafficPermitted="true"') || !debugXml.includes('<certificates src="user" />')) {
-          errors.push('development debug network_security_config.xml must allow Metro cleartext and trust user CAs');
+        if (
+          !debugXml.includes('cleartextTrafficPermitted="true"') ||
+          !debugXml.includes('<certificates src="user" />')
+        ) {
+          errors.push(
+            'development debug network_security_config.xml must allow Metro cleartext and trust user CAs',
+          );
         }
       }
 
       if (!fs.existsSync(backupRulesPath) || !fs.existsSync(dataExtractionPath)) {
-        errors.push(`${variant} android.dangerous did not write backup_rules.xml and data_extraction_rules.xml`);
+        errors.push(
+          `${variant} android.dangerous did not write backup_rules.xml and data_extraction_rules.xml`,
+        );
       } else {
         errors.push(
           ...validateBackupExclusionXml(
@@ -1503,9 +1620,15 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
         exp,
       );
 
-      const backupSwiftPath = path.join(iosPlatformRoot, projectName, IOS_BACKUP_EXCLUSION_SWIFT_FILENAME);
+      const backupSwiftPath = path.join(
+        iosPlatformRoot,
+        projectName,
+        IOS_BACKUP_EXCLUSION_SWIFT_FILENAME,
+      );
       if (!fs.existsSync(backupSwiftPath)) {
-        errors.push(`${variant} ios.dangerous did not write ${IOS_BACKUP_EXCLUSION_SWIFT_FILENAME}`);
+        errors.push(
+          `${variant} ios.dangerous did not write ${IOS_BACKUP_EXCLUSION_SWIFT_FILENAME}`,
+        );
       } else {
         errors.push(
           ...validateIosBackupExclusionSwift(
@@ -1532,22 +1655,34 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
         const helperPlistPath = path.join(helperDir, 'Info.plist');
         const helperSwiftPath = path.join(helperDir, 'AuthRefreshHelperApp.swift');
 
-        if (!fs.existsSync(helperEntPath) || !fs.existsSync(helperPlistPath) || !fs.existsSync(helperSwiftPath)) {
-          errors.push('development ios.dangerous did not write OutpostAuthRefreshHelper entitlements, Info.plist, and Swift entrypoint');
+        if (
+          !fs.existsSync(helperEntPath) ||
+          !fs.existsSync(helperPlistPath) ||
+          !fs.existsSync(helperSwiftPath)
+        ) {
+          errors.push(
+            'development ios.dangerous did not write OutpostAuthRefreshHelper entitlements, Info.plist, and Swift entrypoint',
+          );
         } else {
           const entitlementsPlist = fs.readFileSync(helperEntPath, 'utf8');
           if (!entitlementsPlist.includes(`<string>${expected.ios.appGroup}</string>`)) {
             errors.push('development iOS helper target entitlements missing matching App Group');
           }
           if (!entitlementsPlist.includes(`<string>${expected.ios.keychainAccessGroup}</string>`)) {
-            errors.push('development iOS helper target entitlements missing matching Keychain access group');
+            errors.push(
+              'development iOS helper target entitlements missing matching Keychain access group',
+            );
           }
           const helperInfoPlist = fs.readFileSync(helperPlistPath, 'utf8');
           if (!helperInfoPlist.includes(`<string>${helper.bundleIdentifier}</string>`)) {
-            errors.push('development iOS helper target Info.plist missing matching bundle identifier');
+            errors.push(
+              'development iOS helper target Info.plist missing matching bundle identifier',
+            );
           }
           if (!helperInfoPlist.includes('<key>UIApplicationSceneManifest</key>')) {
-            errors.push('development iOS helper target Info.plist missing UIApplicationSceneManifest');
+            errors.push(
+              'development iOS helper target Info.plist missing UIApplicationSceneManifest',
+            );
           }
         }
       }
@@ -1568,7 +1703,11 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
         const extPlistPath = path.join(extDir, 'Info.plist');
         const extSwiftPath = path.join(extDir, ext.defaultStubFilename);
 
-        if (!fs.existsSync(extEntPath) || !fs.existsSync(extPlistPath) || !fs.existsSync(extSwiftPath)) {
+        if (
+          !fs.existsSync(extEntPath) ||
+          !fs.existsSync(extPlistPath) ||
+          !fs.existsSync(extSwiftPath)
+        ) {
           errors.push(
             `${variant} ios.dangerous did not write ${ext.targetName} entitlements, Info.plist, and ${ext.defaultStubFilename}`,
           );
@@ -1578,7 +1717,9 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
             errors.push(`${variant} iOS ${ext.targetName} entitlements missing matching App Group`);
           }
           if (!extEntitlements.includes(`<string>${expected.ios.keychainAccessGroup}</string>`)) {
-            errors.push(`${variant} iOS ${ext.targetName} entitlements missing matching Keychain access group`);
+            errors.push(
+              `${variant} iOS ${ext.targetName} entitlements missing matching Keychain access group`,
+            );
           }
           if (ext.extensionKey === 'notificationServiceExtension') {
             const hasFiltering = extEntitlements.includes(IOS_NOTIFICATION_FILTERING_ENTITLEMENT);
@@ -1595,26 +1736,38 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
 
           const extInfoPlist = fs.readFileSync(extPlistPath, 'utf8');
           if (!extInfoPlist.includes(`<string>${ext.bundleIdentifier}</string>`)) {
-            errors.push(`${variant} iOS ${ext.targetName} Info.plist missing matching bundle identifier`);
+            errors.push(
+              `${variant} iOS ${ext.targetName} Info.plist missing matching bundle identifier`,
+            );
           }
           if (!extInfoPlist.includes('<string>XPC!</string>')) {
-            errors.push(`${variant} iOS ${ext.targetName} Info.plist missing CFBundlePackageType XPC!`);
+            errors.push(
+              `${variant} iOS ${ext.targetName} Info.plist missing CFBundlePackageType XPC!`,
+            );
           }
           if (!extInfoPlist.includes('<string>$(MARKETING_VERSION)</string>')) {
             errors.push(`${variant} iOS ${ext.targetName} Info.plist missing $(MARKETING_VERSION)`);
           }
           if (!extInfoPlist.includes('<string>$(CURRENT_PROJECT_VERSION)</string>')) {
-            errors.push(`${variant} iOS ${ext.targetName} Info.plist missing $(CURRENT_PROJECT_VERSION)`);
+            errors.push(
+              `${variant} iOS ${ext.targetName} Info.plist missing $(CURRENT_PROJECT_VERSION)`,
+            );
           }
           if (!extInfoPlist.includes(`<string>${ext.extensionPointIdentifier}</string>`)) {
-            errors.push(`${variant} iOS ${ext.targetName} Info.plist missing ${ext.extensionPointIdentifier} extension point`);
+            errors.push(
+              `${variant} iOS ${ext.targetName} Info.plist missing ${ext.extensionPointIdentifier} extension point`,
+            );
           }
           if (!extInfoPlist.includes(`<string>${ext.principalClass}</string>`)) {
-            errors.push(`${variant} iOS ${ext.targetName} Info.plist missing ${ext.principalClass} principal class`);
+            errors.push(
+              `${variant} iOS ${ext.targetName} Info.plist missing ${ext.principalClass} principal class`,
+            );
           }
           if (ext.extensionKey === 'shareExtension') {
             if (!extInfoPlist.includes('<key>NSExtensionActivationRule</key>')) {
-              errors.push(`${variant} iOS ${ext.targetName} Info.plist missing NSExtensionActivationRule`);
+              errors.push(
+                `${variant} iOS ${ext.targetName} Info.plist missing NSExtensionActivationRule`,
+              );
             }
             if (extInfoPlist.includes('TRUEPREDICATE')) {
               errors.push(`${variant} iOS ${ext.targetName} Info.plist must not use TRUEPREDICATE`);
@@ -1623,7 +1776,9 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
               errors.push(`${variant} iOS ${ext.targetName} Info.plist missing OutpostOAuthScheme`);
             }
             if (!extInfoPlist.includes('<key>NSFaceIDUsageDescription</key>')) {
-              errors.push(`${variant} iOS ${ext.targetName} Info.plist missing NSFaceIDUsageDescription`);
+              errors.push(
+                `${variant} iOS ${ext.targetName} Info.plist missing NSFaceIDUsageDescription`,
+              );
             }
           }
           if (ext.extensionKey === 'fileProviderExtension') {
@@ -1655,7 +1810,10 @@ async function validateEvaluatedVariant(mobileRoot, manifest, variant, options =
       exp,
     );
     if (variant === 'development') {
-      if (!podfileResult || !podfileResult.contents.includes("target 'OutpostAuthRefreshHelper' do")) {
+      if (
+        !podfileResult ||
+        !podfileResult.contents.includes("target 'OutpostAuthRefreshHelper' do")
+      ) {
         errors.push('development ios.podfile mod must add target OutpostAuthRefreshHelper');
       }
     } else if (podfileResult?.contents?.includes("target 'OutpostAuthRefreshHelper' do")) {
@@ -1770,7 +1928,9 @@ function validateStandaloneDependencies(mobileRoot) {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
 
   if (pkg.dependencies?.['@outpost/api-client'] !== 'file:../packages/api-client') {
-    errors.push('mobile/package.json must link "@outpost/api-client" to "file:../packages/api-client"');
+    errors.push(
+      'mobile/package.json must link "@outpost/api-client" to "file:../packages/api-client"',
+    );
   }
   if (!pkg.scripts?.['test:integration']) {
     errors.push('mobile/package.json must register a "test:integration" script');
@@ -1787,10 +1947,14 @@ function validateStandaloneDependencies(mobileRoot) {
     try {
       const resolved = resolvePackageLocation(dep, mobileRoot);
       if (resolved.startsWith(webRoot)) {
-        errors.push(`Dependency "${dep}" resolved inside web/ (${resolved}); mobile/ must remain standalone`);
+        errors.push(
+          `Dependency "${dep}" resolved inside web/ (${resolved}); mobile/ must remain standalone`,
+        );
       }
     } catch (error) {
-      errors.push(`Unable to resolve "${dep}" from mobile/: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(
+        `Unable to resolve "${dep}" from mobile/: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
 
@@ -1806,7 +1970,9 @@ function validateStandaloneDependencies(mobileRoot) {
 
   const metroConfigSource = fs.readFileSync(path.join(mobileRoot, 'metro.config.js'), 'utf8');
   if (!metroConfigSource.includes("'@outpost/api-client'")) {
-    errors.push('mobile/metro.config.js must configure "@outpost/api-client" in resolver.extraNodeModules');
+    errors.push(
+      'mobile/metro.config.js must configure "@outpost/api-client" in resolver.extraNodeModules',
+    );
   }
 
   return errors;
@@ -1926,7 +2092,10 @@ async function validateConfigMatrix(mobileRoot, manifest) {
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (message.includes(OUTPOST_MOBILE_DOGFOOD_OTA_ENV) && message.includes('APP_VARIANT=production')) {
+    if (
+      message.includes(OUTPOST_MOBILE_DOGFOOD_OTA_ENV) &&
+      message.includes('APP_VARIANT=production')
+    ) {
       rejectedForbidden = true;
     } else {
       errors.push(

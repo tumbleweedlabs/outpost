@@ -61,9 +61,7 @@ export function UnreadableCredentialsScreen({
               },
             ]}
           >
-            <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>
-              Sign in again
-            </Text>
+            <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>Sign in again</Text>
           </Pressable>
         </View>
       </View>

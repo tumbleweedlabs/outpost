@@ -2,20 +2,9 @@ import { newIdempotencyKey, type OutpostApiClient } from '@outpost/api-client';
 import { QueryClientContext } from '@tanstack/react-query';
 import { Link2, Mail, SlidersHorizontal, Users, X } from 'lucide-react-native';
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
-import {
-  supportsCalendarLocationSuggestions,
-  type CapabilitySource,
-} from '@/auth/capabilities';
+import { supportsCalendarLocationSuggestions, type CapabilitySource } from '@/auth/capabilities';
 import {
   CalendarDatePickerModal,
   CalendarTimePickerModal,
@@ -50,10 +39,7 @@ import {
 } from '@/calendar-primitives';
 import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
 import { useResponsiveLayout } from '@/layout';
-import {
-  enqueueCalendarEventCreate,
-  type PendingChangesEngine,
-} from '@/queue';
+import { enqueueCalendarEventCreate, type PendingChangesEngine } from '@/queue';
 import type { DurableWave2StagingStore } from '@/storage';
 import {
   HairlineDivider,
@@ -62,11 +48,7 @@ import {
   confirmDiscardChanges,
   useSwipeDismissSheet,
 } from '@/surfaces';
-import {
-  chromeMetrics as designChromeMetrics,
-  type SurfaceMetrics,
-  useTheme,
-} from '@/theme';
+import { chromeMetrics as designChromeMetrics, type SurfaceMetrics, useTheme } from '@/theme';
 
 import {
   CALENDAR_QUERY_KEYS,
@@ -273,9 +255,7 @@ export function buildInitialQuickDraft(
     : hasExplicitEndTime || options.initialAllDay
       ? date
       : computedEnd.endDate;
-  const endTime = hasExplicitEndTime
-    ? options.initialEndTime!.trim()
-    : computedEnd.endTime;
+  const endTime = hasExplicitEndTime ? options.initialEndTime!.trim() : computedEnd.endTime;
   return {
     summary: options.initialSummary ?? '',
     calendarId: resolveDefaultWritableCalendarId(options.calendars, options.defaultCalendarId),
@@ -295,10 +275,7 @@ export function buildInitialQuickDraft(
   };
 }
 
-function quickDraftsEqual(
-  a: CalendarEventEditorDraft,
-  b: CalendarEventEditorDraft,
-): boolean {
+function quickDraftsEqual(a: CalendarEventEditorDraft, b: CalendarEventEditorDraft): boolean {
   return (
     a.summary === b.summary &&
     a.calendarId === b.calendarId &&
@@ -376,9 +353,7 @@ export function CalendarQuickCreateSheet({
   const capabilities =
     explicitCapabilities !== undefined ? explicitCapabilities : sessionCapabilities;
   const queueEngine =
-    explicitQueueEngine !== undefined
-      ? explicitQueueEngine
-      : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
   const wave2StagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
@@ -525,12 +500,7 @@ export function CalendarQuickCreateSheet({
         const prevStartWall = combineWallDateTime(prev.startDate, prev.startTime);
         const prevEndWall = combineWallDateTime(prev.endDate, prev.endTime);
         const nextStartWall = combineWallDateTime(prev.startDate, nextStartTime);
-        const shiftedEnd = shiftEndForStartChange(
-          prevStartWall,
-          prevEndWall,
-          nextStartWall,
-          false,
-        );
+        const shiftedEnd = shiftEndForStartChange(prevStartWall, prevEndWall, nextStartWall, false);
         const shiftedParts = splitWallDateTime(shiftedEnd);
         return {
           ...prev,
@@ -607,10 +577,7 @@ export function CalendarQuickCreateSheet({
         ? draft.linkedEmail.messageId
         : undefined;
 
-    if (
-      !idempotencyKeyRef.current ||
-      idempotencyKeyRef.current.fingerprint !== draftFingerprint
-    ) {
+    if (!idempotencyKeyRef.current || idempotencyKeyRef.current.fingerprint !== draftFingerprint) {
       idempotencyKeyRef.current = {
         fingerprint: draftFingerprint,
         key: newIdempotencyKey(),
@@ -687,9 +654,7 @@ export function CalendarQuickCreateSheet({
       onClose();
     } catch (err) {
       setErrorMessage(
-        err instanceof Error && err.message.trim()
-          ? err.message.trim()
-          : 'Could not save event.',
+        err instanceof Error && err.message.trim() ? err.message.trim() : 'Could not save event.',
       );
     } finally {
       setBusy(false);
@@ -1047,10 +1012,7 @@ function QuickCreateSheetContent({
               <Text style={[typography.micro, { color: colors.textMuted }]}>
                 {effectiveAttendees.length === 1 ? 'Guest' : `${effectiveAttendees.length} guests`}
               </Text>
-              <Text
-                numberOfLines={1}
-                style={[typography.caption, { color: colors.textPrimary }]}
-              >
+              <Text numberOfLines={1} style={[typography.caption, { color: colors.textPrimary }]}>
                 {effectiveAttendees.join(', ')}
               </Text>
             </View>
@@ -1104,10 +1066,7 @@ function QuickCreateSheetContent({
             <Link2 size={14} color={colors.textSecondary} strokeWidth={1.9} />
             <View style={styles.linkedEmailTextCol}>
               <Text style={[typography.micro, { color: colors.textMuted }]}>Link</Text>
-              <Text
-                numberOfLines={1}
-                style={[typography.caption, { color: colors.textPrimary }]}
-              >
+              <Text numberOfLines={1} style={[typography.caption, { color: colors.textPrimary }]}>
                 {draft.url.trim()}
               </Text>
             </View>
@@ -1140,11 +1099,10 @@ function QuickCreateSheetContent({
               <Text style={[typography.micro, { color: colors.textMuted }]}>
                 Linked email (private)
               </Text>
-              <Text
-                numberOfLines={1}
-                style={[typography.caption, { color: colors.textPrimary }]}
-              >
-                {draft.linkedEmail.subject || draft.linkedEmail.sender || draft.linkedEmail.messageId}
+              <Text numberOfLines={1} style={[typography.caption, { color: colors.textPrimary }]}>
+                {draft.linkedEmail.subject ||
+                  draft.linkedEmail.sender ||
+                  draft.linkedEmail.messageId}
               </Text>
             </View>
             <Pressable
@@ -1196,9 +1154,7 @@ function QuickCreateSheetContent({
           ]}
         >
           <SlidersHorizontal size={14} color={colors.textSecondary} strokeWidth={1.9} />
-          <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-            More options
-          </Text>
+          <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>More options</Text>
         </Pressable>
 
         <Pressable
@@ -1225,9 +1181,7 @@ function QuickCreateSheetContent({
         title="Event date"
         value={draft.startDate}
         weekStart={dateTimePrefs.weekStart}
-        onSelect={(date) =>
-          updateDraft((prev) => ({ ...prev, startDate: date, endDate: date }))
-        }
+        onSelect={(date) => updateDraft((prev) => ({ ...prev, startDate: date, endDate: date }))}
         onClose={() => setPicker(null)}
       />
       <CalendarTimePickerModal

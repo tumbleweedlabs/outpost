@@ -1,22 +1,8 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import { normalizeTag } from '@outpost/tasks-quick-add';
 import { QueryClientContext } from '@tanstack/react-query';
-import {
-  Check,
-  CircleAlert,
-  Hash,
-  Plus,
-  Search,
-  WifiOff,
-  X,
-} from 'lucide-react-native';
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-} from 'react';
+import { Check, CircleAlert, Hash, Plus, Search, WifiOff, X } from 'lucide-react-native';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -26,10 +12,7 @@ import {
   View,
   type ViewStyle,
 } from 'react-native';
-import {
-  useSafeAreaInsets,
-  type EdgeInsets,
-} from 'react-native-safe-area-context';
+import { useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
 
 import { useOptionalCoreRuntime } from '@/core';
 import { useResponsiveLayout } from '@/layout';
@@ -40,11 +23,7 @@ import {
   SwipeDismissSheetFlatList,
   useKeyboardHeight,
 } from '@/surfaces';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-  type PaletteColors,
-} from '@/theme';
+import { chromeMetrics as designChromeMetrics, useTheme, type PaletteColors } from '@/theme';
 
 import {
   buildTagPickerOptions,
@@ -136,10 +115,7 @@ export function computePopoverPosition(
   }
 
   const maxHeight = Math.max(160, Math.min(preferredMaxHeight, spaceAbove));
-  const top = Math.max(
-    minTop,
-    Math.round(anchorRect.y - POPOVER_ANCHOR_GAP - maxHeight),
-  );
+  const top = Math.max(minTop, Math.round(anchorRect.y - POPOVER_ANCHOR_GAP - maxHeight));
   return { top, left, width, maxHeight, placement: 'above' };
 }
 
@@ -224,14 +200,8 @@ function TagPickerView({
   const [submitInvalid, setSubmitInvalid] = useState(false);
   const keyboardHeight = useKeyboardHeight();
 
-  const normalizedSelected = useMemo(
-    () => normalizeTagList(selectedTags),
-    [selectedTags],
-  );
-  const selectedSet = useMemo(
-    () => new Set(normalizedSelected),
-    [normalizedSelected],
-  );
+  const normalizedSelected = useMemo(() => normalizeTagList(selectedTags), [selectedTags]);
+  const selectedSet = useMemo(() => new Set(normalizedSelected), [normalizedSelected]);
 
   const { options, normalizedQuery, invalidQuery } = useMemo(
     () =>
@@ -334,11 +304,7 @@ function TagPickerView({
             <Plus size={16} color={colors.accentText} strokeWidth={2.2} />
             <Text
               numberOfLines={1}
-              style={[
-                typography.bodySemibold,
-                styles.optionLabel,
-                { color: colors.accentText },
-              ]}
+              style={[typography.bodySemibold, styles.optionLabel, { color: colors.accentText }]}
             >
               {`Create #${item.tag}`}
             </Text>
@@ -558,9 +524,7 @@ function TagPickerView({
           ]}
         >
           <CircleAlert size={14} color={colors.statusErr} strokeWidth={2} />
-          <Text
-            style={[typography.caption, styles.bannerText, { color: colors.textSecondary }]}
-          >
+          <Text style={[typography.caption, styles.bannerText, { color: colors.textSecondary }]}>
             Could not load tag suggestions.
           </Text>
           <Pressable
@@ -580,9 +544,7 @@ function TagPickerView({
       {suggestionsState.isLoading && options.length === 0 ? (
         <View testID={`${testID}-loading`} style={styles.stateBox}>
           <ActivityIndicator size="small" color={colors.accent} />
-          <Text style={[typography.body, { color: colors.textMuted }]}>
-            Loading tags…
-          </Text>
+          <Text style={[typography.body, { color: colors.textMuted }]}>Loading tags…</Text>
         </View>
       ) : options.length === 0 ? (
         <View testID={`${testID}-empty`} style={styles.stateBox}>
@@ -635,11 +597,7 @@ function TagPickerView({
       supportedOrientations={MODAL_SUPPORTED_ORIENTATIONS}
       onRequestClose={handleClose}
     >
-      <View
-        testID={testID}
-        accessibilityViewIsModal
-        style={styles.tabletBackdropWrap}
-      >
+      <View testID={testID} accessibilityViewIsModal style={styles.tabletBackdropWrap}>
         <Pressable
           testID={`${testID}-backdrop`}
           accessibilityRole="button"
@@ -728,9 +686,7 @@ function TagPickerStandalone(props: TagPickerProps) {
   const requestKey = `${normalizedPrefix}|${resolvedLimit}|${reloadToken}`;
 
   const useNetwork =
-    !props.isOffline &&
-    props.suggestions === undefined &&
-    resolvedApiClient !== null;
+    !props.isOffline && props.suggestions === undefined && resolvedApiClient !== null;
 
   useEffect(() => {
     if (!useNetwork || !resolvedApiClient) {

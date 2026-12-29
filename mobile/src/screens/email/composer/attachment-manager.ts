@@ -299,7 +299,8 @@ export async function hydrateDraftInlineImages(input: {
           signal: input.signal,
         });
         if (!res.ok) return;
-        const rawMime = (res.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+        const rawMime =
+          (res.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
         const mime = ALLOWED_HYDRATE_MIMES.has(rawMime) ? rawMime : 'image/jpeg';
         const buffer = await res.arrayBuffer();
         const bytes = new Uint8Array(buffer);

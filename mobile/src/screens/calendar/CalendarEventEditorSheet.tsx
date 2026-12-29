@@ -1,31 +1,11 @@
 import { newIdempotencyKey, type OutpostApiClient } from '@outpost/api-client';
 import { QueryClientContext, useQuery } from '@tanstack/react-query';
-import {
-  Bell,
-  ChevronDown,
-  Mail,
-  Plus,
-  Search,
-  Trash2,
-  Users,
-  X,
-} from 'lucide-react-native';
+import { Bell, ChevronDown, Mail, Plus, Search, Trash2, Users, X } from 'lucide-react-native';
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import {
-  supportsCalendarLocationSuggestions,
-  type CapabilitySource,
-} from '@/auth/capabilities';
+import { supportsCalendarLocationSuggestions, type CapabilitySource } from '@/auth/capabilities';
 import {
   ALARM_UNITS,
   ALARM_UNIT_MAX,
@@ -78,11 +58,7 @@ import {
   type CalendarEventPatchFieldsPayload,
   type PendingChangesEngine,
 } from '@/queue';
-import {
-  searchContactsOffline,
-  type CacheStore,
-  type DurableWave2StagingStore,
-} from '@/storage';
+import { searchContactsOffline, type CacheStore, type DurableWave2StagingStore } from '@/storage';
 import {
   ActionSheet,
   HairlineDivider,
@@ -93,11 +69,7 @@ import {
   confirmDiscardChanges,
   useSwipeDismissSheet,
 } from '@/surfaces';
-import {
-  chromeMetrics as designChromeMetrics,
-  type SurfaceMetrics,
-  useTheme,
-} from '@/theme';
+import { chromeMetrics as designChromeMetrics, type SurfaceMetrics, useTheme } from '@/theme';
 
 import {
   attendeeKey,
@@ -338,7 +310,9 @@ function buildInitialEditorState(options: {
       endDate: timing.endDate,
       endTime: timing.endTime,
       timezone: timing.timezone,
-      recurrence: doc.recurrence ? (parseApiRecurrenceRule(doc.recurrence) ?? undefined) : undefined,
+      recurrence: doc.recurrence
+        ? (parseApiRecurrenceRule(doc.recurrence) ?? undefined)
+        : undefined,
       location: doc.location ?? '',
       conferenceUrl: doc.conference_url ?? '',
       url: doc.url ?? '',
@@ -554,10 +528,7 @@ export interface CalendarEventEditorSheetProps {
   readonly testID?: string;
 }
 
-function editorFormsEqual(
-  a: CalendarEditorFormState,
-  b: CalendarEditorFormState,
-): boolean {
+function editorFormsEqual(a: CalendarEditorFormState, b: CalendarEditorFormState): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
@@ -623,16 +594,13 @@ export function CalendarEventEditorSheet({
   const capabilities =
     explicitCapabilities !== undefined ? explicitCapabilities : sessionCapabilities;
   const cacheStore =
-    explicitCacheStore !== undefined
-      ? explicitCacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
   const sessionInstanceUrl =
     coreRuntime?.authSession.state.status === 'signed_in' ||
     coreRuntime?.authSession.state.status === 'app_too_old'
       ? coreRuntime.authSession.state.instanceUrl
       : null;
-  const instanceUrl =
-    explicitInstanceUrl !== undefined ? explicitInstanceUrl : sessionInstanceUrl;
+  const instanceUrl = explicitInstanceUrl !== undefined ? explicitInstanceUrl : sessionInstanceUrl;
   const sessionAccountKey =
     coreRuntime?.authSession.state.status === 'signed_in'
       ? `${coreRuntime.authSession.state.instanceUrl}|${coreRuntime.authSession.state.userId ?? ''}`
@@ -641,9 +609,7 @@ export function CalendarEventEditorSheet({
         : null;
   const recentAttendeeScope = sessionAccountKey ?? instanceUrl ?? null;
   const queueEngine =
-    explicitQueueEngine !== undefined
-      ? explicitQueueEngine
-      : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
   const wave2StagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
@@ -688,16 +654,19 @@ export function CalendarEventEditorSheet({
   const locationInputRef = useRef<LocationAutocompleteHandle | null>(null);
   const detailsSectionYRef = useRef(0);
   const locationFieldInSectionYRef = useRef(0);
-  const [rememberedTimedWindow, setRememberedTimedWindow] =
-    useState<RememberedTimedWindow | null>(null);
+  const [rememberedTimedWindow, setRememberedTimedWindow] = useState<RememberedTimedWindow | null>(
+    null,
+  );
   const [attendeeInput, setAttendeeInput] = useState('');
-  const [attendeePhotoByKey, setAttendeePhotoByKey] = useState<Readonly<Record<string, string>>>({});
+  const [attendeePhotoByKey, setAttendeePhotoByKey] = useState<Readonly<Record<string, string>>>(
+    {},
+  );
   const [editScope, setEditScope] = useState<CalendarEventEditScope>(() =>
     eventDocument?.recurring && recurrenceId ? 'occurrence' : 'series',
   );
-  const [picker, setPicker] = useState<
-    null | 'startDate' | 'endDate' | 'startTime' | 'endTime'
-  >(null);
+  const [picker, setPicker] = useState<null | 'startDate' | 'endDate' | 'startTime' | 'endTime'>(
+    null,
+  );
   const [unitPickerReminderKey, setUnitPickerReminderKey] = useState<number | null>(null);
   const [attemptedSave, setAttemptedSave] = useState(false);
   const [guestConfirmOpen, setGuestConfirmOpen] = useState(false);
@@ -835,20 +804,18 @@ export function CalendarEventEditorSheet({
   const hiddenSelfAttendees = useMemo(
     () =>
       mode === 'edit' && eventDocument
-        ? splitEditableAttendees(eventDocument.attendees, eventDocument.attendee_statuses).hiddenSelf
+        ? splitEditableAttendees(eventDocument.attendees, eventDocument.attendee_statuses)
+            .hiddenSelf
         : [],
     [eventDocument, mode],
   );
   const knownSelfKeys = useMemo(
-    () =>
-      selfEmailSet(eventDocument?.attendee_statuses, [
-        ...hiddenSelfAttendees,
-        ...ownEmails,
-      ]),
+    () => selfEmailSet(eventDocument?.attendee_statuses, [...hiddenSelfAttendees, ...ownEmails]),
     [eventDocument?.attendee_statuses, hiddenSelfAttendees, ownEmails],
   );
   const snapshotIsReceived = useMemo(
-    () => (mode === 'edit' && eventDocument ? isReceivedInvitation(eventDocument, ownEmails) : false),
+    () =>
+      mode === 'edit' && eventDocument ? isReceivedInvitation(eventDocument, ownEmails) : false,
     [eventDocument, mode, ownEmails],
   );
   // S1: Match web (`event-dialog.tsx`): on a local calendar, only the organizer emails
@@ -902,9 +869,15 @@ export function CalendarEventEditorSheet({
           hiddenSelfAttendees,
         }),
       ).some((k) =>
-        ['summary', 'start', 'end', 'timezone', 'location', 'conference_url', 'description'].includes(
-          k,
-        ),
+        [
+          'summary',
+          'start',
+          'end',
+          'timezone',
+          'location',
+          'conference_url',
+          'description',
+        ].includes(k),
       );
     return buildGuestInvitationPlan(beforeExternalGuests, afterExternalGuests, detailsChanged);
   }, [afterExternalGuests, beforeExternalGuests, eventDocument, form, hiddenSelfAttendees, mode]);
@@ -940,7 +913,8 @@ export function CalendarEventEditorSheet({
           ...prev,
           allDay: true,
           startDate: toggled.start.slice(0, 10),
-          endDate: allDayExclusiveEndToInclusive(toggled.end.slice(0, 10)) || toggled.start.slice(0, 10),
+          endDate:
+            allDayExclusiveEndToInclusive(toggled.end.slice(0, 10)) || toggled.start.slice(0, 10),
         }));
       } else {
         const sp = splitWallDateTime(toggled.start);
@@ -964,12 +938,7 @@ export function CalendarEventEditorSheet({
         const prevStartWall = combineWallDateTime(prev.startDate, prev.startTime);
         const prevEndWall = combineWallDateTime(prev.endDate, prev.endTime);
         const nextStartWall = combineWallDateTime(prev.startDate, nextStartTime);
-        const shiftedEnd = shiftEndForStartChange(
-          prevStartWall,
-          prevEndWall,
-          nextStartWall,
-          false,
-        );
+        const shiftedEnd = shiftEndForStartChange(prevStartWall, prevEndWall, nextStartWall, false);
         const ep = splitWallDateTime(shiftedEnd);
         return {
           ...prev,
@@ -985,9 +954,7 @@ export function CalendarEventEditorSheet({
   const handleAddAttendee = useCallback(() => {
     const trimmed = attendeeInput.trim();
     if (!trimmed) return;
-    if (
-      hiddenSelfAttendees.some((email) => selfAttendeeKey(email) === selfAttendeeKey(trimmed))
-    ) {
+    if (hiddenSelfAttendees.some((email) => selfAttendeeKey(email) === selfAttendeeKey(trimmed))) {
       setErrorMessage(null);
       setAttendeeInput('');
       return;
@@ -1147,8 +1114,7 @@ export function CalendarEventEditorSheet({
     return (attendeeSuggestionsQuery.data ?? EMPTY_ATTENDEE_SUGGESTIONS)
       .filter(
         (item) =>
-          !existing.has(attendeeKey(item.email)) &&
-          !hiddenKeys.has(selfAttendeeKey(item.email)),
+          !existing.has(attendeeKey(item.email)) && !hiddenKeys.has(selfAttendeeKey(item.email)),
       )
       .slice(0, 6);
   }, [attendeeSuggestionsQuery.data, form.attendees, hiddenSelfAttendees, trimmedAttendeeQuery]);
@@ -1267,9 +1233,7 @@ export function CalendarEventEditorSheet({
                 end,
                 ...(!form.allDay ? { timezone: form.timezone } : {}),
                 ...(form.location.trim() ? { location: form.location.trim() } : {}),
-                ...(form.conferenceUrl.trim()
-                  ? { conference_url: form.conferenceUrl.trim() }
-                  : {}),
+                ...(form.conferenceUrl.trim() ? { conference_url: form.conferenceUrl.trim() } : {}),
                 ...(form.url.trim() ? { url: form.url.trim() } : {}),
                 ...(form.description ? { description: form.description } : {}),
                 ...(createLinkedEmailId ? { linked_email_id: createLinkedEmailId } : {}),
@@ -1311,8 +1275,7 @@ export function CalendarEventEditorSheet({
             patch: delta,
             isRecurring: false,
             isSyncedCalendar,
-            hasExternalAttendees:
-              afterExternalGuests.length > 0 || beforeExternalGuests.length > 0,
+            hasExternalAttendees: afterExternalGuests.length > 0 || beforeExternalGuests.length > 0,
             notifyAttendees: options.notifyAttendees,
             sendInvitationsFrom: options.notifyAttendees ? options.sendFrom : undefined,
             sendInvitationsTo:
@@ -1419,9 +1382,7 @@ export function CalendarEventEditorSheet({
         onClose();
       } catch (err) {
         setErrorMessage(
-          err instanceof Error && err.message.trim()
-            ? err.message.trim()
-            : 'Could not save event.',
+          err instanceof Error && err.message.trim() ? err.message.trim() : 'Could not save event.',
         );
       } finally {
         setBusy(false);
@@ -1487,1045 +1448,1039 @@ export function CalendarEventEditorSheet({
       onClose={onClose}
       handlePressSave={handlePressSave}
     >
-          <SwipeDismissSheetScrollView
-            ref={scrollViewRef}
-            testID="calendar-editor-scroll"
-            gestureTestID="calendar-editor-scroll-native"
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={[
-              styles.body,
-              {
-                paddingHorizontal: metrics.contentPaddingHorizontal,
-                paddingVertical: spacing.md,
-                gap: spacing.sm,
-              },
-            ]}
+      <SwipeDismissSheetScrollView
+        ref={scrollViewRef}
+        testID="calendar-editor-scroll"
+        gestureTestID="calendar-editor-scroll-native"
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={[
+          styles.body,
+          {
+            paddingHorizontal: metrics.contentPaddingHorizontal,
+            paddingVertical: spacing.md,
+            gap: spacing.sm,
+          },
+        ]}
+      >
+        {/* Error alert */}
+        {errorMessage ? (
+          <Text
+            testID="calendar-editor-error"
+            accessibilityRole="alert"
+            style={[typography.caption, { color: colors.statusErr }]}
           >
-            {/* Error alert */}
-            {errorMessage ? (
-              <Text
-                testID="calendar-editor-error"
-                accessibilityRole="alert"
-                style={[typography.caption, { color: colors.statusErr }]}
-              >
-                {errorMessage}
+            {errorMessage}
+          </Text>
+        ) : null}
+
+        {/* Title & Calendar */}
+        <View
+          testID="calendar-editor-primary-section"
+          style={[
+            styles.section,
+            {
+              backgroundColor: sectionBg,
+              borderRadius: sectionRadius,
+              borderColor: colors.borderHairline,
+              borderWidth: 0,
+              padding: spacing.xs,
+            },
+            sectionShadow,
+          ]}
+        >
+          <View style={styles.field}>
+            <Text style={[typography.caption, { color: colors.textSecondary }]}>Title</Text>
+            <TextInput
+              testID="calendar-editor-title"
+              value={form.summary}
+              onChangeText={(summary) => {
+                setErrorMessage(null);
+                updateForm((prev) => ({ ...prev, summary }));
+              }}
+              placeholder="Event title"
+              placeholderTextColor={colors.textMuted}
+              maxLength={255}
+              style={[
+                typography.bodyMedium,
+                styles.input,
+                {
+                  color: colors.textPrimary,
+                  backgroundColor: colors.bgCanvas,
+                  borderColor: colors.borderStrong,
+                  borderRadius: radii.sm,
+                },
+              ]}
+            />
+            <LocationFromTitleChip
+              testID="calendar-editor-location-chip"
+              suggestedLocation={titleLocation.suggestedLocation}
+              onAccept={handleAcceptTitleLocation}
+              onDismiss={titleLocation.dismiss}
+            />
+          </View>
+
+          <WritableCalendarPicker
+            testID="calendar-editor-calendar"
+            scope="all"
+            autoSelectDefault={false}
+            value={selectedCalendar?.id ?? ''}
+            calendars={calendars}
+            onChange={(calendarId) => updateForm((prev) => ({ ...prev, calendarId }))}
+          />
+        </View>
+
+        <HairlineDivider />
+
+        {/* Schedule, All-day, TimeZonePicker, RecurrenceEditor */}
+        <View
+          testID="calendar-editor-schedule-section"
+          style={[
+            styles.section,
+            {
+              backgroundColor: sectionBg,
+              borderRadius: sectionRadius,
+              borderColor: colors.borderHairline,
+              borderWidth: 0,
+              padding: spacing.xs,
+            },
+            sectionShadow,
+          ]}
+        >
+          <View style={styles.switchRow}>
+            <Text style={[typography.body, { color: colors.textPrimary }]}>All day</Text>
+            <Switch
+              testID="calendar-editor-all-day"
+              value={form.allDay}
+              onValueChange={handleToggleAllDay}
+            />
+          </View>
+
+          <View style={styles.row}>
+            <Pressable
+              testID="calendar-editor-start-date"
+              onPress={() => setPicker('startDate')}
+              style={[
+                styles.pickerBtn,
+                {
+                  backgroundColor: colors.bgCanvas,
+                  borderColor: colors.borderStrong,
+                  borderRadius: radii.sm,
+                },
+              ]}
+            >
+              <Text style={[typography.caption, { color: colors.textMuted }]}>Starts</Text>
+              <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
+                {formatWallDate(form.startDate, dateTimePrefs, 'medium') || form.startDate}
               </Text>
-            ) : null}
-
-            {/* Title & Calendar */}
-            <View
-              testID="calendar-editor-primary-section"
-              style={[
-                styles.section,
-                {
-                  backgroundColor: sectionBg,
-                  borderRadius: sectionRadius,
-                  borderColor: colors.borderHairline,
-                  borderWidth: 0,
-                  padding: spacing.xs,
-                },
-                sectionShadow,
-              ]}
-            >
-              <View style={styles.field}>
-                <Text style={[typography.caption, { color: colors.textSecondary }]}>Title</Text>
-                <TextInput
-                  testID="calendar-editor-title"
-                  value={form.summary}
-                  onChangeText={(summary) => {
-                    setErrorMessage(null);
-                    updateForm((prev) => ({ ...prev, summary }));
-                  }}
-                  placeholder="Event title"
-                  placeholderTextColor={colors.textMuted}
-                  maxLength={255}
-                  style={[
-                    typography.bodyMedium,
-                    styles.input,
-                    {
-                      color: colors.textPrimary,
-                      backgroundColor: colors.bgCanvas,
-                      borderColor: colors.borderStrong,
-                      borderRadius: radii.sm,
-                    },
-                  ]}
-                />
-                <LocationFromTitleChip
-                  testID="calendar-editor-location-chip"
-                  suggestedLocation={titleLocation.suggestedLocation}
-                  onAccept={handleAcceptTitleLocation}
-                  onDismiss={titleLocation.dismiss}
-                />
-              </View>
-
-              <WritableCalendarPicker
-                testID="calendar-editor-calendar"
-                scope="all"
-                autoSelectDefault={false}
-                value={selectedCalendar?.id ?? ''}
-                calendars={calendars}
-                onChange={(calendarId) => updateForm((prev) => ({ ...prev, calendarId }))}
-              />
-            </View>
-
-            <HairlineDivider />
-
-            {/* Schedule, All-day, TimeZonePicker, RecurrenceEditor */}
-            <View
-              testID="calendar-editor-schedule-section"
-              style={[
-                styles.section,
-                {
-                  backgroundColor: sectionBg,
-                  borderRadius: sectionRadius,
-                  borderColor: colors.borderHairline,
-                  borderWidth: 0,
-                  padding: spacing.xs,
-                },
-                sectionShadow,
-              ]}
-            >
-              <View style={styles.switchRow}>
-                <Text style={[typography.body, { color: colors.textPrimary }]}>All day</Text>
-                <Switch
-                  testID="calendar-editor-all-day"
-                  value={form.allDay}
-                  onValueChange={handleToggleAllDay}
-                />
-              </View>
-
-              <View style={styles.row}>
-                <Pressable
-                  testID="calendar-editor-start-date"
-                  onPress={() => setPicker('startDate')}
-                  style={[
-                    styles.pickerBtn,
-                    {
-                      backgroundColor: colors.bgCanvas,
-                      borderColor: colors.borderStrong,
-                      borderRadius: radii.sm,
-                    },
-                  ]}
-                >
-                  <Text style={[typography.caption, { color: colors.textMuted }]}>Starts</Text>
-                  <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-                    {formatWallDate(form.startDate, dateTimePrefs, 'medium') || form.startDate}
-                  </Text>
-                </Pressable>
-                {!form.allDay ? (
-                  <Pressable
-                    testID="calendar-editor-start-time"
-                    onPress={() => setPicker('startTime')}
-                    style={[
-                      styles.pickerBtn,
-                      {
-                        backgroundColor: colors.bgCanvas,
-                        borderColor: colors.borderStrong,
-                        borderRadius: radii.sm,
-                      },
-                    ]}
-                  >
-                    <Text style={[typography.caption, { color: colors.textMuted }]}>Time</Text>
-                    <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-                      {formatWallTime(
-                        combineWallDateTime(form.startDate, form.startTime),
-                        dateTimePrefs,
-                      )}
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
-
-              <View style={styles.row}>
-                <Pressable
-                  testID="calendar-editor-end-date"
-                  onPress={() => setPicker('endDate')}
-                  style={[
-                    styles.pickerBtn,
-                    {
-                      backgroundColor: colors.bgCanvas,
-                      borderColor: colors.borderStrong,
-                      borderRadius: radii.sm,
-                    },
-                  ]}
-                >
-                  <Text style={[typography.caption, { color: colors.textMuted }]}>Ends</Text>
-                  <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-                    {formatWallDate(form.endDate, dateTimePrefs, 'medium') || form.endDate}
-                  </Text>
-                </Pressable>
-                {!form.allDay ? (
-                  <Pressable
-                    testID="calendar-editor-end-time"
-                    onPress={() => setPicker('endTime')}
-                    style={[
-                      styles.pickerBtn,
-                      {
-                        backgroundColor: colors.bgCanvas,
-                        borderColor: colors.borderStrong,
-                        borderRadius: radii.sm,
-                      },
-                    ]}
-                  >
-                    <Text style={[typography.caption, { color: colors.textMuted }]}>Time</Text>
-                    <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-                      {formatWallTime(
-                        combineWallDateTime(form.endDate, form.endTime),
-                        dateTimePrefs,
-                      )}
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
-
-              {!form.allDay ? (
-                <TimeZonePicker
-                  testID="calendar-editor-timezone"
-                  value={form.timezone}
-                  onChange={(timezone) => updateForm((prev) => ({ ...prev, timezone }))}
-                  deviceTimezone={fallbackZone}
-                />
-              ) : null}
-
-              <RecurrenceEditor
-                testID="calendar-editor-recurrence"
-                value={form.recurrence}
-                start={form.startDate}
-                onChange={(recurrence) => updateForm((prev) => ({ ...prev, recurrence }))}
-                weekStart={dateTimePrefs.weekStart}
-                dateFormat={dateTimePrefs.dateFormat}
-                collapsible
-                defaultExpanded={false}
-                disabled={isOffline || (isEditingRecurring && editScope !== 'series')}
-              />
-              {isOffline ? (
-                <Text style={[typography.micro, { color: colors.textMuted }]}>
-                  Recurring schedules require a connection.
-                </Text>
-              ) : isEditingRecurring && editScope !== 'series' ? (
-                <Text style={[typography.micro, { color: colors.textMuted }]}>
-                  Repeat schedule can only be changed for All events.
-                </Text>
-              ) : null}
-
-              {isEditingRecurring && !isOffline && recurrenceId ? (
-                <View style={styles.field}>
-                  <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                    Apply changes to
-                  </Text>
-                  <View style={styles.scopeRow}>
-                    {(
-                      [
-                        { id: 'occurrence', label: 'This event' },
-                        { id: 'following', label: 'This & following' },
-                        { id: 'series', label: 'All events' },
-                      ] as const
-                    ).map((opt) => {
-                      const active = editScope === opt.id;
-                      return (
-                        <Pressable
-                          key={opt.id}
-                          testID={`calendar-editor-scope-${opt.id}`}
-                          onPress={() => setEditScope(opt.id)}
-                          style={[
-                            styles.scopeChip,
-                            {
-                              borderColor: active ? colors.accent : colors.borderStrong,
-                              backgroundColor: active ? colors.selectionBg : colors.bgCanvas,
-                              borderRadius: radii.sm,
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              typography.caption,
-                              { color: active ? colors.accentText : colors.textPrimary },
-                            ]}
-                          >
-                            {opt.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
-              ) : null}
-            </View>
-
-            <HairlineDivider />
-
-            {/* Guests / Attendees */}
-            <View
-              testID="calendar-editor-guests-section"
-              style={[
-                styles.section,
-                {
-                  backgroundColor: sectionBg,
-                  borderRadius: sectionRadius,
-                  borderColor: colors.borderHairline,
-                  borderWidth: 0,
-                  padding: spacing.xs,
-                },
-                sectionShadow,
-              ]}
-            >
-              <View style={styles.sectionLabelRow}>
-                <Users size={15} color={colors.textSecondary} strokeWidth={1.9} />
-                <Text style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}>
-                  Guests
-                </Text>
-              </View>
-              <View
-                style={[
-                  styles.searchBox,
-                  {
-                    backgroundColor: colors.bgCanvas,
-                    borderColor: colors.borderStrong,
-                    borderRadius: radii.sm,
-                  },
-                ]}
-              >
-                <Search size={15} color={colors.textMuted} />
-                <SingleLineSearchInput
-                  testID="calendar-editor-attendee-input"
-                  value={attendeeInput}
-                  onChangeText={(text) => {
-                    setErrorMessage(null);
-                    setAttendeeInput(text);
-                  }}
-                  onSubmitEditing={handleAddAttendee}
-                  placeholder="Search contacts or enter email"
-                  placeholderTextColor={colors.textMuted}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  keyboardType="email-address"
-                  returnKeyType="done"
-                  accessibilityLabel="Add guest email"
-                  style={[typography.body, { color: colors.textPrimary }]}
-                />
-                {attendeeInput.length > 0 ? (
-                  <Pressable
-                    testID="calendar-editor-attendee-input-clear"
-                    accessibilityRole="button"
-                    accessibilityLabel="Clear guest search"
-                    onPress={() => setAttendeeInput('')}
-                    hitSlop={10}
-                    style={styles.searchClearBtn}
-                  >
-                    <X size={15} color={colors.textMuted} />
-                  </Pressable>
-                ) : null}
-              </View>
-
-              {visibleAttendeeSuggestions.length > 0 ? (
-                <View
-                  testID="calendar-editor-attendee-suggestions"
-                  style={[
-                    styles.suggestionsBox,
-                    {
-                      backgroundColor: colors.bgElevated,
-                      borderColor: colors.borderHairline,
-                      borderRadius: radii.sm,
-                    },
-                  ]}
-                >
-                  {visibleAttendeeSuggestions.map((suggestion, idx) => (
-                    <Pressable
-                      key={`${suggestion.source}:${attendeeKey(suggestion.email)}`}
-                      testID={`calendar-editor-attendee-suggestion-${suggestion.email}`}
-                      onPress={() => handlePickAttendeeSuggestion(suggestion)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Add ${suggestion.name ? `${suggestion.name} (${suggestion.email})` : suggestion.email}`}
-                      style={({ pressed }) => [
-                        styles.suggestionRow,
-                        idx < visibleAttendeeSuggestions.length - 1 && {
-                          borderBottomWidth: StyleSheet.hairlineWidth,
-                          borderBottomColor: colors.borderHairline,
-                        },
-                        pressed && { backgroundColor: colors.bgHover },
-                      ]}
-                    >
-                      <PersonAvatar
-                        name={suggestion.name}
-                        email={suggestion.email}
-                        photoUrl={suggestion.photoUrl}
-                        size={28}
-                        instanceUrl={instanceUrl}
-                        testID={`calendar-editor-attendee-suggestion-avatar-${suggestion.email}`}
-                        imageTestID={`calendar-editor-attendee-suggestion-avatar-image-${suggestion.email}`}
-                      />
-                      <View style={styles.suggestionCopy}>
-                        <Text
-                          numberOfLines={1}
-                          style={[typography.secondary, { color: colors.textPrimary, fontWeight: '500' }]}
-                        >
-                          {suggestion.name || suggestion.email}
-                        </Text>
-                        {suggestion.name ? (
-                          <Text
-                            numberOfLines={1}
-                            style={[typography.caption, { color: colors.textMuted }]}
-                          >
-                            {suggestion.email}
-                            {suggestion.organization ? ` · ${suggestion.organization}` : ''}
-                          </Text>
-                        ) : null}
-                      </View>
-                      <Text style={[typography.micro, { color: colors.textMuted }]}>
-                        {suggestion.source === 'contact' ? 'Contact' : 'Recent'}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ) : null}
-
-              {form.attendees.length > 0 ? (
-                <View style={styles.chipsWrap}>
-                  {form.attendees.map((email) => (
-                    <View
-                      key={email}
-                      testID={`calendar-editor-attendee-chip-${email}`}
-                      style={[
-                        styles.attendeeChip,
-                        {
-                          backgroundColor: colors.bgCanvas,
-                          borderColor: colors.borderHairline,
-                          borderRadius: radii.pill,
-                        },
-                      ]}
-                    >
-                      <PersonAvatar
-                        email={email}
-                        photoUrl={attendeePhotoByKey[attendeeKey(email)]}
-                        size={22}
-                        instanceUrl={instanceUrl}
-                        testID={`calendar-editor-attendee-chip-avatar-${email}`}
-                        imageTestID={`calendar-editor-attendee-chip-avatar-image-${email}`}
-                      />
-                      <Text
-                        numberOfLines={1}
-                        style={[typography.caption, { color: colors.textPrimary, maxWidth: 180 }]}
-                      >
-                        {email}
-                      </Text>
-                      <Pressable
-                        testID={`calendar-editor-attendee-remove-${email}`}
-                        onPress={() =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            attendees: prev.attendees.filter(
-                              (e) => attendeeKey(e) !== attendeeKey(email),
-                            ),
-                          }))
-                        }
-                        accessibilityRole="button"
-                        accessibilityLabel={`Remove ${email}`}
-                        hitSlop={6}
-                      >
-                        <X size={13} color={colors.textMuted} />
-                      </Pressable>
-                    </View>
-                  ))}
-                </View>
-              ) : null}
-            </View>
-
-            <HairlineDivider />
-
-            {/* Reminders */}
-            <View
-              testID="calendar-editor-reminders-section"
-              style={[
-                styles.section,
-                {
-                  backgroundColor: sectionBg,
-                  borderRadius: sectionRadius,
-                  borderColor: colors.borderHairline,
-                  borderWidth: 0,
-                  padding: spacing.xs,
-                },
-                sectionShadow,
-              ]}
-            >
-              <View style={styles.sectionLabelRow}>
-                <Bell size={15} color={colors.textSecondary} strokeWidth={1.9} />
-                <Text style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}>
-                  Reminders
-                </Text>
-              </View>
-
-              {form.reminders.map((rem, idx) => {
-                const parsedAmount = Number(rem.value);
-                const displayAmount = Number.isFinite(parsedAmount) ? parsedAmount : 0;
-                const unitLabel = alarmUnitWord(rem.unit, displayAmount);
-                const rowValidation = validateAlarmDraft(rem);
-                const showRowError =
-                  !rowValidation.valid && (rem.value.trim() !== '' || attemptedSave);
-                return (
-                  <View key={rem.key} style={styles.reminderItem}>
-                    <View style={styles.reminderRow}>
-                      <TextInput
-                        testID={`calendar-editor-reminder-input-${idx}`}
-                        value={rem.value}
-                        onChangeText={(raw) => {
-                          setErrorMessage(null);
-                          const cleaned = raw.replace(/[^0-9]/g, '');
-                          updateForm((prev) => ({
-                            ...prev,
-                            reminders: prev.reminders.map((r) =>
-                              r.key === rem.key ? { ...r, value: cleaned } : r,
-                            ),
-                          }));
-                        }}
-                        keyboardType="number-pad"
-                        accessibilityLabel={`Reminder ${idx + 1} amount before start`}
-                        style={[
-                          typography.body,
-                          styles.reminderInput,
-                          {
-                            color: colors.textPrimary,
-                            backgroundColor: colors.bgCanvas,
-                            borderColor: showRowError ? colors.statusErr : colors.borderStrong,
-                            borderRadius: radii.sm,
-                          },
-                        ]}
-                      />
-                      <Pressable
-                        testID={`calendar-editor-reminder-unit-${idx}`}
-                        onPress={() => setUnitPickerReminderKey(rem.key)}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Reminder ${idx + 1} unit: ${unitLabel}`}
-                        style={({ pressed }) => [
-                          styles.reminderUnitBtn,
-                          {
-                            borderColor: colors.borderStrong,
-                            backgroundColor: pressed ? colors.bgHover : colors.bgCanvas,
-                            borderRadius: radii.sm,
-                          },
-                        ]}
-                      >
-                        <Text
-                          numberOfLines={1}
-                          style={[typography.bodyMedium, { color: colors.textPrimary }]}
-                        >
-                          {unitLabel}
-                        </Text>
-                        <ChevronDown size={14} color={colors.textSecondary} />
-                      </Pressable>
-                      <Text
-                        numberOfLines={1}
-                        style={[typography.secondary, { color: colors.textSecondary, flexShrink: 1 }]}
-                      >
-                        before
-                      </Text>
-                      <Pressable
-                        testID={`calendar-editor-reminder-remove-${idx}`}
-                        onPress={() => {
-                          setUnitPickerReminderKey((current) =>
-                            current === rem.key ? null : current,
-                          );
-                          updateForm((prev) => ({
-                            ...prev,
-                            reminders: prev.reminders.filter((r) => r.key !== rem.key),
-                          }));
-                        }}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Remove reminder ${idx + 1}`}
-                        style={styles.removeBtn}
-                      >
-                        <Trash2 size={15} color={colors.textMuted} />
-                      </Pressable>
-                    </View>
-                    {showRowError ? (
-                      <Text
-                        testID={`calendar-editor-reminder-error-${idx}`}
-                        accessibilityRole="alert"
-                        style={[typography.micro, { color: colors.statusErr }]}
-                      >
-                        {rowValidation.error}
-                      </Text>
-                    ) : null}
-                  </View>
-                );
-              })}
-
-              {eventDocument && eventDocument.other_alarms > 0 ? (
-                <Text style={[typography.micro, { color: colors.textMuted }]}>
-                  {eventDocument.other_alarms === 1
-                    ? '1 additional native reminder is preserved.'
-                    : `${eventDocument.other_alarms} additional native reminders are preserved.`}
-                </Text>
-              ) : null}
-
+            </Pressable>
+            {!form.allDay ? (
               <Pressable
-                testID="calendar-editor-add-reminder"
-                onPress={() => {
-                  const key = nextReminderKeyRef.current--;
-                  updateForm((prev) => ({
-                    ...prev,
-                    reminders: [...prev.reminders, { key, value: '15', unit: 'minutes' }],
-                  }));
-                }}
-                accessibilityRole="button"
-                accessibilityLabel="Add reminder"
+                testID="calendar-editor-start-time"
+                onPress={() => setPicker('startTime')}
                 style={[
-                  styles.addReminderBtn,
+                  styles.pickerBtn,
                   {
-                    borderColor: colors.borderStrong,
                     backgroundColor: colors.bgCanvas,
+                    borderColor: colors.borderStrong,
                     borderRadius: radii.sm,
                   },
                 ]}
               >
-                <Plus size={14} color={colors.textSecondary} />
-                <Text style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}>
-                  Add reminder
+                <Text style={[typography.caption, { color: colors.textMuted }]}>Time</Text>
+                <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
+                  {formatWallTime(
+                    combineWallDateTime(form.startDate, form.startTime),
+                    dateTimePrefs,
+                  )}
                 </Text>
               </Pressable>
-            </View>
+            ) : null}
+          </View>
 
-            <HairlineDivider />
-
-            {/* Location, Conference URL, Event URL, Availability, Plain Native Notes */}
-            <View
-              testID="calendar-editor-details-section"
-              onLayout={(event) => {
-                detailsSectionYRef.current = event.nativeEvent.layout.y;
-              }}
+          <View style={styles.row}>
+            <Pressable
+              testID="calendar-editor-end-date"
+              onPress={() => setPicker('endDate')}
               style={[
-                styles.section,
+                styles.pickerBtn,
                 {
-                  backgroundColor: sectionBg,
-                  borderRadius: sectionRadius,
-                  borderColor: colors.borderHairline,
-                  borderWidth: 0,
-                  padding: spacing.xs,
+                  backgroundColor: colors.bgCanvas,
+                  borderColor: colors.borderStrong,
+                  borderRadius: radii.sm,
                 },
-                sectionShadow,
               ]}
             >
-              <View
-                testID="calendar-editor-location-field"
-                onLayout={(event) => {
-                  locationFieldInSectionYRef.current = event.nativeEvent.layout.y;
-                }}
-                style={styles.field}
-              >
-                <Text style={[typography.caption, { color: colors.textSecondary }]}>Location</Text>
-                <LocationAutocomplete
-                  ref={locationInputRef}
-                  testID="calendar-editor-location"
-                  dropdownTestID="calendar-editor-location-dropdown"
-                  value={form.location}
-                  onChangeText={(location) => updateForm((prev) => ({ ...prev, location }))}
-                  placeholder="Add location"
-                  calendarId={selectedCalendar?.id}
-                  apiClient={apiClient}
-                  capabilities={capabilities}
-                  isOffline={isOffline}
-                  autoOpenQuery={locationAutoOpen}
-                />
-              </View>
-
-              <View style={styles.field}>
-                <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                  Video meeting link (HTTPS)
-                </Text>
-                <TextInput
-                  testID="calendar-editor-conference-url"
-                  value={form.conferenceUrl}
-                  onChangeText={(conferenceUrl) => updateForm((prev) => ({ ...prev, conferenceUrl }))}
-                  placeholder="https://meet.example.com/..."
-                  placeholderTextColor={colors.textMuted}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  keyboardType="url"
-                  style={[
-                    typography.body,
-                    styles.input,
-                    {
-                      color: colors.textPrimary,
-                      backgroundColor: colors.bgCanvas,
-                      borderColor: colors.borderStrong,
-                      borderRadius: radii.sm,
-                    },
-                  ]}
-                />
-              </View>
-
-              <View style={styles.field}>
-                <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                  Event link (HTTPS)
-                </Text>
-                <TextInput
-                  testID="calendar-editor-url"
-                  value={form.url}
-                  onChangeText={(url) => updateForm((prev) => ({ ...prev, url }))}
-                  placeholder="https://..."
-                  placeholderTextColor={colors.textMuted}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  keyboardType="url"
-                  style={[
-                    typography.body,
-                    styles.input,
-                    {
-                      color: colors.textPrimary,
-                      backgroundColor: colors.bgCanvas,
-                      borderColor: colors.borderStrong,
-                      borderRadius: radii.sm,
-                    },
-                  ]}
-                />
-              </View>
-
-              <View style={styles.field}>
-                <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                  Availability
-                </Text>
-                <View style={styles.scopeRow}>
-                  {(
-                    [
-                      { id: 'busy', label: 'Busy' },
-                      { id: 'free', label: 'Free' },
-                    ] as const
-                  ).map((opt) => {
-                    const active = form.availability === opt.id;
-                    return (
-                      <Pressable
-                        key={opt.id}
-                        testID={`calendar-editor-availability-${opt.id}`}
-                        onPress={() => updateForm((prev) => ({ ...prev, availability: opt.id }))}
-                        style={[
-                          styles.scopeChip,
-                          {
-                            borderColor: active ? colors.accent : colors.borderStrong,
-                            backgroundColor: active ? colors.selectionBg : colors.bgCanvas,
-                            borderRadius: radii.sm,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            typography.caption,
-                            { color: active ? colors.accentText : colors.textPrimary },
-                          ]}
-                        >
-                          {opt.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-
-              <View style={styles.field}>
-                <Text style={[typography.caption, { color: colors.textSecondary }]}>Notes</Text>
-                <TextInput
-                  testID="calendar-editor-notes"
-                  value={form.description}
-                  onChangeText={(description) => updateForm((prev) => ({ ...prev, description }))}
-                  placeholder="Add notes"
-                  placeholderTextColor={colors.textMuted}
-                  multiline
-                  textAlignVertical="top"
-                  style={[
-                    typography.body,
-                    styles.notesInput,
-                    {
-                      color: colors.textPrimary,
-                      backgroundColor: colors.bgCanvas,
-                      borderColor: colors.borderStrong,
-                      borderRadius: radii.sm,
-                    },
-                  ]}
-                />
-              </View>
-            </View>
-
-            {/* Linked items */}
-            {((eventDocument?.linked_email || initialDraft?.linkedEmail) && !form.unlinkEmail) ||
-            linkedItemsSlot ? (
-              <View
-                testID="calendar-editor-linked-items-section"
+              <Text style={[typography.caption, { color: colors.textMuted }]}>Ends</Text>
+              <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
+                {formatWallDate(form.endDate, dateTimePrefs, 'medium') || form.endDate}
+              </Text>
+            </Pressable>
+            {!form.allDay ? (
+              <Pressable
+                testID="calendar-editor-end-time"
+                onPress={() => setPicker('endTime')}
                 style={[
-                  styles.section,
+                  styles.pickerBtn,
                   {
-                    backgroundColor: sectionBg,
-                    borderRadius: sectionRadius,
-                    borderColor: colors.borderHairline,
-                    borderWidth: 0,
-                    padding: spacing.xs,
+                    backgroundColor: colors.bgCanvas,
+                    borderColor: colors.borderStrong,
+                    borderRadius: radii.sm,
                   },
-                  sectionShadow,
                 ]}
               >
-                <Text style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}>
-                  Linked items
+                <Text style={[typography.caption, { color: colors.textMuted }]}>Time</Text>
+                <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
+                  {formatWallTime(combineWallDateTime(form.endDate, form.endTime), dateTimePrefs)}
                 </Text>
-                {(eventDocument?.linked_email || initialDraft?.linkedEmail) && !form.unlinkEmail ? (
-                  <View style={styles.linkedRow}>
-                    <Mail size={14} color={colors.textSecondary} />
-                    <Text
-                      numberOfLines={1}
-                      style={[typography.secondary, { color: colors.textPrimary, flex: 1 }]}
-                    >
-                      {eventDocument?.linked_email
-                        ? eventDocument.linked_email.sender || eventDocument.linked_email.message_id
-                        : initialDraft?.linkedEmail?.subject ||
-                          initialDraft?.linkedEmail?.sender ||
-                          initialDraft?.linkedEmail?.messageId}
-                    </Text>
-                    <Pressable
-                      testID="calendar-editor-unlink-email"
-                      onPress={() => updateForm((prev) => ({ ...prev, unlinkEmail: true }))}
-                      accessibilityRole="button"
-                      accessibilityLabel="Remove linked email"
-                    >
-                      <Text style={[typography.caption, { color: colors.statusErr }]}>Remove</Text>
-                    </Pressable>
-                  </View>
-                ) : null}
-                {linkedItemsSlot}
-              </View>
+              </Pressable>
             ) : null}
-          </SwipeDismissSheetScrollView>
+          </View>
 
-        {/* Native Date & Time Picker Modals */}
-        <CalendarDatePickerModal
-          visible={picker === 'startDate'}
-          title="Start date"
-          value={form.startDate}
-          weekStart={dateTimePrefs.weekStart}
-          onSelect={(d) =>
-            updateForm((prev) => ({
-              ...prev,
-              startDate: d,
-              endDate: prev.endDate < d ? d : prev.endDate,
-            }))
-          }
-          onClose={() => setPicker(null)}
-        />
-        <CalendarDatePickerModal
-          visible={picker === 'endDate'}
-          title="End date"
-          value={form.endDate}
-          weekStart={dateTimePrefs.weekStart}
-          onSelect={(d) => updateForm((prev) => ({ ...prev, endDate: d }))}
-          onClose={() => setPicker(null)}
-        />
-        <CalendarTimePickerModal
-          visible={picker === 'startTime'}
-          title="Start time"
-          value={form.startTime}
-          timeFormat={dateTimePrefs.timeFormat}
-          onSelect={handleStartTimeSelect}
-          onClose={() => setPicker(null)}
-        />
-        <CalendarTimePickerModal
-          visible={picker === 'endTime'}
-          title="End time"
-          value={form.endTime}
-          timeFormat={dateTimePrefs.timeFormat}
-          onSelect={(endTime) => updateForm((prev) => ({ ...prev, endTime }))}
-          onClose={() => setPicker(null)}
-        />
+          {!form.allDay ? (
+            <TimeZonePicker
+              testID="calendar-editor-timezone"
+              value={form.timezone}
+              onChange={(timezone) => updateForm((prev) => ({ ...prev, timezone }))}
+              deviceTimezone={fallbackZone}
+            />
+          ) : null}
 
-        {/* Reminder unit selector via shared ActionSheet (zero raw Modal) */}
-        <ActionSheet
-          visible={
-            unitPickerReminderKey !== null &&
-            form.reminders.some((r) => r.key === unitPickerReminderKey)
-          }
-          useModal={false}
-          title="Reminder unit"
-          showCancel
-          onDismiss={() => setUnitPickerReminderKey(null)}
-          testID="calendar-editor-reminder-unit-sheet"
-          actions={(() => {
-            const activeReminder =
-              unitPickerReminderKey === null
-                ? null
-                : form.reminders.find((r) => r.key === unitPickerReminderKey) ?? null;
-            if (!activeReminder) return [];
-            const parsed = Number(activeReminder.value);
-            const amount = Number.isFinite(parsed) ? parsed : 0;
-            return ALARM_UNITS.map((unit) => ({
-              id: unit,
-              testID: `calendar-editor-reminder-unit-option-${unit}`,
-              label: alarmUnitWord(unit, amount),
-              detail: `Up to ${ALARM_UNIT_MAX[unit].toLocaleString('en-US')} ${alarmUnitWord(unit, ALARM_UNIT_MAX[unit])}`,
-              selected: activeReminder.unit === unit,
-              onPress: () => {
-                setErrorMessage(null);
-                updateForm((prev) => ({
-                  ...prev,
-                  reminders: prev.reminders.map((r) =>
-                    r.key === activeReminder.key ? changeAlarmUnit(r, unit) : r,
-                  ),
-                }));
-              },
-            }));
-          })()}
-        />
-
-        {/* Explicit confirmation sheet before emailing external guests (online & offline #1113 hold) */}
-        <SwipeDismissSheet
-          visible={guestConfirmOpen}
-          useModal={false}
-          onDismiss={() => setGuestConfirmOpen(false)}
-          tabletMaxWidth={420}
-          backdropAccessibilityLabel="Close guest notification confirmation"
-          testID="calendar-guest-confirm"
-          sheetTestID="calendar-guest-confirm-modal"
-        >
-          <View
-            style={[
-              styles.confirmCard,
-              {
-                paddingHorizontal: spacing.lg,
-                paddingTop: spacing.xs,
-                paddingBottom: spacing.md,
-                gap: spacing.md,
-              },
-            ]}
-          >
-            <Text style={[typography.heading, { color: colors.textPrimary }]}>
-              {isOffline
-                ? 'Confirm offline guest notification'
-                : 'Email guests about this event?'}
+          <RecurrenceEditor
+            testID="calendar-editor-recurrence"
+            value={form.recurrence}
+            start={form.startDate}
+            onChange={(recurrence) => updateForm((prev) => ({ ...prev, recurrence }))}
+            weekStart={dateTimePrefs.weekStart}
+            dateFormat={dateTimePrefs.dateFormat}
+            collapsible
+            defaultExpanded={false}
+            disabled={isOffline || (isEditingRecurring && editScope !== 'series')}
+          />
+          {isOffline ? (
+            <Text style={[typography.micro, { color: colors.textMuted }]}>
+              Recurring schedules require a connection.
             </Text>
-            <Text style={[typography.secondary, { color: colors.textSecondary }]}>
-              {isOffline
-                ? 'Changes that email external guests are held in Pending Changes until you confirm them in the foreground when back online.'
-                : isSyncedCalendar
-                  ? 'Saving to your synced calendar will email updates to the attendees.'
-                  : 'Outpost can email attendees so this event appears in their calendars.'}
+          ) : isEditingRecurring && editScope !== 'series' ? (
+            <Text style={[typography.micro, { color: colors.textMuted }]}>
+              Repeat schedule can only be changed for All events.
             </Text>
+          ) : null}
 
-            {guestPlan.invite.length > 0 ? (
-              <Text style={[typography.caption, { color: colors.textPrimary }]}>
-                Invite: {guestPlan.invite.join(', ')}
+          {isEditingRecurring && !isOffline && recurrenceId ? (
+            <View style={styles.field}>
+              <Text style={[typography.caption, { color: colors.textSecondary }]}>
+                Apply changes to
               </Text>
-            ) : null}
-            {guestPlan.update.length > 0 ? (
-              <Text style={[typography.caption, { color: colors.textPrimary }]}>
-                Update: {guestPlan.update.join(', ')}
-              </Text>
-            ) : null}
-            {guestPlan.cancel.length > 0 ? (
-              <Text style={[typography.caption, { color: colors.textPrimary }]}>
-                Cancel: {guestPlan.cancel.join(', ')}
-              </Text>
-            ) : null}
-
-            {!isOffline && !isSyncedCalendar && sendingIdentities.length > 1 ? (
-              <View style={styles.senderGroup}>
-                <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                  Send from
-                </Text>
-                {sendingIdentities.map((sender) => {
-                  const active = sender.id === effectiveSenderId;
+              <View style={styles.scopeRow}>
+                {(
+                  [
+                    { id: 'occurrence', label: 'This event' },
+                    { id: 'following', label: 'This & following' },
+                    { id: 'series', label: 'All events' },
+                  ] as const
+                ).map((opt) => {
+                  const active = editScope === opt.id;
                   return (
                     <Pressable
-                      key={sender.id}
-                      testID={`calendar-guest-sender-${sender.id}`}
-                      onPress={() => setSelectedSenderId(sender.id)}
+                      key={opt.id}
+                      testID={`calendar-editor-scope-${opt.id}`}
+                      onPress={() => setEditScope(opt.id)}
                       style={[
-                        styles.senderRow,
+                        styles.scopeChip,
                         {
-                          borderColor: active ? colors.accent : colors.borderHairline,
+                          borderColor: active ? colors.accent : colors.borderStrong,
                           backgroundColor: active ? colors.selectionBg : colors.bgCanvas,
                           borderRadius: radii.sm,
                         },
                       ]}
                     >
-                      <Text style={[typography.caption, { color: colors.textPrimary }]}>
-                        {sender.displayName ? `${sender.displayName} <${sender.email}>` : sender.email}
+                      <Text
+                        style={[
+                          typography.caption,
+                          { color: active ? colors.accentText : colors.textPrimary },
+                        ]}
+                      >
+                        {opt.label}
                       </Text>
                     </Pressable>
                   );
                 })}
               </View>
-            ) : null}
+            </View>
+          ) : null}
+        </View>
 
-            {!isOffline && !isSyncedCalendar && sendingIdentitiesQuery.isLoading ? (
-              <Text style={[typography.caption, { color: colors.textMuted }]}>
-                Loading your sending addresses…
-              </Text>
-            ) : !isOffline && !isSyncedCalendar && sendingIdentities.length === 0 ? (
-              <Text style={[typography.caption, { color: colors.textMuted }]}>
-                No Mail Account can send mail, so save without emailing guests or add a Mail Account in Settings.
-              </Text>
-            ) : null}
+        <HairlineDivider />
 
-            <View style={styles.confirmActions}>
+        {/* Guests / Attendees */}
+        <View
+          testID="calendar-editor-guests-section"
+          style={[
+            styles.section,
+            {
+              backgroundColor: sectionBg,
+              borderRadius: sectionRadius,
+              borderColor: colors.borderHairline,
+              borderWidth: 0,
+              padding: spacing.xs,
+            },
+            sectionShadow,
+          ]}
+        >
+          <View style={styles.sectionLabelRow}>
+            <Users size={15} color={colors.textSecondary} strokeWidth={1.9} />
+            <Text style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}>
+              Guests
+            </Text>
+          </View>
+          <View
+            style={[
+              styles.searchBox,
+              {
+                backgroundColor: colors.bgCanvas,
+                borderColor: colors.borderStrong,
+                borderRadius: radii.sm,
+              },
+            ]}
+          >
+            <Search size={15} color={colors.textMuted} />
+            <SingleLineSearchInput
+              testID="calendar-editor-attendee-input"
+              value={attendeeInput}
+              onChangeText={(text) => {
+                setErrorMessage(null);
+                setAttendeeInput(text);
+              }}
+              onSubmitEditing={handleAddAttendee}
+              placeholder="Search contacts or enter email"
+              placeholderTextColor={colors.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="email-address"
+              returnKeyType="done"
+              accessibilityLabel="Add guest email"
+              style={[typography.body, { color: colors.textPrimary }]}
+            />
+            {attendeeInput.length > 0 ? (
               <Pressable
-                testID="calendar-guest-confirm-send"
-                disabled={busy || localSendBlocked}
-                accessibilityState={{ disabled: busy || localSendBlocked }}
-                onPress={() =>
-                  void commitSave({
-                    notifyAttendees: true,
-                    sendFrom: effectiveSenderId ?? undefined,
-                  })
-                }
-                style={[
-                  styles.confirmBtn,
-                  {
-                    backgroundColor: colors.accent,
-                    borderColor: colors.accent,
-                    borderRadius: radii.sm,
-                    opacity: busy || localSendBlocked ? 0.5 : 1,
-                  },
-                ]}
+                testID="calendar-editor-attendee-input-clear"
+                accessibilityRole="button"
+                accessibilityLabel="Clear guest search"
+                onPress={() => setAttendeeInput('')}
+                hitSlop={10}
+                style={styles.searchClearBtn}
               >
-                <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>
-                  {isOffline
-                    ? 'Queue & confirm when online'
-                    : isSyncedCalendar
-                      ? 'Save & notify guests'
-                      : 'Send emails & save'}
-                </Text>
+                <X size={15} color={colors.textMuted} />
               </Pressable>
+            ) : null}
+          </View>
 
-              {!isSyncedCalendar ? (
+          {visibleAttendeeSuggestions.length > 0 ? (
+            <View
+              testID="calendar-editor-attendee-suggestions"
+              style={[
+                styles.suggestionsBox,
+                {
+                  backgroundColor: colors.bgElevated,
+                  borderColor: colors.borderHairline,
+                  borderRadius: radii.sm,
+                },
+              ]}
+            >
+              {visibleAttendeeSuggestions.map((suggestion, idx) => (
                 <Pressable
-                  testID="calendar-guest-confirm-no-email"
-                  disabled={busy}
-                  onPress={() => void commitSave({ notifyAttendees: false })}
+                  key={`${suggestion.source}:${attendeeKey(suggestion.email)}`}
+                  testID={`calendar-editor-attendee-suggestion-${suggestion.email}`}
+                  onPress={() => handlePickAttendeeSuggestion(suggestion)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Add ${suggestion.name ? `${suggestion.name} (${suggestion.email})` : suggestion.email}`}
+                  style={({ pressed }) => [
+                    styles.suggestionRow,
+                    idx < visibleAttendeeSuggestions.length - 1 && {
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: colors.borderHairline,
+                    },
+                    pressed && { backgroundColor: colors.bgHover },
+                  ]}
+                >
+                  <PersonAvatar
+                    name={suggestion.name}
+                    email={suggestion.email}
+                    photoUrl={suggestion.photoUrl}
+                    size={28}
+                    instanceUrl={instanceUrl}
+                    testID={`calendar-editor-attendee-suggestion-avatar-${suggestion.email}`}
+                    imageTestID={`calendar-editor-attendee-suggestion-avatar-image-${suggestion.email}`}
+                  />
+                  <View style={styles.suggestionCopy}>
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        typography.secondary,
+                        { color: colors.textPrimary, fontWeight: '500' },
+                      ]}
+                    >
+                      {suggestion.name || suggestion.email}
+                    </Text>
+                    {suggestion.name ? (
+                      <Text
+                        numberOfLines={1}
+                        style={[typography.caption, { color: colors.textMuted }]}
+                      >
+                        {suggestion.email}
+                        {suggestion.organization ? ` · ${suggestion.organization}` : ''}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text style={[typography.micro, { color: colors.textMuted }]}>
+                    {suggestion.source === 'contact' ? 'Contact' : 'Recent'}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+
+          {form.attendees.length > 0 ? (
+            <View style={styles.chipsWrap}>
+              {form.attendees.map((email) => (
+                <View
+                  key={email}
+                  testID={`calendar-editor-attendee-chip-${email}`}
                   style={[
-                    styles.confirmBtn,
+                    styles.attendeeChip,
                     {
                       backgroundColor: colors.bgCanvas,
-                      borderColor: colors.borderStrong,
-                      borderRadius: radii.sm,
+                      borderColor: colors.borderHairline,
+                      borderRadius: radii.pill,
                     },
                   ]}
                 >
-                  <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-                    {isOffline ? 'Queue without emailing' : 'Save without emailing'}
+                  <PersonAvatar
+                    email={email}
+                    photoUrl={attendeePhotoByKey[attendeeKey(email)]}
+                    size={22}
+                    instanceUrl={instanceUrl}
+                    testID={`calendar-editor-attendee-chip-avatar-${email}`}
+                    imageTestID={`calendar-editor-attendee-chip-avatar-image-${email}`}
+                  />
+                  <Text
+                    numberOfLines={1}
+                    style={[typography.caption, { color: colors.textPrimary, maxWidth: 180 }]}
+                  >
+                    {email}
                   </Text>
-                </Pressable>
-              ) : null}
+                  <Pressable
+                    testID={`calendar-editor-attendee-remove-${email}`}
+                    onPress={() =>
+                      updateForm((prev) => ({
+                        ...prev,
+                        attendees: prev.attendees.filter(
+                          (e) => attendeeKey(e) !== attendeeKey(email),
+                        ),
+                      }))
+                    }
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${email}`}
+                    hitSlop={6}
+                  >
+                    <X size={13} color={colors.textMuted} />
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </View>
 
+        <HairlineDivider />
+
+        {/* Reminders */}
+        <View
+          testID="calendar-editor-reminders-section"
+          style={[
+            styles.section,
+            {
+              backgroundColor: sectionBg,
+              borderRadius: sectionRadius,
+              borderColor: colors.borderHairline,
+              borderWidth: 0,
+              padding: spacing.xs,
+            },
+            sectionShadow,
+          ]}
+        >
+          <View style={styles.sectionLabelRow}>
+            <Bell size={15} color={colors.textSecondary} strokeWidth={1.9} />
+            <Text style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}>
+              Reminders
+            </Text>
+          </View>
+
+          {form.reminders.map((rem, idx) => {
+            const parsedAmount = Number(rem.value);
+            const displayAmount = Number.isFinite(parsedAmount) ? parsedAmount : 0;
+            const unitLabel = alarmUnitWord(rem.unit, displayAmount);
+            const rowValidation = validateAlarmDraft(rem);
+            const showRowError = !rowValidation.valid && (rem.value.trim() !== '' || attemptedSave);
+            return (
+              <View key={rem.key} style={styles.reminderItem}>
+                <View style={styles.reminderRow}>
+                  <TextInput
+                    testID={`calendar-editor-reminder-input-${idx}`}
+                    value={rem.value}
+                    onChangeText={(raw) => {
+                      setErrorMessage(null);
+                      const cleaned = raw.replace(/[^0-9]/g, '');
+                      updateForm((prev) => ({
+                        ...prev,
+                        reminders: prev.reminders.map((r) =>
+                          r.key === rem.key ? { ...r, value: cleaned } : r,
+                        ),
+                      }));
+                    }}
+                    keyboardType="number-pad"
+                    accessibilityLabel={`Reminder ${idx + 1} amount before start`}
+                    style={[
+                      typography.body,
+                      styles.reminderInput,
+                      {
+                        color: colors.textPrimary,
+                        backgroundColor: colors.bgCanvas,
+                        borderColor: showRowError ? colors.statusErr : colors.borderStrong,
+                        borderRadius: radii.sm,
+                      },
+                    ]}
+                  />
+                  <Pressable
+                    testID={`calendar-editor-reminder-unit-${idx}`}
+                    onPress={() => setUnitPickerReminderKey(rem.key)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Reminder ${idx + 1} unit: ${unitLabel}`}
+                    style={({ pressed }) => [
+                      styles.reminderUnitBtn,
+                      {
+                        borderColor: colors.borderStrong,
+                        backgroundColor: pressed ? colors.bgHover : colors.bgCanvas,
+                        borderRadius: radii.sm,
+                      },
+                    ]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[typography.bodyMedium, { color: colors.textPrimary }]}
+                    >
+                      {unitLabel}
+                    </Text>
+                    <ChevronDown size={14} color={colors.textSecondary} />
+                  </Pressable>
+                  <Text
+                    numberOfLines={1}
+                    style={[typography.secondary, { color: colors.textSecondary, flexShrink: 1 }]}
+                  >
+                    before
+                  </Text>
+                  <Pressable
+                    testID={`calendar-editor-reminder-remove-${idx}`}
+                    onPress={() => {
+                      setUnitPickerReminderKey((current) => (current === rem.key ? null : current));
+                      updateForm((prev) => ({
+                        ...prev,
+                        reminders: prev.reminders.filter((r) => r.key !== rem.key),
+                      }));
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove reminder ${idx + 1}`}
+                    style={styles.removeBtn}
+                  >
+                    <Trash2 size={15} color={colors.textMuted} />
+                  </Pressable>
+                </View>
+                {showRowError ? (
+                  <Text
+                    testID={`calendar-editor-reminder-error-${idx}`}
+                    accessibilityRole="alert"
+                    style={[typography.micro, { color: colors.statusErr }]}
+                  >
+                    {rowValidation.error}
+                  </Text>
+                ) : null}
+              </View>
+            );
+          })}
+
+          {eventDocument && eventDocument.other_alarms > 0 ? (
+            <Text style={[typography.micro, { color: colors.textMuted }]}>
+              {eventDocument.other_alarms === 1
+                ? '1 additional native reminder is preserved.'
+                : `${eventDocument.other_alarms} additional native reminders are preserved.`}
+            </Text>
+          ) : null}
+
+          <Pressable
+            testID="calendar-editor-add-reminder"
+            onPress={() => {
+              const key = nextReminderKeyRef.current--;
+              updateForm((prev) => ({
+                ...prev,
+                reminders: [...prev.reminders, { key, value: '15', unit: 'minutes' }],
+              }));
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Add reminder"
+            style={[
+              styles.addReminderBtn,
+              {
+                borderColor: colors.borderStrong,
+                backgroundColor: colors.bgCanvas,
+                borderRadius: radii.sm,
+              },
+            ]}
+          >
+            <Plus size={14} color={colors.textSecondary} />
+            <Text style={[typography.caption, { color: colors.textPrimary, fontWeight: '600' }]}>
+              Add reminder
+            </Text>
+          </Pressable>
+        </View>
+
+        <HairlineDivider />
+
+        {/* Location, Conference URL, Event URL, Availability, Plain Native Notes */}
+        <View
+          testID="calendar-editor-details-section"
+          onLayout={(event) => {
+            detailsSectionYRef.current = event.nativeEvent.layout.y;
+          }}
+          style={[
+            styles.section,
+            {
+              backgroundColor: sectionBg,
+              borderRadius: sectionRadius,
+              borderColor: colors.borderHairline,
+              borderWidth: 0,
+              padding: spacing.xs,
+            },
+            sectionShadow,
+          ]}
+        >
+          <View
+            testID="calendar-editor-location-field"
+            onLayout={(event) => {
+              locationFieldInSectionYRef.current = event.nativeEvent.layout.y;
+            }}
+            style={styles.field}
+          >
+            <Text style={[typography.caption, { color: colors.textSecondary }]}>Location</Text>
+            <LocationAutocomplete
+              ref={locationInputRef}
+              testID="calendar-editor-location"
+              dropdownTestID="calendar-editor-location-dropdown"
+              value={form.location}
+              onChangeText={(location) => updateForm((prev) => ({ ...prev, location }))}
+              placeholder="Add location"
+              calendarId={selectedCalendar?.id}
+              apiClient={apiClient}
+              capabilities={capabilities}
+              isOffline={isOffline}
+              autoOpenQuery={locationAutoOpen}
+            />
+          </View>
+
+          <View style={styles.field}>
+            <Text style={[typography.caption, { color: colors.textSecondary }]}>
+              Video meeting link (HTTPS)
+            </Text>
+            <TextInput
+              testID="calendar-editor-conference-url"
+              value={form.conferenceUrl}
+              onChangeText={(conferenceUrl) => updateForm((prev) => ({ ...prev, conferenceUrl }))}
+              placeholder="https://meet.example.com/..."
+              placeholderTextColor={colors.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              style={[
+                typography.body,
+                styles.input,
+                {
+                  color: colors.textPrimary,
+                  backgroundColor: colors.bgCanvas,
+                  borderColor: colors.borderStrong,
+                  borderRadius: radii.sm,
+                },
+              ]}
+            />
+          </View>
+
+          <View style={styles.field}>
+            <Text style={[typography.caption, { color: colors.textSecondary }]}>
+              Event link (HTTPS)
+            </Text>
+            <TextInput
+              testID="calendar-editor-url"
+              value={form.url}
+              onChangeText={(url) => updateForm((prev) => ({ ...prev, url }))}
+              placeholder="https://..."
+              placeholderTextColor={colors.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              style={[
+                typography.body,
+                styles.input,
+                {
+                  color: colors.textPrimary,
+                  backgroundColor: colors.bgCanvas,
+                  borderColor: colors.borderStrong,
+                  borderRadius: radii.sm,
+                },
+              ]}
+            />
+          </View>
+
+          <View style={styles.field}>
+            <Text style={[typography.caption, { color: colors.textSecondary }]}>Availability</Text>
+            <View style={styles.scopeRow}>
+              {(
+                [
+                  { id: 'busy', label: 'Busy' },
+                  { id: 'free', label: 'Free' },
+                ] as const
+              ).map((opt) => {
+                const active = form.availability === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    testID={`calendar-editor-availability-${opt.id}`}
+                    onPress={() => updateForm((prev) => ({ ...prev, availability: opt.id }))}
+                    style={[
+                      styles.scopeChip,
+                      {
+                        borderColor: active ? colors.accent : colors.borderStrong,
+                        backgroundColor: active ? colors.selectionBg : colors.bgCanvas,
+                        borderRadius: radii.sm,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        typography.caption,
+                        { color: active ? colors.accentText : colors.textPrimary },
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          <View style={styles.field}>
+            <Text style={[typography.caption, { color: colors.textSecondary }]}>Notes</Text>
+            <TextInput
+              testID="calendar-editor-notes"
+              value={form.description}
+              onChangeText={(description) => updateForm((prev) => ({ ...prev, description }))}
+              placeholder="Add notes"
+              placeholderTextColor={colors.textMuted}
+              multiline
+              textAlignVertical="top"
+              style={[
+                typography.body,
+                styles.notesInput,
+                {
+                  color: colors.textPrimary,
+                  backgroundColor: colors.bgCanvas,
+                  borderColor: colors.borderStrong,
+                  borderRadius: radii.sm,
+                },
+              ]}
+            />
+          </View>
+        </View>
+
+        {/* Linked items */}
+        {((eventDocument?.linked_email || initialDraft?.linkedEmail) && !form.unlinkEmail) ||
+        linkedItemsSlot ? (
+          <View
+            testID="calendar-editor-linked-items-section"
+            style={[
+              styles.section,
+              {
+                backgroundColor: sectionBg,
+                borderRadius: sectionRadius,
+                borderColor: colors.borderHairline,
+                borderWidth: 0,
+                padding: spacing.xs,
+              },
+              sectionShadow,
+            ]}
+          >
+            <Text style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}>
+              Linked items
+            </Text>
+            {(eventDocument?.linked_email || initialDraft?.linkedEmail) && !form.unlinkEmail ? (
+              <View style={styles.linkedRow}>
+                <Mail size={14} color={colors.textSecondary} />
+                <Text
+                  numberOfLines={1}
+                  style={[typography.secondary, { color: colors.textPrimary, flex: 1 }]}
+                >
+                  {eventDocument?.linked_email
+                    ? eventDocument.linked_email.sender || eventDocument.linked_email.message_id
+                    : initialDraft?.linkedEmail?.subject ||
+                      initialDraft?.linkedEmail?.sender ||
+                      initialDraft?.linkedEmail?.messageId}
+                </Text>
+                <Pressable
+                  testID="calendar-editor-unlink-email"
+                  onPress={() => updateForm((prev) => ({ ...prev, unlinkEmail: true }))}
+                  accessibilityRole="button"
+                  accessibilityLabel="Remove linked email"
+                >
+                  <Text style={[typography.caption, { color: colors.statusErr }]}>Remove</Text>
+                </Pressable>
+              </View>
+            ) : null}
+            {linkedItemsSlot}
+          </View>
+        ) : null}
+      </SwipeDismissSheetScrollView>
+
+      {/* Native Date & Time Picker Modals */}
+      <CalendarDatePickerModal
+        visible={picker === 'startDate'}
+        title="Start date"
+        value={form.startDate}
+        weekStart={dateTimePrefs.weekStart}
+        onSelect={(d) =>
+          updateForm((prev) => ({
+            ...prev,
+            startDate: d,
+            endDate: prev.endDate < d ? d : prev.endDate,
+          }))
+        }
+        onClose={() => setPicker(null)}
+      />
+      <CalendarDatePickerModal
+        visible={picker === 'endDate'}
+        title="End date"
+        value={form.endDate}
+        weekStart={dateTimePrefs.weekStart}
+        onSelect={(d) => updateForm((prev) => ({ ...prev, endDate: d }))}
+        onClose={() => setPicker(null)}
+      />
+      <CalendarTimePickerModal
+        visible={picker === 'startTime'}
+        title="Start time"
+        value={form.startTime}
+        timeFormat={dateTimePrefs.timeFormat}
+        onSelect={handleStartTimeSelect}
+        onClose={() => setPicker(null)}
+      />
+      <CalendarTimePickerModal
+        visible={picker === 'endTime'}
+        title="End time"
+        value={form.endTime}
+        timeFormat={dateTimePrefs.timeFormat}
+        onSelect={(endTime) => updateForm((prev) => ({ ...prev, endTime }))}
+        onClose={() => setPicker(null)}
+      />
+
+      {/* Reminder unit selector via shared ActionSheet (zero raw Modal) */}
+      <ActionSheet
+        visible={
+          unitPickerReminderKey !== null &&
+          form.reminders.some((r) => r.key === unitPickerReminderKey)
+        }
+        useModal={false}
+        title="Reminder unit"
+        showCancel
+        onDismiss={() => setUnitPickerReminderKey(null)}
+        testID="calendar-editor-reminder-unit-sheet"
+        actions={(() => {
+          const activeReminder =
+            unitPickerReminderKey === null
+              ? null
+              : (form.reminders.find((r) => r.key === unitPickerReminderKey) ?? null);
+          if (!activeReminder) return [];
+          const parsed = Number(activeReminder.value);
+          const amount = Number.isFinite(parsed) ? parsed : 0;
+          return ALARM_UNITS.map((unit) => ({
+            id: unit,
+            testID: `calendar-editor-reminder-unit-option-${unit}`,
+            label: alarmUnitWord(unit, amount),
+            detail: `Up to ${ALARM_UNIT_MAX[unit].toLocaleString('en-US')} ${alarmUnitWord(unit, ALARM_UNIT_MAX[unit])}`,
+            selected: activeReminder.unit === unit,
+            onPress: () => {
+              setErrorMessage(null);
+              updateForm((prev) => ({
+                ...prev,
+                reminders: prev.reminders.map((r) =>
+                  r.key === activeReminder.key ? changeAlarmUnit(r, unit) : r,
+                ),
+              }));
+            },
+          }));
+        })()}
+      />
+
+      {/* Explicit confirmation sheet before emailing external guests (online & offline #1113 hold) */}
+      <SwipeDismissSheet
+        visible={guestConfirmOpen}
+        useModal={false}
+        onDismiss={() => setGuestConfirmOpen(false)}
+        tabletMaxWidth={420}
+        backdropAccessibilityLabel="Close guest notification confirmation"
+        testID="calendar-guest-confirm"
+        sheetTestID="calendar-guest-confirm-modal"
+      >
+        <View
+          style={[
+            styles.confirmCard,
+            {
+              paddingHorizontal: spacing.lg,
+              paddingTop: spacing.xs,
+              paddingBottom: spacing.md,
+              gap: spacing.md,
+            },
+          ]}
+        >
+          <Text style={[typography.heading, { color: colors.textPrimary }]}>
+            {isOffline ? 'Confirm offline guest notification' : 'Email guests about this event?'}
+          </Text>
+          <Text style={[typography.secondary, { color: colors.textSecondary }]}>
+            {isOffline
+              ? 'Changes that email external guests are held in Pending Changes until you confirm them in the foreground when back online.'
+              : isSyncedCalendar
+                ? 'Saving to your synced calendar will email updates to the attendees.'
+                : 'Outpost can email attendees so this event appears in their calendars.'}
+          </Text>
+
+          {guestPlan.invite.length > 0 ? (
+            <Text style={[typography.caption, { color: colors.textPrimary }]}>
+              Invite: {guestPlan.invite.join(', ')}
+            </Text>
+          ) : null}
+          {guestPlan.update.length > 0 ? (
+            <Text style={[typography.caption, { color: colors.textPrimary }]}>
+              Update: {guestPlan.update.join(', ')}
+            </Text>
+          ) : null}
+          {guestPlan.cancel.length > 0 ? (
+            <Text style={[typography.caption, { color: colors.textPrimary }]}>
+              Cancel: {guestPlan.cancel.join(', ')}
+            </Text>
+          ) : null}
+
+          {!isOffline && !isSyncedCalendar && sendingIdentities.length > 1 ? (
+            <View style={styles.senderGroup}>
+              <Text style={[typography.caption, { color: colors.textSecondary }]}>Send from</Text>
+              {sendingIdentities.map((sender) => {
+                const active = sender.id === effectiveSenderId;
+                return (
+                  <Pressable
+                    key={sender.id}
+                    testID={`calendar-guest-sender-${sender.id}`}
+                    onPress={() => setSelectedSenderId(sender.id)}
+                    style={[
+                      styles.senderRow,
+                      {
+                        borderColor: active ? colors.accent : colors.borderHairline,
+                        backgroundColor: active ? colors.selectionBg : colors.bgCanvas,
+                        borderRadius: radii.sm,
+                      },
+                    ]}
+                  >
+                    <Text style={[typography.caption, { color: colors.textPrimary }]}>
+                      {sender.displayName
+                        ? `${sender.displayName} <${sender.email}>`
+                        : sender.email}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+
+          {!isOffline && !isSyncedCalendar && sendingIdentitiesQuery.isLoading ? (
+            <Text style={[typography.caption, { color: colors.textMuted }]}>
+              Loading your sending addresses…
+            </Text>
+          ) : !isOffline && !isSyncedCalendar && sendingIdentities.length === 0 ? (
+            <Text style={[typography.caption, { color: colors.textMuted }]}>
+              No Mail Account can send mail, so save without emailing guests or add a Mail Account
+              in Settings.
+            </Text>
+          ) : null}
+
+          <View style={styles.confirmActions}>
+            <Pressable
+              testID="calendar-guest-confirm-send"
+              disabled={busy || localSendBlocked}
+              accessibilityState={{ disabled: busy || localSendBlocked }}
+              onPress={() =>
+                void commitSave({
+                  notifyAttendees: true,
+                  sendFrom: effectiveSenderId ?? undefined,
+                })
+              }
+              style={[
+                styles.confirmBtn,
+                {
+                  backgroundColor: colors.accent,
+                  borderColor: colors.accent,
+                  borderRadius: radii.sm,
+                  opacity: busy || localSendBlocked ? 0.5 : 1,
+                },
+              ]}
+            >
+              <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>
+                {isOffline
+                  ? 'Queue & confirm when online'
+                  : isSyncedCalendar
+                    ? 'Save & notify guests'
+                    : 'Send emails & save'}
+              </Text>
+            </Pressable>
+
+            {!isSyncedCalendar ? (
               <Pressable
-                testID="calendar-guest-confirm-back"
-                onPress={() => setGuestConfirmOpen(false)}
+                testID="calendar-guest-confirm-no-email"
+                disabled={busy}
+                onPress={() => void commitSave({ notifyAttendees: false })}
                 style={[
                   styles.confirmBtn,
                   {
-                    backgroundColor: 'transparent',
-                    borderColor: colors.borderHairline,
+                    backgroundColor: colors.bgCanvas,
+                    borderColor: colors.borderStrong,
                     borderRadius: radii.sm,
                   },
                 ]}
               >
-                <Text style={[typography.bodyMedium, { color: colors.textSecondary }]}>Back</Text>
+                <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
+                  {isOffline ? 'Queue without emailing' : 'Save without emailing'}
+                </Text>
               </Pressable>
-            </View>
+            ) : null}
+
+            <Pressable
+              testID="calendar-guest-confirm-back"
+              onPress={() => setGuestConfirmOpen(false)}
+              style={[
+                styles.confirmBtn,
+                {
+                  backgroundColor: 'transparent',
+                  borderColor: colors.borderHairline,
+                  borderRadius: radii.sm,
+                },
+              ]}
+            >
+              <Text style={[typography.bodyMedium, { color: colors.textSecondary }]}>Back</Text>
+            </Pressable>
           </View>
-        </SwipeDismissSheet>
+        </View>
+      </SwipeDismissSheet>
     </EditorHeaderAndBody>
   );
 

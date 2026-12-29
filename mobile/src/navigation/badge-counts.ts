@@ -153,9 +153,7 @@ export function computeTasksDueCountFromCounts(
   if (typeof counts.today_count === 'number' && Number.isFinite(counts.today_count)) {
     return clampNonNegativeInt(counts.today_count);
   }
-  return (
-    clampNonNegativeInt(counts.due_today_count) + clampNonNegativeInt(counts.overdue_count)
-  );
+  return clampNonNegativeInt(counts.due_today_count) + clampNonNegativeInt(counts.overdue_count);
 }
 
 /**
@@ -210,10 +208,7 @@ export function formatShellBadgeAccessibilityLabel(
  * Returns today's civil date (`YYYY-MM-DD`) in `timeZone` (defaulting to the
  * device's local IANA timezone).
  */
-export function todayDateKeyForBadges(
-  now: Date = new Date(),
-  timeZone?: string | null,
-): string {
+export function todayDateKeyForBadges(now: Date = new Date(), timeZone?: string | null): string {
   const zone = resolveTimeZone(timeZone ?? getDeviceTimeZone());
   const wall = instantToWallClock(now.getTime(), zone);
   const day = wall.slice(0, 10);
@@ -226,7 +221,12 @@ export function todayDateKeyForBadges(
 function wallClockParts(
   ms: number,
   timeZone: string,
-): { readonly date: string; readonly hour: number; readonly minute: number; readonly second: number } | null {
+): {
+  readonly date: string;
+  readonly hour: number;
+  readonly minute: number;
+  readonly second: number;
+} | null {
   const wall = instantToWallClock(ms, timeZone);
   const date = wall.slice(0, 10);
   if (!isValidCivilDate(date)) {
@@ -246,18 +246,14 @@ function wallClockParts(
  * (defaulting to the device's local IANA timezone), minimum 1,000 ms.
  * Handles DST spring-forward and fall-back transitions cleanly.
  */
-export function msUntilNextLocalMidnight(
-  now: Date = new Date(),
-  timeZone?: string | null,
-): number {
+export function msUntilNextLocalMidnight(now: Date = new Date(), timeZone?: string | null): number {
   const zone = resolveTimeZone(timeZone ?? getDeviceTimeZone());
   const cur = wallClockParts(now.getTime(), zone);
   if (!cur) {
     return 60_000;
   }
   const today = cur.date;
-  let target =
-    now.getTime() + ((24 - cur.hour) * 3600 - cur.minute * 60 - cur.second + 1) * 1000;
+  let target = now.getTime() + ((24 - cur.hour) * 3600 - cur.minute * 60 - cur.second + 1) * 1000;
 
   for (let i = 0; i < 3; i += 1) {
     const cand = wallClockParts(target, zone);
@@ -330,7 +326,8 @@ export function useShellBadgeCounts(
   const hasQueryClient = existingQueryClient !== null;
   const queryClient = existingQueryClient ?? INERT_QUERY_CLIENT;
 
-  const apiClient = options.apiClient !== undefined ? options.apiClient : (coreRuntime?.apiClient ?? null);
+  const apiClient =
+    options.apiClient !== undefined ? options.apiClient : (coreRuntime?.apiClient ?? null);
   const isSignedIn = !coreRuntime || coreRuntime.authSession.state.status === 'signed_in';
   const canUseBadges = hasQueryClient && options.enabled !== false && isSignedIn;
   const canFetch = canUseBadges && Boolean(apiClient);
@@ -363,14 +360,13 @@ export function useShellBadgeCounts(
   const resolvedPrefs: BadgeModePreferencesLike | null | undefined = prefsQuery.data;
 
   const modeReady = !canFetch || resolvedPrefs !== undefined || prefsQuery.isError;
-  const mode: ShellBadgeMode = resolvedPrefs
-    ? resolveShellBadgeMode(resolvedPrefs)
-    : 'dot';
+  const mode: ShellBadgeMode = resolvedPrefs ? resolveShellBadgeMode(resolvedPrefs) : 'dot';
   const badgesActive = modeReady && mode !== 'off';
   const shouldFetchCounts = canFetch && badgesActive;
 
   const timeZone = useMemo(
-    () => resolveTimeZone(options.timeZone ?? resolvedPrefs?.calendar_timezone ?? getDeviceTimeZone()),
+    () =>
+      resolveTimeZone(options.timeZone ?? resolvedPrefs?.calendar_timezone ?? getDeviceTimeZone()),
     [options.timeZone, resolvedPrefs?.calendar_timezone],
   );
 
@@ -512,13 +508,7 @@ export function useShellBadgeCounts(
       unsubForeground?.();
       appStateSub.remove();
     };
-  }, [
-    badgesActive,
-    canUseBadges,
-    coreRuntime?.foregroundLifecycle,
-    queryClient,
-    timeZone,
-  ]);
+  }, [badgesActive, canUseBadges, coreRuntime?.foregroundLifecycle, queryClient, timeZone]);
 
   const mailUnread = useMemo(() => {
     if (!canUseBadges || !badgesActive) {

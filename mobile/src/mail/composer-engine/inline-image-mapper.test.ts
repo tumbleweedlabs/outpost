@@ -18,8 +18,7 @@ const LOCAL_FILE_B = 'file:///var/mobile/Containers/Data/staged-photo.jpg';
 
 describe('inline-image-mapper (canonical URL hydration & reverse-mapping)', () => {
   it('hydrates canonical draft URLs to preview URLs while preserving alt and width', () => {
-    const canonicalHtml =
-      `<p>Before</p><img class="compose-inline-image" src="${CANONICAL_A}" alt="Architecture diagram" width="480"><p>After</p>`;
+    const canonicalHtml = `<p>Before</p><img class="compose-inline-image" src="${CANONICAL_A}" alt="Architecture diagram" width="480"><p>After</p>`;
 
     const { previewHtml, hydratedCount } = hydrateInlineImagesForPreview(canonicalHtml, {
       [CANONICAL_A]: DATA_PREVIEW_A,

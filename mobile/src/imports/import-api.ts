@@ -1,8 +1,4 @@
-import {
-  requireData,
-  type OutpostApiClient,
-  type components,
-} from '@outpost/api-client';
+import { requireData, type OutpostApiClient, type components } from '@outpost/api-client';
 
 import type { AsyncImportJobSnapshot } from '../surfaces/AsyncImportSheet';
 
@@ -71,7 +67,10 @@ export function classifyImportFilename(filename?: string | null): ImportFileKind
 }
 
 export function classifyImportContent(content: string): ImportFileKind | null {
-  const sample = content.replace(/^\uFEFF/, '').slice(0, 4096).toUpperCase();
+  const sample = content
+    .replace(/^\uFEFF/, '')
+    .slice(0, 4096)
+    .toUpperCase();
   if (sample.includes('BEGIN:VCALENDAR')) {
     return 'ics';
   }
@@ -91,7 +90,11 @@ export function deriveCalendarFeedDefaultName(rawUrl: string): string {
     if (last) {
       const decoded = decodeURIComponent(last).replace(/\.(ics|ical|icalendar)$/i, '');
       const prettified = decoded.replace(/[-_]+/g, ' ').trim();
-      if (prettified && prettified.toLowerCase() !== 'calendar' && prettified.toLowerCase() !== 'feed') {
+      if (
+        prettified &&
+        prettified.toLowerCase() !== 'calendar' &&
+        prettified.toLowerCase() !== 'feed'
+      ) {
         return prettified.slice(0, 128);
       }
     }

@@ -73,10 +73,12 @@ function makeMailAccount(overrides: Partial<Record<string, unknown>> = {}) {
   };
 }
 
-function makeSignedInSession(options: {
-  instanceUrl?: string;
-  capabilities?: readonly string[];
-} = {}): AuthSessionProvider {
+function makeSignedInSession(
+  options: {
+    instanceUrl?: string;
+    capabilities?: readonly string[];
+  } = {},
+): AuthSessionProvider {
   const instanceUrl = options.instanceUrl ?? 'https://outpost.example.com';
   const capabilities = options.capabilities ?? [
     MOBILE_CAPABILITIES.MOBILE_OAUTH,
@@ -135,11 +137,51 @@ function createMockMailApiClient(initial?: Partial<MockMailApiState>): {
       }),
     ],
     views: [
-      { id: 'vip', kind: 'builtin', name: 'VIP', hidden: false, supports_overrides: false, unread_conversations: 0, unread_messages: 0 },
-      { id: 'invites', kind: 'builtin', name: 'Invites', hidden: false, supports_overrides: true, unread_conversations: 0, unread_messages: 0 },
-      { id: 'notifications', kind: 'builtin', name: 'Notifications', hidden: false, supports_overrides: true, unread_conversations: 0, unread_messages: 0 },
-      { id: 'newsletters', kind: 'builtin', name: 'Newsletters', hidden: false, supports_overrides: true, unread_conversations: 0, unread_messages: 0 },
-      { id: 'purchases', kind: 'builtin', name: 'Purchases', hidden: false, supports_overrides: true, unread_conversations: 0, unread_messages: 0 },
+      {
+        id: 'vip',
+        kind: 'builtin',
+        name: 'VIP',
+        hidden: false,
+        supports_overrides: false,
+        unread_conversations: 0,
+        unread_messages: 0,
+      },
+      {
+        id: 'invites',
+        kind: 'builtin',
+        name: 'Invites',
+        hidden: false,
+        supports_overrides: true,
+        unread_conversations: 0,
+        unread_messages: 0,
+      },
+      {
+        id: 'notifications',
+        kind: 'builtin',
+        name: 'Notifications',
+        hidden: false,
+        supports_overrides: true,
+        unread_conversations: 0,
+        unread_messages: 0,
+      },
+      {
+        id: 'newsletters',
+        kind: 'builtin',
+        name: 'Newsletters',
+        hidden: false,
+        supports_overrides: true,
+        unread_conversations: 0,
+        unread_messages: 0,
+      },
+      {
+        id: 'purchases',
+        kind: 'builtin',
+        name: 'Purchases',
+        hidden: false,
+        supports_overrides: true,
+        unread_conversations: 0,
+        unread_messages: 0,
+      },
     ],
     patchCalls: [],
     conflictNextPatch: false,
@@ -218,18 +260,20 @@ function createMockMailApiClient(initial?: Partial<MockMailApiState>): {
   return { apiClient, state };
 }
 
-async function renderMailSettings(options: {
-  width?: number;
-  height?: number;
-  paletteId?: PaletteId;
-  mode?: ModePreference;
-  surface?: SurfaceStyle;
-  apiClient?: OutpostApiClient | null;
-  authSession?: AuthSessionProvider;
-  capabilities?: readonly string[];
-  localPreferencesStore?: MailDisplayPreferencesStore | null;
-  openWebBrowser?: (url: string) => Promise<void>;
-} = {}) {
+async function renderMailSettings(
+  options: {
+    width?: number;
+    height?: number;
+    paletteId?: PaletteId;
+    mode?: ModePreference;
+    surface?: SurfaceStyle;
+    apiClient?: OutpostApiClient | null;
+    authSession?: AuthSessionProvider;
+    capabilities?: readonly string[];
+    localPreferencesStore?: MailDisplayPreferencesStore | null;
+    openWebBrowser?: (url: string) => Promise<void>;
+  } = {},
+) {
   const width = options.width ?? 375;
   const height = options.height ?? 812;
   jest.spyOn(Dimensions, 'get').mockReturnValue({
@@ -389,9 +433,9 @@ describe('Settings -> MailSettingsScreen', () => {
     await fireEvent.press(screen.getByTestId('mail-settings-avatars-row'));
     await flushMailPreferencesWrites();
 
-    expect(
-      screen.getByTestId('mail-settings-density-compact').props.accessibilityState,
-    ).toEqual({ selected: true });
+    expect(screen.getByTestId('mail-settings-density-compact').props.accessibilityState).toEqual({
+      selected: true,
+    });
     expect(screen.getByTestId('mail-settings-avatars-switch').props.value).toBe(false);
 
     // Zero PATCH calls sent to server; mail_density is never sent.
@@ -408,9 +452,9 @@ describe('Settings -> MailSettingsScreen', () => {
     });
 
     await waitFor(() => {
-      expect(
-        screen.getByTestId('mail-settings-density-compact').props.accessibilityState,
-      ).toEqual({ selected: true });
+      expect(screen.getByTestId('mail-settings-density-compact').props.accessibilityState).toEqual({
+        selected: true,
+      });
       expect(screen.getByTestId('mail-settings-avatars-switch').props.value).toBe(false);
     });
 
@@ -611,10 +655,7 @@ describe('Settings -> MailSettingsScreen', () => {
             insets: { top: 20, right: 0, bottom: 20, left: 0 },
           }}
         >
-          <ThemeProvider
-            initialPaletteId="graphite"
-            initialMode={cfg.mode}
-          >
+          <ThemeProvider initialPaletteId="graphite" initialMode={cfg.mode}>
             <SettingsScreen initialSection="mail" />
           </ThemeProvider>
         </SafeAreaProvider>,

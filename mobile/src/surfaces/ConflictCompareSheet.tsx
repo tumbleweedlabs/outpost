@@ -8,14 +8,7 @@ import {
   Upload,
   X,
 } from 'lucide-react-native';
-import {
-  ActivityIndicator,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { useResponsiveLayout } from '../layout';
 import { chromeMetrics, useTheme } from '../theme';
@@ -169,10 +162,7 @@ export function ConflictCompareSheet({
             {title}
           </Text>
           {subtitle ? (
-            <Text
-              numberOfLines={1}
-              style={[typography.caption, { color: colors.textSecondary }]}
-            >
+            <Text numberOfLines={1} style={[typography.caption, { color: colors.textSecondary }]}>
               {subtitle}
             </Text>
           ) : null}
@@ -199,17 +189,12 @@ export function ConflictCompareSheet({
         }}
       >
         {description ? (
-          <Text style={[typography.secondary, { color: colors.textSecondary }]}>
-            {description}
-          </Text>
+          <Text style={[typography.secondary, { color: colors.textSecondary }]}>{description}</Text>
         ) : null}
 
         <View
           testID={`${testID}-versions`}
-          style={[
-            sideBySide ? styles.row : styles.column,
-            { gap: spacing.sm },
-          ]}
+          style={[sideBySide ? styles.row : styles.column, { gap: spacing.sm }]}
         >
           <View
             testID={`${testID}-remote`}
@@ -243,10 +228,7 @@ export function ConflictCompareSheet({
                     {remoteLoadFailedMessage}
                   </Text>
                 ) : (
-                  <ActivityIndicator
-                    testID={`${testID}-remote-loading`}
-                    color={colors.textMuted}
-                  />
+                  <ActivityIndicator testID={`${testID}-remote-loading`} color={colors.textMuted} />
                 )
               ) : (
                 <Text

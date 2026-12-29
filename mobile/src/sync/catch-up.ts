@@ -17,10 +17,7 @@ import {
   invalidateQueriesForChanges,
   type SyncPillarInvalidationRegistry,
 } from './invalidation';
-import {
-  classifyReachabilityFailure,
-  type InstanceReachabilityTracker,
-} from './reachability';
+import { classifyReachabilityFailure, type InstanceReachabilityTracker } from './reachability';
 import {
   createSystemSyncClock,
   type SyncAuthSession,
@@ -304,9 +301,7 @@ export async function runDeltaCatchUp(
     // Access token refresh failed transiently while still signed in (e.g. Tailscale/VPN off
     // after cold restart). Record reachability failure so the offline banner surfaces promptly.
     reachability?.recordFailure(
-      reachability.getOsNetworkConnected() === false
-        ? 'network_offline'
-        : 'instance_unreachable',
+      reachability.getOsNetworkConnected() === false ? 'network_offline' : 'instance_unreachable',
     );
     return {
       status: 'error',
@@ -656,8 +651,7 @@ export async function runDeltaCatchUp(
         continue;
       }
 
-      const finalSeq =
-        latestSeq !== undefined && latestSeq > maxItemSeq ? latestSeq : maxItemSeq;
+      const finalSeq = latestSeq !== undefined && latestSeq > maxItemSeq ? latestSeq : maxItemSeq;
       const persistedSeq = await persistSyncCursorMonotonic(cacheStore, finalSeq, nowIso());
       currentCursor = persistedSeq;
 

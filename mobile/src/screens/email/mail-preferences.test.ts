@@ -1,9 +1,5 @@
 import { createMemoryTextFileStore } from '@/auth';
-import {
-  buildStorageLayout,
-  openMobileStorage,
-  type StorageRootPaths,
-} from '@/storage';
+import { buildStorageLayout, openMobileStorage, type StorageRootPaths } from '@/storage';
 import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,

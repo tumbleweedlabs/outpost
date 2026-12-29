@@ -124,9 +124,7 @@ export function OsImportSheetHost({
   const apiClient =
     explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
   const intakeStore =
-    explicitIntakeStore !== undefined
-      ? explicitIntakeStore
-      : (mobileRuntime?.intakeStore ?? null);
+    explicitIntakeStore !== undefined ? explicitIntakeStore : (mobileRuntime?.intakeStore ?? null);
   const authState = coreRuntime?.authSession.state;
   const instanceUrl = authState?.status === 'signed_in' ? authState.instanceUrl : null;
   const userId = mobileRuntime?.userProfile?.id ?? null;
@@ -188,9 +186,7 @@ export function OsImportSheetHost({
     setNewBookName('');
     setDuplicatePolicy('skip');
     setFeedName(
-      req.kind === 'webcal'
-        ? req.initialName ?? deriveCalendarFeedDefaultName(req.url)
-        : '',
+      req.kind === 'webcal' ? (req.initialName ?? deriveCalendarFeedDefaultName(req.url)) : '',
     );
     idempotencyRef.current = null;
     activeJobIdRef.current = req.initialJobId ?? null;
@@ -295,7 +291,13 @@ export function OsImportSheetHost({
 
   // Load file text from durable intake storage when `content` wasn't passed inline.
   useEffect(() => {
-    if (!fileLoadKey || !activeRequest || activeRequest.kind === 'webcal' || !activeRequest.filePath || !intakeStore) {
+    if (
+      !fileLoadKey ||
+      !activeRequest ||
+      activeRequest.kind === 'webcal' ||
+      !activeRequest.filePath ||
+      !intakeStore
+    ) {
       return;
     }
     let cancelled = false;
@@ -328,13 +330,14 @@ export function OsImportSheetHost({
     };
   }, [fileLoadKey, activeRequest, intakeStore]);
 
-  const loadedText: string | null = !activeRequest || activeRequest.kind === 'webcal'
-    ? null
-    : activeRequest.content !== undefined
-      ? activeRequest.content
-      : fileLoadKey && fileLoadState.forKey === fileLoadKey
-        ? fileLoadState.text
-        : null;
+  const loadedText: string | null =
+    !activeRequest || activeRequest.kind === 'webcal'
+      ? null
+      : activeRequest.content !== undefined
+        ? activeRequest.content
+        : fileLoadKey && fileLoadState.forKey === fileLoadKey
+          ? fileLoadState.text
+          : null;
 
   const fileLoadError: string | null =
     !activeRequest || activeRequest.kind === 'webcal' || activeRequest.initialJobId
@@ -559,9 +562,7 @@ export function OsImportSheetHost({
           : { calendar_id: selectedCalendarId ?? undefined };
       const expectedEtags =
         duplicatePolicy === 'update'
-          ? Object.fromEntries(
-              (calendarPreview?.collisions ?? []).map((c) => [c.uid, c.etag]),
-            )
+          ? Object.fromEntries((calendarPreview?.collisions ?? []).map((c) => [c.uid, c.etag]))
           : undefined;
       const body = {
         ...target,
@@ -779,7 +780,7 @@ export function OsImportSheetHost({
     }
     const hasDest =
       addressBookMode === 'new' ? newBookName.trim().length > 0 : Boolean(selectedBookId);
-    return hasDest && ((contactsPreview?.contacts ?? 0) + (contactsPreview?.groups ?? 0)) > 0;
+    return hasDest && (contactsPreview?.contacts ?? 0) + (contactsPreview?.groups ?? 0) > 0;
   }, [
     activeRequest,
     previewStatus,
@@ -807,9 +808,7 @@ export function OsImportSheetHost({
 
   const renderDuplicatePolicySelector = () => (
     <View style={{ gap: 6 }}>
-      <Text style={[typography.caption, { color: colors.textSecondary }]}>
-        Duplicate policy
-      </Text>
+      <Text style={[typography.caption, { color: colors.textSecondary }]}>Duplicate policy</Text>
       <View style={styles.policyRow}>
         {DUPLICATE_POLICY_OPTIONS.map((opt) => {
           const selected = duplicatePolicy === opt.value;
@@ -858,9 +857,7 @@ export function OsImportSheetHost({
       return (
         <View style={{ gap: spacing.sm }}>
           <View style={{ gap: 4 }}>
-            <Text style={[typography.caption, { color: colors.textSecondary }]}>
-              Calendar name
-            </Text>
+            <Text style={[typography.caption, { color: colors.textSecondary }]}>Calendar name</Text>
             <TextInput
               testID="os-import-feed-name"
               value={feedName}
@@ -1064,9 +1061,7 @@ export function OsImportSheetHost({
       isOffline={isOffline}
       previewStatus={previewStatus}
       previewLoadingMessage={
-        activeRequest.kind === 'webcal'
-          ? 'Testing calendar feed…'
-          : 'Inspecting import file…'
+        activeRequest.kind === 'webcal' ? 'Testing calendar feed…' : 'Inspecting import file…'
       }
       previewError={previewError}
       onRetryPreview={() => setPreviewToken((n) => n + 1)}

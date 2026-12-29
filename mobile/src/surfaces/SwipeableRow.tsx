@@ -135,9 +135,7 @@ export interface SwipeableRowProps {
     | SwipeableExternalGesture
     | readonly SwipeableExternalGesture[];
   /** External RNGH gesture(s) blocked while row swipe is active. */
-  readonly blocksExternalGesture?:
-    | SwipeableExternalGesture
-    | readonly SwipeableExternalGesture[];
+  readonly blocksExternalGesture?: SwipeableExternalGesture | readonly SwipeableExternalGesture[];
   /**
    * True while the row is lifted for long-press drag reordering. Lets the lifted row (its
    * translate, scale and shadow) draw outside the row bounds instead of being clipped, and
@@ -297,88 +295,58 @@ export const SwipeableRow = memo(
     },
     ref,
   ) {
-  const { theme } = useTheme();
-  const { colors, typography } = theme;
-  const reduceMotionMode = reduceMotion ? ReduceMotion.Always : ReduceMotion.System;
+    const { theme } = useTheme();
+    const { colors, typography } = theme;
+    const reduceMotionMode = reduceMotion ? ReduceMotion.Always : ReduceMotion.System;
 
-  const isControlled = openSide !== undefined;
-  const [internalOpenSide, setInternalOpenSide] = useState<SwipeSide | null>(openSide ?? null);
-  const effectiveOpenSide: SwipeSide | null = isControlled ? openSide : internalOpenSide;
+    const isControlled = openSide !== undefined;
+    const [internalOpenSide, setInternalOpenSide] = useState<SwipeSide | null>(openSide ?? null);
+    const effectiveOpenSide: SwipeSide | null = isControlled ? openSide : internalOpenSide;
 
-  const leftTrayWidth = leftActions.length * actionWidth;
-  const rightTrayWidth = rightActions.length * actionWidth;
-  const restingOffset =
-    effectiveOpenSide === 'left'
-      ? -leftTrayWidth
-      : effectiveOpenSide === 'right'
-        ? rightTrayWidth
-        : 0;
+    const leftTrayWidth = leftActions.length * actionWidth;
+    const rightTrayWidth = rightActions.length * actionWidth;
+    const restingOffset =
+      effectiveOpenSide === 'left'
+        ? -leftTrayWidth
+        : effectiveOpenSide === 'right'
+          ? rightTrayWidth
+          : 0;
 
-  const leftPrimaryIndex = fullSwipeLeftTarget === 'outer-edge' ? leftActions.length - 1 : 0;
-  const leftPrimary = leftActions[leftPrimaryIndex] ?? null;
-  const leftOuterEdgeLayout = fullSwipeLeftTarget === 'outer-edge' && leftActions.length > 1;
-  const rightPrimary = rightActions[0] ?? null;
-  const canFullSwipeLeft = enableFullSwipeLeft && leftPrimary !== null && !leftPrimary.disabled;
-  const canFullSwipeRight =
-    enableFullSwipeRight && rightPrimary !== null && !rightPrimary.disabled;
-  const leftPrimaryKind: SwipeActionKind = resolveSwipeActionKind(leftPrimary?.kind);
-  const rightPrimaryKind: SwipeActionKind = resolveSwipeActionKind(rightPrimary?.kind);
+    const leftPrimaryIndex = fullSwipeLeftTarget === 'outer-edge' ? leftActions.length - 1 : 0;
+    const leftPrimary = leftActions[leftPrimaryIndex] ?? null;
+    const leftOuterEdgeLayout = fullSwipeLeftTarget === 'outer-edge' && leftActions.length > 1;
+    const rightPrimary = rightActions[0] ?? null;
+    const canFullSwipeLeft = enableFullSwipeLeft && leftPrimary !== null && !leftPrimary.disabled;
+    const canFullSwipeRight =
+      enableFullSwipeRight && rightPrimary !== null && !rightPrimary.disabled;
+    const leftPrimaryKind: SwipeActionKind = resolveSwipeActionKind(leftPrimary?.kind);
+    const rightPrimaryKind: SwipeActionKind = resolveSwipeActionKind(rightPrimary?.kind);
 
-  const [activeSide, setActiveSide] = useState<SwipeSide | null>(effectiveOpenSide);
-  const [commitArmedSide, setCommitArmedSide] = useState<SwipeSide | null>(null);
-  const [removingDisplay, setRemovingDisplay] = useState<{
-    readonly side: SwipeSide;
-    readonly action: SwipeableRowAction;
-  } | null>(null);
-  // Tracks whether a removing collapse/restore is in flight so `dragLifted` stays clipped
-  // while collapsing; `containerAnimatedStyle` itself stays unconditionally attached.
-  const [collapsePhase, setCollapsePhase] = useState<'idle' | 'active' | 'collapsed'>('idle');
+    const [activeSide, setActiveSide] = useState<SwipeSide | null>(effectiveOpenSide);
+    const [commitArmedSide, setCommitArmedSide] = useState<SwipeSide | null>(null);
+    const [removingDisplay, setRemovingDisplay] = useState<{
+      readonly side: SwipeSide;
+      readonly action: SwipeableRowAction;
+    } | null>(null);
+    // Tracks whether a removing collapse/restore is in flight so `dragLifted` stays clipped
+    // while collapsing; `containerAnimatedStyle` itself stays unconditionally attached.
+    const [collapsePhase, setCollapsePhase] = useState<'idle' | 'active' | 'collapsed'>('idle');
 
-  const translateX = useSharedValue(restingOffset);
-  const startOffsetSV = useSharedValue(restingOffset);
-  const rowWidthSV = useSharedValue(SWIPE_DEFAULT_ROW_WIDTH);
-  const rowHeightSV = useSharedValue(0);
-  const collapseHeightSV = useSharedValue(0);
-  const collapseActiveSV = useSharedValue(false);
-  const isDraggingSV = useSharedValue(false);
-  const activeSideSV = useSharedValue(sideToNum(effectiveOpenSide));
-  const armedSideSV = useSharedValue(0);
-  const gestureBlockedSV = useSharedValue(false);
-  const removingSV = useSharedValue(false);
-  const removingSeqSV = useSharedValue(0);
-  const activeRemovalTokenSV = useSharedValue(0);
-  const mountedSV = useSharedValue(true);
-  const gestureConfigSV = useSharedValue({
-    restingOffset,
-    leftTrayWidth,
-    rightTrayWidth,
-    canFullSwipeLeft,
-    canFullSwipeRight,
-    leftPrimaryKind,
-    rightPrimaryKind,
-    reduceMotionMode,
-    leftBezelExclusion,
-  });
-
-  // Track the last resting state already animated by a gesture or local action so controlled
-  // re-renders do not clobber an in-flight velocity-carrying spring.
-  const lastSettledOpenSideRef = useRef<SwipeSide | null>(effectiveOpenSide);
-  const lastSettledOffsetRef = useRef<number>(restingOffset);
-  const mountedRef = useRef(true);
-  const removingTokenRef = useRef<number | null>(null);
-  const pendingRemovalActionRef = useRef<SwipeableRowAction | null>(null);
-  const reduceMotionModeRef = useRef<ReduceMotion>(reduceMotionMode);
-
-  const leftPrimaryRef = useRef<SwipeableRowAction | null>(leftPrimary);
-  const rightPrimaryRef = useRef<SwipeableRowAction | null>(rightPrimary);
-  const onOpenSideChangeRef = useRef(onOpenSideChange);
-  leftPrimaryRef.current = leftPrimary;
-  rightPrimaryRef.current = rightPrimary;
-  onOpenSideChangeRef.current = onOpenSideChange;
-  reduceMotionModeRef.current = reduceMotionMode;
-
-  useLayoutEffect(() => {
-    gestureConfigSV.value = {
+    const translateX = useSharedValue(restingOffset);
+    const startOffsetSV = useSharedValue(restingOffset);
+    const rowWidthSV = useSharedValue(SWIPE_DEFAULT_ROW_WIDTH);
+    const rowHeightSV = useSharedValue(0);
+    const collapseHeightSV = useSharedValue(0);
+    const collapseActiveSV = useSharedValue(false);
+    const isDraggingSV = useSharedValue(false);
+    const activeSideSV = useSharedValue(sideToNum(effectiveOpenSide));
+    const armedSideSV = useSharedValue(0);
+    const gestureBlockedSV = useSharedValue(false);
+    const removingSV = useSharedValue(false);
+    const removingSeqSV = useSharedValue(0);
+    const activeRemovalTokenSV = useSharedValue(0);
+    const mountedSV = useSharedValue(true);
+    const gestureConfigSV = useSharedValue({
       restingOffset,
       leftTrayWidth,
       rightTrayWidth,
@@ -388,347 +356,281 @@ export const SwipeableRow = memo(
       rightPrimaryKind,
       reduceMotionMode,
       leftBezelExclusion,
-    };
-  }, [
-    canFullSwipeLeft,
-    canFullSwipeRight,
-    gestureConfigSV,
-    leftBezelExclusion,
-    leftPrimaryKind,
-    leftTrayWidth,
-    reduceMotionMode,
-    restingOffset,
-    rightPrimaryKind,
-    rightTrayWidth,
-  ]);
+    });
 
-  useEffect(() => {
-    mountedRef.current = true;
-    mountedSV.value = true;
-    return () => {
-      mountedRef.current = false;
-      mountedSV.value = false;
-      activeRemovalTokenSV.value = 0;
-      removingTokenRef.current = null;
-      pendingRemovalActionRef.current = null;
-      cancelAnimation(translateX);
-      cancelAnimation(collapseHeightSV);
-    };
-  }, [activeRemovalTokenSV, collapseHeightSV, mountedSV, translateX]);
+    // Track the last resting state already animated by a gesture or local action so controlled
+    // re-renders do not clobber an in-flight velocity-carrying spring.
+    const lastSettledOpenSideRef = useRef<SwipeSide | null>(effectiveOpenSide);
+    const lastSettledOffsetRef = useRef<number>(restingOffset);
+    const mountedRef = useRef(true);
+    const removingTokenRef = useRef<number | null>(null);
+    const pendingRemovalActionRef = useRef<SwipeableRowAction | null>(null);
+    const reduceMotionModeRef = useRef<ReduceMotion>(reduceMotionMode);
 
-  const handleActiveSideChange = useCallback((nextSide: SwipeSide | null) => {
-    setActiveSide(nextSide);
-  }, []);
+    const leftPrimaryRef = useRef<SwipeableRowAction | null>(leftPrimary);
+    const rightPrimaryRef = useRef<SwipeableRowAction | null>(rightPrimary);
+    const onOpenSideChangeRef = useRef(onOpenSideChange);
+    leftPrimaryRef.current = leftPrimary;
+    rightPrimaryRef.current = rightPrimary;
+    onOpenSideChangeRef.current = onOpenSideChange;
+    reduceMotionModeRef.current = reduceMotionMode;
 
-  const handleArmedSideChange = useCallback((nextArmed: SwipeSide | null) => {
-    setCommitArmedSide(nextArmed);
-    if (nextArmed !== null) {
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined);
-    }
-  }, []);
+    useLayoutEffect(() => {
+      gestureConfigSV.value = {
+        restingOffset,
+        leftTrayWidth,
+        rightTrayWidth,
+        canFullSwipeLeft,
+        canFullSwipeRight,
+        leftPrimaryKind,
+        rightPrimaryKind,
+        reduceMotionMode,
+        leftBezelExclusion,
+      };
+    }, [
+      canFullSwipeLeft,
+      canFullSwipeRight,
+      gestureConfigSV,
+      leftBezelExclusion,
+      leftPrimaryKind,
+      leftTrayWidth,
+      reduceMotionMode,
+      restingOffset,
+      rightPrimaryKind,
+      rightTrayWidth,
+    ]);
 
-  const handleSettleOpenSide = useCallback(
-    (nextSide: SwipeSide | null, targetOffset: number) => {
-      lastSettledOpenSideRef.current = nextSide;
-      lastSettledOffsetRef.current = targetOffset;
-      if (!isControlled) {
-        setInternalOpenSide(nextSide);
+    useEffect(() => {
+      mountedRef.current = true;
+      mountedSV.value = true;
+      return () => {
+        mountedRef.current = false;
+        mountedSV.value = false;
+        activeRemovalTokenSV.value = 0;
+        removingTokenRef.current = null;
+        pendingRemovalActionRef.current = null;
+        cancelAnimation(translateX);
+        cancelAnimation(collapseHeightSV);
+      };
+    }, [activeRemovalTokenSV, collapseHeightSV, mountedSV, translateX]);
+
+    const handleActiveSideChange = useCallback((nextSide: SwipeSide | null) => {
+      setActiveSide(nextSide);
+    }, []);
+
+    const handleArmedSideChange = useCallback((nextArmed: SwipeSide | null) => {
+      setCommitArmedSide(nextArmed);
+      if (nextArmed !== null) {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined);
       }
-      onOpenSideChangeRef.current?.(nextSide);
-    },
-    [isControlled],
-  );
+    }, []);
 
-  const handleHeightRestoreSettled = useCallback(() => {
-    if (!mountedRef.current || removingTokenRef.current !== null) {
-      return;
-    }
-    setCollapsePhase('idle');
-  }, []);
-
-  const restoreRowAnimated = useCallback(() => {
-    if (!mountedRef.current) {
-      return;
-    }
-    removingTokenRef.current = null;
-    pendingRemovalActionRef.current = null;
-    activeRemovalTokenSV.value = 0;
-    removingSV.value = false;
-    setRemovingDisplay(null);
-    setCommitArmedSide(null);
-    armedSideSV.value = 0;
-    lastSettledOpenSideRef.current = null;
-    lastSettledOffsetRef.current = 0;
-    if (!isControlled) {
-      setInternalOpenSide(null);
-    }
-
-    const wasCollapsing = collapseActiveSV.value;
-    const measuredHeight = rowHeightSV.value;
-    const currentReduceMotionMode = reduceMotionModeRef.current;
-    if (wasCollapsing && measuredHeight > 0) {
-      setCollapsePhase('active');
-      collapseHeightSV.value = withSpring(
-        measuredHeight,
-        {
-          ...SWIPE_REMOVE_COLLAPSE_SPRING_CONFIG,
-          reduceMotion: currentReduceMotionMode,
-        },
-        () => {
-          'worklet';
-          if (!removingSV.value) {
-            collapseActiveSV.value = false;
-            if (mountedSV.value) {
-              scheduleOnRN(handleHeightRestoreSettled);
-            }
-          }
-        },
-      );
-    } else {
-      collapseActiveSV.value = false;
-      collapseHeightSV.value = 0;
-      setCollapsePhase('idle');
-    }
-
-    translateX.value = withSpring(
-      0,
-      {
-        ...SWIPE_SPRING_CONFIG,
-        velocity: 0,
-        reduceMotion: currentReduceMotionMode,
-      },
-      (finished) => {
-        'worklet';
-        if (finished && !isDraggingSV.value && !removingSV.value) {
-          activeSideSV.value = 0;
-          scheduleOnRN(handleActiveSideChange, null);
+    const handleSettleOpenSide = useCallback(
+      (nextSide: SwipeSide | null, targetOffset: number) => {
+        lastSettledOpenSideRef.current = nextSide;
+        lastSettledOffsetRef.current = targetOffset;
+        if (!isControlled) {
+          setInternalOpenSide(nextSide);
         }
+        onOpenSideChangeRef.current?.(nextSide);
       },
+      [isControlled],
     );
-  }, [
-    activeRemovalTokenSV,
-    activeSideSV,
-    armedSideSV,
-    collapseActiveSV,
-    collapseHeightSV,
-    handleActiveSideChange,
-    handleHeightRestoreSettled,
-    isControlled,
-    isDraggingSV,
-    mountedSV,
-    removingSV,
-    rowHeightSV,
-    translateX,
-  ]);
 
-  const restoreFromRemoval = useCallback(
-    (token: number) => {
-      if (!mountedRef.current || removingTokenRef.current !== token) {
+    const handleHeightRestoreSettled = useCallback(() => {
+      if (!mountedRef.current || removingTokenRef.current !== null) {
         return;
       }
-      restoreRowAnimated();
-    },
-    [restoreRowAnimated],
-  );
+      setCollapsePhase('idle');
+    }, []);
 
-  const handleRemovalInterrupted = useCallback(
-    (token: number) => {
-      restoreFromRemoval(token);
-    },
-    [restoreFromRemoval],
-  );
-
-  const handleRemovalComplete = useCallback(
-    (token: number) => {
-      if (!mountedRef.current || removingTokenRef.current !== token) {
-        return;
-      }
-      const action = pendingRemovalActionRef.current;
-      // Clear pending action immediately so even a duplicate callback cannot invoke onPress twice.
-      pendingRemovalActionRef.current = null;
-      if (collapseActiveSV.value) {
-        setCollapsePhase('collapsed');
-      }
-      if (!action || action.disabled) {
-        restoreFromRemoval(token);
-        return;
-      }
-
-      try {
-        const result = action.onPress();
-        if (result === false) {
-          restoreFromRemoval(token);
-          return;
-        }
-        if (
-          result !== null &&
-          result !== undefined &&
-          (typeof result === 'object' || typeof result === 'function') &&
-          typeof (result as PromiseLike<unknown>).then === 'function'
-        ) {
-          void Promise.resolve(result).then(
-            (resolved) => {
-              if (resolved === false) {
-                restoreFromRemoval(token);
-              }
-            },
-            () => {
-              restoreFromRemoval(token);
-            },
-          );
-        }
-      } catch {
-        restoreFromRemoval(token);
-      }
-    },
-    [collapseActiveSV, restoreFromRemoval],
-  );
-
-  const handleRemovingStartFromGesture = useCallback(
-    (side: SwipeSide, token: number) => {
+    const restoreRowAnimated = useCallback(() => {
       if (!mountedRef.current) {
         return;
       }
-      const primary = side === 'left' ? leftPrimaryRef.current : rightPrimaryRef.current;
-      if (!primary || primary.disabled || resolveSwipeActionKind(primary.kind) !== 'removing') {
-        activeRemovalTokenSV.value = 0;
-        removingSV.value = false;
-        collapseActiveSV.value = false;
-        collapseHeightSV.value = 0;
-        setCollapsePhase('idle');
-        setRemovingDisplay(null);
-        cancelAnimation(translateX);
-        cancelAnimation(collapseHeightSV);
-        translateX.value = withSpring(
-          0,
+      removingTokenRef.current = null;
+      pendingRemovalActionRef.current = null;
+      activeRemovalTokenSV.value = 0;
+      removingSV.value = false;
+      setRemovingDisplay(null);
+      setCommitArmedSide(null);
+      armedSideSV.value = 0;
+      lastSettledOpenSideRef.current = null;
+      lastSettledOffsetRef.current = 0;
+      if (!isControlled) {
+        setInternalOpenSide(null);
+      }
+
+      const wasCollapsing = collapseActiveSV.value;
+      const measuredHeight = rowHeightSV.value;
+      const currentReduceMotionMode = reduceMotionModeRef.current;
+      if (wasCollapsing && measuredHeight > 0) {
+        setCollapsePhase('active');
+        collapseHeightSV.value = withSpring(
+          measuredHeight,
           {
-            ...SWIPE_SPRING_CONFIG,
-            velocity: 0,
-            reduceMotion: reduceMotionModeRef.current,
+            ...SWIPE_REMOVE_COLLAPSE_SPRING_CONFIG,
+            reduceMotion: currentReduceMotionMode,
           },
-          (finished) => {
+          () => {
             'worklet';
-            if (finished && !isDraggingSV.value && !removingSV.value) {
-              activeSideSV.value = 0;
-              scheduleOnRN(handleActiveSideChange, null);
+            if (!removingSV.value) {
+              collapseActiveSV.value = false;
+              if (mountedSV.value) {
+                scheduleOnRN(handleHeightRestoreSettled);
+              }
             }
           },
         );
-        if (primary && !primary.disabled && resolveSwipeActionKind(primary.kind) === 'in-place') {
-          lastSettledOpenSideRef.current = null;
-          lastSettledOffsetRef.current = 0;
-          setCommitArmedSide(null);
-          if (!isControlled) {
-            setInternalOpenSide(null);
+      } else {
+        collapseActiveSV.value = false;
+        collapseHeightSV.value = 0;
+        setCollapsePhase('idle');
+      }
+
+      translateX.value = withSpring(
+        0,
+        {
+          ...SWIPE_SPRING_CONFIG,
+          velocity: 0,
+          reduceMotion: currentReduceMotionMode,
+        },
+        (finished) => {
+          'worklet';
+          if (finished && !isDraggingSV.value && !removingSV.value) {
+            activeSideSV.value = 0;
+            scheduleOnRN(handleActiveSideChange, null);
           }
-          onOpenSideChangeRef.current?.(null);
-          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
-          void primary.onPress();
-        }
-        return;
-      }
-      removingTokenRef.current = token;
-      pendingRemovalActionRef.current = primary;
-      setCollapsePhase('active');
-      setRemovingDisplay({ side, action: primary });
-      setActiveSide(side);
-      setCommitArmedSide(null);
-      lastSettledOpenSideRef.current = null;
-      lastSettledOffsetRef.current = 0;
-      if (!isControlled) {
-        setInternalOpenSide(null);
-      }
-      onOpenSideChangeRef.current?.(null);
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
-    },
-    [
+        },
+      );
+    }, [
       activeRemovalTokenSV,
       activeSideSV,
+      armedSideSV,
       collapseActiveSV,
       collapseHeightSV,
       handleActiveSideChange,
+      handleHeightRestoreSettled,
       isControlled,
       isDraggingSV,
+      mountedSV,
       removingSV,
+      rowHeightSV,
       translateX,
-    ],
-  );
+    ]);
 
-  const handleCommitInPlaceSide = useCallback(
-    (side: SwipeSide) => {
-      lastSettledOpenSideRef.current = null;
-      lastSettledOffsetRef.current = 0;
-      setCommitArmedSide(null);
-      if (!isControlled) {
-        setInternalOpenSide(null);
-      }
-      onOpenSideChangeRef.current?.(null);
-
-      const primary = side === 'left' ? leftPrimaryRef.current : rightPrimaryRef.current;
-      if (!primary || primary.disabled) {
-        return;
-      }
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
-      void primary.onPress();
-    },
-    [isControlled],
-  );
-
-  const closeRow = useCallback(() => {
-    if (removingSV.value || removingTokenRef.current !== null) {
-      return;
-    }
-    setCommitArmedSide(null);
-    armedSideSV.value = 0;
-    lastSettledOpenSideRef.current = null;
-    lastSettledOffsetRef.current = 0;
-    if (!isControlled) {
-      setInternalOpenSide(null);
-    }
-    onOpenSideChangeRef.current?.(null);
-    translateX.value = withSpring(
-      0,
-      {
-        ...SWIPE_SPRING_CONFIG,
-        reduceMotion: reduceMotionMode,
+    const restoreFromRemoval = useCallback(
+      (token: number) => {
+        if (!mountedRef.current || removingTokenRef.current !== token) {
+          return;
+        }
+        restoreRowAnimated();
       },
-      (finished) => {
-        'worklet';
-        if (finished && !isDraggingSV.value && !removingSV.value) {
-          activeSideSV.value = 0;
-          scheduleOnRN(handleActiveSideChange, null);
+      [restoreRowAnimated],
+    );
+
+    const handleRemovalInterrupted = useCallback(
+      (token: number) => {
+        restoreFromRemoval(token);
+      },
+      [restoreFromRemoval],
+    );
+
+    const handleRemovalComplete = useCallback(
+      (token: number) => {
+        if (!mountedRef.current || removingTokenRef.current !== token) {
+          return;
+        }
+        const action = pendingRemovalActionRef.current;
+        // Clear pending action immediately so even a duplicate callback cannot invoke onPress twice.
+        pendingRemovalActionRef.current = null;
+        if (collapseActiveSV.value) {
+          setCollapsePhase('collapsed');
+        }
+        if (!action || action.disabled) {
+          restoreFromRemoval(token);
+          return;
+        }
+
+        try {
+          const result = action.onPress();
+          if (result === false) {
+            restoreFromRemoval(token);
+            return;
+          }
+          if (
+            result !== null &&
+            result !== undefined &&
+            (typeof result === 'object' || typeof result === 'function') &&
+            typeof (result as PromiseLike<unknown>).then === 'function'
+          ) {
+            void Promise.resolve(result).then(
+              (resolved) => {
+                if (resolved === false) {
+                  restoreFromRemoval(token);
+                }
+              },
+              () => {
+                restoreFromRemoval(token);
+              },
+            );
+          }
+        } catch {
+          restoreFromRemoval(token);
         }
       },
+      [collapseActiveSV, restoreFromRemoval],
     );
-  }, [
-    activeSideSV,
-    armedSideSV,
-    handleActiveSideChange,
-    isControlled,
-    isDraggingSV,
-    reduceMotionMode,
-    removingSV,
-    translateX,
-  ]);
 
-  const triggerAction = useCallback(
-    (action: SwipeableRowAction, side: SwipeSide) => {
-      if (action.disabled || removingSV.value || removingTokenRef.current !== null) {
-        return;
-      }
-      if (resolveSwipeActionKind(action.kind) === 'removing') {
-        const nextToken = removingSeqSV.value + 1;
-        removingSeqSV.value = nextToken;
-        activeRemovalTokenSV.value = nextToken;
-        removingSV.value = true;
-        removingTokenRef.current = nextToken;
-        pendingRemovalActionRef.current = action;
-        activeSideSV.value = sideToNum(side);
-        armedSideSV.value = 0;
+    const handleRemovingStartFromGesture = useCallback(
+      (side: SwipeSide, token: number) => {
+        if (!mountedRef.current) {
+          return;
+        }
+        const primary = side === 'left' ? leftPrimaryRef.current : rightPrimaryRef.current;
+        if (!primary || primary.disabled || resolveSwipeActionKind(primary.kind) !== 'removing') {
+          activeRemovalTokenSV.value = 0;
+          removingSV.value = false;
+          collapseActiveSV.value = false;
+          collapseHeightSV.value = 0;
+          setCollapsePhase('idle');
+          setRemovingDisplay(null);
+          cancelAnimation(translateX);
+          cancelAnimation(collapseHeightSV);
+          translateX.value = withSpring(
+            0,
+            {
+              ...SWIPE_SPRING_CONFIG,
+              velocity: 0,
+              reduceMotion: reduceMotionModeRef.current,
+            },
+            (finished) => {
+              'worklet';
+              if (finished && !isDraggingSV.value && !removingSV.value) {
+                activeSideSV.value = 0;
+                scheduleOnRN(handleActiveSideChange, null);
+              }
+            },
+          );
+          if (primary && !primary.disabled && resolveSwipeActionKind(primary.kind) === 'in-place') {
+            lastSettledOpenSideRef.current = null;
+            lastSettledOffsetRef.current = 0;
+            setCommitArmedSide(null);
+            if (!isControlled) {
+              setInternalOpenSide(null);
+            }
+            onOpenSideChangeRef.current?.(null);
+            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+            void primary.onPress();
+          }
+          return;
+        }
+        removingTokenRef.current = token;
+        pendingRemovalActionRef.current = primary;
         setCollapsePhase('active');
+        setRemovingDisplay({ side, action: primary });
         setActiveSide(side);
         setCommitArmedSide(null);
-        setRemovingDisplay({ side, action });
         lastSettledOpenSideRef.current = null;
         lastSettledOffsetRef.current = 0;
         if (!isControlled) {
@@ -736,270 +638,482 @@ export const SwipeableRow = memo(
         }
         onOpenSideChangeRef.current?.(null);
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+      },
+      [
+        activeRemovalTokenSV,
+        activeSideSV,
+        collapseActiveSV,
+        collapseHeightSV,
+        handleActiveSideChange,
+        isControlled,
+        isDraggingSV,
+        removingSV,
+        translateX,
+      ],
+    );
 
-        const exitTarget = computeRemovingExitTarget(side, rowWidthSV.value);
-        runRemovingExitAndCollapse(
-          {
-            translateX,
-            rowHeightSV,
-            collapseHeightSV,
-            collapseActiveSV,
-            activeRemovalTokenSV,
-            mountedSV,
-          },
-          nextToken,
-          exitTarget,
-          0,
-          reduceMotionMode,
-          handleRemovalComplete,
-          handleRemovalInterrupted,
-        );
+    const handleCommitInPlaceSide = useCallback(
+      (side: SwipeSide) => {
+        lastSettledOpenSideRef.current = null;
+        lastSettledOffsetRef.current = 0;
+        setCommitArmedSide(null);
+        if (!isControlled) {
+          setInternalOpenSide(null);
+        }
+        onOpenSideChangeRef.current?.(null);
+
+        const primary = side === 'left' ? leftPrimaryRef.current : rightPrimaryRef.current;
+        if (!primary || primary.disabled) {
+          return;
+        }
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+        void primary.onPress();
+      },
+      [isControlled],
+    );
+
+    const closeRow = useCallback(() => {
+      if (removingSV.value || removingTokenRef.current !== null) {
         return;
       }
+      setCommitArmedSide(null);
+      armedSideSV.value = 0;
+      lastSettledOpenSideRef.current = null;
+      lastSettledOffsetRef.current = 0;
+      if (!isControlled) {
+        setInternalOpenSide(null);
+      }
+      onOpenSideChangeRef.current?.(null);
+      translateX.value = withSpring(
+        0,
+        {
+          ...SWIPE_SPRING_CONFIG,
+          reduceMotion: reduceMotionMode,
+        },
+        (finished) => {
+          'worklet';
+          if (finished && !isDraggingSV.value && !removingSV.value) {
+            activeSideSV.value = 0;
+            scheduleOnRN(handleActiveSideChange, null);
+          }
+        },
+      );
+    }, [
+      activeSideSV,
+      armedSideSV,
+      handleActiveSideChange,
+      isControlled,
+      isDraggingSV,
+      reduceMotionMode,
+      removingSV,
+      translateX,
+    ]);
 
-      closeRow();
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
-      void action.onPress();
-    },
-    [
+    const triggerAction = useCallback(
+      (action: SwipeableRowAction, side: SwipeSide) => {
+        if (action.disabled || removingSV.value || removingTokenRef.current !== null) {
+          return;
+        }
+        if (resolveSwipeActionKind(action.kind) === 'removing') {
+          const nextToken = removingSeqSV.value + 1;
+          removingSeqSV.value = nextToken;
+          activeRemovalTokenSV.value = nextToken;
+          removingSV.value = true;
+          removingTokenRef.current = nextToken;
+          pendingRemovalActionRef.current = action;
+          activeSideSV.value = sideToNum(side);
+          armedSideSV.value = 0;
+          setCollapsePhase('active');
+          setActiveSide(side);
+          setCommitArmedSide(null);
+          setRemovingDisplay({ side, action });
+          lastSettledOpenSideRef.current = null;
+          lastSettledOffsetRef.current = 0;
+          if (!isControlled) {
+            setInternalOpenSide(null);
+          }
+          onOpenSideChangeRef.current?.(null);
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+
+          const exitTarget = computeRemovingExitTarget(side, rowWidthSV.value);
+          runRemovingExitAndCollapse(
+            {
+              translateX,
+              rowHeightSV,
+              collapseHeightSV,
+              collapseActiveSV,
+              activeRemovalTokenSV,
+              mountedSV,
+            },
+            nextToken,
+            exitTarget,
+            0,
+            reduceMotionMode,
+            handleRemovalComplete,
+            handleRemovalInterrupted,
+          );
+          return;
+        }
+
+        closeRow();
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+        void action.onPress();
+      },
+      [
+        activeRemovalTokenSV,
+        activeSideSV,
+        armedSideSV,
+        closeRow,
+        collapseActiveSV,
+        collapseHeightSV,
+        handleRemovalComplete,
+        handleRemovalInterrupted,
+        isControlled,
+        mountedSV,
+        reduceMotionMode,
+        removingSV,
+        removingSeqSV,
+        rowHeightSV,
+        rowWidthSV,
+        translateX,
+      ],
+    );
+
+    const prevResetKeyRef = useRef(resetKey);
+    useEffect(() => {
+      if (Object.is(prevResetKeyRef.current, resetKey)) {
+        return;
+      }
+      prevResetKeyRef.current = resetKey;
+      cancelAnimation(translateX);
+      cancelAnimation(collapseHeightSV);
+      activeRemovalTokenSV.value = 0;
+      removingTokenRef.current = null;
+      pendingRemovalActionRef.current = null;
+      removingSV.value = false;
+      collapseActiveSV.value = false;
+      collapseHeightSV.value = 0;
+      isDraggingSV.value = false;
+      armedSideSV.value = 0;
+      gestureBlockedSV.value = false;
+      activeSideSV.value = sideToNum(effectiveOpenSide);
+      translateX.value = restingOffset;
+      lastSettledOpenSideRef.current = effectiveOpenSide;
+      lastSettledOffsetRef.current = restingOffset;
+      setCollapsePhase('idle');
+      setRemovingDisplay(null);
+      setCommitArmedSide(null);
+      setActiveSide(effectiveOpenSide);
+    }, [
       activeRemovalTokenSV,
       activeSideSV,
       armedSideSV,
-      closeRow,
       collapseActiveSV,
       collapseHeightSV,
-      handleRemovalComplete,
-      handleRemovalInterrupted,
-      isControlled,
-      mountedSV,
+      effectiveOpenSide,
+      gestureBlockedSV,
+      isDraggingSV,
+      removingSV,
+      resetKey,
+      restingOffset,
+      translateX,
+    ]);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        restore: restoreRowAnimated,
+        close: closeRow,
+      }),
+      [closeRow, restoreRowAnimated],
+    );
+
+    // Sync external controlled `openSide` changes (e.g. another row opened or list scrolled).
+    useEffect(() => {
+      if (removingSV.value || removingTokenRef.current !== null || isDraggingSV.value) {
+        return;
+      }
+      if (
+        lastSettledOpenSideRef.current === effectiveOpenSide &&
+        lastSettledOffsetRef.current === restingOffset &&
+        (effectiveOpenSide === null || activeSide === effectiveOpenSide)
+      ) {
+        return;
+      }
+      lastSettledOpenSideRef.current = effectiveOpenSide;
+      lastSettledOffsetRef.current = restingOffset;
+
+      if (effectiveOpenSide !== null) {
+        activeSideSV.value = sideToNum(effectiveOpenSide);
+        setActiveSide(effectiveOpenSide);
+      }
+      armedSideSV.value = 0;
+      setCommitArmedSide(null);
+
+      const target = restingOffset;
+      translateX.value = withSpring(
+        target,
+        {
+          ...SWIPE_SPRING_CONFIG,
+          reduceMotion: reduceMotionMode,
+        },
+        (finished) => {
+          'worklet';
+          if (finished && target === 0 && !isDraggingSV.value && !removingSV.value) {
+            activeSideSV.value = 0;
+            scheduleOnRN(handleActiveSideChange, null);
+          }
+        },
+      );
+    }, [
+      activeSide,
+      activeSideSV,
+      armedSideSV,
+      effectiveOpenSide,
+      handleActiveSideChange,
+      isDraggingSV,
       reduceMotionMode,
       removingSV,
-      removingSeqSV,
-      rowHeightSV,
-      rowWidthSV,
+      restingOffset,
       translateX,
-    ],
-  );
+    ]);
 
-  const prevResetKeyRef = useRef(resetKey);
-  useEffect(() => {
-    if (Object.is(prevResetKeyRef.current, resetKey)) {
-      return;
-    }
-    prevResetKeyRef.current = resetKey;
-    cancelAnimation(translateX);
-    cancelAnimation(collapseHeightSV);
-    activeRemovalTokenSV.value = 0;
-    removingTokenRef.current = null;
-    pendingRemovalActionRef.current = null;
-    removingSV.value = false;
-    collapseActiveSV.value = false;
-    collapseHeightSV.value = 0;
-    isDraggingSV.value = false;
-    armedSideSV.value = 0;
-    gestureBlockedSV.value = false;
-    activeSideSV.value = sideToNum(effectiveOpenSide);
-    translateX.value = restingOffset;
-    lastSettledOpenSideRef.current = effectiveOpenSide;
-    lastSettledOffsetRef.current = restingOffset;
-    setCollapsePhase('idle');
-    setRemovingDisplay(null);
-    setCommitArmedSide(null);
-    setActiveSide(effectiveOpenSide);
-  }, [
-    activeRemovalTokenSV,
-    activeSideSV,
-    armedSideSV,
-    collapseActiveSV,
-    collapseHeightSV,
-    effectiveOpenSide,
-    gestureBlockedSV,
-    isDraggingSV,
-    removingSV,
-    resetKey,
-    restingOffset,
-    translateX,
-  ]);
-
-  useImperativeHandle(
-    ref,
-    () => ({
-      restore: restoreRowAnimated,
-      close: closeRow,
-    }),
-    [closeRow, restoreRowAnimated],
-  );
-
-  // Sync external controlled `openSide` changes (e.g. another row opened or list scrolled).
-  useEffect(() => {
-    if (removingSV.value || removingTokenRef.current !== null || isDraggingSV.value) {
-      return;
-    }
-    if (
-      lastSettledOpenSideRef.current === effectiveOpenSide &&
-      lastSettledOffsetRef.current === restingOffset &&
-      (effectiveOpenSide === null || activeSide === effectiveOpenSide)
-    ) {
-      return;
-    }
-    lastSettledOpenSideRef.current = effectiveOpenSide;
-    lastSettledOffsetRef.current = restingOffset;
-
-    if (effectiveOpenSide !== null) {
-      activeSideSV.value = sideToNum(effectiveOpenSide);
-      setActiveSide(effectiveOpenSide);
-    }
-    armedSideSV.value = 0;
-    setCommitArmedSide(null);
-
-    const target = restingOffset;
-    translateX.value = withSpring(
-      target,
-      {
-        ...SWIPE_SPRING_CONFIG,
-        reduceMotion: reduceMotionMode,
-      },
-      (finished) => {
-        'worklet';
-        if (finished && target === 0 && !isDraggingSV.value && !removingSV.value) {
-          activeSideSV.value = 0;
-          scheduleOnRN(handleActiveSideChange, null);
+    const handleLayout = useCallback(
+      (event: LayoutChangeEvent) => {
+        const measuredWidth = event.nativeEvent.layout.width;
+        const measuredHeight = event.nativeEvent.layout.height;
+        if (measuredWidth > 0) {
+          rowWidthSV.value = measuredWidth;
+        }
+        if (measuredHeight > 0 && !collapseActiveSV.value) {
+          rowHeightSV.value = measuredHeight;
         }
       },
+      [collapseActiveSV, rowHeightSV, rowWidthSV],
     );
-  }, [
-    activeSide,
-    activeSideSV,
-    armedSideSV,
-    effectiveOpenSide,
-    handleActiveSideChange,
-    isDraggingSV,
-    reduceMotionMode,
-    removingSV,
-    restingOffset,
-    translateX,
-  ]);
 
-  const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const measuredWidth = event.nativeEvent.layout.width;
-      const measuredHeight = event.nativeEvent.layout.height;
-      if (measuredWidth > 0) {
-        rowWidthSV.value = measuredWidth;
+    const hasLeftActions = leftActions.length > 0;
+    const hasRightActions = rightActions.length > 0;
+    const gestureEnabled = enabled && (hasLeftActions || hasRightActions);
+    const resolvedPanTestID = panTestID ?? (testID ? `${testID}-pan` : undefined);
+
+    const panGesture = useMemo(() => {
+      // Symmetric horizontal activation offsets are deliberate so `Gesture.Pan()` never
+      // recreates mid-settle when `openSide` changes (including on single-sided rows).
+      // `failOffsetY` preserves vertical scrolling and `hitSlop` preserves left-bezel gestures,
+      // while `computeSwipeDragStep` clamps drags toward an empty side to 0.
+      const pan = Gesture.Pan()
+        .enabled(gestureEnabled)
+        .activeOffsetX([-SWIPE_ACTIVE_OFFSET_X, SWIPE_ACTIVE_OFFSET_X])
+        .failOffsetY([-SWIPE_FAIL_OFFSET_Y, SWIPE_FAIL_OFFSET_Y]);
+
+      const hitSlop = resolvePanHitSlop(leftBezelExclusion);
+      if (hitSlop) {
+        pan.hitSlop(hitSlop);
       }
-      if (measuredHeight > 0 && !collapseActiveSV.value) {
-        rowHeightSV.value = measuredHeight;
+
+      if (resolvedPanTestID) {
+        pan.withTestId(resolvedPanTestID);
       }
-    },
-    [collapseActiveSV, rowHeightSV, rowWidthSV],
-  );
 
-  const hasLeftActions = leftActions.length > 0;
-  const hasRightActions = rightActions.length > 0;
-  const gestureEnabled = enabled && (hasLeftActions || hasRightActions);
-  const resolvedPanTestID = panTestID ?? (testID ? `${testID}-pan` : undefined);
+      const simultaneousList = toExternalGestureArray(simultaneousWithExternalGesture);
+      if (simultaneousList.length > 0) {
+        pan.simultaneousWithExternalGesture(...simultaneousList);
+      }
 
-  const panGesture = useMemo(() => {
-    // Symmetric horizontal activation offsets are deliberate so `Gesture.Pan()` never
-    // recreates mid-settle when `openSide` changes (including on single-sided rows).
-    // `failOffsetY` preserves vertical scrolling and `hitSlop` preserves left-bezel gestures,
-    // while `computeSwipeDragStep` clamps drags toward an empty side to 0.
-    const pan = Gesture.Pan()
-      .enabled(gestureEnabled)
-      .activeOffsetX([-SWIPE_ACTIVE_OFFSET_X, SWIPE_ACTIVE_OFFSET_X])
-      .failOffsetY([-SWIPE_FAIL_OFFSET_Y, SWIPE_FAIL_OFFSET_Y]);
+      const blocksList = toExternalGestureArray(blocksExternalGesture);
+      if (blocksList.length > 0) {
+        pan.blocksExternalGesture(...blocksList);
+      }
 
-    const hitSlop = resolvePanHitSlop(leftBezelExclusion);
-    if (hitSlop) {
-      pan.hitSlop(hitSlop);
-    }
+      pan
+        .onBegin((event) => {
+          'worklet';
+          // Never allow grabbing a row that is removing or restoring from collapse, and
+          // preserve defense-in-depth alongside native `hitSlop` for the outer-left bezel.
+          if (removingSV.value || collapseActiveSV.value) {
+            gestureBlockedSV.value = true;
+            return;
+          }
+          const cfg = gestureConfigSV.value;
+          gestureBlockedSV.value =
+            Math.abs(translateX.value) < 1 && isTouchInLeftBezel(event.x, cfg.leftBezelExclusion);
+        })
+        .onStart(() => {
+          'worklet';
+          if (gestureBlockedSV.value || removingSV.value || collapseActiveSV.value) {
+            return;
+          }
+          isDraggingSV.value = true;
+          cancelAnimation(translateX);
+          startOffsetSV.value = translateX.value;
+        })
+        .onUpdate((event) => {
+          'worklet';
+          if (gestureBlockedSV.value || !isDraggingSV.value || removingSV.value) {
+            return;
+          }
+          const cfg = gestureConfigSV.value;
+          const step = computeSwipeDragStep({
+            startOffset: startOffsetSV.value,
+            translationX: event.translationX,
+            velocityX: event.velocityX,
+            leftTrayWidth: cfg.leftTrayWidth,
+            rightTrayWidth: cfg.rightTrayWidth,
+            rowWidth: rowWidthSV.value,
+            canFullSwipeLeft: cfg.canFullSwipeLeft,
+            canFullSwipeRight: cfg.canFullSwipeRight,
+          });
 
-    if (resolvedPanTestID) {
-      pan.withTestId(resolvedPanTestID);
-    }
+          translateX.value = step.visualOffset;
 
-    const simultaneousList = toExternalGestureArray(simultaneousWithExternalGesture);
-    if (simultaneousList.length > 0) {
-      pan.simultaneousWithExternalGesture(...simultaneousList);
-    }
+          const nextSideNum = sideToNum(step.activeSide);
+          if (nextSideNum !== activeSideSV.value) {
+            activeSideSV.value = nextSideNum;
+            scheduleOnRN(handleActiveSideChange, step.activeSide);
+          }
 
-    const blocksList = toExternalGestureArray(blocksExternalGesture);
-    if (blocksList.length > 0) {
-      pan.blocksExternalGesture(...blocksList);
-    }
+          const nextArmedNum = sideToNum(step.armedSide);
+          if (nextArmedNum !== armedSideSV.value) {
+            armedSideSV.value = nextArmedNum;
+            scheduleOnRN(handleArmedSideChange, step.armedSide);
+          }
+        })
+        .onEnd((event, success) => {
+          'worklet';
+          if (gestureBlockedSV.value || !isDraggingSV.value || removingSV.value) {
+            gestureBlockedSV.value = false;
+            return;
+          }
+          isDraggingSV.value = false;
 
-    pan
-      .onBegin((event) => {
-        'worklet';
-        // Never allow grabbing a row that is removing or restoring from collapse, and
-        // preserve defense-in-depth alongside native `hitSlop` for the outer-left bezel.
-        if (removingSV.value || collapseActiveSV.value) {
-          gestureBlockedSV.value = true;
-          return;
-        }
-        const cfg = gestureConfigSV.value;
-        gestureBlockedSV.value =
-          Math.abs(translateX.value) < 1 && isTouchInLeftBezel(event.x, cfg.leftBezelExclusion);
-      })
-      .onStart(() => {
-        'worklet';
-        if (gestureBlockedSV.value || removingSV.value || collapseActiveSV.value) {
-          return;
-        }
-        isDraggingSV.value = true;
-        cancelAnimation(translateX);
-        startOffsetSV.value = translateX.value;
-      })
-      .onUpdate((event) => {
-        'worklet';
-        if (gestureBlockedSV.value || !isDraggingSV.value || removingSV.value) {
-          return;
-        }
-        const cfg = gestureConfigSV.value;
-        const step = computeSwipeDragStep({
-          startOffset: startOffsetSV.value,
-          translationX: event.translationX,
-          velocityX: event.velocityX,
-          leftTrayWidth: cfg.leftTrayWidth,
-          rightTrayWidth: cfg.rightTrayWidth,
-          rowWidth: rowWidthSV.value,
-          canFullSwipeLeft: cfg.canFullSwipeLeft,
-          canFullSwipeRight: cfg.canFullSwipeRight,
-        });
+          if (armedSideSV.value !== 0) {
+            armedSideSV.value = 0;
+            scheduleOnRN(handleArmedSideChange, null);
+          }
 
-        translateX.value = step.visualOffset;
+          const cfg = gestureConfigSV.value;
 
-        const nextSideNum = sideToNum(step.activeSide);
-        if (nextSideNum !== activeSideSV.value) {
-          activeSideSV.value = nextSideNum;
-          scheduleOnRN(handleActiveSideChange, step.activeSide);
-        }
+          // Cancelled gestures (incoming call, Notification Center, app backgrounded,
+          // competing gesture takeover) arrive with `success === false`: never commit,
+          // spring cleanly back to the resting position.
+          if (!success) {
+            const fallback = cfg.restingOffset;
+            translateX.value = withSpring(
+              fallback,
+              {
+                ...SWIPE_SPRING_CONFIG,
+                reduceMotion: cfg.reduceMotionMode,
+              },
+              (finished) => {
+                'worklet';
+                if (finished && fallback === 0 && !isDraggingSV.value && !removingSV.value) {
+                  activeSideSV.value = 0;
+                  scheduleOnRN(handleActiveSideChange, null);
+                }
+              },
+            );
+            return;
+          }
 
-        const nextArmedNum = sideToNum(step.armedSide);
-        if (nextArmedNum !== armedSideSV.value) {
-          armedSideSV.value = nextArmedNum;
-          scheduleOnRN(handleArmedSideChange, step.armedSide);
-        }
-      })
-      .onEnd((event, success) => {
-        'worklet';
-        if (gestureBlockedSV.value || !isDraggingSV.value || removingSV.value) {
+          const release = resolveSwipeRelease({
+            startOffset: startOffsetSV.value,
+            translationX: event.translationX,
+            velocityX: event.velocityX,
+            leftTrayWidth: cfg.leftTrayWidth,
+            rightTrayWidth: cfg.rightTrayWidth,
+            rowWidth: rowWidthSV.value,
+            canFullSwipeLeft: cfg.canFullSwipeLeft,
+            canFullSwipeRight: cfg.canFullSwipeRight,
+            leftPrimaryKind: cfg.leftPrimaryKind,
+            rightPrimaryKind: cfg.rightPrimaryKind,
+          });
+
+          const target = release.targetOffset;
+
+          if (release.outcome === 'commit' && release.commitSide !== null) {
+            if (release.commitKind === 'removing') {
+              const nextToken = removingSeqSV.value + 1;
+              removingSeqSV.value = nextToken;
+              activeRemovalTokenSV.value = nextToken;
+              removingSV.value = true;
+              activeSideSV.value = sideToNum(release.commitSide);
+              scheduleOnRN(handleRemovingStartFromGesture, release.commitSide, nextToken);
+              runRemovingExitAndCollapse(
+                {
+                  translateX,
+                  rowHeightSV,
+                  collapseHeightSV,
+                  collapseActiveSV,
+                  activeRemovalTokenSV,
+                  mountedSV,
+                },
+                nextToken,
+                release.targetOffset,
+                release.exitVelocity,
+                cfg.reduceMotionMode,
+                handleRemovalComplete,
+                handleRemovalInterrupted,
+              );
+              return;
+            }
+
+            // In-place action commit: calm critically damped spring return to 0 without outward velocity.
+            translateX.value = withSpring(
+              0,
+              {
+                ...SWIPE_SPRING_CONFIG,
+                velocity: 0,
+                reduceMotion: cfg.reduceMotionMode,
+              },
+              (finished) => {
+                'worklet';
+                if (finished && !isDraggingSV.value && !removingSV.value) {
+                  activeSideSV.value = 0;
+                  scheduleOnRN(handleActiveSideChange, null);
+                }
+              },
+            );
+            scheduleOnRN(handleCommitInPlaceSide, release.commitSide);
+            return;
+          }
+
+          const springConfig = {
+            ...SWIPE_SPRING_CONFIG,
+            velocity: release.exitVelocity,
+            reduceMotion: cfg.reduceMotionMode,
+          };
+
+          if (release.nextOpenSide !== null) {
+            const nextNum = sideToNum(release.nextOpenSide);
+            if (nextNum !== activeSideSV.value) {
+              activeSideSV.value = nextNum;
+              scheduleOnRN(handleActiveSideChange, release.nextOpenSide);
+            }
+          }
+
+          translateX.value = withSpring(target, springConfig, (finished) => {
+            'worklet';
+            if (finished && target === 0 && !isDraggingSV.value && !removingSV.value) {
+              activeSideSV.value = 0;
+              scheduleOnRN(handleActiveSideChange, null);
+            }
+          });
+          scheduleOnRN(handleSettleOpenSide, release.nextOpenSide, target);
+        })
+        .onFinalize(() => {
+          'worklet';
           gestureBlockedSV.value = false;
-          return;
-        }
-        isDraggingSV.value = false;
-
-        if (armedSideSV.value !== 0) {
-          armedSideSV.value = 0;
-          scheduleOnRN(handleArmedSideChange, null);
-        }
-
-        const cfg = gestureConfigSV.value;
-
-        // Cancelled gestures (incoming call, Notification Center, app backgrounded,
-        // competing gesture takeover) arrive with `success === false`: never commit,
-        // spring cleanly back to the resting position.
-        if (!success) {
+          if (!isDraggingSV.value || removingSV.value) {
+            return;
+          }
+          // Gesture was interrupted/cancelled before `onEnd`: spring back cleanly to resting state.
+          isDraggingSV.value = false;
+          if (armedSideSV.value !== 0) {
+            armedSideSV.value = 0;
+            scheduleOnRN(handleArmedSideChange, null);
+          }
+          const cfg = gestureConfigSV.value;
           const fallback = cfg.restingOffset;
           translateX.value = withSpring(
             fallback,
@@ -1015,368 +1129,264 @@ export const SwipeableRow = memo(
               }
             },
           );
-          return;
-        }
-
-        const release = resolveSwipeRelease({
-          startOffset: startOffsetSV.value,
-          translationX: event.translationX,
-          velocityX: event.velocityX,
-          leftTrayWidth: cfg.leftTrayWidth,
-          rightTrayWidth: cfg.rightTrayWidth,
-          rowWidth: rowWidthSV.value,
-          canFullSwipeLeft: cfg.canFullSwipeLeft,
-          canFullSwipeRight: cfg.canFullSwipeRight,
-          leftPrimaryKind: cfg.leftPrimaryKind,
-          rightPrimaryKind: cfg.rightPrimaryKind,
         });
 
-        const target = release.targetOffset;
+      return pan;
+    }, [
+      activeRemovalTokenSV,
+      activeSideSV,
+      armedSideSV,
+      blocksExternalGesture,
+      collapseActiveSV,
+      collapseHeightSV,
+      gestureBlockedSV,
+      gestureConfigSV,
+      gestureEnabled,
+      handleActiveSideChange,
+      handleArmedSideChange,
+      handleCommitInPlaceSide,
+      handleRemovalComplete,
+      handleRemovalInterrupted,
+      handleRemovingStartFromGesture,
+      handleSettleOpenSide,
+      isDraggingSV,
+      leftBezelExclusion,
+      mountedSV,
+      removingSV,
+      removingSeqSV,
+      resolvedPanTestID,
+      rowHeightSV,
+      rowWidthSV,
+      simultaneousWithExternalGesture,
+      startOffsetSV,
+      translateX,
+    ]);
 
-        if (release.outcome === 'commit' && release.commitSide !== null) {
-          if (release.commitKind === 'removing') {
-            const nextToken = removingSeqSV.value + 1;
-            removingSeqSV.value = nextToken;
-            activeRemovalTokenSV.value = nextToken;
-            removingSV.value = true;
-            activeSideSV.value = sideToNum(release.commitSide);
-            scheduleOnRN(handleRemovingStartFromGesture, release.commitSide, nextToken);
-            runRemovingExitAndCollapse(
-              {
-                translateX,
-                rowHeightSV,
-                collapseHeightSV,
-                collapseActiveSV,
-                activeRemovalTokenSV,
-                mountedSV,
-              },
-              nextToken,
-              release.targetOffset,
-              release.exitVelocity,
-              cfg.reduceMotionMode,
-              handleRemovalComplete,
-              handleRemovalInterrupted,
-            );
-            return;
-          }
-
-          // In-place action commit: calm critically damped spring return to 0 without outward velocity.
-          translateX.value = withSpring(
-            0,
-            {
-              ...SWIPE_SPRING_CONFIG,
-              velocity: 0,
-              reduceMotion: cfg.reduceMotionMode,
-            },
-            (finished) => {
-              'worklet';
-              if (finished && !isDraggingSV.value && !removingSV.value) {
-                activeSideSV.value = 0;
-                scheduleOnRN(handleActiveSideChange, null);
-              }
-            },
-          );
-          scheduleOnRN(handleCommitInPlaceSide, release.commitSide);
-          return;
-        }
-
-        const springConfig = {
-          ...SWIPE_SPRING_CONFIG,
-          velocity: release.exitVelocity,
-          reduceMotion: cfg.reduceMotionMode,
+    // Keep `containerAnimatedStyle` unconditionally attached and return concrete `height: null`
+    // and `opacity: 1` when idle. Unlike `undefined` (which RN's `JSIDynamic.cpp` skips when
+    // converting to `folly::dynamic`, leaving stale `height: 0` / `opacity: 0` in Reanimated's
+    // `UpdatesRegistry`), `null` serializes to `nullptr`, which Fabric's `convertRawProp` /
+    // `YogaStylableProps` treats as "prop removed -> YGValueUndefined" without ever emitting `'auto'`.
+    const containerAnimatedStyle = useAnimatedStyle(() => {
+      if (!collapseActiveSV.value) {
+        return {
+          height: null as unknown as undefined,
+          opacity: 1,
         };
-
-        if (release.nextOpenSide !== null) {
-          const nextNum = sideToNum(release.nextOpenSide);
-          if (nextNum !== activeSideSV.value) {
-            activeSideSV.value = nextNum;
-            scheduleOnRN(handleActiveSideChange, release.nextOpenSide);
-          }
-        }
-
-        translateX.value = withSpring(target, springConfig, (finished) => {
-          'worklet';
-          if (finished && target === 0 && !isDraggingSV.value && !removingSV.value) {
-            activeSideSV.value = 0;
-            scheduleOnRN(handleActiveSideChange, null);
-          }
-        });
-        scheduleOnRN(handleSettleOpenSide, release.nextOpenSide, target);
-      })
-      .onFinalize(() => {
-        'worklet';
-        gestureBlockedSV.value = false;
-        if (!isDraggingSV.value || removingSV.value) {
-          return;
-        }
-        // Gesture was interrupted/cancelled before `onEnd`: spring back cleanly to resting state.
-        isDraggingSV.value = false;
-        if (armedSideSV.value !== 0) {
-          armedSideSV.value = 0;
-          scheduleOnRN(handleArmedSideChange, null);
-        }
-        const cfg = gestureConfigSV.value;
-        const fallback = cfg.restingOffset;
-        translateX.value = withSpring(
-          fallback,
-          {
-            ...SWIPE_SPRING_CONFIG,
-            reduceMotion: cfg.reduceMotionMode,
-          },
-          (finished) => {
-            'worklet';
-            if (finished && fallback === 0 && !isDraggingSV.value && !removingSV.value) {
-              activeSideSV.value = 0;
-              scheduleOnRN(handleActiveSideChange, null);
-            }
-          },
-        );
-      });
-
-    return pan;
-  }, [
-    activeRemovalTokenSV,
-    activeSideSV,
-    armedSideSV,
-    blocksExternalGesture,
-    collapseActiveSV,
-    collapseHeightSV,
-    gestureBlockedSV,
-    gestureConfigSV,
-    gestureEnabled,
-    handleActiveSideChange,
-    handleArmedSideChange,
-    handleCommitInPlaceSide,
-    handleRemovalComplete,
-    handleRemovalInterrupted,
-    handleRemovingStartFromGesture,
-    handleSettleOpenSide,
-    isDraggingSV,
-    leftBezelExclusion,
-    mountedSV,
-    removingSV,
-    removingSeqSV,
-    resolvedPanTestID,
-    rowHeightSV,
-    rowWidthSV,
-    simultaneousWithExternalGesture,
-    startOffsetSV,
-    translateX,
-  ]);
-
-  // Keep `containerAnimatedStyle` unconditionally attached and return concrete `height: null`
-  // and `opacity: 1` when idle. Unlike `undefined` (which RN's `JSIDynamic.cpp` skips when
-  // converting to `folly::dynamic`, leaving stale `height: 0` / `opacity: 0` in Reanimated's
-  // `UpdatesRegistry`), `null` serializes to `nullptr`, which Fabric's `convertRawProp` /
-  // `YogaStylableProps` treats as "prop removed -> YGValueUndefined" without ever emitting `'auto'`.
-  const containerAnimatedStyle = useAnimatedStyle(() => {
-    if (!collapseActiveSV.value) {
+      }
+      const height = Math.max(0, collapseHeightSV.value);
+      const ratio =
+        rowHeightSV.value > 0 ? Math.min(1, Math.max(0, height / rowHeightSV.value)) : 0;
       return {
-        height: null as unknown as undefined,
-        opacity: 1,
+        height,
+        opacity: ratio,
       };
-    }
-    const height = Math.max(0, collapseHeightSV.value);
-    const ratio = rowHeightSV.value > 0 ? Math.min(1, Math.max(0, height / rowHeightSV.value)) : 0;
-    return {
-      height,
-      opacity: ratio,
-    };
-  });
+    });
 
-  const foregroundAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: translateX.value }],
-  }));
+    const foregroundAnimatedStyle = useAnimatedStyle(() => ({
+      transform: [{ translateX: translateX.value }],
+    }));
 
-  // Keep the tray hidden on the UI thread whenever the row rests at 0 or shifts to the
-  // opposite side, preventing any wrong-side color flash during settle transitions.
-  // Always return a concrete `width` (`number` in outer-edge mode, `null` otherwise) so
-  // transitioning a mounted row out of outer-edge mode clears any stale width in `UpdatesRegistry`.
-  const trayAnimatedStyle = useAnimatedStyle(() => {
-    const x = translateX.value;
-    const side = activeSideSV.value;
-    const onMatchingSide = (side === -1 && x < -0.5) || (side === 1 && x > 0.5);
-    if (leftOuterEdgeLayout) {
-      const hugReveal = side === -1 && !removingSV.value;
+    // Keep the tray hidden on the UI thread whenever the row rests at 0 or shifts to the
+    // opposite side, preventing any wrong-side color flash during settle transitions.
+    // Always return a concrete `width` (`number` in outer-edge mode, `null` otherwise) so
+    // transitioning a mounted row out of outer-edge mode clears any stale width in `UpdatesRegistry`.
+    const trayAnimatedStyle = useAnimatedStyle(() => {
+      const x = translateX.value;
+      const side = activeSideSV.value;
+      const onMatchingSide = (side === -1 && x < -0.5) || (side === 1 && x > 0.5);
+      if (leftOuterEdgeLayout) {
+        const hugReveal = side === -1 && !removingSV.value;
+        return {
+          opacity: onMatchingSide ? 1 : 0,
+          width: hugReveal ? Math.max(0, -x) : rowWidthSV.value,
+        };
+      }
       return {
         opacity: onMatchingSide ? 1 : 0,
-        width: hugReveal ? Math.max(0, -x) : rowWidthSV.value,
+        width: null as unknown as undefined,
       };
-    }
-    return {
-      opacity: onMatchingSide ? 1 : 0,
-      width: null as unknown as undefined,
-    };
-  }, [leftOuterEdgeLayout]);
+    }, [leftOuterEdgeLayout]);
 
-  const resolveActionColors = useCallback(
-    (action: SwipeableRowAction) => {
-      if (action.backgroundColor && action.foregroundColor) {
-        return { bg: action.backgroundColor, fg: action.foregroundColor };
-      }
-      switch (action.tone ?? 'neutral') {
-        case 'danger':
-          return {
-            bg: action.backgroundColor ?? colors.statusErr,
-            fg: action.foregroundColor ?? colors.accentFg,
-          };
-        case 'warn':
-          return {
-            bg: action.backgroundColor ?? colors.statusWarn,
-            fg: action.foregroundColor ?? colors.accentFg,
-          };
-        case 'accent':
-          return {
-            bg: action.backgroundColor ?? colors.accent,
-            fg: action.foregroundColor ?? colors.accentFg,
-          };
-        default:
-          return {
-            bg: action.backgroundColor ?? colors.bgSubtle,
-            fg: action.foregroundColor ?? colors.textPrimary,
-          };
-      }
-    },
-    [colors.accent, colors.accentFg, colors.bgSubtle, colors.statusErr, colors.statusWarn, colors.textPrimary],
-  );
+    const resolveActionColors = useCallback(
+      (action: SwipeableRowAction) => {
+        if (action.backgroundColor && action.foregroundColor) {
+          return { bg: action.backgroundColor, fg: action.foregroundColor };
+        }
+        switch (action.tone ?? 'neutral') {
+          case 'danger':
+            return {
+              bg: action.backgroundColor ?? colors.statusErr,
+              fg: action.foregroundColor ?? colors.accentFg,
+            };
+          case 'warn':
+            return {
+              bg: action.backgroundColor ?? colors.statusWarn,
+              fg: action.foregroundColor ?? colors.accentFg,
+            };
+          case 'accent':
+            return {
+              bg: action.backgroundColor ?? colors.accent,
+              fg: action.foregroundColor ?? colors.accentFg,
+            };
+          default:
+            return {
+              bg: action.backgroundColor ?? colors.bgSubtle,
+              fg: action.foregroundColor ?? colors.textPrimary,
+            };
+        }
+      },
+      [
+        colors.accent,
+        colors.accentFg,
+        colors.bgSubtle,
+        colors.statusErr,
+        colors.statusWarn,
+        colors.textPrimary,
+      ],
+    );
 
-  const displayedSide = removingDisplay?.side ?? activeSide;
-  const visibleActions = displayedSide === 'left' ? leftActions : rightActions;
-  const useOuterEdgeTray =
-    removingDisplay === null && displayedSide === 'left' && leftOuterEdgeLayout;
-  const fullBleedFill: { readonly side: SwipeSide; readonly action: SwipeableRowAction } | null =
-    removingDisplay ??
-    (commitArmedSide !== null
-      ? (() => {
-          const primary = commitArmedSide === 'left' ? leftPrimary : rightPrimary;
-          return primary ? { side: commitArmedSide, action: primary } : null;
-        })()
-      : null);
-  const edgeFillAction =
-    fullBleedFill?.action ??
-    (displayedSide === 'left'
-      ? useOuterEdgeTray
-        ? leftPrimary
-        : leftActions[0]
-      : displayedSide === 'right'
-        ? rightActions[rightActions.length - 1]
-        : undefined);
-  const backdropFillColor = edgeFillAction ? resolveActionColors(edgeFillAction).bg : undefined;
-  const trayVisible =
-    displayedSide !== null && (fullBleedFill !== null || visibleActions.length > 0);
+    const displayedSide = removingDisplay?.side ?? activeSide;
+    const visibleActions = displayedSide === 'left' ? leftActions : rightActions;
+    const useOuterEdgeTray =
+      removingDisplay === null && displayedSide === 'left' && leftOuterEdgeLayout;
+    const fullBleedFill: { readonly side: SwipeSide; readonly action: SwipeableRowAction } | null =
+      removingDisplay ??
+      (commitArmedSide !== null
+        ? (() => {
+            const primary = commitArmedSide === 'left' ? leftPrimary : rightPrimary;
+            return primary ? { side: commitArmedSide, action: primary } : null;
+          })()
+        : null);
+    const edgeFillAction =
+      fullBleedFill?.action ??
+      (displayedSide === 'left'
+        ? useOuterEdgeTray
+          ? leftPrimary
+          : leftActions[0]
+        : displayedSide === 'right'
+          ? rightActions[rightActions.length - 1]
+          : undefined);
+    const backdropFillColor = edgeFillAction ? resolveActionColors(edgeFillAction).bg : undefined;
+    const trayVisible =
+      displayedSide !== null && (fullBleedFill !== null || visibleActions.length > 0);
 
-  return (
-    <Animated.View
-      testID={testID}
-      collapsable={false}
-      onLayout={handleLayout}
-      style={[
-        styles.container,
-        containerStyle,
-        dragLifted && collapsePhase === 'idle' ? styles.containerLifted : null,
-        containerAnimatedStyle,
-      ]}
-    >
+    return (
       <Animated.View
-        testID={trayTestID}
+        testID={testID}
         collapsable={false}
-        pointerEvents={trayVisible ? 'auto' : 'none'}
+        onLayout={handleLayout}
         style={[
-          styles.trayBackdrop,
-          displayedSide === 'left' ? styles.trayRightAligned : styles.trayLeftAligned,
-          useOuterEdgeTray ? styles.trayOuterEdge : null,
-          trayVisible && backdropFillColor ? { backgroundColor: backdropFillColor } : null,
-          trayAnimatedStyle,
+          styles.container,
+          containerStyle,
+          dragLifted && collapsePhase === 'idle' ? styles.containerLifted : null,
+          containerAnimatedStyle,
         ]}
       >
-        {trayVisible ? (
-          fullBleedFill !== null ? (
-            (() => {
-              const palette = resolveActionColors(fullBleedFill.action);
-              return (
-                <View
-                  testID={fullBleedFill.action.commitTestID}
-                  collapsable={false}
-                  style={[
-                    styles.trayCommitFill,
-                    fullBleedFill.side === 'left' ? styles.trayCommitRight : styles.trayCommitLeft,
-                    {
-                      backgroundColor: palette.bg,
-                      opacity: fullBleedFill.action.disabled ? 0.45 : 1,
-                    },
-                  ]}
-                >
-                  {fullBleedFill.action.icon(palette.fg)}
-                  <Text
-                    numberOfLines={1}
-                    style={[typography.secondary, styles.trayCommitLabel, { color: palette.fg }]}
-                  >
-                    {fullBleedFill.action.label}
-                  </Text>
-                </View>
-              );
-            })()
-          ) : (
-            visibleActions.map((action, index) => {
-              const palette = resolveActionColors(action);
-              const sizing = useOuterEdgeTray
-                ? index === leftPrimaryIndex
-                  ? styles.trayActionOuterPrimary
-                  : styles.trayActionOuterSecondary
-                : { width: actionWidth };
-              return (
-                <Pressable
-                  key={action.key}
-                  testID={action.testID}
-                  disabled={action.disabled}
-                  onPress={() => triggerAction(action, displayedSide)}
-                  accessibilityRole="button"
-                  accessibilityLabel={action.accessibilityLabel ?? action.label}
-                  accessibilityState={{ disabled: Boolean(action.disabled) }}
-                  style={[
-                    styles.trayAction,
-                    sizing,
-                    useOuterEdgeTray ? { flexBasis: actionWidth } : null,
-                    {
-                      backgroundColor: palette.bg,
-                      opacity: action.disabled ? 0.45 : 1,
-                    },
-                  ]}
-                >
-                  {action.icon(palette.fg)}
-                  <Text
-                    numberOfLines={1}
-                    style={[typography.micro, styles.trayLabel, { color: palette.fg }]}
-                  >
-                    {action.shortLabel ?? action.label}
-                  </Text>
-                </Pressable>
-              );
-            })
-          )
-        ) : null}
-      </Animated.View>
-
-      <GestureDetector gesture={panGesture}>
         <Animated.View
-          testID={foregroundTestID}
+          testID={trayTestID}
           collapsable={false}
-          style={[styles.foreground, foregroundStyle, foregroundAnimatedStyle]}
+          pointerEvents={trayVisible ? 'auto' : 'none'}
+          style={[
+            styles.trayBackdrop,
+            displayedSide === 'left' ? styles.trayRightAligned : styles.trayLeftAligned,
+            useOuterEdgeTray ? styles.trayOuterEdge : null,
+            trayVisible && backdropFillColor ? { backgroundColor: backdropFillColor } : null,
+            trayAnimatedStyle,
+          ]}
         >
-          {children}
-          {effectiveOpenSide !== null && commitArmedSide === null && removingDisplay === null ? (
-            <Pressable
-              testID={testID ? `${testID}-close-overlay` : undefined}
-              accessibilityRole="button"
-              accessibilityLabel="Close swipe actions"
-              onPress={closeRow}
-              style={StyleSheet.absoluteFill}
-            />
-          ) : null}
+          {trayVisible
+            ? fullBleedFill !== null
+              ? (() => {
+                  const palette = resolveActionColors(fullBleedFill.action);
+                  return (
+                    <View
+                      testID={fullBleedFill.action.commitTestID}
+                      collapsable={false}
+                      style={[
+                        styles.trayCommitFill,
+                        fullBleedFill.side === 'left'
+                          ? styles.trayCommitRight
+                          : styles.trayCommitLeft,
+                        {
+                          backgroundColor: palette.bg,
+                          opacity: fullBleedFill.action.disabled ? 0.45 : 1,
+                        },
+                      ]}
+                    >
+                      {fullBleedFill.action.icon(palette.fg)}
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          typography.secondary,
+                          styles.trayCommitLabel,
+                          { color: palette.fg },
+                        ]}
+                      >
+                        {fullBleedFill.action.label}
+                      </Text>
+                    </View>
+                  );
+                })()
+              : visibleActions.map((action, index) => {
+                  const palette = resolveActionColors(action);
+                  const sizing = useOuterEdgeTray
+                    ? index === leftPrimaryIndex
+                      ? styles.trayActionOuterPrimary
+                      : styles.trayActionOuterSecondary
+                    : { width: actionWidth };
+                  return (
+                    <Pressable
+                      key={action.key}
+                      testID={action.testID}
+                      disabled={action.disabled}
+                      onPress={() => triggerAction(action, displayedSide)}
+                      accessibilityRole="button"
+                      accessibilityLabel={action.accessibilityLabel ?? action.label}
+                      accessibilityState={{ disabled: Boolean(action.disabled) }}
+                      style={[
+                        styles.trayAction,
+                        sizing,
+                        useOuterEdgeTray ? { flexBasis: actionWidth } : null,
+                        {
+                          backgroundColor: palette.bg,
+                          opacity: action.disabled ? 0.45 : 1,
+                        },
+                      ]}
+                    >
+                      {action.icon(palette.fg)}
+                      <Text
+                        numberOfLines={1}
+                        style={[typography.micro, styles.trayLabel, { color: palette.fg }]}
+                      >
+                        {action.shortLabel ?? action.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })
+            : null}
         </Animated.View>
-      </GestureDetector>
-    </Animated.View>
-  );
+
+        <GestureDetector gesture={panGesture}>
+          <Animated.View
+            testID={foregroundTestID}
+            collapsable={false}
+            style={[styles.foreground, foregroundStyle, foregroundAnimatedStyle]}
+          >
+            {children}
+            {effectiveOpenSide !== null && commitArmedSide === null && removingDisplay === null ? (
+              <Pressable
+                testID={testID ? `${testID}-close-overlay` : undefined}
+                accessibilityRole="button"
+                accessibilityLabel="Close swipe actions"
+                onPress={closeRow}
+                style={StyleSheet.absoluteFill}
+              />
+            ) : null}
+          </Animated.View>
+        </GestureDetector>
+      </Animated.View>
+    );
   }),
 );
 

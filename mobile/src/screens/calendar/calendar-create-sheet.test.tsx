@@ -9,10 +9,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import type { CalendarResource } from '@/calendar-primitives';
 import { ThemeProvider } from '@/theme';
 
-import {
-  CalendarCreateEventSheet,
-  type CalendarEventDocument,
-} from './index';
+import { CalendarCreateEventSheet, type CalendarEventDocument } from './index';
 import { buildInitialQuickDraft } from './CalendarQuickCreateSheet';
 
 type MockGesture = {
@@ -52,7 +49,9 @@ const WORK_CAL: CalendarResource = {
   etag: '"cal-work-1"',
 };
 
-function makeCreatedDocument(overrides: Partial<CalendarEventDocument> = {}): CalendarEventDocument {
+function makeCreatedDocument(
+  overrides: Partial<CalendarEventDocument> = {},
+): CalendarEventDocument {
   return {
     id: 'evt_created_unified',
     calendar_id: 'cal_work',

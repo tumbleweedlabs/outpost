@@ -2,7 +2,11 @@ import { FileText, WifiOff } from 'lucide-react-native';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 
-import { isOutpostPdfViewerAvailable, OutpostPdfViewer, type PdfErrorEvent } from '../../../../modules/outpost-pdf-viewer/src';
+import {
+  isOutpostPdfViewerAvailable,
+  OutpostPdfViewer,
+  type PdfErrorEvent,
+} from '../../../../modules/outpost-pdf-viewer/src';
 import { useTheme } from '@/theme';
 
 import { describeDriveItem, type DriveItem } from '../drive-logic';
@@ -28,7 +32,12 @@ type OsOpenState = 'idle' | 'opening' | 'previewed' | 'unsupported' | 'failed' |
  * on iOS, all come through here. When the OS can’t, "Open in another app" offers the
  * share sheet instead.
  */
-function useOsOpen(item: DriveItem, uri: string | null, mimeType: string | null, autoOpen: boolean) {
+function useOsOpen(
+  item: DriveItem,
+  uri: string | null,
+  mimeType: string | null,
+  autoOpen: boolean,
+) {
   const [state, setState] = useState<OsOpenState>('idle');
   const [busyShare, setBusyShare] = useState(false);
   const autoOpened = useRef<string | null>(null);
@@ -82,7 +91,12 @@ export function DocumentPreview({
   const { colors } = theme;
   const gate = useMetadataGate(env, apiClient, item, isOffline);
   const mimeType = mimeTypeForName(item.name, gate.metadata.data?.media_type) ?? null;
-  const local = useLocalDriveFile(env, item, { etag: gate.etag, isOffline, enabled: gate.ready, mimeType });
+  const local = useLocalDriveFile(env, item, {
+    etag: gate.etag,
+    isOffline,
+    enabled: gate.ready,
+    mimeType,
+  });
   const share = useDriveShare(env, item, { etag: gate.etag, isOffline, mimeType });
   const uri = local.data?.uri ?? null;
 
@@ -100,14 +114,35 @@ export function DocumentPreview({
     body = (
       <PreviewMessage
         testID="drive-document-error"
-        icon={offline ? <WifiOff size={44} color={colors.textMuted} strokeWidth={1.4} /> : <FileText size={44} color={colors.textMuted} strokeWidth={1.4} />}
+        icon={
+          offline ? (
+            <WifiOff size={44} color={colors.textMuted} strokeWidth={1.4} />
+          ) : (
+            <FileText size={44} color={colors.textMuted} strokeWidth={1.4} />
+          )
+        }
         title={offline ? 'Not saved on this device' : 'Couldn’t open this file'}
         detail={describePreviewError(local.error)}
-        actions={offline ? null : <PreviewButton label="Try again" onPress={() => void local.refetch()} testID="drive-document-retry" />}
+        actions={
+          offline ? null : (
+            <PreviewButton
+              label="Try again"
+              onPress={() => void local.refetch()}
+              testID="drive-document-retry"
+            />
+          )
+        }
       />
     );
   } else if (!uri) {
-    body = <PreviewMessage testID="drive-document-loading" busy title={`Getting ${item.name} ready…`} detail={describeDriveItem(item)} />;
+    body = (
+      <PreviewMessage
+        testID="drive-document-loading"
+        busy
+        title={`Getting ${item.name} ready…`}
+        detail={describeDriveItem(item)}
+      />
+    );
   } else if (inAppPdf && !pdfError) {
     body = (
       <OutpostPdfViewer
@@ -172,7 +207,9 @@ export function DocumentPreview({
   return (
     <PreviewFrame
       item={item}
-      subtitle={inAppPdf && page && page.pageCount > 0 ? `Page ${page.page + 1} of ${page.pageCount}` : null}
+      subtitle={
+        inAppPdf && page && page.pageCount > 0 ? `Page ${page.page + 1} of ${page.pageCount}` : null
+      }
       onClose={onClose}
       onOpenDetails={onOpenDetails}
       onShare={share.share}

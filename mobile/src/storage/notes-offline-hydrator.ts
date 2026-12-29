@@ -703,19 +703,18 @@ export function createOfflineNotesHydrator(
       if (queuedFlushPromise) {
         return;
       }
-      queuedFlushPromise = Promise.resolve()
-        .then(() => {
-          queuedFlushPromise = null;
-          const batch = [...queuedSyncRefreshIds];
-          queuedSyncRefreshIds.clear();
-          if (batch.length === 0) {
-            return;
-          }
-          return trackOperation(() => refreshNoteIdsInner(batch)).then(
-            () => undefined,
-            () => undefined,
-          );
-        });
+      queuedFlushPromise = Promise.resolve().then(() => {
+        queuedFlushPromise = null;
+        const batch = [...queuedSyncRefreshIds];
+        queuedSyncRefreshIds.clear();
+        if (batch.length === 0) {
+          return;
+        }
+        return trackOperation(() => refreshNoteIdsInner(batch)).then(
+          () => undefined,
+          () => undefined,
+        );
+      });
     },
 
     attachToCacheRebuilds(): () => void {

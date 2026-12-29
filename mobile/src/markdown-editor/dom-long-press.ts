@@ -37,7 +37,8 @@ export function findLongPressTarget(
   start: EventTarget | null,
   resolveItemLinkUri: (element: HTMLElement) => string | null,
 ): LongPressTarget | null {
-  const element = start instanceof Element ? start : start instanceof Node ? start.parentElement : null;
+  const element =
+    start instanceof Element ? start : start instanceof Node ? start.parentElement : null;
   if (!element) return null;
   const tag = element.closest<HTMLElement>('.cm-styled-tag[data-tag]');
   if (tag?.dataset.tag) return { kind: 'tag', tag: tag.dataset.tag };

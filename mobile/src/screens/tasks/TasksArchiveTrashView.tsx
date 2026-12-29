@@ -15,10 +15,7 @@ import {
 
 import type { CalendarDateTimePreferences } from '@/calendar-primitives';
 import { ConfirmSheet, InlineNoticeBanner } from '@/surfaces';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-} from '@/theme';
+import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
 import {
   formatIsoTimestampDay,
@@ -99,11 +96,7 @@ export const TasksArchiveView = memo(function TasksArchiveView({
         ]}
       >
         <Text
-          style={[
-            typography.caption,
-            styles.sectionHeaderTitle,
-            { color: colors.textSecondary },
-          ]}
+          style={[typography.caption, styles.sectionHeaderTitle, { color: colors.textSecondary }]}
         >
           {`${section.label} · ${section.data.length}`}
         </Text>
@@ -123,18 +116,8 @@ export const TasksArchiveView = memo(function TasksArchiveView({
   const renderItem = useCallback(
     ({ item, index, section }: SectionListRenderItemInfo<TaskResource, ArchiveMonthGroup>) => {
       const isLast = index === section.data.length - 1;
-      const doneLabel = formatIsoTimestampDay(
-        item.completed_at,
-        today,
-        timezone,
-        dateTimePrefs,
-      );
-      const archivedLabel = formatIsoTimestampDay(
-        item.archived_at,
-        today,
-        timezone,
-        dateTimePrefs,
-      );
+      const doneLabel = formatIsoTimestampDay(item.completed_at, today, timezone, dateTimePrefs);
+      const archivedLabel = formatIsoTimestampDay(item.archived_at, today, timezone, dateTimePrefs);
       const subCount = item.subtasks?.length ?? 0;
 
       return (
@@ -343,9 +326,7 @@ export const TasksArchiveView = memo(function TasksArchiveView({
                   },
                 ]}
               >
-                <Text style={[typography.caption, { color: colors.accentText }]}>
-                  Load more
-                </Text>
+                <Text style={[typography.caption, { color: colors.accentText }]}>Load more</Text>
               </Pressable>
             ) : null}
           </View>
@@ -446,12 +427,7 @@ export const TasksTrashView = memo(function TasksTrashView({
   const renderItem = useCallback(
     ({ item, index }: ListRenderItemInfo<TaskResource>) => {
       const isLast = index === tasks.length - 1;
-      const deletedLabel = formatIsoTimestampDay(
-        item.deleted_at,
-        today,
-        timezone,
-        dateTimePrefs,
-      );
+      const deletedLabel = formatIsoTimestampDay(item.deleted_at, today, timezone, dateTimePrefs);
       const subCount = item.subtasks?.length ?? 0;
       const rowActionsDisabled = actionsDisabled || Boolean(pendingTaskIds?.has(item.id));
 
@@ -595,9 +571,7 @@ export const TasksTrashView = memo(function TasksTrashView({
     return (
       <View testID={`${testID}-loading`} style={styles.centerState}>
         <ActivityIndicator color={colors.accent} />
-        <Text style={[typography.secondary, { color: colors.textSecondary }]}>
-          Loading Trash…
-        </Text>
+        <Text style={[typography.secondary, { color: colors.textSecondary }]}>Loading Trash…</Text>
       </View>
     );
   }
@@ -637,9 +611,7 @@ export const TasksTrashView = memo(function TasksTrashView({
     return (
       <View testID="tasks-trash-empty" style={styles.centerState}>
         <Trash2 size={26} color={colors.textMuted} strokeWidth={1.6} />
-        <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-          Trash is empty
-        </Text>
+        <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>Trash is empty</Text>
         <Text
           testID="tasks-trash-retention-note"
           style={[typography.secondary, styles.centerCopy, { color: colors.textSecondary }]}
@@ -691,11 +663,7 @@ export const TasksTrashView = memo(function TasksTrashView({
           >
             <Text
               testID="tasks-trash-retention-note"
-              style={[
-                typography.caption,
-                styles.trashNote,
-                { color: colors.textSecondary },
-              ]}
+              style={[typography.caption, styles.trashNote, { color: colors.textSecondary }]}
             >
               {`Items in Trash are permanently deleted after ${effectiveRetentionDays} ${retentionUnit}.`}
             </Text>
@@ -717,9 +685,7 @@ export const TasksTrashView = memo(function TasksTrashView({
               ]}
             >
               <Trash2 size={13} color={colors.statusErr} strokeWidth={2} />
-              <Text style={[typography.caption, { color: colors.statusErr }]}>
-                Empty Trash
-              </Text>
+              <Text style={[typography.caption, { color: colors.statusErr }]}>Empty Trash</Text>
             </Pressable>
           </View>
         }
@@ -743,9 +709,7 @@ export const TasksTrashView = memo(function TasksTrashView({
                     },
                   ]}
                 >
-                  <Text style={[typography.caption, { color: colors.accentText }]}>
-                    Load more
-                  </Text>
+                  <Text style={[typography.caption, { color: colors.accentText }]}>Load more</Text>
                 </Pressable>
               ) : null}
             </View>

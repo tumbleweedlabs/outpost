@@ -1,6 +1,14 @@
 import { createOutpostClient, type OutpostApiClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react-native';
 import * as Updates from 'expo-updates';
 import React from 'react';
 import { View } from 'react-native';
@@ -236,21 +244,17 @@ async function createReadyOta() {
     isEmergencyLaunch: false,
     emergencyLaunchReason: null,
     manifest: {},
-    checkForUpdateAsync: jest.fn(
-      async (): Promise<Updates.UpdateCheckResult> => ({
-        isAvailable: true,
-        manifest: manifest as unknown as Updates.Manifest,
-        isRollBackToEmbedded: false,
-        reason: undefined,
-      }),
-    ),
-    fetchUpdateAsync: jest.fn(
-      async (): Promise<Updates.UpdateFetchResult> => ({
-        isNew: true,
-        manifest: manifest as unknown as Updates.Manifest,
-        isRollBackToEmbedded: false,
-      }),
-    ),
+    checkForUpdateAsync: jest.fn(async (): Promise<Updates.UpdateCheckResult> => ({
+      isAvailable: true,
+      manifest: manifest as unknown as Updates.Manifest,
+      isRollBackToEmbedded: false,
+      reason: undefined,
+    })),
+    fetchUpdateAsync: jest.fn(async (): Promise<Updates.UpdateFetchResult> => ({
+      isNew: true,
+      manifest: manifest as unknown as Updates.Manifest,
+      isRollBackToEmbedded: false,
+    })),
     reloadAsync: jest.fn(async () => undefined),
   };
 
@@ -546,7 +550,9 @@ describe('Shared reload-guard across all 5 mobile editor hosts (#1565)', () => {
 
     // Simulate pending debounced WebView edit not yet emitted via onDocChange
     await act(async () => {
-      mockMarkdownDomByKey.get('note:note-1')!.setPendingDebounced('Initial body\nUnsaved paragraph');
+      mockMarkdownDomByKey
+        .get('note:note-1')!
+        .setPendingDebounced('Initial body\nUnsaved paragraph');
     });
 
     // Save fails -> ConfirmSheet blocks silent reload
@@ -984,10 +990,7 @@ describe('Shared reload-guard across all 5 mobile editor hosts (#1565)', () => {
           <DrivePreviewEnvProvider value={createDrivePreviewEnv()}>
             <AppLockGate controller={appLock} signedIn appStateSource={appState.source}>
               <View>
-                <DogfoodOtaUpdateBanner
-                  controller={controller}
-                  appLockController={appLock}
-                />
+                <DogfoodOtaUpdateBanner controller={controller} appLockController={appLock} />
                 <MailComposerHost
                   apiClient={apiClient}
                   initialBootstrap={MAIL_BOOTSTRAP}
@@ -1316,7 +1319,13 @@ describe('Shared reload-guard across all 5 mobile editor hosts (#1565)', () => {
 
   it('4b. TaskDetailPane: failed description error on Task 1 does not leak onto Task 2 when switching tasks on tablet', async () => {
     const task1 = makeTask({ id: 'task-1', title: 'First task', description: 'Desc 1' });
-    const task2 = makeTask({ id: 'task-2', task_number: 2, ref: 'T-02', title: 'Second task', description: 'Desc 2' });
+    const task2 = makeTask({
+      id: 'task-2',
+      task_number: 2,
+      ref: 'T-02',
+      title: 'Second task',
+      description: 'Desc 2',
+    });
 
     const apiClient = {
       GET: jest.fn(async () => ({ data: task1, response: json(task1, 200) })),

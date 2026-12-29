@@ -53,8 +53,7 @@ export const MOBILE_CAPABILITIES = {
   CALENDAR_LOCATION_SUGGESTIONS: 'calendar_location_suggestions',
 } as const;
 
-export type KnownMobileCapability =
-  (typeof MOBILE_CAPABILITIES)[keyof typeof MOBILE_CAPABILITIES];
+export type KnownMobileCapability = (typeof MOBILE_CAPABILITIES)[keyof typeof MOBILE_CAPABILITIES];
 
 export type CapabilityName = KnownMobileCapability | (string & {});
 
@@ -179,10 +178,7 @@ export function createCapabilitySet(capabilities: CapabilitySource): ReadonlySet
   return new Set(normalizeCapabilities(capabilities));
 }
 
-export function hasCapability(
-  capabilities: CapabilitySource,
-  capability: CapabilityName,
-): boolean {
+export function hasCapability(capabilities: CapabilitySource, capability: CapabilityName): boolean {
   const target = capability.trim();
   if (!target) {
     return false;

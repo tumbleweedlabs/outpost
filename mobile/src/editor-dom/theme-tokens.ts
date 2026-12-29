@@ -46,8 +46,7 @@ export function resolveDomEditorThemeTokens(theme: ResolvedTheme): DomEditorThem
     selectionBg: theme.colors.selectionBg,
     fontSans:
       '-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
-    fontMono:
-      'ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    fontMono: 'ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace',
   };
 }
 
@@ -72,10 +71,7 @@ export function domThemeTokensToCssVars(tokens: DomEditorThemeTokens): Record<st
   };
 }
 
-export function applyDomThemeTokensToDocument(
-  doc: Document,
-  tokens: DomEditorThemeTokens,
-): void {
+export function applyDomThemeTokensToDocument(doc: Document, tokens: DomEditorThemeTokens): void {
   const root = doc.documentElement;
   const vars = domThemeTokensToCssVars(tokens);
   for (const [key, value] of Object.entries(vars)) {

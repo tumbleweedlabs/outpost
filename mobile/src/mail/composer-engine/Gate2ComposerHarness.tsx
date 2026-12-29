@@ -1,14 +1,7 @@
 import { resolveScopedCacheTargetFile, safeDeleteExpoFile } from '../../storage/scoped-cache-file';
 import * as ImagePicker from 'expo-image-picker';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useTheme } from '@/theme';
@@ -29,11 +22,7 @@ import {
 } from './inline-image-mapper';
 import { convertPickedImageForInlineInsert } from './photo-converter';
 import { stripSignatureDiv } from './signature-html';
-import type {
-  ComposerEngineHandle,
-  ComposerEngineMetrics,
-  SelectedComposerImage,
-} from './types';
+import type { ComposerEngineHandle, ComposerEngineMetrics, SelectedComposerImage } from './types';
 
 interface Gate2CheckResult {
   readonly status: 'idle' | 'pass' | 'fail';
@@ -68,11 +57,7 @@ function decodeBase64ToBytes(base64: string): Uint8Array {
  * - Check 2: 100% lossless Tiptap v3 draft round-trip (headings, marks, nested/mixed lists, quotes, hr, code, signature)
  * - Check 3: Inline `cid:` images end-to-end (HEIC->JPEG via expo-image-manipulator, canonical src+width+alt, tap NodeSelection resize without upscaling)
  */
-export function Gate2ComposerHarness({
-  autoVerify = false,
-}: {
-  readonly autoVerify?: boolean;
-}) {
+export function Gate2ComposerHarness({ autoVerify = false }: { readonly autoVerify?: boolean }) {
   const { theme, mode, setMode } = useTheme();
   const { colors, radii, spacing, typography } = theme;
   const composerRef = useRef<ComposerEngineHandle | null>(null);
@@ -144,7 +129,8 @@ export function Gate2ComposerHarness({
     const reopenedHtml = (await composerRef.current?.flushHtml()) ?? '';
     const report2 = evaluateGate2RoundTrip(reopenedHtml);
     const exactMatch = firstHtml === reopenedHtml;
-    const passed = report1.passed && report2.passed && exactMatch && sigCheck.signatureHtml !== null;
+    const passed =
+      report1.passed && report2.passed && exactMatch && sigCheck.signatureHtml !== null;
 
     setLastHtmlPreview(reopenedHtml);
     setCheck2({
@@ -311,11 +297,7 @@ export function Gate2ComposerHarness({
   }, []);
 
   const badgeColor = (status: Gate2CheckResult['status']) =>
-    status === 'pass'
-      ? colors.statusOk
-      : status === 'fail'
-        ? colors.statusErr
-        : colors.textMuted;
+    status === 'pass' ? colors.statusOk : status === 'fail' ? colors.statusErr : colors.textMuted;
 
   return (
     <SafeAreaView

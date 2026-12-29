@@ -274,7 +274,9 @@ describe('Notes replay rules', () => {
     try {
       harness.setFetchHandler((pathname, method) => {
         if (pathname === '/api/v1/notes/scratchpad/append' && method === 'POST') {
-          return json({ content: 'Existing\nOld shared note', etag: '"sp3"' }, 200, { ETag: '"sp3"' });
+          return json({ content: 'Existing\nOld shared note', etag: '"sp3"' }, 200, {
+            ETag: '"sp3"',
+          });
         }
         return problem(500, 'unexpected_request');
       });
@@ -331,7 +333,9 @@ describe('Notes replay rules', () => {
       expect(harness.requests).toHaveLength(0);
       const item = snap.items.find((row) => row.id === queued.id);
       expect(item?.status).toBe('waiting_user');
-      expect(item?.lastErrorCode).toBe(NOTE_QUEUE_ERROR_CODES.CAPABILITY_REQUIRED_SCRATCHPAD_APPEND);
+      expect(item?.lastErrorCode).toBe(
+        NOTE_QUEUE_ERROR_CODES.CAPABILITY_REQUIRED_SCRATCHPAD_APPEND,
+      );
       expect(item?.lastError).toMatch(/1\.0\.5/);
     } finally {
       await harness.cleanup();
@@ -471,7 +475,9 @@ describe('Notes replay rules', () => {
         }
         serverContent = (sent.body as { content: string }).content;
         serverEtag = `"e${Number(serverEtag.slice(2, -1)) + 1}"`;
-        return json({ id: 'nte_conflict', title: 'Plan', etag: serverEtag }, 200, { ETag: serverEtag });
+        return json({ id: 'nte_conflict', title: 'Plan', etag: serverEtag }, 200, {
+          ETag: serverEtag,
+        });
       });
 
       const saved = await enqueueNoteSave(harness.engine, harness.notesStagingStore, {
@@ -526,9 +532,13 @@ describe('Notes replay rules', () => {
         }
         serverContent = (sent.body as { content: string }).content;
         serverEtag = `"s${Number(serverEtag.slice(2, -1)) + 1}"`;
-        return json({ content: serverContent, etag: serverEtag, updated_at: '2026-12-20T09:10:00Z' }, 200, {
-          ETag: serverEtag,
-        });
+        return json(
+          { content: serverContent, etag: serverEtag, updated_at: '2026-12-20T09:10:00Z' },
+          200,
+          {
+            ETag: serverEtag,
+          },
+        );
       });
 
       await enqueueScratchpadSave(harness.engine, {
@@ -540,7 +550,9 @@ describe('Notes replay rules', () => {
       const mergedSnap = await harness.engine.flush();
       expect(mergedSnap.counts.total).toBe(0);
       expect(serverContent).toBe('Top (phone)\nMiddle\nBottom (laptop)');
-      const cachedDoc = await cacheStore.getValue<{ content: string; etag: string }>('notes.scratchpad.document');
+      const cachedDoc = await cacheStore.getValue<{ content: string; etag: string }>(
+        'notes.scratchpad.document',
+      );
       expect(cachedDoc).toMatchObject({
         content: 'Top (phone)\nMiddle\nBottom (laptop)',
         etag: '"s3"',

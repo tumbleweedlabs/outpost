@@ -292,7 +292,11 @@ describe('Automatic 2 GiB LRU file cache and scoped-cache-file integration (Tick
         mimeType: 'application/pdf',
       });
       expect(reg?.evictedKeys).toEqual(['scoped:auth-images/avatar-1.jpg']);
-      expect(await filesystem.exists(path.join(storage.layout.automaticCacheDir, 'auth-images', 'avatar-1.jpg'))).toBe(false);
+      expect(
+        await filesystem.exists(
+          path.join(storage.layout.automaticCacheDir, 'auth-images', 'avatar-1.jpg'),
+        ),
+      ).toBe(false);
       expect(await filesystem.exists(previewAbsPath)).toBe(true);
 
       // 4. Removing a scoped file removes both DB entry and disk file.

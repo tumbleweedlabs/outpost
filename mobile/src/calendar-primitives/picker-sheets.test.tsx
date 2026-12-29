@@ -46,7 +46,12 @@ describe('calendar-primitives pickers on SwipeDismissSheet', () => {
   it('opens the writable calendar picker as a swipe-dismiss sheet and picks a calendar', async () => {
     const onChange = jest.fn();
     await renderWithProviders(
-      <WritableCalendarPicker calendars={CALENDARS} value="cal_work" onChange={onChange} persistChoice={false} />,
+      <WritableCalendarPicker
+        calendars={CALENDARS}
+        value="cal_work"
+        onChange={onChange}
+        persistChoice={false}
+      />,
     );
 
     await fireEvent.press(screen.getByTestId('writable-calendar-picker-trigger'));
@@ -61,7 +66,13 @@ describe('calendar-primitives pickers on SwipeDismissSheet', () => {
     const onClose = jest.fn();
     const onSelect = jest.fn();
     const { rerender } = await renderWithProviders(
-      <CalendarDatePickerModal visible title="Start date" value="2026-12-20" onSelect={onSelect} onClose={onClose} />,
+      <CalendarDatePickerModal
+        visible
+        title="Start date"
+        value="2026-12-20"
+        onSelect={onSelect}
+        onClose={onClose}
+      />,
     );
     expect(screen.getByTestId('calendar-date-picker-modal-grab-handle')).toBeTruthy();
 
@@ -71,7 +82,13 @@ describe('calendar-primitives pickers on SwipeDismissSheet', () => {
     await rerender(
       <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
         <ThemeProvider initialMode="light">
-          <CalendarDatePickerModal visible title="Start date" value="2026-12-20" onSelect={onSelect} onClose={onClose} />
+          <CalendarDatePickerModal
+            visible
+            title="Start date"
+            value="2026-12-20"
+            onSelect={onSelect}
+            onClose={onClose}
+          />
         </ThemeProvider>
       </SafeAreaProvider>,
     );
@@ -82,7 +99,13 @@ describe('calendar-primitives pickers on SwipeDismissSheet', () => {
   it('dismisses the time picker sheet from the backdrop', async () => {
     const onClose = jest.fn();
     await renderWithProviders(
-      <CalendarTimePickerModal visible title="Start time" value="09:00" onSelect={jest.fn()} onClose={onClose} />,
+      <CalendarTimePickerModal
+        visible
+        title="Start time"
+        value="09:00"
+        onSelect={jest.fn()}
+        onClose={onClose}
+      />,
     );
     expect(screen.getByTestId('calendar-time-picker-modal-grab-handle')).toBeTruthy();
     expect(screen.getByTestId('calendar-time-picker-modal-slot-09:00')).toBeTruthy();

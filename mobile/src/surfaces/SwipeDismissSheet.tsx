@@ -184,14 +184,24 @@ export interface ConfirmDiscardChangesOptions {
  * Standard unsaved-changes prompt for `confirmDismiss`: resolves `true` on Discard and
  * `false` on Keep editing (or when the alert is dismissed).
  */
-export function confirmDiscardChanges(options: ConfirmDiscardChangesOptions = {}): Promise<boolean> {
+export function confirmDiscardChanges(
+  options: ConfirmDiscardChangesOptions = {},
+): Promise<boolean> {
   return new Promise((resolve) => {
     Alert.alert(
       options.title ?? 'Discard changes?',
       options.message ?? 'Your unsaved changes will be lost.',
       [
-        { text: options.keepLabel ?? 'Keep editing', style: 'cancel', onPress: () => resolve(false) },
-        { text: options.discardLabel ?? 'Discard', style: 'destructive', onPress: () => resolve(true) },
+        {
+          text: options.keepLabel ?? 'Keep editing',
+          style: 'cancel',
+          onPress: () => resolve(false),
+        },
+        {
+          text: options.discardLabel ?? 'Discard',
+          style: 'destructive',
+          onPress: () => resolve(true),
+        },
       ],
       { cancelable: true, onDismiss: () => resolve(false) },
     );
@@ -275,7 +285,8 @@ function SwipeDismissSheetHost({
   const rawIndex = isIndexControlled ? detentIndex : internalIndex;
   const currentIndex = hasDetents ? Math.min(Math.max(0, rawIndex), detentCount - 1) : 0;
   const baseHeight = hasDetents ? (detentHeights[currentIndex] ?? null) : null;
-  const prevHeight = hasDetents && currentIndex > 0 ? (detentHeights[currentIndex - 1] ?? null) : null;
+  const prevHeight =
+    hasDetents && currentIndex > 0 ? (detentHeights[currentIndex - 1] ?? null) : null;
   const nextHeight =
     hasDetents && currentIndex < detentCount - 1 ? (detentHeights[currentIndex + 1] ?? null) : null;
 
@@ -424,7 +435,14 @@ function SwipeDismissSheetHost({
         ),
       );
     },
-    [dismissingSV, handleDismissFinished, offscreenFor, reduceMotionMode, sheetHeightSV, translateY],
+    [
+      dismissingSV,
+      handleDismissFinished,
+      offscreenFor,
+      reduceMotionMode,
+      sheetHeightSV,
+      translateY,
+    ],
   );
 
   const requestDismiss = useCallback(
@@ -723,10 +741,7 @@ function SwipeDismissSheetHost({
     return { opacity: 1 - progress };
   });
 
-  const sheetContextValue = useMemo<SwipeDismissSheetContextValue>(
-    () => ({ dismiss }),
-    [dismiss],
-  );
+  const sheetContextValue = useMemo<SwipeDismissSheetContextValue>(() => ({ dismiss }), [dismiss]);
   const scrollContextValue = useMemo<SwipeDismissScrollContextValue>(
     () => ({
       registerScrollGesture,
@@ -782,7 +797,9 @@ function SwipeDismissSheetHost({
         <GestureDetector gesture={sheetGesture}>
           <Animated.View
             style={[
-              isBottomSheet ? styles.wrapperBottom : [styles.wrapperCentered, { maxWidth: tabletMaxWidth }],
+              isBottomSheet
+                ? styles.wrapperBottom
+                : [styles.wrapperCentered, { maxWidth: tabletMaxWidth }],
               translateStyle,
             ]}
           >
@@ -904,7 +921,15 @@ export function useSwipeDismissScrollable(
       });
     native.withTestId(gestureTestID ?? `${sheetTestID ?? 'swipe-dismiss-sheet'}-scroll-${id}`);
     return native;
-  }, [activeScrollIdSV, gestureTestID, id, ownOffsetSV, scrollOffsetSV, sheetTestID, touchInScrollSV]);
+  }, [
+    activeScrollIdSV,
+    gestureTestID,
+    id,
+    ownOffsetSV,
+    scrollOffsetSV,
+    sheetTestID,
+    touchInScrollSV,
+  ]);
 
   const register = ctx?.registerScrollGesture;
   useEffect(() => {
@@ -939,23 +964,24 @@ export interface SwipeDismissSheetScrollViewProps extends ScrollViewProps {
  * scrolls normally, and once it is at the top a further downward drag moves
  * (and can dismiss) the enclosing sheet or overlay.
  */
-export const SwipeDismissSheetScrollView = forwardRef<React.ComponentRef<typeof ScrollView>, SwipeDismissSheetScrollViewProps>(
-  function SwipeDismissSheetScrollView({ onScroll, gestureTestID, ...rest }, ref) {
-    const { gesture, handleScroll } = useSwipeDismissScrollable(onScroll, gestureTestID);
-    const scroll = (
-      <ScrollView
-        ref={ref}
-        bounces={gesture ? false : undefined}
-        overScrollMode={gesture ? 'never' : undefined}
-        scrollEventThrottle={16}
-        keyboardShouldPersistTaps="handled"
-        {...rest}
-        onScroll={handleScroll}
-      />
-    );
-    return gesture ? <GestureDetector gesture={gesture}>{scroll}</GestureDetector> : scroll;
-  },
-);
+export const SwipeDismissSheetScrollView = forwardRef<
+  React.ComponentRef<typeof ScrollView>,
+  SwipeDismissSheetScrollViewProps
+>(function SwipeDismissSheetScrollView({ onScroll, gestureTestID, ...rest }, ref) {
+  const { gesture, handleScroll } = useSwipeDismissScrollable(onScroll, gestureTestID);
+  const scroll = (
+    <ScrollView
+      ref={ref}
+      bounces={gesture ? false : undefined}
+      overScrollMode={gesture ? 'never' : undefined}
+      scrollEventThrottle={16}
+      keyboardShouldPersistTaps="handled"
+      {...rest}
+      onScroll={handleScroll}
+    />
+  );
+  return gesture ? <GestureDetector gesture={gesture}>{scroll}</GestureDetector> : scroll;
+});
 
 export interface SwipeDismissSheetFlatListProps<T> extends FlatListProps<T> {
   /** Test ID for the list's native gesture (tests only). */

@@ -13,10 +13,7 @@ import {
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 
-import {
-  formatWallDate,
-  type CalendarDateTimePreferences,
-} from '@/calendar-primitives';
+import { formatWallDate, type CalendarDateTimePreferences } from '@/calendar-primitives';
 import { surfaceMetrics as allSurfaceMetrics, useTheme } from '@/theme';
 
 import {
@@ -57,7 +54,11 @@ export interface CalendarWeekStackedViewProps {
   /** Drag seam (#1122): long-pressing a `Tasks calendar` row to snooze it to another day. */
   readonly onLongPressTask?: (item: ProjectedTaskItem, day: string) => void;
   /** Called when an event block is dropped onto another day (#1122). */
-  readonly onDropEventDay?: (item: ProjectedEventItem, targetDate: string, originDate: string) => void;
+  readonly onDropEventDay?: (
+    item: ProjectedEventItem,
+    targetDate: string,
+    originDate: string,
+  ) => void;
   /** Called when a `Tasks calendar` chip is dropped onto another day to Snooze (#1122). */
   readonly onDropTaskDay?: (item: ProjectedTaskItem, targetDate: string) => void;
   /** Notifies parent (`CalendarScreen`) to lock horizontal period swipe while dragging. */
@@ -89,7 +90,11 @@ interface DraggableWeekEventBlockProps {
   readonly dateTimePrefs: Partial<CalendarDateTimePreferences>;
   readonly onSelectEvent?: (item: ProjectedEventItem) => void;
   readonly onLongPressEvent?: (item: ProjectedEventItem, day: string) => void;
-  readonly onDropEventDay?: (item: ProjectedEventItem, targetDate: string, originDate: string) => void;
+  readonly onDropEventDay?: (
+    item: ProjectedEventItem,
+    targetDate: string,
+    originDate: string,
+  ) => void;
   readonly onActiveDragChange: (drag: ActiveStackedDrag | null) => void;
 }
 
@@ -345,9 +350,7 @@ function CalendarWeekStackedViewInner({
     return days.map((day) => ({
       day,
       isToday: day === today,
-      items: sortItemsForDay(
-        items.filter((item) => item.firstDay <= day && item.lastDay >= day),
-      ),
+      items: sortItemsForDay(items.filter((item) => item.firstDay <= day && item.lastDay >= day)),
     }));
   }, [days, items, today]);
 
@@ -403,7 +406,9 @@ function CalendarWeekStackedViewInner({
                 : undefined
             }
             accessibilityRole="button"
-            accessibilityLabel={entry.isToday ? `Today, ${dayLabel}, open Day view` : `${dayLabel}, open Day view`}
+            accessibilityLabel={
+              entry.isToday ? `Today, ${dayLabel}, open Day view` : `${dayLabel}, open Day view`
+            }
             accessibilityHint={onLongPressDay ? 'Long press to create an event' : undefined}
             style={({ pressed }) => [
               styles.dayHeader,
@@ -590,7 +595,10 @@ function CalendarWeekStackedViewInner({
             },
           ]}
         >
-          <Text numberOfLines={1} style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}>
+          <Text
+            numberOfLines={1}
+            style={[typography.caption, { color: colors.accentText, fontWeight: '600' }]}
+          >
             {activeDrag.kind === 'task' ? 'Snooze' : 'Move'} “{activeDrag.title}” to{' '}
             {formatWallDate(activeDrag.targetDay, dateTimePrefs, 'medium') || activeDrag.targetDay}
           </Text>

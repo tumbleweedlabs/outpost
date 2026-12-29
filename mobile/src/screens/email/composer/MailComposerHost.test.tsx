@@ -1,17 +1,21 @@
 import { createOutpostClient, type components, type OutpostApiClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react-native';
 import React from 'react';
 import { Dimensions, StyleSheet, Text, View } from 'react-native';
 import * as GestureHandler from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import type { CalendarResource } from '../../../calendar-primitives';
-import {
-  AppShell,
-  openComposer,
-  resetComposerBus,
-} from '../../../navigation';
+import { AppShell, openComposer, resetComposerBus } from '../../../navigation';
 import {
   MAIL_PENDING_ACTIONS,
   type PendingChangesEngine,
@@ -227,9 +231,9 @@ const BOOTSTRAP: ComposerBootstrapData = {
 };
 
 function setWindowSize(width: number, height: number) {
-  jest.spyOn(Dimensions, 'get').mockImplementation(
-    () => ({ width, height, scale: 2, fontScale: 1 }),
-  );
+  jest
+    .spyOn(Dimensions, 'get')
+    .mockImplementation(() => ({ width, height, scale: 2, fontScale: 1 }));
   jest.spyOn(Dimensions, 'addEventListener').mockImplementation(() => ({
     remove: jest.fn(),
   }));
@@ -252,9 +256,7 @@ async function renderHost(options?: {
   await render(
     <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
       <QueryClientProvider client={queryClient}>
-        <ThemeProvider
-          initialMode={options?.mode ?? 'light'}
-        >
+        <ThemeProvider initialMode={options?.mode ?? 'light'}>
           <AppShell activeRoute="email" onNavigate={jest.fn()}>
             <View testID="active-email-screen">
               <Text>Inbox</Text>
@@ -801,7 +803,7 @@ describe('MailComposerHost (Wave 1 #1093)', () => {
     const fakeFetch: typeof fetch = async (input, init) => {
       const req = input instanceof Request ? input : null;
       const url = new URL(req ? req.url : String(input));
-      const method = (req ? req.method : init?.method ?? 'GET').toUpperCase();
+      const method = (req ? req.method : (init?.method ?? 'GET')).toUpperCase();
       const readJsonBody = async <T,>(): Promise<T> => {
         const raw = req ? await req.text() : init?.body ? String(init.body) : '';
         return (raw ? JSON.parse(raw) : {}) as T;
@@ -1012,22 +1014,64 @@ describe('MailComposerHost (Wave 1 #1093)', () => {
 
     // Small drag below threshold settles back open (does not minimize)
     await act(async () => {
-      headerPan!.handlers.onBegin?.({ translationX: 0, translationY: 0, velocityX: 0, velocityY: 0 });
-      headerPan!.handlers.onStart?.({ translationX: 0, translationY: 0, velocityX: 0, velocityY: 0 });
-      headerPan!.handlers.onUpdate?.({ translationX: 0, translationY: 28, velocityX: 0, velocityY: 60 });
-      headerPan!.handlers.onEnd?.({ translationX: 0, translationY: 28, velocityX: 0, velocityY: 60 }, true);
-      headerPan!.handlers.onFinalize?.({ translationX: 0, translationY: 28, velocityX: 0, velocityY: 60 }, true);
+      headerPan!.handlers.onBegin?.({
+        translationX: 0,
+        translationY: 0,
+        velocityX: 0,
+        velocityY: 0,
+      });
+      headerPan!.handlers.onStart?.({
+        translationX: 0,
+        translationY: 0,
+        velocityX: 0,
+        velocityY: 0,
+      });
+      headerPan!.handlers.onUpdate?.({
+        translationX: 0,
+        translationY: 28,
+        velocityX: 0,
+        velocityY: 60,
+      });
+      headerPan!.handlers.onEnd?.(
+        { translationX: 0, translationY: 28, velocityX: 0, velocityY: 60 },
+        true,
+      );
+      headerPan!.handlers.onFinalize?.(
+        { translationX: 0, translationY: 28, velocityX: 0, velocityY: 60 },
+        true,
+      );
     });
     expect(screen.getByTestId('composer-phone-sheet')).toBeTruthy();
     expect(screen.queryByTestId('composer-minimize-bar')).toBeNull();
 
     // Downward drag past threshold minimizes cleanly into ComposerMinimizeBar WITHOUT unmounting TipTap WebView
     await act(async () => {
-      headerPan!.handlers.onBegin?.({ translationX: 0, translationY: 0, velocityX: 0, velocityY: 0 });
-      headerPan!.handlers.onStart?.({ translationX: 0, translationY: 0, velocityX: 0, velocityY: 0 });
-      headerPan!.handlers.onUpdate?.({ translationX: 0, translationY: 140, velocityX: 0, velocityY: 420 });
-      headerPan!.handlers.onEnd?.({ translationX: 0, translationY: 140, velocityX: 0, velocityY: 420 }, true);
-      headerPan!.handlers.onFinalize?.({ translationX: 0, translationY: 140, velocityX: 0, velocityY: 420 }, true);
+      headerPan!.handlers.onBegin?.({
+        translationX: 0,
+        translationY: 0,
+        velocityX: 0,
+        velocityY: 0,
+      });
+      headerPan!.handlers.onStart?.({
+        translationX: 0,
+        translationY: 0,
+        velocityX: 0,
+        velocityY: 0,
+      });
+      headerPan!.handlers.onUpdate?.({
+        translationX: 0,
+        translationY: 140,
+        velocityX: 0,
+        velocityY: 420,
+      });
+      headerPan!.handlers.onEnd?.(
+        { translationX: 0, translationY: 140, velocityX: 0, velocityY: 420 },
+        true,
+      );
+      headerPan!.handlers.onFinalize?.(
+        { translationX: 0, translationY: 140, velocityX: 0, velocityY: 420 },
+        true,
+      );
     });
 
     await waitFor(() => {

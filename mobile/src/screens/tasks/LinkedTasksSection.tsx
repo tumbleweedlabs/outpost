@@ -2,31 +2,16 @@ import type { OutpostApiClient } from '@outpost/api-client';
 import { useQueryClient } from '@tanstack/react-query';
 import { Check, Hourglass, ListTodo, Repeat } from 'lucide-react-native';
 import React, { Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import {
-  getDeviceTimeZone,
-  type CalendarDateTimePreferences,
-} from '@/calendar-primitives';
+import { getDeviceTimeZone, type CalendarDateTimePreferences } from '@/calendar-primitives';
 import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
 import { useResponsiveLayout } from '@/layout';
-import {
-  getOverlayDetailRenderer,
-  openInAppLink,
-} from '@/navigation';
+import { getOverlayDetailRenderer, openInAppLink } from '@/navigation';
 import type { PendingChangesEngine, TaskLinkKind } from '@/queue';
 import type { CacheStore, DurableWave2StagingStore } from '@/storage';
 import { SwipeDismissSheet, confirmDiscardChanges, showToast } from '@/surfaces';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-} from '@/theme';
+import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
 import {
   executeTaskComplete,
@@ -279,13 +264,9 @@ export const LinkedTasksSection = memo(function LinkedTasksSection({
   const apiClient =
     explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
   const cacheStore =
-    explicitCacheStore !== undefined
-      ? explicitCacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined
-      ? explicitQueueEngine
-      : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
   const stagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
@@ -378,8 +359,7 @@ export const LinkedTasksSection = memo(function LinkedTasksSection({
             emitNotice({ message: outcome.message });
             return;
           }
-          const completedTask =
-            outcome.status === 'sent' && outcome.data ? outcome.data : task;
+          const completedTask = outcome.status === 'sent' && outcome.data ? outcome.data : task;
           const cascadedIds =
             outcome.status === 'sent' ? outcome.data?.cascaded_subtask_ids : undefined;
           emitNotice({
@@ -400,10 +380,7 @@ export const LinkedTasksSection = memo(function LinkedTasksSection({
                 queryClient,
               })
                 .then((undoOutcome) => {
-                  if (
-                    undoOutcome.status === 'error' ||
-                    undoOutcome.status === 'offline_blocked'
-                  ) {
+                  if (undoOutcome.status === 'error' || undoOutcome.status === 'offline_blocked') {
                     showToast({
                       message: undoOutcome.message,
                       tone: 'error',
@@ -412,8 +389,7 @@ export const LinkedTasksSection = memo(function LinkedTasksSection({
                 })
                 .catch((err) => {
                   showToast({
-                    message:
-                      err instanceof Error ? err.message : 'Could not reopen task.',
+                    message: err instanceof Error ? err.message : 'Could not reopen task.',
                     tone: 'error',
                   });
                 });
@@ -441,7 +417,16 @@ export const LinkedTasksSection = memo(function LinkedTasksSection({
         });
       }
     },
-    [apiClient, emitNotice, isOffline, pendingTaskIds, queryClient, queueEngine, stagingStore, timezone],
+    [
+      apiClient,
+      emitNotice,
+      isOffline,
+      pendingTaskIds,
+      queryClient,
+      queueEngine,
+      stagingStore,
+      timezone,
+    ],
   );
 
   const handleOpenTask = useCallback(
@@ -491,7 +476,9 @@ export const LinkedTasksSection = memo(function LinkedTasksSection({
           <View style={styles.groupHeader}>
             <View style={styles.groupTitleRow}>
               <Hourglass size={13} color={colors.statusWarn} strokeWidth={1.9} />
-              <Text style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}>
+              <Text
+                style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}
+              >
                 {waitingHeading}
               </Text>
               <Text style={[typography.micro, { color: colors.textMuted }]}>
@@ -520,7 +507,9 @@ export const LinkedTasksSection = memo(function LinkedTasksSection({
           <View style={styles.groupHeader}>
             <View style={styles.groupTitleRow}>
               <ListTodo size={13} color={colors.textSecondary} strokeWidth={1.9} />
-              <Text style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}>
+              <Text
+                style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}
+              >
                 {heading}
               </Text>
               {linkedTasks.length > 0 ? (
@@ -549,9 +538,7 @@ export const LinkedTasksSection = memo(function LinkedTasksSection({
           ) : linkedQuery.isLoading ? (
             <View style={styles.loadingRow}>
               <ActivityIndicator size="small" color={colors.textMuted} />
-              <Text style={[typography.caption, { color: colors.textMuted }]}>
-                Loading tasks…
-              </Text>
+              <Text style={[typography.caption, { color: colors.textMuted }]}>Loading tasks…</Text>
             </View>
           ) : !hideWhenEmpty ? (
             <Text style={[typography.caption, { color: colors.textMuted }]}>{emptyText}</Text>

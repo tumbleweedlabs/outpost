@@ -1,20 +1,9 @@
 import { QueryClientContext } from '@tanstack/react-query';
 import { CalendarClock, Link2Off, Mail, ShieldAlert, Trash2, X } from 'lucide-react-native';
-import {
-  useCallback,
-  useContext,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from 'react';
+import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import {
-  useOptionalCoreRuntime,
-  useOptionalMobileRuntime,
-  type ForegroundAppState,
-} from '../core';
+import { useOptionalCoreRuntime, useOptionalMobileRuntime, type ForegroundAppState } from '../core';
 import type { PendingChangeRecord } from '../storage/durable-db';
 import { SwipeDismissSheet, SwipeDismissSheetScrollView } from '../surfaces';
 import { chromeMetrics as designChromeMetrics, useTheme } from '../theme';
@@ -25,10 +14,7 @@ import {
   confirmSaveWithoutNotifyingAttendees,
 } from './calendar-replay-rules';
 import type { PendingChangesEngine } from './engine';
-import {
-  confirmDriveTrashRevokesShares,
-  isHeldDriveTrashShareItem,
-} from './drive-replay-rules';
+import { confirmDriveTrashRevokesShares, isHeldDriveTrashShareItem } from './drive-replay-rules';
 import { confirmNoteDeleteRevokesShares, isHeldNoteDeleteShareItem } from './notes-replay-rules';
 import type { PendingChangesSnapshot } from './types';
 
@@ -224,10 +210,7 @@ export function PendingCalendarConfirmPrompt({
     (listener: () => void) => (engine ? engine.subscribe(listener) : () => undefined),
     [engine],
   );
-  const getSnapshot = useCallback(
-    () => (engine ? engine.getSnapshot() : EMPTY_SNAPSHOT),
-    [engine],
-  );
+  const getSnapshot = useCallback(() => (engine ? engine.getSnapshot() : EMPTY_SNAPSHOT), [engine]);
   const subscribedSnapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const snapshot = explicitSnapshot ?? subscribedSnapshot;
 
@@ -253,8 +236,7 @@ export function PendingCalendarConfirmPrompt({
   }, [snapshot, dismissedIds]);
 
   const activeItem = heldItems[0] ?? null;
-  const shouldShow =
-    visible && isOnline && appState === 'foreground' && activeItem !== null;
+  const shouldShow = visible && isOnline && appState === 'foreground' && activeItem !== null;
 
   const handleSendUpdates = useCallback(async () => {
     if (!activeItem || !engine || busyRef.current) {
@@ -264,11 +246,7 @@ export function PendingCalendarConfirmPrompt({
     setBusyAction('send');
     setErrorMessage(null);
     try {
-      await confirmForegroundAttendeeNotification(
-        engine,
-        activeItem.id,
-        () => appState,
-      );
+      await confirmForegroundAttendeeNotification(engine, activeItem.id, () => appState);
       void queryClient?.invalidateQueries({ queryKey: ['calendar'] });
       onConfirmed?.(activeItem);
     } catch (error) {
@@ -297,9 +275,7 @@ export function PendingCalendarConfirmPrompt({
       onSavedWithoutEmail?.(activeItem);
     } catch (error) {
       setErrorMessage(
-        error instanceof Error
-          ? error.message
-          : 'Unable to save without notifying attendees.',
+        error instanceof Error ? error.message : 'Unable to save without notifying attendees.',
       );
     } finally {
       busyRef.current = false;
@@ -321,9 +297,7 @@ export function PendingCalendarConfirmPrompt({
       });
       onDiscarded?.(activeItem);
     } catch (error) {
-      setErrorMessage(
-        error instanceof Error ? error.message : 'Unable to discard offline change.',
-      );
+      setErrorMessage(error instanceof Error ? error.message : 'Unable to discard offline change.');
     } finally {
       busyRef.current = false;
       setBusyAction(null);
@@ -413,7 +387,10 @@ export function PendingCalendarConfirmPrompt({
           }}
         >
           <View style={styles.headerCopy}>
-            <Text accessibilityRole="header" style={[typography.heading, { color: colors.textPrimary }]}>
+            <Text
+              accessibilityRole="header"
+              style={[typography.heading, { color: colors.textPrimary }]}
+            >
               {isDriveTrash ? 'Move shared item to Trash?' : 'Move shared note to Trash?'}
             </Text>
             <Text style={[typography.secondary, { color: colors.textSecondary }]}>
@@ -480,7 +457,10 @@ export function PendingCalendarConfirmPrompt({
               disabled={isBusy(busyAction) || !engine}
               accessibilityRole="button"
               accessibilityLabel="Move to Trash anyway"
-              accessibilityState={{ disabled: isBusy(busyAction) || !engine, busy: busyAction === 'delete_anyway' }}
+              accessibilityState={{
+                disabled: isBusy(busyAction) || !engine,
+                busy: busyAction === 'delete_anyway',
+              }}
               style={({ pressed }) => [
                 styles.actionButton,
                 {
@@ -495,7 +475,13 @@ export function PendingCalendarConfirmPrompt({
               ) : (
                 <Trash2 size={16} color={colors.accentFg} strokeWidth={2} />
               )}
-              <Text style={[typography.bodyMedium, styles.primaryButtonText, { color: colors.accentFg }]}>
+              <Text
+                style={[
+                  typography.bodyMedium,
+                  styles.primaryButtonText,
+                  { color: colors.accentFg },
+                ]}
+              >
                 Move to Trash anyway
               </Text>
             </Pressable>
@@ -508,7 +494,10 @@ export function PendingCalendarConfirmPrompt({
                 disabled={isBusy(busyAction) || !engine}
                 accessibilityRole="button"
                 accessibilityLabel="Keep note"
-                accessibilityState={{ disabled: isBusy(busyAction) || !engine, busy: busyAction === 'discard' }}
+                accessibilityState={{
+                  disabled: isBusy(busyAction) || !engine,
+                  busy: busyAction === 'discard',
+                }}
                 style={({ pressed }) => [
                   styles.actionButton,
                   styles.secondaryButton,
@@ -524,7 +513,9 @@ export function PendingCalendarConfirmPrompt({
                 {busyAction === 'discard' ? (
                   <ActivityIndicator size="small" color={colors.textPrimary} />
                 ) : null}
-                <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>Keep note</Text>
+                <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
+                  Keep note
+                </Text>
               </Pressable>
               {onReview ? (
                 <Pressable
@@ -592,8 +583,11 @@ export function PendingCalendarConfirmPrompt({
       {isSynced ? (
         <View style={[styles.syncedNoticeRow, { marginTop: spacing.xs }]}>
           <ShieldAlert size={14} color={colors.statusWarn} strokeWidth={2} />
-          <Text style={[typography.caption, styles.syncedNoticeText, { color: colors.textSecondary }]}>
-            Synced calendar events notify guests automatically on save. Send updates or discard this change.
+          <Text
+            style={[typography.caption, styles.syncedNoticeText, { color: colors.textSecondary }]}
+          >
+            Synced calendar events notify guests automatically on save. Send updates or discard this
+            change.
           </Text>
         </View>
       ) : null}
@@ -688,7 +682,9 @@ export function PendingCalendarConfirmPrompt({
           ) : (
             <Mail size={16} color={colors.accentFg} strokeWidth={2} />
           )}
-          <Text style={[typography.bodyMedium, styles.primaryButtonText, { color: colors.accentFg }]}>
+          <Text
+            style={[typography.bodyMedium, styles.primaryButtonText, { color: colors.accentFg }]}
+          >
             Send updates
           </Text>
         </Pressable>

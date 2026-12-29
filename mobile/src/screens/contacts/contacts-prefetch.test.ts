@@ -95,7 +95,13 @@ describe('prefetchAllContactsToCache (#2 eager contact caching on sign-in)', () 
           return okResponse({ items: [], has_more: false, next_cursor: null });
         }
         if (path === '/api/v1/contacts/index') {
-          return okResponse({ total: 2, sections: [{ letter: 'A', count: 1 }, { letter: 'B', count: 1 }] });
+          return okResponse({
+            total: 2,
+            sections: [
+              { letter: 'A', count: 1 },
+              { letter: 'B', count: 1 },
+            ],
+          });
         }
         if (path === '/api/v1/contacts') {
           return okResponse({ items: [summary1, summary2], has_more: false, next_cursor: null });

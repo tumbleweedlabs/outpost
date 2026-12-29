@@ -172,7 +172,11 @@ describe('outpost-push native bridge and JS fallback stubs', () => {
     mockedRequire.mockReturnValue(native);
 
     await expect(
-      signRegistration({ platform: 'ios', deviceToken: '   ', appId: 'com.tumbleweedlabs.outpost' }),
+      signRegistration({
+        platform: 'ios',
+        deviceToken: '   ',
+        appId: 'com.tumbleweedlabs.outpost',
+      }),
     ).rejects.toBeInstanceOf(OutpostPushValidationError);
     await expect(
       signChallenge({ challengeNonce: '', deviceToken: 'tok', instanceIdHash: 'a'.repeat(64) }),

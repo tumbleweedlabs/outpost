@@ -4,10 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react-nativ
 import { Dimensions, Text } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import {
-  createMemoryTextFileStore,
-  createPreFirstPaintAppearanceStore,
-} from '@/auth';
+import { createMemoryTextFileStore, createPreFirstPaintAppearanceStore } from '@/auth';
 import { RootProviders, type AuthSessionProvider } from '@/core';
 import {
   paletteIds,
@@ -24,8 +21,7 @@ import { AppearanceScreen } from './AppearanceScreen';
 import { SettingsScreen } from './SettingsScreen';
 
 function ThemeProbe() {
-  const { paletteId, mode, colorScheme, effectiveSurface, isPhone } =
-    useTheme();
+  const { paletteId, mode, colorScheme, effectiveSurface, isPhone } = useTheme();
   const { desktopSurface } = useDesktopSurfaceSync();
   return (
     <Text testID="theme-probe">
@@ -75,15 +71,9 @@ async function renderAppearance(options: {
 
   return render(
     <SafeAreaProvider initialMetrics={initialMetrics}>
-      <ThemeProvider
-        initialPaletteId={initialPaletteId}
-        initialMode={initialMode}
-      >
+      <ThemeProvider initialPaletteId={initialPaletteId} initialMode={initialMode}>
         <ThemeProbe />
-        <AppearanceScreen
-          apiClient={apiClient}
-          appearanceCacheStore={appearanceCacheStore}
-        />
+        <AppearanceScreen apiClient={apiClient} appearanceCacheStore={appearanceCacheStore} />
       </ThemeProvider>
     </SafeAreaProvider>,
   );
@@ -112,9 +102,9 @@ describe('Settings -> AppearanceScreen & SettingsScreen', () => {
     expect(screen.getByTestId('theme-probe').props.children).toBe(
       'graphite|dark|dark|flat|flat|tablet',
     );
-    expect(
-      screen.getByTestId('appearance-mode-dark').props.accessibilityState,
-    ).toEqual({ selected: true });
+    expect(screen.getByTestId('appearance-mode-dark').props.accessibilityState).toEqual({
+      selected: true,
+    });
 
     await fireEvent.press(screen.getByTestId('appearance-mode-system'));
     expect(screen.getByTestId('theme-probe').props.children).toBe(
@@ -138,9 +128,7 @@ describe('Settings -> AppearanceScreen & SettingsScreen', () => {
     expect(screen.getByTestId('theme-probe').props.children).toBe(
       'tokyo-night|light|light|flat|flat|tablet',
     );
-    expect(screen.getByTestId('appearance-summary-palette').props.children).toBe(
-      'Tokyo Night',
-    );
+    expect(screen.getByTestId('appearance-summary-palette').props.children).toBe('Tokyo Night');
 
     await fireEvent.press(screen.getByTestId('appearance-palette-ethereal'));
     expect(screen.getByTestId('theme-probe').props.children).toBe(

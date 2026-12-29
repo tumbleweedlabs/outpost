@@ -58,7 +58,11 @@ describe('Shared RSVP v2 helpers & DeclineInvitationSheet', () => {
     expect(isAnsweredParticipation('declined')).toBe(true);
     expect(isAnsweredParticipation('needs_action')).toBe(false);
     expect(isAnsweredParticipation(undefined)).toBe(false);
-    expect(isNoSmtpReplyBlockedReason('Set up sending for me@example.com in Mail settings to answer invitations.')).toBe(true);
+    expect(
+      isNoSmtpReplyBlockedReason(
+        'Set up sending for me@example.com in Mail settings to answer invitations.',
+      ),
+    ).toBe(true);
     expect(isNoSmtpReplyBlockedReason('The organizer cancelled this event.')).toBe(false);
     expect(isCalDavSyncConnection({ kind: 'caldav' })).toBe(true);
     expect(isCalDavSyncConnection({ kind: 'google' })).toBe(false);
@@ -98,9 +102,7 @@ describe('Shared RSVP v2 helpers & DeclineInvitationSheet', () => {
     const tooLong = 'a'.repeat(MAX_DECLINE_NOTE_LENGTH + 1);
     await fireEvent.changeText(input, tooLong);
     expect(screen.getByText(/2,000 characters or fewer/i)).toBeTruthy();
-    expect(
-      screen.getByTestId('decline-note-submit').props.accessibilityState?.disabled,
-    ).toBe(true);
+    expect(screen.getByTestId('decline-note-submit').props.accessibilityState?.disabled).toBe(true);
 
     // Valid trimmed note submits notify: true + comment
     await fireEvent.changeText(input, '  Conflict with dentist  ');

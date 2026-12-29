@@ -52,7 +52,11 @@ describe('Workbench Pin-to-Dock state', () => {
   });
 
   it('a pinned Workbench opened while too narrow to dock docks (not floats) once the window widens', () => {
-    let state = reduceWorkbenchShellState(INITIAL_WORKBENCH_SHELL_STATE, { type: 'toggle-pin' }, WIDE);
+    let state = reduceWorkbenchShellState(
+      INITIAL_WORKBENCH_SHELL_STATE,
+      { type: 'toggle-pin' },
+      WIDE,
+    );
     state = reduceWorkbenchShellState(state, { type: 'open' }, MEDIUM);
     expect(visibility(state, MEDIUM)).toEqual({ open: true, docked: false });
 
@@ -62,7 +66,11 @@ describe('Workbench Pin-to-Dock state', () => {
   });
 
   it('a pinned Workbench peeked while narrow hides again on the next narrowing instead of floating', () => {
-    let state = reduceWorkbenchShellState(INITIAL_WORKBENCH_SHELL_STATE, { type: 'toggle-pin' }, WIDE);
+    let state = reduceWorkbenchShellState(
+      INITIAL_WORKBENCH_SHELL_STATE,
+      { type: 'toggle-pin' },
+      WIDE,
+    );
     state = reduceWorkbenchShellState(state, { type: 'open' }, WIDE);
     expect(visibility(state, MEDIUM)).toEqual({ open: false, docked: false });
 
@@ -101,7 +109,11 @@ describe('Workbench Pin-to-Dock state', () => {
   });
 
   it('a floating Workbench hidden by narrowing under 768pt comes back when the window widens', () => {
-    const state = reduceWorkbenchShellState(INITIAL_WORKBENCH_SHELL_STATE, { type: 'toggle' }, WIDE);
+    const state = reduceWorkbenchShellState(
+      INITIAL_WORKBENCH_SHELL_STATE,
+      { type: 'toggle' },
+      WIDE,
+    );
     expect(visibility(state, NARROW).open).toBe(false);
     expect(visibility(state, WIDE).open).toBe(true);
   });
@@ -122,7 +134,10 @@ describe('Workbench Pin-to-Dock state', () => {
     state = reduceWorkbenchShellState(state, { type: 'toggle-pin' }, WIDE);
     expect(workbenchDockPrefsOf(state)).toEqual({ pinned: true, dockOpen: true });
 
-    expect(parseWorkbenchDockPrefs({ pinned: true, dockOpen: false })).toEqual({ pinned: true, dockOpen: false });
+    expect(parseWorkbenchDockPrefs({ pinned: true, dockOpen: false })).toEqual({
+      pinned: true,
+      dockOpen: false,
+    });
     expect(parseWorkbenchDockPrefs(null)).toEqual({ pinned: false, dockOpen: false });
     expect(parseWorkbenchDockPrefs({ pinned: 'yes' })).toEqual({ pinned: false, dockOpen: false });
 

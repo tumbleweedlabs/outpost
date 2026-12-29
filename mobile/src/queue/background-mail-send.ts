@@ -12,10 +12,7 @@ import {
   createAuthStore,
   type RefreshSessionOptions,
 } from '../auth/store';
-import {
-  createFileWipeInProgressMarkerStore,
-  createSessionMetadataStore,
-} from '../auth/wipe';
+import { createFileWipeInProgressMarkerStore, createSessionMetadataStore } from '../auth/wipe';
 import type {
   AppTooOldDetails,
   RefreshTokenResult,
@@ -136,14 +133,11 @@ export interface BackgroundMailSendTaskAdapter {
   getStatusAsync(): Promise<number>;
   isTaskRegisteredAsync(taskName: string): Promise<boolean>;
   getTaskOptionsAsync?(taskName: string): Promise<BackgroundTaskRegisterOptions | null>;
-  registerTaskAsync(
-    taskName: string,
-    options?: BackgroundTaskRegisterOptions,
-  ): Promise<void>;
+  registerTaskAsync(taskName: string, options?: BackgroundTaskRegisterOptions): Promise<void>;
   unregisterTaskAsync(taskName: string): Promise<void>;
-  addExpirationListener?(
-    listener: (event?: BackgroundTaskExpirationEvent) => void,
-  ): { remove(): void };
+  addExpirationListener?(listener: (event?: BackgroundTaskExpirationEvent) => void): {
+    remove(): void;
+  };
 }
 
 export interface BackgroundAuthSession {
@@ -163,10 +157,7 @@ export interface RunBackgroundMailSendPassOptions {
   readonly protocolRevision?: number;
   readonly signal?: AbortSignal;
   /** Cancels the ~2h local notification immediately when a queued email sends in background. */
-  readonly reminderController?: Pick<
-    WaitingMailReminderController,
-    'cancelForQueuedEmail'
-  > | null;
+  readonly reminderController?: Pick<WaitingMailReminderController, 'cancelForQueuedEmail'> | null;
   /** Fallback notifications adapter used when `reminderController` is omitted (e.g. headless wakeup). */
   readonly notificationsAdapter?: WaitingReminderNotificationsAdapter | null;
   /** Invoked on HTTP 426 `app_too_old` (local data is preserved untouched per ADR-0037). */
@@ -215,14 +206,11 @@ interface ExpoTaskManagerLike {
 
 interface OutpostBackgroundRefreshLike {
   getStatusAsync(): Promise<number>;
-  registerTaskAsync(
-    taskName: string,
-    options?: BackgroundTaskRegisterOptions,
-  ): Promise<void>;
+  registerTaskAsync(taskName: string, options?: BackgroundTaskRegisterOptions): Promise<void>;
   unregisterTaskAsync(taskName: string): Promise<void>;
-  addExpirationListener?(
-    listener: (event?: BackgroundTaskExpirationEvent) => void,
-  ): { remove(): void };
+  addExpirationListener?(listener: (event?: BackgroundTaskExpirationEvent) => void): {
+    remove(): void;
+  };
 }
 
 export interface PushNewMailWakeStepContext {
@@ -283,9 +271,7 @@ function readDefaultAppStateIsForeground(): boolean {
  * (primarily for deterministic unit tests). When `null`, falls back to the
  * active refresh provider's `isForeground()` or React Native `AppState.currentState === 'active'`.
  */
-export function setBackgroundForegroundStateReader(
-  reader: (() => boolean) | null,
-): void {
+export function setBackgroundForegroundStateReader(reader: (() => boolean) | null): void {
   backgroundForegroundStateReader = reader;
 }
 
@@ -420,8 +406,8 @@ function hasDraftPayloadCalendarInvite(record: PendingChangeRecord): boolean {
     const payload = record.payload as MailDraftSendPayload;
     return Boolean(
       payload.hasCalendarInvite ||
-        (payload.draftForStagedFlush?.calendar_invite !== undefined &&
-          payload.draftForStagedFlush?.calendar_invite !== null),
+      (payload.draftForStagedFlush?.calendar_invite !== undefined &&
+        payload.draftForStagedFlush?.calendar_invite !== null),
     );
   }
   if (
@@ -429,9 +415,7 @@ function hasDraftPayloadCalendarInvite(record: PendingChangeRecord): boolean {
     record.action === MAIL_PENDING_ACTIONS.DRAFT_UPDATE
   ) {
     const payload = record.payload as MailDraftCreatePayload | MailDraftUpdatePayload;
-    return (
-      payload.draft?.calendar_invite !== undefined && payload.draft?.calendar_invite !== null
-    );
+    return payload.draft?.calendar_invite !== undefined && payload.draft?.calendar_invite !== null;
   }
   return false;
 }
@@ -702,9 +686,7 @@ export async function runBackgroundMailSendPass(
       itemsByKey.set(item.itemKey, list);
     }
 
-    const sendRecords = allItems.filter(
-      (item) => item.action === MAIL_PENDING_ACTIONS.DRAFT_SEND,
-    );
+    const sendRecords = allItems.filter((item) => item.action === MAIL_PENDING_ACTIONS.DRAFT_SEND);
     if (sendRecords.length === 0) {
       return {
         taskResult: 'success',
@@ -953,7 +935,11 @@ export async function runBackgroundMailSendPass(
             haltedReason = 'aborted';
             break;
           }
-          if (step.status === 'conflict' || step.status === 'failed' || step.status === 'waiting_user') {
+          if (
+            step.status === 'conflict' ||
+            step.status === 'failed' ||
+            step.status === 'waiting_user'
+          ) {
             break;
           }
 
@@ -1049,8 +1035,7 @@ export async function runBackgroundMailSendPass(
             } else if (retriedAuth.status === 'terminal_rejected') {
               outcome = {
                 kind: 'terminal_revoked',
-                reason:
-                  retriedAuth.reason === 'auth_revoked' ? 'auth_revoked' : 'refresh_rejected',
+                reason: retriedAuth.reason === 'auth_revoked' ? 'auth_revoked' : 'refresh_rejected',
                 message: 'Session refresh rejected',
               };
             } else {
@@ -1127,7 +1112,8 @@ export async function runBackgroundMailSendPass(
               await durableStore.updatePendingChange(step.id, {
                 status: 'pending',
                 lastError: outcome.message ?? 'Retryable error',
-                lastErrorCode: outcome.kind === 'retryable' ? (outcome.code ?? null) : 'unauthorized',
+                lastErrorCode:
+                  outcome.kind === 'retryable' ? (outcome.code ?? null) : 'unauthorized',
                 nextRetryAt: null,
                 updatedAt: clock.nowIso(),
               });
@@ -1149,9 +1135,7 @@ export async function runBackgroundMailSendPass(
             }
             case 'terminal_revoked': {
               haltedReason = 'terminal_rejected';
-              await onTerminalAuthRejection?.(
-                buildWipeEvent(baseUrl, authSession, outcome.reason),
-              );
+              await onTerminalAuthRejection?.(buildWipeEvent(baseUrl, authSession, outcome.reason));
               break;
             }
           }
@@ -1306,9 +1290,9 @@ export function createExpoBackgroundMailTaskAdapter(options?: {
       await bg.unregisterTaskAsync(taskName);
     },
 
-    addExpirationListener(
-      listener: (event?: BackgroundTaskExpirationEvent) => void,
-    ): { remove(): void } {
+    addExpirationListener(listener: (event?: BackgroundTaskExpirationEvent) => void): {
+      remove(): void;
+    } {
       if (options?.backgroundTask?.addExpirationListener) {
         try {
           return options.backgroundTask.addExpirationListener(listener);
@@ -1356,10 +1340,12 @@ async function runHeadlessBackgroundMailSend(
     // Load native-dependent modules lazily via require() so pure-Node integration
     // tests can import `src/queue` without Expo native bindings, while Jest CJS
     // unit tests execute headless wakeups without needing --experimental-vm-modules.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { getRuntimeIosAppGroup } = require('../core/runtime-identity') as typeof import('../core/runtime-identity');
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { createNativeAuthStoreBridge, isNativeOutpostAuthStoreAvailable } = require('../../modules/outpost-auth-store/src') as typeof import('../../modules/outpost-auth-store/src');
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { getRuntimeIosAppGroup } =
+      require('../core/runtime-identity') as typeof import('../core/runtime-identity');
+    const { createNativeAuthStoreBridge, isNativeOutpostAuthStoreAvailable } =
+      require('../../modules/outpost-auth-store/src') as typeof import('../../modules/outpost-auth-store/src');
+    /* eslint-enable @typescript-eslint/no-require-imports */
 
     if (isForeground() || !isNativeOutpostAuthStoreAvailable()) {
       return BACKGROUND_TASK_RESULT.Success;
@@ -1470,13 +1456,19 @@ async function runHeadlessBackgroundMailSend(
             onTerminalAuthRejection: async (event) => {
               await markerStore.write(event);
               await cancelAllWaitingMailReminders(notificationsAdapter);
-              await unregisterBackgroundMailSendTask({ adapter: taskAdapter }).catch(() => undefined);
+              await unregisterBackgroundMailSendTask({ adapter: taskAdapter }).catch(
+                () => undefined,
+              );
             },
           },
           extraSteps: {
             read_prefetch: async (ctx) => {
               const cacheDbPath = layout.cacheDbPath;
-              if (isForeground() || isLiveStorageOpening() || !(await filesystem.exists(cacheDbPath))) {
+              if (
+                isForeground() ||
+                isLiveStorageOpening() ||
+                !(await filesystem.exists(cacheDbPath))
+              ) {
                 return;
               }
               await prefetchSavedTextHeadless({
@@ -1486,7 +1478,8 @@ async function runHeadlessBackgroundMailSend(
                     await openCacheDatabase({
                       dbPath: cacheDbPath,
                       driver,
-                      onBeforeRebuildReopen: () => filesystem.clearDirContents(layout.automaticCacheDir),
+                      onBeforeRebuildReopen: () =>
+                        filesystem.clearDirContents(layout.automaticCacheDir),
                     })
                   ).store,
                 authSession: ctx.authSession,
@@ -1506,7 +1499,9 @@ async function runHeadlessBackgroundMailSend(
                 onTerminalAuthRejection: async (event) => {
                   await markerStore.write(event);
                   await cancelAllWaitingMailReminders(notificationsAdapter);
-                  await unregisterBackgroundMailSendTask({ adapter: taskAdapter }).catch(() => undefined);
+                  await unregisterBackgroundMailSendTask({ adapter: taskAdapter }).catch(
+                    () => undefined,
+                  );
                 },
               });
             },
@@ -1723,7 +1718,9 @@ async function prefetchSavedTextHeadless(options: {
   ]);
 
   const cacheStore = await options.openCache();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   const diskFullGuard = createDiskFullGuard();
   const hasUnifiedContacts = supportsUnifiedContacts(capabilities);
   try {
@@ -1822,9 +1819,7 @@ async function prefetchSavedTextHeadless(options: {
 export interface RunPushNewMailBackgroundWakeOptions {
   readonly wake: PushNewMailWakePayload;
   readonly authSession: BackgroundAuthSession;
-  readonly runWake: (
-    context: PushNewMailWakeStepContext,
-  ) => Promise<void | 'success' | 'failed'>;
+  readonly runWake: (context: PushNewMailWakeStepContext) => Promise<void | 'success' | 'failed'>;
   readonly isForeground?: () => boolean;
   readonly onDeferToForeground?: () => void | Promise<void>;
   readonly readConditions?: () => Promise<BackgroundRefreshConditions>;
@@ -1979,10 +1974,12 @@ async function runHeadlessPushNewMailWake(
     // Load native-dependent modules lazily via require() so pure-Node integration
     // tests can import `src/queue` without Expo native bindings, while Jest CJS
     // unit tests execute headless wakeups without needing --experimental-vm-modules.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { getRuntimeIosAppGroup } = require('../core/runtime-identity') as typeof import('../core/runtime-identity');
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { createNativeAuthStoreBridge, isNativeOutpostAuthStoreAvailable } = require('../../modules/outpost-auth-store/src') as typeof import('../../modules/outpost-auth-store/src');
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { getRuntimeIosAppGroup } =
+      require('../core/runtime-identity') as typeof import('../core/runtime-identity');
+    const { createNativeAuthStoreBridge, isNativeOutpostAuthStoreAvailable } =
+      require('../../modules/outpost-auth-store/src') as typeof import('../../modules/outpost-auth-store/src');
+    /* eslint-enable @typescript-eslint/no-require-imports */
 
     if (isForeground() || !isNativeOutpostAuthStoreAvailable()) {
       return BACKGROUND_TASK_RESULT.Success;
@@ -2022,7 +2019,11 @@ async function runHeadlessPushNewMailWake(
       instanceUrl: creds.record.instanceUrl,
       userId: sessionMeta.userId,
     });
-    if (isForeground() || isLiveStorageOpening() || !(await filesystem.exists(layout.cacheDbPath))) {
+    if (
+      isForeground() ||
+      isLiveStorageOpening() ||
+      !(await filesystem.exists(layout.cacheDbPath))
+    ) {
       return BACKGROUND_TASK_RESULT.Success;
     }
 
@@ -2413,8 +2414,7 @@ export function defineBackgroundMailSendTask(
   options: DefineBackgroundMailSendTaskOptions = {},
 ): void {
   const adapter = options.adapter ?? createExpoBackgroundMailTaskAdapter();
-  const notificationsAdapter =
-    options.notificationsAdapter ?? createExpoNotificationsAdapter();
+  const notificationsAdapter = options.notificationsAdapter ?? createExpoNotificationsAdapter();
   const taskName = options.taskName ?? BACKGROUND_MAIL_SEND_TASK_NAME;
 
   if (adapter.isTaskDefined(taskName)) {
@@ -2457,9 +2457,7 @@ export async function registerBackgroundMailSendTask(
   );
   const processingInterval = Math.max(
     DEFAULT_BACKGROUND_MAIL_SEND_MINIMUM_INTERVAL_MINUTES,
-    Math.floor(
-      options.processingIntervalMinutes ?? DEFAULT_BACKGROUND_PROCESSING_INTERVAL_MINUTES,
-    ),
+    Math.floor(options.processingIntervalMinutes ?? DEFAULT_BACKGROUND_PROCESSING_INTERVAL_MINUTES),
   );
   const processingRequiresExternalPower = options.processingRequiresExternalPower ?? true;
 
@@ -2487,8 +2485,7 @@ export async function registerBackgroundMailSendTask(
         existing &&
         existing.minimumInterval === nextOptions.minimumInterval &&
         existing.processingInterval === nextOptions.processingInterval &&
-        existing.processingRequiresExternalPower ===
-          nextOptions.processingRequiresExternalPower
+        existing.processingRequiresExternalPower === nextOptions.processingRequiresExternalPower
       ) {
         return true;
       }

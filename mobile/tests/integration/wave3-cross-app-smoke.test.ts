@@ -86,7 +86,10 @@ let externalLookups: ExternalLookupsModule;
  * fallbacks when the Instance lacks a newer capability.
  */
 
-function createAuthSession(baseUrl: string, session: TestMobileSession): SyncAuthSession & BackgroundAuthSession {
+function createAuthSession(
+  baseUrl: string,
+  session: TestMobileSession,
+): SyncAuthSession & BackgroundAuthSession {
   const bridge = createMemoryAuthStoreBridge({
     initialInstallMarker: true,
     initialRecord: {
@@ -123,7 +126,11 @@ function createAuthSession(baseUrl: string, session: TestMobileSession): SyncAut
         ...(options?.lockTimeoutMs !== undefined ? { lockTimeoutMs: options.lockTimeoutMs } : {}),
       });
       if (result.status === 'ok') {
-        return { status: 'ok', accessToken: result.accessToken, accessExpiresAt: result.accessExpiresAt };
+        return {
+          status: 'ok',
+          accessToken: result.accessToken,
+          accessExpiresAt: result.accessExpiresAt,
+        };
       }
       return {
         status: 'transient_error',
@@ -188,7 +195,10 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
     externalLookups = await import('../../src/settings/external-lookups');
     server = await startTestOutpostServer();
     device = await createTempMobileStorageRoots();
-    session = await server.bootstrapMobileSession({ email: 'wave3-smoke@example.test', username: 'wave3smoke' });
+    session = await server.bootstrapMobileSession({
+      email: 'wave3-smoke@example.test',
+      username: 'wave3smoke',
+    });
     storage = await openMobileStorage({
       roots: device.roots,
       scope: { instanceUrl: server.baseUrl, userId: session.userId },
@@ -198,8 +208,17 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
     const caps = requireData(await session.apiClient.GET('/api/v1/me/capabilities'));
     capabilities = caps.capabilities;
     features = caps.features;
-    note = await createServerNote(session, 'Harbor ferry plan', 'Take the harbor ferry at 7:10. #travel');
-    driveFile = await uploadDriveFile(server, session, 'harbor-ferry-timetable.txt', 'Harbor ferry departures');
+    note = await createServerNote(
+      session,
+      'Harbor ferry plan',
+      'Take the harbor ferry at 7:10. #travel',
+    );
+    driveFile = await uploadDriveFile(
+      server,
+      session,
+      'harbor-ferry-timetable.txt',
+      'Harbor ferry departures',
+    );
   });
 
   after(async () => {
@@ -247,7 +266,10 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
       tasksFilters: EMPTY_TASKS_FILTERS,
       driveFilters: { type: 'folder', starred: false },
     });
-    assert.equal(filtered.drive.items.some((item) => item.itemId === driveFile.id), false);
+    assert.equal(
+      filtered.drive.items.some((item) => item.itemId === driveFile.id),
+      false,
+    );
   });
 
   it('one background refresh catches up, refreshes a restored Tasks list and changed Note text, flushes a safe change and runs the send pass', async () => {
@@ -266,7 +288,9 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
       queryClient,
       authSession,
     });
-    const current = requireData(await session.apiClient.GET('/api/v1/notes/{id}', { params: { path: { id: note.id } } }));
+    const current = requireData(
+      await session.apiClient.GET('/api/v1/notes/{id}', { params: { path: { id: note.id } } }),
+    );
     requireData(
       await session.apiClient.PUT('/api/v1/notes/{id}', {
         params: { path: { id: note.id }, header: { 'If-Match': current.etag } },
@@ -283,7 +307,9 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
     earlier.clear();
     await hydrateQueryClientFromCache(queryClient, storage.cache);
     requireData(
-      await session.apiClient.POST('/api/v1/tasks', { body: { title: 'Check the ferry timetable' } }),
+      await session.apiClient.POST('/api/v1/tasks', {
+        body: { title: 'Check the ferry timetable' },
+      }),
     );
 
     const wave2Staging = createDurableWave2StagingStore({ durableStore: storage.durable });
@@ -326,7 +352,12 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
           }),
           authSession,
         },
-        readConditions: async () => ({ networkConnected: true, batteryLevel: 0.9, charging: false, lowPowerMode: false }),
+        readConditions: async () => ({
+          networkConnected: true,
+          batteryLevel: 0.9,
+          charging: false,
+          lowPowerMode: false,
+        }),
         extraSteps: {
           delta_catch_up: async ({ signal, authSession: bounded }) => {
             ran.push('delta_catch_up');
@@ -404,14 +435,21 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
 
       // Changed Note text is on the device for offline reading and search.
       const offline = await storage.cache.withDatabase((db) =>
-        db.getFirst<{ content: string }>('SELECT content FROM notes_offline_text WHERE note_id = ?', [note.id]),
+        db.getFirst<{ content: string }>(
+          'SELECT content FROM notes_offline_text WHERE note_id = ?',
+          [note.id],
+        ),
       );
       assert.match(offline?.content ?? '', /7:40/);
 
       // The safe change reached the server.
       const link = await wave2Staging.getEntityLink('task', 'local_bg_1');
       assert.ok(link?.serverId, 'task created on the server');
-      const task = requireData(await session.apiClient.GET('/api/v1/tasks/{id}', { params: { path: { id: link.serverId } } }));
+      const task = requireData(
+        await session.apiClient.GET('/api/v1/tasks/{id}', {
+          params: { path: { id: link.serverId } },
+        }),
+      );
       assert.equal(task.title, 'Buy harbor ferry tickets');
       assert.equal(await storage.durable.countPendingChanges(), 0);
     } finally {
@@ -427,15 +465,29 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
     assert.ok(breakdown.totalBytes >= breakdown.automaticCacheBytes + breakdown.notesOfflineBytes);
 
     const settings = createDeviceSettingsStore({ durableStore: storage.durable });
-    assert.equal(await settings.getBoolean(DEVICE_SETTING_KEYS.allowCellularLargeTransfers, false), false);
+    assert.equal(
+      await settings.getBoolean(DEVICE_SETTING_KEYS.allowCellularLargeTransfers, false),
+      false,
+    );
     await settings.setBoolean(DEVICE_SETTING_KEYS.allowCellularLargeTransfers, true);
-    assert.equal(await settings.getBoolean(DEVICE_SETTING_KEYS.allowCellularLargeTransfers, false), true);
+    assert.equal(
+      await settings.getBoolean(DEVICE_SETTING_KEYS.allowCellularLargeTransfers, false),
+      true,
+    );
 
     const before = requireData(await session.apiClient.GET('/api/v1/me/preferences'));
-    const off = await externalLookups.saveExternalLookupsPreference(session.apiClient, false, before.etag);
+    const off = await externalLookups.saveExternalLookupsPreference(
+      session.apiClient,
+      false,
+      before.etag,
+    );
     assert.equal(off.external_lookups_enabled, false);
     // A stale ETag (changed on another device) still saves after one re-read.
-    const on = await externalLookups.saveExternalLookupsPreference(session.apiClient, true, before.etag);
+    const on = await externalLookups.saveExternalLookupsPreference(
+      session.apiClient,
+      true,
+      before.etag,
+    );
     assert.equal(on.external_lookups_enabled, true);
     const after = requireData(await session.apiClient.GET('/api/v1/me/preferences'));
     assert.equal(after.external_lookups_enabled, true);
@@ -444,23 +496,32 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
   it('falls back cleanly when the Instance lacks notes_batch_content, drive_folder_summary, task_waiting_on_email or external_lookups_preference', async () => {
     // notes_batch_content: Note text still arrives, one Note at a time. A new Note,
     // because the earlier background refresh already made the first one current.
-    const packingNote = await createServerNote(session, 'Packing list', 'Rain jacket and ferry tickets.');
+    const packingNote = await createServerNote(
+      session,
+      'Packing list',
+      'Rain jacket and ferry tickets.',
+    );
     const singleHydrator = createOfflineNotesHydrator({
       cacheStore: storage.cache,
       apiClient: session.apiClient,
-      getCapabilities: () => withoutCapability(capabilities, MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT),
+      getCapabilities: () =>
+        withoutCapability(capabilities, MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT),
     });
     const hydrated = await singleHydrator.hydrateAll();
     assert.equal(hydrated.mode, 'single_fallback');
     assert.ok(hydrated.hydratedIds.includes(packingNote.id));
     const packingText = await storage.cache.withDatabase((db) =>
-      db.getFirst<{ content: string }>('SELECT content FROM notes_offline_text WHERE note_id = ?', [packingNote.id]),
+      db.getFirst<{ content: string }>('SELECT content FROM notes_offline_text WHERE note_id = ?', [
+        packingNote.id,
+      ]),
     );
     assert.match(packingText?.content ?? '', /Rain jacket/);
 
     // drive_folder_summary: the folder size check says so instead of failing.
     const folder = requireData(
-      await session.apiClient.POST('/api/v1/drive/items/folders', { body: { name: 'Ferry photos' } }),
+      await session.apiClient.POST('/api/v1/drive/items/folders', {
+        body: { name: 'Ferry photos' },
+      }),
     );
     const filesystem = createNodeStorageFilesystem();
     const binaryFiles = createNodeBinaryFileStore();
@@ -475,7 +536,8 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
       filesystem,
       binaryFiles,
       getAccessToken: async () => session.accessToken,
-      getCapabilities: () => withoutCapability(capabilities, MOBILE_CAPABILITIES.DRIVE_FOLDER_SUMMARY),
+      getCapabilities: () =>
+        withoutCapability(capabilities, MOBILE_CAPABILITIES.DRIVE_FOLDER_SUMMARY),
       transport: createHttpDriveTransferTransport({
         availableOfflineDir: storage.layout.availableOfflineDir,
         binaryFiles,
@@ -497,7 +559,8 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
     registerTaskReplayRules(registry, {
       stagingStore: wave2Staging,
       durableStore: storage.durable,
-      getCapabilities: () => withoutCapability(capabilities, MOBILE_CAPABILITIES.TASK_WAITING_ON_EMAIL),
+      getCapabilities: () =>
+        withoutCapability(capabilities, MOBILE_CAPABILITIES.TASK_WAITING_ON_EMAIL),
     });
     const engine = createPendingChangesEngine({
       instanceUrl: server.baseUrl,
@@ -535,14 +598,21 @@ describe('Wave 3 cross-App smoke against a live outpost (#1158)', () => {
     // external_lookups_preference: an older Instance has no setting, so lookups stay on;
     // this Instance reports the setting and the Admin ceiling.
     const older = externalLookups.resolveExternalLookups({
-      capabilities: withoutCapability(capabilities, MOBILE_CAPABILITIES.EXTERNAL_LOOKUPS_PREFERENCE),
+      capabilities: withoutCapability(
+        capabilities,
+        MOBILE_CAPABILITIES.EXTERNAL_LOOKUPS_PREFERENCE,
+      ),
       features: {},
       preferences: {},
     });
     assert.equal(older.enabled, true);
     assert.equal(older.preferenceSupported, false);
     const prefs = requireData(await session.apiClient.GET('/api/v1/me/preferences'));
-    const current = externalLookups.resolveExternalLookups({ capabilities, features, preferences: prefs });
+    const current = externalLookups.resolveExternalLookups({
+      capabilities,
+      features,
+      preferences: prefs,
+    });
     assert.equal(current.preferenceSupported, true);
     assert.equal(current.adminAllowed, features?.external_lookups !== false);
   });

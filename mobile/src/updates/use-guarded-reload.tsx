@@ -221,9 +221,7 @@ export function GuardedReloadConfirmSheet({
           {dirtyDrafts.map((item) => (
             <View key={item.dedupeKey} style={[styles.draftRow, { gap: spacing.xs }]}>
               <Text style={[typography.caption, { color: colors.textMuted }]}>•</Text>
-              <Text
-                style={[typography.caption, styles.draftText, { color: colors.textSecondary }]}
-              >
+              <Text style={[typography.caption, styles.draftText, { color: colors.textSecondary }]}>
                 {item.reason ? `${item.label} — ${item.reason}` : item.label}
               </Text>
             </View>
@@ -290,9 +288,9 @@ export function useGuardedUpdateReload(
 
   const isReloadStillValid = Boolean(
     otaSnapshot &&
-      otaSnapshot.enabled &&
-      otaSnapshot.status === 'ready' &&
-      (!abortIfBannerDismissed || !otaSnapshot.isDismissed),
+    otaSnapshot.enabled &&
+    otaSnapshot.status === 'ready' &&
+    (!abortIfBannerDismissed || !otaSnapshot.isDismissed),
   );
 
   // Immediately clear any open confirmation prompt if App Lock activates, auth drops,

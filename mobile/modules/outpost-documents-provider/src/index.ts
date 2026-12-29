@@ -118,7 +118,4 @@ export {
   DEFAULT_DOCUMENTS_ROOT_ID,
   DEFAULT_DOCUMENTS_ROOT_TITLE,
 } from './types';
-export type {
-  HeldDocumentsTrashShareHold,
-  NativeDocumentsProviderBridge,
-} from './types';
+export type { HeldDocumentsTrashShareHold, NativeDocumentsProviderBridge } from './types';

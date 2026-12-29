@@ -6,7 +6,11 @@ import { Dimensions, StyleSheet, TextInput } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { buildDriveFolderHref, closeAllOverlayDetails, getOverlayDetailStack } from '@/navigation';
-import { createNotesQueueHarness, json, type NotesQueueHarness } from '@/queue/notes-queue-test-harness';
+import {
+  createNotesQueueHarness,
+  json,
+  type NotesQueueHarness,
+} from '@/queue/notes-queue-test-harness';
 import { ME_CAPABILITIES_QUERY_KEY } from '@/settings/me-capabilities';
 import { ThemeProvider, type SurfaceStyle } from '@/theme';
 
@@ -103,7 +107,8 @@ const FOLDERS: NoteFolder[] = [
   { id: 'itm_work', name: 'Work', path: 'Notes/Work' },
 ];
 
-const PLAN_CONTENT = '---\ntags: [launch]\n---\n# Launch plan\n\nIntro\n\n```\n# not a heading\n```\n\n## **Risks**\n';
+const PLAN_CONTENT =
+  '---\ntags: [launch]\n---\n# Launch plan\n\nIntro\n\n```\n# not a heading\n```\n\n## **Risks**\n';
 
 function createNoteServer(options: { readonly outgoing?: readonly unknown[] } = {}) {
   const requests: { method: string; path: string; body: unknown }[] = [];
@@ -112,7 +117,11 @@ function createNoteServer(options: { readonly outgoing?: readonly unknown[] } = 
     const url = new URL(request.url);
     const method = request.method.toUpperCase();
     const text = await request.clone().text();
-    requests.push({ method, path: url.pathname, body: text ? (JSON.parse(text) as unknown) : undefined });
+    requests.push({
+      method,
+      path: url.pathname,
+      body: text ? (JSON.parse(text) as unknown) : undefined,
+    });
     if (method === 'GET' && url.pathname === '/api/v1/notes/nte_plan') {
       return json(
         {
@@ -222,7 +231,11 @@ interface Viewport {
   readonly mode?: 'light' | 'dark';
 }
 
-async function renderWithProviders(ui: React.ReactElement, viewport: Viewport, queryClient = newQueryClient()) {
+async function renderWithProviders(
+  ui: React.ReactElement,
+  viewport: Viewport,
+  queryClient = newQueryClient(),
+) {
   jest
     .spyOn(Dimensions, 'get')
     .mockReturnValue({ width: viewport.width, height: viewport.height, scale: 2, fontScale: 1 });
@@ -234,10 +247,7 @@ async function renderWithProviders(ui: React.ReactElement, viewport: Viewport, q
       }}
     >
       <QueryClientProvider client={queryClient}>
-        <ThemeProvider
-          initialPaletteId="graphite"
-          initialMode={viewport.mode ?? 'light'}
-        >
+        <ThemeProvider initialPaletteId="graphite" initialMode={viewport.mode ?? 'light'}>
           {ui}
         </ThemeProvider>
       </QueryClientProvider>
@@ -290,9 +300,15 @@ function editorProps(
   };
 }
 
-async function openLoadedNote(props: NoteEditorPaneProps, viewport: Viewport, queryClient?: QueryClient) {
+async function openLoadedNote(
+  props: NoteEditorPaneProps,
+  viewport: Viewport,
+  queryClient?: QueryClient,
+) {
   const view = await renderWithProviders(<NoteEditorPane {...props} />, viewport, queryClient);
-  await waitFor(() => expect(screen.getByTestId('note-title-input').props.value).toBe('Launch plan'));
+  await waitFor(() =>
+    expect(screen.getByTestId('note-title-input').props.value).toBe('Launch plan'),
+  );
   await waitFor(() => expect(screen.getByTestId('note-markdown-editor')).toBeTruthy());
   return view;
 }
@@ -371,7 +387,10 @@ describe('NoteEditorPane Info', () => {
     await fireEvent.press(row);
 
     expect(getOverlayDetailStack()).toHaveLength(1);
-    expect(getOverlayDetailStack()[0]?.target).toMatchObject({ kind: 'drive-file', id: 'itm_budget_pdf' });
+    expect(getOverlayDetailStack()[0]?.target).toMatchObject({
+      kind: 'drive-file',
+      id: 'itm_budget_pdf',
+    });
     // The Info sheet closes before the overlay opens.
     expect(screen.queryByTestId('note-info-sheet')).toBeNull();
     closeAllOverlayDetails();
@@ -383,7 +402,12 @@ describe('NoteEditorPane Info', () => {
     ['flat', 'light'],
   ])('opens as a Flat right-hand panel on tablets with %s saved (%s)', async (surface, mode) => {
     const server = createNoteServer();
-    await openLoadedNote(editorProps(server.apiClient), { width: 1024, height: 768, surface, mode });
+    await openLoadedNote(editorProps(server.apiClient), {
+      width: 1024,
+      height: 768,
+      surface,
+      mode,
+    });
 
     await fireEvent.press(screen.getByTestId('note-editor-info'));
     const panel = await screen.findByTestId('note-info-panel');
@@ -410,7 +434,9 @@ describe('NoteEditorPane ⋯ menu', () => {
     await openLoadedNote(props, { width: 390, height: 844 });
 
     await fireEvent.press(screen.getByTestId('note-editor-menu'));
-    expect(testIdOrder(/^note-actions-sheet-(?!backdrop$|sheet$|grab-handle$|pan$)[a-z-]+$/)).toEqual([
+    expect(
+      testIdOrder(/^note-actions-sheet-(?!backdrop$|sheet$|grab-handle$|pan$)[a-z-]+$/),
+    ).toEqual([
       'note-actions-sheet-share',
       'note-actions-sheet-add-to-tasks',
       'note-actions-sheet-pin',
@@ -447,7 +473,11 @@ describe('NoteEditorPane ⋯ menu', () => {
     const server = createNoteServer();
     const queryClient = newQueryClient();
     queryClient.setQueryData(ME_CAPABILITIES_QUERY_KEY, { features: { share_links: false } });
-    const props = editorProps(server.apiClient, {}, { ...DEFAULT_NOTES_EDITOR_PREFERENCES, templatesFolderId: 'itm_tpl' });
+    const props = editorProps(
+      server.apiClient,
+      {},
+      { ...DEFAULT_NOTES_EDITOR_PREFERENCES, templatesFolderId: 'itm_tpl' },
+    );
     await openLoadedNote(props, { width: 390, height: 844 }, queryClient);
 
     await fireEvent.press(screen.getByTestId('note-editor-menu'));
@@ -535,18 +565,24 @@ describe('NoteEditorPane ⋯ menu', () => {
 describe('NoteEditorPane Styled / Raw', () => {
   it('defaults to Styled and remembers Raw for that Note when it reopens', async () => {
     const server = createNoteServer();
-    const props = editorProps(server.apiClient, { target: { kind: 'note', noteId: 'nte_plan', note: null } });
+    const props = editorProps(server.apiClient, {
+      target: { kind: 'note', noteId: 'nte_plan', note: null },
+    });
     const first = await openLoadedNote(props, { width: 390, height: 844 });
     const toggle = screen.getByTestId('note-editor-mode-toggle');
     expect(toggle.props.accessibilityLabel).toBe('Switch to Raw Markdown');
 
     await fireEvent.press(toggle);
     expect(mockDom.modes.at(-1)).toBe('raw');
-    expect(screen.getByTestId('note-editor-mode-toggle').props.accessibilityLabel).toBe('Switch to Styled');
+    expect(screen.getByTestId('note-editor-mode-toggle').props.accessibilityLabel).toBe(
+      'Switch to Styled',
+    );
     await first.unmount();
 
     await openLoadedNote(props, { width: 390, height: 844 });
-    expect(screen.getByTestId('note-editor-mode-toggle').props.accessibilityLabel).toBe('Switch to Styled');
+    expect(screen.getByTestId('note-editor-mode-toggle').props.accessibilityLabel).toBe(
+      'Switch to Styled',
+    );
   });
 });
 
@@ -638,13 +674,25 @@ describe('NoteConflictSheet', () => {
     ['puts the two versions side by side on tablets', 1024, 'row'],
   ])('%s', async (_name, width, direction) => {
     await renderWithProviders(
-      <NoteConflictSheet visible latest="Theirs" draft="Mine" kind="note" busy={false} error={null} {...handlers} />,
+      <NoteConflictSheet
+        visible
+        latest="Theirs"
+        draft="Mine"
+        kind="note"
+        busy={false}
+        error={null}
+        {...handlers}
+      />,
       { width, height: 800 },
     );
     const versions = screen.getByTestId('note-conflict-sheet-versions');
     expect(StyleSheet.flatten(versions.props.style).flexDirection).toBe(direction);
-    expect(within(screen.getByTestId('note-conflict-sheet-remote')).getByText('Latest in storage')).toBeTruthy();
-    expect(within(screen.getByTestId('note-conflict-sheet-local')).getByText('Your draft')).toBeTruthy();
+    expect(
+      within(screen.getByTestId('note-conflict-sheet-remote')).getByText('Latest in storage'),
+    ).toBeTruthy();
+    expect(
+      within(screen.getByTestId('note-conflict-sheet-local')).getByText('Your draft'),
+    ).toBeTruthy();
 
     await fireEvent.press(screen.getByTestId('note-conflict-sheet-overwrite'));
     await fireEvent.press(screen.getByTestId('note-conflict-sheet-copy-unsaved'));
@@ -700,7 +748,8 @@ describe('ScratchpadView', () => {
   it('saves the Scratchpad as a Note and offers "Saved · Open"', async () => {
     const scratchpadClient = createOutpostClient({
       baseUrl: 'https://outpost.example.test',
-      fetch: async () => json({ content: 'Trip ideas\n\nLisbon in spring', etag: '"s1"' }, 200, { ETag: '"s1"' }),
+      fetch: async () =>
+        json({ content: 'Trip ideas\n\nLisbon in spring', etag: '"s1"' }, 200, { ETag: '"s1"' }),
       auth: { mode: 'bearer', getAccessToken: async () => 'test-token' },
     });
     const notify = jest.fn();
@@ -726,7 +775,11 @@ describe('ScratchpadView', () => {
 
     await fireEvent.press(screen.getByTestId('scratchpad-save-as-note'));
     await waitFor(() => expect(notify).toHaveBeenCalled());
-    const [message, isError, action] = notify.mock.calls.at(-1)! as [string, boolean, { label: string; onPress: () => void }];
+    const [message, isError, action] = notify.mock.calls.at(-1)! as [
+      string,
+      boolean,
+      { label: string; onPress: () => void },
+    ];
     expect(message).toBe('Saved');
     expect(isError).toBe(false);
     expect(action.label).toBe('Open');

@@ -41,10 +41,7 @@ import {
   upsertCachedMailMessages,
   type CacheStore,
 } from '@/storage';
-import {
-  createNodeBinaryFileStore,
-  createNodeSqliteDriver,
-} from '@/storage/node-sqlite-adapter';
+import { createNodeBinaryFileStore, createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import { createInstanceReachabilityTracker } from '@/sync';
 import { ThemeProvider, type SurfaceStyle } from '@/theme';
 import { createOutpostClient, type components, type OutpostApiClient } from '@outpost/api-client';
@@ -58,10 +55,7 @@ import {
   SHORT_PAUSE_READ_DELAY_MS,
 } from './EmailThreadView';
 import { InviteCard } from './InviteCard';
-import {
-  MessageReaderCard,
-  resetSessionDismissedUnsubscribes,
-} from './MessageReaderCard';
+import { MessageReaderCard, resetSessionDismissedUnsubscribes } from './MessageReaderCard';
 import { PersonActionSheet } from './PersonActionSheet';
 import {
   MAIL_QUERY_KEYS,
@@ -284,7 +278,10 @@ describe('PersonActionSheet', () => {
       readonly __getMockGestureByTestId: (id: string) =>
         | {
             readonly handlers: Partial<
-              Record<'onBegin' | 'onStart' | 'onUpdate' | 'onEnd' | 'onFinalize', (...args: unknown[]) => void>
+              Record<
+                'onBegin' | 'onStart' | 'onUpdate' | 'onEnd' | 'onFinalize',
+                (...args: unknown[]) => void
+              >
             >;
           }
         | undefined;
@@ -293,7 +290,14 @@ describe('PersonActionSheet', () => {
     expect(pan).toBeDefined();
     await act(async () => {
       const start = { x: 100, y: 40, translationX: 0, translationY: 0, velocityX: 0, velocityY: 0 };
-      const end = { x: 100, y: 260, translationX: 0, translationY: 220, velocityX: 0, velocityY: 900 };
+      const end = {
+        x: 100,
+        y: 260,
+        translationX: 0,
+        translationY: 220,
+        velocityX: 0,
+        velocityY: 900,
+      };
       pan!.handlers.onBegin?.(start);
       pan!.handlers.onStart?.(start);
       pan!.handlers.onUpdate?.(end);
@@ -558,7 +562,9 @@ describe('AttachmentBar', () => {
 
       // 1. Save single attachment -> navigate into Receipts -> first attempt fails -> retry succeeds with same Idempotency-Key
       await fireEvent.press(screen.getByTestId('attachment-save-to-drive-1.2'));
-      await fireEvent.press(await screen.findByTestId('mail-save-to-drive-picker-folder-fld_receipts'));
+      await fireEvent.press(
+        await screen.findByTestId('mail-save-to-drive-picker-folder-fld_receipts'),
+      );
       await fireEvent.press(screen.getByTestId('mail-save-to-drive-picker-confirm'));
 
       await waitFor(() => {
@@ -828,7 +834,9 @@ describe('InviteCard (.ics RSVP, conflict hints, offline queue, counter-proposal
     );
 
     expect(
-      screen.getByTestId(`capability-gate-notice-${MOBILE_CAPABILITIES.MAIL_INVITATION_IDEMPOTENCY}`),
+      screen.getByTestId(
+        `capability-gate-notice-${MOBILE_CAPABILITIES.MAIL_INVITATION_IDEMPOTENCY}`,
+      ),
     ).toBeTruthy();
     expect(screen.getByText(/Needs Outpost server/i)).toBeTruthy();
 
@@ -993,38 +1001,40 @@ describe('MessageReaderCard (HTML, remote images, offline notice, details, Unsub
     const queryClient = createTestQueryClient();
     let remoteLoadedCount = 0;
 
-    const getMock = jest.fn(async (path: string, opts?: { params?: { query?: { load_remote?: boolean } } }) => {
-      if (path === '/api/v1/mail/messages/{id}') {
-        return { response: { ok: true, status: 200 }, data: makeMessageDetail() };
-      }
-      if (path === '/api/v1/mail/messages/{id}/html') {
-        const loadRemote = Boolean(opts?.params?.query?.load_remote);
-        if (loadRemote) {
-          remoteLoadedCount += 1;
+    const getMock = jest.fn(
+      async (path: string, opts?: { params?: { query?: { load_remote?: boolean } } }) => {
+        if (path === '/api/v1/mail/messages/{id}') {
+          return { response: { ok: true, status: 200 }, data: makeMessageDetail() };
         }
-        return {
-          response: { ok: true, status: 200 },
-          data: {
-            id: 'msg_read_1',
-            html: '<!DOCTYPE html><html><body><p>Hello digest</p></body></html>',
-            content_security_policy: loadRemote
-              ? "default-src 'none'; img-src data: 'self'; script-src 'none'"
-              : "default-src 'none'; img-src data:; script-src 'none'",
-            remote_content_blocked: !loadRemote,
-            blocked_remote_count: loadRemote ? 0 : 2,
-            inline_images: [],
-            remote_images_loaded: loadRemote,
-            remote_image_count: 2,
-            sender_address: 'digest@news.example',
-            sender_always_loads: false,
-          },
-        };
-      }
-      if (path === '/api/v1/mail/messages/{id}/invitation') {
-        return { response: { ok: true, status: 200 }, data: {} };
-      }
-      return { response: { ok: false, status: 404 } };
-    });
+        if (path === '/api/v1/mail/messages/{id}/html') {
+          const loadRemote = Boolean(opts?.params?.query?.load_remote);
+          if (loadRemote) {
+            remoteLoadedCount += 1;
+          }
+          return {
+            response: { ok: true, status: 200 },
+            data: {
+              id: 'msg_read_1',
+              html: '<!DOCTYPE html><html><body><p>Hello digest</p></body></html>',
+              content_security_policy: loadRemote
+                ? "default-src 'none'; img-src data: 'self'; script-src 'none'"
+                : "default-src 'none'; img-src data:; script-src 'none'",
+              remote_content_blocked: !loadRemote,
+              blocked_remote_count: loadRemote ? 0 : 2,
+              inline_images: [],
+              remote_images_loaded: loadRemote,
+              remote_image_count: 2,
+              sender_address: 'digest@news.example',
+              sender_always_loads: false,
+            },
+          };
+        }
+        if (path === '/api/v1/mail/messages/{id}/invitation') {
+          return { response: { ok: true, status: 200 }, data: {} };
+        }
+        return { response: { ok: false, status: 404 } };
+      },
+    );
 
     const postMock = jest.fn(async () => ({
       response: { ok: true, status: 201 },
@@ -1494,12 +1504,14 @@ function okResponse<T>(data: T, status = 200) {
   };
 }
 
-function createReaderApiClient(options: {
-  readonly grouping?: boolean;
-  readonly markReadDelay?: 'immediate' | 'short_pause' | 'manual';
-  readonly isUnread?: boolean;
-  readonly onPost?: (path: string, body: unknown) => void;
-} = {}): OutpostApiClient {
+function createReaderApiClient(
+  options: {
+    readonly grouping?: boolean;
+    readonly markReadDelay?: 'immediate' | 'short_pause' | 'manual';
+    readonly isUnread?: boolean;
+    readonly onPost?: (path: string, body: unknown) => void;
+  } = {},
+): OutpostApiClient {
   const grouping = options.grouping ?? true;
   const markReadDelay = options.markReadDelay ?? 'short_pause';
   const isUnread = options.isUnread ?? true;
@@ -1567,18 +1579,70 @@ function createReaderApiClient(options: {
       if (path === '/api/v1/mail/folders') {
         return okResponse({
           items: [
-            { id: 'mfl_inbox', account_id: 'mac_1', display_name: 'Inbox', imap_name: 'INBOX', role: 'inbox', selectable: true, unread_count: 1, total_count: 2 },
-            { id: 'mfl_archive', account_id: 'mac_1', display_name: 'Archive', imap_name: 'Archive', role: 'archive', selectable: true, unread_count: 0, total_count: 10 },
-            { id: 'mfl_projects', account_id: 'mac_1', display_name: 'Projects', imap_name: 'Projects', role: '', selectable: true, unread_count: 0, total_count: 5 },
-            { id: 'mfl_finance', account_id: 'mac_1', display_name: 'Finance', imap_name: 'Finance', role: '', selectable: true, unread_count: 0, total_count: 3 },
+            {
+              id: 'mfl_inbox',
+              account_id: 'mac_1',
+              display_name: 'Inbox',
+              imap_name: 'INBOX',
+              role: 'inbox',
+              selectable: true,
+              unread_count: 1,
+              total_count: 2,
+            },
+            {
+              id: 'mfl_archive',
+              account_id: 'mac_1',
+              display_name: 'Archive',
+              imap_name: 'Archive',
+              role: 'archive',
+              selectable: true,
+              unread_count: 0,
+              total_count: 10,
+            },
+            {
+              id: 'mfl_projects',
+              account_id: 'mac_1',
+              display_name: 'Projects',
+              imap_name: 'Projects',
+              role: '',
+              selectable: true,
+              unread_count: 0,
+              total_count: 5,
+            },
+            {
+              id: 'mfl_finance',
+              account_id: 'mac_1',
+              display_name: 'Finance',
+              imap_name: 'Finance',
+              role: '',
+              selectable: true,
+              unread_count: 0,
+              total_count: 3,
+            },
           ],
         });
       }
       if (path === '/api/v1/mail/views') {
         return okResponse({
           items: [
-            { id: 'vip', name: 'VIP', kind: 'builtin', hidden: false, supports_overrides: false, unread_conversations: 0, unread_messages: 0 },
-            { id: 'invites', name: 'Invites', kind: 'builtin', hidden: false, supports_overrides: true, unread_conversations: 1, unread_messages: 1 },
+            {
+              id: 'vip',
+              name: 'VIP',
+              kind: 'builtin',
+              hidden: false,
+              supports_overrides: false,
+              unread_conversations: 0,
+              unread_messages: 0,
+            },
+            {
+              id: 'invites',
+              name: 'Invites',
+              kind: 'builtin',
+              hidden: false,
+              supports_overrides: true,
+              unread_conversations: 1,
+              unread_messages: 1,
+            },
           ],
         });
       }
@@ -1782,7 +1846,11 @@ function createReaderApiClient(options: {
       return okResponse({});
     }),
     PATCH: jest.fn(async () => okResponse({})),
-    DELETE: jest.fn(async () => ({ response: new Response(null, { status: 204 }), data: undefined, error: undefined })),
+    DELETE: jest.fn(async () => ({
+      response: new Response(null, { status: 204 }),
+      data: undefined,
+      error: undefined,
+    })),
   } as unknown as OutpostApiClient;
 }
 
@@ -1800,7 +1868,9 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
   });
 
   it('mounts identical reader features in grouped AND flat modes with zero nested vertical ScrollViews, interactive Linked Tasks, Add to Tasks, Add to calendar, and no Wave 3 actions', async () => {
-    jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 1024, height: 768, scale: 2, fontScale: 1 });
+    jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 1024, height: 768, scale: 2, fontScale: 1 });
     const postSpy = jest.fn();
     const apiClient = createReaderApiClient({ grouping: true, onPost: postSpy });
 
@@ -1808,7 +1878,12 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
     const groupedQC = createTestQueryClient();
     const groupedView = await render(
       <QueryClientProvider client={groupedQC}>
-        <SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 1024, height: 768 }, insets: { top: 0, right: 0, bottom: 0, left: 0 } }}>
+        <SafeAreaProvider
+          initialMetrics={{
+            frame: { x: 0, y: 0, width: 1024, height: 768 },
+            insets: { top: 0, right: 0, bottom: 0, left: 0 },
+          }}
+        >
           <ThemeProvider initialMode="light">
             <EmailThreadView
               mode="grouped"
@@ -1899,7 +1974,12 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
     const flatQC = createTestQueryClient();
     const flatView = await render(
       <QueryClientProvider client={flatQC}>
-        <SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 1024, height: 768 }, insets: { top: 0, right: 0, bottom: 0, left: 0 } }}>
+        <SafeAreaProvider
+          initialMetrics={{
+            frame: { x: 0, y: 0, width: 1024, height: 768 },
+            insets: { top: 0, right: 0, bottom: 0, left: 0 },
+          }}
+        >
           <ThemeProvider initialMode="light">
             <EmailThreadView
               mode="flat"
@@ -1931,7 +2011,9 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
   });
 
   it('replaces phone 6-tab bottom bar with 5-slot thumb bar via #1085 useShellPhoneBottomBar, exposes suggested/recent Move folders & Print (expo-print), and marks read immediately unless manual', async () => {
-    jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
+    jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
     const postSpy = jest.fn();
     const apiClient = createReaderApiClient({
       grouping: true,
@@ -1946,7 +2028,11 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
         <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
           <ThemeProvider initialPaletteId="graphite" initialMode="light">
             <AppShell activeRoute="email" onNavigate={jest.fn()}>
-              <EmailScreen apiClient={apiClient} queryClient={queryClient} instanceUrl="https://mail.outpost.test" />
+              <EmailScreen
+                apiClient={apiClient}
+                queryClient={queryClient}
+                instanceUrl="https://mail.outpost.test"
+              />
             </AppShell>
           </ThemeProvider>
         </SafeAreaProvider>
@@ -2023,7 +2109,11 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
         <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
           <ThemeProvider initialMode="light">
             <AppShell activeRoute="email" onNavigate={jest.fn()}>
-              <EmailScreen apiClient={manualApi} queryClient={manualQC} instanceUrl="https://mail.outpost.test" />
+              <EmailScreen
+                apiClient={manualApi}
+                queryClient={manualQC}
+                instanceUrl="https://mail.outpost.test"
+              />
             </AppShell>
           </ThemeProvider>
         </SafeAreaProvider>
@@ -2046,7 +2136,9 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
   });
 
   it('enforces full tablet mail_mark_read_delay dwell (short_pause vs manual) and renders tablet top toolbar across all 3 Surface styles in Light and Dark modes', async () => {
-    jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 1024, height: 768, scale: 2, fontScale: 1 });
+    jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 1024, height: 768, scale: 2, fontScale: 1 });
     jest.useFakeTimers();
 
     const dwellSpy = jest.fn();
@@ -2060,9 +2152,18 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
 
     const dwellView = await render(
       <QueryClientProvider client={qc}>
-        <SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 1024, height: 768 }, insets: { top: 0, right: 0, bottom: 0, left: 0 } }}>
+        <SafeAreaProvider
+          initialMetrics={{
+            frame: { x: 0, y: 0, width: 1024, height: 768 },
+            insets: { top: 0, right: 0, bottom: 0, left: 0 },
+          }}
+        >
           <ThemeProvider initialMode="light">
-            <EmailScreen apiClient={apiClient} queryClient={qc} instanceUrl="https://mail.outpost.test" />
+            <EmailScreen
+              apiClient={apiClient}
+              queryClient={qc}
+              instanceUrl="https://mail.outpost.test"
+            />
           </ThemeProvider>
         </SafeAreaProvider>
       </QueryClientProvider>,
@@ -2111,9 +2212,18 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
       const surfaceApi = createReaderApiClient({ grouping: true, markReadDelay: 'manual' });
       const view = await render(
         <QueryClientProvider client={surfaceQC}>
-          <SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 1024, height: 768 }, insets: { top: 0, right: 0, bottom: 0, left: 0 } }}>
+          <SafeAreaProvider
+            initialMetrics={{
+              frame: { x: 0, y: 0, width: 1024, height: 768 },
+              insets: { top: 0, right: 0, bottom: 0, left: 0 },
+            }}
+          >
             <ThemeProvider initialPaletteId="graphite" initialMode={combo.mode}>
-              <EmailScreen apiClient={surfaceApi} queryClient={surfaceQC} instanceUrl="https://mail.outpost.test" />
+              <EmailScreen
+                apiClient={surfaceApi}
+                queryClient={surfaceQC}
+                instanceUrl="https://mail.outpost.test"
+              />
             </ThemeProvider>
           </SafeAreaProvider>
         </QueryClientProvider>,
@@ -2124,7 +2234,9 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
         expect(screen.getByTestId('mail-html-canvas')).toBeTruthy();
       });
       // Fixed #FFFFFF HTML canvas in both Light & Dark modes across all 3 Surface styles
-      expect(StyleSheet.flatten(screen.getByTestId('mail-html-canvas').props.style).backgroundColor).toBe('#FFFFFF');
+      expect(
+        StyleSheet.flatten(screen.getByTestId('mail-html-canvas').props.style).backgroundColor,
+      ).toBe('#FFFFFF');
 
       await view.unmount();
       surfaceQC.clear();
@@ -2132,7 +2244,9 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
   });
 
   it('registers with #1085 OverlayDetailHost for in-app email-thread and email-message links', async () => {
-    jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
+    jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
     const apiClient = createReaderApiClient({ grouping: true });
     const qc = createTestQueryClient();
     const unregister = registerEmailOverlayDetailRenderers({
@@ -2169,7 +2283,9 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
   });
 
   it('renders Contact photos and verified BIMI SVGs in collapsed & expanded MessageReaderCard headers and PersonActionSheet, and invalidates sender-photos on Always allow sender', async () => {
-    jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 1024, height: 768, scale: 2, fontScale: 1 });
+    jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 1024, height: 768, scale: 2, fontScale: 1 });
     const contactPhotoUri = 'data:image/png;base64,iVBORw==';
     const bimiSvgUri =
       'data:image/svg+xml;utf8,' +
@@ -2184,10 +2300,11 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
       if (path === '/api/v1/mail/conversations/{id}' && res.data?.messages) {
         return okResponse({
           ...res.data,
-          messages: res.data.messages.map((msg: { id: string; from?: { name?: string; address: string } }) =>
-            msg.id === 'msg_older'
-              ? { ...msg, from: { name: 'Acme Billing', address: 'billing@acme.example' } }
-              : msg,
+          messages: res.data.messages.map(
+            (msg: { id: string; from?: { name?: string; address: string } }) =>
+              msg.id === 'msg_older'
+                ? { ...msg, from: { name: 'Acme Billing', address: 'billing@acme.example' } }
+                : msg,
           ),
         });
       }
@@ -2279,7 +2396,9 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
   });
 
   it('reads a Map-shaped senderPhotos snapshot cached by an older build without throwing', async () => {
-    jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 1024, height: 768, scale: 2, fontScale: 1 });
+    jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 1024, height: 768, scale: 2, fontScale: 1 });
     const baseClient = createReaderApiClient({ grouping: true });
     const apiClient = {
       ...baseClient,
@@ -2341,7 +2460,9 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
   });
 
   it('avoids double insets.bottom on inline EmailThreadView phone bar when enclosing BottomChromeInsetProvider already consumes bottom safe area (OverlayDetailHost)', async () => {
-    jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
+    jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
     const apiClient = createReaderApiClient({ grouping: true });
     const qc = createTestQueryClient();
 
@@ -2409,7 +2530,9 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
   });
 
   it('uses unified multi-detent CalendarCreateEventSheet for Add to Calendar and surfaces confirmation via ToastHost', async () => {
-    jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 1024, height: 768, scale: 2, fontScale: 1 });
+    jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 1024, height: 768, scale: 2, fontScale: 1 });
     resetToastStore();
     const postSpy = jest.fn();
     const apiClient = createReaderApiClient({ grouping: true, onPost: postSpy });
@@ -2447,7 +2570,9 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
       await waitFor(() => {
         expect(screen.getByTestId('calendar-create-sheet')).toBeTruthy();
         expect(screen.getByTestId('calendar-quick-create-sheet')).toBeTruthy();
-        expect(screen.getByTestId('calendar-quick-create-title').props.value).toBe('Q4 Launch Sync');
+        expect(screen.getByTestId('calendar-quick-create-title').props.value).toBe(
+          'Q4 Launch Sync',
+        );
       });
 
       // Expand in-place via "More options" into Full Editor inside the SAME SwipeDismissSheet
@@ -2560,7 +2685,9 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
             subject: 'Offline Thread Subject',
             has_html: true,
           }),
-          safeHtml: cachedHtml as unknown as Parameters<typeof upsertCachedMailMessages>[1][number]['safeHtml'],
+          safeHtml: cachedHtml as unknown as Parameters<
+            typeof upsertCachedMailMessages
+          >[1][number]['safeHtml'],
         },
       ]);
 
@@ -2717,7 +2844,9 @@ describe('EmailThreadView & EmailScreen integration (grouped vs flat, phone 5-sl
       expect(onClose).not.toHaveBeenCalled();
 
       await fireEvent.press(deleteBtn);
-      await fireEvent.press(await screen.findByTestId('email-reader-permanent-delete-confirm-confirm'));
+      await fireEvent.press(
+        await screen.findByTestId('email-reader-permanent-delete-confirm-confirm'),
+      );
       await waitFor(() => {
         expect(actionPosts).toEqual([
           {
@@ -2899,7 +3028,10 @@ describe('Online SQLite-first EmailThreadView & MessageReaderCard reads (#1402)'
           return messageCalls === 1 ? msgDeferred.promise : flatMsgDeferred.promise;
         }
         if (route === '/api/v1/mail/vips') {
-          return { response: new Response(null, { status: 200 }), data: { items: [], resolved_emails: [] } };
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { items: [], resolved_emails: [] },
+          };
         }
         if (route === '/api/v1/mail/messages/{id}/invitation') {
           return { response: new Response(null, { status: 200 }), data: {} };
@@ -3325,14 +3457,18 @@ describe('Online frame-1 safe-HTML paint, smooth remote-image upgrade, and mail_
   });
 
   it('requests inline_cid=true and skips cid: waterfall when mail_html_inline_cid is supported, falling back on older servers', async () => {
-    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    ]);
     const pngBase64 = 'iVBORw0KGgoAAAAN';
     const seenUrls: string[] = [];
 
     const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
       seenUrls.push(url);
-      if (url === 'https://mail.outpost.test/api/v1/mail/messages/msg_cid_cap/html?inline_cid=true') {
+      if (
+        url === 'https://mail.outpost.test/api/v1/mail/messages/msg_cid_cap/html?inline_cid=true'
+      ) {
         return {
           ok: true,
           status: 200,

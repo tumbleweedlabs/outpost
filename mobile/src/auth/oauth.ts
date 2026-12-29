@@ -7,10 +7,7 @@ import { Dimensions, Platform } from 'react-native';
 
 import identityManifest from '../../identity.manifest.json';
 import { DEFAULT_MOBILE_PROTOCOL_REVISION } from '../../modules/outpost-auth-store/src/types';
-import type {
-  AppTooOldDetails,
-  AuthCredentialRecord,
-} from '../core/contracts';
+import type { AppTooOldDetails, AuthCredentialRecord } from '../core/contracts';
 import { MOBILE_PROTOCOL_HEADER, parseAppTooOld } from '../core/http';
 import { resolveRuntimeIdentity } from '../core/runtime-identity';
 import {
@@ -26,8 +23,7 @@ const MAX_DEVICE_NAME_BYTES = 128;
 const MAX_DEVICE_PLATFORM_BYTES = 32;
 const MAX_APP_VERSION_BYTES = 64;
 
-const BASE64URL_ALPHABET =
-  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const BASE64URL_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
 export interface OAuthIdentityConfig {
   readonly variant: 'production' | 'development';
@@ -525,8 +521,7 @@ export async function signInWithBrowserOAuth(
     return {
       status: 'error',
       code: normalized.kind === 'insecure_http' ? 'insecure_http' : 'invalid_url',
-      message:
-        normalized.kind === 'insecure_http' ? INSECURE_HTTP_EXPLANATION : normalized.message,
+      message: normalized.kind === 'insecure_http' ? INSECURE_HTTP_EXPLANATION : normalized.message,
     };
   }
 
@@ -616,7 +611,11 @@ export async function signInWithBrowserOAuth(
   if (hasReturnedIssuer) {
     const expectedIssuer = normalizeIssuerForComparison(options.expectedIssuer ?? instanceUrl);
     const normalizedReturnedIssuer = normalizeIssuerForComparison(returnedIssuer);
-    if (!expectedIssuer || !normalizedReturnedIssuer || normalizedReturnedIssuer !== expectedIssuer) {
+    if (
+      !expectedIssuer ||
+      !normalizedReturnedIssuer ||
+      normalizedReturnedIssuer !== expectedIssuer
+    ) {
       return {
         status: 'error',
         code: 'issuer_mismatch',
@@ -713,7 +712,8 @@ export async function signInWithBrowserOAuth(
     return {
       status: 'error',
       code: 'unreachable',
-      message: 'Could not reach the Instance to finish signing in. Check your connection and try again.',
+      message:
+        'Could not reach the Instance to finish signing in. Check your connection and try again.',
       cause: error,
     };
   } finally {
@@ -756,10 +756,8 @@ export async function signInWithBrowserOAuth(
     };
   }
 
-  const accessToken =
-    typeof parsed?.access_token === 'string' ? parsed.access_token.trim() : '';
-  const refreshToken =
-    typeof parsed?.refresh_token === 'string' ? parsed.refresh_token.trim() : '';
+  const accessToken = typeof parsed?.access_token === 'string' ? parsed.access_token.trim() : '';
+  const refreshToken = typeof parsed?.refresh_token === 'string' ? parsed.refresh_token.trim() : '';
   const familyId = typeof parsed?.family_id === 'string' ? parsed.family_id.trim() : '';
   const expiresIn =
     typeof parsed?.expires_in === 'number' &&

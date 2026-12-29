@@ -1,15 +1,7 @@
-import {
-  recordQuerySeq,
-  type OutpostApiClient,
-  type components,
-} from '@outpost/api-client';
+import { recordQuerySeq, type OutpostApiClient, type components } from '@outpost/api-client';
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 
-import {
-  hasCapability,
-  MOBILE_CAPABILITIES,
-  type CapabilitySource,
-} from '../../auth/capabilities';
+import { hasCapability, MOBILE_CAPABILITIES, type CapabilitySource } from '../../auth/capabilities';
 import {
   APPEARANCE_PREFERENCES_QUERY_KEY,
   type ServerPreferencePatch,
@@ -33,12 +25,7 @@ export type MailMarkReadDelay = 'short_pause' | 'immediate' | 'manual';
 export type MailUndoSendSeconds = 0 | 5 | 10 | 30;
 export type MailInlineImageSize = 'small' | 'medium' | 'large' | 'original';
 
-export type BuiltInMailViewSlug =
-  | 'vip'
-  | 'invites'
-  | 'notifications'
-  | 'newsletters'
-  | 'purchases';
+export type BuiltInMailViewSlug = 'vip' | 'invites' | 'notifications' | 'newsletters' | 'purchases';
 
 export interface MailOptionItem<T> {
   readonly value: T;
@@ -459,10 +446,7 @@ export async function fetchMailSettingsPreferences(
       };
     }
 
-    const mail = normalizeServerMailPreferences(
-      result.data,
-      result.response.headers.get('ETag'),
-    );
+    const mail = normalizeServerMailPreferences(result.data, result.response.headers.get('ETag'));
 
     if (options?.queryClient) {
       const key = options.queryKey ?? APPEARANCE_PREFERENCES_QUERY_KEY;
@@ -519,7 +503,8 @@ async function executePreferencesPatch(
           latest: refreshed.status === 'ok' ? refreshed.mail : null,
           latestPreferences: refreshed.status === 'ok' ? refreshed.preferences : null,
           etag: refreshed.status === 'ok' ? refreshed.etag : null,
-          message: 'Mail preferences changed in another session. Reloaded latest settings — try again.',
+          message:
+            'Mail preferences changed in another session. Reloaded latest settings — try again.',
         };
       }
     }
@@ -534,7 +519,8 @@ async function executePreferencesPatch(
         latest: refreshed.status === 'ok' ? refreshed.mail : null,
         latestPreferences: refreshed.status === 'ok' ? refreshed.preferences : null,
         etag: refreshed.status === 'ok' ? refreshed.etag : null,
-        message: 'Mail preferences changed in another session. Reloaded latest settings — try again.',
+        message:
+          'Mail preferences changed in another session. Reloaded latest settings — try again.',
       };
     }
 
@@ -549,10 +535,7 @@ async function executePreferencesPatch(
       };
     }
 
-    const mail = normalizeServerMailPreferences(
-      result.data,
-      result.response.headers.get('ETag'),
-    );
+    const mail = normalizeServerMailPreferences(result.data, result.response.headers.get('ETag'));
 
     if (options.queryClient) {
       const key = options.queryKey ?? APPEARANCE_PREFERENCES_QUERY_KEY;

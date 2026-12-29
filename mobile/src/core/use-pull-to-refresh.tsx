@@ -36,9 +36,7 @@ export interface UsePullToRefreshOptions {
    * Calendar connection refresh) executed strictly after Pending Changes flush
    * and before delta catch-up and query refetch. Bounded by `upstreamTimeoutMs`.
    */
-  readonly onUpstreamSync?: (
-    context: PullToRefreshUpstreamSyncContext,
-  ) => void | Promise<void>;
+  readonly onUpstreamSync?: (context: PullToRefreshUpstreamSyncContext) => void | Promise<void>;
   /** Accessibility/test identifier for the RefreshControl. */
   readonly testID?: string;
   /**
@@ -92,9 +90,7 @@ function runNonFatal(fn: () => unknown): Promise<void> {
  *      the spinner (and still kick off `onRefresh` non-blocking if the overall
  *      budget expired while still mounted).
  */
-export function usePullToRefresh(
-  options?: UsePullToRefreshOptions,
-): PullToRefreshResult {
+export function usePullToRefresh(options?: UsePullToRefreshOptions): PullToRefreshResult {
   const mobileRuntime = useOptionalMobileRuntime();
   const { theme } = useTheme();
   const [refreshing, setRefreshing] = useState(false);
@@ -173,8 +169,7 @@ export function usePullToRefresh(
 
     const remainingOverallMs = () => Math.max(0, safetyTimeoutMs - (Date.now() - startedAt));
     const isStopped = () => overallSettled || overallController.signal.aborted;
-    const raceWithOverall = (work: Promise<void>) =>
-      Promise.race([work, overallGuardPromise]);
+    const raceWithOverall = (work: Promise<void>) => Promise.race([work, overallGuardPromise]);
     const tailReserveMs = Math.min(
       DEFAULT_PULL_TO_REFRESH_TAIL_RESERVE_MS,
       Math.floor(safetyTimeoutMs / 4),
@@ -298,13 +293,7 @@ export function usePullToRefresh(
         progressBackgroundColor={theme.colors.bgElevated}
       />
     ),
-    [
-      onRefresh,
-      options?.testID,
-      refreshing,
-      theme.colors.accent,
-      theme.colors.bgElevated,
-    ],
+    [onRefresh, options?.testID, refreshing, theme.colors.accent, theme.colors.bgElevated],
   );
 
   return {

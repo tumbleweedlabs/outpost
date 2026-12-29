@@ -136,9 +136,7 @@ export function validateAlarmDrafts(alarms: readonly AlarmDraftLike[]): string |
 }
 
 /** Serializes valid reminder drafts into exact API `alarm_offsets` wire payloads (`minutes_before`). */
-export function serializeAlarmDrafts(
-  alarms: readonly AlarmDraftLike[],
-): SerializedAlarmOffset[] {
+export function serializeAlarmDrafts(alarms: readonly AlarmDraftLike[]): SerializedAlarmOffset[] {
   const out: SerializedAlarmOffset[] = [];
   for (const alarm of alarms) {
     const res = validateAlarmDraft(alarm);

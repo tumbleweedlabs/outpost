@@ -12,7 +12,11 @@ import {
 import type { DriveTransferManager } from '@/screens/drive/drive-transfer-manager';
 
 import { insertAttachmentMarkdownIntoDoc, markdownFrontmatterEndOffset } from './attach-insert';
-import { attachmentMarkdownSource, isMarkdownInlineImageName, type AttachmentSyntax } from './editor-host';
+import {
+  attachmentMarkdownSource,
+  isMarkdownInlineImageName,
+  type AttachmentSyntax,
+} from './editor-host';
 
 export { insertAttachmentMarkdownIntoDoc, markdownFrontmatterEndOffset };
 
@@ -126,7 +130,10 @@ export function resolveAttachmentUploadPlan(
     return { baseId: destination?.folder_id ?? null, folders: [] };
   }
   if (target.standalone) {
-    return { baseId: null, folders: location === 'note_folder' ? ['Notes', 'attachments'] : ['Notes'] };
+    return {
+      baseId: null,
+      folders: location === 'note_folder' ? ['Notes', 'attachments'] : ['Notes'],
+    };
   }
   if (location === 'same_folder') {
     return { baseId: target.parentId, folders: [] };
@@ -175,7 +182,9 @@ export type MarkdownAttachUploader = (
  * Wi-Fi policy and the Transfers sheet included). A name clash keeps both files, so
  * attaching never overwrites an existing Drive file.
  */
-export function createTransferManagerAttachUploader(manager: DriveTransferManager): MarkdownAttachUploader {
+export function createTransferManagerAttachUploader(
+  manager: DriveTransferManager,
+): MarkdownAttachUploader {
   return async (asset, parentId) => {
     const job = await manager.enqueueUpload({
       sourceUri: asset.uri,
@@ -232,7 +241,10 @@ export interface DeviceAttachSourcesOptions {
   readonly notePath: string;
   readonly resolveSyntax: () => Promise<AttachmentSyntax>;
   /** Server formatting for a Note (`GET /notes/{id}/attachment?item_id=`), when available. */
-  readonly attachmentSourceForItem?: (itemId: string, signal: AbortSignal) => Promise<string | null>;
+  readonly attachmentSourceForItem?: (
+    itemId: string,
+    signal: AbortSignal,
+  ) => Promise<string | null>;
   readonly pickers?: DriveUploadPickers;
   /** Override for camera permission check (defaults to `ImagePicker.requestCameraPermissionsAsync`). */
   readonly requestCameraPermission?: () => Promise<{ readonly granted: boolean }>;
@@ -259,18 +271,29 @@ export interface DeviceAttachSource {
  * to JPEG via `expo-image-manipulator` before upload (with temp-file cleanup afterward)
  * so inline images render reliably across iOS, Android, and desktop browsers.
  */
-export function createDeviceAttachSources(options: DeviceAttachSourcesOptions): DeviceAttachSource[] {
+export function createDeviceAttachSources(
+  options: DeviceAttachSourcesOptions,
+): DeviceAttachSource[] {
   const convertHeicToJpeg = options.convertHeicToJpeg ?? defaultConvertHeicToJpeg;
   const deleteTempFile = options.deleteTempFile ?? defaultDeleteTempFile;
 
-  const markdownFor = async (itemId: string, fallbackName: string, syntax: AttachmentSyntax): Promise<string> => {
+  const markdownFor = async (
+    itemId: string,
+    fallbackName: string,
+    syntax: AttachmentSyntax,
+  ): Promise<string> => {
     const controller = new AbortController();
     if (options.attachmentSourceForItem) {
-      const fromServer = await options.attachmentSourceForItem(itemId, controller.signal).catch(() => null);
+      const fromServer = await options
+        .attachmentSourceForItem(itemId, controller.signal)
+        .catch(() => null);
       if (fromServer) return fromServer;
     }
     const res = await options.apiClient
-      .GET('/api/v1/drive/items/{id}', { params: { path: { id: itemId } }, signal: controller.signal })
+      .GET('/api/v1/drive/items/{id}', {
+        params: { path: { id: itemId } },
+        signal: controller.signal,
+      })
       .catch(() => null);
     const name = res?.data?.name ?? fallbackName;
     const fullPath = res?.data?.path || name;
@@ -302,50 +325,54 @@ export function createDeviceAttachSources(options: DeviceAttachSourcesOptions): 
     return { asset: prepared, tempUri };
   };
 
-  const run = (
-    pick: () => Promise<readonly PickedDriveUploadAsset[]>,
-    { convertHeic }: { readonly convertHeic: boolean },
-  ) => async (): Promise<string | null> => {
-    try {
-      const assets = await pick();
-      if (assets.length === 0) return null;
-      const folderId = await ensureAttachmentUploadFolder(
-        options.apiClient,
-        resolveAttachmentUploadPlan(options.destination, options.target),
-      );
-      const syntax = await options.resolveSyntax();
-      const snippets: string[] = [];
-      const failureMessages: string[] = [];
-      for (const rawAsset of assets) {
-        let tempUri: string | null = null;
-        try {
-          const prepared = await prepareAsset(rawAsset, convertHeic);
-          tempUri = prepared.tempUri;
-          const uploaded = await options.upload(prepared.asset, folderId);
-          snippets.push(await markdownFor(uploaded.id, prepared.asset.name, syntax));
-        } catch (error) {
-          failureMessages.push(error instanceof Error ? error.message : 'Could not attach the file.');
-        } finally {
-          if (tempUri) {
-            await deleteTempFile(tempUri);
+  const run =
+    (
+      pick: () => Promise<readonly PickedDriveUploadAsset[]>,
+      { convertHeic }: { readonly convertHeic: boolean },
+    ) =>
+    async (): Promise<string | null> => {
+      try {
+        const assets = await pick();
+        if (assets.length === 0) return null;
+        const folderId = await ensureAttachmentUploadFolder(
+          options.apiClient,
+          resolveAttachmentUploadPlan(options.destination, options.target),
+        );
+        const syntax = await options.resolveSyntax();
+        const snippets: string[] = [];
+        const failureMessages: string[] = [];
+        for (const rawAsset of assets) {
+          let tempUri: string | null = null;
+          try {
+            const prepared = await prepareAsset(rawAsset, convertHeic);
+            tempUri = prepared.tempUri;
+            const uploaded = await options.upload(prepared.asset, folderId);
+            snippets.push(await markdownFor(uploaded.id, prepared.asset.name, syntax));
+          } catch (error) {
+            failureMessages.push(
+              error instanceof Error ? error.message : 'Could not attach the file.',
+            );
+          } finally {
+            if (tempUri) {
+              await deleteTempFile(tempUri);
+            }
           }
         }
-      }
-      if (failureMessages.length > 0) {
-        if (snippets.length > 0) {
-          options.onError?.(
-            `Attached ${snippets.length} of ${assets.length} files. ${failureMessages[0]!}`,
-          );
-        } else {
-          options.onError?.(failureMessages[0]!);
+        if (failureMessages.length > 0) {
+          if (snippets.length > 0) {
+            options.onError?.(
+              `Attached ${snippets.length} of ${assets.length} files. ${failureMessages[0]!}`,
+            );
+          } else {
+            options.onError?.(failureMessages[0]!);
+          }
         }
+        return snippets.length > 0 ? snippets.join('\n') : null;
+      } catch (error) {
+        options.onError?.(error instanceof Error ? error.message : 'Could not attach the file.');
+        return null;
       }
-      return snippets.length > 0 ? snippets.join('\n') : null;
-    } catch (error) {
-      options.onError?.(error instanceof Error ? error.message : 'Could not attach the file.');
-      return null;
-    }
-  };
+    };
 
   const pickCamera = async (): Promise<readonly PickedDriveUploadAsset[]> => {
     const checkPermission =

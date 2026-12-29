@@ -136,7 +136,10 @@ export interface TransportTransferSnapshot {
 
 export interface DriveTransferTransportCallbacks {
   readonly onProgress?: (bytesTransferred: number, totalBytes: number) => void;
-  readonly onTusSessionUrl?: (uploadUrl: string | null, idempotencyKey?: string) => Promise<void> | void;
+  readonly onTusSessionUrl?: (
+    uploadUrl: string | null,
+    idempotencyKey?: string,
+  ) => Promise<void> | void;
   readonly onTerminal?: (outcome: TransportTransferOutcome) => Promise<void> | void;
 }
 
@@ -167,7 +170,10 @@ export interface DriveTransferTransport {
   ): Promise<TransportTransferOutcome | void>;
   pauseTransfer(transferId: string): Promise<boolean>;
   resumeTransfer(transferId: string): Promise<boolean>;
-  cancelTransfer(transferId: string, options?: { readonly tusUploadUrl?: string | null }): Promise<boolean>;
+  cancelTransfer(
+    transferId: string,
+    options?: { readonly tusUploadUrl?: string | null },
+  ): Promise<boolean>;
   cancelAllTransfers(): Promise<readonly string[]>;
   listTransfers?(): Promise<readonly TransportTransferSnapshot[]>;
   setGlobalEventHandlers?(handlers: GlobalTransportEventHandlers | null): void;
@@ -193,7 +199,9 @@ export interface DriveTransfersSnapshot {
  * Notes changes to a Note (`.md` in Drive) such as `note_metadata` after a Note edit.
  * The Scratchpad and Note pins never touch an offline copy.
  */
-export function isAvailableOfflineSyncChange(change: Pick<SyncChangeItem, 'pillar' | 'resource_type'>): boolean {
+export function isAvailableOfflineSyncChange(
+  change: Pick<SyncChangeItem, 'pillar' | 'resource_type'>,
+): boolean {
   const pillar = change.pillar.trim().toLowerCase();
   if (pillar === 'drive') return true;
   if (pillar !== 'notes') return false;
@@ -235,10 +243,7 @@ export interface DriveTransferManager {
   refreshAllOfflineMarks(options?: { readonly showHidden?: boolean }): Promise<void>;
 
   enqueueUpload(input: EnqueueDriveUploadInput): Promise<UploadJob>;
-  resolveUploadCollision(
-    jobId: string,
-    choice: 'replace' | 'keep_both',
-  ): Promise<UploadJob | null>;
+  resolveUploadCollision(jobId: string, choice: 'replace' | 'keep_both'): Promise<UploadJob | null>;
   pauseUpload(jobId: string): Promise<void>;
   resumeUpload(jobId: string): Promise<void>;
   retryUpload(jobId: string): Promise<void>;
@@ -300,7 +305,9 @@ function encodeBase64Utf8(value: string): string {
   return out;
 }
 
-function buildTusMetadataHeader(entries: Readonly<Record<string, string | null | undefined>>): string {
+function buildTusMetadataHeader(
+  entries: Readonly<Record<string, string | null | undefined>>,
+): string {
   const parts: string[] = [];
   for (const [key, value] of Object.entries(entries)) {
     if (value !== null && value !== undefined && value !== '') {
@@ -339,8 +346,12 @@ async function readProblemJson(response: Response): Promise<Record<string, unkno
   }
 }
 
-function extractConflictEtag(response: Response, problem: Record<string, unknown> | null): string | null {
-  const fromBody = typeof problem?.etag === 'string' && problem.etag.trim() ? problem.etag.trim() : null;
+function extractConflictEtag(
+  response: Response,
+  problem: Record<string, unknown> | null,
+): string | null {
+  const fromBody =
+    typeof problem?.etag === 'string' && problem.etag.trim() ? problem.etag.trim() : null;
   const fromHeader = response.headers.get('etag')?.trim() || null;
   return fromBody ?? fromHeader;
 }
@@ -374,8 +385,7 @@ function nativeSnapshotToOutcome(snap: TransportTransferSnapshot): TransportTran
     };
   }
   if (snap.state === 'failed') {
-    const isCollision =
-      snap.error?.httpStatus === 409 || snap.error?.code === 'name_conflict';
+    const isCollision = snap.error?.httpStatus === 409 || snap.error?.code === 'name_conflict';
     const isTransient =
       snap.error?.code === 'network_error' ||
       snap.error?.code === 'interrupted' ||
@@ -414,7 +424,10 @@ export function createHttpDriveTransferTransport(
 ): DriveTransferTransport {
   const fetchImpl = options.fetchImpl ?? fetch;
   const protocolRevision = options.protocolRevision ?? DEFAULT_MOBILE_PROTOCOL_REVISION;
-  const activeControllers = new Map<string, { controller: AbortController; reason: 'pause' | 'cancel' | null }>();
+  const activeControllers = new Map<
+    string,
+    { controller: AbortController; reason: 'pause' | 'cancel' | null }
+  >();
   const tusUrls = new Map<string, string>();
   let disposed = false;
 
@@ -485,11 +498,14 @@ export function createHttpDriveTransferTransport(
                 ? { 'If-Match': request.ifMatch }
                 : {}),
             });
-            const createRes = await fetchImpl(`${request.instanceUrl.replace(/\/+$/, '')}/api/v1/uploads`, {
-              method: 'POST',
-              headers: createHeaders,
-              signal: controller.signal,
-            });
+            const createRes = await fetchImpl(
+              `${request.instanceUrl.replace(/\/+$/, '')}/api/v1/uploads`,
+              {
+                method: 'POST',
+                headers: createHeaders,
+                signal: controller.signal,
+              },
+            );
             if (createRes.status === 409) {
               const problem = await readProblemJson(createRes);
               return {
@@ -508,8 +524,12 @@ export function createHttpDriveTransferTransport(
             if (!createRes.ok) {
               const problem = await readProblemJson(createRes);
               return {
-                status: createRes.status >= 500 || createRes.status === 429 ? 'needs_retry' : 'failed',
-                errorMessage: extractProblemMessage(problem, `Upload failed (${createRes.status}).`),
+                status:
+                  createRes.status >= 500 || createRes.status === 429 ? 'needs_retry' : 'failed',
+                errorMessage: extractProblemMessage(
+                  problem,
+                  `Upload failed (${createRes.status}).`,
+                ),
               };
             }
             const location = createRes.headers.get('location');
@@ -618,7 +638,8 @@ export function createHttpDriveTransferTransport(
             if (!patchRes.ok) {
               const problem = await readProblemJson(patchRes);
               return {
-                status: patchRes.status >= 500 || patchRes.status === 429 ? 'needs_retry' : 'failed',
+                status:
+                  patchRes.status >= 500 || patchRes.status === 429 ? 'needs_retry' : 'failed',
                 uploadUrl: currentUploadUrl,
                 errorMessage: extractProblemMessage(problem, `Upload failed (${patchRes.status}).`),
               };
@@ -648,10 +669,18 @@ export function createHttpDriveTransferTransport(
         return { status: 'failed', errorMessage: 'Upload did not finish.' };
       } catch (error) {
         if (disposed || entry.reason === 'cancel') {
-          return { status: 'cancelled', uploadUrl: tusUrls.get(request.transferId) ?? request.tusUploadUrl };
+          return {
+            status: 'cancelled',
+            uploadUrl: tusUrls.get(request.transferId) ?? request.tusUploadUrl,
+          };
         }
-        if (entry.reason === 'pause') return { status: 'paused', uploadUrl: tusUrls.get(request.transferId) ?? request.tusUploadUrl };
-        if (isAbortLike(error)) return { status: 'needs_retry', errorMessage: 'Upload interrupted.' };
+        if (entry.reason === 'pause')
+          return {
+            status: 'paused',
+            uploadUrl: tusUrls.get(request.transferId) ?? request.tusUploadUrl,
+          };
+        if (isAbortLike(error))
+          return { status: 'needs_retry', errorMessage: 'Upload interrupted.' };
         return {
           status: 'needs_retry',
           errorMessage: error instanceof Error ? error.message : 'Network error during upload.',
@@ -718,7 +747,8 @@ export function createHttpDriveTransferTransport(
       } catch (error) {
         if (disposed || entry.reason === 'cancel') return { status: 'cancelled' };
         if (entry.reason === 'pause') return { status: 'paused' };
-        if (isAbortLike(error)) return { status: 'needs_retry', errorMessage: 'Download interrupted.' };
+        if (isAbortLike(error))
+          return { status: 'needs_retry', errorMessage: 'Download interrupted.' };
         return {
           status: 'needs_retry',
           errorMessage: error instanceof Error ? error.message : 'Network error during download.',
@@ -809,7 +839,11 @@ export async function createNativeOutpostTusTransportIfAvailable(): Promise<Driv
       const cb = callbacksById.get(event.transferId);
       const outcome = nativeSnapshotToOutcome(event);
       if (cb) {
-        if (event.state === 'completed' || event.state === 'failed' || event.state === 'cancelled') {
+        if (
+          event.state === 'completed' ||
+          event.state === 'failed' ||
+          event.state === 'cancelled'
+        ) {
           callbacksById.delete(event.transferId);
         }
         if (outcome) {
@@ -840,7 +874,9 @@ export async function createNativeOutpostTusTransportIfAvailable(): Promise<Driv
             byteSize: request.byteSize,
             chunkSizeBytes: request.nativeChunkSizeBytes,
             ...(request.collision ? { collision: request.collision } : {}),
-            ...(request.collision === 'replace' && request.ifMatch ? { ifMatch: request.ifMatch } : {}),
+            ...(request.collision === 'replace' && request.ifMatch
+              ? { ifMatch: request.ifMatch }
+              : {}),
             idempotencyKey: request.idempotencyKey,
             requiresUnmeteredNetwork: request.requiresUnmeteredNetwork,
             protocolRevision: request.protocolRevision,
@@ -966,7 +1002,10 @@ export function createDriveTransferManager(
   let disposed = false;
   let snapshot: DriveTransfersSnapshot = buildSnapshot([], []);
   const listeners = new Set<() => void>();
-  const simpleControllers = new Map<string, { controller: AbortController; reason: 'pause' | 'cancel' | null }>();
+  const simpleControllers = new Map<
+    string,
+    { controller: AbortController; reason: 'pause' | 'cancel' | null }
+  >();
   // Tracks which mark owns each download job ID in memory so `cleanupUnmarkedOfflineItem`
   // can still cancel the underlying transfer even after SQLite CASCADE deletes `download_jobs`.
   const downloadMarkByJobId = new Map<string, string>();
@@ -1278,9 +1317,11 @@ export function createDriveTransferManager(
     return { files, folderIds: visited };
   }
 
-  async function probeRemoteFileHead(
-    itemId: string,
-  ): Promise<{ readonly exists: boolean; readonly etag: string | null; readonly byteSize: number | null }> {
+  async function probeRemoteFileHead(itemId: string): Promise<{
+    readonly exists: boolean;
+    readonly etag: string | null;
+    readonly byteSize: number | null;
+  }> {
     const url = `${options.instanceUrl.replace(/\/+$/, '')}/api/v1/drive/items/${encodeURIComponent(itemId)}/download`;
     const res = await fetchImpl(url, {
       method: 'HEAD',
@@ -1808,13 +1849,17 @@ export function createDriveTransferManager(
       return completed;
     } catch (error) {
       if (entry.reason === 'pause') {
-        const paused = (await options.uploadJobsStore.updateUploadJob(job.id, { status: 'paused' }))!;
+        const paused = (await options.uploadJobsStore.updateUploadJob(job.id, {
+          status: 'paused',
+        }))!;
         await refreshSnapshot();
         return paused;
       }
       if (entry.reason === 'cancel') {
         await options.filesystem.remove(stagedPath).catch(() => undefined);
-        const cancelled = (await options.uploadJobsStore.updateUploadJob(job.id, { status: 'cancelled' }))!;
+        const cancelled = (await options.uploadJobsStore.updateUploadJob(job.id, {
+          status: 'cancelled',
+        }))!;
         await refreshSnapshot();
         return cancelled;
       }
@@ -2073,7 +2118,11 @@ export function createDriveTransferManager(
               const hiddenCheck = await fetchDriveItem(options.apiClient, tracked.itemId, {
                 showHidden: true,
               });
-              if (hiddenCheck.hidden && hiddenCheck.parent_id && liveFolderIds.has(hiddenCheck.parent_id)) {
+              if (
+                hiddenCheck.hidden &&
+                hiddenCheck.parent_id &&
+                liveFolderIds.has(hiddenCheck.parent_id)
+              ) {
                 liveById.set(hiddenCheck.id, hiddenCheck);
                 liveFiles.push(hiddenCheck);
                 continue;
@@ -2298,7 +2347,10 @@ export function createDriveTransferManager(
 
     async checkFolderOfflineSummary(folderId, checkOptions = {}) {
       const capabilities = options.getCapabilities?.();
-      if (capabilities !== undefined && !hasCapability(capabilities, MOBILE_CAPABILITIES.DRIVE_FOLDER_SUMMARY)) {
+      if (
+        capabilities !== undefined &&
+        !hasCapability(capabilities, MOBILE_CAPABILITIES.DRIVE_FOLDER_SUMMARY)
+      ) {
         return {
           kind: 'capability_missing',
           message: formatCapabilityGateMessage(MOBILE_CAPABILITIES.DRIVE_FOLDER_SUMMARY),

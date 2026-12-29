@@ -6,10 +6,7 @@ import {
 } from '@outpost/api-client';
 import type { QueryClient } from '@tanstack/react-query';
 
-import {
-  personAvatarHue,
-  personAvatarSwatch,
-} from '../../surfaces/person-avatar-color';
+import { personAvatarHue, personAvatarSwatch } from '../../surfaces/person-avatar-color';
 import { APP_DRAWER_EDGE_SWIPE_WIDTH } from '../../navigation/drawer-motion-math';
 import {
   MAIL_PENDING_ACTIONS,
@@ -42,20 +39,13 @@ import {
   type MailCachedMessageRecord,
   type PendingChangeRecord,
 } from '../../storage';
-import {
-  MOBILE_CAPABILITIES,
-  hasCapability,
-  type CapabilitySource,
-} from '../../auth/capabilities';
+import { MOBILE_CAPABILITIES, hasCapability, type CapabilitySource } from '../../auth/capabilities';
 import {
   runUpstreamSyncAndWaitForJobs,
   type MobileSyncEngine,
   type UpstreamSyncJobsResult,
 } from '../../sync';
-import {
-  BUILT_IN_MAIL_VIEWS,
-  type MailSwipeAction,
-} from '../settings/mail-settings-service';
+import { BUILT_IN_MAIL_VIEWS, type MailSwipeAction } from '../settings/mail-settings-service';
 
 export type MailAccountResource = components['schemas']['MailAccountResource'];
 export type MailActiveFollowUp = components['schemas']['MailActiveFollowUp'];
@@ -232,11 +222,8 @@ export const MAIL_QUERY_KEYS = {
     ['mail', 'message-html', messageId, loadRemote ? 'remote' : 'blocked'] as const,
   invitation: (messageId: string) => ['mail', 'invitation', messageId] as const,
   folderSuggestions: (key: string) => ['mail', 'folder-suggestions', key] as const,
-  list: (
-    selectionKey: string,
-    grouping: boolean,
-    sort: MailListSort,
-  ) => ['mail', 'list', selectionKey, grouping ? 'grouped' : 'flat', sort] as const,
+  list: (selectionKey: string, grouping: boolean, sort: MailListSort) =>
+    ['mail', 'list', selectionKey, grouping ? 'grouped' : 'flat', sort] as const,
 };
 
 export const UNIFIED_VIEW_ITEMS: readonly {
@@ -383,9 +370,7 @@ export function allInboxesUnreadCount(
   accounts: readonly MailAccountResource[],
   folders: readonly MailFolderResource[],
 ): number {
-  const included = new Set(
-    accounts.filter((a) => a.include_in_all_inboxes).map((a) => a.id),
-  );
+  const included = new Set(accounts.filter((a) => a.include_in_all_inboxes).map((a) => a.id));
   return folders
     .filter((f) => f.role === 'inbox' && included.has(f.account_id))
     .reduce((sum, f) => sum + f.unread_count, 0);
@@ -725,9 +710,7 @@ export function availableActionsForRole(
   }
 }
 
-function makeResolvedAction(
-  actionKind: MailTriageActionKind,
-): ResolvedSwipeAction {
+function makeResolvedAction(actionKind: MailTriageActionKind): ResolvedSwipeAction {
   switch (actionKind) {
     case 'archive':
       return {
@@ -1366,10 +1349,7 @@ export function canOverrideMailView(
   return Boolean(view.supports_overrides) && view.id.toLowerCase() !== 'vip';
 }
 
-export function followUpDrawerBadge(
-  dueCount: number,
-  badgeMode: MailBadgeMode,
-): DrawerBadge {
+export function followUpDrawerBadge(dueCount: number, badgeMode: MailBadgeMode): DrawerBadge {
   if (dueCount <= 0 || badgeMode === 'off') {
     return { kind: 'none' };
   }
@@ -1404,7 +1384,9 @@ export function mailViewDrawerBadge(
   };
 }
 
-export function folderDisplayLabel(folder: Pick<MailFolderResource, 'role' | 'display_name'>): string {
+export function folderDisplayLabel(
+  folder: Pick<MailFolderResource, 'role' | 'display_name'>,
+): string {
   return (folder.role && FOLDER_ROLE_LABELS[folder.role]) || folder.display_name;
 }
 
@@ -1418,7 +1400,10 @@ function folderRoleRank(role?: string): number {
 }
 
 export function buildMailFolderTree(folders: readonly MailFolderResource[]): MailFolderNode[] {
-  const mutableNodes = new Map<string, { folder: MailFolderResource; children: MailFolderNode[] }>();
+  const mutableNodes = new Map<
+    string,
+    { folder: MailFolderResource; children: MailFolderNode[] }
+  >();
   for (const folder of folders) {
     mutableNodes.set(folder.id, { folder, children: [] });
   }
@@ -1486,15 +1471,11 @@ export function extractWaitingToSendItems(
       ? draftCreateByLocalId.get(payload.localDraftId)
       : undefined;
     const draft = payload.draftForStagedFlush ?? createPayload?.draft;
-    const subject =
-      draft?.subject?.trim() || item.displayLabel?.trim() || '(No subject)';
+    const subject = draft?.subject?.trim() || item.displayLabel?.trim() || '(No subject)';
     const toList = draft?.to ?? [];
     const recipientsLabel =
-      toList.length > 0
-        ? toList.map((r) => r.name || r.address).join(', ')
-        : 'Draft recipients';
-    const expired =
-      !payload.manualReconfirmedAt && isWaitingToSendExpired24h(item, nowMs);
+      toList.length > 0 ? toList.map((r) => r.name || r.address).join(', ') : 'Draft recipients';
+    const expired = !payload.manualReconfirmedAt && isWaitingToSendExpired24h(item, nowMs);
     const requiresForegroundCalendarConfirm =
       Boolean(payload.hasCalendarInvite) &&
       !payload.foregroundSendConfirmed &&
@@ -1595,9 +1576,7 @@ function parseCacheOffsetCursor(cursor?: string, loadedItemCount?: number): numb
 
 function isCacheValueStore(cache: CacheStore | null | undefined): cache is CacheStore {
   return Boolean(
-    cache &&
-      typeof cache.getValue === 'function' &&
-      typeof cache.setValue === 'function',
+    cache && typeof cache.getValue === 'function' && typeof cache.setValue === 'function',
   );
 }
 
@@ -1801,8 +1780,8 @@ export async function readCachedMailOutbox(
 function isBulkCacheStore(cache: CacheStore | null | undefined): cache is CacheStore {
   return Boolean(
     cache &&
-      typeof cache.withDatabase === 'function' &&
-      typeof cache.withTransaction === 'function',
+    typeof cache.withDatabase === 'function' &&
+    typeof cache.withTransaction === 'function',
   );
 }
 
@@ -1811,10 +1790,7 @@ function normalizeCachedConversationRecord(
   fallbackFolderId: string,
 ): EmailListItem {
   if (record.summary) {
-    return normalizeConversationSummary(
-      record.summary,
-      fallbackFolderId || record.primaryFolderId,
-    );
+    return normalizeConversationSummary(record.summary, fallbackFolderId || record.primaryFolderId);
   }
   const detailMsgs = record.detail?.messages ?? [];
   const latestMsg = detailMsgs[0];
@@ -1957,13 +1933,10 @@ function resolveCachedFolderFilters(
         const inboxFolderIds = folders
           .filter(
             (f) =>
-              f.role === 'inbox' &&
-              (!includedAccountIds || includedAccountIds.has(f.account_id)),
+              f.role === 'inbox' && (!includedAccountIds || includedAccountIds.has(f.account_id)),
           )
           .map((f) => f.id);
-        return inboxFolderIds.length > 0
-          ? { folderIds: inboxFolderIds }
-          : { emptyResult: true };
+        return inboxFolderIds.length > 0 ? { folderIds: inboxFolderIds } : { emptyResult: true };
       }
       case 'sent': {
         const sentIds = folders.filter((f) => f.role === 'sent').map((f) => f.id);
@@ -2185,7 +2158,8 @@ export async function readCachedMailConversation(
       is_sent: Boolean(base && 'is_sent' in base ? base.is_sent : false),
       has_attachments: Boolean(base?.has_attachments),
       has_html: Boolean(base?.has_html ?? Boolean(m.safeHtml)),
-      copy_ids: base && 'copy_ids' in base && Array.isArray(base.copy_ids) ? base.copy_ids : [m.messageId],
+      copy_ids:
+        base && 'copy_ids' in base && Array.isArray(base.copy_ids) ? base.copy_ids : [m.messageId],
     };
   });
   return {
@@ -2232,17 +2206,15 @@ export async function fetchMailConversation(
   apiClient: OutpostApiClient | null | undefined,
   options: FetchMailConversationOptions,
 ): Promise<MailConversation | null> {
-  const { threadId, signal, cacheStore, isOffline, capabilities, includeTrash, onNotFound } = options;
+  const { threadId, signal, cacheStore, isOffline, capabilities, includeTrash, onNotFound } =
+    options;
   if (!threadId.trim()) {
     return null;
   }
   if (isOffline || !apiClient) {
     return readCachedMailConversation(cacheStore, threadId);
   }
-  const hasMailViewSummaries = hasCapability(
-    capabilities,
-    MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
-  );
+  const hasMailViewSummaries = hasCapability(capabilities, MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES);
   try {
     const res = await apiClient.GET('/api/v1/mail/conversations/{id}', {
       signal,
@@ -2363,10 +2335,7 @@ export async function fetchMailMessageDetail(
   if (isOffline || !apiClient) {
     return readCachedMailMessageDetail(cacheStore, messageId);
   }
-  const hasMailViewSummaries = hasCapability(
-    capabilities,
-    MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES,
-  );
+  const hasMailViewSummaries = hasCapability(capabilities, MOBILE_CAPABILITIES.MAIL_VIEW_SUMMARIES);
   try {
     const res = await apiClient.GET('/api/v1/mail/messages/{id}', {
       signal,
@@ -2376,9 +2345,9 @@ export async function fetchMailMessageDetail(
       if (res.response.status === 404) {
         onNotFound?.();
         if (isBulkCacheStore(cacheStore)) {
-          await runWithDiskFullGuard(() =>
-            deleteCachedMailMessages(cacheStore, [messageId]),
-          ).catch(() => undefined);
+          await runWithDiskFullGuard(() => deleteCachedMailMessages(cacheStore, [messageId])).catch(
+            () => undefined,
+          );
         }
         return null;
       }
@@ -2464,17 +2433,19 @@ function resolveEffectiveMailLatestAt(
 }
 
 function computeMinNonPinnedTimestampMs(
-  items: readonly { readonly is_pinned?: boolean; readonly latest_at?: string; readonly received_at?: string; readonly sort_at?: string }[],
+  items: readonly {
+    readonly is_pinned?: boolean;
+    readonly latest_at?: string;
+    readonly received_at?: string;
+    readonly sort_at?: string;
+  }[],
 ): number | null {
   let minMs: number | null = null;
   for (const item of items) {
     if (item.is_pinned) {
       continue;
     }
-    const { ms } = resolveEffectiveMailLatestAt(
-      item.latest_at ?? item.received_at,
-      item.sort_at,
-    );
+    const { ms } = resolveEffectiveMailLatestAt(item.latest_at ?? item.received_at, item.sort_at);
     if (ms > 0) {
       minMs = minMs === null ? ms : Math.min(minMs, ms);
     }
@@ -2749,8 +2720,7 @@ export async function fetchMailListPage(
     };
   }
 
-  const unifiedView =
-    selection.kind === 'unified' ? selection.id : undefined;
+  const unifiedView = selection.kind === 'unified' ? selection.id : undefined;
 
   if (grouping) {
     const res = await apiClient.GET('/api/v1/mail/conversations', {
@@ -2895,9 +2865,7 @@ export async function executeMailTriageAction(
         body: {
           action: 'delete',
           ...(uniqueIds.length > 0 ? { message_ids: uniqueIds } : {}),
-          ...(uniqueConversationIds.length > 0
-            ? { conversation_ids: uniqueConversationIds }
-            : {}),
+          ...(uniqueConversationIds.length > 0 ? { conversation_ids: uniqueConversationIds } : {}),
           ...(scopedFolderId ? { folder_id: scopedFolderId } : {}),
         },
       });
@@ -3150,10 +3118,7 @@ export async function applyMailViewManualOverride(
   }
 }
 
-function shouldRetrySenderPhotosAddressesOnly(
-  status: number,
-  batch: SenderPhotoBatch,
-): boolean {
+function shouldRetrySenderPhotosAddressesOnly(status: number, batch: SenderPhotoBatch): boolean {
   if (batch.addresses.length === 0 || batch.messageIds.length === 0) {
     return false;
   }
@@ -3192,9 +3157,7 @@ export async function lookupSenderPhotosForTargets(
         if (fallbackRes.response.ok && fallbackRes.data?.items) {
           return fallbackRes.data.items;
         }
-        throw new Error(
-          `Sender photo lookup failed (${fallbackRes.response.status})`,
-        );
+        throw new Error(`Sender photo lookup failed (${fallbackRes.response.status})`);
       }
       throw new Error(`Sender photo lookup failed (${res.response.status})`);
     }),
@@ -3251,7 +3214,7 @@ export function buildSnoozePresets(now: Date = new Date()): readonly SnoozePrese
   tomorrow.setHours(8, 0, 0, 0);
 
   const nextWeek = new Date(now);
-  const daysUntilMon = ((8 - nextWeek.getDay()) % 7) || 7;
+  const daysUntilMon = (8 - nextWeek.getDay()) % 7 || 7;
   nextWeek.setDate(nextWeek.getDate() + daysUntilMon);
   nextWeek.setHours(8, 0, 0, 0);
 
@@ -3331,10 +3294,7 @@ export async function ensureArchiveFolderForAccount(
   const putRes = await apiClient.PUT('/api/v1/mail/accounts/{id}/folder-roles', {
     params: { path: { id: accountId } },
     body: {
-      overrides: [
-        ...existingOverrides,
-        { role: 'archive' as const, folder_id: targetFolder.id },
-      ],
+      overrides: [...existingOverrides, { role: 'archive' as const, folder_id: targetFolder.id }],
     },
   });
   if (!putRes.response.ok) {
@@ -3432,20 +3392,14 @@ export function doesTriageActionRemoveFromSelection(
       case 'unified':
         switch (selection.id) {
           case 'all_inboxes':
-            return (
-              actionKind === 'archive' ||
-              actionKind === 'snooze' ||
-              actionKind === 'move'
-            );
+            return actionKind === 'archive' || actionKind === 'snooze' || actionKind === 'move';
           case 'all_mail':
             return false;
           case 'flagged':
             return actionKind === 'unstar';
           case 'snoozed':
             return (
-              actionKind === 'archive' ||
-              actionKind === 'move_to_inbox' ||
-              actionKind === 'move'
+              actionKind === 'archive' || actionKind === 'move_to_inbox' || actionKind === 'move'
             );
           case 'sent':
             return actionKind === 'move';
@@ -3461,9 +3415,7 @@ export function doesTriageActionRemoveFromSelection(
         }
         if (folderRole === 'spam') {
           return (
-            actionKind === 'not_spam' ||
-            actionKind === 'move_to_inbox' ||
-            actionKind === 'move'
+            actionKind === 'not_spam' || actionKind === 'move_to_inbox' || actionKind === 'move'
           );
         }
         if (folderRole === 'archive') {
@@ -3474,17 +3426,11 @@ export function doesTriageActionRemoveFromSelection(
         }
         if (folderRole === 'snoozed') {
           return (
-            actionKind === 'archive' ||
-            actionKind === 'move_to_inbox' ||
-            actionKind === 'move'
+            actionKind === 'archive' || actionKind === 'move_to_inbox' || actionKind === 'move'
           );
         }
         // Inbox and custom folders
-        return (
-          actionKind === 'archive' ||
-          actionKind === 'move' ||
-          actionKind === 'snooze'
-        );
+        return actionKind === 'archive' || actionKind === 'move' || actionKind === 'snooze';
       default:
         return false;
     }
@@ -3495,11 +3441,7 @@ export function doesTriageActionRemoveFromSelection(
     return actionKind === 'move_to_inbox' || actionKind === 'move';
   }
   if (folderRole === 'spam') {
-    return (
-      actionKind === 'not_spam' ||
-      actionKind === 'move_to_inbox' ||
-      actionKind === 'move'
-    );
+    return actionKind === 'not_spam' || actionKind === 'move_to_inbox' || actionKind === 'move';
   }
   if (folderRole === 'archive') {
     return actionKind === 'move_to_inbox' || actionKind === 'move';
@@ -3508,17 +3450,9 @@ export function doesTriageActionRemoveFromSelection(
     return actionKind === 'move';
   }
   if (folderRole === 'snoozed') {
-    return (
-      actionKind === 'archive' ||
-      actionKind === 'move_to_inbox' ||
-      actionKind === 'move'
-    );
+    return actionKind === 'archive' || actionKind === 'move_to_inbox' || actionKind === 'move';
   }
-  return (
-    actionKind === 'archive' ||
-    actionKind === 'move' ||
-    actionKind === 'snooze'
-  );
+  return actionKind === 'archive' || actionKind === 'move' || actionKind === 'snooze';
 }
 
 /**

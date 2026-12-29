@@ -35,10 +35,7 @@ import {
   type DriveItem,
   type DriveListing,
 } from './drive-logic';
-import {
-  useAvailableOfflineMarks,
-  useDefaultAvailableOfflineController,
-} from './drive-offline';
+import { useAvailableOfflineMarks, useDefaultAvailableOfflineController } from './drive-offline';
 import {
   driveErrorMessage,
   driveQueryKeys,
@@ -241,9 +238,7 @@ export function DriveOverlayPreview({
   const cacheStore =
     cacheStoreProp !== undefined ? cacheStoreProp : (mobileRuntime?.storage?.cache ?? null);
   const isOffline =
-    isOfflineProp !== undefined
-      ? isOfflineProp
-      : coreRuntime?.reachability.status === 'offline';
+    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
 
   const offlineController = useDefaultAvailableOfflineController(
     mobileRuntime?.storage?.durable ?? null,
@@ -456,7 +451,9 @@ export function DriveOverlayPreview({
   const folderItems = useMemo(
     () =>
       sortDriveItems(
-        flattenDrivePages(folderChildrenQuery.data as Parameters<typeof flattenDrivePages<DriveListing>>[0]),
+        flattenDrivePages(
+          folderChildrenQuery.data as Parameters<typeof flattenDrivePages<DriveListing>>[0],
+        ),
         'name',
         'asc',
       ),
@@ -527,11 +524,15 @@ export function DriveOverlayPreview({
               previousName: renameTarget.name,
               parentId: renameTarget.parent_id ?? null,
               expectedWriteEtag: renameTarget.write_etag ?? null,
-              ...(effectiveCapabilities !== undefined ? { capabilities: effectiveCapabilities } : {}),
+              ...(effectiveCapabilities !== undefined
+                ? { capabilities: effectiveCapabilities }
+                : {}),
             },
             durableStore ?? undefined,
           );
-          setActiveFile((prev) => (prev.id === renameTarget.id ? { ...prev, name: nextName } : prev));
+          setActiveFile((prev) =>
+            prev.id === renameTarget.id ? { ...prev, name: nextName } : prev,
+          );
           setRenameTarget(null);
           showToast({ message: `Renamed to “${nextName}” · Offline` });
         } catch (err) {
@@ -732,7 +733,10 @@ export function DriveOverlayPreview({
 
   if (isFolder) {
     return (
-      <View testID="drive-folder-overlay-preview" style={[styles.root, { backgroundColor: colors.bgCanvas }]}>
+      <View
+        testID="drive-folder-overlay-preview"
+        style={[styles.root, { backgroundColor: colors.bgCanvas }]}
+      >
         {item.path ? (
           <View
             style={[
@@ -755,23 +759,36 @@ export function DriveOverlayPreview({
         ) : null}
 
         {folderChildrenQuery.isLoading ? (
-          <View testID="drive-folder-overlay-loading" style={[styles.centerState, { padding: spacing.xl }]}>
+          <View
+            testID="drive-folder-overlay-loading"
+            style={[styles.centerState, { padding: spacing.xl }]}
+          >
             <ActivityIndicator size="small" color={colors.accent} />
             <Text style={[typography.secondary, { color: colors.textMuted }]}>Loading folder…</Text>
           </View>
         ) : folderChildrenQuery.isError ? (
-          <View testID="drive-folder-overlay-error" style={[styles.centerState, { padding: spacing.xl }]}>
+          <View
+            testID="drive-folder-overlay-error"
+            style={[styles.centerState, { padding: spacing.xl }]}
+          >
             {isOffline ? (
               <WifiOff size={24} color={colors.textMuted} strokeWidth={1.7} />
             ) : (
               <FolderOpen size={24} color={colors.textMuted} strokeWidth={1.7} />
             )}
-            <Text style={[typography.secondary, styles.centerText, { color: colors.textSecondary }]}>
-              {isOffline ? 'Folder contents are not cached offline.' : 'Could not load this folder.'}
+            <Text
+              style={[typography.secondary, styles.centerText, { color: colors.textSecondary }]}
+            >
+              {isOffline
+                ? 'Folder contents are not cached offline.'
+                : 'Could not load this folder.'}
             </Text>
           </View>
         ) : folderItems.length === 0 ? (
-          <View testID="drive-folder-overlay-empty" style={[styles.centerState, { padding: spacing.xl }]}>
+          <View
+            testID="drive-folder-overlay-empty"
+            style={[styles.centerState, { padding: spacing.xl }]}
+          >
             <FolderOpen size={28} color={colors.textMuted} strokeWidth={1.6} />
             <Text style={[typography.secondary, styles.centerText, { color: colors.textMuted }]}>
               {isOffline ? 'No cached items in this folder.' : 'This folder is empty.'}
@@ -828,10 +845,7 @@ export function DriveOverlayPreview({
                   >
                     {child.name}
                   </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={[typography.caption, { color: colors.textMuted }]}
-                  >
+                  <Text numberOfLines={1} style={[typography.caption, { color: colors.textMuted }]}>
                     {describeDriveItem(child)}
                   </Text>
                 </View>

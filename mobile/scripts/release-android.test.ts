@@ -43,16 +43,15 @@ function buildValidAndroidStringsXml(dogfoodOta: boolean): string {
     lines.push(
       `  <string name="outpost_native_git_sha" translatable="false">${SAMPLE_FULL_SHA}</string>`,
     );
-    lines.push('  <string name="expo_runtime_version" translatable="false">file:fingerprint</string>');
+    lines.push(
+      '  <string name="expo_runtime_version" translatable="false">file:fingerprint</string>',
+    );
   }
   lines.push('</resources>');
   return `${lines.join('\n')}\n`;
 }
 
-function buildValidAndroidManifestXml(options: {
-  dogfoodOta: boolean;
-  merged?: boolean;
-}): string {
+function buildValidAndroidManifestXml(options: { dogfoodOta: boolean; merged?: boolean }): string {
   const { dogfoodOta, merged = false } = options;
   const blockedRemovals = ANDROID_BLOCKED_PERMISSIONS.map(
     (perm: string) => `  <uses-permission android:name="${perm}" tools:node="remove" />`,

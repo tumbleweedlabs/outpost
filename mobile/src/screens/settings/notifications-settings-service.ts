@@ -1,16 +1,8 @@
-import {
-  recordQuerySeq,
-  type components,
-  type OutpostApiClient,
-} from '@outpost/api-client';
+import { recordQuerySeq, type components, type OutpostApiClient } from '@outpost/api-client';
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { Linking } from 'react-native';
 
-import {
-  hasCapability,
-  MOBILE_CAPABILITIES,
-  type CapabilitySource,
-} from '@/auth/capabilities';
+import { hasCapability, MOBILE_CAPABILITIES, type CapabilitySource } from '@/auth/capabilities';
 import type { PushInstanceStatus, PushPermissionsAdapter } from '@/notifications';
 import type { NotificationPermissionSnapshot } from '@/queue/waiting-reminder';
 import {
@@ -381,7 +373,8 @@ export async function patchNotificationPreferences(
       latest: refreshed.status === 'ok' ? refreshed.notifications : null,
       latestPreferences: refreshed.status === 'ok' ? refreshed.preferences : null,
       etag: refreshed.status === 'ok' ? refreshed.etag : null,
-      message: 'Notification preferences changed in another session. Reloaded latest settings — try again.',
+      message:
+        'Notification preferences changed in another session. Reloaded latest settings — try again.',
     };
   };
 
@@ -740,10 +733,7 @@ export interface DeriveInstancePushStatusInput {
 export function deriveInstancePushStatus(
   input: DeriveInstancePushStatusInput,
 ): InstanceMobilePushStatus {
-  if (
-    input.devicesStatus === 'unsupported' ||
-    input.pushManagerStatus === 'server_unsupported'
-  ) {
+  if (input.devicesStatus === 'unsupported' || input.pushManagerStatus === 'server_unsupported') {
     return 'server_unsupported';
   }
 

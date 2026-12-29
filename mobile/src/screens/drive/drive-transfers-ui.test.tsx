@@ -3,10 +3,7 @@ import { Alert, StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import type { DownloadJob, UploadJob } from '@/storage';
-import {
-  clearMonotonicProgressStore,
-  getMonotonicProgress,
-} from '@/surfaces';
+import { clearMonotonicProgressStore, getMonotonicProgress } from '@/surfaces';
 import { ThemeProvider } from '@/theme';
 
 import {
@@ -156,13 +153,25 @@ describe('Drive Transfers UI and extensions', () => {
     const { manager } = createFakeTransferManager({
       uploads: [
         makeUpload('upl_run', { filename: 'Demo.mp4', status: 'uploading' }),
-        makeUpload('upl_wifi', { filename: 'Big.mov', status: 'waiting_wifi', byteSize: 150 * 1024 * 1024 }),
-        makeUpload('upl_fail', { filename: 'Notes.pdf', status: 'failed', lastError: 'Network lost' }),
+        makeUpload('upl_wifi', {
+          filename: 'Big.mov',
+          status: 'waiting_wifi',
+          byteSize: 150 * 1024 * 1024,
+        }),
+        makeUpload('upl_fail', {
+          filename: 'Notes.pdf',
+          status: 'failed',
+          lastError: 'Network lost',
+        }),
         makeUpload('upl_col', { filename: 'Report.pdf', status: 'collision', ifMatch: '"e-1"' }),
       ],
       downloads: [
         makeDownload('dl_wifi', { localRelPath: 'itm_1/Album.zip', status: 'waiting_wifi' }),
-        makeDownload('dl_paused', { localRelPath: 'itm_2/Manual.pdf', status: 'paused', byteSize: 5 * 1024 * 1024 }),
+        makeDownload('dl_paused', {
+          localRelPath: 'itm_2/Manual.pdf',
+          status: 'paused',
+          byteSize: 5 * 1024 * 1024,
+        }),
       ],
       activeCount: 6,
       attentionCount: 2,
@@ -315,7 +324,13 @@ describe('Drive Transfers UI and extensions', () => {
     let resolved: boolean | null = null;
     await act(async () => {
       const promise = ext.confirmAvailableOffline!({
-        item: { id: 'fld_big', kind: 'folder', name: 'Raw Footage', path: 'Raw Footage', size_bytes: 0 },
+        item: {
+          id: 'fld_big',
+          kind: 'folder',
+          name: 'Raw Footage',
+          path: 'Raw Footage',
+          size_bytes: 0,
+        },
       });
       void promise.then((value) => {
         resolved = value;
@@ -338,7 +353,11 @@ describe('Drive Transfers UI and extensions', () => {
       <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
         <ThemeProvider initialMode="light">
           <DriveCollisionPromptSheet
-            job={makeUpload('upl_c1', { filename: 'Budget.xlsx', status: 'collision', ifMatch: '"e-2"' })}
+            job={makeUpload('upl_c1', {
+              filename: 'Budget.xlsx',
+              status: 'collision',
+              ifMatch: '"e-2"',
+            })}
             onKeepBoth={onKeepBoth}
             onReplace={onReplace}
             onDismiss={onDismiss}
@@ -420,7 +439,9 @@ describe('Drive Transfers UI and extensions', () => {
         ],
       });
     });
-    expect(screen.getByTestId('transfer-download-dl_1-progress').props.accessibilityValue.now).toBe(75);
+    expect(screen.getByTestId('transfer-download-dl_1-progress').props.accessibilityValue.now).toBe(
+      75,
+    );
 
     // Stale SQLite snapshot regresses download (75 -> 55) and upload (50 -> 30): bars hold high-water marks.
     await act(async () => {
@@ -444,11 +465,16 @@ describe('Drive Transfers UI and extensions', () => {
         ],
       });
     });
-    expect(screen.getByTestId('transfer-download-dl_1-progress').props.accessibilityValue.now).toBe(75);
-    expect(StyleSheet.flatten(screen.getByTestId('transfer-download-dl_1-progress-fill').props.style).width).toBe(
-      '75%',
+    expect(screen.getByTestId('transfer-download-dl_1-progress').props.accessibilityValue.now).toBe(
+      75,
     );
-    expect(screen.getByTestId('transfer-upload-upl_1-progress').props.accessibilityValue.now).toBe(50);
+    expect(
+      StyleSheet.flatten(screen.getByTestId('transfer-download-dl_1-progress-fill').props.style)
+        .width,
+    ).toBe('75%');
+    expect(screen.getByTestId('transfer-upload-upl_1-progress').props.accessibilityValue.now).toBe(
+      50,
+    );
 
     // Closing and reopening the sheet with the stale 55% snapshot still preserves 75%.
     await view.unmount();
@@ -459,7 +485,9 @@ describe('Drive Transfers UI and extensions', () => {
         </ThemeProvider>
       </SafeAreaProvider>,
     );
-    expect(screen.getByTestId('transfer-download-dl_1-progress').props.accessibilityValue.now).toBe(75);
+    expect(screen.getByTestId('transfer-download-dl_1-progress').props.accessibilityValue.now).toBe(
+      75,
+    );
 
     // Retrying increments attemptCount (1 -> 2): progress resets cleanly to 10%.
     await act(async () => {
@@ -475,7 +503,9 @@ describe('Drive Transfers UI and extensions', () => {
         ],
       });
     });
-    expect(screen.getByTestId('transfer-download-dl_1-progress').props.accessibilityValue.now).toBe(10);
+    expect(screen.getByTestId('transfer-download-dl_1-progress').props.accessibilityValue.now).toBe(
+      10,
+    );
     await reopened.unmount();
   });
 
@@ -680,9 +710,24 @@ describe('Drive Transfers UI and extensions', () => {
       setSnapshot({
         ...manager.getSnapshot(),
         downloads: [
-          makeDownload('dl_f1', { markItemId: 'fld_album', status: 'completed', byteSize: 100, bytesDownloaded: 100 }),
-          makeDownload('dl_f2', { markItemId: 'fld_album', status: 'completed', byteSize: 100, bytesDownloaded: 100 }),
-          makeDownload('dl_f3', { markItemId: 'fld_album', status: 'completed', byteSize: 100, bytesDownloaded: 100 }),
+          makeDownload('dl_f1', {
+            markItemId: 'fld_album',
+            status: 'completed',
+            byteSize: 100,
+            bytesDownloaded: 100,
+          }),
+          makeDownload('dl_f2', {
+            markItemId: 'fld_album',
+            status: 'completed',
+            byteSize: 100,
+            bytesDownloaded: 100,
+          }),
+          makeDownload('dl_f3', {
+            markItemId: 'fld_album',
+            status: 'completed',
+            byteSize: 100,
+            bytesDownloaded: 100,
+          }),
         ],
         activeCount: 0,
         activeDownloadCount: 0,
@@ -770,7 +815,13 @@ describe('Drive Transfers UI and extensions', () => {
       const ext = getDriveExtensions();
       // Without a mounted ConfirmSheet host, fails closed cleanly without calling Alert.alert.
       const headlessResult = await ext.confirmAvailableOffline!({
-        item: { id: 'fld_big', kind: 'folder', name: 'Raw Footage', path: 'Raw Footage', size_bytes: 0 },
+        item: {
+          id: 'fld_big',
+          kind: 'folder',
+          name: 'Raw Footage',
+          path: 'Raw Footage',
+          size_bytes: 0,
+        },
       });
       expect(headlessResult).toBe(false);
       expect(alertSpy).not.toHaveBeenCalled();
@@ -786,13 +837,17 @@ describe('Drive Transfers UI and extensions', () => {
 
       let confirmed: boolean | null = null;
       await act(async () => {
-        void ext
-          .confirmAvailableOffline!({
-            item: { id: 'fld_big', kind: 'folder', name: 'Raw Footage', path: 'Raw Footage', size_bytes: 0 },
-          })
-          .then((result) => {
-            confirmed = result;
-          });
+        void ext.confirmAvailableOffline!({
+          item: {
+            id: 'fld_big',
+            kind: 'folder',
+            name: 'Raw Footage',
+            path: 'Raw Footage',
+            size_bytes: 0,
+          },
+        }).then((result) => {
+          confirmed = result;
+        });
       });
 
       expect(await screen.findByTestId('drive-offline-confirm-sheet')).toBeTruthy();
@@ -802,13 +857,17 @@ describe('Drive Transfers UI and extensions', () => {
 
       let cancelled: boolean | null = null;
       await act(async () => {
-        void ext
-          .confirmAvailableOffline!({
-            item: { id: 'fld_big', kind: 'folder', name: 'Raw Footage', path: 'Raw Footage', size_bytes: 0 },
-          })
-          .then((result) => {
-            cancelled = result;
-          });
+        void ext.confirmAvailableOffline!({
+          item: {
+            id: 'fld_big',
+            kind: 'folder',
+            name: 'Raw Footage',
+            path: 'Raw Footage',
+            size_bytes: 0,
+          },
+        }).then((result) => {
+          cancelled = result;
+        });
       });
       await fireEvent.press(await screen.findByTestId('drive-offline-confirm-sheet-cancel'));
       await waitFor(() => expect(cancelled).toBe(false));
@@ -837,13 +896,17 @@ describe('Drive Transfers UI and extensions', () => {
 
       let result: boolean | null = null;
       await act(async () => {
-        void ext
-          .confirmAvailableOffline!({
-            item: { id: 'fld_stacked', kind: 'folder', name: 'Stacked Archive', path: 'Stacked Archive', size_bytes: 0 },
-          })
-          .then((value) => {
-            result = value;
-          });
+        void ext.confirmAvailableOffline!({
+          item: {
+            id: 'fld_stacked',
+            kind: 'folder',
+            name: 'Stacked Archive',
+            path: 'Stacked Archive',
+            size_bytes: 0,
+          },
+        }).then((value) => {
+          result = value;
+        });
       });
 
       expect(await screen.findAllByTestId('drive-offline-confirm-sheet')).toHaveLength(1);

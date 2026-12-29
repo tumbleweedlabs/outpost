@@ -9,8 +9,7 @@ const {
   withProjectBuildGradle,
 } = require('@expo/config-plugins');
 
-const ANDROID_PUSH_SERVICE_NAME =
-  'com.tumbleweedlabs.outpost.push.OutpostFirebaseMessagingService';
+const ANDROID_PUSH_SERVICE_NAME = 'com.tumbleweedlabs.outpost.push.OutpostFirebaseMessagingService';
 const ANDROID_FIREBASE_MESSAGING_ACTION = 'com.google.firebase.MESSAGING_EVENT';
 const ANDROID_PUSH_SERVICE_PRIORITY = 0;
 
@@ -84,8 +83,7 @@ function resolveGoogleServicesFilePath({
   requireGoogleServices,
   env = process.env,
 }) {
-  const required =
-    requireGoogleServices === true || env.OUTPOST_REQUIRE_GOOGLE_SERVICES === '1';
+  const required = requireGoogleServices === true || env.OUTPOST_REQUIRE_GOOGLE_SERVICES === '1';
 
   const explicitEnv =
     typeof env.OUTPOST_GOOGLE_SERVICES_FILE === 'string' &&
@@ -93,13 +91,12 @@ function resolveGoogleServicesFilePath({
       ? env.OUTPOST_GOOGLE_SERVICES_FILE.trim()
       : null;
 
-  const explicitPath = explicitEnv ?? (googleServicesFile ? String(googleServicesFile).trim() : null);
+  const explicitPath =
+    explicitEnv ?? (googleServicesFile ? String(googleServicesFile).trim() : null);
   if (explicitPath) {
     const resolved = path.resolve(projectRoot, explicitPath);
     if (!fs.existsSync(resolved)) {
-      throw new Error(
-        `Configured Android google-services.json not found at "${resolved}".`,
-      );
+      throw new Error(`Configured Android google-services.json not found at "${resolved}".`);
     }
     return resolved;
   }

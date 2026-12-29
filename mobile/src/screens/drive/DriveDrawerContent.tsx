@@ -84,14 +84,26 @@ function FolderTreeLevel({
 
   if (query.isLoading) {
     return (
-      <Text style={[typography.caption, styles.status, { color: colors.textMuted, paddingLeft: 10 + depth * 14 }]}>
+      <Text
+        style={[
+          typography.caption,
+          styles.status,
+          { color: colors.textMuted, paddingLeft: 10 + depth * 14 },
+        ]}
+      >
         Loading…
       </Text>
     );
   }
   if (query.isError && !query.data) {
     return (
-      <Text style={[typography.caption, styles.status, { color: colors.textMuted, paddingLeft: 10 + depth * 14 }]}>
+      <Text
+        style={[
+          typography.caption,
+          styles.status,
+          { color: colors.textMuted, paddingLeft: 10 + depth * 14 },
+        ]}
+      >
         Couldn’t load folders.
       </Text>
     );
@@ -99,7 +111,9 @@ function FolderTreeLevel({
   const folders = query.data ?? [];
   if (folders.length === 0 && depth === 0) {
     return (
-      <Text style={[typography.caption, styles.status, { color: colors.textMuted }]}>No folders yet.</Text>
+      <Text style={[typography.caption, styles.status, { color: colors.textMuted }]}>
+        No folders yet.
+      </Text>
     );
   }
   return (
@@ -155,13 +169,23 @@ function FolderTreeLevel({
                 accessibilityState={{ selected }}
                 style={styles.folderPress}
               >
-                <FolderIcon size={16} color={selected ? colors.accentText : colors.textSecondary} strokeWidth={1.85} />
+                <FolderIcon
+                  size={16}
+                  color={selected ? colors.accentText : colors.textSecondary}
+                  strokeWidth={1.85}
+                />
                 <Text
                   numberOfLines={1}
                   style={[
                     selected ? typography.bodySemibold : typography.bodyMedium,
                     styles.flex,
-                    { color: selected ? colors.accentText : folder.hidden ? colors.textMuted : colors.textPrimary },
+                    {
+                      color: selected
+                        ? colors.accentText
+                        : folder.hidden
+                          ? colors.textMuted
+                          : colors.textPrimary,
+                    },
                   ]}
                 >
                   {folder.name}
@@ -209,12 +233,7 @@ export function DriveDrawerContent({
   const sortedTags = normalizeDriveTags(tags);
   const visibleTags = showAllTags ? sortedTags : sortedTags.slice(0, INITIAL_VISIBLE_DRIVE_TAGS);
 
-  const sectionToggle = (
-    key: string,
-    label: string,
-    open: boolean,
-    onPress: () => void,
-  ) => (
+  const sectionToggle = (key: string, label: string, open: boolean, onPress: () => void) => (
     <Pressable
       testID={`drive-drawer-${key}-toggle`}
       onPress={onPress}
@@ -255,19 +274,34 @@ export function DriveDrawerContent({
               styles.viewRow,
               {
                 borderRadius: radius,
-                backgroundColor: selected ? colors.selectionBg : pressed ? colors.bgHover : 'transparent',
+                backgroundColor: selected
+                  ? colors.selectionBg
+                  : pressed
+                    ? colors.bgHover
+                    : 'transparent',
               },
             ]}
           >
-            <Icon size={16} color={selected ? colors.accentText : colors.textSecondary} strokeWidth={1.85} />
+            <Icon
+              size={16}
+              color={selected ? colors.accentText : colors.textSecondary}
+              strokeWidth={1.85}
+            />
             <Text
               numberOfLines={1}
-              style={[selected ? typography.bodySemibold : typography.bodyMedium, styles.flex, { color: selected ? colors.accentText : colors.textPrimary }]}
+              style={[
+                selected ? typography.bodySemibold : typography.bodyMedium,
+                styles.flex,
+                { color: selected ? colors.accentText : colors.textPrimary },
+              ]}
             >
               {view.label}
             </Text>
             {view.scope.kind === 'offline' && offlineCount > 0 ? (
-              <Text testID="drive-drawer-offline-count" style={[typography.monoSmall, { color: colors.textMuted }]}>
+              <Text
+                testID="drive-drawer-offline-count"
+                style={[typography.monoSmall, { color: colors.textMuted }]}
+              >
                 {offlineCount}
               </Text>
             ) : null}
@@ -277,7 +311,9 @@ export function DriveDrawerContent({
 
       <View style={styles.section}>
         <HairlineDivider />
-        {sectionToggle('folders', 'Folders', foldersExpanded, () => setFoldersExpanded((prev) => !prev))}
+        {sectionToggle('folders', 'Folders', foldersExpanded, () =>
+          setFoldersExpanded((prev) => !prev),
+        )}
         {foldersExpanded ? (
           <FolderTreeLevel
             parentId={null}
@@ -297,7 +333,9 @@ export function DriveDrawerContent({
         {sectionToggle('tags', 'Tags', tagsExpanded, () => setTagsExpanded((prev) => !prev))}
         {tagsExpanded ? (
           sortedTags.length === 0 ? (
-            <Text style={[typography.caption, styles.status, { color: colors.textMuted }]}>No tags yet.</Text>
+            <Text style={[typography.caption, styles.status, { color: colors.textMuted }]}>
+              No tags yet.
+            </Text>
           ) : (
             <View style={styles.tagWrap}>
               {visibleTags.map((tag) => {
@@ -315,11 +353,21 @@ export function DriveDrawerContent({
                       {
                         borderRadius: radii.pill,
                         borderColor: selected ? colors.selectionBorder : colors.borderHairline,
-                        backgroundColor: selected ? colors.selectionBg : pressed ? colors.bgHover : 'transparent',
+                        backgroundColor: selected
+                          ? colors.selectionBg
+                          : pressed
+                            ? colors.bgHover
+                            : 'transparent',
                       },
                     ]}
                   >
-                    <Text numberOfLines={1} style={[typography.caption, { color: selected ? colors.accentText : colors.textPrimary }]}>
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        typography.caption,
+                        { color: selected ? colors.accentText : colors.textPrimary },
+                      ]}
+                    >
                       {`#${tag.path}`}
                     </Text>
                     <Text style={[typography.micro, { color: colors.textMuted }]}>{tag.count}</Text>

@@ -13,14 +13,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
-import {
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { hasCapability, MOBILE_CAPABILITIES, type CapabilitySource } from '@/auth';
 import { CapabilityGateNotice } from '@/core';
@@ -39,7 +32,12 @@ import {
 
 type BookFormState =
   | { readonly mode: 'create'; readonly name: string; readonly color: string }
-  | { readonly mode: 'edit-local'; readonly book: AddressBook; readonly name: string; readonly color: string }
+  | {
+      readonly mode: 'edit-local';
+      readonly book: AddressBook;
+      readonly name: string;
+      readonly color: string;
+    }
   | { readonly mode: 'edit-synced-color'; readonly book: AddressBook; readonly color: string }
   | null;
 
@@ -61,7 +59,10 @@ export interface ContactsDrawerContentProps {
   readonly isOffline?: boolean;
   readonly errorMessage?: string | null;
   readonly onSelectScope: (scope: ContactsScope) => void;
-  readonly onCreateBook: (input: { readonly name: string; readonly color?: string }) => void | Promise<void>;
+  readonly onCreateBook: (input: {
+    readonly name: string;
+    readonly color?: string;
+  }) => void | Promise<void>;
   readonly onUpdateBook: (
     bookId: string,
     input: { readonly name?: string; readonly color?: string },
@@ -340,9 +341,7 @@ export function ContactsDrawerContent({
           >
             All Contacts
           </Text>
-          <Text style={[typography.caption, { color: colors.textMuted }]}>
-            {totalContactCount}
-          </Text>
+          <Text style={[typography.caption, { color: colors.textMuted }]}>{totalContactCount}</Text>
         </Pressable>
       ) : books.length >= 2 ? (
         <CapabilityGateNotice
@@ -366,7 +365,8 @@ export function ContactsDrawerContent({
               setBookForm({
                 mode: 'create',
                 name: '',
-                color: ADDRESS_BOOK_COLOR_PRESETS[books.length % ADDRESS_BOOK_COLOR_PRESETS.length]!,
+                color:
+                  ADDRESS_BOOK_COLOR_PRESETS[books.length % ADDRESS_BOOK_COLOR_PRESETS.length]!,
               })
             }
             accessibilityRole="button"
@@ -450,9 +450,7 @@ export function ContactsDrawerContent({
                     <Pressable
                       key={hex}
                       testID={`drawer-color-swatch-${hex}`}
-                      onPress={() =>
-                        setBookForm((prev) => (prev ? { ...prev, color: hex } : prev))
-                      }
+                      onPress={() => setBookForm((prev) => (prev ? { ...prev, color: hex } : prev))}
                       accessibilityRole="button"
                       accessibilityLabel={`Select color ${hex}`}
                       accessibilityState={{ selected }}
@@ -803,7 +801,9 @@ export function ContactsDrawerContent({
                 onPress={() => void handleSaveGroupForm()}
                 accessibilityRole="button"
                 accessibilityLabel={
-                  groupForm.mode === 'confirm-delete' ? 'Confirm delete group permanently' : 'Save group'
+                  groupForm.mode === 'confirm-delete'
+                    ? 'Confirm delete group permanently'
+                    : 'Save group'
                 }
                 style={({ pressed }) => [
                   styles.primaryButton,

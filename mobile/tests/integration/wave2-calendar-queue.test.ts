@@ -260,7 +260,9 @@ async function syncAccountAndWaitFor<T>(
     (outcome) => {
       if (!settled) {
         finishError(
-          new Error(`Mail SSE stream ended before condition met (${outcome.kind}):\n${server.logs()}`),
+          new Error(
+            `Mail SSE stream ended before condition met (${outcome.kind}):\n${server.logs()}`,
+          ),
         );
       }
     },
@@ -374,7 +376,9 @@ async function waitForSmtpCountSettled(
     (outcome) => {
       if (!settled) {
         finishError(
-          new Error(`Mail SSE stream ended waiting for SMTP count ${expectedCount} (${outcome.kind})`),
+          new Error(
+            `Mail SSE stream ended waiting for SMTP count ${expectedCount} (${outcome.kind})`,
+          ),
         );
       }
     },
@@ -557,7 +561,8 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
     assert.equal(seenCreateKeys[0], seenCreateKeys[1]);
 
     // Verify ZERO duplicate events on the server and both create + chained PATCH applied.
-    const allEvents = requireData(await session.apiClient.GET('/api/v1/calendar/events')).items ?? [];
+    const allEvents =
+      requireData(await session.apiClient.GET('/api/v1/calendar/events')).items ?? [];
     assert.equal(allEvents.length, 1, 'Idempotent retry must not create duplicate events');
     const serverEventId = await stagingStore.resolveServerId('calendar_event', 'local_evt_int_1');
     assert.equal(serverEventId, allEvents[0]!.id);
@@ -593,7 +598,11 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
     });
     const afterLww = await engine.flush();
     assert.equal(afterLww.counts.total, 0);
-    assert.equal(saw412Patch, true, 'Expected real 412 Precondition Failed before LWW re-read retry');
+    assert.equal(
+      saw412Patch,
+      true,
+      'Expected real 412 Precondition Failed before LWW re-read retry',
+    );
 
     const docAfterLww = requireData(
       await session.apiClient.GET('/api/v1/calendar/events/{id}', {
@@ -627,10 +636,7 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
     const afterDelete404 = await engine.flush();
     assert.equal(afterDelete404.counts.total, 0);
     assert.equal(afterDelete404.counts.failed, 0);
-    assert.equal(
-      await stagingStore.getEntityLink('calendar_event', 'local_evt_int_1'),
-      null,
-    );
+    assert.equal(await stagingStore.getEntityLink('calendar_event', 'local_evt_int_1'), null);
 
     // 4. PATCH on a deleted event routes to Sync issues (failed) WITHOUT blocking a second event create.
     await enqueueCalendarEventPatch(engine, stagingStore, {
@@ -731,7 +737,10 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
       }),
     );
     const eventId = savedInvite.invitation?.saved?.event_id;
-    assert.ok(eventId, 'Expected saved calendar event_id from initial tentative invitation response');
+    assert.ok(
+      eventId,
+      'Expected saved calendar event_id from initial tentative invitation response',
+    );
 
     // Wait event-driven for the initial tentative organizer reply SMTP message to settle.
     const smtpAfterTentative = await waitForSmtpCountSettled(server, session, 1, t.signal);
@@ -846,7 +855,11 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
       CALENDAR_QUEUE_ERROR_CODES.CAPABILITY_REQUIRED_RESPONSE_IDEMPOTENCY,
     );
     assert.match(gatedSnap.items[0]?.lastError ?? '', /Needs Outpost server 1\.0\.4 or later/);
-    assert.equal(responseTrace.length, 0, 'Must send ZERO HTTP requests when capability is missing');
+    assert.equal(
+      responseTrace.length,
+      0,
+      'Must send ZERO HTTP requests when capability is missing',
+    );
 
     // Part B: Another device edits the event (bumping ETag), capability is enabled,
     // and RSVP replays: 412 -> GET new ETag -> POST with new ETag & SAME Idempotency-Key
@@ -920,9 +933,8 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
       username: 'calnotifyhold',
     });
     const account = await connectFakeMailAccount(session, fakeMail);
-    const identities = requireData(
-      await session.apiClient.GET('/api/v1/mail/identities'),
-    ).items ?? [];
+    const identities =
+      requireData(await session.apiClient.GET('/api/v1/mail/identities')).items ?? [];
     const identity = identities.find((id) => id.account_id === account.id);
     assert.ok(identity, 'Expected default Sending Identity for connected Mail account');
     const cal = requireData(
@@ -1022,7 +1034,11 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
       bgSnap.items[0]?.lastErrorCode,
       CALENDAR_QUEUE_ERROR_CODES.ATTENDEE_NOTIFY_REQUIRES_FOREGROUND_CONFIRMATION,
     );
-    assert.equal((await fakeMail.smtpMessages()).length, 0, 'Background reconnect must NEVER email attendees');
+    assert.equal(
+      (await fakeMail.smtpMessages()).length,
+      0,
+      'Background reconnect must NEVER email attendees',
+    );
 
     // Verify the crash-safe solo event drained onto the real server!
     const crashSafeServerId = await stagingStore.resolveServerId(
@@ -1082,9 +1098,7 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
     });
 
     // Verify the live Go server advertises calendar_rsvp_v2 and calendar_location_suggestions.
-    const meCaps = requireData(
-      await session.apiClient.GET('/api/v1/me/capabilities'),
-    );
+    const meCaps = requireData(await session.apiClient.GET('/api/v1/me/capabilities'));
     const serverCapabilities = meCaps.capabilities ?? [];
     assert.equal(supportsCalendarRsvpV2(serverCapabilities), true);
     assert.equal(supportsCalendarLocationSuggestions(serverCapabilities), true);
@@ -1100,7 +1114,11 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
     const inviteSpecs = [
       { key: 'quiet', subject: 'Quiet Decline Sync', uid: 'uid-rsvp-v2-quiet@partner.example' },
       { key: 'legacy', subject: 'Legacy Plain Delete', uid: 'uid-rsvp-v2-legacy@partner.example' },
-      { key: 'mailQuiet', subject: 'Mail Quiet Decline', uid: 'uid-rsvp-v2-mail-quiet@partner.example' },
+      {
+        key: 'mailQuiet',
+        subject: 'Mail Quiet Decline',
+        uid: 'uid-rsvp-v2-mail-quiet@partner.example',
+      },
       { key: 'note', subject: 'Note Decline Sync', uid: 'uid-rsvp-v2-note@partner.example' },
       { key: 'preUpgrade', subject: 'Pre-Upgrade Decline', uid: 'uid-rsvp-v2-pre@partner.example' },
     ] as const;
@@ -1119,7 +1137,9 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
       });
     }
 
-    const inboxMessages = await syncAccountAndWaitFor<components['schemas']['MailMessageSummary'][]>(
+    const inboxMessages = await syncAccountAndWaitFor<
+      components['schemas']['MailMessageSummary'][]
+    >(
       server,
       session,
       account.id,
@@ -1301,7 +1321,11 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
       gatedSnap.items[0]?.lastErrorCode,
       CALENDAR_QUEUE_ERROR_CODES.CAPABILITY_REQUIRED_RSVP_V2,
     );
-    assert.equal(wireTrace.length, 0, 'Must not send quiet decline to an older server lacking calendar_rsvp_v2');
+    assert.equal(
+      wireTrace.length,
+      0,
+      'Must not send quiet decline to an older server lacking calendar_rsvp_v2',
+    );
 
     // Now switch to full server capabilities (including calendar_rsvp_v2) and queue the remaining items.
     activeCapabilities = serverCapabilities;
@@ -1361,19 +1385,29 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
     // Verify wire traces:
     // - quietEvt: 412 -> GET -> 200 with SAME Idempotency-Key and { status: 'declined', notify: false }.
     const quietPosts = wireTrace.filter(
-      (r) => r.method === 'POST' && r.path === `/api/v1/calendar/events/${quietEvt.eventId}/response`,
+      (r) =>
+        r.method === 'POST' && r.path === `/api/v1/calendar/events/${quietEvt.eventId}/response`,
     );
     assert.deepEqual(
       quietPosts.map((r) => ({ status: r.status, key: r.idempotencyKey, body: r.body })),
       [
-        { status: 412, key: quietRecord.idempotencyKey, body: { status: 'declined', notify: false } },
-        { status: 200, key: quietRecord.idempotencyKey, body: { status: 'declined', notify: false } },
+        {
+          status: 412,
+          key: quietRecord.idempotencyKey,
+          body: { status: 'declined', notify: false },
+        },
+        {
+          status: 200,
+          key: quietRecord.idempotencyKey,
+          body: { status: 'declined', notify: false },
+        },
       ],
     );
 
     // - noteEvt: 412 -> GET -> 200 (dropped) -> 200 (replay) with SAME Idempotency-Key and comment preserved (omitting redundant notify: true).
     const notePosts = wireTrace.filter(
-      (r) => r.method === 'POST' && r.path === `/api/v1/calendar/events/${noteEvt.eventId}/response`,
+      (r) =>
+        r.method === 'POST' && r.path === `/api/v1/calendar/events/${noteEvt.eventId}/response`,
     );
     assert.deepEqual(
       notePosts.map((r) => ({ status: r.status, key: r.idempotencyKey, body: r.body })),
@@ -1417,9 +1451,7 @@ describe('Wave 2 Calendar Pending Changes integration against live outpost + out
     assert.equal(legacyDeletes[0]!.body, undefined);
 
     // Verify all 5 invites are now in Calendar Trash (none left live on Calendar).
-    const trashRes = requireData(
-      await session.apiClient.GET('/api/v1/calendar/trash'),
-    );
+    const trashRes = requireData(await session.apiClient.GET('/api/v1/calendar/trash'));
     const trashedSummaries = new Set((trashRes.items ?? []).map((item) => item.summary));
     for (const spec of inviteSpecs) {
       assert.equal(

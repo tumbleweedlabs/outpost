@@ -223,10 +223,7 @@ export {
   type UseCalendarTitleLocationResult,
 } from './location-lookup';
 
-export {
-  LocationFromTitleChip,
-  type LocationFromTitleChipProps,
-} from './LocationFromTitleChip';
+export { LocationFromTitleChip, type LocationFromTitleChipProps } from './LocationFromTitleChip';
 
 export {
   LocationAutocomplete,

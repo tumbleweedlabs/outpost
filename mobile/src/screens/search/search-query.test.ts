@@ -42,7 +42,15 @@ import {
 
 describe('Unified Search pure query & highlight engine', () => {
   it('exposes all six App scopes and maps every App route to its own scope', () => {
-    expect(UNIFIED_SEARCH_SCOPES).toEqual(['all', 'email', 'contacts', 'calendar', 'tasks', 'notes', 'drive']);
+    expect(UNIFIED_SEARCH_SCOPES).toEqual([
+      'all',
+      'email',
+      'contacts',
+      'calendar',
+      'tasks',
+      'notes',
+      'drive',
+    ]);
     expect(ALL_SCOPE_PREVIEW_LIMIT).toBe(5);
 
     expect(resolveDefaultSearchScope('email')).toBe('email');
@@ -97,11 +105,14 @@ describe('Unified Search pure query & highlight engine', () => {
   });
 
   it('parses offline Email typed operators cleanly alongside filter chip flags', () => {
-    const parsed = parseOfflineMailQuery('from:alice@example.com is:unread is:flagged has:attachment budget', {
-      unread: false,
-      starred: false,
-      hasAttachment: false,
-    });
+    const parsed = parseOfflineMailQuery(
+      'from:alice@example.com is:unread is:flagged has:attachment budget',
+      {
+        unread: false,
+        starred: false,
+        hasAttachment: false,
+      },
+    );
     expect(parsed).toEqual({
       textQuery: 'alice@example.com budget',
       unreadOnly: true,
@@ -332,7 +343,14 @@ describe('Unified Search pure query & highlight engine', () => {
     const today = '2026-12-17';
 
     expect(
-      hasEffectiveSearchQuery('   ', 'all', EMPTY_MAIL_FILTERS, EMPTY_CALENDAR_FILTERS, EMPTY_TASKS_FILTERS, today),
+      hasEffectiveSearchQuery(
+        '   ',
+        'all',
+        EMPTY_MAIL_FILTERS,
+        EMPTY_CALENDAR_FILTERS,
+        EMPTY_TASKS_FILTERS,
+        today,
+      ),
     ).toBe(false);
     expect(
       hasEffectiveSearchQuery(
@@ -370,7 +388,12 @@ describe('Unified Search pure query & highlight engine', () => {
         '   ',
         'calendar',
         EMPTY_MAIL_FILTERS,
-        { ...EMPTY_CALENDAR_FILTERS, dateRange: 'custom', customStart: '2026-12-01', customEnd: '' },
+        {
+          ...EMPTY_CALENDAR_FILTERS,
+          dateRange: 'custom',
+          customStart: '2026-12-01',
+          customEnd: '',
+        },
         EMPTY_TASKS_FILTERS,
         today,
       ),
@@ -442,7 +465,10 @@ describe('Unified Search pure query & highlight engine', () => {
                   calendar_id: 'cal_work',
                   calendar: 'Work',
                   start: '2026-12-20T15:00:00Z',
-                  summary_highlight: { text: 'Release Kickoff #release', spans: [{ start: 16, end: 24 }] },
+                  summary_highlight: {
+                    text: 'Release Kickoff #release',
+                    spans: [{ start: 16, end: 24 }],
+                  },
                 },
               ],
               has_more: false,
@@ -635,7 +661,10 @@ describe('Unified Search pure query & highlight engine', () => {
             columnId: 'col_inbox',
             columnName: 'Inbox',
             title: 'Hydrated Sprint Task',
-            excerptHighlight: { text: 'Transient snippet must not be stored as description', spans: [] },
+            excerptHighlight: {
+              text: 'Transient snippet must not be stored as description',
+              spans: [],
+            },
             startDate: '2026-12-18',
             priority: 'medium',
             hasRecurrence: true,
@@ -725,9 +754,9 @@ describe('Unified Search pure query & highlight engine', () => {
 
   it('splits HighlightedText by Unicode code points safely (including emojis and empty/out-of-bounds spans)', () => {
     expect(splitHighlightedText(null)).toEqual([]);
-    expect(
-      splitHighlightedText({ text: 'Semantic match with no spans', spans: [] }),
-    ).toEqual([{ text: 'Semantic match with no spans', highlighted: false }]);
+    expect(splitHighlightedText({ text: 'Semantic match with no spans', spans: [] })).toEqual([
+      { text: 'Semantic match with no spans', highlighted: false },
+    ]);
 
     // Emoji "🎉" is 2 UTF-16 code units but 1 Unicode code point (offset 0..1)
     expect(
@@ -748,7 +777,9 @@ describe('Unified Search pure query & highlight engine', () => {
 
   it('formats POST /api/v1/mail/search/remote summaries and per-account problem messages', () => {
     const emptyResult: MailRemoteSearchResult = {
-      accounts: [{ account_id: 'acc_1', account_name: 'Work', matched: 0, hydrated: 0, status: 'searched' }],
+      accounts: [
+        { account_id: 'acc_1', account_name: 'Work', matched: 0, hydrated: 0, status: 'searched' },
+      ],
       matched: 0,
       hydrated: 0,
       already_local: 0,
@@ -762,9 +793,27 @@ describe('Unified Search pure query & highlight engine', () => {
 
     const limitedHydrated: MailRemoteSearchResult = {
       accounts: [
-        { account_id: 'acc_1', account_name: 'Work', matched: 62, hydrated: 50, status: 'searched' },
-        { account_id: 'acc_2', account_name: 'Personal', matched: 0, hydrated: 0, status: 'auth_failed' },
-        { account_id: 'acc_3', account_name: 'Legacy', matched: 0, hydrated: 0, status: 'charset_unsupported' },
+        {
+          account_id: 'acc_1',
+          account_name: 'Work',
+          matched: 62,
+          hydrated: 50,
+          status: 'searched',
+        },
+        {
+          account_id: 'acc_2',
+          account_name: 'Personal',
+          matched: 0,
+          hydrated: 0,
+          status: 'auth_failed',
+        },
+        {
+          account_id: 'acc_3',
+          account_name: 'Legacy',
+          matched: 0,
+          hydrated: 0,
+          status: 'charset_unsupported',
+        },
       ],
       matched: 62,
       hydrated: 50,

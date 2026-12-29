@@ -5,11 +5,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { promisify } from 'node:util';
 
-import {
-  getQuerySeq,
-  recordQuerySeq,
-  requireData,
-} from '@outpost/api-client';
+import { getQuerySeq, recordQuerySeq, requireData } from '@outpost/api-client';
 import { QueryClient, hashKey } from '@tanstack/react-query';
 
 import {

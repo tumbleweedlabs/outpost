@@ -49,8 +49,11 @@ export function bytesToBase64(bytes: Uint8Array): string {
   let i = 0;
   for (; i + 2 < bytes.length; i += 3) {
     const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!;
-    out += BASE64_ALPHABET[(n >> 18) & 63]! + BASE64_ALPHABET[(n >> 12) & 63]!
-      + BASE64_ALPHABET[(n >> 6) & 63]! + BASE64_ALPHABET[n & 63]!;
+    out +=
+      BASE64_ALPHABET[(n >> 18) & 63]! +
+      BASE64_ALPHABET[(n >> 12) & 63]! +
+      BASE64_ALPHABET[(n >> 6) & 63]! +
+      BASE64_ALPHABET[n & 63]!;
   }
   const rest = bytes.length - i;
   if (rest === 1) {
@@ -66,13 +69,35 @@ export function bytesToBase64(bytes: Uint8Array): string {
 /** Sniffs the real image type from magic bytes so a mislabeled file never passes the allowlist. */
 export function sniffRasterMime(bytes: Uint8Array): string | null {
   const b = bytes;
-  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47)
+    return 'image/png';
   if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
-  if (b.length >= 6 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return 'image/gif';
-  if (b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46
-    && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp';
-  if (b.length >= 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70
-    && b[8] === 0x61 && b[9] === 0x76 && b[10] === 0x69 && (b[11] === 0x66 || b[11] === 0x73)) return 'image/avif';
+  if (b.length >= 6 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38)
+    return 'image/gif';
+  if (
+    b.length >= 12 &&
+    b[0] === 0x52 &&
+    b[1] === 0x49 &&
+    b[2] === 0x46 &&
+    b[3] === 0x46 &&
+    b[8] === 0x57 &&
+    b[9] === 0x45 &&
+    b[10] === 0x42 &&
+    b[11] === 0x50
+  )
+    return 'image/webp';
+  if (
+    b.length >= 12 &&
+    b[4] === 0x66 &&
+    b[5] === 0x74 &&
+    b[6] === 0x79 &&
+    b[7] === 0x70 &&
+    b[8] === 0x61 &&
+    b[9] === 0x76 &&
+    b[10] === 0x69 &&
+    (b[11] === 0x66 || b[11] === 0x73)
+  )
+    return 'image/avif';
   if (b.length >= 2 && b[0] === 0x42 && b[1] === 0x4d) return 'image/bmp';
   return null;
 }
@@ -103,7 +128,9 @@ export interface HydrateAttachmentImageInput {
  *
  * Returns `null` for non-raster or oversized files and any failure.
  */
-export async function hydrateAttachmentImageDataUrl(input: HydrateAttachmentImageInput): Promise<string | null> {
+export async function hydrateAttachmentImageDataUrl(
+  input: HydrateAttachmentImageInput,
+): Promise<string | null> {
   const id = input.attachmentId.trim();
   if (!id) return null;
   const cacheKey = `markdown-image:${id}@${input.versionKey}`;
@@ -114,7 +141,10 @@ export async function hydrateAttachmentImageDataUrl(input: HydrateAttachmentImag
   // only decides whether that caller still wants the answer.
   let shared = inFlightImageLoads.get(cacheKey);
   if (!shared) {
-    shared = loadImageBytes({ ...input, attachmentId: id, maxBytes, signal: undefined }, cacheKey).finally(() => {
+    shared = loadImageBytes(
+      { ...input, attachmentId: id, maxBytes, signal: undefined },
+      cacheKey,
+    ).finally(() => {
       inFlightImageLoads.delete(cacheKey);
     });
     inFlightImageLoads.set(cacheKey, shared);
@@ -167,7 +197,11 @@ async function loadImageBytes(
         headers: { Authorization: `Bearer ${token}`, Accept: 'image/*' },
         ...(fetchImpl ? { fetchImpl } : {}),
       });
-      if (result.status !== 'downloaded' && result.status !== 'revalidated' && result.status !== 'hit') {
+      if (
+        result.status !== 'downloaded' &&
+        result.status !== 'revalidated' &&
+        result.status !== 'hit'
+      ) {
         return null;
       }
       if (result.entry.sizeBytes > maxBytes) return null;

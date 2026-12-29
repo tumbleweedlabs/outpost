@@ -23,7 +23,15 @@ import {
   Star,
   Trash2,
 } from 'lucide-react-native';
-import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -112,8 +120,10 @@ const LazyCalendarCreateEventSheet = React.lazy(async () => {
     const mod = await import('@/screens/calendar/CalendarCreateEventSheet');
     return { default: mod.CalendarCreateEventSheet };
   } catch {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const mod = require('@/screens/calendar/CalendarCreateEventSheet') as typeof import('@/screens/calendar/CalendarCreateEventSheet');
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const mod =
+      require('@/screens/calendar/CalendarCreateEventSheet') as typeof import('@/screens/calendar/CalendarCreateEventSheet');
+    /* eslint-enable @typescript-eslint/no-require-imports */
     return { default: mod.CalendarCreateEventSheet };
   }
 });
@@ -149,7 +159,9 @@ export function buildPrintableHtml(params: {
     '</head><body>' +
     `<h1>${escapeHtml(params.subject)}</h1>` +
     `<div class="meta"><div><strong>From:</strong> ${escapeHtml(sender)}</div>` +
-    (params.receivedAt ? `<div><strong>Date:</strong> ${escapeHtml(params.receivedAt)}</div>` : '') +
+    (params.receivedAt
+      ? `<div><strong>Date:</strong> ${escapeHtml(params.receivedAt)}</div>`
+      : '') +
     '</div>' +
     bodySection +
     '</body></html>'
@@ -264,13 +276,9 @@ export function EmailThreadView({
   const apiClient =
     explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined
-      ? explicitQueueEngine
-      : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
   const cacheStore =
-    explicitCacheStore !== undefined
-      ? explicitCacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
   const isOffline =
     explicitIsOffline !== undefined
       ? explicitIsOffline
@@ -306,7 +314,8 @@ export function EmailThreadView({
 
   const isPhone = layout.isPhone || layout.windowWidth < 768;
   const targetThreadId = mode === 'grouped' ? (threadId ?? item?.threadId ?? item?.id ?? '') : '';
-  const targetMessageId = messageId ?? item?.latestMessageId ?? (mode === 'flat' ? (item?.id ?? '') : '');
+  const targetMessageId =
+    messageId ?? item?.latestMessageId ?? (mode === 'flat' ? (item?.id ?? '') : '');
   const selectionScopeKey = `${mode}:${targetThreadId || targetMessageId}`;
 
   // Seed grouped thread, flat message, and VIPs from `cache.db` immediately even while
@@ -339,9 +348,7 @@ export function EmailThreadView({
     networkMode: 'always',
     refetchOnReconnect: 'always',
     enabled:
-      mode === 'grouped' &&
-      Boolean(targetThreadId) &&
-      (Boolean(apiClient) || Boolean(cacheStore)),
+      mode === 'grouped' && Boolean(targetThreadId) && (Boolean(apiClient) || Boolean(cacheStore)),
     staleTime: 20_000,
     queryFn: async ({ signal }) => {
       if (!targetThreadId) {
@@ -362,9 +369,11 @@ export function EmailThreadView({
         },
       });
       if (!result && isOffline) {
-        return queryClient.getQueryData<MailConversation | null>(
-          MAIL_QUERY_KEYS.conversation(targetThreadId),
-        ) ?? null;
+        return (
+          queryClient.getQueryData<MailConversation | null>(
+            MAIL_QUERY_KEYS.conversation(targetThreadId),
+          ) ?? null
+        );
       }
       return result;
     },
@@ -376,9 +385,7 @@ export function EmailThreadView({
     networkMode: 'always',
     refetchOnReconnect: 'always',
     enabled:
-      mode === 'flat' &&
-      Boolean(targetMessageId) &&
-      (Boolean(apiClient) || Boolean(cacheStore)),
+      mode === 'flat' && Boolean(targetMessageId) && (Boolean(apiClient) || Boolean(cacheStore)),
     staleTime: 20_000,
     queryFn: async ({ signal }) => {
       if (!targetMessageId) {
@@ -398,9 +405,11 @@ export function EmailThreadView({
         },
       });
       if (!result && isOffline) {
-        return queryClient.getQueryData<MailMessageDetail | null>(
-          MAIL_QUERY_KEYS.message(targetMessageId),
-        ) ?? null;
+        return (
+          queryClient.getQueryData<MailMessageDetail | null>(
+            MAIL_QUERY_KEYS.message(targetMessageId),
+          ) ?? null
+        );
       }
       return result;
     },
@@ -558,7 +567,15 @@ export function EmailThreadView({
       ];
     }
     return [];
-  }, [conversationQuery.data?.messages, flatMessageQuery.data, folderRole, item, mode, targetMessageId, targetThreadId]);
+  }, [
+    conversationQuery.data?.messages,
+    flatMessageQuery.data,
+    folderRole,
+    item,
+    mode,
+    targetMessageId,
+    targetThreadId,
+  ]);
 
   const newestMessage = threadMessages[threadMessages.length - 1] ?? null;
   const activeMessageIds = useMemo<readonly string[]>(() => {
@@ -597,8 +614,7 @@ export function EmailThreadView({
     if (resolvedFolderRole === 'trash' || resolvedFolderRole === 'spam') {
       const matchedFolder = folders.find(
         (f) =>
-          f.role === resolvedFolderRole &&
-          (!activeAccountId || f.account_id === activeAccountId),
+          f.role === resolvedFolderRole && (!activeAccountId || f.account_id === activeAccountId),
       );
       if (matchedFolder) {
         return matchedFolder.id;
@@ -614,7 +630,14 @@ export function EmailThreadView({
       }
     }
     return activeFolderId || undefined;
-  }, [activeAccountId, activeFolderId, explicitFolderId, folders, resolvedFolderRole, threadMessages]);
+  }, [
+    activeAccountId,
+    activeFolderId,
+    explicitFolderId,
+    folders,
+    resolvedFolderRole,
+    threadMessages,
+  ]);
 
   const accountLabel = useMemo(() => {
     const acc = accounts.find((a) => a.id === activeAccountId);
@@ -772,8 +795,7 @@ export function EmailThreadView({
       return null;
     }
     const matchingMsg = threadMessages.find(
-      (m) =>
-        normalizeSenderEmail(m.from?.address) === normalizeSenderEmail(activePerson.address),
+      (m) => normalizeSenderEmail(m.from?.address) === normalizeSenderEmail(activePerson.address),
     );
     return resolveRowAvatar({
       sender: activePerson,
@@ -852,12 +874,7 @@ export function EmailThreadView({
         });
         return;
       }
-      if (
-        actionKind === 'delete' &&
-        !extra?.skipDeleteConfirm &&
-        !isOffline &&
-        apiClient
-      ) {
+      if (actionKind === 'delete' && !extra?.skipDeleteConfirm && !isOffline && apiClient) {
         const useConversationDelete =
           mode === 'grouped' && Boolean(targetThreadId) && Boolean(deleteScopeFolderId);
         setPermanentDeletePrompt({
@@ -1150,7 +1167,15 @@ export function EmailThreadView({
     } catch {
       showToast({ message: 'Could not start printing.', tone: 'error' });
     }
-  }, [item?.receivedAt, item?.snippet, newestMessage, onPrint, primaryMessageId, primarySender, subject]);
+  }, [
+    item?.receivedAt,
+    item?.snippet,
+    newestMessage,
+    onPrint,
+    primaryMessageId,
+    primarySender,
+    subject,
+  ]);
 
   const primarySenderEmail = primarySender?.address ?? '';
   const primarySenderIsVip = Boolean(
@@ -1195,7 +1220,14 @@ export function EmailThreadView({
     } catch {
       showToast({ message: 'Could not update Mail VIP.', tone: 'error' });
     }
-  }, [apiClient, isOffline, primarySenderEmail, primarySenderIsVip, primarySenderVipId, queryClient]);
+  }, [
+    apiClient,
+    isOffline,
+    primarySenderEmail,
+    primarySenderIsVip,
+    primarySenderVipId,
+    queryClient,
+  ]);
 
   // Contextual slot 1 & slot 2 actions
   const primaryArchiveAction: {
@@ -1218,10 +1250,7 @@ export function EmailThreadView({
       : { kind: 'trash', label: 'Trash', onlineOnly: false };
 
   const snoozePresets = useMemo(() => buildSnoozePresets(now), [now]);
-  const overrideableViews = useMemo(
-    () => views.filter((v) => canOverrideMailView(v)),
-    [views],
-  );
+  const overrideableViews = useMemo(() => views.filter((v) => canOverrideMailView(v)), [views]);
   const accountFolders = useMemo(
     () =>
       folders.filter(
@@ -1508,7 +1537,11 @@ export function EmailThreadView({
             pressed && { backgroundColor: colors.bgHover },
           ]}
         >
-          <Pin size={16} color={isPinned ? colors.accentText : colors.textPrimary} strokeWidth={1.85} />
+          <Pin
+            size={16}
+            color={isPinned ? colors.accentText : colors.textPrimary}
+            strokeWidth={1.85}
+          />
         </Pressable>
 
         {primaryMessageId ? (
@@ -1718,13 +1751,7 @@ export function EmailThreadView({
   }));
 
   return (
-    <View
-      testID={testID}
-      style={[
-        styles.root,
-        { backgroundColor: colors.bgCanvas },
-      ]}
-    >
+    <View testID={testID} style={[styles.root, { backgroundColor: colors.bgCanvas }]}>
       {tabletToolbar}
 
       <ScrollView
@@ -1791,8 +1818,7 @@ export function EmailThreadView({
           threadMessages.map((msg, idx) => {
             const expanded = isMessageExpanded(msg, idx, threadMessages.length);
             const isSentMsg =
-              Boolean((msg as MailConversationMessage).is_sent) ||
-              resolvedFolderRole === 'sent';
+              Boolean((msg as MailConversationMessage).is_sent) || resolvedFolderRole === 'sent';
             const preloadedDetail =
               mode === 'flat' && flatMessageQuery.data?.id === msg.id
                 ? flatMessageQuery.data
@@ -1839,9 +1865,7 @@ export function EmailThreadView({
           })
         )}
 
-        {isOverlay && onClose ? (
-          <View style={styles.overlayFooterSpacer} />
-        ) : null}
+        {isOverlay && onClose ? <View style={styles.overlayFooterSpacer} /> : null}
       </ScrollView>
 
       {inlinePhoneThumbBar}
@@ -1904,10 +1928,10 @@ export function EmailThreadView({
         backdropAccessibilityLabel="Close move picker"
         tabletMaxWidth={400}
       >
-        <View style={[styles.modalHeader, { paddingHorizontal: spacing.md, paddingTop: spacing.xs }]}>
-          <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-            Move to folder
-          </Text>
+        <View
+          style={[styles.modalHeader, { paddingHorizontal: spacing.md, paddingTop: spacing.xs }]}
+        >
+          <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>Move to folder</Text>
         </View>
         <SwipeDismissSheetScrollView
           contentContainerStyle={[styles.sheetList, { paddingHorizontal: spacing.md }]}
@@ -2007,7 +2031,12 @@ export function EmailThreadView({
         <Text
           style={[
             typography.bodyMedium,
-            { color: colors.textPrimary, marginBottom: 4, paddingHorizontal: spacing.md, paddingTop: spacing.xs },
+            {
+              color: colors.textPrimary,
+              marginBottom: 4,
+              paddingHorizontal: spacing.md,
+              paddingTop: spacing.xs,
+            },
           ]}
         >
           Mail Views
@@ -2111,9 +2140,7 @@ export function EmailThreadView({
         visible={permanentDeletePrompt !== null}
         destructive
         title={
-          mode === 'grouped'
-            ? 'Delete conversation permanently?'
-            : 'Delete message permanently?'
+          mode === 'grouped' ? 'Delete conversation permanently?' : 'Delete message permanently?'
         }
         message={
           mode === 'grouped'

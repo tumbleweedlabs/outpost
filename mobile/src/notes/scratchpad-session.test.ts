@@ -11,7 +11,12 @@ import {
   problem,
   type NotesQueueHarness,
 } from '../queue/notes-queue-test-harness';
-import type { SyncEngineEvent, SyncEngineEventListener, SyncEngineListener, SyncEngineSnapshot } from '../sync';
+import type {
+  SyncEngineEvent,
+  SyncEngineEventListener,
+  SyncEngineListener,
+  SyncEngineSnapshot,
+} from '../sync';
 import { openCacheDatabase } from '../storage/cache-db';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
 import {
@@ -80,7 +85,10 @@ function installServer(harness: NotesQueueHarness, initial = 'Loaded text'): Fak
     if (pathname === '/api/v1/notes' && method === 'POST') {
       const body = harness.requests.at(-1)!.body as { name?: string; content: string };
       server.createdNotes.push(body);
-      return json({ id: `itm_note_${server.createdNotes.length}`, etag: '"n1"', title: body.name }, 201);
+      return json(
+        { id: `itm_note_${server.createdNotes.length}`, etag: '"n1"', title: body.name },
+        201,
+      );
     }
     return problem(500, 'unexpected_request');
   });
@@ -108,7 +116,10 @@ function manualTimers(): ScratchpadTimers & { fire: () => void; pending: () => b
 }
 
 /** Resolves once the session's snapshot matches, driven by its own change events. */
-function until(session: ScratchpadSession, predicate: (s: ScratchpadSnapshot) => boolean): Promise<ScratchpadSnapshot> {
+function until(
+  session: ScratchpadSession,
+  predicate: (s: ScratchpadSnapshot) => boolean,
+): Promise<ScratchpadSnapshot> {
   return new Promise((resolve) => {
     const check = () => {
       const snap = session.getSnapshot();
@@ -137,7 +148,9 @@ async function setup(initial?: string) {
 
 describe('deriveScratchpadNoteTitle', () => {
   it('titles from the first usable line, skipping frontmatter and Markdown', () => {
-    expect(deriveScratchpadNoteTitle('---\ntags: [a]\n---\n\n## **Trip** to [[Lisbon]]\nmore')).toBe('Trip to Lisbon');
+    expect(
+      deriveScratchpadNoteTitle('---\ntags: [a]\n---\n\n## **Trip** to [[Lisbon]]\nmore'),
+    ).toBe('Trip to Lisbon');
     expect(deriveScratchpadNoteTitle('- [ ] call: mom / dad')).toBe('call mom dad');
     expect(deriveScratchpadNoteTitle('---\n\n')).toBe('Scratchpad note');
     expect(deriveScratchpadNoteTitle('   ')).toBe('');
@@ -149,7 +162,11 @@ describe('ScratchpadSession', () => {
     const { harness, server, timers, session } = await setup();
     try {
       await session.load();
-      expect(session.getSnapshot()).toMatchObject({ loadState: 'ready', content: 'Loaded text', status: 'saved' });
+      expect(session.getSnapshot()).toMatchObject({
+        loadState: 'ready',
+        content: 'Loaded text',
+        status: 'saved',
+      });
 
       session.setContent('First edit');
       expect(session.getSnapshot().status).toBe('dirty');
@@ -291,7 +308,11 @@ describe('ScratchpadSession', () => {
       await until(session, (s) => s.conflict !== null);
 
       await session.saveLocalCopyAsNote();
-      expect(session.getSnapshot()).toMatchObject({ content: 'Laptop version', conflict: null, status: 'saved' });
+      expect(session.getSnapshot()).toMatchObject({
+        content: 'Laptop version',
+        conflict: null,
+        status: 'saved',
+      });
       await harness.engine.flush();
       expect(server.createdNotes).toEqual([
         expect.objectContaining({ name: 'Phone ideas.md', content: '# Phone ideas\nlist' }),
@@ -306,7 +327,11 @@ describe('ScratchpadSession', () => {
       await harness.engine.flush();
       await until(session, (s) => s.conflict !== null);
       await session.reloadLatest();
-      expect(session.getSnapshot()).toMatchObject({ content: 'Laptop again', status: 'saved', conflict: null });
+      expect(session.getSnapshot()).toMatchObject({
+        content: 'Laptop again',
+        status: 'saved',
+        conflict: null,
+      });
       expect(harness.engine.getSnapshot().counts.total).toBe(0);
       expect(await session.copyUnsavedText()).toBe('Laptop again');
     } finally {
@@ -358,7 +383,11 @@ describe('ScratchpadSession', () => {
   });
 
   /** Queues two saves while offline, then reconnects so the first hits a 412. */
-  async function conflictWithTrailingSave(harness: NotesQueueHarness, server: FakeScratchpadServer, session: ScratchpadSession) {
+  async function conflictWithTrailingSave(
+    harness: NotesQueueHarness,
+    server: FakeScratchpadServer,
+    session: ScratchpadSession,
+  ) {
     await session.load();
     server.online = false;
     session.setContent('Phone draft one');
@@ -382,7 +411,11 @@ describe('ScratchpadSession', () => {
       const loadsBefore = server.loads;
 
       await session.reloadLatest();
-      expect(session.getSnapshot()).toMatchObject({ content: 'Laptop version', status: 'saved', conflict: null });
+      expect(session.getSnapshot()).toMatchObject({
+        content: 'Laptop version',
+        status: 'saved',
+        conflict: null,
+      });
       expect(harness.engine.getSnapshot().counts.total).toBe(0);
       // Our own resolution is not mistaken for one made from Sync issues.
       expect(server.loads).toBe(loadsBefore);
@@ -405,7 +438,11 @@ describe('ScratchpadSession', () => {
       await conflictWithTrailingSave(harness, server, session);
 
       await session.saveLocalCopyAsNote();
-      expect(session.getSnapshot()).toMatchObject({ content: 'Laptop version', conflict: null, status: 'saved' });
+      expect(session.getSnapshot()).toMatchObject({
+        content: 'Laptop version',
+        conflict: null,
+        status: 'saved',
+      });
       await harness.engine.flush();
       expect(server.createdNotes.map((note) => note.content)).toEqual(['Phone draft two']);
       expect(server.content).toBe('Laptop version');
@@ -463,7 +500,10 @@ describe('ScratchpadSession', () => {
       try {
         await relaunched.load();
         expect(server.content).toBe('Written offline');
-        expect(relaunched.getSnapshot()).toMatchObject({ content: 'Written offline', status: 'saved' });
+        expect(relaunched.getSnapshot()).toMatchObject({
+          content: 'Written offline',
+          status: 'saved',
+        });
       } finally {
         relaunched.dispose();
       }
@@ -744,8 +784,18 @@ describe('useScratchpadSession', () => {
       await act(async () => {
         const ev: SyncEngineEvent = {
           event: 'item.changed',
-          data: JSON.stringify({ pillar: 'notes', resource_type: 'scratchpad', resource_id: 'scratchpad', op: 'upsert' }),
-          payload: { pillar: 'notes', resource_type: 'scratchpad', resource_id: 'scratchpad', op: 'upsert' },
+          data: JSON.stringify({
+            pillar: 'notes',
+            resource_type: 'scratchpad',
+            resource_id: 'scratchpad',
+            op: 'upsert',
+          }),
+          payload: {
+            pillar: 'notes',
+            resource_type: 'scratchpad',
+            resource_id: 'scratchpad',
+            op: 'upsert',
+          },
         };
         for (const listener of eventListeners) listener(ev);
       });

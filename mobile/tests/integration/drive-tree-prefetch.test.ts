@@ -197,7 +197,8 @@ async function startRecursiveListTlsFrontDoor(options: {
             title: 'Unprocessable Entity',
             status: 422,
             code: 'invalid_drive_view',
-            detail: 'Recursive Drive listing forbids parent_id, non-folder views, folders_only, or sort/order',
+            detail:
+              'Recursive Drive listing forbids parent_id, non-folder views, folders_only, or sort/order',
           }),
         );
         return;
@@ -416,12 +417,19 @@ describe('Drive full-tree background prefetch over live TLS (#1327)', () => {
     assert.equal(result.treeComplete, true);
     assert.deepEqual(result.failedSteps, []);
     assert.equal(result.stoppedOnDiskFull, false);
-    assert.equal(downloadRequests, 0, 'Must never bulk-download file bytes during metadata prefetch');
+    assert.equal(
+      downloadRequests,
+      0,
+      'Must never bulk-download file bytes during metadata prefetch',
+    );
     assert.ok(
       peakInFlightFolderRequests <= 2,
       `Expected capped BFS concurrency <= 2, observed ${peakInFlightFolderRequests}`,
     );
-    assert.ok(result.foldersVisited >= 6, `Expected >= 6 visited folders (root + 5), got ${result.foldersVisited}`);
+    assert.ok(
+      result.foldersVisited >= 6,
+      `Expected >= 6 visited folders (root + 5), got ${result.foldersVisited}`,
+    );
 
     // Verify unvisited deeply nested folder `Projects/2026/Specs` opens cleanly from cache.db offline.
     const specsCached = await readCachedDriveListingFromDb(storage.cache, {
@@ -630,7 +638,10 @@ describe('Drive full-tree background prefetch over live TLS (#1327)', () => {
     assert.deepEqual(result.failedSteps, []);
     assert.equal(result.stoppedOnDiskFull, false);
     assert.ok(result.recursivePagesFetched >= 2, 'Expected multi-page recursive listing');
-    assert.ok(result.deltaChangesReplayed >= 4, `Expected >= 4 replayed Drive changes, got ${result.deltaChangesReplayed}`);
+    assert.ok(
+      result.deltaChangesReplayed >= 4,
+      `Expected >= 4 replayed Drive changes, got ${result.deltaChangesReplayed}`,
+    );
     assert.equal(directDownloads, 0, 'Must never bulk-download file bytes');
     if (frontDoor) {
       assert.equal(frontDoor.downloadRequestCount(), 0);

@@ -212,7 +212,10 @@ export async function classifyHttpReplayResponse(
   if (response.status >= 200 && response.status < 300) {
     const etagHeader = response.headers.get('etag');
     const etagBody =
-      body && typeof body === 'object' && !Array.isArray(body) && typeof (body as Record<string, unknown>).etag === 'string'
+      body &&
+      typeof body === 'object' &&
+      !Array.isArray(body) &&
+      typeof (body as Record<string, unknown>).etag === 'string'
         ? ((body as Record<string, unknown>).etag as string)
         : null;
     return {

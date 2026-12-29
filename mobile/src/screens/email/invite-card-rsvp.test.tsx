@@ -12,11 +12,7 @@ import {
   createPendingChangesRegistry,
   registerMailReplayRules,
 } from '@/queue';
-import {
-  createDurableMailStagingStore,
-  openCacheDatabase,
-  openDurableDatabase,
-} from '@/storage';
+import { createDurableMailStagingStore, openCacheDatabase, openDurableDatabase } from '@/storage';
 import { createNodeBinaryFileStore, createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import { createInstanceReachabilityTracker } from '@/sync';
 import { ThemeProvider } from '@/theme';
@@ -394,10 +390,7 @@ describe('Ticket #1435 — Email InviteCard RSVP v2, collapsed Edit RSVP & Outlo
     let respondAttempts = 0;
     const apiClient = {
       POST: jest.fn(
-        async (
-          reqPath: string,
-          opts: { params?: { header?: Record<string, string> } },
-        ) => {
+        async (reqPath: string, opts: { params?: { header?: Record<string, string> } }) => {
           if (reqPath === '/api/v1/mail/messages/{id}/invitation/response') {
             respondAttempts += 1;
             const key = opts.params?.header?.['Idempotency-Key'];

@@ -98,8 +98,7 @@ export function computeImageDismissBackdropOpacity(
   if (!Number.isFinite(translateY) || translateY <= 0) {
     return 1;
   }
-  const safeHeight =
-    Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 600;
+  const safeHeight = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 600;
   const fadeSpan = Math.max(1, safeHeight * IMAGE_DISMISS_BACKDROP_FADE_RATIO);
   return Math.max(0, Math.min(1, 1 - translateY / fadeSpan));
 }
@@ -132,8 +131,7 @@ export function shouldDismissImageDrag({
     return true;
   }
   return (
-    safeVelocity >= IMAGE_DISMISS_FLICK_VELOCITY &&
-    translationY >= IMAGE_DISMISS_FLICK_MIN_DISTANCE
+    safeVelocity >= IMAGE_DISMISS_FLICK_VELOCITY && translationY >= IMAGE_DISMISS_FLICK_MIN_DISTANCE
   );
 }
 
@@ -162,7 +160,6 @@ export function clampImageDismissSettleVelocity(velocityY: number): number {
 /** Computes the off-screen target Y (pt) for the closing spring. */
 export function computeImageDismissOffscreenY(viewportHeight: number): number {
   'worklet';
-  const safeHeight =
-    Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 320;
+  const safeHeight = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 320;
   return Math.max(320, safeHeight) + IMAGE_DISMISS_OFFSCREEN_MARGIN;
 }

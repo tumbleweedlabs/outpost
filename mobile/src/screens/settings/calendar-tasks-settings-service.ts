@@ -1,7 +1,4 @@
-import {
-  recordQuerySeq,
-  type OutpostApiClient,
-} from '@outpost/api-client';
+import { recordQuerySeq, type OutpostApiClient } from '@outpost/api-client';
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 
 import {
@@ -21,14 +18,7 @@ import {
 } from './appearance-sync';
 
 export type TasksAutoArchive = '1w' | '2w' | '1m' | 'never';
-export type TasksDefaultTimedReminder =
-  | 'at_time'
-  | '5m'
-  | '15m'
-  | '30m'
-  | '60m'
-  | '1d'
-  | 'none';
+export type TasksDefaultTimedReminder = 'at_time' | '5m' | '15m' | '30m' | '60m' | '1d' | 'none';
 export type TasksDefaultDateReminder = 'none' | 'on_day' | 'day_before';
 
 export interface SettingsOptionItem<T> {
@@ -61,21 +51,23 @@ export const TASKS_AUTO_ARCHIVE_OPTIONS: readonly SettingsOptionItem<TasksAutoAr
   { value: 'never', label: 'Never', shortLabel: 'Never' },
 ] as const;
 
-export const TASKS_DEFAULT_TIMED_REMINDER_OPTIONS: readonly SettingsOptionItem<TasksDefaultTimedReminder>[] = [
-  { value: 'at_time', label: 'At the due time' },
-  { value: '5m', label: '5 minutes before' },
-  { value: '15m', label: '15 minutes before' },
-  { value: '30m', label: '30 minutes before' },
-  { value: '60m', label: '60 minutes before' },
-  { value: '1d', label: '1 day before' },
-  { value: 'none', label: 'No reminder' },
-] as const;
+export const TASKS_DEFAULT_TIMED_REMINDER_OPTIONS: readonly SettingsOptionItem<TasksDefaultTimedReminder>[] =
+  [
+    { value: 'at_time', label: 'At the due time' },
+    { value: '5m', label: '5 minutes before' },
+    { value: '15m', label: '15 minutes before' },
+    { value: '30m', label: '30 minutes before' },
+    { value: '60m', label: '60 minutes before' },
+    { value: '1d', label: '1 day before' },
+    { value: 'none', label: 'No reminder' },
+  ] as const;
 
-export const TASKS_DEFAULT_DATE_REMINDER_OPTIONS: readonly SettingsOptionItem<TasksDefaultDateReminder>[] = [
-  { value: 'none', label: 'No reminder', shortLabel: 'Off' },
-  { value: 'on_day', label: 'On the day', shortLabel: 'On day' },
-  { value: 'day_before', label: 'The day before', shortLabel: 'Day before' },
-] as const;
+export const TASKS_DEFAULT_DATE_REMINDER_OPTIONS: readonly SettingsOptionItem<TasksDefaultDateReminder>[] =
+  [
+    { value: 'none', label: 'No reminder', shortLabel: 'Off' },
+    { value: 'on_day', label: 'On the day', shortLabel: 'On day' },
+    { value: 'day_before', label: 'The day before', shortLabel: 'Day before' },
+  ] as const;
 
 export const CLOCK_TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -252,7 +244,8 @@ export function normalizeServerTasksPreferences(
   responseEtag?: string | null,
 ): SyncedTasksPreferences {
   const autoArchive: TasksAutoArchive =
-    typeof prefs.tasks_auto_archive === 'string' && VALID_AUTO_ARCHIVES.has(prefs.tasks_auto_archive)
+    typeof prefs.tasks_auto_archive === 'string' &&
+    VALID_AUTO_ARCHIVES.has(prefs.tasks_auto_archive)
       ? (prefs.tasks_auto_archive as TasksAutoArchive)
       : DEFAULT_SYNCED_TASKS_PREFERENCES.autoArchive;
   const defaultTimedReminder: TasksDefaultTimedReminder =
@@ -266,9 +259,7 @@ export function normalizeServerTasksPreferences(
       ? (prefs.tasks_default_date_reminder as TasksDefaultDateReminder)
       : DEFAULT_SYNCED_TASKS_PREFERENCES.defaultDateReminder;
   const rawTime =
-    typeof prefs.tasks_date_reminder_time === 'string'
-      ? prefs.tasks_date_reminder_time.trim()
-      : '';
+    typeof prefs.tasks_date_reminder_time === 'string' ? prefs.tasks_date_reminder_time.trim() : '';
   const dateReminderTime = CLOCK_TIME_PATTERN.test(rawTime)
     ? rawTime
     : DEFAULT_SYNCED_TASKS_PREFERENCES.dateReminderTime;
@@ -544,7 +535,10 @@ async function executeDomainPreferencesPatch<TSynced>(
   apiClient: OutpostApiClient,
   body: ServerPreferencePatch,
   domainLabel: string,
-  normalize: (prefs: ServerPreferences, responseEtag: string | null) => TSynced & { readonly etag: string | null },
+  normalize: (
+    prefs: ServerPreferences,
+    responseEtag: string | null,
+  ) => TSynced & { readonly etag: string | null },
   options: {
     readonly ifMatch?: string | null;
     readonly queryClient?: QueryClient;

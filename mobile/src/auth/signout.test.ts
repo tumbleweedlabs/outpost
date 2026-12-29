@@ -74,9 +74,9 @@ describe('token-error classification', () => {
     expect(classifyAuthResponseSignal({ status: 401 })).toBe('access_token_expired');
     expect(classifyAuthResponseSignal({ isNetworkError: true })).toBe('transient');
     expect(classifyAuthResponseSignal({ isTemporarilyUnavailable: true })).toBe('transient');
-    expect(
-      classifyAuthResponseSignal({ status: 503, errorCode: 'temporarily_unavailable' }),
-    ).toBe('transient');
+    expect(classifyAuthResponseSignal({ status: 503, errorCode: 'temporarily_unavailable' })).toBe(
+      'transient',
+    );
     expect(classifyAuthResponseSignal({ status: 429 })).toBe('transient');
     expect(classifyAuthResponseSignal({ status: 500 })).toBe('transient');
     expect(
@@ -86,9 +86,7 @@ describe('token-error classification', () => {
     expect(
       classifyAuthResponseSignal({ origin: 'api', status: 400, errorCode: 'invalid_grant' }),
     ).toBe('ok');
-    expect(classifyAuthResponseSignal({ errorCode: 'auth.revoked' })).toBe(
-      'definitive_revocation',
-    );
+    expect(classifyAuthResponseSignal({ errorCode: 'auth.revoked' })).toBe('definitive_revocation');
     expect(classifyAuthResponseSignal({ isUnreadableCredentials: true })).toBe(
       'unreadable_credentials',
     );

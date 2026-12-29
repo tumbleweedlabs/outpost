@@ -1,9 +1,4 @@
-import {
-  hashKey,
-  useQueryClient,
-  type QueryClient,
-  type QueryKey,
-} from '@tanstack/react-query';
+import { hashKey, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 
 export interface UseSeedQueryFromCacheOptions<T> {

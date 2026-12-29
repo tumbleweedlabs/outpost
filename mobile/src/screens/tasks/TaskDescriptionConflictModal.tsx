@@ -94,19 +94,13 @@ export function TaskDescriptionConflictModal({
     setErrorMsg(null);
     try {
       if (stagingStore && pendingChangeId) {
-        await copyTaskDescriptionConflictText(
-          stagingStore,
-          pendingChangeId,
-          writeClipboard,
-        );
+        await copyTaskDescriptionConflictText(stagingStore, pendingChangeId, writeClipboard);
       } else {
         await writeClipboard(localDescription);
       }
       setCopied(true);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Could not copy unsaved text.',
-      );
+      setErrorMsg(err instanceof Error ? err.message : 'Could not copy unsaved text.');
     } finally {
       setBusyAction(null);
     }
@@ -135,9 +129,7 @@ export function TaskDescriptionConflictModal({
         serverEtag: resolvedServerEtag,
       });
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Could not reload latest description.',
-      );
+      setErrorMsg(err instanceof Error ? err.message : 'Could not reload latest description.');
     } finally {
       setBusyAction(null);
     }
@@ -158,15 +150,10 @@ export function TaskDescriptionConflictModal({
     setErrorMsg(null);
     try {
       if (pendingChangeId && queueEngine && stagingStore) {
-        await resolveTaskDescriptionConflictOverwrite(
-          queueEngine,
-          stagingStore,
-          pendingChangeId,
-          {
-            description: localDescription,
-            ...(serverEtag ? { serverEtag } : {}),
-          },
-        );
+        await resolveTaskDescriptionConflictOverwrite(queueEngine, stagingStore, pendingChangeId, {
+          description: localDescription,
+          ...(serverEtag ? { serverEtag } : {}),
+        });
       } else if (stagingStore) {
         await stagingStore.deleteTaskDescriptionConflict(taskId).catch(() => undefined);
       }
@@ -175,9 +162,7 @@ export function TaskDescriptionConflictModal({
         serverEtag,
       });
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Could not overwrite description.',
-      );
+      setErrorMsg(err instanceof Error ? err.message : 'Could not overwrite description.');
     } finally {
       setBusyAction(null);
     }

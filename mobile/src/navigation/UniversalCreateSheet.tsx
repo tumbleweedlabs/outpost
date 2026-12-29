@@ -68,7 +68,10 @@ export interface UniversalCreateRoutes {
  * `Scratchpad` opens in tablet `Workbench` (or Notes on phones), and everything else
  * switches to its App and asks it to start creating.
  */
-export function runUniversalCreateAction(id: UniversalCreateActionId, routes: UniversalCreateRoutes): void {
+export function runUniversalCreateAction(
+  id: UniversalCreateActionId,
+  routes: UniversalCreateRoutes,
+): void {
   switch (id) {
     case 'email':
       openComposer({ mode: 'new', source: 'other' });
@@ -118,7 +121,11 @@ export function UniversalCreateSheet(props: UniversalCreateSheetProps) {
     return null;
   }
   // Templates come from synced preferences, which need React Query.
-  return queryClient ? <SheetWithPreferences {...props} /> : <SheetBody {...props} templatesConfigured={false} />;
+  return queryClient ? (
+    <SheetWithPreferences {...props} />
+  ) : (
+    <SheetBody {...props} templatesConfigured={false} />
+  );
 }
 
 function SheetWithPreferences(props: UniversalCreateSheetProps) {
@@ -191,7 +198,9 @@ function SheetBody({
                 ]}
               >
                 <Icon size={18} color={colors.textSecondary} strokeWidth={1.85} />
-                <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>{action.label}</Text>
+                <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
+                  {action.label}
+                </Text>
               </Pressable>
             );
           })}

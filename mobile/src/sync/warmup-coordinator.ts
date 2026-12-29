@@ -197,8 +197,14 @@ export function createMobileWarmupCoordinator(
   const readPowerState = options.readPowerState ?? readDevicePowerState;
   const inactiveConcurrency = Math.max(1, options.inactiveConcurrency ?? 2);
   const disabledPillars = options.disabledPillars ?? new Set<WarmupPillar>();
-  const retryInitialDelayMs = Math.max(0, options.retryInitialDelayMs ?? DEFAULT_WARMUP_RETRY_INITIAL_MS);
-  const retryMaxDelayMs = Math.max(retryInitialDelayMs, options.retryMaxDelayMs ?? DEFAULT_WARMUP_RETRY_MAX_MS);
+  const retryInitialDelayMs = Math.max(
+    0,
+    options.retryInitialDelayMs ?? DEFAULT_WARMUP_RETRY_INITIAL_MS,
+  );
+  const retryMaxDelayMs = Math.max(
+    retryInitialDelayMs,
+    options.retryMaxDelayMs ?? DEFAULT_WARMUP_RETRY_MAX_MS,
+  );
   const now = options.now ?? Date.now;
 
   const statuses = new Map<WarmupPillar, PillarStatus>();
@@ -396,8 +402,20 @@ export function createMobileWarmupCoordinator(
         const activePillar = getActivePillar();
 
         // Priority 0: always warm the active App first regardless of battery/Low Power Mode.
-        if (activePillar && canRunPillar(activePillar) && statuses.get(activePillar) !== 'hydrated') {
-          await runSinglePillar(activePillar, reason, true, powerState, runEpoch, signal, passState);
+        if (
+          activePillar &&
+          canRunPillar(activePillar) &&
+          statuses.get(activePillar) !== 'hydrated'
+        ) {
+          await runSinglePillar(
+            activePillar,
+            reason,
+            true,
+            powerState,
+            runEpoch,
+            signal,
+            passState,
+          );
         }
 
         if (disposed || signal.aborted || runEpoch !== epoch || passState.diskFull || !isOnline()) {

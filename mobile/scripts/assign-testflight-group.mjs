@@ -38,10 +38,7 @@ const WAITING_INTERNAL_BETA_STATES = new Set([
   'MISSING_EXPORT_COMPLIANCE',
   'IN_EXPORT_COMPLIANCE_REVIEW',
 ]);
-const READY_INTERNAL_BETA_STATES = new Set([
-  'READY_FOR_BETA_TESTING',
-  'IN_BETA_TESTING',
-]);
+const READY_INTERNAL_BETA_STATES = new Set(['READY_FOR_BETA_TESTING', 'IN_BETA_TESTING']);
 
 function requireNonEmptyString(value, name) {
   if (typeof value !== 'string' || value.trim().length === 0) {
@@ -65,7 +62,9 @@ function validateApiBaseUrl(rawUrl) {
       parsed.hostname === '::1' ||
       parsed.hostname === '[::1]');
   if (parsed.protocol !== 'https:' && !isLocalHttp) {
-    throw new Error(`apiBaseUrl must use HTTPS (or local loopback HTTP for tests), got "${rawUrl}".`);
+    throw new Error(
+      `apiBaseUrl must use HTTPS (or local loopback HTTP for tests), got "${rawUrl}".`,
+    );
   }
   if (parsed.username || parsed.password) {
     throw new Error(`apiBaseUrl must not embed credentials, got "${rawUrl}".`);
@@ -154,41 +153,37 @@ function defaultNodeFetch(url, { method = 'GET', headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
     const transport = parsed.protocol === 'https:' ? https : http;
-    const req = transport.request(
-      parsed,
-      { method, headers },
-      (res) => {
-        const chunks = [];
-        res.on('data', (chunk) => {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-        });
-        res.on('end', () => {
-          const textBody = Buffer.concat(chunks).toString('utf8');
-          const status = res.statusCode ?? 0;
-          const headerMap = new Map();
-          for (const [k, v] of Object.entries(res.headers)) {
-            if (Array.isArray(v)) {
-              headerMap.set(k.toLowerCase(), v.join(', '));
-            } else if (v !== undefined) {
-              headerMap.set(k.toLowerCase(), String(v));
-            }
+    const req = transport.request(parsed, { method, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      });
+      res.on('end', () => {
+        const textBody = Buffer.concat(chunks).toString('utf8');
+        const status = res.statusCode ?? 0;
+        const headerMap = new Map();
+        for (const [k, v] of Object.entries(res.headers)) {
+          if (Array.isArray(v)) {
+            headerMap.set(k.toLowerCase(), v.join(', '));
+          } else if (v !== undefined) {
+            headerMap.set(k.toLowerCase(), String(v));
           }
-          resolve({
-            ok: status >= 200 && status < 300,
-            status,
-            headers: {
-              get(name) {
-                return headerMap.get(String(name).toLowerCase()) ?? null;
-              },
+        }
+        resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          headers: {
+            get(name) {
+              return headerMap.get(String(name).toLowerCase()) ?? null;
             },
-            async text() {
-              return textBody;
-            },
-          });
+          },
+          async text() {
+            return textBody;
+          },
         });
-        res.on('error', reject);
-      },
-    );
+      });
+      res.on('error', reject);
+    });
     req.setTimeout(DEFAULT_REQUEST_TIMEOUT_MS, () => {
       req.destroy(new Error(`Request timed out after ${DEFAULT_REQUEST_TIMEOUT_MS}ms`));
     });
@@ -352,7 +347,9 @@ function createAscClient({
       const nextLink = typeof parsed?.links?.next === 'string' ? parsed.links.next.trim() : '';
       nextUrl = nextLink || null;
       if (nextUrl && page === MAX_PAGINATION_PAGES) {
-        throw new Error(`${stepName} exceeded pagination safety limit (${MAX_PAGINATION_PAGES} pages).`);
+        throw new Error(
+          `${stepName} exceeded pagination safety limit (${MAX_PAGINATION_PAGES} pages).`,
+        );
       }
     }
 
@@ -402,7 +399,7 @@ function findExactMatchingBuilds({ builds, included, marketingVersion, buildNumb
     const bbdRef = build.relationships?.buildBetaDetail?.data;
     const buildBetaDetail =
       bbdRef && typeof bbdRef.id === 'string'
-        ? includedMap.get(`${bbdRef.type || 'buildBetaDetails'}:${bbdRef.id}`) ?? null
+        ? (includedMap.get(`${bbdRef.type || 'buildBetaDetails'}:${bbdRef.id}`) ?? null)
         : null;
 
     matches.push({ build, preReleaseVersion: prv, buildBetaDetail });
@@ -590,10 +587,12 @@ export async function assignBuildToTestFlightGroup({
 
       if (processingState === 'VALID') {
         const missingExportCompliance =
-          internalBuildState === 'MISSING_EXPORT_COMPLIANCE' ||
-          usesNonExemptEncryption === null;
+          internalBuildState === 'MISSING_EXPORT_COMPLIANCE' || usesNonExemptEncryption === null;
 
-        if (internalBuildState === 'MISSING_EXPORT_COMPLIANCE' && usesNonExemptEncryption === true) {
+        if (
+          internalBuildState === 'MISSING_EXPORT_COMPLIANCE' &&
+          usesNonExemptEncryption === true
+        ) {
           throw new Error(
             `App Store Connect build ${build.id} (${resolvedMarketingVersion} (${resolvedBuildNumber})) ` +
               `is blocked in MISSING_EXPORT_COMPLIANCE with usesNonExemptEncryption=true; ` +

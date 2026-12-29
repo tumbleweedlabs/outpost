@@ -1,13 +1,7 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import { Check, ChevronDown, CircleAlert, Plus } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { safeSwatchColor } from '../calendar-primitives/WritableCalendarPicker';
 import {
@@ -161,7 +155,7 @@ export function WritableAddressBookPickerSheet({
   const matchedBook = useMemo(
     () =>
       !createNewSelected && selectedId
-        ? eligible.find((book) => book.id === selectedId) ?? null
+        ? (eligible.find((book) => book.id === selectedId) ?? null)
         : null,
     [createNewSelected, eligible, selectedId],
   );
@@ -175,12 +169,7 @@ export function WritableAddressBookPickerSheet({
       testID={`${testID}-modal`}
       sheetTestID={`${testID}-sheet`}
     >
-      <View
-        style={[
-          styles.sheetHeader,
-          { borderBottomColor: colors.borderHairline },
-        ]}
-      >
+      <View style={[styles.sheetHeader, { borderBottomColor: colors.borderHairline }]}>
         <Text
           accessibilityRole="header"
           style={[typography.heading, { color: colors.textPrimary }]}
@@ -285,10 +274,7 @@ export function WritableAddressBookPickerSheet({
             >
               <View
                 testID={`${testID}-option-swatch-${book.id}`}
-                style={[
-                  styles.swatch,
-                  { backgroundColor: safeSwatchColor(book.color) },
-                ]}
+                style={[styles.swatch, { backgroundColor: safeSwatchColor(book.color) }]}
               />
               <Text
                 numberOfLines={1}
@@ -301,13 +287,9 @@ export function WritableAddressBookPickerSheet({
                 {book.name}
               </Text>
               {showSyncedBadge && isSyncedAddressBook(book) ? (
-                <Text style={[typography.micro, { color: colors.textMuted }]}>
-                  Synced
-                </Text>
+                <Text style={[typography.micro, { color: colors.textMuted }]}>Synced</Text>
               ) : null}
-              {isSelected ? (
-                <Check size={16} color={colors.accentText} strokeWidth={2.2} />
-              ) : null}
+              {isSelected ? <Check size={16} color={colors.accentText} strokeWidth={2.2} /> : null}
             </Pressable>
           );
         }}
@@ -419,29 +401,15 @@ export function WritableAddressBookPicker({
   );
 
   useEffect(() => {
-    if (
-      !resolvedAutoSelectDefault ||
-      createNewSelected ||
-      loadState !== 'ready' ||
-      !selectedBook
-    ) {
+    if (!resolvedAutoSelectDefault || createNewSelected || loadState !== 'ready' || !selectedBook) {
       return;
     }
-    const currentValueValid = Boolean(
-      value && eligibleBooks.some((book) => book.id === value),
-    );
+    const currentValueValid = Boolean(value && eligibleBooks.some((book) => book.id === value));
     if (!currentValueValid && lastNotifiedDefaultRef.current !== selectedBook.id) {
       lastNotifiedDefaultRef.current = selectedBook.id;
       onChangeRef.current(selectedBook.id, selectedBook);
     }
-  }, [
-    resolvedAutoSelectDefault,
-    createNewSelected,
-    loadState,
-    selectedBook,
-    value,
-    eligibleBooks,
-  ]);
+  }, [resolvedAutoSelectDefault, createNewSelected, loadState, selectedBook, value, eligibleBooks]);
 
   const handleSelect = useCallback(
     (book: AddressBook) => {
@@ -461,13 +429,14 @@ export function WritableAddressBookPicker({
     setReloadToken((n) => n + 1);
   }, []);
 
-  const triggerText = createNewSelected && resolvedCreateNewOption
-    ? resolvedCreateNewOption.label
-    : selectedBook
-      ? selectedBook.name
-      : resolvedCreateNewOption
-        ? resolvedCreateNewOption.label
-        : 'Select Address Book';
+  const triggerText =
+    createNewSelected && resolvedCreateNewOption
+      ? resolvedCreateNewOption.label
+      : selectedBook
+        ? selectedBook.name
+        : resolvedCreateNewOption
+          ? resolvedCreateNewOption.label
+          : 'Select Address Book';
 
   return (
     <View testID={testID} style={styles.container}>
@@ -490,9 +459,7 @@ export function WritableAddressBookPicker({
           ]}
         >
           <ActivityIndicator size="small" color={colors.accent} />
-          <Text style={[typography.body, { color: colors.textMuted }]}>
-            Loading Address Books…
-          </Text>
+          <Text style={[typography.body, { color: colors.textMuted }]}>Loading Address Books…</Text>
         </View>
       ) : loadState === 'error' ? (
         <View
@@ -518,9 +485,7 @@ export function WritableAddressBookPicker({
             onPress={handleRetry}
             style={styles.retryButton}
           >
-            <Text style={[typography.bodySemibold, { color: colors.accentText }]}>
-              Try again
-            </Text>
+            <Text style={[typography.bodySemibold, { color: colors.accentText }]}>Try again</Text>
           </Pressable>
         </View>
       ) : eligibleBooks.length === 0 && !resolvedCreateNewOption ? (
@@ -563,10 +528,7 @@ export function WritableAddressBookPicker({
             {selectedBook ? (
               <View
                 testID={`${testID}-swatch`}
-                style={[
-                  styles.swatch,
-                  { backgroundColor: safeSwatchColor(selectedBook.color) },
-                ]}
+                style={[styles.swatch, { backgroundColor: safeSwatchColor(selectedBook.color) }]}
               />
             ) : createNewSelected && resolvedCreateNewOption ? (
               <Plus size={14} color={colors.accentText} strokeWidth={2} />

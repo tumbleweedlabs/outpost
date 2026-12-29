@@ -29,10 +29,7 @@ import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 import { DriveFolderPickerSheet } from '../drive/DriveSheets';
 import type { DriveItem } from '../drive/drive-logic';
 import { invalidateDriveQueries } from '../drive/drive-queries';
-import {
-  saveAllMailAttachmentsToDrive,
-  saveMailPartToDrive,
-} from './mail-drive-api';
+import { saveAllMailAttachmentsToDrive, saveMailPartToDrive } from './mail-drive-api';
 import type { MailAttachmentMeta } from './mail-queries';
 
 export const MAIL_SAVE_TO_DRIVE_MEMORY_KEY = 'mail-save-to-drive';
@@ -166,10 +163,7 @@ export function AttachmentBar({
   // and reopening after a lost response reuses the key instead of saving a duplicate copy.
   const saveKeysRef = useRef<Map<string, string>>(new Map());
 
-  const visibleAttachments = useMemo(
-    () => attachments.filter((att) => !att.inline),
-    [attachments],
-  );
+  const visibleAttachments = useMemo(() => attachments.filter((att) => !att.inline), [attachments]);
 
   const downloadToCache = useCallback(
     async (attachment: MailAttachmentMeta, inline: boolean): Promise<File> => {
@@ -424,8 +418,7 @@ export function AttachmentBar({
               {
                 borderColor: colors.borderHairline,
                 borderRadius: radii.sm,
-                backgroundColor:
-                  pressed && !actionsDisabled ? colors.bgHover : colors.bgSubtle,
+                backgroundColor: pressed && !actionsDisabled ? colors.bgHover : colors.bgSubtle,
                 opacity: actionsDisabled ? 0.45 : 1,
               },
             ]}
@@ -485,8 +478,7 @@ export function AttachmentBar({
                     {
                       borderColor: colors.borderHairline,
                       borderRadius: radii.sm,
-                      backgroundColor:
-                        pressed && !disabled ? colors.bgHover : colors.bgElevated,
+                      backgroundColor: pressed && !disabled ? colors.bgHover : colors.bgElevated,
                       opacity: disabled ? 0.45 : 1,
                     },
                   ]}
@@ -506,8 +498,7 @@ export function AttachmentBar({
                     {
                       borderColor: colors.borderHairline,
                       borderRadius: radii.sm,
-                      backgroundColor:
-                        pressed && !disabled ? colors.bgHover : colors.bgElevated,
+                      backgroundColor: pressed && !disabled ? colors.bgHover : colors.bgElevated,
                       opacity: disabled ? 0.45 : 1,
                     },
                   ]}
@@ -527,8 +518,7 @@ export function AttachmentBar({
                     {
                       borderColor: colors.borderHairline,
                       borderRadius: radii.sm,
-                      backgroundColor:
-                        pressed && !disabled ? colors.bgHover : colors.bgElevated,
+                      backgroundColor: pressed && !disabled ? colors.bgHover : colors.bgElevated,
                       opacity: disabled ? 0.45 : 1,
                     },
                   ]}

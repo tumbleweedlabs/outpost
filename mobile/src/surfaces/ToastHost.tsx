@@ -1,20 +1,6 @@
 import { CircleAlert, X } from 'lucide-react-native';
-import {
-  useContext,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useSyncExternalStore,
-} from 'react';
-import {
-  AccessibilityInfo,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { AccessibilityInfo, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   ReduceMotion,
   cancelAnimation,
@@ -93,11 +79,7 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
   const cardRadius = isFlatSurface ? radii.sm : radii.lg;
   const buttonRadius = isFlatSurface ? radii.xs : radii.sm;
   const resolvedActions =
-    toast.actions && toast.actions.length > 0
-      ? toast.actions
-      : toast.action
-        ? [toast.action]
-        : [];
+    toast.actions && toast.actions.length > 0 ? toast.actions : toast.action ? [toast.action] : [];
   const isMultiAction = resolvedActions.length > 1;
   const singleAction = resolvedActions.length === 1 ? resolvedActions[0] : undefined;
 
@@ -156,10 +138,7 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
 
   const animatedStyle = useAnimatedStyle(() => ({
     opacity: progress.value,
-    transform: [
-      { translateY: (1 - progress.value) * 14 },
-      { scale: 0.96 + progress.value * 0.04 },
-    ],
+    transform: [{ translateY: (1 - progress.value) * 14 }, { scale: 0.96 + progress.value * 0.04 }],
   }));
 
   const elevationStyle = shadowTokenToStyle(shadows.shadowOverlay);
@@ -176,32 +155,20 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
         >
           <Text
             numberOfLines={1}
-            style={[
-              typography.secondary,
-              styles.titleAffix,
-              { color: colors.textPrimary },
-            ]}
+            style={[typography.secondary, styles.titleAffix, { color: colors.textPrimary }]}
           >
             {titleParts.prefix}
           </Text>
           <Text
             numberOfLines={1}
             ellipsizeMode="tail"
-            style={[
-              typography.secondary,
-              styles.titleTruncate,
-              { color: colors.textPrimary },
-            ]}
+            style={[typography.secondary, styles.titleTruncate, { color: colors.textPrimary }]}
           >
             {titleParts.truncate}
           </Text>
           <Text
             numberOfLines={1}
-            style={[
-              typography.secondary,
-              styles.titleAffix,
-              { color: colors.textPrimary },
-            ]}
+            style={[typography.secondary, styles.titleAffix, { color: colors.textPrimary }]}
           >
             {titleParts.suffix}
           </Text>
@@ -210,11 +177,7 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
         <Text
           testID="toast-message"
           numberOfLines={3}
-          style={[
-            typography.secondary,
-            styles.messageText,
-            { color: colors.textPrimary },
-          ]}
+          style={[typography.secondary, styles.messageText, { color: colors.textPrimary }]}
         >
           {toast.message}
         </Text>
@@ -224,11 +187,7 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
         <Text
           testID="toast-detail"
           numberOfLines={2}
-          style={[
-            typography.caption,
-            styles.detailText,
-            { color: colors.textSecondary },
-          ]}
+          style={[typography.caption, styles.detailText, { color: colors.textSecondary }]}
         >
           {toast.detail}
         </Text>
@@ -238,12 +197,7 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
 
   const errorIcon =
     toast.tone === 'error' ? (
-      <CircleAlert
-        testID="toast-error-icon"
-        size={17}
-        color={colors.statusErr}
-        strokeWidth={2}
-      />
+      <CircleAlert testID="toast-error-icon" size={17} color={colors.statusErr} strokeWidth={2} />
     ) : null;
 
   const dismissButton = (
@@ -295,15 +249,10 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
             {textBlock}
             {dismissButton}
           </View>
-          <View
-            testID="toast-actions"
-            style={[styles.actionsRow, { gap: spacing.sm }]}
-          >
+          <View testID="toast-actions" style={[styles.actionsRow, { gap: spacing.sm }]}>
             {resolvedActions.map((act, index) => {
               const isSecondary = act.tone === 'secondary';
-              const actionTestId = act.id
-                ? `toast-action-${act.id}`
-                : `toast-action-${index}`;
+              const actionTestId = act.id ? `toast-action-${act.id}` : `toast-action-${index}`;
               return (
                 <Pressable
                   key={`${actionTestId}-${index}`}
@@ -367,11 +316,7 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
             >
               <Text
                 numberOfLines={1}
-                style={[
-                  typography.secondary,
-                  styles.actionLabel,
-                  { color: colors.accentText },
-                ]}
+                style={[typography.secondary, styles.actionLabel, { color: colors.accentText }]}
               >
                 {singleAction.label}
               </Text>
@@ -410,10 +355,7 @@ export function ToastHost({
     getToastStoreSnapshot,
   );
 
-  useLayoutEffect(
-    () => registerToastHost(hostId, { modalOverlay }),
-    [hostId, modalOverlay],
-  );
+  useLayoutEffect(() => registerToastHost(hostId, { modalOverlay }), [hostId, modalOverlay]);
 
   if (toasts.length === 0 || activeHostId !== hostId) {
     return null;
@@ -447,11 +389,7 @@ export function ToastHost({
       ]}
     >
       {toasts.map((toast) => (
-        <ToastCard
-          key={toast.id}
-          toast={toast}
-          reduceMotionMode={reduceMotionMode}
-        />
+        <ToastCard key={toast.id} toast={toast} reduceMotionMode={reduceMotionMode} />
       ))}
     </View>
   );

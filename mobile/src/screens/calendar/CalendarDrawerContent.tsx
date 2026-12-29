@@ -13,14 +13,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
-import {
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { CalendarResource } from '@/calendar-primitives';
 import { useTheme } from '@/theme';
@@ -76,7 +69,9 @@ export interface CalendarDrawerContentProps {
     calendar: CalendarResource,
     patch: { readonly name?: string; readonly color?: string },
   ) => boolean | void | Promise<boolean | void>;
-  readonly onDeleteCalendar?: (calendar: CalendarResource) => boolean | void | Promise<boolean | void>;
+  readonly onDeleteCalendar?: (
+    calendar: CalendarResource,
+  ) => boolean | void | Promise<boolean | void>;
   readonly onOpenSyncSettings?: (connectionId?: string) => void;
   readonly onOpenTrash: () => void;
   readonly testID?: string;
@@ -130,71 +125,77 @@ export function CalendarDrawerContent({
     return map;
   }, [syncConnections]);
 
-  const { localCalendars, accountSections, fallbackSyncedCalendars, subscriptionCalendars, subscriptionsAttention } =
-    useMemo(() => {
-      const local: CalendarResource[] = [];
-      const syncedByConn = new Map<string, CalendarResource[]>();
-      const fallbackSynced: CalendarResource[] = [];
-      const subscriptions: CalendarResource[] = [];
+  const {
+    localCalendars,
+    accountSections,
+    fallbackSyncedCalendars,
+    subscriptionCalendars,
+    subscriptionsAttention,
+  } = useMemo(() => {
+    const local: CalendarResource[] = [];
+    const syncedByConn = new Map<string, CalendarResource[]>();
+    const fallbackSynced: CalendarResource[] = [];
+    const subscriptions: CalendarResource[] = [];
 
-      for (const cal of calendars) {
-        if (!cal.sync_connection_id) {
-          if (cal.read_only) {
-            subscriptions.push(cal);
-          } else {
-            local.push(cal);
-          }
-          continue;
-        }
-        const conn = connectionsById.get(cal.sync_connection_id);
-        if (conn && conn.kind === 'ical_feed') {
+    for (const cal of calendars) {
+      if (!cal.sync_connection_id) {
+        if (cal.read_only) {
           subscriptions.push(cal);
-        } else if (conn && ACCOUNT_KINDS.has(conn.kind)) {
-          const list = syncedByConn.get(conn.id) ?? [];
-          list.push(cal);
-          syncedByConn.set(conn.id, list);
         } else {
-          fallbackSynced.push(cal);
+          local.push(cal);
         }
+        continue;
       }
+      const conn = connectionsById.get(cal.sync_connection_id);
+      if (conn && conn.kind === 'ical_feed') {
+        subscriptions.push(cal);
+      } else if (conn && ACCOUNT_KINDS.has(conn.kind)) {
+        const list = syncedByConn.get(conn.id) ?? [];
+        list.push(cal);
+        syncedByConn.set(conn.id, list);
+      } else {
+        fallbackSynced.push(cal);
+      }
+    }
 
-      const accounts = syncConnections
-        .filter((conn) => ACCOUNT_KINDS.has(conn.kind))
-        .map((conn) => ({
-          connection: conn,
-          calendars: syncedByConn.get(conn.id) ?? [],
-          needsAttention: syncConnectionNeedsAttention(conn),
-          attentionReason: syncAttentionReason(conn),
-        }))
-        .filter((entry) => entry.calendars.length > 0 || entry.needsAttention);
+    const accounts = syncConnections
+      .filter((conn) => ACCOUNT_KINDS.has(conn.kind))
+      .map((conn) => ({
+        connection: conn,
+        calendars: syncedByConn.get(conn.id) ?? [],
+        needsAttention: syncConnectionNeedsAttention(conn),
+        attentionReason: syncAttentionReason(conn),
+      }))
+      .filter((entry) => entry.calendars.length > 0 || entry.needsAttention);
 
-      const subConnIds = new Set(
-        subscriptions.map((c) => c.sync_connection_id).filter((id): id is string => Boolean(id)),
-      );
-      const failingSubConns = syncConnections.filter(
-        (conn) =>
-          (conn.kind === 'ical_feed' && (subConnIds.has(conn.id) || syncConnectionNeedsAttention(conn))) &&
-          syncConnectionNeedsAttention(conn),
-      );
-      const subAttention =
-        failingSubConns.length === 0
-          ? null
-          : {
-              connectionId: failingSubConns.length === 1 ? failingSubConns[0]!.id : undefined,
-              reason:
-                failingSubConns.length === 1
-                  ? syncAttentionReason(failingSubConns[0]!)
-                  : `${failingSubConns.length} subscriptions need attention`,
-            };
+    const subConnIds = new Set(
+      subscriptions.map((c) => c.sync_connection_id).filter((id): id is string => Boolean(id)),
+    );
+    const failingSubConns = syncConnections.filter(
+      (conn) =>
+        conn.kind === 'ical_feed' &&
+        (subConnIds.has(conn.id) || syncConnectionNeedsAttention(conn)) &&
+        syncConnectionNeedsAttention(conn),
+    );
+    const subAttention =
+      failingSubConns.length === 0
+        ? null
+        : {
+            connectionId: failingSubConns.length === 1 ? failingSubConns[0]!.id : undefined,
+            reason:
+              failingSubConns.length === 1
+                ? syncAttentionReason(failingSubConns[0]!)
+                : `${failingSubConns.length} subscriptions need attention`,
+          };
 
-      return {
-        localCalendars: local,
-        accountSections: accounts,
-        fallbackSyncedCalendars: fallbackSynced,
-        subscriptionCalendars: subscriptions,
-        subscriptionsAttention: subAttention,
-      };
-    }, [calendars, connectionsById, syncConnections]);
+    return {
+      localCalendars: local,
+      accountSections: accounts,
+      fallbackSyncedCalendars: fallbackSynced,
+      subscriptionCalendars: subscriptions,
+      subscriptionsAttention: subAttention,
+    };
+  }, [calendars, connectionsById, syncConnections]);
 
   const mutationsDisabled = busy || isOffline;
 
@@ -256,7 +257,11 @@ export function CalendarDrawerContent({
   };
 
   const renderColorSwatches = (selectedColor: string, onSelect: (color: string) => void) => (
-    <View style={styles.swatchesGrid} accessibilityRole="radiogroup" accessibilityLabel="Calendar color">
+    <View
+      style={styles.swatchesGrid}
+      accessibilityRole="radiogroup"
+      accessibilityLabel="Calendar color"
+    >
       {CALENDAR_COLOR_PALETTE.map((swatch) => {
         const selected = swatch.color.toLowerCase() === selectedColor.toLowerCase();
         return (
@@ -386,8 +391,7 @@ export function CalendarDrawerContent({
             styles.formBtn,
             {
               borderRadius: radii.sm,
-              borderColor:
-                activeForm.mode === 'confirm-delete' ? colors.statusErr : colors.accent,
+              borderColor: activeForm.mode === 'confirm-delete' ? colors.statusErr : colors.accent,
               backgroundColor:
                 activeForm.mode === 'confirm-delete' ? colors.statusErr : colors.accent,
               opacity: pressed ? 0.85 : mutationsDisabled ? 0.5 : 1,
@@ -650,48 +654,50 @@ export function CalendarDrawerContent({
       </View>
 
       {/* Synced account sections (with warning icon ONLY when sync needs attention) */}
-      {accountSections.map(({ connection, calendars: accountCalendars, needsAttention, attentionReason }) => (
-        <View
-          key={connection.id}
-          style={styles.section}
-          testID={`calendar-drawer-section-account-${connection.id}`}
-        >
-          <View style={styles.sectionHeader}>
-            <Text
-              numberOfLines={1}
-              style={[typography.caption, styles.sectionTitle, { color: colors.textMuted }]}
-            >
-              {connection.name}
-            </Text>
-            {needsAttention ? (
-              onOpenSyncSettings ? (
-                <Pressable
-                  testID={`calendar-drawer-sync-warning-${connection.id}`}
-                  onPress={() => onOpenSyncSettings(connection.id)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Sync needs attention for ${connection.name}: ${attentionReason}. Open web Settings.`}
-                  style={({ pressed }) => [
-                    styles.iconActionBtn,
-                    { borderRadius: radii.sm },
-                    pressed && { backgroundColor: colors.bgHover },
-                  ]}
-                >
-                  <AlertTriangle size={15} color={colors.statusWarn} strokeWidth={2} />
-                </Pressable>
-              ) : (
-                <View
-                  testID={`calendar-drawer-sync-warning-${connection.id}`}
-                  accessibilityLabel={`Sync needs attention for ${connection.name}: ${attentionReason}`}
-                  style={styles.iconActionBtn}
-                >
-                  <AlertTriangle size={15} color={colors.statusWarn} strokeWidth={2} />
-                </View>
-              )
-            ) : null}
+      {accountSections.map(
+        ({ connection, calendars: accountCalendars, needsAttention, attentionReason }) => (
+          <View
+            key={connection.id}
+            style={styles.section}
+            testID={`calendar-drawer-section-account-${connection.id}`}
+          >
+            <View style={styles.sectionHeader}>
+              <Text
+                numberOfLines={1}
+                style={[typography.caption, styles.sectionTitle, { color: colors.textMuted }]}
+              >
+                {connection.name}
+              </Text>
+              {needsAttention ? (
+                onOpenSyncSettings ? (
+                  <Pressable
+                    testID={`calendar-drawer-sync-warning-${connection.id}`}
+                    onPress={() => onOpenSyncSettings(connection.id)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Sync needs attention for ${connection.name}: ${attentionReason}. Open web Settings.`}
+                    style={({ pressed }) => [
+                      styles.iconActionBtn,
+                      { borderRadius: radii.sm },
+                      pressed && { backgroundColor: colors.bgHover },
+                    ]}
+                  >
+                    <AlertTriangle size={15} color={colors.statusWarn} strokeWidth={2} />
+                  </Pressable>
+                ) : (
+                  <View
+                    testID={`calendar-drawer-sync-warning-${connection.id}`}
+                    accessibilityLabel={`Sync needs attention for ${connection.name}: ${attentionReason}`}
+                    style={styles.iconActionBtn}
+                  >
+                    <AlertTriangle size={15} color={colors.statusWarn} strokeWidth={2} />
+                  </View>
+                )
+              ) : null}
+            </View>
+            {accountCalendars.map((cal) => renderCalendarRow(cal, false))}
           </View>
-          {accountCalendars.map((cal) => renderCalendarRow(cal, false))}
-        </View>
-      ))}
+        ),
+      )}
 
       {/* Fallback Synced accounts section when syncConnections aren't loaded yet */}
       {fallbackSyncedCalendars.length > 0 ? (
@@ -865,11 +871,7 @@ export function CalendarDrawerContent({
             styles.trashRow,
             {
               borderRadius: radii.sm,
-              backgroundColor: inTrash
-                ? colors.bgSubtle
-                : pressed
-                  ? colors.bgHover
-                  : 'transparent',
+              backgroundColor: inTrash ? colors.bgSubtle : pressed ? colors.bgHover : 'transparent',
             },
           ]}
         >

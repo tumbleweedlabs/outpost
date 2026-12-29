@@ -17,10 +17,7 @@ import React, {
 } from 'react';
 import { Appearance, AppState, Platform, type AppStateStatus } from 'react-native';
 
-import {
-  syncAppIconForTheme,
-  useIsAppIconSyncDeferred,
-} from '../../modules/outpost-app-icon/src';
+import { syncAppIconForTheme, useIsAppIconSyncDeferred } from '../../modules/outpost-app-icon/src';
 import type { NativeDocumentsProviderBridge } from '../../modules/outpost-documents-provider/src';
 import type { NativeFileProviderBridge } from '../../modules/outpost-file-provider/src';
 import {
@@ -398,12 +395,21 @@ export function resolveNativeTransferStorageDirs(
   if (parent) {
     if (platform === 'ios') {
       // iOS TransferPaths.swift uses Library/Application Support/{outpost-transfers,outpost-offline}
-      dirs.add(joinStoragePath(parent, 'Library', 'Application Support', SHARED_TRANSFER_STAGING_NAMESPACE));
+      dirs.add(
+        joinStoragePath(
+          parent,
+          'Library',
+          'Application Support',
+          SHARED_TRANSFER_STAGING_NAMESPACE,
+        ),
+      );
       dirs.add(joinStoragePath(parent, 'Library', 'Application Support', 'outpost-offline'));
     } else if (platform === 'android') {
       // Android TransferPaths.kt / OutpostAuthStoreProvider use noBackupFilesDir for transfers,
       // offline files, durable Share hand-off, durable intake, and non-auth shared metadata (never cacheDir).
-      dirs.add(joinStoragePath(parent, ANDROID_NO_BACKUP_DIRNAME, SHARED_TRANSFER_STAGING_NAMESPACE));
+      dirs.add(
+        joinStoragePath(parent, ANDROID_NO_BACKUP_DIRNAME, SHARED_TRANSFER_STAGING_NAMESPACE),
+      );
       dirs.add(joinStoragePath(parent, ANDROID_NO_BACKUP_DIRNAME, 'outpost-offline'));
       dirs.add(joinStoragePath(parent, ANDROID_NO_BACKUP_DIRNAME, HANDOFF_ROOT_NAMESPACE));
       dirs.add(joinStoragePath(parent, ANDROID_NO_BACKUP_DIRNAME, INTAKE_ROOT_NAMESPACE));
@@ -623,10 +629,7 @@ export interface LiveMobileRuntimeConfig {
   /** Enable syncing `useShellBadgeCounts` to native `setBadgeCount` (default `true`). */
   readonly enableBadgeSync?: boolean;
   /** Optional custom App navigation handler for notification taps (defaults to Expo Router). */
-  readonly navigateToApp?: (
-    appId: AppId,
-    options?: NavigateToAppOptions,
-  ) => void | Promise<void>;
+  readonly navigateToApp?: (appId: AppId, options?: NavigateToAppOptions) => void | Promise<void>;
   /** Optional custom toast handler when a tapped notification target is unavailable. */
   readonly onNotificationTapToast?: (toast: NotificationTapToast) => void;
   /** Optional injectable OS Linking source for external deep-link / mailto: intents (#1238). */
@@ -1271,10 +1274,12 @@ export function RootProviders({
   );
   const [liveAuthState, setLiveAuthState] = useState<AuthSessionState>({ status: 'loading' });
   const [liveStorage, setLiveStorage] = useState<MobileStorage | null>(null);
-  const [liveAutomaticFileCache, setLiveAutomaticFileCache] =
-    useState<AutomaticFileCache | null>(null);
-  const [liveMailStagingStore, setLiveMailStagingStore] =
-    useState<DurableMailStagingStore | null>(null);
+  const [liveAutomaticFileCache, setLiveAutomaticFileCache] = useState<AutomaticFileCache | null>(
+    null,
+  );
+  const [liveMailStagingStore, setLiveMailStagingStore] = useState<DurableMailStagingStore | null>(
+    null,
+  );
   const [liveWave2StagingStore, setLiveWave2StagingStore] =
     useState<DurableWave2StagingStore | null>(null);
   const [liveNotesStagingStore, setLiveNotesStagingStore] =
@@ -1368,7 +1373,9 @@ export function RootProviders({
   const liveIntakeStoreRef = useRef<DurableIntakeStore | null>(null);
   const liveDriveFolderSnapshotPublisherRef = useRef<DriveFolderSnapshotPublisher | null>(null);
   const liveShareHandoffIngestorRef = useRef<ShareHandoffIngestor | null>(null);
-  const liveUploadJobsStoreRef = useRef<ReturnType<typeof createDurableUploadJobsStore> | null>(null);
+  const liveUploadJobsStoreRef = useRef<ReturnType<typeof createDurableUploadJobsStore> | null>(
+    null,
+  );
   const liveFilesProviderRef = useRef<FilesProviderController | null>(null);
   const liveAppLockRef = useRef<AppLockController | null>(null);
   const liveDogfoodOtaRef = useRef<DogfoodOtaController | null>(null);
@@ -1389,7 +1396,8 @@ export function RootProviders({
     if (!liveDriveTransferManager) return undefined;
     return registerBackgroundAvailableOffline(liveDriveTransferManager, {
       getShowHidden: () =>
-        queryClient.getQueryData<DrivePreferences | null>(DRIVE_PREFERENCES_QUERY_KEY)?.show_hidden_files ?? false,
+        queryClient.getQueryData<DrivePreferences | null>(DRIVE_PREFERENCES_QUERY_KEY)
+          ?.show_hidden_files ?? false,
     });
   }, [liveDriveTransferManager, queryClient]);
   const liveDriveLimitsRef = useRef<DriveUploadLimits | null>(null);
@@ -1398,8 +1406,7 @@ export function RootProviders({
   const liveWave2StagingStoreRef = useRef<DurableWave2StagingStore | null>(null);
   const liveNotesStagingStoreRef = useRef<DurableNotesStagingStore | null>(null);
   const liveDriveStagingStoreRef = useRef<DurableDriveStagingStore | null>(null);
-  const liveFilesProviderConflictIngestorRef =
-    useRef<FilesProviderConflictIngestor | null>(null);
+  const liveFilesProviderConflictIngestorRef = useRef<FilesProviderConflictIngestor | null>(null);
   const livePersistenceRef = useRef<QueryCachePersistenceHandle | null>(null);
   const liveSyncEngineRef = useRef<MobileSyncEngine | null>(null);
   const liveQueueEngineRef = useRef<PendingChangesEngine | null>(null);
@@ -1749,7 +1756,8 @@ export function RootProviders({
         setLiveIntakeStore(intakeStore);
 
         const driveFolderSnapshotPublisher = createDriveFolderSnapshotPublisher({
-          readSnapshot: async () => (await liveAuthStoreRef.current?.getSharedDriveFolders?.()) ?? null,
+          readSnapshot: async () =>
+            (await liveAuthStoreRef.current?.getSharedDriveFolders?.()) ?? null,
           writeSnapshot: async (snapshot) => {
             await liveAuthStoreRef.current?.setSharedDriveFolders?.(snapshot);
           },
@@ -2070,8 +2078,7 @@ export function RootProviders({
                 isAdmin: cachedMeta.isAdmin,
               });
               const photoDataUri =
-                cachedPhoto &&
-                (!cachedMeta.photoEtag || cachedPhoto.etag === cachedMeta.photoEtag)
+                cachedPhoto && (!cachedMeta.photoEtag || cachedPhoto.etag === cachedMeta.photoEtag)
                   ? cachedPhoto.dataUri
                   : null;
               setLiveUserProfile({
@@ -2106,7 +2113,9 @@ export function RootProviders({
             const rawTimeoutMs =
               liveRuntimeConfigRef.current?.coldLaunchHydrationTimeoutMs ??
               COLD_LAUNCH_HYDRATION_TIMEOUT_MS;
-            const timeoutMs = Number.isFinite(rawTimeoutMs) ? Math.max(0, rawTimeoutMs) : COLD_LAUNCH_HYDRATION_TIMEOUT_MS;
+            const timeoutMs = Number.isFinite(rawTimeoutMs)
+              ? Math.max(0, rawTimeoutMs)
+              : COLD_LAUNCH_HYDRATION_TIMEOUT_MS;
             if (timeoutMs === 0) {
               releaseColdLaunchSplash();
             } else {
@@ -2154,7 +2163,14 @@ export function RootProviders({
       unsubscribeAuth?.();
       unregisterWipe?.();
     };
-  }, [isLiveMode, queryClient, reachabilityTracker, terminalWipe, clearColdLaunchTimer, releaseColdLaunchSplash]);
+  }, [
+    isLiveMode,
+    queryClient,
+    reachabilityTracker,
+    terminalWipe,
+    clearColdLaunchTimer,
+    releaseColdLaunchSplash,
+  ]);
 
   // Wired AuthSessionProvider whose signOut routes through AuthSignOutController
   // so durable wipe-in-progress marker is ALWAYS persisted before credential deletion.
@@ -2220,12 +2236,7 @@ export function RootProviders({
   ]);
 
   const wiredApiFetch = useMemo<typeof fetch | null>(() => {
-    if (
-      !isLiveMode ||
-      !signedInInstanceUrl ||
-      !liveSignOutController ||
-      !reachabilityTracker
-    ) {
+    if (!isLiveMode || !signedInInstanceUrl || !liveSignOutController || !reachabilityTracker) {
       return null;
     }
 
@@ -2327,8 +2338,7 @@ export function RootProviders({
     instanceHealthProbe,
   ]);
 
-  const effectiveApiClient =
-    providedApiClient !== undefined ? providedApiClient : wiredApiClient;
+  const effectiveApiClient = providedApiClient !== undefined ? providedApiClient : wiredApiClient;
 
   useEffect(() => {
     wiredApiClientRef.current = wiredApiClient;
@@ -2461,7 +2471,8 @@ export function RootProviders({
             .items.filter(
               (row) =>
                 row.status === 'waiting_user' &&
-                row.lastErrorCode === DRIVE_QUEUE_ERROR_CODES.CAPABILITY_REQUIRED_MUTATION_PRECONDITIONS,
+                row.lastErrorCode ===
+                  DRIVE_QUEUE_ERROR_CODES.CAPABILITY_REQUIRED_MUTATION_PRECONDITIONS,
             );
           for (const row of heldDriveRows) {
             void engine.retryItem(row.id).catch(() => undefined);
@@ -2488,9 +2499,7 @@ export function RootProviders({
       if (meData) {
         const nextPhotoEtag = meData.photo_etag ?? null;
         const photoCacheStore = liveUserPhotoCacheRef.current;
-        const cachedPhoto = photoCacheStore
-          ? await photoCacheStore.read().catch(() => null)
-          : null;
+        const cachedPhoto = photoCacheStore ? await photoCacheStore.read().catch(() => null) : null;
         if (!isSameSession()) {
           return true;
         }
@@ -2647,11 +2656,7 @@ export function RootProviders({
       }
 
       const updatedState = liveAuthStore.getState();
-      return (
-        updatedState.status !== 'signed_in' ||
-        Boolean(meData) ||
-        Boolean(updatedState.userId)
-      );
+      return updatedState.status !== 'signed_in' || Boolean(meData) || Boolean(updatedState.userId);
     } catch {
       // Offline / transient error — cached offline session metadata stays intact.
       return false;
@@ -2717,8 +2722,7 @@ export function RootProviders({
               isAdmin: cachedMeta.isAdmin,
             });
             const photoDataUri =
-              cachedPhoto &&
-              (!cachedMeta.photoEtag || cachedPhoto.etag === cachedMeta.photoEtag)
+              cachedPhoto && (!cachedMeta.photoEtag || cachedPhoto.etag === cachedMeta.photoEtag)
                 ? cachedPhoto.dataUri
                 : null;
             setLiveUserProfile({
@@ -2806,10 +2810,22 @@ export function RootProviders({
   // Safety net: if boot completed and we are no longer in a known-user signed-in
   // scope while the splash gate is still held, release immediately so launch never hangs.
   useEffect(() => {
-    if (isLiveMode && liveBootCompleted && !liveReady && (!signedInInstanceUrl || !signedInUserId)) {
+    if (
+      isLiveMode &&
+      liveBootCompleted &&
+      !liveReady &&
+      (!signedInInstanceUrl || !signedInUserId)
+    ) {
       releaseColdLaunchSplash();
     }
-  }, [isLiveMode, liveBootCompleted, liveReady, signedInInstanceUrl, signedInUserId, releaseColdLaunchSplash]);
+  }, [
+    isLiveMode,
+    liveBootCompleted,
+    liveReady,
+    signedInInstanceUrl,
+    signedInUserId,
+    releaseColdLaunchSplash,
+  ]);
 
   // Open per-(Instance, User) MobileStorage, hydrate compact first-frame
   // QueryClient snapshots BEFORE releasing the cold-launch splash screen (bounded
@@ -2980,8 +2996,10 @@ export function RootProviders({
           return liveAuthStore.getState();
         },
         getAccessToken: () => liveAuthStore.getAccessToken(),
-        refreshSession: (opts?: { readonly force?: boolean; readonly staleAccessToken?: string | null }) =>
-          liveAuthStore.refreshSession(opts),
+        refreshSession: (opts?: {
+          readonly force?: boolean;
+          readonly staleAccessToken?: string | null;
+        }) => liveAuthStore.refreshSession(opts),
         signOut: async () => {
           await liveSignOutController.signOut();
         },
@@ -3033,11 +3051,17 @@ export function RootProviders({
         }
         // A Note edited elsewhere inside an Available Offline folder refreshes too.
         if (isAvailableOfflineSyncChange(change)) {
-          void liveDriveTransferManagerRef.current?.syncFromDriveChanges([change]).catch(() => undefined);
+          void liveDriveTransferManagerRef.current
+            ?.syncFromDriveChanges([change])
+            .catch(() => undefined);
         }
         // Signal iOS File Provider (.workingSet) / Android DocumentsProvider when enabled (#1246).
         void liveFilesProviderRef.current?.notifyDriveChanges([change]).catch(() => undefined);
-        if (change.pillar.trim().toLowerCase() === 'drive' && wiredApiClientRef.current && !cancelled) {
+        if (
+          change.pillar.trim().toLowerCase() === 'drive' &&
+          wiredApiClientRef.current &&
+          !cancelled
+        ) {
           const authState = liveAuthStore.getState();
           const userId = liveStorageRef.current?.layout.scope.userId ?? signedInUserId;
           if (authState.status === 'signed_in' && userId) {
@@ -3121,8 +3145,7 @@ export function RootProviders({
               if (op !== 'delete' && op !== 'upsert') {
                 return;
               }
-              const { reconcileCalendarBulkCacheForSyncChanges } =
-                loadCalendarBackgroundPrefetch();
+              const { reconcileCalendarBulkCacheForSyncChanges } = loadCalendarBackgroundPrefetch();
               await reconcileCalendarBulkCacheForSyncChanges(storage.cache, [change]);
             },
             refresh: async ({ changes, signal }) => {
@@ -3158,8 +3181,7 @@ export function RootProviders({
               if (change.op.trim().toLowerCase() !== 'delete') {
                 return;
               }
-              const { reconcileContactsBulkCacheForSyncChanges } =
-                loadContactsBackgroundPrefetch();
+              const { reconcileContactsBulkCacheForSyncChanges } = loadContactsBackgroundPrefetch();
               await reconcileContactsBulkCacheForSyncChanges(storage.cache, [change]);
             },
             refresh: async ({ changes, signal }) => {
@@ -3332,9 +3354,7 @@ export function RootProviders({
               probe: (probeSignal) => instanceHealthProbe.probe({ signal: probeSignal }),
             }
           : undefined,
-        onCatchUpTimeoutProbe: instanceHealthProbe
-          ? () => instanceHealthProbe.probe()
-          : undefined,
+        onCatchUpTimeoutProbe: instanceHealthProbe ? () => instanceHealthProbe.probe() : undefined,
         onRebuildCache: () => storage.rebuildCache(),
         onAppTooOld: (details) => {
           liveAuthStore.markAppTooOld(details);
@@ -3415,8 +3435,7 @@ export function RootProviders({
       });
       unregisterContactsRules = registerContactsReplayRules(queueRegistry);
 
-      const notificationsAdapter =
-        cfg?.notificationsAdapter ?? createExpoNotificationsAdapter();
+      const notificationsAdapter = cfg?.notificationsAdapter ?? createExpoNotificationsAdapter();
       waitingReminder = createWaitingMailReminderController({
         adapter: notificationsAdapter,
       });
@@ -3612,9 +3631,7 @@ export function RootProviders({
           getApiClient: () => backgroundApiClientRef.current ?? wiredApiClientRef.current,
           pushBridge: pushBridgeRef.current,
           persistence: createDurablePushManagerPersistence(storage.durable),
-          ...(cfg?.notificationsAdapter
-            ? { permissionsAdapter: cfg.notificationsAdapter }
-            : {}),
+          ...(cfg?.notificationsAdapter ? { permissionsAdapter: cfg.notificationsAdapter } : {}),
           getCapabilities: () =>
             liveCapabilitiesRef.current ??
             queryClient.getQueryData<MeCapabilities>(ME_CAPABILITIES_QUERY_KEY) ??
@@ -3811,9 +3828,7 @@ export function RootProviders({
                 signal,
                 reachability: reachabilityTracker,
                 invalidationRegistry: syncInvalidationRegistry,
-                onTimeoutProbe: instanceHealthProbe
-                  ? () => instanceHealthProbe.probe()
-                  : undefined,
+                onTimeoutProbe: instanceHealthProbe ? () => instanceHealthProbe.probe() : undefined,
                 onRebuildCache: () => storage.rebuildCache(),
                 onAppTooOld: (details) => {
                   liveAuthStore.markAppTooOld(details);
@@ -3936,7 +3951,9 @@ export function RootProviders({
                 return;
               }
               if (result.failedKeys.length > 0) {
-                throw new Error(`Background prefetch could not refresh ${result.failedKeys.length} item(s).`);
+                throw new Error(
+                  `Background prefetch could not refresh ${result.failedKeys.length} item(s).`,
+                );
               }
             },
             pending_flush: async ({ signal }) => {
@@ -3963,8 +3980,7 @@ export function RootProviders({
       });
 
       if (cfg?.enableBackgroundMailTask !== false) {
-        const bgAdapter =
-          cfg?.backgroundTaskAdapter ?? createExpoBackgroundMailTaskAdapter();
+        const bgAdapter = cfg?.backgroundTaskAdapter ?? createExpoBackgroundMailTaskAdapter();
         void registerBackgroundMailSendTask({
           adapter: bgAdapter,
           notificationsAdapter,
@@ -4152,7 +4168,9 @@ export function RootProviders({
       startupStorageAttemptRef.current = attemptCount;
       const recorded = formatStartupStorageError(error, bootStage, attemptCount);
       setLiveStartupStorageError(recorded);
-      setLiveStartupStorageErrors((prev) => [recorded, ...prev].slice(0, MAX_STARTUP_STORAGE_ERRORS));
+      setLiveStartupStorageErrors((prev) =>
+        [recorded, ...prev].slice(0, MAX_STARTUP_STORAGE_ERRORS),
+      );
       setLiveRetryingStartupStorage(false);
       // Fall through immediately to the startup recovery banner instead of
       // waiting for the cold-launch fail-safe timeout (#1313).
@@ -4554,7 +4572,9 @@ export function RootProviders({
         liveStorageRef.current !== null &&
         wiredApiClientRef.current !== null,
       isLocked: () =>
-        Boolean(liveAppLockRef.current?.isLocked() || liveRuntimeConfigRef.current?.isAppLocked?.()),
+        Boolean(
+          liveAppLockRef.current?.isLocked() || liveRuntimeConfigRef.current?.isAppLocked?.(),
+        ),
       getAuthStatus: () => liveAuthStoreRef.current?.getState().status ?? 'loading',
       getSessionContext: () => {
         const st = liveAuthStoreRef.current?.getState();
@@ -4644,7 +4664,9 @@ export function RootProviders({
         liveStorageRef.current !== null &&
         wiredApiClientRef.current !== null,
       isLocked: () =>
-        Boolean(liveAppLockRef.current?.isLocked() || liveRuntimeConfigRef.current?.isAppLocked?.()),
+        Boolean(
+          liveAppLockRef.current?.isLocked() || liveRuntimeConfigRef.current?.isAppLocked?.(),
+        ),
       navigateToApp: (appId, opts) => {
         const customNav = liveRuntimeConfigRef.current?.navigateToApp;
         if (customNav) {
@@ -4683,9 +4705,7 @@ export function RootProviders({
         if (/^\/?share(?:$|[/?#])/i.test(lower)) {
           return true;
         }
-        return OUTPOST_LINK_SCHEMES.some((scheme) =>
-          lower.startsWith(`${scheme}://share`),
-        );
+        return OUTPOST_LINK_SCHEMES.some((scheme) => lower.startsWith(`${scheme}://share`));
       },
       handle: async () => {
         const ingestor = liveShareHandoffIngestorRef.current;
@@ -4814,18 +4834,13 @@ export function RootProviders({
     content = <AuthStoreProvider store={liveAuthStore}>{content}</AuthStoreProvider>;
   }
   if (isLiveMode) {
-    content = (
-      <MobileRuntimeProvider value={mobileRuntimeValue}>{content}</MobileRuntimeProvider>
-    );
+    content = <MobileRuntimeProvider value={mobileRuntimeValue}>{content}</MobileRuntimeProvider>;
   }
 
   return (
     <QueryClientProvider client={queryClient}>
       <CoreRuntimeContext.Provider value={runtimeValue}>
-        <ThemeProvider
-          initialPaletteId={initialPaletteId}
-          initialMode={initialMode}
-        >
+        <ThemeProvider initialPaletteId={initialPaletteId} initialMode={initialMode}>
           <BottomChromeInsetProvider>
             <NativeAppearanceSyncBridge />
             {isLiveMode ? (

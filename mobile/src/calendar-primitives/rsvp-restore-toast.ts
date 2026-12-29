@@ -6,10 +6,7 @@ import {
   type OutpostApiClient,
 } from '@outpost/api-client';
 
-import {
-  supportsCalendarRsvpV2,
-  type CapabilitySource,
-} from '@/auth/capabilities';
+import { supportsCalendarRsvpV2, type CapabilitySource } from '@/auth/capabilities';
 import { closeToast, showToast } from '@/surfaces';
 
 export type CalendarTrashRestoreDocument = components['schemas']['CalendarTrashRestoreDocument'];

@@ -20,11 +20,15 @@ export interface ScannerCameraProps {
 export interface QrPairingScannerScreenProps {
   readonly store?: OutpostAuthStore;
   readonly protocolPolicy?: AppProtocolPolicy;
-  readonly onSignedIn?: (result: Extract<MobilePairingExchangeResult, { status: 'signed_in' }>) => void;
+  readonly onSignedIn?: (
+    result: Extract<MobilePairingExchangeResult, { status: 'signed_in' }>,
+  ) => void;
   readonly onServerTooOld?: (
     result: Extract<MobilePairingExchangeResult, { status: 'server_too_old' }>,
   ) => void;
-  readonly onAppTooOld?: (result: Extract<MobilePairingExchangeResult, { status: 'app_too_old' }>) => void;
+  readonly onAppTooOld?: (
+    result: Extract<MobilePairingExchangeResult, { status: 'app_too_old' }>,
+  ) => void;
   readonly onBack: () => void;
   /** Optional override for deterministic render tests (bypasses native camera permission hook). */
   readonly permissionGranted?: boolean;
@@ -184,8 +188,9 @@ export function QrPairingScannerScreen({
             Camera access needed
           </Text>
           <Text style={[typography.body, { color: colors.textSecondary }]}>
-            Outpost uses the camera to scan Mobile Pairing QR codes from User Settings → Sign-in &amp; security on
-            the web. The pairing code stays inside Outpost and is redeemed directly over HTTPS.
+            Outpost uses the camera to scan Mobile Pairing QR codes from User Settings → Sign-in
+            &amp; security on the web. The pairing code stays inside Outpost and is redeemed
+            directly over HTTPS.
           </Text>
           <Pressable
             testID="auth-qr-grant-camera-button"
@@ -267,16 +272,15 @@ export function QrPairingScannerScreen({
               ]}
             >
               <RefreshCw size={15} color={colors.textPrimary} strokeWidth={1.9} />
-              <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-                Scan again
-              </Text>
+              <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>Scan again</Text>
             </Pressable>
           </View>
         ) : (
           <View style={styles.statusRow}>
             <QrCode size={17} color={colors.textSecondary} strokeWidth={1.85} />
             <Text style={[typography.secondary, { color: colors.textSecondary, flex: 1 }]}>
-              Point at the QR code under User Settings → Sign-in &amp; security → Connect mobile app.
+              Point at the QR code under User Settings → Sign-in &amp; security → Connect mobile
+              app.
             </Text>
           </View>
         )}

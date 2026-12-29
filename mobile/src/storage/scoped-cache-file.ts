@@ -138,7 +138,10 @@ export interface DownloadScopedCacheFileOptions {
   readonly fetchImpl?: typeof fetch;
   readonly signal?: AbortSignal;
   /** Optional download progress callback forwarded to `File.downloadFileAsync`. */
-  readonly onProgress?: (data: { readonly bytesWritten: number; readonly totalBytes: number }) => void;
+  readonly onProgress?: (data: {
+    readonly bytesWritten: number;
+    readonly totalBytes: number;
+  }) => void;
   /**
    * When true and no custom `fetchImpl` is passed, streams directly to disk via
    * `File.downloadFileAsync` on cache miss (avoiding JS heap buffering for large
@@ -284,10 +287,7 @@ export async function downloadScopedCacheFile(
       throw new Error(`Cache download failed with HTTP ${result.httpStatus}`);
     }
     const uri = result.entry.absolutePath;
-    const file =
-      typeof File === 'function'
-        ? new File(uri)
-        : ({ uri } as unknown as File);
+    const file = typeof File === 'function' ? new File(uri) : ({ uri } as unknown as File);
     return {
       status: result.status,
       uri,
@@ -371,9 +371,7 @@ export interface RemoveScopedCacheFileOptions {
 /**
  * Removes a scoped cache file from both the LRU index and disk.
  */
-export async function removeScopedCacheFile(
-  options: RemoveScopedCacheFileOptions,
-): Promise<void> {
+export async function removeScopedCacheFile(options: RemoveScopedCacheFileOptions): Promise<void> {
   if (options.automaticCache) {
     const cacheKey = buildScopedCacheKey(options.subDir, options.filename);
     await options.automaticCache.remove(cacheKey);

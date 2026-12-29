@@ -17,11 +17,7 @@ import type {
   RecurrenceRule,
   RecurrenceWeekday,
 } from './types';
-import {
-  formatWallDate,
-  getOrderedWeekdays,
-  isValidCivilDate,
-} from './wall-clock';
+import { formatWallDate, getOrderedWeekdays, isValidCivilDate } from './wall-clock';
 
 export interface RecurrenceEditorProps {
   /** Initial or current recurrence rule matching Outpost's `/api/v1` contract. */
@@ -116,9 +112,7 @@ export function RecurrenceEditor({
   const [weekdays, setWeekdays] = useState<RecurrenceWeekday[]>(
     (initialRule.weekdays as RecurrenceWeekday[] | undefined) ?? [],
   );
-  const [monthlyBy, setMonthlyBy] = useState<RecurrenceMonthlyBy>(
-    initialRule.monthly_by ?? 'date',
-  );
+  const [monthlyBy, setMonthlyBy] = useState<RecurrenceMonthlyBy>(initialRule.monthly_by ?? 'date');
   const [endMode, setEndMode] = useState<EndMode>(() =>
     initialRule.count ? 'count' : initialRule.until ? 'date' : 'never',
   );
@@ -150,15 +144,17 @@ export function RecurrenceEditor({
     setUntilText(initialRule.until ?? startDate);
   }, [advancedSummary, initialRule, normalizedValueKey, startDate]);
 
-  function buildRule(overrides: {
-    frequency?: RecurrenceRule['frequency'];
-    interval?: number;
-    weekdays?: RecurrenceWeekday[];
-    monthlyBy?: RecurrenceMonthlyBy;
-    endMode?: EndMode;
-    count?: number;
-    untilText?: string;
-  } = {}): RecurrenceRule {
+  function buildRule(
+    overrides: {
+      frequency?: RecurrenceRule['frequency'];
+      interval?: number;
+      weekdays?: RecurrenceWeekday[];
+      monthlyBy?: RecurrenceMonthlyBy;
+      endMode?: EndMode;
+      count?: number;
+      untilText?: string;
+    } = {},
+  ): RecurrenceRule {
     const nextFreq = overrides.frequency ?? frequency;
     if (nextFreq === 'none') {
       return { frequency: 'none' };
@@ -193,13 +189,29 @@ export function RecurrenceEditor({
     if (preservingAdvanced) return { valid: true as const };
     if (frequency !== 'none') {
       const parsedInterval = Number(intervalText.trim());
-      if (!intervalText.trim() || !Number.isInteger(parsedInterval) || parsedInterval < 1 || parsedInterval > 999) {
-        return { valid: false as const, error: 'Repeat interval must be a whole number from 1 to 999.' };
+      if (
+        !intervalText.trim() ||
+        !Number.isInteger(parsedInterval) ||
+        parsedInterval < 1 ||
+        parsedInterval > 999
+      ) {
+        return {
+          valid: false as const,
+          error: 'Repeat interval must be a whole number from 1 to 999.',
+        };
       }
       if (endMode === 'count') {
         const parsedCount = Number(countText.trim());
-        if (!countText.trim() || !Number.isInteger(parsedCount) || parsedCount < 1 || parsedCount > 10000) {
-          return { valid: false as const, error: 'Occurrence count must be a whole number from 1 to 10,000.' };
+        if (
+          !countText.trim() ||
+          !Number.isInteger(parsedCount) ||
+          parsedCount < 1 ||
+          parsedCount > 10000
+        ) {
+          return {
+            valid: false as const,
+            error: 'Occurrence count must be a whole number from 1 to 10,000.',
+          };
         }
       }
       if (endMode === 'date' && !untilText.trim()) {
@@ -207,7 +219,16 @@ export function RecurrenceEditor({
       }
     }
     return validateRecurrenceRule(currentRule, start);
-  }, [preservingAdvanced, frequency, intervalText, endMode, countText, untilText, currentRule, start]);
+  }, [
+    preservingAdvanced,
+    frequency,
+    intervalText,
+    endMode,
+    countText,
+    untilText,
+    currentRule,
+    start,
+  ]);
 
   const summaryText = useMemo(() => {
     if (preservingAdvanced && advancedSummary) {
@@ -259,9 +280,7 @@ export function RecurrenceEditor({
     } else {
       nextSet.add(code);
     }
-    const ordered = orderedWeekdays
-      .map((day) => day.code)
-      .filter((day) => nextSet.has(day));
+    const ordered = orderedWeekdays.map((day) => day.code).filter((day) => nextSet.has(day));
     setWeekdays(ordered);
     emit({ weekdays: ordered });
   }
@@ -402,13 +421,19 @@ export function RecurrenceEditor({
                     onChange(undefined);
                   }}
                 >
-                  <Text style={[typography.caption, { color: colors.accentText }]}>Keep imported</Text>
+                  <Text style={[typography.caption, { color: colors.accentText }]}>
+                    Keep imported
+                  </Text>
                 </Pressable>
               ) : null}
             </View>
           ) : null}
 
-          <View style={styles.pillRow} accessibilityRole="radiogroup" accessibilityLabel="Repeat frequency">
+          <View
+            style={styles.pillRow}
+            accessibilityRole="radiogroup"
+            accessibilityLabel="Repeat frequency"
+          >
             {FREQUENCY_OPTIONS.map((opt) => {
               const selected = !preservingAdvanced && frequency === opt.id;
               return (
@@ -507,9 +532,7 @@ export function RecurrenceEditor({
 
               {activeFreq === 'weekly' || activeFreq === 'daily' ? (
                 <View style={styles.sectionBlock}>
-                  <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                    On days
-                  </Text>
+                  <Text style={[typography.caption, { color: colors.textSecondary }]}>On days</Text>
                   <View style={styles.weekdayRow}>
                     {orderedWeekdays.map((day) => {
                       const checked = weekdays.includes(day.code);

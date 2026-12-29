@@ -29,7 +29,10 @@ export interface NativeDependency {
 }
 
 export const NATIVE_DEPENDENCY_LICENSES: Readonly<
-  Record<string, { readonly license: string; readonly versions: readonly string[]; readonly source: string }>
+  Record<
+    string,
+    { readonly license: string; readonly versions: readonly string[]; readonly source: string }
+  >
 >;
 export function collectNativeDependencies(mobileRoot: string): NativeDependency[];
 export function checkNativeDependencyLicenses(mobileRoot: string): MobileLicenseCheckResult;

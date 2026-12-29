@@ -90,10 +90,7 @@ describe('outpost/no-raw-primitives ESLint rule (ADR-0038 / #1223)', () => {
       expect(requireUse).toHaveLength(1);
       expect(requireUse[0]?.messageId).toBe('disallowModal');
 
-      const reexport = lintCode(
-        `export { Modal } from 'react-native';`,
-        filename,
-      );
+      const reexport = lintCode(`export { Modal } from 'react-native';`, filename);
       expect(reexport).toHaveLength(1);
       expect(reexport[0]?.messageId).toBe('disallowModal');
 
@@ -384,10 +381,7 @@ describe('outpost/no-raw-primitives ESLint rule (ADR-0038 / #1223)', () => {
       expect(nestedThemeSurface).toHaveLength(1);
       expect(nestedThemeSurface[0]?.messageId).toBe('disallowRawDesktopSurface');
 
-      const exportAllSync = lintCode(
-        `export * from '../theme/desktop-surface-sync';`,
-        filename,
-      );
+      const exportAllSync = lintCode(`export * from '../theme/desktop-surface-sync';`, filename);
       expect(exportAllSync).toHaveLength(1);
       expect(exportAllSync[0]?.messageId).toBe('disallowDesktopSurfaceSync');
     });

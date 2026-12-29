@@ -22,15 +22,73 @@ import { chromeMetrics, useTheme } from '@/theme';
 
 import { describeDriveItem, driveItemExtension, type DriveItem } from './drive-logic';
 
-const IMAGE_EXT = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'avif', 'bmp', 'svg', 'tif', 'tiff']);
+const IMAGE_EXT = new Set([
+  'jpg',
+  'jpeg',
+  'png',
+  'gif',
+  'webp',
+  'heic',
+  'heif',
+  'avif',
+  'bmp',
+  'svg',
+  'tif',
+  'tiff',
+]);
 const VIDEO_EXT = new Set(['mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi']);
 const AUDIO_EXT = new Set(['mp3', 'm4a', 'wav', 'aac', 'flac', 'ogg', 'opus']);
 const ARCHIVE_EXT = new Set(['zip', 'tar', 'gz', 'tgz', '7z', 'rar']);
 const SHEET_EXT = new Set(['csv', 'tsv', 'xls', 'xlsx', 'numbers', 'ods']);
-const CODE_EXT = new Set(['js', 'ts', 'tsx', 'jsx', 'json', 'go', 'py', 'rb', 'rs', 'java', 'kt', 'swift', 'c', 'h', 'cpp', 'css', 'html', 'yml', 'yaml', 'toml', 'sh', 'sql']);
-const TEXT_EXT = new Set(['md', 'markdown', 'txt', 'pdf', 'doc', 'docx', 'pages', 'rtf', 'odt', 'key', 'ppt', 'pptx']);
+const CODE_EXT = new Set([
+  'js',
+  'ts',
+  'tsx',
+  'jsx',
+  'json',
+  'go',
+  'py',
+  'rb',
+  'rs',
+  'java',
+  'kt',
+  'swift',
+  'c',
+  'h',
+  'cpp',
+  'css',
+  'html',
+  'yml',
+  'yaml',
+  'toml',
+  'sh',
+  'sql',
+]);
+const TEXT_EXT = new Set([
+  'md',
+  'markdown',
+  'txt',
+  'pdf',
+  'doc',
+  'docx',
+  'pages',
+  'rtf',
+  'odt',
+  'key',
+  'ppt',
+  'pptx',
+]);
 
-export type DriveItemIconKind = 'folder' | 'image' | 'video' | 'audio' | 'archive' | 'sheet' | 'code' | 'text' | 'file';
+export type DriveItemIconKind =
+  | 'folder'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'archive'
+  | 'sheet'
+  | 'code'
+  | 'text'
+  | 'file';
 
 /** What kind of icon a Drive item gets, from its kind and extension. */
 export function driveItemIconKind(item: Pick<DriveItem, 'kind' | 'name'>): DriveItemIconKind {
@@ -96,7 +154,11 @@ export interface DriveItemViewProps {
 }
 
 /** Screen readers hear the badges too: starred and Available Offline are part of the row's label. */
-function driveItemAccessibilityLabel(item: DriveItem, isAvailableOffline: boolean, detail?: string): string {
+function driveItemAccessibilityLabel(
+  item: DriveItem,
+  isAvailableOffline: boolean,
+  detail?: string,
+): string {
   const parts = [item.name, item.kind === 'folder' ? 'folder' : 'file'];
   if (item.starred) parts.push('starred');
   if (isAvailableOffline) parts.push('available offline');
@@ -104,7 +166,13 @@ function driveItemAccessibilityLabel(item: DriveItem, isAvailableOffline: boolea
   return parts.join(', ');
 }
 
-function Badges({ item, isAvailableOffline }: { readonly item: DriveItem; readonly isAvailableOffline: boolean }) {
+function Badges({
+  item,
+  isAvailableOffline,
+}: {
+  readonly item: DriveItem;
+  readonly isAvailableOffline: boolean;
+}) {
   const { theme } = useTheme();
   const { colors } = theme;
   return (
@@ -182,7 +250,9 @@ export const DriveListRow = memo(function DriveListRow({
           tone: 'accent',
           kind: removeOnUnmarkOffline && isAvailableOffline ? 'removing' : 'in-place',
           icon: (color) => <ArrowDownToLine size={18} color={color} />,
-          accessibilityLabel: isAvailableOffline ? `Remove ${item.name} from Offline` : `Make ${item.name} available offline`,
+          accessibilityLabel: isAvailableOffline
+            ? `Remove ${item.name} from Offline`
+            : `Make ${item.name} available offline`,
           testID: `drive-row-${item.id}-swipe-offline`,
           onPress: () => onToggleAvailableOffline(item),
         },
@@ -220,27 +290,47 @@ export const DriveListRow = memo(function DriveListRow({
         onPress={() => onPress(item)}
         onLongPress={() => onLongPress(item)}
         accessibilityRole="button"
-        accessibilityLabel={driveItemAccessibilityLabel(item, isAvailableOffline, describeDriveItem(item))}
+        accessibilityLabel={driveItemAccessibilityLabel(
+          item,
+          isAvailableOffline,
+          describeDriveItem(item),
+        )}
         accessibilityState={{ selected }}
         style={({ pressed }) => [
           styles.row,
           {
             paddingHorizontal: spacing.md,
-            backgroundColor: selected || highlighted ? colors.selectionBg : pressed ? colors.bgHover : colors.bgCanvas,
+            backgroundColor:
+              selected || highlighted
+                ? colors.selectionBg
+                : pressed
+                  ? colors.bgHover
+                  : colors.bgCanvas,
             borderBottomColor: colors.borderHairline,
           },
         ]}
       >
         {selectionMode ? <SelectionCheck selected={selected} /> : null}
-        <View style={[styles.iconTile, { borderRadius: radii.sm, backgroundColor: colors.bgSubtle }]}>
+        <View
+          style={[styles.iconTile, { borderRadius: radii.sm, backgroundColor: colors.bgSubtle }]}
+        >
           <DriveItemIcon item={item} size={20} strokeWidth={1.8} />
         </View>
         <View style={styles.rowText}>
-          <Text numberOfLines={1} style={[typography.bodyMedium, { color: item.hidden ? colors.textMuted : colors.textPrimary }]}>
+          <Text
+            numberOfLines={1}
+            style={[
+              typography.bodyMedium,
+              { color: item.hidden ? colors.textMuted : colors.textPrimary },
+            ]}
+          >
             {item.name}
           </Text>
           <View style={styles.metaLine}>
-            <Text numberOfLines={1} style={[typography.caption, styles.flexShrink, { color: colors.textMuted }]}>
+            <Text
+              numberOfLines={1}
+              style={[typography.caption, styles.flexShrink, { color: colors.textMuted }]}
+            >
               {describeDriveItem(item)}
             </Text>
             <Badges item={item} isAvailableOffline={isAvailableOffline} />
@@ -253,7 +343,11 @@ export const DriveListRow = memo(function DriveListRow({
             hitSlop={6}
             accessibilityRole="button"
             accessibilityLabel={`More actions for ${item.name}`}
-            style={({ pressed }) => [styles.menuButton, { borderRadius: radii.sm }, pressed && { backgroundColor: colors.bgHover }]}
+            style={({ pressed }) => [
+              styles.menuButton,
+              { borderRadius: radii.sm },
+              pressed && { backgroundColor: colors.bgHover },
+            ]}
           >
             <Ellipsis size={18} color={colors.textSecondary} />
           </Pressable>
@@ -291,7 +385,8 @@ export const DriveGridCell = memo(function DriveGridCell({
           width,
           padding: spacing.sm,
           borderRadius: radii.md,
-          backgroundColor: selected || highlighted ? colors.selectionBg : pressed ? colors.bgHover : 'transparent',
+          backgroundColor:
+            selected || highlighted ? colors.selectionBg : pressed ? colors.bgHover : 'transparent',
         },
       ]}
     >
@@ -314,11 +409,21 @@ export const DriveGridCell = memo(function DriveGridCell({
           </Pressable>
         )}
       </View>
-      <Text numberOfLines={2} style={[typography.caption, styles.cellName, { color: item.hidden ? colors.textMuted : colors.textPrimary }]}>
+      <Text
+        numberOfLines={2}
+        style={[
+          typography.caption,
+          styles.cellName,
+          { color: item.hidden ? colors.textMuted : colors.textPrimary },
+        ]}
+      >
         {item.name}
       </Text>
       <View style={styles.cellMeta}>
-        <Text numberOfLines={1} style={[typography.micro, styles.flexShrink, { color: colors.textMuted }]}>
+        <Text
+          numberOfLines={1}
+          style={[typography.micro, styles.flexShrink, { color: colors.textMuted }]}
+        >
           {describeDriveItem(item)}
         </Text>
         <Badges item={item} isAvailableOffline={isAvailableOffline} />

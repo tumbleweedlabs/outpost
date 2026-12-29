@@ -7,19 +7,65 @@ export type NativeMarkdownInlineNode =
   | { readonly kind: 'strike'; readonly children: readonly NativeMarkdownInlineNode[] }
   | { readonly kind: 'highlight'; readonly children: readonly NativeMarkdownInlineNode[] }
   | { readonly kind: 'code'; readonly text: string }
-  | { readonly kind: 'noteLink'; readonly target: string; readonly label: string; readonly alias?: string }
-  | { readonly kind: 'taskLink'; readonly ref: string; readonly label: string; readonly alias?: string }
+  | {
+      readonly kind: 'noteLink';
+      readonly target: string;
+      readonly label: string;
+      readonly alias?: string;
+    }
+  | {
+      readonly kind: 'taskLink';
+      readonly ref: string;
+      readonly label: string;
+      readonly alias?: string;
+    }
   | { readonly kind: 'externalLink'; readonly href: string; readonly label: string }
   | { readonly kind: 'tag'; readonly tag: string };
 
 export type NativeMarkdownBlock =
-  | { readonly kind: 'heading'; readonly level: 1 | 2 | 3 | 4 | 5 | 6; readonly children: readonly NativeMarkdownInlineNode[]; readonly lineIndex: number }
-  | { readonly kind: 'paragraph'; readonly children: readonly NativeMarkdownInlineNode[]; readonly lineIndex: number }
-  | { readonly kind: 'bullet'; readonly depth: number; readonly children: readonly NativeMarkdownInlineNode[]; readonly lineIndex: number }
-  | { readonly kind: 'ordered'; readonly depth: number; readonly ordinal: string; readonly children: readonly NativeMarkdownInlineNode[]; readonly lineIndex: number }
-  | { readonly kind: 'checkbox'; readonly depth: number; readonly checked: boolean; readonly children: readonly NativeMarkdownInlineNode[]; readonly lineIndex: number }
-  | { readonly kind: 'blockquote'; readonly depth: number; readonly children: readonly NativeMarkdownInlineNode[]; readonly lineIndex: number }
-  | { readonly kind: 'codeBlock'; readonly language: string; readonly code: string; readonly lineIndex: number }
+  | {
+      readonly kind: 'heading';
+      readonly level: 1 | 2 | 3 | 4 | 5 | 6;
+      readonly children: readonly NativeMarkdownInlineNode[];
+      readonly lineIndex: number;
+    }
+  | {
+      readonly kind: 'paragraph';
+      readonly children: readonly NativeMarkdownInlineNode[];
+      readonly lineIndex: number;
+    }
+  | {
+      readonly kind: 'bullet';
+      readonly depth: number;
+      readonly children: readonly NativeMarkdownInlineNode[];
+      readonly lineIndex: number;
+    }
+  | {
+      readonly kind: 'ordered';
+      readonly depth: number;
+      readonly ordinal: string;
+      readonly children: readonly NativeMarkdownInlineNode[];
+      readonly lineIndex: number;
+    }
+  | {
+      readonly kind: 'checkbox';
+      readonly depth: number;
+      readonly checked: boolean;
+      readonly children: readonly NativeMarkdownInlineNode[];
+      readonly lineIndex: number;
+    }
+  | {
+      readonly kind: 'blockquote';
+      readonly depth: number;
+      readonly children: readonly NativeMarkdownInlineNode[];
+      readonly lineIndex: number;
+    }
+  | {
+      readonly kind: 'codeBlock';
+      readonly language: string;
+      readonly code: string;
+      readonly lineIndex: number;
+    }
   | { readonly kind: 'hr'; readonly lineIndex: number }
   /** A run of blank lines between blocks, shown as that many empty lines (like the editor). */
   | { readonly kind: 'blank'; readonly lines: number; readonly lineIndex: number };
@@ -51,7 +97,12 @@ export function parseSafeNativeExternalUrl(raw: string): string | null {
   if (candidate.startsWith('<') && candidate.endsWith('>')) {
     candidate = candidate.slice(1, -1).trim();
   }
-  if (!candidate || candidate.includes('<') || candidate.includes('>') || hasAsciiControlChar(candidate)) {
+  if (
+    !candidate ||
+    candidate.includes('<') ||
+    candidate.includes('>') ||
+    hasAsciiControlChar(candidate)
+  ) {
     return null;
   }
   candidate = unescapeMarkdown(candidate);
@@ -320,9 +371,7 @@ export function parseNativeMarkdownBlocks(markdown: string): NativeMarkdownBlock
       i += 1;
       while (i < lines.length) {
         const candidate = lines[i] ?? '';
-        if (
-          new RegExp(`^[ \\t]{0,3}${fenceChar}{${fenceChars.length},}[ \\t]*$`).test(candidate)
-        ) {
+        if (new RegExp(`^[ \\t]{0,3}${fenceChar}{${fenceChars.length},}[ \\t]*$`).test(candidate)) {
           i += 1;
           break;
         }
@@ -348,7 +397,13 @@ export function parseNativeMarkdownBlocks(markdown: string): NativeMarkdownBlock
     // Heading
     const headingMatch = HEADING_LINE_RE.exec(line);
     if (headingMatch) {
-      const level = Math.min(6, Math.max(1, (headingMatch[1] ?? '#').length)) as 1 | 2 | 3 | 4 | 5 | 6;
+      const level = Math.min(6, Math.max(1, (headingMatch[1] ?? '#').length)) as
+        | 1
+        | 2
+        | 3
+        | 4
+        | 5
+        | 6;
       blocks.push({
         kind: 'heading',
         level,

@@ -17,11 +17,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import {
-  MOBILE_CAPABILITIES,
-  hasCapability,
-  type CapabilitySource,
-} from '@/auth/capabilities';
+import { MOBILE_CAPABILITIES, hasCapability, type CapabilitySource } from '@/auth/capabilities';
 import type { CalendarDateTimePreferences, CalendarResource } from '@/calendar-primitives';
 import {
   MailHtmlReader,
@@ -283,9 +279,10 @@ export function MessageReaderCard({
         capabilities,
       });
       if (!result && isOffline) {
-        return queryClient.getQueryData<MailMessageDetail | null>(
-          MAIL_QUERY_KEYS.message(messageId),
-        ) ?? null;
+        return (
+          queryClient.getQueryData<MailMessageDetail | null>(MAIL_QUERY_KEYS.message(messageId)) ??
+          null
+        );
       }
       return result;
     },
@@ -478,7 +475,8 @@ export function MessageReaderCard({
     },
   });
 
-  const invitation = initialInvitation !== undefined ? initialInvitation : (invitationQuery.data ?? null);
+  const invitation =
+    initialInvitation !== undefined ? initialInvitation : (invitationQuery.data ?? null);
 
   // Derived message fields
   const fromAddress = detail?.from ?? summary?.from ?? null;
@@ -510,9 +508,7 @@ export function MessageReaderCard({
     [fromAddress, instanceUrl, isDark, messageId, senderPhotos],
   );
   const avatarPhotoUrl =
-    resolvedAvatar.kind === 'contact' || resolvedAvatar.kind === 'bimi'
-      ? resolvedAvatar.url
-      : null;
+    resolvedAvatar.kind === 'contact' || resolvedAvatar.kind === 'bimi' ? resolvedAvatar.url : null;
   const avatarPhotoSource = resolvedAvatar.kind === 'bimi' ? 'bimi' : 'contact';
 
   // Effective Follow-up Reminder
@@ -549,15 +545,15 @@ export function MessageReaderCard({
 
   const showUnsubscribedBanner = Boolean(
     effectiveUnsub &&
-      (effectiveUnsub.previously_unsubscribed || effectiveUnsub.status === 'completed') &&
-      !isUnsubBannerDismissed,
+    (effectiveUnsub.previously_unsubscribed || effectiveUnsub.status === 'completed') &&
+    !isUnsubBannerDismissed,
   );
   const showUnsubscribeButton = Boolean(
     effectiveUnsub &&
-      effectiveUnsub.mode !== 'none' &&
-      effectiveUnsub.status !== 'completed' &&
-      !effectiveUnsub.previously_unsubscribed &&
-      !pendingUnsubscribe,
+    effectiveUnsub.mode !== 'none' &&
+    effectiveUnsub.status !== 'completed' &&
+    !effectiveUnsub.previously_unsubscribed &&
+    !pendingUnsubscribe,
   );
 
   const openExternal = useOpenExternalLink({
@@ -585,7 +581,12 @@ export function MessageReaderCard({
         threadId: threadId || undefined,
         to:
           mode !== 'forward' && replyTarget?.address
-            ? [{ email: replyTarget.address, ...(replyTarget.name ? { name: replyTarget.name } : {}) }]
+            ? [
+                {
+                  email: replyTarget.address,
+                  ...(replyTarget.name ? { name: replyTarget.name } : {}),
+                },
+              ]
             : undefined,
         cc:
           mode === 'reply_all' && ccList.length > 0
@@ -750,8 +751,7 @@ export function MessageReaderCard({
                   status: 'completed',
                   previously_unsubscribed: true,
                   unsubscribe_id: nowRes.data?.id ?? pendingUnsubId,
-                  unsubscribed_at:
-                    nowRes.data?.unsubscribed_at ?? new Date().toISOString(),
+                  unsubscribed_at: nowRes.data?.unsubscribed_at ?? new Date().toISOString(),
                 },
               });
             })
@@ -980,10 +980,7 @@ export function MessageReaderCard({
               {formatEmailTimestamp(receivedAt, now)}
             </Text>
           </View>
-          <Text
-            numberOfLines={1}
-            style={[typography.secondary, { color: colors.textSecondary }]}
-          >
+          <Text numberOfLines={1} style={[typography.secondary, { color: colors.textSecondary }]}>
             {snippet || '(Empty message)'}
           </Text>
         </View>
@@ -995,8 +992,7 @@ export function MessageReaderCard({
     (detail?.body_fetched === false && !preparedHtml) ||
     (hasHtml
       ? !preparedHtml &&
-        ((!initialDetail && detailQuery.isPending) ||
-          (activeHtmlQuery.isPending && !isOffline))
+        ((!initialDetail && detailQuery.isPending) || (activeHtmlQuery.isPending && !isOffline))
       : !initialDetail && detailQuery.isPending);
 
   // Hold the "Remote images blocked" bar while reconciling seeded frame-1 safe HTML
@@ -1012,27 +1008,21 @@ export function MessageReaderCard({
 
   const showRemoteBlockedOnline = Boolean(
     !isOffline &&
-      !isAwaitingInitialLiveHtml &&
-      (!effectiveLoadRemote || remoteUpgradeFailed) &&
-      preparedHtml &&
-      !preparedHtml.remoteImagesLoaded &&
-      (preparedHtml.remoteContentBlocked || preparedHtml.remoteImageCount > 0),
+    !isAwaitingInitialLiveHtml &&
+    (!effectiveLoadRemote || remoteUpgradeFailed) &&
+    preparedHtml &&
+    !preparedHtml.remoteImagesLoaded &&
+    (preparedHtml.remoteContentBlocked || preparedHtml.remoteImageCount > 0),
   );
   const showRemoteOfflineNotice = Boolean(
     isOffline &&
-      (hasHtml ||
-        preparedHtml?.remoteContentBlocked ||
-        (preparedHtml?.remoteImageCount ?? 0) > 0),
+    (hasHtml || preparedHtml?.remoteContentBlocked || (preparedHtml?.remoteImageCount ?? 0) > 0),
   );
 
   return (
     <View
       testID={testID ?? `message-card-${messageId}`}
-      style={[
-        styles.expandedCard,
-        cardSurfaceStyle,
-        { padding: spacing.md },
-      ]}
+      style={[styles.expandedCard, cardSurfaceStyle, { padding: spacing.md }]}
     >
       {/* Sender / recipients header */}
       <View style={styles.headerRow}>
@@ -1079,18 +1069,12 @@ export function MessageReaderCard({
               ) : null}
             </View>
             {senderEmail && senderEmail !== senderName ? (
-              <Text
-                numberOfLines={1}
-                style={[typography.caption, { color: colors.textMuted }]}
-              >
+              <Text numberOfLines={1} style={[typography.caption, { color: colors.textMuted }]}>
                 {senderEmail}
               </Text>
             ) : null}
             {toList.length > 0 ? (
-              <Text
-                numberOfLines={1}
-                style={[typography.caption, { color: colors.textSecondary }]}
-              >
+              <Text numberOfLines={1} style={[typography.caption, { color: colors.textSecondary }]}>
                 To {toList.map((t) => t.name?.trim() || t.address).join(', ')}
               </Text>
             ) : null}
@@ -1431,9 +1415,7 @@ export function MessageReaderCard({
       {/* Message Body: Transparent hydration -> MailHtmlReader (scrollable=false) or plain text */}
       {isHydratingBody ? (
         <View testID="message-loading-hydration" style={styles.loadingHydration}>
-          <Text style={[typography.secondary, { color: colors.textMuted }]}>
-            Loading message…
-          </Text>
+          <Text style={[typography.secondary, { color: colors.textMuted }]}>Loading message…</Text>
         </View>
       ) : hasHtml && preparedHtml ? (
         <MailHtmlReader
@@ -1610,9 +1592,7 @@ export function MessageReaderCard({
                   pressed && { backgroundColor: colors.bgHover },
                 ]}
               >
-                <Text style={[typography.body, { color: colors.statusErr }]}>
-                  Cancel reminder
-                </Text>
+                <Text style={[typography.body, { color: colors.statusErr }]}>Cancel reminder</Text>
               </Pressable>
             </>
           ) : null}
@@ -1660,9 +1640,7 @@ function DetailAddressRow({
               },
             ]}
           >
-            <Text style={[typography.caption, { color: colors.accentText }]}>
-              {addr.address}
-            </Text>
+            <Text style={[typography.caption, { color: colors.accentText }]}>{addr.address}</Text>
           </Pressable>
         ))}
       </View>

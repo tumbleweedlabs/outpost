@@ -1,12 +1,6 @@
 import { CheckCircle2, RefreshCw, X } from 'lucide-react-native';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useOptionalCoreRuntime } from '../core/root-providers';
 import { chromeMetrics as designChromeMetrics, useTheme } from '../theme';
@@ -152,12 +146,7 @@ export function AsyncImportSheet(props: AsyncImportSheetProps) {
   if (!props.visible) {
     return null;
   }
-  return (
-    <AsyncImportSheetBody
-      key={props.initialJobId ?? 'async-import-form'}
-      {...props}
-    />
-  );
+  return <AsyncImportSheetBody key={props.initialJobId ?? 'async-import-form'} {...props} />;
 }
 
 function AsyncImportSheetBody({
@@ -196,9 +185,7 @@ function AsyncImportSheetBody({
   const { colors, radii, spacing, typography } = theme;
 
   const isOffline =
-    isOfflineProp !== undefined
-      ? isOfflineProp
-      : coreRuntime?.reachability.status === 'offline';
+    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
 
   const [submitting, setSubmitting] = useState(false);
   const [commitError, setCommitError] = useState<string | null>(null);
@@ -270,17 +257,23 @@ function AsyncImportSheetBody({
           return;
         }
 
-        timerId = setTimeout(() => {
-          void tick();
-        }, Math.max(50, pollIntervalMs));
+        timerId = setTimeout(
+          () => {
+            void tick();
+          },
+          Math.max(50, pollIntervalMs),
+        );
       } catch {
         if (cancelled || controller.signal.aborted) {
           return;
         }
         setPollWarning('Could not load progress. Retrying…');
-        timerId = setTimeout(() => {
-          void tick();
-        }, Math.max(50, pollIntervalMs));
+        timerId = setTimeout(
+          () => {
+            void tick();
+          },
+          Math.max(50, pollIntervalMs),
+        );
       }
     };
 
@@ -371,10 +364,7 @@ function AsyncImportSheetBody({
               {title}
             </Text>
             {subtitle ? (
-              <Text
-                numberOfLines={1}
-                style={[typography.caption, { color: colors.textMuted }]}
-              >
+              <Text numberOfLines={1} style={[typography.caption, { color: colors.textMuted }]}>
                 {subtitle}
               </Text>
             ) : null}
@@ -394,10 +384,7 @@ function AsyncImportSheetBody({
 
         <SwipeDismissSheetScrollView
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={[
-            styles.body,
-            { padding: spacing.lg, gap: spacing.md },
-          ]}
+          contentContainerStyle={[styles.body, { padding: spacing.lg, gap: spacing.md }]}
         >
           {isOffline ? (
             <InlineNoticeBanner
@@ -490,9 +477,7 @@ function AsyncImportSheetBody({
                     ]}
                   >
                     <RefreshCw size={15} color={colors.accentFg} strokeWidth={2} />
-                    <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>
-                      Retry
-                    </Text>
+                    <Text style={[typography.bodySemibold, { color: colors.accentFg }]}>Retry</Text>
                   </Pressable>
                 ) : null}
 

@@ -26,13 +26,7 @@ export interface RecordRecentSearchInput {
   readonly limit?: number;
 }
 
-export type RecentOpenedItemPillar =
-  | 'mail'
-  | 'contacts'
-  | 'calendar'
-  | 'tasks'
-  | 'notes'
-  | 'drive';
+export type RecentOpenedItemPillar = 'mail' | 'contacts' | 'calendar' | 'tasks' | 'notes' | 'drive';
 
 export interface RecentOpenedItemRecord {
   readonly pillar: RecentOpenedItemPillar;

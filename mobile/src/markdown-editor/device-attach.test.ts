@@ -1,7 +1,10 @@
 import { createOutpostClient } from '@outpost/api-client';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 
-import type { DriveTransferManager, DriveTransfersSnapshot } from '@/screens/drive/drive-transfer-manager';
+import type {
+  DriveTransferManager,
+  DriveTransfersSnapshot,
+} from '@/screens/drive/drive-transfer-manager';
 import type { PickedDriveUploadAsset } from '@/screens/drive/device-upload-pickers';
 import type { UploadJob } from '@/storage';
 
@@ -28,7 +31,10 @@ describe('resolveAttachmentUploadPlan (notes_attachment_destination)', () => {
       folders: ['attachments'],
     });
     // Preferences not loaded yet: the same default.
-    expect(resolveAttachmentUploadPlan(null, looseNote)).toEqual({ baseId: 'fld_loose', folders: ['attachments'] });
+    expect(resolveAttachmentUploadPlan(null, looseNote)).toEqual({
+      baseId: 'fld_loose',
+      folders: ['attachments'],
+    });
   });
 
   it('uses the document’s own folder for same_folder and the chosen folder (or root) for custom', () => {
@@ -36,11 +42,16 @@ describe('resolveAttachmentUploadPlan (notes_attachment_destination)', () => {
       baseId: 'fld_sub',
       folders: [],
     });
-    expect(resolveAttachmentUploadPlan({ location: 'custom', folder_id: 'fld_media' }, inNoteFolder)).toEqual({
+    expect(
+      resolveAttachmentUploadPlan({ location: 'custom', folder_id: 'fld_media' }, inNoteFolder),
+    ).toEqual({
       baseId: 'fld_media',
       folders: [],
     });
-    expect(resolveAttachmentUploadPlan({ location: 'custom' }, inNoteFolder)).toEqual({ baseId: null, folders: [] });
+    expect(resolveAttachmentUploadPlan({ location: 'custom' }, inNoteFolder)).toEqual({
+      baseId: null,
+      folders: [],
+    });
   });
 
   it('files Scratchpad attachments under Notes/ instead of the Workspace root', () => {
@@ -102,21 +113,33 @@ function fakeManager(initial: UploadJob) {
 
 describe('createTransferManagerAttachUploader', () => {
   it('uploads with keep-both and waits for a background (native tus) upload to finish', async () => {
-    const { manager, enqueueUpload, settle, listenerCount } = fakeManager(makeJob({ status: 'uploading' }));
+    const { manager, enqueueUpload, settle, listenerCount } = fakeManager(
+      makeJob({ status: 'uploading' }),
+    );
     const upload = createTransferManagerAttachUploader(manager);
-    const pending = upload({ uri: 'file:///picker/clip.mov', name: 'clip.mov', size: 8 }, 'fld_att');
+    const pending = upload(
+      { uri: 'file:///picker/clip.mov', name: 'clip.mov', size: 8 },
+      'fld_att',
+    );
     await waitForListener(listenerCount);
     settle(makeJob({ status: 'completed', targetItemId: 'itm_clip' }));
     await expect(pending).resolves.toEqual({ id: 'itm_clip' });
     expect(enqueueUpload).toHaveBeenCalledWith(
-      expect.objectContaining({ sourceUri: 'file:///picker/clip.mov', parentId: 'fld_att', interactive: false }),
+      expect.objectContaining({
+        sourceUri: 'file:///picker/clip.mov',
+        parentId: 'fld_att',
+        interactive: false,
+      }),
     );
     expect(listenerCount()).toBe(0);
   });
 
   it('fails the attach with the upload’s error when it fails or needs a retry', async () => {
     const { manager, settle, listenerCount } = fakeManager(makeJob({ status: 'uploading' }));
-    const pending = createTransferManagerAttachUploader(manager)({ uri: 'file:///a', name: 'a.jpg' }, null);
+    const pending = createTransferManagerAttachUploader(manager)(
+      { uri: 'file:///a', name: 'a.jpg' },
+      null,
+    );
     await waitForListener(listenerCount);
     settle(makeJob({ status: 'needs_retry', lastError: 'Connection lost.' }));
     await expect(pending).rejects.toThrow('Connection lost.');
@@ -125,7 +148,10 @@ describe('createTransferManagerAttachUploader', () => {
   it('settles immediately with a clear error when a large upload enters waiting_wifi or paused instead of hanging', async () => {
     const wifi = fakeManager(makeJob({ status: 'waiting_wifi', filename: 'movie.mov' }));
     await expect(
-      createTransferManagerAttachUploader(wifi.manager)({ uri: 'file:///movie.mov', name: 'movie.mov' }, null),
+      createTransferManagerAttachUploader(wifi.manager)(
+        { uri: 'file:///movie.mov', name: 'movie.mov' },
+        null,
+      ),
     ).rejects.toThrow(/waiting for Wi-Fi/);
     expect(wifi.listenerCount()).toBe(0);
 
@@ -153,10 +179,30 @@ describe('HEIC/HEIF detection and JPEG filename normalization', () => {
   it('detects HEIC and HEIF assets by MIME type, filename, or URI', () => {
     expect(isHeicUploadAsset({ uri: 'file:///tmp/IMG_1.HEIC', name: 'IMG_1.HEIC' })).toBe(true);
     expect(isHeicUploadAsset({ uri: 'file:///tmp/photo.heif?v=1', name: 'photo' })).toBe(true);
-    expect(isHeicUploadAsset({ uri: 'file:///tmp/blob', name: 'Capture-1', mimeType: 'image/heic' })).toBe(true);
-    expect(isHeicUploadAsset({ uri: 'file:///tmp/blob', name: 'Capture-1', mimeType: 'image/heif-sequence; charset=binary' })).toBe(true);
-    expect(isHeicUploadAsset({ uri: 'file:///tmp/photo.jpg', name: 'photo.jpg', mimeType: 'image/jpeg' })).toBe(false);
-    expect(isHeicUploadAsset({ uri: 'file:///tmp/clip.mov', name: 'clip.mov', mimeType: 'video/quicktime' })).toBe(false);
+    expect(
+      isHeicUploadAsset({ uri: 'file:///tmp/blob', name: 'Capture-1', mimeType: 'image/heic' }),
+    ).toBe(true);
+    expect(
+      isHeicUploadAsset({
+        uri: 'file:///tmp/blob',
+        name: 'Capture-1',
+        mimeType: 'image/heif-sequence; charset=binary',
+      }),
+    ).toBe(true);
+    expect(
+      isHeicUploadAsset({
+        uri: 'file:///tmp/photo.jpg',
+        name: 'photo.jpg',
+        mimeType: 'image/jpeg',
+      }),
+    ).toBe(false);
+    expect(
+      isHeicUploadAsset({
+        uri: 'file:///tmp/clip.mov',
+        name: 'clip.mov',
+        mimeType: 'video/quicktime',
+      }),
+    ).toBe(false);
   });
 
   it('rewrites HEIC/HEIF extensions to .jpg and appends .jpg when extensionless', () => {
@@ -170,12 +216,16 @@ describe('HEIC/HEIF detection and JPEG filename normalization', () => {
 
 describe('insertAttachmentMarkdownIntoDoc (WebView recovery insertion helper)', () => {
   it('inserts at the remembered caret offset when valid and outside YAML frontmatter', () => {
-    expect(insertAttachmentMarkdownIntoDoc('Hello world', '![[photo.jpg]]', 6)).toBe('Hello ![[photo.jpg]]world');
+    expect(insertAttachmentMarkdownIntoDoc('Hello world', '![[photo.jpg]]', 6)).toBe(
+      'Hello ![[photo.jpg]]world',
+    );
   });
 
   it('never inserts inside YAML frontmatter (matching core BOM, ..., trailing spaces, empty & CRLF rules) and appends cleanly', () => {
     const withFm = '---\ntags: [work]\n---\nBody line';
-    expect(insertAttachmentMarkdownIntoDoc(withFm, '![[photo.jpg]]', 4)).toBe(`${withFm}\n![[photo.jpg]]`);
+    expect(insertAttachmentMarkdownIntoDoc(withFm, '![[photo.jpg]]', 4)).toBe(
+      `${withFm}\n![[photo.jpg]]`,
+    );
 
     // BOM + trailing spaces + `...` closer
     const withBomDots = '\uFEFF---  \ntags: [work]\n...  \nBody';
@@ -196,8 +246,12 @@ describe('insertAttachmentMarkdownIntoDoc (WebView recovery insertion helper)', 
     const crlfFm = '---\r\ntags: [a]\r\n---\r\nBody';
     expect(crlfFm.slice(markdownFrontmatterEndOffset(crlfFm))).toBe('Body');
 
-    expect(insertAttachmentMarkdownIntoDoc('Body line\n', '![[photo.jpg]]', null)).toBe('Body line\n![[photo.jpg]]');
-    expect(insertAttachmentMarkdownIntoDoc('Body line', '![[photo.jpg]]', null)).toBe('Body line\n![[photo.jpg]]');
+    expect(insertAttachmentMarkdownIntoDoc('Body line\n', '![[photo.jpg]]', null)).toBe(
+      'Body line\n![[photo.jpg]]',
+    );
+    expect(insertAttachmentMarkdownIntoDoc('Body line', '![[photo.jpg]]', null)).toBe(
+      'Body line\n![[photo.jpg]]',
+    );
     expect(insertAttachmentMarkdownIntoDoc('', '![[photo.jpg]]', null)).toBe('![[photo.jpg]]');
   });
 });
@@ -216,7 +270,14 @@ function createFakeDriveClient(uploadedById: Record<string, { name: string; path
     if (req.method === 'GET' && match && uploadedById[match[1]!]) {
       const item = uploadedById[match[1]!]!;
       return new Response(
-        JSON.stringify({ id: match[1], kind: 'file', hidden: false, starred: false, size_bytes: 1200, ...item }),
+        JSON.stringify({
+          id: match[1],
+          kind: 'file',
+          hidden: false,
+          starred: false,
+          size_bytes: 1200,
+          ...item,
+        }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
     }
@@ -300,7 +361,12 @@ describe('createDeviceAttachSources (HEIC -> JPEG conversion, cleanup & error ha
       pickers: {
         pickLibrary: async () => [
           { uri: 'file:///lib/trip.heif', name: 'trip.heif', mimeType: 'image/heif', size: 900 },
-          { uri: 'file:///lib/clip.mov', name: 'clip.mov', mimeType: 'video/quicktime', size: 5000 },
+          {
+            uri: 'file:///lib/clip.mov',
+            name: 'clip.mov',
+            mimeType: 'video/quicktime',
+            size: 5000,
+          },
         ],
       },
       convertHeicToJpeg,
@@ -474,7 +540,9 @@ describe('createDeviceAttachSources (HEIC -> JPEG conversion, cleanup & error ha
       expect(releaseContext).toHaveBeenCalledTimes(1);
 
       saveAsync.mockRejectedValueOnce(new Error('Disk full'));
-      await expect(defaultConvertHeicToJpeg('file:///camera/IMG_2.HEIC')).rejects.toThrow('Disk full');
+      await expect(defaultConvertHeicToJpeg('file:///camera/IMG_2.HEIC')).rejects.toThrow(
+        'Disk full',
+      );
       expect(releaseImage).toHaveBeenCalledTimes(2);
       expect(releaseContext).toHaveBeenCalledTimes(2);
     } finally {

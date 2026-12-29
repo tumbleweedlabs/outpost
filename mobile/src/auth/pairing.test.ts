@@ -123,11 +123,18 @@ describe('parseMobilePairingPayload', () => {
 
 describe('redeemMobilePairingQr', () => {
   it('checks /api/v1/meta first, redeems directly over HTTPS, and saves tokens plus capabilities via store.ts', async () => {
-    const bridge = createMemoryAuthStoreBridge({ initialInstallMarker: true, now: () => BASE_TIME_MS });
+    const bridge = createMemoryAuthStoreBridge({
+      initialInstallMarker: true,
+      now: () => BASE_TIME_MS,
+    });
     const store = createAuthStore({ bridge, now: () => BASE_TIME_MS });
 
-    const requests: { url: string; method: string; headers: Record<string, string>; body?: Record<string, unknown> }[] =
-      [];
+    const requests: {
+      url: string;
+      method: string;
+      headers: Record<string, string>;
+      body?: Record<string, unknown>;
+    }[] = [];
 
     const result = await redeemMobilePairingQr({
       rawQrData: makeQrJson(),
@@ -169,7 +176,9 @@ describe('redeemMobilePairingQr', () => {
     expect(result.status).toBe('signed_in');
     expect(requests).toHaveLength(2);
     expect(requests[0]?.url).toBe('https://outpost.example.com/api/v1/meta');
-    expect(requests[1]?.url).toBe('https://outpost.example.com/api/v1/auth/mobile-pairing/exchange');
+    expect(requests[1]?.url).toBe(
+      'https://outpost.example.com/api/v1/auth/mobile-pairing/exchange',
+    );
     expect(requests[1]?.headers['x-outpost-mobile-protocol']).toBe('1');
     expect(requests[1]?.body).toEqual({
       code: 'op_pair_singleuse_0123456789abcdef',
@@ -198,7 +207,10 @@ describe('redeemMobilePairingQr', () => {
   });
 
   it('stops at server_too_old during pre-redemption /api/v1/meta check without consuming the pairing code', async () => {
-    const bridge = createMemoryAuthStoreBridge({ initialInstallMarker: true, now: () => BASE_TIME_MS });
+    const bridge = createMemoryAuthStoreBridge({
+      initialInstallMarker: true,
+      now: () => BASE_TIME_MS,
+    });
     const store = createAuthStore({ bridge, now: () => BASE_TIME_MS });
     const requestedUrls: string[] = [];
 
@@ -235,7 +247,10 @@ describe('redeemMobilePairingQr', () => {
   });
 
   it('refuses http:// QR payloads without making any network request', async () => {
-    const bridge = createMemoryAuthStoreBridge({ initialInstallMarker: true, now: () => BASE_TIME_MS });
+    const bridge = createMemoryAuthStoreBridge({
+      initialInstallMarker: true,
+      now: () => BASE_TIME_MS,
+    });
     const store = createAuthStore({ bridge, now: () => BASE_TIME_MS });
     const fetchMock = jest.fn();
 
@@ -254,7 +269,10 @@ describe('redeemMobilePairingQr', () => {
   });
 
   it('returns app_too_old on HTTP 426 without wiping stored data', async () => {
-    const bridge = createMemoryAuthStoreBridge({ initialInstallMarker: true, now: () => BASE_TIME_MS });
+    const bridge = createMemoryAuthStoreBridge({
+      initialInstallMarker: true,
+      now: () => BASE_TIME_MS,
+    });
     const store = createAuthStore({ bridge, now: () => BASE_TIME_MS });
 
     const result = await redeemMobilePairingQr({
@@ -283,7 +301,10 @@ describe('redeemMobilePairingQr', () => {
   });
 
   it('distinguishes invalid/expired codes, rate limits, untrusted certificates, and unreachable servers', async () => {
-    const bridge = createMemoryAuthStoreBridge({ initialInstallMarker: true, now: () => BASE_TIME_MS });
+    const bridge = createMemoryAuthStoreBridge({
+      initialInstallMarker: true,
+      now: () => BASE_TIME_MS,
+    });
     const store = createAuthStore({ bridge, now: () => BASE_TIME_MS });
 
     const expired = await redeemMobilePairingQr({

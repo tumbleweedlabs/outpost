@@ -56,15 +56,26 @@ beforeAll(() => {
     }
   }
   if (!dom.window.Range.prototype.getClientRects) {
-    dom.window.Range.prototype.getClientRects = () => ({
-      length: 0,
-      item: () => null,
-      [Symbol.iterator]: function* () {},
-    }) as unknown as DOMRectList;
+    dom.window.Range.prototype.getClientRects = () =>
+      ({
+        length: 0,
+        item: () => null,
+        [Symbol.iterator]: function* () {},
+      }) as unknown as DOMRectList;
   }
   if (!dom.window.Range.prototype.getBoundingClientRect) {
     dom.window.Range.prototype.getBoundingClientRect = () =>
-      ({ x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0, toJSON: () => ({}) }) as DOMRect;
+      ({
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
   }
 });
 
@@ -111,7 +122,9 @@ describe('@outpost/notes-editor-core real EditorView IME composition safety', ()
 
     try {
       // 1. Start IME composition on real EditorView contentDOM.
-      view.contentDOM.dispatchEvent(new dom.window.CompositionEvent('compositionstart', { bubbles: true }));
+      view.contentDOM.dispatchEvent(
+        new dom.window.CompositionEvent('compositionstart', { bubbles: true }),
+      );
       expect(view.composing || view.compositionStarted).toBe(true);
       expect(handle.isComposing()).toBe(true);
 

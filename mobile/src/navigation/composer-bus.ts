@@ -153,9 +153,7 @@ export function useComposerLaunchRequest(): ComposerLaunchRequest | null {
  * immediately drains any pending launch queued before mount, then delivers
  * every subsequent `openComposer(seed)` call live.
  */
-export function useComposerLauncher(
-  onLaunch: (seed: ComposerSeed, seq: number) => void,
-): void {
+export function useComposerLauncher(onLaunch: (seed: ComposerSeed, seq: number) => void): void {
   const callbackRef = useRef(onLaunch);
 
   useLayoutEffect(() => {

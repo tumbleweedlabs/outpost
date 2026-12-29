@@ -1,8 +1,4 @@
-import {
-  reassembleSignatureDiv,
-  replaceSignatureDiv,
-  stripSignatureDiv,
-} from './signature-html';
+import { reassembleSignatureDiv, replaceSignatureDiv, stripSignatureDiv } from './signature-html';
 
 describe('signature-html (<div data-signature=""> strip & reassemble)', () => {
   it('returns body unchanged and null signature when no signature div exists', () => {
@@ -40,8 +36,7 @@ describe('signature-html (<div data-signature=""> strip & reassemble)', () => {
   });
 
   it('replaces or removes an existing signature without duplicating it', () => {
-    const initial =
-      '<p>Hello</p><div data-signature=""><p>Old signature</p></div>';
+    const initial = '<p>Hello</p><div data-signature=""><p>Old signature</p></div>';
     expect(replaceSignatureDiv(initial, '<p>New signature</p>')).toBe(
       '<p>Hello</p><div data-signature=""><p>New signature</p></div>',
     );

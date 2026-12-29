@@ -188,9 +188,7 @@ export function getRuntimeAppId(options?: ResolveRuntimeIdentityOptions): string
   return resolveRuntimeIdentity(options).appId;
 }
 
-export function getRuntimeIosAppGroup(
-  options?: ResolveRuntimeIdentityOptions,
-): string | undefined {
+export function getRuntimeIosAppGroup(options?: ResolveRuntimeIdentityOptions): string | undefined {
   return resolveRuntimeIdentity(options).iosAppGroup ?? undefined;
 }
 

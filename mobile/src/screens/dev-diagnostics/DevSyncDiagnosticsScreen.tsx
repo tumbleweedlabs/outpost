@@ -1,11 +1,4 @@
-import {
-  Activity,
-  FlaskConical,
-  Play,
-  RefreshCw,
-  RotateCcw,
-  Trash2,
-} from 'lucide-react-native';
+import { Activity, FlaskConical, Play, RefreshCw, RotateCcw, Trash2 } from 'lucide-react-native';
 import { useCallback, useSyncExternalStore } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -16,12 +9,7 @@ import { WaitingToSendRow } from '../../queue/WaitingToSendRow';
 import type { PendingChangeRecord, PendingChangeStatus } from '../../storage/durable-db';
 import type { MobileSyncEngine } from '../../sync/engine';
 import type { SyncEngineSnapshot } from '../../sync/types';
-import {
-  HairlineDivider,
-  SurfaceCard,
-  SurfaceSection,
-  WorkSurface,
-} from '../../surfaces';
+import { HairlineDivider, SurfaceCard, SurfaceSection, WorkSurface } from '../../surfaces';
 import { useTheme } from '../../theme';
 import {
   DEV_DIAGNOSTICS_TEST_ACTION,
@@ -304,10 +292,7 @@ export function DevSyncDiagnosticsScreen({
               {formatIdempotencyKeyPrefix(item.idempotencyKey)}
             </Text>
             {item.ifMatch ? (
-              <Text
-                numberOfLines={1}
-                style={[typography.monoSmall, { color: colors.textMuted }]}
-              >
+              <Text numberOfLines={1} style={[typography.monoSmall, { color: colors.textMuted }]}>
                 {`If-Match: ${item.ifMatch}`}
               </Text>
             ) : null}
@@ -343,7 +328,9 @@ export function DevSyncDiagnosticsScreen({
                   ]}
                 >
                   <RotateCcw size={13} color={colors.accentText} strokeWidth={2} />
-                  <Text style={[typography.caption, styles.actionText, { color: colors.accentText }]}>
+                  <Text
+                    style={[typography.caption, styles.actionText, { color: colors.accentText }]}
+                  >
                     Retry
                   </Text>
                 </Pressable>
@@ -365,7 +352,9 @@ export function DevSyncDiagnosticsScreen({
                   ]}
                 >
                   <Trash2 size={13} color={colors.statusErr} strokeWidth={2} />
-                  <Text style={[typography.caption, styles.actionText, { color: colors.statusErr }]}>
+                  <Text
+                    style={[typography.caption, styles.actionText, { color: colors.statusErr }]}
+                  >
                     Discard
                   </Text>
                 </Pressable>
@@ -605,7 +594,9 @@ export function DevSyncDiagnosticsScreen({
                   ]}
                 >
                   <Play size={13} color={colors.accentText} strokeWidth={2} />
-                  <Text style={[typography.caption, styles.actionText, { color: colors.accentText }]}>
+                  <Text
+                    style={[typography.caption, styles.actionText, { color: colors.accentText }]}
+                  >
                     Flush queue
                   </Text>
                 </Pressable>
@@ -630,7 +621,9 @@ export function DevSyncDiagnosticsScreen({
                   ]}
                 >
                   <RotateCcw size={13} color={colors.accentText} strokeWidth={2} />
-                  <Text style={[typography.caption, styles.actionText, { color: colors.accentText }]}>
+                  <Text
+                    style={[typography.caption, styles.actionText, { color: colors.accentText }]}
+                  >
                     Retry all
                   </Text>
                 </Pressable>
@@ -652,7 +645,9 @@ export function DevSyncDiagnosticsScreen({
                   ]}
                 >
                   <FlaskConical size={13} color={colors.textPrimary} strokeWidth={2} />
-                  <Text style={[typography.caption, styles.actionText, { color: colors.textPrimary }]}>
+                  <Text
+                    style={[typography.caption, styles.actionText, { color: colors.textPrimary }]}
+                  >
                     Enqueue test change
                   </Text>
                 </Pressable>

@@ -16,7 +16,12 @@ import {
   type AuthSessionState,
   type MobileRuntimeContextValue,
 } from '@/core';
-import { AppShell, resetComposerBus, subscribeComposerRequests, type ComposerLaunchRequest } from '@/navigation';
+import {
+  AppShell,
+  resetComposerBus,
+  subscribeComposerRequests,
+  type ComposerLaunchRequest,
+} from '@/navigation';
 import { BottomChromeInsetProvider } from '@/layout';
 import { resetToastStore, ToastHost } from '@/surfaces';
 import {
@@ -34,10 +39,7 @@ import {
   searchMailOffline,
   upsertCachedMailConversations,
 } from '@/storage';
-import {
-  createNodeBinaryFileStore,
-  createNodeSqliteDriver,
-} from '@/storage/node-sqlite-adapter';
+import { createNodeBinaryFileStore, createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import {
   createInstanceReachabilityTracker,
   type SyncEngineEvent,
@@ -52,11 +54,7 @@ import { EmailDrawerContent } from './EmailDrawerContent';
 import { EmailListPane } from './EmailListPane';
 import { EmailRow } from './EmailRow';
 import { EmailScreen } from './EmailScreen';
-import {
-  resetMailPreferences,
-  setMailRowDensity,
-  setShowMailAvatars,
-} from './mail-preferences';
+import { resetMailPreferences, setMailRowDensity, setShowMailAvatars } from './mail-preferences';
 
 import * as mailQueries from './mail-queries';
 import {
@@ -174,9 +172,7 @@ function makeConversation(
   };
 }
 
-function makeMessage(
-  overrides: Partial<MailMessageSummary> = {},
-): MailMessageSummary {
+function makeMessage(overrides: Partial<MailMessageSummary> = {}): MailMessageSummary {
   return {
     id: 'msg_10',
     thread_id: 'thr_10',
@@ -215,9 +211,9 @@ describe('Wave 1 Email list domain logic (mail-queries)', () => {
     expect(isPinnedFirstSelection({ kind: 'unified', id: 'all_inboxes' }, 'inbox', 'newest')).toBe(
       false,
     );
-    expect(isPinnedFirstSelection({ kind: 'folder', id: 'mfl_archive' }, 'archive', 'default')).toBe(
-      false,
-    );
+    expect(
+      isPinnedFirstSelection({ kind: 'folder', id: 'mfl_archive' }, 'archive', 'default'),
+    ).toBe(false);
 
     const rows: EmailListItem[] = [
       normalizeConversationSummary(
@@ -440,32 +436,37 @@ describe('Wave 1 Email list domain logic (mail-queries)', () => {
 
     const postBodies: { addresses?: string[]; message_ids?: string[] }[] = [];
     const fakeClient = {
-      POST: jest.fn(async (_path: string, init?: { body?: { addresses?: string[]; message_ids?: string[] } }) => {
-        const body = init?.body ?? {};
-        postBodies.push(body);
-        const batchItems: SenderPhoto[] = [];
-        if (body.addresses?.includes('sender234@example.com')) {
-          batchItems.push({
-            email: 'sender234@example.com',
-            contact_id: 'cnt_234',
-            photo_url: '/api/v1/contacts/cnt_234/photo',
-            source: 'contact',
-          });
-        }
-        if (body.message_ids?.includes('msg_150')) {
-          batchItems.push({
-            email: 'sender150@example.com',
-            message_id: 'msg_150',
-            photo_url: '/api/v1/mail/messages/msg_150/bimi-logo',
-            source: 'bimi',
-          });
-        }
-        return {
-          data: { items: batchItems },
-          error: undefined,
-          response: new Response(JSON.stringify({ items: batchItems }), { status: 200 }),
-        };
-      }),
+      POST: jest.fn(
+        async (
+          _path: string,
+          init?: { body?: { addresses?: string[]; message_ids?: string[] } },
+        ) => {
+          const body = init?.body ?? {};
+          postBodies.push(body);
+          const batchItems: SenderPhoto[] = [];
+          if (body.addresses?.includes('sender234@example.com')) {
+            batchItems.push({
+              email: 'sender234@example.com',
+              contact_id: 'cnt_234',
+              photo_url: '/api/v1/contacts/cnt_234/photo',
+              source: 'contact',
+            });
+          }
+          if (body.message_ids?.includes('msg_150')) {
+            batchItems.push({
+              email: 'sender150@example.com',
+              message_id: 'msg_150',
+              photo_url: '/api/v1/mail/messages/msg_150/bimi-logo',
+              source: 'bimi',
+            });
+          }
+          return {
+            data: { items: batchItems },
+            error: undefined,
+            response: new Response(JSON.stringify({ items: batchItems }), { status: 200 }),
+          };
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     const merged = await lookupMailSenderPhotosBatch(fakeClient, items);
@@ -546,34 +547,32 @@ describe('Wave 1 Email list domain logic (mail-queries)', () => {
     // 2. Mixed-chunk transient failure: Batch 1 returns photos, Batch 2 fails transiently -> MUST reject
     //    so TanStack Query does not cache/persist a partial map leaving Batch 2 senders stuck as initials.
     const mixedFailClient = {
-      POST: jest.fn(
-        async (_path: string, init?: { body?: { addresses?: string[] } }) => {
-          const addresses = init?.body?.addresses ?? [];
-          if (addresses.includes('user000@example.com')) {
-            const batchItems: SenderPhoto[] = [
-              {
-                email: 'user000@example.com',
-                contact_id: 'cnt_000',
-                photo_url: '/api/v1/contacts/cnt_000/photo',
-                source: 'contact',
-              },
-            ];
-            return {
-              data: { items: batchItems },
-              error: undefined,
-              response: new Response(JSON.stringify({ items: batchItems }), { status: 200 }),
-            };
-          }
-          if (addresses.includes('user100@example.com')) {
-            throw new Error('transient batch failure');
-          }
+      POST: jest.fn(async (_path: string, init?: { body?: { addresses?: string[] } }) => {
+        const addresses = init?.body?.addresses ?? [];
+        if (addresses.includes('user000@example.com')) {
+          const batchItems: SenderPhoto[] = [
+            {
+              email: 'user000@example.com',
+              contact_id: 'cnt_000',
+              photo_url: '/api/v1/contacts/cnt_000/photo',
+              source: 'contact',
+            },
+          ];
           return {
-            data: { items: [] },
+            data: { items: batchItems },
             error: undefined,
-            response: new Response(JSON.stringify({ items: [] }), { status: 200 }),
+            response: new Response(JSON.stringify({ items: batchItems }), { status: 200 }),
           };
-        },
-      ),
+        }
+        if (addresses.includes('user100@example.com')) {
+          throw new Error('transient batch failure');
+        }
+        return {
+          data: { items: [] },
+          error: undefined,
+          response: new Response(JSON.stringify({ items: [] }), { status: 200 }),
+        };
+      }),
     } as unknown as OutpostApiClient;
 
     await expect(lookupMailSenderPhotosBatch(mixedFailClient, items)).rejects.toThrow(
@@ -604,9 +603,7 @@ describe('Wave 1 Email list domain logic (mail-queries)', () => {
         response: new Response(JSON.stringify({ title: 'Service Unavailable' }), { status: 503 }),
       })),
     } as unknown as OutpostApiClient;
-    await expect(lookupMailSenderPhotosBatch(serverErrClient, targetItems)).rejects.toThrow(
-      /503/,
-    );
+    await expect(lookupMailSenderPhotosBatch(serverErrClient, targetItems)).rejects.toThrow(/503/);
     expect(serverErrClient.POST).toHaveBeenCalledTimes(1);
 
     // 3. HTTP 401 must throw (never resolve to {}).
@@ -625,19 +622,17 @@ describe('Wave 1 Email list domain logic (mail-queries)', () => {
       latestMessageId: `msg_${String(idx).padStart(3, '0')}`,
     }));
     const partialEmptyFailClient = {
-      POST: jest.fn(
-        async (_path: string, init?: { body?: { addresses?: string[] } }) => {
-          const addresses = init?.body?.addresses ?? [];
-          if (addresses.includes('u000@example.com')) {
-            return {
-              data: { items: [] },
-              error: undefined,
-              response: new Response(JSON.stringify({ items: [] }), { status: 200 }),
-            };
-          }
-          throw new Error('chunk 2 timed out');
-        },
-      ),
+      POST: jest.fn(async (_path: string, init?: { body?: { addresses?: string[] } }) => {
+        const addresses = init?.body?.addresses ?? [];
+        if (addresses.includes('u000@example.com')) {
+          return {
+            data: { items: [] },
+            error: undefined,
+            response: new Response(JSON.stringify({ items: [] }), { status: 200 }),
+          };
+        }
+        throw new Error('chunk 2 timed out');
+      }),
     } as unknown as OutpostApiClient;
     await expect(lookupMailSenderPhotosBatch(partialEmptyFailClient, manyItems)).rejects.toThrow(
       'chunk 2 timed out',
@@ -690,7 +685,10 @@ describe('Wave 1 Email list domain logic (mail-queries)', () => {
 
     const record = await lookupMailSenderPhotosBatch(fakeClient, [
       { from: { name: 'Maya Lin', address: 'maya@example.com' }, latestMessageId: 'msg_1' },
-      { from: { name: 'Cedar Roasters', address: 'orders@cedarroasters.example' }, latestMessageId: 'msg_cedar_1' },
+      {
+        from: { name: 'Cedar Roasters', address: 'orders@cedarroasters.example' },
+        latestMessageId: 'msg_cedar_1',
+      },
     ]);
 
     expect(record instanceof Map).toBe(false);
@@ -706,7 +704,9 @@ describe('Wave 1 Email list domain logic (mail-queries)', () => {
     const persistence = attachQueryCachePersistence(writerClient, cacheStore);
 
     try {
-      const queryKey = MAIL_QUERY_KEYS.senderPhotos('maya@example.com,orders@cedarroasters.example|msg_1,msg_cedar_1');
+      const queryKey = MAIL_QUERY_KEYS.senderPhotos(
+        'maya@example.com,orders@cedarroasters.example|msg_1,msg_cedar_1',
+      );
       writerClient.setQueryData(queryKey, record);
       await persistence.flush();
 
@@ -1318,7 +1318,9 @@ describe('EmailDrawerContent (unified views, distinct Outbox vs Waiting to send,
     await fireEvent.press(screen.getByTestId('email-drawer-folder-menu-mfl_trash_1'));
     await fireEvent.press(screen.getByTestId('email-folder-action-empty'));
     expect(screen.getByTestId('email-folder-confirm-grab-handle')).toBeTruthy();
-    expect(within(screen.getByTestId('email-folder-confirm-confirm')).getByText('Empty Trash')).toBeTruthy();
+    expect(
+      within(screen.getByTestId('email-folder-confirm-confirm')).getByText('Empty Trash'),
+    ).toBeTruthy();
     await fireEvent.press(screen.getByTestId('email-folder-confirm-confirm'));
     expect(onEmptyFolder).toHaveBeenCalledWith('mfl_trash_1');
 
@@ -1848,7 +1850,11 @@ function createMockMailApiClient(options: {
     }),
     PATCH: jest.fn(() => ok({})),
     DELETE: jest.fn(() =>
-      Promise.resolve({ data: undefined, error: undefined, response: new Response(null, { status: 204 }) }),
+      Promise.resolve({
+        data: undefined,
+        error: undefined,
+        response: new Response(null, { status: 204 }),
+      }),
     ),
   } as unknown as OutpostApiClient;
 }
@@ -2022,7 +2028,10 @@ describe('EmailScreen live integration (grouped vs flat, Pending Changes swipes,
   });
 
   it('renders responsive tablet 2-pane framing across all 3 Surface styles in Light and Dark modes and single Phone look on phones', async () => {
-    const tabletCombos: readonly { readonly surface: SurfaceStyle; readonly mode: 'light' | 'dark' }[] = [
+    const tabletCombos: readonly {
+      readonly surface: SurfaceStyle;
+      readonly mode: 'light' | 'dark';
+    }[] = [
       { surface: 'inset', mode: 'light' },
       { surface: 'inset', mode: 'dark' },
       { surface: 'hybrid', mode: 'light' },
@@ -2039,7 +2048,9 @@ describe('EmailScreen live integration (grouped vs flat, Pending Changes swipes,
         fontScale: 1,
       });
       const apiClient = createMockMailApiClient({ grouping: true });
-      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
 
       const view = await render(
         <QueryClientProvider client={queryClient}>
@@ -2049,10 +2060,7 @@ describe('EmailScreen live integration (grouped vs flat, Pending Changes swipes,
               insets: { top: 0, right: 0, bottom: 0, left: 0 },
             }}
           >
-            <ThemeProvider
-              initialPaletteId="graphite"
-              initialMode={combo.mode}
-            >
+            <ThemeProvider initialPaletteId="graphite" initialMode={combo.mode}>
               <AppShell activeRoute="email" onNavigate={jest.fn()}>
                 <EmailScreen apiClient={apiClient} queryClient={queryClient} />
               </AppShell>
@@ -2080,7 +2088,9 @@ describe('EmailScreen live integration (grouped vs flat, Pending Changes swipes,
     });
     const postSpy = jest.fn();
     const phoneApi = createMockMailApiClient({ grouping: true, onPost: postSpy });
-    const phoneQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const phoneQueryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
     const phoneView = await render(
       <QueryClientProvider client={phoneQueryClient}>
         <SafeAreaProvider
@@ -2404,7 +2414,9 @@ describe('EmailScreen live integration (grouped vs flat, Pending Changes swipes,
       await waitFor(() => {
         const list = screen.getByTestId('email-section-list');
         expect(list.props.removeClippedSubviews).toBe(false);
-        expect(screen.getByTestId('email-list-container-chronological:folder:mfl_inbox_1')).toBeTruthy();
+        expect(
+          screen.getByTestId('email-list-container-chronological:folder:mfl_inbox_1'),
+        ).toBeTruthy();
         expect(screen.getByTestId('email-row-thr_live_1')).toBeTruthy();
       });
 
@@ -2412,7 +2424,9 @@ describe('EmailScreen live integration (grouped vs flat, Pending Changes swipes,
         await waitFor(() => {
           const list = screen.getByTestId('email-section-list');
           expect(list.props.removeClippedSubviews).toBe(false);
-          expect(screen.getByTestId('email-list-container-chronological:unified:all_inboxes')).toBeTruthy();
+          expect(
+            screen.getByTestId('email-list-container-chronological:unified:all_inboxes'),
+          ).toBeTruthy();
           expect(screen.getByTestId('email-row-thr_live_1')).toBeTruthy();
         });
       };
@@ -2473,7 +2487,9 @@ describe('EmailScreen live integration (grouped vs flat, Pending Changes swipes,
       });
       await fireEvent.press(screen.getByTestId('email-drawer-folder-mfl_inbox_1'));
       await waitFor(() => {
-        expect(screen.getByTestId('email-list-container-chronological:folder:mfl_inbox_1')).toBeTruthy();
+        expect(
+          screen.getByTestId('email-list-container-chronological:folder:mfl_inbox_1'),
+        ).toBeTruthy();
         expect(screen.getByTestId('email-section-list').props.removeClippedSubviews).toBe(false);
       });
       await fireEvent.press(screen.getByTestId('nav-tab-email'));
@@ -2603,7 +2619,11 @@ describe('EmailScreen live integration (grouped vs flat, Pending Changes swipes,
 
   it('forwards instanceUrl and Bearer auth from EmailListPane -> EmailRow under app_too_old and degraded compatibility states', async () => {
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
-    const compatStates: readonly { readonly label: string; readonly state: AuthSessionState; readonly token: string }[] = [
+    const compatStates: readonly {
+      readonly label: string;
+      readonly state: AuthSessionState;
+      readonly token: string;
+    }[] = [
       {
         label: 'app_too_old',
         state: {
@@ -2663,7 +2683,8 @@ describe('EmailScreen live integration (grouped vs flat, Pending Changes swipes,
           typeof input !== 'string' && !(input instanceof URL) ? input.headers : init?.headers,
         );
         fetchCalls.push({
-          url: typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+          url:
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
           auth: headers.get('authorization'),
         });
         return new Response(pngBytes, {
@@ -2870,7 +2891,9 @@ describe('EmailScreen live integration (grouped vs flat, Pending Changes swipes,
         uri: mayaPhoto,
       });
       // Bob's row (no photo yet) gets Bob's initials "BR" (not Andrew's "A").
-      expect(screen.getByTestId('email-avatar-initials-thr_replied_multi').props.children).toBe('BR');
+      expect(screen.getByTestId('email-avatar-initials-thr_replied_multi').props.children).toBe(
+        'BR',
+      );
     } finally {
       await view.unmount();
     }
@@ -2889,7 +2912,9 @@ describe('Mail #1221: Bottom BulkActionBar single parity, removing-swipe collaps
   });
 
   it('docks EmailBulkBar at the bottom of EmailListPane and wires single-select Reply, VIP, Print, Add to Tasks, and Add to Calendar in EmailScreen', async () => {
-    jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
+    jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
     const composerRequests: ComposerLaunchRequest[] = [];
     const unsubscribeComposer = subscribeComposerRequests((req) => composerRequests.push(req));
     const onPrint = jest.fn(async () => undefined);
@@ -2958,7 +2983,9 @@ describe('Mail #1221: Bottom BulkActionBar single parity, removing-swipe collaps
         }
         if (path === '/api/v1/calendar/calendars') {
           return ok({
-            items: [{ id: 'cal_1', name: 'Work', color: '#2563EB', read_only: false, is_primary: true }],
+            items: [
+              { id: 'cal_1', name: 'Work', color: '#2563EB', read_only: false, is_primary: true },
+            ],
           });
         }
         if (path === '/api/v1/mail/messages/{id}/html') {
@@ -3037,7 +3064,9 @@ describe('Mail #1221: Bottom BulkActionBar single parity, removing-swipe collaps
       await fireEvent.press(screen.getByTestId('email-avatar-thr_parity_1'));
       const pane = screen.getByTestId('email-list-pane');
       const directChildTestIds = React.Children.toArray(pane.props.children)
-        .filter((child): child is React.ReactElement<{ testID?: string }> => React.isValidElement(child))
+        .filter((child): child is React.ReactElement<{ testID?: string }> =>
+          React.isValidElement(child),
+        )
         .map((child) => child.props.testID);
       const listIdx = directChildTestIds.findIndex((id) => id?.startsWith('email-list-container-'));
       expect(listIdx).toBeGreaterThanOrEqual(0);
@@ -3094,7 +3123,9 @@ describe('Mail #1221: Bottom BulkActionBar single parity, removing-swipe collaps
   });
 
   it('supports offline Trash cancel-by-ID Undo before dispatch AND live reconnected server restore when already flushed', async () => {
-    jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
+    jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
     const driver = createNodeSqliteDriver();
     const { store: cache } = await openCacheDatabase({ driver, dbPath: ':memory:' });
     const durable = await openDurableDatabase({ driver, dbPath: ':memory:' });
@@ -3179,18 +3210,20 @@ describe('Mail #1221: Bottom BulkActionBar single parity, removing-swipe collaps
           total_count: 0,
         });
       }),
-      POST: jest.fn((path: string, init?: { body?: { action?: string; message_ids?: string[] } }) => {
-        if (path === '/api/v1/mail/sender-photos') {
-          return ok({ items: [] });
-        }
-        if (path === '/api/v1/mail/messages/actions' && init?.body?.action) {
-          actionCalls.push({
-            action: init.body.action,
-            message_ids: init.body.message_ids ?? [],
-          });
-        }
-        return ok({ message_ids: init?.body?.message_ids ?? [] });
-      }),
+      POST: jest.fn(
+        (path: string, init?: { body?: { action?: string; message_ids?: string[] } }) => {
+          if (path === '/api/v1/mail/sender-photos') {
+            return ok({ items: [] });
+          }
+          if (path === '/api/v1/mail/messages/actions' && init?.body?.action) {
+            actionCalls.push({
+              action: init.body.action,
+              message_ids: init.body.message_ids ?? [],
+            });
+          }
+          return ok({ message_ids: init?.body?.message_ids ?? [] });
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     let networkOnline = false;
@@ -3376,7 +3409,12 @@ describe('Mail #1221: Bottom BulkActionBar single parity, removing-swipe collaps
           isLast={false}
           rowDensity="comfortable"
           showAvatar
-          avatar={{ kind: 'initials', initials: 'ML', backgroundColor: '#2563EB', textColor: '#FFF' }}
+          avatar={{
+            kind: 'initials',
+            initials: 'ML',
+            backgroundColor: '#2563EB',
+            textColor: '#FFF',
+          }}
           showAccountColorBar={false}
           selection={{ kind: 'unified', id: 'all_inboxes' }}
           folderRole="inbox"
@@ -3444,7 +3482,12 @@ describe('Mail #1221: Bottom BulkActionBar single parity, removing-swipe collaps
             isLast={false}
             rowDensity="comfortable"
             showAvatar
-            avatar={{ kind: 'initials', initials: 'ML', backgroundColor: '#2563EB', textColor: '#FFF' }}
+            avatar={{
+              kind: 'initials',
+              initials: 'ML',
+              backgroundColor: '#2563EB',
+              textColor: '#FFF',
+            }}
             showAccountColorBar={false}
             selection={{ kind: 'unified', id: 'all_mail' }}
             swipeLeftConfig="archive"
@@ -3476,7 +3519,9 @@ describe('Mail #1221: Bottom BulkActionBar single parity, removing-swipe collaps
   });
 
   it('surfaces an error toast instead of false success when Mail VIP toggle returns non-OK', async () => {
-    jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
+    jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
     const ok = <T,>(data: T) =>
       Promise.resolve({
         data,
@@ -3529,7 +3574,15 @@ describe('Mail #1221: Bottom BulkActionBar single parity, removing-swipe collaps
         if (path === '/api/v1/mail/conversations') {
           return ok({ items: [conv], has_more: false, next_cursor: null, total_count: 1 });
         }
-        return ok({ items: [], resolved_emails: [], due_count: 0, waiting_count: 0, conversation_count: 0, message_count: 0, total_count: 0 });
+        return ok({
+          items: [],
+          resolved_emails: [],
+          due_count: 0,
+          waiting_count: 0,
+          conversation_count: 0,
+          message_count: 0,
+          total_count: 0,
+        });
       }),
       POST: jest.fn((path: string) => {
         if (path === '/api/v1/mail/sender-photos') return ok({ items: [] });
@@ -4310,7 +4363,8 @@ describe('Email pull-to-refresh upstream sync and SSE job.updated sequencing (#1
       await waitFor(() => {
         expect(syncEngine.catchUpNow).toHaveBeenCalledTimes(1);
         expect(listFetches).toBeGreaterThan(fetchesBeforePull);
-        const rc = screen.getByTestId('email-section-list').props.refreshControl as React.ReactElement<{
+        const rc = screen.getByTestId('email-section-list').props
+          .refreshControl as React.ReactElement<{
           refreshing: boolean;
         }>;
         expect(rc.props.refreshing).toBe(false);
@@ -4349,7 +4403,8 @@ describe('Email pull-to-refresh upstream sync and SSE job.updated sequencing (#1
       });
       await waitFor(() => {
         expect(syncEngine.catchUpNow).toHaveBeenCalledTimes(2);
-        const rc = screen.getByTestId('email-section-list').props.refreshControl as React.ReactElement<{
+        const rc = screen.getByTestId('email-section-list').props
+          .refreshControl as React.ReactElement<{
           refreshing: boolean;
         }>;
         expect(rc.props.refreshing).toBe(false);
@@ -4360,10 +4415,7 @@ describe('Email pull-to-refresh upstream sync and SSE job.updated sequencing (#1
   });
 
   it('triggerMailUpstreamSync degrades non-fatally when offline or when one account POST fails', async () => {
-    const accounts = [
-      createMailAccount('mac_ok', 'ready'),
-      createMailAccount('mac_err', 'error'),
-    ];
+    const accounts = [createMailAccount('mac_ok', 'ready'), createMailAccount('mac_err', 'error')];
     const folders = [
       createFolder('mfl_ok_inbox', 'mac_ok', 'inbox'),
       createFolder('mfl_err_inbox', 'mac_err', 'inbox'),
@@ -4553,9 +4605,7 @@ describe('Mail offline bulk cache readers (#1322)', () => {
         accounts,
         folders,
       });
-      expect(archivePage.items.map((item) => item.subject)).toEqual([
-        'Archived Quarterly Report',
-      ]);
+      expect(archivePage.items.map((item) => item.subject)).toEqual(['Archived Quarterly Report']);
       expect(networkSpy).not.toHaveBeenCalled();
 
       // Direct query helper reads unified Starred view offline.
@@ -4685,13 +4735,15 @@ describe('Mail offline bulk cache readers (#1322)', () => {
       // 1. Online fetch strips phone-only `cache:50` cursor so server never receives it.
       const observedQueries: Record<string, unknown>[] = [];
       const mockOnlineApi = {
-        GET: jest.fn(async (_url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-          observedQueries.push(opts?.params?.query ?? {});
-          return {
-            response: new Response(null, { status: 200 }),
-            data: { items: [], has_more: false, next_cursor: null },
-          };
-        }),
+        GET: jest.fn(
+          async (_url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            observedQueries.push(opts?.params?.query ?? {});
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { items: [], has_more: false, next_cursor: null },
+            };
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       await mailQueries.fetchMailListPage(mockOnlineApi, {
@@ -4972,7 +5024,11 @@ describe('Mobile Email delete-safety and unowned remote draft Discard (#1330)', 
       }),
       PATCH: jest.fn(() => ok({})),
       DELETE: jest.fn(() =>
-        Promise.resolve({ data: undefined, error: undefined, response: new Response(null, { status: 204 }) }),
+        Promise.resolve({
+          data: undefined,
+          error: undefined,
+          response: new Response(null, { status: 204 }),
+        }),
       ),
     } as unknown as OutpostApiClient;
 
@@ -4990,11 +5046,7 @@ describe('Mobile Email delete-safety and unowned remote draft Discard (#1330)', 
         >
           <ThemeProvider initialPaletteId="graphite" initialMode="light">
             <AppShell activeRoute="email" onNavigate={jest.fn()}>
-              <EmailScreen
-                apiClient={apiClient}
-                queryClient={queryClient}
-                isOffline={false}
-              />
+              <EmailScreen apiClient={apiClient} queryClient={queryClient} isOffline={false} />
             </AppShell>
             <ToastHost />
           </ThemeProvider>
@@ -5368,7 +5420,11 @@ describe('Mobile Email delete-safety and unowned remote draft Discard (#1330)', 
       }),
       PATCH: jest.fn(() => ok({})),
       DELETE: jest.fn(() =>
-        Promise.resolve({ data: undefined, error: undefined, response: new Response(null, { status: 204 }) }),
+        Promise.resolve({
+          data: undefined,
+          error: undefined,
+          response: new Response(null, { status: 204 }),
+        }),
       ),
     } as unknown as OutpostApiClient;
 
@@ -5386,11 +5442,7 @@ describe('Mobile Email delete-safety and unowned remote draft Discard (#1330)', 
         >
           <ThemeProvider initialPaletteId="graphite" initialMode="light">
             <AppShell activeRoute="email" onNavigate={jest.fn()}>
-              <EmailScreen
-                apiClient={apiClient}
-                queryClient={queryClient}
-                isOffline={false}
-              />
+              <EmailScreen apiClient={apiClient} queryClient={queryClient} isOffline={false} />
             </AppShell>
             <ToastHost />
           </ThemeProvider>
@@ -5715,13 +5767,22 @@ describe('Online SQLite-first Email lists, Mail Views, Follow-ups, Drafts, and S
           return { response: new Response(null, { status: 200 }), data: { items: views } };
         }
         if (route === '/api/v1/mail/follow-ups/counts') {
-          return { response: new Response(null, { status: 200 }), data: { due_count: 1, waiting_count: 0 } };
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { due_count: 1, waiting_count: 0 },
+          };
         }
         if (route === '/api/v1/mail/snoozes/counts') {
-          return { response: new Response(null, { status: 200 }), data: { conversation_count: 0, message_count: 0 } };
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { conversation_count: 0, message_count: 0 },
+          };
         }
         if (route === '/api/v1/mail/vips') {
-          return { response: new Response(null, { status: 200 }), data: { items: [], resolved_emails: [] } };
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { items: [], resolved_emails: [] },
+          };
         }
         if (route === '/api/v1/mail/outbox') {
           return { response: new Response(null, { status: 200 }), data: { items: [] } };
@@ -5743,7 +5804,10 @@ describe('Online SQLite-first Email lists, Mail Views, Follow-ups, Drafts, and S
         }
         return { response: new Response(null, { status: 200 }), data: { items: [] } };
       }),
-      POST: jest.fn(async () => ({ response: new Response(null, { status: 200 }), data: { items: [] } })),
+      POST: jest.fn(async () => ({
+        response: new Response(null, { status: 200 }),
+        data: { items: [] },
+      })),
     } as unknown as OutpostApiClient;
 
     const queryClient = new QueryClient({
@@ -5946,16 +6010,28 @@ describe('Online SQLite-first Email lists, Mail Views, Follow-ups, Drafts, and S
           return { response: new Response(null, { status: 200 }), data: { items: [] } };
         }
         if (route === '/api/v1/mail/follow-ups/counts') {
-          return { response: new Response(null, { status: 200 }), data: { due_count: 0, waiting_count: 0 } };
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { due_count: 0, waiting_count: 0 },
+          };
         }
         if (route === '/api/v1/mail/snoozes/counts') {
-          return { response: new Response(null, { status: 200 }), data: { conversation_count: 0, message_count: 0 } };
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { conversation_count: 0, message_count: 0 },
+          };
         }
         if (route === '/api/v1/mail/vips') {
-          return { response: new Response(null, { status: 200 }), data: { items: [], resolved_emails: [] } };
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { items: [], resolved_emails: [] },
+          };
         }
         if (route === '/api/v1/mail/drafts/view' || route === '/api/v1/mail/scheduled') {
-          return { response: new Response(null, { status: 200 }), data: { items: [], has_more: false, next_cursor: null, total_count: 0 } };
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { items: [], has_more: false, next_cursor: null, total_count: 0 },
+          };
         }
         if (route === '/api/v1/mail/outbox') {
           return { response: new Response(null, { status: 200 }), data: { items: [] } };

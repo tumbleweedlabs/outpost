@@ -37,10 +37,7 @@ import {
   type TestOutpostServer,
 } from './harness';
 
-function createSignedInAuthSession(
-  baseUrl: string,
-  session: TestMobileSession,
-): SyncAuthSession {
+function createSignedInAuthSession(baseUrl: string, session: TestMobileSession): SyncAuthSession {
   const bridge = createMemoryAuthStoreBridge({
     initialInstallMarker: true,
     initialRecord: {

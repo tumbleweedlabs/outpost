@@ -36,10 +36,12 @@ function RootNavigator({ fontsReady }: { readonly fontsReady: boolean }) {
   // Dev-only Gate 2 composer verification harness bypasses AuthGate so
   // simulator/emulator checks can run without a signed-in Instance.
   if (__DEV__ && process.env.EXPO_PUBLIC_GATE2_HARNESS === '1') {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { Gate2ComposerHarness } = require('../src/mail/composer-engine/Gate2ComposerHarness') as {
-      Gate2ComposerHarness: React.ComponentType<{ readonly autoVerify?: boolean }>;
-    };
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { Gate2ComposerHarness } =
+      require('../src/mail/composer-engine/Gate2ComposerHarness') as {
+        Gate2ComposerHarness: React.ComponentType<{ readonly autoVerify?: boolean }>;
+      };
+    /* eslint-enable @typescript-eslint/no-require-imports */
     return (
       <>
         <StatusBar style={theme.colorMode === 'dark' ? 'light' : 'dark'} animated={false} />
@@ -62,8 +64,7 @@ function RootNavigator({ fontsReady }: { readonly fontsReady: boolean }) {
     );
   }
   const isDevHarnessRoute =
-    __DEV__ &&
-    (pathname === '/dev-composer-gate2' || pathname === '/dev-markdown-gate1');
+    __DEV__ && (pathname === '/dev-composer-gate2' || pathname === '/dev-markdown-gate1');
 
   const stack = (
     <Stack

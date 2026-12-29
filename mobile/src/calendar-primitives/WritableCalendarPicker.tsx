@@ -2,13 +2,7 @@ import type { OutpostApiClient } from '@outpost/api-client';
 import type { QueryClient } from '@tanstack/react-query';
 import { Check, ChevronDown, CircleAlert } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { SwipeDismissSheet, SwipeDismissSheetFlatList } from '../surfaces/SwipeDismissSheet';
 import { chromeMetrics as designChromeMetrics, useTheme } from '../theme';
@@ -175,10 +169,7 @@ export function WritableCalendarPickerSheet({
   const { colors, chromeMetrics, typography } = theme;
 
   const eligible = useMemo(() => filterByScope(calendars, scope), [calendars, scope]);
-  const resolvedAuto = useMemo(
-    () => normalizeAutomaticOption(automaticOption),
-    [automaticOption],
-  );
+  const resolvedAuto = useMemo(() => normalizeAutomaticOption(automaticOption), [automaticOption]);
   const resolvedShowSyncedBadge = showSyncedBadge ?? scope === 'all';
 
   const rows = useMemo<readonly PickerSheetRow[]>(() => {
@@ -202,7 +193,7 @@ export function WritableCalendarPickerSheet({
   }, [eligible, resolvedAuto]);
 
   const matchedCalendar = useMemo(
-    () => (selectedId ? eligible.find((cal) => cal.id === selectedId) ?? null : null),
+    () => (selectedId ? (eligible.find((cal) => cal.id === selectedId) ?? null) : null),
     [eligible, selectedId],
   );
 
@@ -215,12 +206,7 @@ export function WritableCalendarPickerSheet({
       testID={`${testID}-modal`}
       sheetTestID={`${testID}-sheet`}
     >
-      <View
-        style={[
-          styles.sheetHeader,
-          { borderBottomColor: colors.borderHairline },
-        ]}
-      >
+      <View style={[styles.sheetHeader, { borderBottomColor: colors.borderHairline }]}>
         <Text
           accessibilityRole="header"
           style={[typography.heading, { color: colors.textPrimary }]}
@@ -320,10 +306,7 @@ export function WritableCalendarPickerSheet({
             >
               <View
                 testID={`${testID}-option-swatch-${calendar.id}`}
-                style={[
-                  styles.swatch,
-                  { backgroundColor: safeSwatchColor(calendar.color) },
-                ]}
+                style={[styles.swatch, { backgroundColor: safeSwatchColor(calendar.color) }]}
               />
               <Text
                 numberOfLines={1}
@@ -336,13 +319,9 @@ export function WritableCalendarPickerSheet({
                 {calendar.name}
               </Text>
               {resolvedShowSyncedBadge && calendar.sync_connection_id ? (
-                <Text style={[typography.micro, { color: colors.textMuted }]}>
-                  Synced
-                </Text>
+                <Text style={[typography.micro, { color: colors.textMuted }]}>Synced</Text>
               ) : null}
-              {isSelected ? (
-                <Check size={16} color={colors.accentText} strokeWidth={2.2} />
-              ) : null}
+              {isSelected ? <Check size={16} color={colors.accentText} strokeWidth={2.2} /> : null}
             </Pressable>
           );
         }}
@@ -483,9 +462,7 @@ export function WritableCalendarPicker({
       if (!activeSelectedId) {
         return null;
       }
-      return eligibleCalendars.some((cal) => cal.id === activeSelectedId)
-        ? activeSelectedId
-        : null;
+      return eligibleCalendars.some((cal) => cal.id === activeSelectedId) ? activeSelectedId : null;
     }
 
     if (scope === 'local') {
@@ -521,12 +498,15 @@ export function WritableCalendarPicker({
   // Notify caller once when a default calendar resolves and no valid value was provided.
   // Wait until localStore.read() completes so persisted preferences win over synchronous defaults.
   useEffect(() => {
-    if (!resolvedAutoSelectDefault || loadState !== 'ready' || !localStoreReady || !selectedCalendar) {
+    if (
+      !resolvedAutoSelectDefault ||
+      loadState !== 'ready' ||
+      !localStoreReady ||
+      !selectedCalendar
+    ) {
       return;
     }
-    const currentValueValid = Boolean(
-      value && eligibleCalendars.some((cal) => cal.id === value),
-    );
+    const currentValueValid = Boolean(value && eligibleCalendars.some((cal) => cal.id === value));
     if (!currentValueValid && lastNotifiedDefaultRef.current !== selectedCalendar.id) {
       lastNotifiedDefaultRef.current = selectedCalendar.id;
       onChangeRef.current(selectedCalendar.id, selectedCalendar);
@@ -611,9 +591,7 @@ export function WritableCalendarPicker({
           ]}
         >
           <ActivityIndicator size="small" color={colors.accent} />
-          <Text style={[typography.body, { color: colors.textMuted }]}>
-            Loading calendars…
-          </Text>
+          <Text style={[typography.body, { color: colors.textMuted }]}>Loading calendars…</Text>
         </View>
       ) : loadState === 'error' ? (
         <View
@@ -639,9 +617,7 @@ export function WritableCalendarPicker({
             onPress={handleRetry}
             style={styles.retryButton}
           >
-            <Text style={[typography.bodySemibold, { color: colors.accentText }]}>
-              Try again
-            </Text>
+            <Text style={[typography.bodySemibold, { color: colors.accentText }]}>Try again</Text>
           </Pressable>
         </View>
       ) : eligibleCalendars.length === 0 && !resolvedAutoOption ? (

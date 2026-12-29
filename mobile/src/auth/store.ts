@@ -128,7 +128,9 @@ export interface OutpostAuthStore extends AuthSessionProvider {
    * Pass `null` to go back to waiting as long as needed.
    */
   setDefaultLockTimeout?(provider: (() => number | undefined) | null): void;
-  handleExternalRevocation(reason: Extract<TerminalWipeReason, 'auth_revoked' | 'refresh_rejected'>): Promise<void>;
+  handleExternalRevocation(
+    reason: Extract<TerminalWipeReason, 'auth_revoked' | 'refresh_rejected'>,
+  ): Promise<void>;
   clearLocalCredentials(): Promise<void>;
   /**
    * Immediately clears the short-lived in-memory `{ accessToken, accessExpiresAt }` cache
@@ -316,7 +318,9 @@ export function createAuthStore(options: OutpostAuthStoreOptions = {}): OutpostA
       deviceName: deviceMeta?.deviceName ?? null,
       devicePlatform: deviceMeta?.devicePlatform ?? null,
       appVersion: deviceMeta?.appVersion ?? null,
-      ...(lockTimeoutMs !== undefined ? { lockTimeoutMs: Math.max(0, Math.floor(lockTimeoutMs)) } : {}),
+      ...(lockTimeoutMs !== undefined
+        ? { lockTimeoutMs: Math.max(0, Math.floor(lockTimeoutMs)) }
+        : {}),
     };
   }
 
@@ -453,9 +457,7 @@ export function createAuthStore(options: OutpostAuthStoreOptions = {}): OutpostA
     }
   }
 
-  function refreshSession(
-    refreshOptions?: RefreshSessionOptions,
-  ): Promise<RefreshTokenResult> {
+  function refreshSession(refreshOptions?: RefreshSessionOptions): Promise<RefreshTokenResult> {
     return performRefreshSession(refreshOptions, true);
   }
 
@@ -630,8 +632,7 @@ export function createAuthStore(options: OutpostAuthStoreOptions = {}): OutpostA
         const sharedCaps = await bridge.getSharedCapabilities?.();
         if (
           sharedCaps &&
-          sharedCaps.instanceUrl.replace(/\/+$/, '') ===
-            read.record.instanceUrl.replace(/\/+$/, '')
+          sharedCaps.instanceUrl.replace(/\/+$/, '') === read.record.instanceUrl.replace(/\/+$/, '')
         ) {
           cachedCapabilities = normalizeCapabilities(sharedCaps.capabilities);
         }
@@ -853,8 +854,7 @@ export function createAuthStore(options: OutpostAuthStoreOptions = {}): OutpostA
     setSharedCapabilities: async (metadata) => {
       await bridge.setSharedCapabilities?.(metadata);
     },
-    getSharedAppLock: async () =>
-      (await bridge.getSharedAppLock?.()) ?? { appLockEnabled: false },
+    getSharedAppLock: async () => (await bridge.getSharedAppLock?.()) ?? { appLockEnabled: false },
     setSharedAppLock: async (metadata) => {
       await bridge.setSharedAppLock?.(metadata);
     },

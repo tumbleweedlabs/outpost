@@ -147,10 +147,9 @@ export function InviteStrip({
   const endDateLabel = endDateKey
     ? formatWallDate(endDateKey, { dateFormat, weekStart }, 'short')
     : 'Select date';
-  const endTimeLabel = formatWallTime(
-    combineWallDateTime(endDateKey || '2026-01-01', endTimeKey),
-    { timeFormat },
-  );
+  const endTimeLabel = formatWallTime(combineWallDateTime(endDateKey || '2026-01-01', endTimeKey), {
+    timeFormat,
+  });
 
   const rangeValidation = useMemo(() => {
     if (!startStr || !endStr) return { valid: true as const };
@@ -216,9 +215,7 @@ export function InviteStrip({
       <View style={styles.headerRow}>
         <View style={styles.headerTitleCluster}>
           <CalendarPlus size={16} color={colors.accent} strokeWidth={2} />
-          <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-            Meeting invite
-          </Text>
+          <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>Meeting invite</Text>
         </View>
         <Pressable
           testID="composer-invite-remove"
@@ -246,7 +243,9 @@ export function InviteStrip({
           ]}
         >
           <Info size={15} color={colors.statusWarn} strokeWidth={2} />
-          <Text style={[typography.caption, styles.offlineNoticeText, { color: colors.textPrimary }]}>
+          <Text
+            style={[typography.caption, styles.offlineNoticeText, { color: colors.textPrimary }]}
+          >
             Offline meeting invites never send automatically in the background — open Outpost when
             connected to confirm and send.
           </Text>
@@ -298,10 +297,7 @@ export function InviteStrip({
               ]}
             >
               <Calendar size={14} color={colors.textSecondary} strokeWidth={1.9} />
-              <Text
-                numberOfLines={1}
-                style={[typography.secondary, { color: colors.textPrimary }]}
-              >
+              <Text numberOfLines={1} style={[typography.secondary, { color: colors.textPrimary }]}>
                 {startDateLabel}
               </Text>
             </Pressable>
@@ -354,10 +350,7 @@ export function InviteStrip({
               ]}
             >
               <Calendar size={14} color={colors.textSecondary} strokeWidth={1.9} />
-              <Text
-                numberOfLines={1}
-                style={[typography.secondary, { color: colors.textPrimary }]}
-              >
+              <Text numberOfLines={1} style={[typography.secondary, { color: colors.textPrimary }]}>
                 {endDateLabel}
               </Text>
             </Pressable>
@@ -445,9 +438,7 @@ export function InviteStrip({
         <TextInput
           testID="composer-invite-location-input"
           value={value.location ?? ''}
-          onChangeText={(location) =>
-            onChange({ ...value, location: location || undefined })
-          }
+          onChangeText={(location) => onChange({ ...value, location: location || undefined })}
           placeholder="Location"
           placeholderTextColor={colors.textMuted}
           style={[

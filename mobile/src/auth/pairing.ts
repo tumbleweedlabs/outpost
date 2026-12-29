@@ -493,15 +493,11 @@ export async function redeemMobilePairingPayload(
 
   if (response.status === 429) {
     const retryAfterHeader = response.headers.get('Retry-After');
-    const retryAfterSeconds = retryAfterHeader
-      ? Number.parseInt(retryAfterHeader, 10)
-      : Number.NaN;
+    const retryAfterSeconds = retryAfterHeader ? Number.parseInt(retryAfterHeader, 10) : Number.NaN;
     return {
       status: 'rate_limited',
       instanceUrl,
-      ...(Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
-        ? { retryAfterSeconds }
-        : {}),
+      ...(Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0 ? { retryAfterSeconds } : {}),
       message: 'Too many pairing attempts. Wait a moment before scanning a new QR code.',
     };
   }
@@ -532,10 +528,8 @@ export async function redeemMobilePairingPayload(
     };
   }
 
-  const accessToken =
-    typeof parsed?.access_token === 'string' ? parsed.access_token.trim() : '';
-  const refreshToken =
-    typeof parsed?.refresh_token === 'string' ? parsed.refresh_token.trim() : '';
+  const accessToken = typeof parsed?.access_token === 'string' ? parsed.access_token.trim() : '';
+  const refreshToken = typeof parsed?.refresh_token === 'string' ? parsed.refresh_token.trim() : '';
   const familyId = typeof parsed?.family_id === 'string' ? parsed.family_id.trim() : '';
   const expiresIn =
     typeof parsed?.expires_in === 'number' &&

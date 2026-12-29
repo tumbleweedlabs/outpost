@@ -144,7 +144,12 @@ describe('Files-provider shared conflict hand-off contract (#1287 / #1289 / #129
       pendingUploadsDir,
     });
 
-    const uploadedRequests: { name: string | null; collision: string | null; ifMatch: string | null; text: string }[] = [];
+    const uploadedRequests: {
+      name: string | null;
+      collision: string | null;
+      ifMatch: string | null;
+      text: string;
+    }[] = [];
     const engine = createPendingChangesEngine({
       instanceUrl: 'https://outpost.example.test',
       durableStore,
@@ -357,8 +362,7 @@ describe('Files-provider shared conflict hand-off contract (#1287 / #1289 / #129
       expect(
         uploadedRequests.some(
           (r) =>
-            r.name === 'Budget (Conflict from Pixel 9 2026-12-23).csv' &&
-            r.text === 'a,1\nb,2',
+            r.name === 'Budget (Conflict from Pixel 9 2026-12-23).csv' && r.text === 'a,1\nb,2',
         ),
       ).toBe(true);
 
@@ -496,7 +500,9 @@ describe('Files-provider shared conflict hand-off contract (#1287 / #1289 / #129
       });
 
       expect(await driveStagingStore.getConflictByConflictId('fp_cnf_missing_bytes')).toBeNull();
-      expect(await filesystem.exists(path.join(store.conflictsDir, 'fp_cnf_missing_bytes.json'))).toBe(true);
+      expect(
+        await filesystem.exists(path.join(store.conflictsDir, 'fp_cnf_missing_bytes.json')),
+      ).toBe(true);
       expect(await filesystem.exists(newerPath)).toBe(true);
 
       const repaired = await driveStagingStore.getConflictByConflictId('fp_cnf_crash');

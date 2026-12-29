@@ -114,8 +114,7 @@ export function TagPillList({
     return null;
   }
 
-  const limit =
-    maxVisible === undefined ? uniqueTags.length : Math.max(0, Math.floor(maxVisible));
+  const limit = maxVisible === undefined ? uniqueTags.length : Math.max(0, Math.floor(maxVisible));
   const visible = uniqueTags.slice(0, limit);
   const hidden = uniqueTags.slice(limit);
 

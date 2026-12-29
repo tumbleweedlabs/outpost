@@ -28,7 +28,11 @@ function makeCalendar(overrides: Partial<CalendarResource> = {}): CalendarResour
   };
 }
 
-function makeResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+function makeResponse(
+  status: number,
+  body: unknown,
+  headers: Record<string, string> = {},
+): Response {
   return {
     ok: status >= 200 && status < 300,
     status,

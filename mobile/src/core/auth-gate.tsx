@@ -73,8 +73,7 @@ export function AuthGate({ children, loadingFallback = null }: AuthGateProps) {
   const [acknowledgedState, setAcknowledgedState] = useState<AuthSessionState | null>(null);
 
   const state = authSession.state;
-  const isUnreadable =
-    state.status === 'signed_out' && state.reason === 'unreadable_credentials';
+  const isUnreadable = state.status === 'signed_out' && state.reason === 'unreadable_credentials';
   const acknowledgedUnreadable = isUnreadable && acknowledgedState === state;
 
   if ((mobileRuntime && !mobileRuntime.ready) || state.status === 'loading') {

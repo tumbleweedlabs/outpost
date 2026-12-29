@@ -1,11 +1,4 @@
-import {
-  AlertCircle,
-  ArrowRight,
-  Globe,
-  Lock,
-  QrCode,
-  ShieldAlert,
-} from 'lucide-react-native';
+import { AlertCircle, ArrowRight, Globe, Lock, QrCode, ShieldAlert } from 'lucide-react-native';
 import React, { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
@@ -40,10 +33,7 @@ import { useTheme } from '@/theme';
 
 import { CompatibilityBanner } from './CompatibilityBanner';
 import { AppTooOldScreen, ServerTooOldScreen } from './CompatibilityBlockScreen';
-import {
-  QrPairingScannerScreen,
-  type ScannerCameraProps,
-} from './QrPairingScannerScreen';
+import { QrPairingScannerScreen, type ScannerCameraProps } from './QrPairingScannerScreen';
 import { UnreadableCredentialsScreen } from './UnreadableCredentialsScreen';
 
 type ReadyDiscovery = Extract<InstanceDiscoveryResult, { status: 'ready' }>;
@@ -61,7 +51,12 @@ type AppTooOldInfo = {
 };
 
 type DiscoveryErrorInfo = {
-  readonly status: 'insecure_http' | 'invalid_url' | 'unreachable' | 'untrusted_cert' | 'not_outpost';
+  readonly status:
+    | 'insecure_http'
+    | 'invalid_url'
+    | 'unreachable'
+    | 'untrusted_cert'
+    | 'not_outpost';
   readonly title: string;
   readonly message: string;
   readonly suggestedHttpsUrl?: string;
@@ -311,9 +306,7 @@ export function SignInFlowScreen({
         minMobileProtocolRevision={step.info.minMobileProtocolRevision}
         message={step.info.message}
         onRetry={
-          step.info.instanceUrl
-            ? () => void runDiscovery(step.info.instanceUrl!)
-            : undefined
+          step.info.instanceUrl ? () => void runDiscovery(step.info.instanceUrl!) : undefined
         }
         onChangeInstance={() => {
           setDiscoveryError(null);
@@ -405,10 +398,7 @@ export function SignInFlowScreen({
 
           <HairlineDivider style={{ marginTop: spacing.lg }} />
 
-          <CompatibilityBanner
-            compatibility={discovery.compatibility}
-            isSignedIn={false}
-          />
+          <CompatibilityBanner compatibility={discovery.compatibility} isSignedIn={false} />
 
           {!discovery.meta.initialized ? (
             <View
@@ -510,9 +500,7 @@ export function SignInFlowScreen({
                   },
                 ]}
               >
-                <Text style={[typography.secondary, { color: colors.statusErr }]}>
-                  {authError}
-                </Text>
+                <Text style={[typography.secondary, { color: colors.statusErr }]}>{authError}</Text>
               </View>
             ) : null}
           </View>
@@ -697,13 +685,15 @@ export function SignInFlowScreen({
 
           <HairlineDivider style={{ marginVertical: spacing.xl }} />
 
-          <View style={[styles.pairingShortcut, { paddingHorizontal: spacing.lg, gap: spacing.sm }]}>
+          <View
+            style={[styles.pairingShortcut, { paddingHorizontal: spacing.lg, gap: spacing.sm }]}
+          >
             <Text style={[typography.heading, { color: colors.textPrimary }]}>
               Already signed in on the web?
             </Text>
             <Text style={[typography.secondary, { color: colors.textSecondary }]}>
-              Open User Settings → Sign-in &amp; security → Connect mobile app and scan the QR code to pair
-              without typing your address.
+              Open User Settings → Sign-in &amp; security → Connect mobile app and scan the QR code
+              to pair without typing your address.
             </Text>
             <Pressable
               testID="auth-direct-qr-button"

@@ -177,11 +177,7 @@ function signEs256Challenge(
   return sign('sha256', payload, { key: privateKey, dsaEncoding: 'der' }).toString('base64url');
 }
 
-async function assertStatus(
-  res: Response,
-  expectedStatus: number,
-  label: string,
-): Promise<void> {
+async function assertStatus(res: Response, expectedStatus: number, label: string): Promise<void> {
   if (res.status !== expectedStatus) {
     const body = await res.text().catch(() => '');
     assert.fail(`${label} failed: expected ${expectedStatus}, got ${res.status}: ${body}`);
@@ -414,7 +410,10 @@ async function signInMobileOAuthPkce(
   assert.equal(callbackUrl.searchParams.get('state'), state);
   assert.equal(callbackUrl.searchParams.get('iss'), server.baseUrl);
   const code = callbackUrl.searchParams.get('code') ?? '';
-  assert.ok(code.length > 0, `Missing OAuth authorization code in callback: ${decision.redirect_to}`);
+  assert.ok(
+    code.length > 0,
+    `Missing OAuth authorization code in callback: ${decision.redirect_to}`,
+  );
 
   const tokenForm = new URLSearchParams({
     grant_type: 'authorization_code',
@@ -510,7 +509,9 @@ function resolveMobilePushCapabilityGate(
   metaCapabilities: readonly string[] | undefined,
   pushRelay: TestPushRelayServer | null,
   pushRelayStartError: unknown,
-): { readonly kind: 'skip'; readonly reason: string } | { readonly kind: 'run'; readonly pushRelay: TestPushRelayServer } {
+):
+  | { readonly kind: 'skip'; readonly reason: string }
+  | { readonly kind: 'run'; readonly pushRelay: TestPushRelayServer } {
   if (!hasCapability(metaCapabilities, MOBILE_CAPABILITIES.MOBILE_PUSH)) {
     return {
       kind: 'skip',
@@ -573,11 +574,7 @@ describe('Wave 4 live TLS mobile push integration', () => {
       capabilities?: string[];
       mobile_protocol_revision?: number;
     };
-    const gate = resolveMobilePushCapabilityGate(
-      meta.capabilities,
-      pushRelay,
-      pushRelayStartError,
-    );
+    const gate = resolveMobilePushCapabilityGate(meta.capabilities, pushRelay, pushRelayStartError);
     if (gate.kind === 'skip') {
       t.skip(gate.reason);
       return;
@@ -773,20 +770,23 @@ describe('Wave 4 live TLS mobile push integration', () => {
     assert.equal(iosChallenge.body.instance_id_hash, iosReg.relay_instance_id_hash);
 
     // Reject a challenge signature bound to a different Instance ID hash.
-    const badIosVerify = await iosSession.apiClient.POST('/api/v1/push/mobile/devices/{id}/verify', {
-      params: { path: { id: iosReg.device.id } },
-      body: {
-        challenge_nonce: iosChallenge.body.challenge_nonce!,
-        device_public_key_alg: 'ES256',
-        device_public_key: iosKeypair.publicKeySpkiB64Url,
-        device_signature: signEs256Challenge(
-          iosKeypair.privateKey,
-          iosChallenge.body.challenge_nonce!,
-          iosDeviceToken,
-          '0'.repeat(64),
-        ),
+    const badIosVerify = await iosSession.apiClient.POST(
+      '/api/v1/push/mobile/devices/{id}/verify',
+      {
+        params: { path: { id: iosReg.device.id } },
+        body: {
+          challenge_nonce: iosChallenge.body.challenge_nonce!,
+          device_public_key_alg: 'ES256',
+          device_public_key: iosKeypair.publicKeySpkiB64Url,
+          device_signature: signEs256Challenge(
+            iosKeypair.privateKey,
+            iosChallenge.body.challenge_nonce!,
+            iosDeviceToken,
+            '0'.repeat(64),
+          ),
+        },
       },
-    });
+    );
     assert.equal(
       badIosVerify.response.status,
       403,
@@ -920,7 +920,9 @@ describe('Wave 4 live TLS mobile push integration', () => {
     //     mobile hydration deterministically advances last_seen_at.
     backdateMobilePushDevices(server.dataDir, 10 * 60_000);
 
-    const devicesBeforeHydrate = requireData(await iosSession.apiClient.GET('/api/v1/push/devices'));
+    const devicesBeforeHydrate = requireData(
+      await iosSession.apiClient.GET('/api/v1/push/devices'),
+    );
     const iosBeforeHydrate = devicesBeforeHydrate.items.find((d) => d.id === iosReg.device.id);
     assert.ok(iosBeforeHydrate?.last_seen_at, 'Expected backdated last_seen_at on iOS device');
     const preHydrateLastSeenMs = Date.parse(iosBeforeHydrate.last_seen_at);
@@ -1077,7 +1079,9 @@ describe('Wave 4 live TLS mobile push integration', () => {
         if (res.response.status !== 200 || !res.data) {
           return null;
         }
-        return (res.data.items ?? []).find((m) => m.subject === 'SECRET-FOLLOWUP-SUBJECT-W4') ?? null;
+        return (
+          (res.data.items ?? []).find((m) => m.subject === 'SECRET-FOLLOWUP-SUBJECT-W4') ?? null
+        );
       },
       { signal: t.signal, diagnostics },
     );
@@ -1496,7 +1500,9 @@ describe('Wave 4 live TLS mobile push integration', () => {
 
     const devicesAfterHydrate = requireData(await iosSession.apiClient.GET('/api/v1/push/devices'));
     const iosAfterHydrate = devicesAfterHydrate.items.find((d) => d.id === iosReg.device.id);
-    const androidAfterHydrate = devicesAfterHydrate.items.find((d) => d.id === androidReg.device.id);
+    const androidAfterHydrate = devicesAfterHydrate.items.find(
+      (d) => d.id === androidReg.device.id,
+    );
     assert.ok(iosAfterHydrate?.last_seen_at, 'Expected last_seen_at on iOS device');
     assert.ok(
       Date.parse(iosAfterHydrate.last_seen_at) > preHydrateLastSeenMs,
@@ -1701,9 +1707,9 @@ describe('Wave 4 live TLS mobile push integration', () => {
     const db = new DatabaseSync(path.join(server.dataDir, 'outpost.db'), { readOnly: true });
     try {
       db.exec('PRAGMA busy_timeout = 5000');
-      const row = db
-        .prepare('SELECT COUNT(*) AS cnt FROM mobile_push_unregister_outbox')
-        .get() as { cnt: number };
+      const row = db.prepare('SELECT COUNT(*) AS cnt FROM mobile_push_unregister_outbox').get() as {
+        cnt: number;
+      };
       assert.equal(row.cnt, 0, 'Expected mobile_push_unregister_outbox to be fully drained');
     } finally {
       db.close();

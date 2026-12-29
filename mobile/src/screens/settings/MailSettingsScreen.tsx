@@ -512,10 +512,7 @@ export function MailSettingsScreen({
       : '';
   }, [accounts, syncedPrefs.startupAccountId]);
 
-  const hiddenViewSet = useMemo(
-    () => new Set(syncedPrefs.hiddenViews),
-    [syncedPrefs.hiddenViews],
-  );
+  const hiddenViewSet = useMemo(() => new Set(syncedPrefs.hiddenViews), [syncedPrefs.hiddenViews]);
 
   const syncedDisabled = !apiClient || loadingSynced;
   const horizontalPadding = surfaceMetrics.itemUsesCard
@@ -797,9 +794,7 @@ export function MailSettingsScreen({
             <SurfaceRow
               testID="mail-settings-swipe-left-row"
               disabled={syncedDisabled}
-              onPress={() =>
-                setExpandedSwipePicker((prev) => (prev === 'left' ? null : 'left'))
-              }
+              onPress={() => setExpandedSwipePicker((prev) => (prev === 'left' ? null : 'left'))}
               accessibilityLabel={`Swipe left: ${getMailSwipeActionLabel(syncedPrefs.swipeLeft)}`}
             >
               <View style={styles.row}>
@@ -879,9 +874,7 @@ export function MailSettingsScreen({
               testID="mail-settings-swipe-right-row"
               disabled={syncedDisabled}
               isLast={expandedSwipePicker !== 'right'}
-              onPress={() =>
-                setExpandedSwipePicker((prev) => (prev === 'right' ? null : 'right'))
-              }
+              onPress={() => setExpandedSwipePicker((prev) => (prev === 'right' ? null : 'right'))}
               accessibilityLabel={`Swipe right: ${getMailSwipeActionLabel(syncedPrefs.swipeRight)}`}
             >
               <View style={styles.row}>
@@ -1437,11 +1430,7 @@ export function MailSettingsScreen({
             >
               <ExternalLink size={15} color={colors.accentText} strokeWidth={2} />
               <Text
-                style={[
-                  typography.bodyMedium,
-                  styles.webButtonText,
-                  { color: colors.accentText },
-                ]}
+                style={[typography.bodyMedium, styles.webButtonText, { color: colors.accentText }]}
               >
                 Manage Mail Accounts &amp; Mail Rules on the web
               </Text>

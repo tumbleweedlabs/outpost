@@ -23,11 +23,7 @@ describe('calendar-primitives/RecurrenceEditor', () => {
     const onChange = jest.fn();
     // 2026-06-15 is a Monday
     await renderWithProviders(
-      <RecurrenceEditor
-        start="2026-06-15T09:00:00"
-        weekStart="monday"
-        onChange={onChange}
-      />,
+      <RecurrenceEditor start="2026-06-15T09:00:00" weekStart="monday" onChange={onChange} />,
     );
 
     expect(screen.getByTestId('recurrence-editor-summary')).toHaveTextContent('Does not repeat');
@@ -38,9 +34,7 @@ describe('calendar-primitives/RecurrenceEditor', () => {
       frequency: 'weekly',
       weekdays: ['MO'],
     });
-    expect(screen.getByTestId('recurrence-editor-summary')).toHaveTextContent(
-      'Every week on Mon',
-    );
+    expect(screen.getByTestId('recurrence-editor-summary')).toHaveTextContent('Every week on Mon');
 
     // Increment interval to 2 weeks
     await fireEvent.press(screen.getByTestId('recurrence-editor-interval-inc'));
@@ -83,12 +77,7 @@ describe('calendar-primitives/RecurrenceEditor', () => {
   it('supports monthly date/weekday modes, yearly, end-by-date validation, and clearing back to none', async () => {
     const onChange = jest.fn();
     await renderWithProviders(
-      <RecurrenceEditor
-        start="2026-06-15"
-        dateFormat="mdy"
-        locale="en-US"
-        onChange={onChange}
-      />,
+      <RecurrenceEditor start="2026-06-15" dateFormat="mdy" locale="en-US" onChange={onChange} />,
     );
 
     // Monthly -> ordinal weekday

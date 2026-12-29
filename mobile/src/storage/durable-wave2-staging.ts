@@ -73,10 +73,7 @@ export interface DurableWave2StagingStore {
     entityType: Wave2PendingEntityType,
     serverId: string,
   ): Promise<PendingWave2EntityLink | null>;
-  resolveServerId(
-    entityType: Wave2PendingEntityType,
-    localId: string,
-  ): Promise<string | null>;
+  resolveServerId(entityType: Wave2PendingEntityType, localId: string): Promise<string | null>;
   listEntityLinks(entityType?: Wave2PendingEntityType): Promise<PendingWave2EntityLink[]>;
   upsertEntityLink(input: UpsertPendingWave2EntityLinkInput): Promise<PendingWave2EntityLink>;
   deleteEntityLink(entityType: Wave2PendingEntityType, localId: string): Promise<boolean>;
@@ -157,7 +154,9 @@ function decodeEntityLinkRow(row: RawEntityLinkRow): PendingWave2EntityLink {
   };
 }
 
-function decodeTaskConflictRow(row: RawTaskDescriptionConflictRow): TaskDescriptionConflictSnapshot {
+function decodeTaskConflictRow(
+  row: RawTaskDescriptionConflictRow,
+): TaskDescriptionConflictSnapshot {
   return {
     taskId: row.task_id,
     pendingChangeId: row.pending_change_id,
@@ -292,8 +291,7 @@ export function createDurableWave2StagingStore(
           ],
         );
       } else {
-        const nextServerId =
-          input.serverId !== undefined ? input.serverId : existing.server_id;
+        const nextServerId = input.serverId !== undefined ? input.serverId : existing.server_id;
         const nextEtag = input.etag !== undefined ? input.etag : existing.etag;
         const nextEtagTrusted =
           input.etagTrusted !== undefined
@@ -427,9 +425,7 @@ export function createDurableWave2StagingStore(
             input.serverEtag !== undefined ? input.serverEtag : existing.server_etag,
             input.localDescription,
             input.serverDescription,
-            input.baseDescription !== undefined
-              ? input.baseDescription
-              : existing.base_description,
+            input.baseDescription !== undefined ? input.baseDescription : existing.base_description,
             timestamp,
             taskId,
           ],
@@ -496,10 +492,9 @@ export function createDurableWave2StagingStore(
       return false;
     }
     return durableStore.db.transaction(async (tx) => {
-      const res = await tx.run(
-        'DELETE FROM task_description_conflicts WHERE task_id = ?',
-        [cleanTaskId],
-      );
+      const res = await tx.run('DELETE FROM task_description_conflicts WHERE task_id = ?', [
+        cleanTaskId,
+      ]);
       return res.changes > 0;
     });
   }

@@ -5,7 +5,10 @@ import path from 'node:path';
 import type { RefreshSessionOptions } from '../auth/store';
 import type { AuthSessionState, RefreshTokenResult } from '../core/contracts';
 import { openMobileStorage } from '../storage';
-import { createNodeSqliteDriver, createNodeStorageFilesystem } from '../storage/node-sqlite-adapter';
+import {
+  createNodeSqliteDriver,
+  createNodeStorageFilesystem,
+} from '../storage/node-sqlite-adapter';
 import type { BackgroundAuthSession } from './background-mail-send';
 import {
   BACKGROUND_REFRESH_LOCK_TIMEOUT_MS,
@@ -44,13 +47,21 @@ function createAuth(results: RefreshTokenResult[] = []) {
     getAccessToken: async () => 'at_bg',
     refreshSession: async (options) => {
       refreshCalls.push(options);
-      return results.shift() ?? { status: 'ok', accessToken: 'at_bg', accessExpiresAt: '2026-12-20T13:00:00.000Z' };
+      return (
+        results.shift() ?? {
+          status: 'ok',
+          accessToken: 'at_bg',
+          accessExpiresAt: '2026-12-20T13:00:00.000Z',
+        }
+      );
     },
   };
   return { session, refreshCalls };
 }
 
-function recordingSteps(overrides: Partial<Record<BackgroundRefreshStepName, () => Promise<unknown>>> = {}) {
+function recordingSteps(
+  overrides: Partial<Record<BackgroundRefreshStepName, () => Promise<unknown>>> = {},
+) {
   const ran: BackgroundRefreshStepName[] = [];
   const names: BackgroundRefreshStepName[] = [
     'delta_catch_up',
@@ -122,7 +133,10 @@ describe('runBackgroundRefresh', () => {
   });
 
   it.each([
-    ['battery under 20% and not charging', { batteryLevel: 0.12, charging: false, lowPowerMode: false }],
+    [
+      'battery under 20% and not charging',
+      { batteryLevel: 0.12, charging: false, lowPowerMode: false },
+    ],
     ['Low Power Mode', { batteryLevel: 0.9, charging: true, lowPowerMode: true }],
   ])('on %s, skips the reads but still sends the User’s own changes', async (_label, battery) => {
     const { session } = createAuth();
@@ -422,7 +436,11 @@ describe('isSafeBackgroundReplay', () => {
       false,
     ],
     [CALENDAR_PENDING_ACTIONS.EVENT_DELETE, { serverEventId: 'evt_1' }, true],
-    [CALENDAR_PENDING_ACTIONS.EVENT_DELETE, { serverEventId: 'evt_2', hasExternalAttendees: true }, false],
+    [
+      CALENDAR_PENDING_ACTIONS.EVENT_DELETE,
+      { serverEventId: 'evt_2', hasExternalAttendees: true },
+      false,
+    ],
   ])('%s %j -> %s', (action, payload, expected) => {
     expect(isSafeBackgroundReplay({ action, payload })).toBe(expected);
   });

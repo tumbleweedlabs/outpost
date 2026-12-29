@@ -279,11 +279,7 @@ function normalizePillarKey(pillar: string): string {
  * drawer's Tasks panel) that actively renders a pillar's queries even while
  * another App tab is focused (#1406).
  */
-export function setPillarSurfaceVisible(
-  surfaceId: string,
-  pillar: string,
-  visible: boolean,
-): void {
+export function setPillarSurfaceVisible(surfaceId: string, pillar: string, visible: boolean): void {
   const normalizedSurface = surfaceId.trim();
   const normalizedPillar = normalizePillarKey(pillar);
   if (!normalizedSurface || !normalizedPillar) {
@@ -400,10 +396,7 @@ function invalidateQueryKeyForTabFocus(
  * stale via `refetchType: 'none'` while that tab was hidden. Fires zero refetches
  * when all queries for `pillar` are already fresh.
  */
-export function refetchInvalidatedQueriesForPillar(
-  queryClient: QueryClient,
-  pillar: string,
-): void {
+export function refetchInvalidatedQueriesForPillar(queryClient: QueryClient, pillar: string): void {
   const normalized = normalizePillarKey(pillar);
   if (!normalized || !APP_TAB_PILLARS.has(normalized)) {
     return;
@@ -468,11 +461,7 @@ export function isMailTabFocused(): boolean {
 }
 
 function isMailMessageResourceType(resourceType: string, id: string): boolean {
-  return (
-    resourceType === 'mail_message' ||
-    resourceType === 'message' ||
-    id.startsWith('msg_')
-  );
+  return resourceType === 'mail_message' || resourceType === 'message' || id.startsWith('msg_');
 }
 
 function isMailConversationResourceType(resourceType: string, id: string): boolean {
@@ -561,9 +550,9 @@ export async function reconcileMailBulkCacheForSyncChanges(
       }
     }
 
-    await runWithDiskFullGuard(() => deleteCachedMailMessages(cacheStore, messageIdsToDelete)).catch(
-      () => undefined,
-    );
+    await runWithDiskFullGuard(() =>
+      deleteCachedMailMessages(cacheStore, messageIdsToDelete),
+    ).catch(() => undefined);
 
     for (const threadId of touchedThreads) {
       const remainingMsgs = await listCachedMailMessages(cacheStore, {
@@ -583,7 +572,9 @@ export async function reconcileMailBulkCacheForSyncChanges(
           {
             readonly id: string;
             readonly account_id: string;
-            readonly messages?: readonly { readonly id: string; readonly folder_id?: string }[] | null;
+            readonly messages?:
+              | readonly { readonly id: string; readonly folder_id?: string }[]
+              | null;
             readonly [key: string]: unknown;
           }
         >(cacheStore, threadId).catch(() => null);
@@ -634,9 +625,9 @@ export async function reconcileMailBulkCacheForSyncChanges(
     await runWithDiskFullGuard(() =>
       deleteCachedMailConversationsByFolder(cacheStore, folderId),
     ).catch(() => undefined);
-    await runWithDiskFullGuard(() =>
-      deleteCachedMailMessagesByFolder(cacheStore, folderId),
-    ).catch(() => undefined);
+    await runWithDiskFullGuard(() => deleteCachedMailMessagesByFolder(cacheStore, folderId)).catch(
+      () => undefined,
+    );
   }
   for (const accountId of accountIdsToDelete) {
     await runWithDiskFullGuard(() =>
@@ -1130,8 +1121,8 @@ export function createInactiveTabInvalidationRegistry(
 export function composeInvalidationRegistries(
   ...registries: readonly (SyncPillarInvalidationRegistry | undefined)[]
 ): SyncPillarInvalidationRegistry {
-  const sources = registries.filter(
-    (registry): registry is SyncPillarInvalidationRegistry => Boolean(registry),
+  const sources = registries.filter((registry): registry is SyncPillarInvalidationRegistry =>
+    Boolean(registry),
   );
 
   const collectHandlersForPillar = (rawKey: string): SyncPillarInvalidator[] => {
@@ -1277,10 +1268,7 @@ export async function invalidateQueriesForChanges(
     { readonly queryKey: QueryKey; refetchType: SplitInvalidationRefetchType | undefined }
   >();
   const flushedKeys = new Map<string, SplitInvalidationRefetchType | undefined>();
-  const recordKey = (
-    key: QueryKey,
-    explicitRefetchType?: SplitInvalidationRefetchType,
-  ) => {
+  const recordKey = (key: QueryKey, explicitRefetchType?: SplitInvalidationRefetchType) => {
     const serialized = JSON.stringify(key);
     const resolvedRefetchType = explicitRefetchType ?? resolveRefetchTypeForQueryKey(key);
     if (flushedKeys.has(serialized)) {
@@ -1395,7 +1383,10 @@ export function invalidateQueriesForOperationalEvent(
       if (focusedTabsByPillar.size > 0 && !isTabFocused('mail')) {
         // Keep shell unread badges fresh without refetching hidden Mail lists.
         void queryClient.invalidateQueries({ queryKey: ['mail'], refetchType: 'none' });
-        void queryClient.invalidateQueries({ queryKey: ['mail', 'folders'], refetchType: 'active' });
+        void queryClient.invalidateQueries({
+          queryKey: ['mail', 'folders'],
+          refetchType: 'active',
+        });
         return;
       }
       invalidateQueryKeyForTabFocus(queryClient, ['mail']);

@@ -66,19 +66,12 @@ export function StorageStartupErrorBanner({
           },
         ]}
       >
-        <AlertTriangle
-          size={16}
-          color={colors.statusErr}
-          strokeWidth={2}
-          style={styles.icon}
-        />
+        <AlertTriangle size={16} color={colors.statusErr} strokeWidth={2} style={styles.icon} />
         <View style={styles.copy}>
           <Text style={[typography.secondary, styles.title, { color: colors.textPrimary }]}>
             {title}
           </Text>
-          <Text style={[typography.caption, { color: colors.textSecondary }]}>
-            {detail}
-          </Text>
+          <Text style={[typography.caption, { color: colors.textSecondary }]}>{detail}</Text>
         </View>
         {onRetry ? (
           <Pressable

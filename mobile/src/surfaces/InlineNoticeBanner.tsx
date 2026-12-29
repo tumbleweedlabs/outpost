@@ -1,20 +1,6 @@
-import {
-  AlertTriangle,
-  CheckCircle2,
-  CircleAlert,
-  Info,
-  WifiOff,
-  X,
-} from 'lucide-react-native';
+import { AlertTriangle, CheckCircle2, CircleAlert, Info, WifiOff, X } from 'lucide-react-native';
 import React from 'react';
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-  type StyleProp,
-  type ViewStyle,
-} from 'react-native';
+import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { useTheme } from '../theme';
 import type { ActionSheetIconComponent } from './ActionSheet';
@@ -116,13 +102,7 @@ export function InlineNoticeBanner({
 
       <View style={styles.textColumn}>
         {title ? (
-          <Text
-            style={[
-              typography.secondary,
-              styles.titleText,
-              { color: colors.textPrimary },
-            ]}
-          >
+          <Text style={[typography.secondary, styles.titleText, { color: colors.textPrimary }]}>
             {title}
           </Text>
         ) : null}

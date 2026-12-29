@@ -3,13 +3,7 @@ import { Check } from 'lucide-react-native';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useResponsiveLayout } from '@/layout';
-import {
-  paletteIds,
-  paletteNames,
-  palettes,
-  useTheme,
-  type PaletteId,
-} from '@/theme';
+import { paletteIds, paletteNames, palettes, useTheme, type PaletteId } from '@/theme';
 
 export interface PaletteSwatchGridProps {
   readonly testID?: string;
@@ -99,9 +93,7 @@ export function PaletteSwatchGrid({
                       : pressed
                         ? colors.borderStrong
                         : colors.borderHairline,
-                    backgroundColor: selected
-                      ? colors.selectionBg
-                      : colors.bgElevated,
+                    backgroundColor: selected ? colors.selectionBg : colors.bgElevated,
                     padding: spacing.sm,
                     gap: spacing.xs + 2,
                   },
@@ -127,32 +119,12 @@ export function PaletteSwatchGrid({
                       },
                     ]}
                   >
-                    <View
-                      style={[
-                        styles.railDot,
-                        { backgroundColor: previewTokens.accent },
-                      ]}
-                    />
-                    <View
-                      style={[
-                        styles.railDot,
-                        { backgroundColor: previewTokens.textMuted },
-                      ]}
-                    />
-                    <View
-                      style={[
-                        styles.railDot,
-                        { backgroundColor: previewTokens.textMuted },
-                      ]}
-                    />
+                    <View style={[styles.railDot, { backgroundColor: previewTokens.accent }]} />
+                    <View style={[styles.railDot, { backgroundColor: previewTokens.textMuted }]} />
+                    <View style={[styles.railDot, { backgroundColor: previewTokens.textMuted }]} />
                   </View>
 
-                  <View
-                    style={[
-                      styles.previewCanvas,
-                      { backgroundColor: previewTokens.bgCanvas },
-                    ]}
-                  >
+                  <View style={[styles.previewCanvas, { backgroundColor: previewTokens.bgCanvas }]}>
                     <View style={styles.previewLines}>
                       <View
                         style={[
@@ -168,10 +140,7 @@ export function PaletteSwatchGrid({
                       />
                     </View>
                     <View
-                      style={[
-                        styles.previewAccentPill,
-                        { backgroundColor: previewTokens.accent },
-                      ]}
+                      style={[styles.previewAccentPill, { backgroundColor: previewTokens.accent }]}
                     />
                   </View>
                 </View>
@@ -183,9 +152,7 @@ export function PaletteSwatchGrid({
                       typography.caption,
                       styles.labelText,
                       {
-                        color: selected
-                          ? colors.accentText
-                          : colors.textPrimary,
+                        color: selected ? colors.accentText : colors.textPrimary,
                       },
                     ]}
                   >
@@ -194,16 +161,9 @@ export function PaletteSwatchGrid({
                   {selected ? (
                     <View
                       testID={`appearance-palette-selected-${id}`}
-                      style={[
-                        styles.checkBadge,
-                        { backgroundColor: colors.accent },
-                      ]}
+                      style={[styles.checkBadge, { backgroundColor: colors.accent }]}
                     >
-                      <Check
-                        size={11}
-                        color={colors.accentFg}
-                        strokeWidth={2.75}
-                      />
+                      <Check size={11} color={colors.accentFg} strokeWidth={2.75} />
                     </View>
                   ) : null}
                 </View>
@@ -211,14 +171,9 @@ export function PaletteSwatchGrid({
             );
           })}
           {row.length < columnCount
-            ? Array.from({ length: columnCount - row.length }).map(
-                (_, fillerIdx) => (
-                  <View
-                    key={`filler-${rowIndex}-${fillerIdx}`}
-                    style={styles.filler}
-                  />
-                ),
-              )
+            ? Array.from({ length: columnCount - row.length }).map((_, fillerIdx) => (
+                <View key={`filler-${rowIndex}-${fillerIdx}`} style={styles.filler} />
+              ))
             : null}
         </View>
       ))}

@@ -2,10 +2,7 @@ import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import {
-  createNodeSqliteDriver,
-  createNodeStorageFilesystem,
-} from './node-sqlite-adapter';
+import { createNodeSqliteDriver, createNodeStorageFilesystem } from './node-sqlite-adapter';
 import {
   createExpoBinaryFileStore,
   createExpoSqliteDriver,
@@ -190,9 +187,7 @@ describe('Expo SQLite adapter contract', () => {
 
     const dbPath = 'file:///var/mobile/Documents/outpost-storage/inst_1/user_1/db/cache.db';
     const db = await driver.open(dbPath);
-    expect(ensuredDirs).toEqual([
-      'file:///var/mobile/Documents/outpost-storage/inst_1/user_1/db',
-    ]);
+    expect(ensuredDirs).toEqual(['file:///var/mobile/Documents/outpost-storage/inst_1/user_1/db']);
     expect(openCalls).toEqual([
       {
         name: 'cache.db',
@@ -421,7 +416,9 @@ describe('Expo SQLite adapter contract', () => {
           cache: { uri: 'file:///data/user/0/com.tumbleweedlabs.outpost/cache/' },
         },
       });
-      expect(roots.handoffBaseDir).toBe('file:///data/user/10/com.tumbleweedlabs.outpost/no_backup');
+      expect(roots.handoffBaseDir).toBe(
+        'file:///data/user/10/com.tumbleweedlabs.outpost/no_backup',
+      );
       expect(roots.sharedTransferStagingDir).toBe(
         'file:///data/user/10/com.tumbleweedlabs.outpost/no_backup/outpost-transfers',
       );

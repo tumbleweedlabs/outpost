@@ -2,11 +2,7 @@ import { Search } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import {
-  SingleLineSearchInput,
-  SwipeDismissSheet,
-  SwipeDismissSheetScrollView,
-} from '@/surfaces';
+import { SingleLineSearchInput, SwipeDismissSheet, SwipeDismissSheetScrollView } from '@/surfaces';
 import { useTheme } from '@/theme';
 
 export interface MarkdownSearchItem {
@@ -31,7 +27,10 @@ export interface MarkdownSearchSheetProps<T extends MarkdownSearchItem> {
   readonly initialQuery?: string;
   /** Shown before anything is typed. */
   readonly emptyHint: string;
-  readonly search: (query: string, signal: AbortSignal) => Promise<readonly MarkdownSearchSection<T>[]>;
+  readonly search: (
+    query: string,
+    signal: AbortSignal,
+  ) => Promise<readonly MarkdownSearchSection<T>[]>;
   readonly onSelect: (item: T, section: MarkdownSearchSection<T>) => void;
   readonly onDismiss: () => void;
   readonly testID: string;
@@ -42,7 +41,9 @@ export interface MarkdownSearchSheetProps<T extends MarkdownSearchItem> {
  * Drive images. Results come from the same host services as inline
  * autocomplete, so both always agree.
  */
-export function MarkdownSearchSheet<T extends MarkdownSearchItem>(props: MarkdownSearchSheetProps<T>) {
+export function MarkdownSearchSheet<T extends MarkdownSearchItem>(
+  props: MarkdownSearchSheetProps<T>,
+) {
   const { visible, title, onDismiss, testID } = props;
   return (
     <SwipeDismissSheet
@@ -85,7 +86,11 @@ function MarkdownSearchBody<T extends MarkdownSearchItem>({
       search(trimmed, controller.signal)
         .then((next) => {
           if (controller.signal.aborted) return;
-          setResult({ query: trimmed, sections: next.filter((section) => section.items.length > 0), failed: false });
+          setResult({
+            query: trimmed,
+            sections: next.filter((section) => section.items.length > 0),
+            failed: false,
+          });
         })
         .catch(() => {
           if (!controller.signal.aborted) setResult({ query: trimmed, sections: [], failed: true });
@@ -107,7 +112,9 @@ function MarkdownSearchBody<T extends MarkdownSearchItem>({
 
   return (
     <>
-      <View style={[styles.header, { borderBottomColor: colors.borderHairline, padding: spacing.md }]}>
+      <View
+        style={[styles.header, { borderBottomColor: colors.borderHairline, padding: spacing.md }]}
+      >
         <Text style={[typography.bodySemibold, { color: colors.textPrimary }]}>{title}</Text>
       </View>
       <View
@@ -169,14 +176,20 @@ function MarkdownSearchBody<T extends MarkdownSearchItem>({
                 accessibilityLabel={item.subtitle ? `${item.title}, ${item.subtitle}` : item.title}
                 style={({ pressed }) => [
                   styles.row,
-                  { paddingHorizontal: spacing.md, backgroundColor: pressed ? colors.bgHover : 'transparent' },
+                  {
+                    paddingHorizontal: spacing.md,
+                    backgroundColor: pressed ? colors.bgHover : 'transparent',
+                  },
                 ]}
               >
                 <Text numberOfLines={1} style={[typography.body, { color: colors.textPrimary }]}>
                   {item.title}
                 </Text>
                 {item.subtitle ? (
-                  <Text numberOfLines={1} style={[typography.caption, { color: colors.textSecondary }]}>
+                  <Text
+                    numberOfLines={1}
+                    style={[typography.caption, { color: colors.textSecondary }]}
+                  >
                     {item.subtitle}
                   </Text>
                 ) : null}

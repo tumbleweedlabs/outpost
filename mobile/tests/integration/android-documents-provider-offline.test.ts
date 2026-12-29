@@ -615,8 +615,7 @@ describe('Android DocumentsProvider unified offline Drive contract & conflict ha
           writeEtag: docRemote.write_etag,
           modifiedAt: docRemote.modified_at ?? '2026-12-23T10:50:00.000Z',
           lastModifiedDeviceName: docRemote.last_modified_device_name ?? null,
-          lastModifiedSource:
-            (docRemote.last_modified_source as 'mobile' | undefined) ?? 'mobile',
+          lastModifiedSource: (docRemote.last_modified_source as 'mobile' | undefined) ?? 'mobile',
         },
       },
       {
@@ -719,10 +718,7 @@ describe('Android DocumentsProvider unified offline Drive contract & conflict ha
         nowIso: '2026-12-23T11:05:00.000Z',
       },
     );
-    assert.equal(
-      keepBoth?.conflictCopyName,
-      'field-notes (Conflict from Pixel 9 2026-12-23).md',
-    );
+    assert.equal(keepBoth?.conflictCopyName, 'field-notes (Conflict from Pixel 9 2026-12-23).md');
     const afterKeepBoth = await engine.flush();
     assert.equal(afterKeepBoth.counts.total, 0);
 
@@ -790,10 +786,7 @@ describe('Android DocumentsProvider unified offline Drive contract & conflict ha
     await resolveDriveConflictKeepMine(engine, driveStagingStore, `chg_fp_${conflictIdKeepMine}`);
     const afterKeepMine = await engine.flush();
     assert.equal(afterKeepMine.counts.total, 0);
-    assert.equal(
-      (await downloadDriveItemText(server, session, docBase.id)).text,
-      keepMineText,
-    );
+    assert.equal((await downloadDriveItemText(server, session, docBase.id)).text, keepMineText);
 
     // 4. Sign-out wipe clears <no_backup>/outpost-files-provider-conflicts completely!
     await writeAndroidProviderConflictAtomically(

@@ -2,10 +2,7 @@ import type { DurableStore, EnqueuePendingChangeInput } from './durable-db';
 
 export type DrivePendingItemKind = 'file' | 'folder';
 
-export type DriveConflictSource =
-  | 'in_app'
-  | 'ios_file_provider'
-  | 'android_documents_provider';
+export type DriveConflictSource = 'in_app' | 'ios_file_provider' | 'android_documents_provider';
 
 export type DriveConflictKind =
   | 'version_conflict'

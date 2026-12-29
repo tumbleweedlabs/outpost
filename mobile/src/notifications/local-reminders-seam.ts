@@ -99,9 +99,7 @@ function notifyFactoryListeners(): void {
  * runtime lifecycle and Wave 3's `setActiveBackgroundRefreshProvider` hook.
  * Returns an unregister function that detaches the factory if it is still current.
  */
-export function registerLocalRemindersFactory(
-  factory: LocalRemindersFactory | null,
-): () => void {
+export function registerLocalRemindersFactory(factory: LocalRemindersFactory | null): () => void {
   registeredLocalRemindersFactory = factory;
   notifyFactoryListeners();
   return () => {

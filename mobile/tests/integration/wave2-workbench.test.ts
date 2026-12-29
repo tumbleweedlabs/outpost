@@ -46,10 +46,7 @@ import {
   type TestMobileSession,
 } from './harness';
 
-function createSignedInAuthSession(
-  baseUrl: string,
-  session: TestMobileSession,
-): SyncAuthSession {
+function createSignedInAuthSession(baseUrl: string, session: TestMobileSession): SyncAuthSession {
   const bridge = createMemoryAuthStoreBridge({
     initialInstallMarker: true,
     initialRecord: {
@@ -141,9 +138,7 @@ describe('Wave 2 live tablet Workbench integration against real outpost binary (
     const inboxStage = activeStages.find((s) => s.role === 'inbox') ?? activeStages[0]!;
 
     // Seed QueryClient with initial live preferences from GET /api/v1/me/preferences.
-    const initialPrefs = requireData(
-      await session.apiClient.GET('/api/v1/me/preferences'),
-    );
+    const initialPrefs = requireData(await session.apiClient.GET('/api/v1/me/preferences'));
     queryClient.setQueryData(PREFERENCES_QUERY_KEY, initialPrefs);
     assert.equal(initialPrefs.workbench_task_scope, 'columns');
     assert.deepEqual(initialPrefs.workbench_task_columns, []);
@@ -311,10 +306,7 @@ describe('Wave 2 live tablet Workbench integration against real outpost binary (
     const anchorTask = anchorCreateRes.data!;
 
     // 1. Token-only inline quick-add input is rejected cleanly.
-    assert.equal(
-      parseWorkbenchInlineQuickAdd({ rawText: '#release tomorrow', today }),
-      null,
-    );
+    assert.equal(parseWorkbenchInlineQuickAdd({ rawText: '#release tomorrow', today }), null);
 
     // 2. Live inline + Add task in Inbox with #tag, natural date, matched @contact, matched [[T-...]],
     // and unmatched @nobody kept in title. Active tag filter ('workbench') is NOT silently injected!

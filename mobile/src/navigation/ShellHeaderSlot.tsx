@@ -38,8 +38,7 @@ interface ShellHeaderSlotSetterValue {
   readonly clearSlot: (route: ShellRouteId, ownerId: string) => void;
 }
 
-const ShellHeaderSlotSetterContext =
-  createContext<ShellHeaderSlotSetterValue | null>(null);
+const ShellHeaderSlotSetterContext = createContext<ShellHeaderSlotSetterValue | null>(null);
 const ShellHeaderSlotStateContext = createContext<SlotsByRoute>({});
 
 export interface ShellHeaderSlotProviderProps {
@@ -51,17 +50,11 @@ export interface ShellHeaderSlotProviderProps {
  * screens subscribe only to the stable setter context (preventing render loops),
  * while ShellHeader reads the active route's slot entry.
  */
-export function ShellHeaderSlotProvider({
-  children,
-}: ShellHeaderSlotProviderProps) {
+export function ShellHeaderSlotProvider({ children }: ShellHeaderSlotProviderProps) {
   const [slotsByRoute, setSlotsByRoute] = useState<SlotsByRoute>({});
 
   const setSlot = useCallback(
-    (
-      route: ShellRouteId,
-      ownerId: string,
-      config: ShellHeaderSlotConfig | null,
-    ) => {
+    (route: ShellRouteId, ownerId: string, config: ShellHeaderSlotConfig | null) => {
       setSlotsByRoute((prev) => {
         const current = prev[route];
         if (!config) {
@@ -108,9 +101,7 @@ export function ShellHeaderSlotProvider({
 /**
  * Reads the registered header slot for the currently active shell route.
  */
-export function useActiveShellHeaderSlot(
-  activeRoute: ShellRouteId,
-): ShellHeaderSlotConfig | null {
+export function useActiveShellHeaderSlot(activeRoute: ShellRouteId): ShellHeaderSlotConfig | null {
   const slotsByRoute = useContext(ShellHeaderSlotStateContext);
   return slotsByRoute[activeRoute]?.config ?? null;
 }

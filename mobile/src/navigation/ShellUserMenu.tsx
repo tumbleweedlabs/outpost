@@ -9,14 +9,7 @@ import {
   Sun,
   type LucideIcon,
 } from 'lucide-react-native';
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '../core';
@@ -115,11 +108,7 @@ export function ShellUserMenu({
     () => (queueEngine ? queueEngine.getSnapshot().counts.total : 0),
     [queueEngine],
   );
-  const pendingChangesCount = useSyncExternalStore(
-    subscribeQueue,
-    getQueueTotal,
-    getQueueTotal,
-  );
+  const pendingChangesCount = useSyncExternalStore(subscribeQueue, getQueueTotal, getQueueTotal);
 
   const handleClose = useCallback(() => {
     setOpen(false);
@@ -311,11 +300,7 @@ export function ShellUserMenu({
                 },
               ]}
             >
-              <UserAvatar
-                displayName={displayName}
-                photoEtag={userProfile?.photoEtag}
-                size={36}
-              />
+              <UserAvatar displayName={displayName} photoEtag={userProfile?.photoEtag} size={36} />
               <View style={styles.accountCopy}>
                 <Text
                   testID="user-menu-display-name"
@@ -422,9 +407,7 @@ export function ShellUserMenu({
               ]}
             >
               <Settings size={17} color={colors.textSecondary} strokeWidth={1.85} />
-              <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
-                Settings
-              </Text>
+              <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>Settings</Text>
             </Pressable>
 
             {/* Dev Diagnostics (dev builds only) */}
@@ -525,9 +508,7 @@ export function ShellUserMenu({
                   ]}
                 >
                   <LogOut size={17} color={colors.statusErr} strokeWidth={1.85} />
-                  <Text style={[typography.bodyMedium, { color: colors.statusErr }]}>
-                    Sign out
-                  </Text>
+                  <Text style={[typography.bodyMedium, { color: colors.statusErr }]}>Sign out</Text>
                 </Pressable>
               )
             ) : null}

@@ -211,7 +211,9 @@ function MailHtmlReaderInner({
               },
             ]}
           >
-            <Text style={[styles.resetZoomLabel, { color: theme.colors.textPrimary }]}>Reset zoom</Text>
+            <Text style={[styles.resetZoomLabel, { color: theme.colors.textPrimary }]}>
+              Reset zoom
+            </Text>
           </Pressable>
         ) : null}
       </View>

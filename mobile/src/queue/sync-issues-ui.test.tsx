@@ -11,30 +11,21 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { MOBILE_CAPABILITIES } from '../auth/capabilities';
 import type { AuthSessionState, ForegroundAppState } from '../core/contracts';
 import { openDurableDatabase, type DurableStore } from '../storage/durable-db';
-import {
-  createDurableDriveStagingStore,
-} from '../storage/durable-drive-staging';
+import { createDurableDriveStagingStore } from '../storage/durable-drive-staging';
 import {
   createDurableWave2StagingStore,
   type DurableWave2StagingStore,
 } from '../storage/durable-wave2-staging';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
 import type { SyncClock, SyncTimerHandle } from '../sync/types';
-import {
-  ThemeProvider,
-  getPaletteTokens,
-  type ResolvedColorMode,
-} from '../theme';
+import { ThemeProvider, getPaletteTokens, type ResolvedColorMode } from '../theme';
 import {
   CALENDAR_QUEUE_ERROR_CODES,
   enqueueCalendarEventPatch,
   enqueueCalendarEventResponse,
   registerCalendarReplayRules,
 } from './calendar-replay-rules';
-import {
-  enqueueDriveFileEdit,
-  registerDriveReplayRules,
-} from './drive-replay-rules';
+import { enqueueDriveFileEdit, registerDriveReplayRules } from './drive-replay-rules';
 import { createPendingChangesEngine, type PendingChangesEngine } from './engine';
 import { MAIL_PENDING_ACTIONS, MAIL_QUEUE_ERROR_CODES } from './mail-replay-rules';
 import { PendingCalendarConfirmPrompt } from './PendingCalendarConfirmPrompt';
@@ -161,9 +152,7 @@ async function createTestHarness(options?: {
   });
   const registry = createPendingChangesRegistry();
   let appState: ForegroundAppState = options?.initialAppState ?? 'foreground';
-  const capabilities = options?.capabilities ?? [
-    MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY,
-  ];
+  const capabilities = options?.capabilities ?? [MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY];
   const requests: { url: string; method: string; body: unknown }[] = [];
 
   let fetchHandler: (url: string, init?: RequestInit) => Promise<Response> = async () =>
@@ -251,9 +240,9 @@ describe('PendingCalendarConfirmPrompt', () => {
       });
       await harness.engine.flush();
       expect(harness.requests).toHaveLength(0);
-      expect(
-        harness.engine.getSnapshot().items.find((i) => i.id === held.id)?.lastErrorCode,
-      ).toBe(CALENDAR_QUEUE_ERROR_CODES.ATTENDEE_NOTIFY_REQUIRES_FOREGROUND_CONFIRMATION);
+      expect(harness.engine.getSnapshot().items.find((i) => i.id === held.id)?.lastErrorCode).toBe(
+        CALENDAR_QUEUE_ERROR_CODES.ATTENDEE_NOTIFY_REQUIRES_FOREGROUND_CONFIRMATION,
+      );
 
       const onReview = jest.fn();
 
@@ -372,11 +361,7 @@ describe('PendingCalendarConfirmPrompt', () => {
       await render(
         <SafeAreaProvider initialMetrics={metrics}>
           <ThemeProvider initialPaletteId="graphite" initialMode="light">
-            <PendingCalendarConfirmPrompt
-              engine={harness.engine}
-              isOnline
-              appState="foreground"
-            />
+            <PendingCalendarConfirmPrompt engine={harness.engine} isOnline appState="foreground" />
           </ThemeProvider>
         </SafeAreaProvider>,
       );
@@ -423,10 +408,7 @@ describe('PendingCalendarConfirmPrompt', () => {
     }
   });
 
-  it.each<{ mode: ResolvedColorMode }>([
-    { mode: 'light' },
-    { mode: 'dark' },
-  ])(
+  it.each<{ mode: ResolvedColorMode }>([{ mode: 'light' }, { mode: 'dark' }])(
     'renders Flat Architectural tablet dialog vs Phone sheet ($mode)',
     async ({ mode }) => {
       const harness = await createTestHarness({ initialAppState: 'foreground' });
@@ -508,7 +490,13 @@ describe('SyncIssuesSheet', () => {
         const method = (init?.method ?? 'GET').toUpperCase();
         if (method === 'PATCH' && url.includes('/api/v1/tasks/tsk_deleted_')) {
           return jsonResponse(
-            { type: 'about:blank', title: 'Not Found', status: 404, code: 'not_found', detail: 'Task not found' },
+            {
+              type: 'about:blank',
+              title: 'Not Found',
+              status: 404,
+              code: 'not_found',
+              detail: 'Task not found',
+            },
             404,
           );
         }
@@ -596,9 +584,7 @@ describe('SyncIssuesSheet', () => {
         ).toBeUndefined();
       });
       expect(
-        harness.requests
-          .slice(beforeDiscardCount)
-          .filter((r) => r.url.includes('tsk_deleted_2')),
+        harness.requests.slice(beforeDiscardCount).filter((r) => r.url.includes('tsk_deleted_2')),
       ).toHaveLength(0);
     } finally {
       await harness.cleanup();
@@ -616,7 +602,12 @@ describe('SyncIssuesSheet', () => {
         const method = (init?.method ?? 'GET').toUpperCase();
         if (method === 'PATCH' && !acceptOverwrite) {
           return jsonResponse(
-            { type: 'about:blank', title: 'Precondition Failed', status: 412, code: 'etag_mismatch' },
+            {
+              type: 'about:blank',
+              title: 'Precondition Failed',
+              status: 412,
+              code: 'etag_mismatch',
+            },
             412,
           );
         }
@@ -771,7 +762,12 @@ describe('SyncIssuesSheet', () => {
         if (method === 'POST' && url.includes('/complete')) {
           if (!allowComplete) {
             return jsonResponse(
-              { type: 'about:blank', title: 'Precondition Failed', status: 412, code: 'etag_mismatch' },
+              {
+                type: 'about:blank',
+                title: 'Precondition Failed',
+                status: 412,
+                code: 'etag_mismatch',
+              },
               412,
             );
           }
@@ -781,9 +777,13 @@ describe('SyncIssuesSheet', () => {
         }
         if (method === 'GET' && url.includes('/api/v1/tasks/tsk_rec_1')) {
           // Server omitted completion metadata -> triggers task_recurring_completion_ambiguous!
-          return jsonResponse({ id: 'tsk_rec_1', title: 'Weekly water plants', etag: '"etag-rec-2"' }, 200, {
-            ETag: '"etag-rec-2"',
-          });
+          return jsonResponse(
+            { id: 'tsk_rec_1', title: 'Weekly water plants', etag: '"etag-rec-2"' },
+            200,
+            {
+              ETag: '"etag-rec-2"',
+            },
+          );
         }
         return jsonResponse({ ok: true }, 200);
       });
@@ -878,9 +878,7 @@ describe('SyncIssuesSheet', () => {
       // Discard capability-missing RSVP cleanly.
       await fireEvent.press(screen.getByTestId(`sync-issue-discard-${capRsvp.id}`));
       await waitFor(() => {
-        expect(
-          harness.engine.getSnapshot().items.find((i) => i.id === capRsvp.id),
-        ).toBeUndefined();
+        expect(harness.engine.getSnapshot().items.find((i) => i.id === capRsvp.id)).toBeUndefined();
       });
     } finally {
       await harness.cleanup();
@@ -991,9 +989,7 @@ describe('SyncIssuesSheet', () => {
       });
 
       // Uncached 404 item was NOT discarded automatically.
-      expect(
-        harness.engine.getSnapshot().items.find((i) => i.id === uncached404.id),
-      ).toBeDefined();
+      expect(harness.engine.getSnapshot().items.find((i) => i.id === uncached404.id)).toBeDefined();
       queryClient.clear();
     } finally {
       await harness.cleanup();
@@ -1059,7 +1055,9 @@ describe('SyncIssuesSheet', () => {
 
       // Discard -> Confirm discard removes the item cleanly.
       await fireEvent.press(screen.getByTestId('sync-issue-discard-chg_mail_snooze_passed'));
-      await fireEvent.press(screen.getByTestId('sync-issue-confirm-discard-chg_mail_snooze_passed'));
+      await fireEvent.press(
+        screen.getByTestId('sync-issue-confirm-discard-chg_mail_snooze_passed'),
+      );
       await waitFor(() => {
         expect(
           harness.engine.getSnapshot().items.find((i) => i.id === 'chg_mail_snooze_passed'),
@@ -1070,10 +1068,7 @@ describe('SyncIssuesSheet', () => {
     }
   });
 
-  it.each<{ mode: ResolvedColorMode }>([
-    { mode: 'light' },
-    { mode: 'dark' },
-  ])(
+  it.each<{ mode: ResolvedColorMode }>([{ mode: 'light' }, { mode: 'dark' }])(
     'renders Flat Architectural tablet sheet and Phone look for SyncIssuesSheet ($mode)',
     async ({ mode }) => {
       const harness = await createTestHarness();
@@ -1165,7 +1160,11 @@ describe('SyncIssuesSheet', () => {
     });
 
     try {
-      const uploadCalls: { name: string | null; collision: string | null; ifMatch: string | null }[] = [];
+      const uploadCalls: {
+        name: string | null;
+        collision: string | null;
+        ifMatch: string | null;
+      }[] = [];
       harness.setFetchHandler(async (url, init) => {
         const parsed = new URL(url);
         const method = (init?.method ?? 'GET').toUpperCase();
@@ -1199,12 +1198,15 @@ describe('SyncIssuesSheet', () => {
           if (ifMatch === '"w-base-1"') {
             return jsonResponse({ code: 'version_conflict', detail: 'Changed remotely' }, 412);
           }
-          return jsonResponse({
-            id: 'itm_report_saved',
-            kind: 'file',
-            name: parsed.searchParams.get('name'),
-            write_etag: '"w-srv-6"',
-          }, 200);
+          return jsonResponse(
+            {
+              id: 'itm_report_saved',
+              kind: 'file',
+              name: parsed.searchParams.get('name'),
+              write_etag: '"w-srv-6"',
+            },
+            200,
+          );
         }
         return jsonResponse({ title: 'Unexpected' }, 500);
       });
@@ -1310,10 +1312,7 @@ describe('SyncIssuesSheet', () => {
       });
       expect(
         uploadCalls.some(
-          (c) =>
-            c.name === 'Report.md' &&
-            c.collision === 'replace' &&
-            c.ifMatch === '"w-srv-5"',
+          (c) => c.name === 'Report.md' && c.collision === 'replace' && c.ifMatch === '"w-srv-5"',
         ),
       ).toBe(true);
 

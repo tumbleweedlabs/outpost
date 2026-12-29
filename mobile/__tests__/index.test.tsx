@@ -96,9 +96,9 @@ describe('App entry and shell integration', () => {
       );
 
       // Email active: 44pt header, mailbox picker in header, no redundant filter strip, hairline on.
-      expect(
-        StyleSheet.flatten(screen.getByTestId('shell-header-row').props.style).height,
-      ).toBe(44);
+      expect(StyleSheet.flatten(screen.getByTestId('shell-header-row').props.style).height).toBe(
+        44,
+      );
       expect(screen.getByTestId('email-drawer-toggle')).toBeTruthy();
       expect(screen.queryByTestId('email-filter-bar')).toBeNull();
       expect(screen.queryByTestId('tasks-list-picker')).toBeNull();

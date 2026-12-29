@@ -53,7 +53,9 @@ describe('calendar-primitives/recurrence', () => {
       expect(parseApiRecurrenceRule(null)).toBeNull();
       expect(parseApiRecurrenceRule({})).toBeNull();
       expect(parseApiRecurrenceRule({ frequency: 'hourly' })).toBeNull();
-      expect(parseApiRecurrenceRule({ frequency: 'weekly', count: 5, until: '2026-12-31' })).toBeNull();
+      expect(
+        parseApiRecurrenceRule({ frequency: 'weekly', count: 5, until: '2026-12-31' }),
+      ).toBeNull();
       expect(parseApiRecurrenceRule({ frequency: 'weekly', weekdays: ['XX'] })).toBeNull();
       expect(parseApiRecurrenceRule({ frequency: 'daily', interval: 1000 })).toBeNull();
     });
@@ -101,7 +103,9 @@ describe('calendar-primitives/recurrence', () => {
 
     it('returns null for unsupported advanced RRULE features instead of silently losing them', () => {
       expect(parseRRuleToRecurrenceRule('FREQ=HOURLY;INTERVAL=2')).toBeNull();
-      expect(parseRRuleToRecurrenceRule('FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1')).toBeNull();
+      expect(
+        parseRRuleToRecurrenceRule('FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1'),
+      ).toBeNull();
       expect(parseRRuleToRecurrenceRule('FREQ=WEEKLY;COUNT=5;UNTIL=20261231')).toBeNull();
     });
   });

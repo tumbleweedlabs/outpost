@@ -216,17 +216,29 @@ export function DrivePreviewFallback({
       onRequestClose={onClose}
     >
       <SafeAreaView testID={testID} style={[styles.root, { backgroundColor: colors.bgCanvas }]}>
-        <View style={[styles.toolbar, { borderBottomColor: colors.borderHairline, paddingHorizontal: spacing.sm }]}>
+        <View
+          style={[
+            styles.toolbar,
+            { borderBottomColor: colors.borderHairline, paddingHorizontal: spacing.sm },
+          ]}
+        >
           <Pressable
             testID={`${testID}-close`}
             onPress={onClose}
             accessibilityRole="button"
             accessibilityLabel="Close preview"
-            style={({ pressed }) => [styles.iconButton, { borderRadius: radii.sm }, pressed && { backgroundColor: colors.bgHover }]}
+            style={({ pressed }) => [
+              styles.iconButton,
+              { borderRadius: radii.sm },
+              pressed && { backgroundColor: colors.bgHover },
+            ]}
           >
             <X size={20} color={colors.textPrimary} />
           </Pressable>
-          <Text numberOfLines={1} style={[typography.bodySemibold, styles.title, { color: colors.textPrimary }]}>
+          <Text
+            numberOfLines={1}
+            style={[typography.bodySemibold, styles.title, { color: colors.textPrimary }]}
+          >
             {item.name}
           </Text>
           <Pressable
@@ -234,14 +246,20 @@ export function DrivePreviewFallback({
             onPress={() => onOpenDetails(item)}
             accessibilityRole="button"
             accessibilityLabel="Details"
-            style={({ pressed }) => [styles.iconButton, { borderRadius: radii.sm }, pressed && { backgroundColor: colors.bgHover }]}
+            style={({ pressed }) => [
+              styles.iconButton,
+              { borderRadius: radii.sm },
+              pressed && { backgroundColor: colors.bgHover },
+            ]}
           >
             <Info size={20} color={colors.textPrimary} />
           </Pressable>
         </View>
         <View style={[styles.body, { padding: spacing.xl, gap: spacing.md }]}>
           <FileText size={56} color={colors.textMuted} strokeWidth={1.4} />
-          <Text style={[typography.heading, styles.center, { color: colors.textPrimary }]}>{item.name}</Text>
+          <Text style={[typography.heading, styles.center, { color: colors.textPrimary }]}>
+            {item.name}
+          </Text>
           <Text style={[typography.secondary, styles.center, { color: colors.textSecondary }]}>
             {describeDriveItem(item)}
           </Text>

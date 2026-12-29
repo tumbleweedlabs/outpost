@@ -172,7 +172,5 @@ export interface OutpostPushBridge {
     listener: (event: PushChallengeVerifiedEvent) => void,
   ): PushEventSubscription;
   addPushTokenListener(listener: (event: PushTokenEvent) => void): PushEventSubscription;
-  addPushTokenErrorListener(
-    listener: (event: PushTokenErrorEvent) => void,
-  ): PushEventSubscription;
+  addPushTokenErrorListener(listener: (event: PushTokenErrorEvent) => void): PushEventSubscription;
 }

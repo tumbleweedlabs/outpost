@@ -1,9 +1,5 @@
 import { syntheticMailThreads } from './mail';
-import type {
-  SyntheticContact,
-  SyntheticUserProfile,
-  SyntheticWorkspaceSummary,
-} from './types';
+import type { SyntheticContact, SyntheticUserProfile, SyntheticWorkspaceSummary } from './types';
 
 export const syntheticUser: SyntheticUserProfile = {
   id: 'usr_0192a4c0-0000-7000-8000-000000000001',

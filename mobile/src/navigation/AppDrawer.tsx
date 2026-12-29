@@ -185,20 +185,12 @@ export function AppDrawerToggleButton({
         styles.toggleButton,
         {
           borderRadius: radii.sm,
-          backgroundColor: open
-            ? colors.selectionBg
-            : pressed
-              ? colors.bgHover
-              : 'transparent',
+          backgroundColor: open ? colors.selectionBg : pressed ? colors.bgHover : 'transparent',
         },
         style,
       ]}
     >
-      <Icon
-        size={19}
-        color={open ? colors.accentText : colors.textSecondary}
-        strokeWidth={1.85}
-      />
+      <Icon size={19} color={open ? colors.accentText : colors.textSecondary} strokeWidth={1.85} />
     </Pressable>
   );
 }
@@ -324,9 +316,7 @@ export function AppDrawer({
 
   const defaultForMode = defaultOpen ?? mode === 'persistent';
   const isOpen =
-    controlledOpen !== undefined
-      ? controlledOpen
-      : (uncontrolledByMode[mode] ?? defaultForMode);
+    controlledOpen !== undefined ? controlledOpen : (uncontrolledByMode[mode] ?? defaultForMode);
 
   const setOpen = useCallback(
     (next: boolean) => {
@@ -345,9 +335,10 @@ export function AppDrawer({
   // Keep panel mounted while open, interactively dragged, or animating closed.
   const [renderedOpen, setRenderedOpen] = useState(isOpen);
   const [interactiveActive, setInteractiveActive] = useState(false);
-  const [prevTrack, setPrevTrack] = useState<{ readonly isOpen: boolean; readonly mode: AppDrawerMode }>(
-    () => ({ isOpen, mode }),
-  );
+  const [prevTrack, setPrevTrack] = useState<{
+    readonly isOpen: boolean;
+    readonly mode: AppDrawerMode;
+  }>(() => ({ isOpen, mode }));
   if (prevTrack.isOpen !== isOpen || prevTrack.mode !== mode) {
     const modeChanged = prevTrack.mode !== mode;
     setPrevTrack({ isOpen, mode });
@@ -465,7 +456,15 @@ export function AppDrawer({
         },
       ),
     );
-  }, [animTokenSV, handleCloseSettled, isOpen, mode, progressSV, reduceMotionMode, skipNextSpringSV]);
+  }, [
+    animTokenSV,
+    handleCloseSettled,
+    isOpen,
+    mode,
+    progressSV,
+    reduceMotionMode,
+    skipNextSpringSV,
+  ]);
 
   // Android hardware Back closes an open overlay drawer cleanly.
   useEffect(() => {
@@ -873,11 +872,7 @@ export function AppDrawer({
           {children}
 
           {enableEdgeSwipe && !isOpen ? (
-            <View
-              testID={`${testID}-edge-zone`}
-              pointerEvents="none"
-              style={styles.edgeZone}
-            />
+            <View testID={`${testID}-edge-zone`} pointerEvents="none" style={styles.edgeZone} />
           ) : null}
         </View>
       </GestureDetector>

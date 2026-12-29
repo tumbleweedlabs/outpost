@@ -29,10 +29,7 @@ import type {
 } from '../storage';
 import type { DriveTransferManager } from '../screens/drive/drive-transfer-manager';
 import type { AppLockController } from '../security/app-lock';
-import type {
-  DriveFolderSnapshotPublisher,
-  ShareHandoffIngestor,
-} from '../share-handoff';
+import type { DriveFolderSnapshotPublisher, ShareHandoffIngestor } from '../share-handoff';
 import type { MobileSyncEngine } from '../sync';
 import type { DogfoodOtaController } from '../updates';
 import type { HostHttpScheduler } from './http';
@@ -114,11 +111,7 @@ export interface MobileRuntimeProviderProps {
 }
 
 export function MobileRuntimeProvider({ value, children }: MobileRuntimeProviderProps) {
-  return (
-    <MobileRuntimeContext.Provider value={value}>
-      {children}
-    </MobileRuntimeContext.Provider>
-  );
+  return <MobileRuntimeContext.Provider value={value}>{children}</MobileRuntimeContext.Provider>;
 }
 
 export function useOptionalMobileRuntime(): MobileRuntimeContextValue | null {

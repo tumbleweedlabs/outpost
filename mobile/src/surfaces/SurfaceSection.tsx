@@ -49,11 +49,7 @@ export function SurfaceSection({
             {title ? (
               <Text
                 accessibilityRole="header"
-                style={[
-                  typography.caption,
-                  styles.sectionTitle,
-                  { color: colors.textMuted },
-                ]}
+                style={[typography.caption, styles.sectionTitle, { color: colors.textMuted }]}
               >
                 {title.toUpperCase()}
               </Text>

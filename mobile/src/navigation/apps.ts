@@ -77,10 +77,7 @@ export const SETTINGS_ROUTE: ShellRouteDefinition<'settings'> = {
   description: 'Appearance, palettes, Light/Dark mode, and tablet Surface styles.',
 };
 
-export const ALL_SHELL_ROUTES: readonly ShellRouteDefinition[] = [
-  ...OUTPOST_APPS,
-  SETTINGS_ROUTE,
-];
+export const ALL_SHELL_ROUTES: readonly ShellRouteDefinition[] = [...OUTPOST_APPS, SETTINGS_ROUTE];
 
 export function resolveShellRouteFromPathname(pathname: string | null | undefined): ShellRouteId {
   if (!pathname) {

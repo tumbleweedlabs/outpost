@@ -4,10 +4,7 @@ import path from 'node:path';
 
 import type { OutpostApiClient } from '@outpost/api-client';
 
-import {
-  createNodeSqliteDriver,
-  createNodeStorageFilesystem,
-} from './node-sqlite-adapter';
+import { createNodeSqliteDriver, createNodeStorageFilesystem } from './node-sqlite-adapter';
 import {
   DEFAULT_OFFLINE_NOTES_MAX_BYTES,
   createOfflineNotesHydrator,
@@ -50,59 +47,64 @@ function createMockNotesApiClient(options: {
   let listCalls = 0;
 
   const client = {
-    GET: jest.fn(async (route: string, init?: { params?: { path?: { id?: string }; query?: Record<string, unknown> } }) => {
-      if (route === '/api/v1/notes') {
-        listCalls += 1;
-        const items = [...options.notes.values()]
-          .sort((a, b) => Date.parse(b.modified_at) - Date.parse(a.modified_at))
-          .map((n) => ({
-            id: n.id,
-            title: n.title,
-            name: n.name,
-            path: n.path,
-            rel_path: n.rel_path,
-            parent_id: n.parent_id,
-            note_folder_id: n.note_folder_id,
-            pinned: n.pinned,
-            size_bytes: Buffer.byteLength(n.content, 'utf8'),
-            modified_at: n.modified_at,
-          }));
-        return {
-          data: { items, has_more: false, next_cursor: null },
-          response: new Response(null, { status: 200 }),
-        };
-      }
-      if (route === '/api/v1/notes/{id}') {
-        const id = init?.params?.path?.id ?? '';
-        singleCalls.push(id);
-        const found = options.notes.get(id);
-        if (!found) {
+    GET: jest.fn(
+      async (
+        route: string,
+        init?: { params?: { path?: { id?: string }; query?: Record<string, unknown> } },
+      ) => {
+        if (route === '/api/v1/notes') {
+          listCalls += 1;
+          const items = [...options.notes.values()]
+            .sort((a, b) => Date.parse(b.modified_at) - Date.parse(a.modified_at))
+            .map((n) => ({
+              id: n.id,
+              title: n.title,
+              name: n.name,
+              path: n.path,
+              rel_path: n.rel_path,
+              parent_id: n.parent_id,
+              note_folder_id: n.note_folder_id,
+              pinned: n.pinned,
+              size_bytes: Buffer.byteLength(n.content, 'utf8'),
+              modified_at: n.modified_at,
+            }));
           return {
-            data: undefined,
-            error: { status: 404, title: 'Not Found' },
-            response: new Response(null, { status: 404 }),
+            data: { items, has_more: false, next_cursor: null },
+            response: new Response(null, { status: 200 }),
           };
         }
-        return {
-          data: {
-            id: found.id,
-            title: found.title,
-            name: found.name,
-            path: found.path,
-            rel_path: found.rel_path,
-            parent_id: found.parent_id,
-            note_folder_id: found.note_folder_id,
-            in_note_folder: found.in_note_folder,
-            content: found.content,
-            etag: found.etag,
-            modified_at: found.modified_at,
-            size_bytes: Buffer.byteLength(found.content, 'utf8'),
-          },
-          response: new Response(null, { status: 200 }),
-        };
-      }
-      throw new Error(`Unexpected GET ${route}`);
-    }),
+        if (route === '/api/v1/notes/{id}') {
+          const id = init?.params?.path?.id ?? '';
+          singleCalls.push(id);
+          const found = options.notes.get(id);
+          if (!found) {
+            return {
+              data: undefined,
+              error: { status: 404, title: 'Not Found' },
+              response: new Response(null, { status: 404 }),
+            };
+          }
+          return {
+            data: {
+              id: found.id,
+              title: found.title,
+              name: found.name,
+              path: found.path,
+              rel_path: found.rel_path,
+              parent_id: found.parent_id,
+              note_folder_id: found.note_folder_id,
+              in_note_folder: found.in_note_folder,
+              content: found.content,
+              etag: found.etag,
+              modified_at: found.modified_at,
+              size_bytes: Buffer.byteLength(found.content, 'utf8'),
+            },
+            response: new Response(null, { status: 200 }),
+          };
+        }
+        throw new Error(`Unexpected GET ${route}`);
+      },
+    ),
     POST: jest.fn(async (route: string, init?: { body?: { item_ids?: string[] } }) => {
       if (route === '/api/v1/notes/batch') {
         const requested = init?.body?.item_ids ?? [];
@@ -205,8 +207,19 @@ describe('Offline 500 MiB Note Text Hydrator (Ticket #1141)', () => {
     try {
       const notes = new Map<string, MockNoteRecord>([
         ['nt_oldest', makeNote('nt_oldest', 'Oldest', 'A'.repeat(100), '2026-12-01T10:00:00Z')],
-        ['nt_mid', makeNote('nt_mid', 'Middle', 'B'.repeat(100), '2026-12-10T10:00:00Z', { tags: ['alpha'] })],
-        ['nt_newest', makeNote('nt_newest', 'Newest', 'C'.repeat(100) + ' sailboat', '2026-12-20T10:00:00Z', { pinned: true, tags: ['sailing'] })],
+        [
+          'nt_mid',
+          makeNote('nt_mid', 'Middle', 'B'.repeat(100), '2026-12-10T10:00:00Z', {
+            tags: ['alpha'],
+          }),
+        ],
+        [
+          'nt_newest',
+          makeNote('nt_newest', 'Newest', 'C'.repeat(100) + ' sailboat', '2026-12-20T10:00:00Z', {
+            pinned: true,
+            tags: ['sailing'],
+          }),
+        ],
       ]);
       // Force batch truncation after 1 note so we also verify truncated_ids continuation.
       const mockApi = createMockNotesApiClient({ notes, batchMaxContentBytes: 120 });
@@ -235,9 +248,15 @@ describe('Offline 500 MiB Note Text Hydrator (Ticket #1141)', () => {
       // Updating Oldest to become the NEWEST modified note and refreshing via delta sync evicts Middle!
       notes.set(
         'nt_oldest',
-        makeNote('nt_oldest', 'Oldest Revived', 'D'.repeat(100) + ' kayak', '2026-12-21T10:00:00Z', {
-          etag: '"etag-nt_oldest-2"',
-        }),
+        makeNote(
+          'nt_oldest',
+          'Oldest Revived',
+          'D'.repeat(100) + ' kayak',
+          '2026-12-21T10:00:00Z',
+          {
+            etag: '"etag-nt_oldest-2"',
+          },
+        ),
       );
       const deltaRes = await hydrator.handleSyncChanges([
         { pillar: 'drive', resource_type: 'item', resource_id: 'nt_oldest', op: 'upsert' },
@@ -267,8 +286,20 @@ describe('Offline 500 MiB Note Text Hydrator (Ticket #1141)', () => {
 
     try {
       const notes = new Map<string, MockNoteRecord>([
-        ['nt_1', makeNote('nt_1', 'Journal', 'Harbor breeze and lighthouse notes.', '2026-12-19T10:00:00Z', { pinned: true })],
-        ['nt_2', makeNote('nt_2', 'Recipe', 'Sourdough fermentation schedule.', '2026-12-18T10:00:00Z')],
+        [
+          'nt_1',
+          makeNote(
+            'nt_1',
+            'Journal',
+            'Harbor breeze and lighthouse notes.',
+            '2026-12-19T10:00:00Z',
+            { pinned: true },
+          ),
+        ],
+        [
+          'nt_2',
+          makeNote('nt_2', 'Recipe', 'Sourdough fermentation schedule.', '2026-12-18T10:00:00Z'),
+        ],
       ]);
       const mockApi = createMockNotesApiClient({ notes });
 
@@ -308,7 +339,15 @@ describe('Offline 500 MiB Note Text Hydrator (Ticket #1141)', () => {
 
     try {
       const notes = new Map<string, MockNoteRecord>([
-        ['nt_1', makeNote('nt_1', 'Runbook', 'Resync recovery checklist for harbor.', '2026-12-20T10:00:00Z')],
+        [
+          'nt_1',
+          makeNote(
+            'nt_1',
+            'Runbook',
+            'Resync recovery checklist for harbor.',
+            '2026-12-20T10:00:00Z',
+          ),
+        ],
       ]);
       const mockApi = createMockNotesApiClient({ notes });
 
@@ -512,7 +551,9 @@ describe('Offline 500 MiB Note Text Hydrator (Ticket #1141)', () => {
         },
       ]);
       expect(await touchOfflineNoteOpened(storage.cache, 'nt_old_opened_recent', 5_000)).toBe(true);
-      expect(await touchOfflineNoteOpened(storage.cache, 'nt_mid_opened_earlier', 2_000)).toBe(true);
+      expect(await touchOfflineNoteOpened(storage.cache, 'nt_mid_opened_earlier', 2_000)).toBe(
+        true,
+      );
 
       // Server has:
       // - nt_old_opened_recent updated on server (still oldest modified, 100B)
@@ -522,23 +563,45 @@ describe('Offline 500 MiB Note Text Hydrator (Ticket #1141)', () => {
       const notes = new Map<string, MockNoteRecord>([
         [
           'nt_old_opened_recent',
-          makeNote('nt_old_opened_recent', 'Old Opened Recent', 'X'.repeat(100), '2026-01-02T00:00:00Z', {
-            etag: '"e1-v2"',
-          }),
+          makeNote(
+            'nt_old_opened_recent',
+            'Old Opened Recent',
+            'X'.repeat(100),
+            '2026-01-02T00:00:00Z',
+            {
+              etag: '"e1-v2"',
+            },
+          ),
         ],
         [
           'nt_mid_opened_earlier',
-          makeNote('nt_mid_opened_earlier', 'Mid Opened Earlier', 'B'.repeat(100), '2026-06-01T00:00:00Z', {
-            etag: '"e2"',
-          }),
+          makeNote(
+            'nt_mid_opened_earlier',
+            'Mid Opened Earlier',
+            'B'.repeat(100),
+            '2026-06-01T00:00:00Z',
+            {
+              etag: '"e2"',
+            },
+          ),
         ],
         [
           'nt_new_unopened_1',
-          makeNote('nt_new_unopened_1', 'Newest Unopened 1', 'C'.repeat(100), '2026-12-20T00:00:00Z'),
+          makeNote(
+            'nt_new_unopened_1',
+            'Newest Unopened 1',
+            'C'.repeat(100),
+            '2026-12-20T00:00:00Z',
+          ),
         ],
         [
           'nt_new_unopened_2',
-          makeNote('nt_new_unopened_2', 'Newest Unopened 2', 'D'.repeat(100), '2026-12-19T00:00:00Z'),
+          makeNote(
+            'nt_new_unopened_2',
+            'Newest Unopened 2',
+            'D'.repeat(100),
+            '2026-12-19T00:00:00Z',
+          ),
         ],
       ]);
       const mockApi = createMockNotesApiClient({ notes });

@@ -133,7 +133,9 @@ describe('Identity manifest loader and resolver', () => {
     expect(dev.android.applicationId).toBe('com.tumbleweedlabs.outpost.dev');
     expect(dev.oauth.redirectUri).toBe('com.tumbleweedlabs.outpost.dev:/oauth/callback');
     expect(dev.ios.appGroup).toBe('group.com.tumbleweedlabs.outpost.dev');
-    expect(dev.ios.keychainAccessGroup).toBe('$(AppIdentifierPrefix)com.tumbleweedlabs.outpost.dev');
+    expect(dev.ios.keychainAccessGroup).toBe(
+      '$(AppIdentifierPrefix)com.tumbleweedlabs.outpost.dev',
+    );
 
     // Wave 4 identity manifest updates: official Push Relay URL, enabled NSE targets,
     // hyphenated extension bundle IDs, and Wave 5 extensions still disabled.
@@ -195,9 +197,9 @@ describe('Identity manifest loader and resolver', () => {
     expect(() => resolveVariantName('staging')).toThrow(/APP_VARIANT/);
 
     const manifest = loadIdentityManifest();
-    expect(() =>
-      resolveIdentity(manifest, 'development', { APPLE_TEAM_ID: 'bad-id' }),
-    ).toThrow(/Team ID/i);
+    expect(() => resolveIdentity(manifest, 'development', { APPLE_TEAM_ID: 'bad-id' })).toThrow(
+      /Team ID/i,
+    );
 
     const manifestNoTeam = {
       ...manifest,
@@ -206,9 +208,9 @@ describe('Identity manifest loader and resolver', () => {
     const withTeam = resolveIdentity(manifestNoTeam, 'production', { APPLE_TEAM_ID: 'AB12CD34EF' });
     expect(withTeam.iosTeamId).toBe('AB12CD34EF');
     expect(resolveIdentity(manifest, 'production', {}).iosTeamId).toBe('89YC3TME7T');
-    expect(() =>
-      resolveIdentity(manifest, 'production', { APPLE_TEAM_ID: 'AB12CD34EF' }),
-    ).toThrow(/mismatch/i);
+    expect(() => resolveIdentity(manifest, 'production', { APPLE_TEAM_ID: 'AB12CD34EF' })).toThrow(
+      /mismatch/i,
+    );
   });
 
   it('resolves committed entitlement flags from identity.manifest.json when env vars are unset or empty, and honors explicit env overrides', () => {
@@ -394,7 +396,9 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
     const infoPlist = applyIosIdentityInfoPlist({}, dev);
     expect(infoPlist.ITSAppUsesNonExemptEncryption).toBe(false);
     expect(infoPlist.OutpostOAuthClientId).toBe('outpost-mobile');
-    expect(infoPlist.OutpostOAuthRedirectUri).toBe('com.tumbleweedlabs.outpost.dev:/oauth/callback');
+    expect(infoPlist.OutpostOAuthRedirectUri).toBe(
+      'com.tumbleweedlabs.outpost.dev:/oauth/callback',
+    );
     expect(infoPlist.OutpostAppGroup).toBe('group.com.tumbleweedlabs.outpost.dev');
     expect(infoPlist.OutpostKeychainAccessGroup).toBe(
       '$(AppIdentifierPrefix)com.tumbleweedlabs.outpost.dev',
@@ -519,9 +523,7 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
     expect(prodNseDefault?.entitlements['keychain-access-groups']).toEqual([
       prod.ios.keychainAccessGroup,
     ]);
-    expect(
-      prodNseDefault?.entitlements[IOS_NOTIFICATION_FILTERING_ENTITLEMENT],
-    ).toBeUndefined();
+    expect(prodNseDefault?.entitlements[IOS_NOTIFICATION_FILTERING_ENTITLEMENT]).toBeUndefined();
 
     const defaultEntitlementsXml = renderIosNotificationServiceEntitlementsPlist(prodNseDefault!);
     expect(defaultEntitlementsXml).toContain('<string>group.com.tumbleweedlabs.outpost</string>');
@@ -871,7 +873,8 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
       const serialized = project.writeSync();
       fs.writeFileSync(pbxprojPath, serialized, 'utf8');
       const reparsed = xcode.project(pbxprojPath).parseSync();
-      const reparsedHost = reparsed.hash.project.objects.PBXNativeTarget?.['13B07F861A680F5B00A75B9A'];
+      const reparsedHost =
+        reparsed.hash.project.objects.PBXNativeTarget?.['13B07F861A680F5B00A75B9A'];
       expect(reparsedHost?.dependencies).toHaveLength(1);
 
       // Verify pre-initialized sections do not produce duplicate dependencies on the host target.
@@ -887,7 +890,8 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
       const preInitHostDeps = (preInitHost?.dependencies as { value: string }[]) ?? [];
       expect(preInitHostDeps).toHaveLength(1);
       expect(
-        preInitProject.hash.project.objects.PBXTargetDependency?.[preInitHostDeps[0]!.value]?.target,
+        preInitProject.hash.project.objects.PBXTargetDependency?.[preInitHostDeps[0]!.value]
+          ?.target,
       ).toBe(preInitNse!.uuid);
 
       // Even if the test helper target appears before the main app in project.targets,
@@ -896,7 +900,8 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
       fs.writeFileSync(reversedPath, minimalFreshPbxproj, 'utf8');
       const reversedProject = xcode.project(reversedPath).parseSync();
       addIosHelperTargetToXcodeProject(reversedProject, helper, null);
-      const rootProject = reversedProject.hash.project.objects.PBXProject?.['83CBB9F71A601CBA00E9B192'];
+      const rootProject =
+        reversedProject.hash.project.objects.PBXProject?.['83CBB9F71A601CBA00E9B192'];
       if (rootProject && Array.isArray(rootProject.targets)) {
         rootProject.targets.reverse();
       }
@@ -950,17 +955,15 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
       'shareExtension',
       'fileProviderExtension',
     ]);
-    expect(buildEnabledIosExtensionTargetConfigs(prodDefault, {}).map((c) => c.extensionKey)).toEqual([
-      'notificationServiceExtension',
-      'shareExtension',
-      'fileProviderExtension',
-    ]);
+    expect(
+      buildEnabledIosExtensionTargetConfigs(prodDefault, {}).map((c) => c.extensionKey),
+    ).toEqual(['notificationServiceExtension', 'shareExtension', 'fileProviderExtension']);
     expect(buildIosExtensionTargetConfig(prodDefault, 'shareExtension', {})?.targetName).toBe(
       'OutpostShareExtension',
     );
-    expect(buildIosExtensionTargetConfig(prodDefault, 'fileProviderExtension', {})?.targetName).toBe(
-      'OutpostFileProvider',
-    );
+    expect(
+      buildIosExtensionTargetConfig(prodDefault, 'fileProviderExtension', {})?.targetName,
+    ).toBe('OutpostFileProvider');
 
     // Enable shareExtension and fileProviderExtension on a cloned manifest.
     const allEnabledManifest = JSON.parse(JSON.stringify(manifest)) as ReturnType<
@@ -996,8 +999,12 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
     expect(shareExt.systemFrameworks).toEqual(['UniformTypeIdentifiers', 'LocalAuthentication']);
 
     const sharePlist = renderIosExtensionInfoPlist(shareExt);
-    expect(sharePlist).toContain('<key>CFBundleShortVersionString</key>\n  <string>$(MARKETING_VERSION)</string>');
-    expect(sharePlist).toContain('<key>CFBundleVersion</key>\n  <string>$(CURRENT_PROJECT_VERSION)</string>');
+    expect(sharePlist).toContain(
+      '<key>CFBundleShortVersionString</key>\n  <string>$(MARKETING_VERSION)</string>',
+    );
+    expect(sharePlist).toContain(
+      '<key>CFBundleVersion</key>\n  <string>$(CURRENT_PROJECT_VERSION)</string>',
+    );
     expect(sharePlist).toContain('<string>com.apple.share-services</string>');
     expect(sharePlist).toContain('<string>$(PRODUCT_MODULE_NAME).ShareViewController</string>');
     expect(sharePlist).toContain('<key>NSExtensionActivationRule</key>');
@@ -1035,8 +1042,12 @@ describe('iOS identity entitlements and test-only helper target plugin', () => {
     expect(fpExt.systemFrameworks).toEqual(['FileProvider', 'UniformTypeIdentifiers']);
 
     const fpPlist = renderIosExtensionInfoPlist(fpExt);
-    expect(fpPlist).toContain('<key>CFBundleShortVersionString</key>\n  <string>$(MARKETING_VERSION)</string>');
-    expect(fpPlist).toContain('<key>CFBundleVersion</key>\n  <string>$(CURRENT_PROJECT_VERSION)</string>');
+    expect(fpPlist).toContain(
+      '<key>CFBundleShortVersionString</key>\n  <string>$(MARKETING_VERSION)</string>',
+    );
+    expect(fpPlist).toContain(
+      '<key>CFBundleVersion</key>\n  <string>$(CURRENT_PROJECT_VERSION)</string>',
+    );
     expect(fpPlist).toContain('<string>com.apple.fileprovider-nonui</string>');
     expect(fpPlist).toContain('<string>$(PRODUCT_MODULE_NAME).FileProviderExtension</string>');
     expect(fpPlist).toContain('<key>NSExtensionFileProviderSupportsEnumeration</key>\n    <true/>');
@@ -1332,9 +1343,15 @@ describe('Theme-aware iOS AppIcon asset catalog plugin', () => {
       ]);
 
       // Non-graphite palette gets -system, -light, and -dark sets.
-      expect(fs.existsSync(path.join(tmpDir, 'AppIcon-cobalt-system.appiconset', 'Contents.json'))).toBe(true);
-      expect(fs.existsSync(path.join(tmpDir, 'AppIcon-cobalt-light.appiconset', 'Contents.json'))).toBe(true);
-      expect(fs.existsSync(path.join(tmpDir, 'AppIcon-cobalt-dark.appiconset', 'Contents.json'))).toBe(true);
+      expect(
+        fs.existsSync(path.join(tmpDir, 'AppIcon-cobalt-system.appiconset', 'Contents.json')),
+      ).toBe(true);
+      expect(
+        fs.existsSync(path.join(tmpDir, 'AppIcon-cobalt-light.appiconset', 'Contents.json')),
+      ).toBe(true);
+      expect(
+        fs.existsSync(path.join(tmpDir, 'AppIcon-cobalt-dark.appiconset', 'Contents.json')),
+      ).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -1441,8 +1458,7 @@ describe('iOS background mode and Android permission hygiene plugin', () => {
     for (const blocked of ANDROID_BLOCKED_PERMISSIONS) {
       expect(
         usesSdk23.some(
-          (entry) =>
-            entry.$['android:name'] === blocked && entry.$['tools:node'] === 'remove',
+          (entry) => entry.$['android:name'] === blocked && entry.$['tools:node'] === 'remove',
         ),
       ).toBe(true);
     }
@@ -1596,8 +1612,7 @@ describe('iOS background mode and Android permission hygiene plugin', () => {
       for (const required of ANDROID_REQUIRED_PERMISSIONS) {
         expect(activeNames).toContain(required);
       }
-      const services =
-        manifestRes.modResults.manifest.application?.[0]?.service ?? [];
+      const services = manifestRes.modResults.manifest.application?.[0]?.service ?? [];
       expect(
         services.some(
           (service) =>
@@ -1671,14 +1686,12 @@ describe('Android Firebase push config plugin', () => {
     expect(pushServices[0]?.$['android:exported']).toBe('false');
     expect(
       (
-        pushServices[0]?.['intent-filter']?.[0]?.$ as
-          | Record<string, string | undefined>
-          | undefined
+        pushServices[0]?.['intent-filter']?.[0]?.$ as Record<string, string | undefined> | undefined
       )?.['android:priority'],
     ).toBe('0');
-    expect(
-      pushServices[0]?.['intent-filter']?.[0]?.action?.[0]?.$?.['android:name'],
-    ).toBe(ANDROID_FIREBASE_MESSAGING_ACTION);
+    expect(pushServices[0]?.['intent-filter']?.[0]?.action?.[0]?.$?.['android:name']).toBe(
+      ANDROID_FIREBASE_MESSAGING_ACTION,
+    );
 
     const twice = applyAndroidPushMessagingServiceManifest(once);
     const servicesAfterSecond = (twice.manifest.application?.[0]?.service ?? []).filter(
@@ -1733,11 +1746,12 @@ describe('Android Firebase push config plugin', () => {
       expect(() =>
         validateGoogleServicesJson(validJson, 'com.tumbleweedlabs.outpost'),
       ).not.toThrow();
-      expect(() =>
-        validateGoogleServicesJson(validJson, 'com.tumbleweedlabs.outpost.dev'),
-      ).toThrow(/com\.tumbleweedlabs\.outpost\.dev/);
+      expect(() => validateGoogleServicesJson(validJson, 'com.tumbleweedlabs.outpost.dev')).toThrow(
+        /com\.tumbleweedlabs\.outpost\.dev/,
+      );
 
-      const projectGradle = 'buildscript {\n  dependencies {\n    classpath("com.android.tools.build:gradle")\n  }\n}\n';
+      const projectGradle =
+        'buildscript {\n  dependencies {\n    classpath("com.android.tools.build:gradle")\n  }\n}\n';
       const patchedProject = applyGoogleServicesProjectGradle(projectGradle);
       expect(patchedProject).toContain(ANDROID_GOOGLE_SERVICES_CLASSPATH);
       expect(applyGoogleServicesProjectGradle(patchedProject)).toBe(patchedProject);
@@ -1873,9 +1887,7 @@ describe('OS .ics, .vcf, and webcal:// import/subscription plugin declarations (
       expect.arrayContaining(['public.calendar-event', 'com.apple.ical.ics']),
     );
 
-    const vcfEntry = docTypes.find((entry) =>
-      entry.LSItemContentTypes?.includes('public.vcard'),
-    );
+    const vcfEntry = docTypes.find((entry) => entry.LSItemContentTypes?.includes('public.vcard'));
     expect(vcfEntry).toBeDefined();
     expect(vcfEntry?.LSHandlerRank).toBe('Alternate');
 
@@ -1950,14 +1962,17 @@ describe('OS .ics, .vcf, and webcal:// import/subscription plugin declarations (
   });
 
   it('injects shared Core pods after use_expo_modules! idempotently', () => {
-    const basePodfile =
-      "platform :ios, '16.4'\ntarget 'Outpost' do\n  use_expo_modules!\nend\n";
+    const basePodfile = "platform :ios, '16.4'\ntarget 'Outpost' do\n  use_expo_modules!\nend\n";
     const once = applyIosSharedCorePodsToPodfile(basePodfile);
     expect(once).toContain(IOS_SHARED_CORE_PODS_MARKER);
-    expect(once).toContain("pod 'OutpostAuthStoreCore', :path => '../modules/outpost-auth-store/ios'");
+    expect(once).toContain(
+      "pod 'OutpostAuthStoreCore', :path => '../modules/outpost-auth-store/ios'",
+    );
     expect(once).toContain("pod 'OutpostPushCore', :path => '../modules/outpost-push/ios'");
     expect(once).toContain("pod 'OutpostTusCore', :path => '../modules/outpost-tus/ios'");
-    expect(once).toContain("pod 'OutpostFileProviderCore', :path => '../modules/outpost-file-provider/ios'");
+    expect(once).toContain(
+      "pod 'OutpostFileProviderCore', :path => '../modules/outpost-file-provider/ios'",
+    );
     expect(once.indexOf(IOS_SHARED_CORE_PODS_MARKER)).toBeGreaterThan(
       once.indexOf('use_expo_modules!'),
     );

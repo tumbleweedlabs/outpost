@@ -525,9 +525,7 @@ describe('SwipeableRow (UI-thread Reanimated + Gesture.Pan primitive)', () => {
 
   it('arms with haptic + expanding primary fill and commits only past proportional full-swipe threshold', async () => {
     const onDelete = jest.fn();
-    const hapticSpy = jest
-      .spyOn(Haptics, 'impactAsync')
-      .mockResolvedValue(undefined);
+    const hapticSpy = jest.spyOn(Haptics, 'impactAsync').mockResolvedValue(undefined);
 
     const view = await render(
       <ThemeProvider initialPaletteId="graphite" initialMode="light">
@@ -1667,7 +1665,9 @@ describe('SwipeableRow (UI-thread Reanimated + Gesture.Pan primitive)', () => {
       });
       expect(screen.getByTestId('fabric-tray').props.pointerEvents).toBe('none');
       expect(screen.queryByTestId('action-delete')).toBeNull();
-      expect(React.Children.toArray(screen.getByTestId('fabric-row').props.children)).toHaveLength(2);
+      expect(React.Children.toArray(screen.getByTestId('fabric-row').props.children)).toHaveLength(
+        2,
+      );
 
       await view.unmount();
     });
@@ -1678,9 +1678,10 @@ describe('SwipeableRow (UI-thread Reanimated + Gesture.Pan primitive)', () => {
       const useAnimatedStyleSpy = jest.spyOn(Reanimated, 'useAnimatedStyle');
       const origImpl = useAnimatedStyleSpy.getMockImplementation();
       useAnimatedStyleSpy.mockImplementation(((updater: () => Record<string, unknown>) => {
-        const result = (
-          origImpl ? origImpl(updater as never) : updater()
-        ) as unknown as Record<string, unknown>;
+        const result = (origImpl ? origImpl(updater as never) : updater()) as unknown as Record<
+          string,
+          unknown
+        >;
         if (result && 'height' in result) {
           observedHeights.push(result.height);
           observedOpacities.push(result.opacity);

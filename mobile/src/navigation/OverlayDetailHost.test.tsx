@@ -187,10 +187,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
     unsubscribe();
   });
 
-  it.each<{ mode: ResolvedColorMode }>([
-    { mode: 'light' },
-    { mode: 'dark' },
-  ])(
+  it.each<{ mode: ResolvedColorMode }>([{ mode: 'light' }, { mode: 'dark' }])(
     'renders large centered Flat Architectural tablet modal sheet with Close + "Open in <App>" in $mode mode',
     async ({ mode }) => {
       const initialMetrics = mockViewport(1024, 768);
@@ -231,7 +228,11 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
     { status: 'moved' as const, movedToLabel: 'Archive', expectedCopy: /Moved to Archive/i },
     { status: 'trashed' as const, movedToLabel: undefined, expectedCopy: /in Trash/i },
     { status: 'deleted' as const, movedToLabel: undefined, expectedCopy: /no longer available/i },
-    { status: 'offline' as const, movedToLabel: undefined, expectedCopy: /Can't open this offline/i },
+    {
+      status: 'offline' as const,
+      movedToLabel: undefined,
+      expectedCopy: /Can't open this offline/i,
+    },
   ])(
     'renders graceful fallback notice when overlay target status is $status',
     async ({ status, movedToLabel, expectedCopy }) => {
@@ -333,7 +334,9 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
     expect(headerStyle.paddingLeft).toBeGreaterThanOrEqual(47);
     expect(headerStyle.paddingRight).toBeGreaterThanOrEqual(47);
 
-    const contentStyle = StyleSheet.flatten(screen.getByTestId('overlay-detail-content').props.style);
+    const contentStyle = StyleSheet.flatten(
+      screen.getByTestId('overlay-detail-content').props.style,
+    );
     expect(contentStyle.paddingLeft).toBe(47);
     expect(contentStyle.paddingRight).toBe(47);
   });
@@ -463,7 +466,10 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       GET: jest.fn(async (routePath: string, init?: { params?: { path?: { id?: string } } }) => {
         const id = init?.params?.path?.id;
         if (routePath === '/api/v1/calendar/events/{id}' && id === 'evt_moved_old') {
-          return { response: { status: 404, ok: false }, error: { status: 404, detail: 'Not found' } };
+          return {
+            response: { status: 404, ok: false },
+            error: { status: 404, detail: 'Not found' },
+          };
         }
         if (routePath === '/api/v1/calendar/events/{id}' && id === 'evt_moved_healed') {
           return {
@@ -529,38 +535,43 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
             },
           };
         }
-        return { response: { status: 404, ok: false }, error: { status: 404, detail: 'Not found' } };
+        return {
+          response: { status: 404, ok: false },
+          error: { status: 404, detail: 'Not found' },
+        };
       }),
-      POST: jest.fn(async (routePath: string, init?: { body?: { kind?: string; target_id?: string } }) => {
-        if (routePath === '/api/v1/notes/resolve-item-link') {
-          if (init?.body?.target_id === 'evt_moved_old') {
+      POST: jest.fn(
+        async (routePath: string, init?: { body?: { kind?: string; target_id?: string } }) => {
+          if (routePath === '/api/v1/notes/resolve-item-link') {
+            if (init?.body?.target_id === 'evt_moved_old') {
+              return {
+                response: { status: 200, ok: true },
+                data: {
+                  status: 'live',
+                  kind: 'event',
+                  target_id: 'evt_moved_healed',
+                  title: 'Healed Standup',
+                  canonical_uri: 'outpost-item://event/evt_moved_healed?uid=heal%40example.test',
+                  calendar_id: 'cal_work',
+                  uid: 'heal@example.test',
+                  date: '2026-12-22',
+                },
+              };
+            }
             return {
               response: { status: 200, ok: true },
               data: {
-                status: 'live',
-                kind: 'event',
-                target_id: 'evt_moved_healed',
-                title: 'Healed Standup',
-                canonical_uri: 'outpost-item://event/evt_moved_healed?uid=heal%40example.test',
-                calendar_id: 'cal_work',
-                uid: 'heal@example.test',
-                date: '2026-12-22',
+                status: 'deleted',
+                kind: init?.body?.kind ?? 'event',
+                target_id: init?.body?.target_id ?? '',
+                title: '',
+                canonical_uri: '',
               },
             };
           }
-          return {
-            response: { status: 200, ok: true },
-            data: {
-              status: 'deleted',
-              kind: init?.body?.kind ?? 'event',
-              target_id: init?.body?.target_id ?? '',
-              title: '',
-              canonical_uri: '',
-            },
-          };
-        }
-        return { response: { status: 404, ok: false }, error: { status: 404 } };
-      }),
+          return { response: { status: 404, ok: false }, error: { status: 404 } };
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     let offlineFlag = false;
@@ -824,7 +835,9 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
     } as unknown as OutpostApiClient;
 
     registerOverlayDetailRenderer('task', ({ target }) => (
-      <Text testID={`calendar-opened-task-overlay-${target.id}`}>{`Overlay Task ${target.label}`}</Text>
+      <Text
+        testID={`calendar-opened-task-overlay-${target.id}`}
+      >{`Overlay Task ${target.label}`}</Text>
     ));
 
     try {
@@ -1050,8 +1063,12 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       expect(screen.queryByTestId('overlay-detail-tablet-sheet')).toBeNull();
 
       const hostStyle = StyleSheet.flatten(screen.getByTestId('overlay-detail-host').props.style);
-      const headerStyle = StyleSheet.flatten(screen.getByTestId('overlay-detail-header').props.style);
-      const contentStyle = StyleSheet.flatten(screen.getByTestId('overlay-detail-content').props.style);
+      const headerStyle = StyleSheet.flatten(
+        screen.getByTestId('overlay-detail-header').props.style,
+      );
+      const contentStyle = StyleSheet.flatten(
+        screen.getByTestId('overlay-detail-content').props.style,
+      );
 
       expect(hostStyle.paddingBottom).toBe(insets.bottom);
       expect(headerStyle.paddingTop).toBe(insets.top);
@@ -1490,116 +1507,118 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
         }
         return { response: { status: 404, ok: false }, error: { status: 404 } };
       }),
-      POST: jest.fn(async (routePath: string, init?: { body?: { kind?: string; target_id?: string } }) => {
-        if (routePath === '/api/v1/notes/resolve-item-link') {
-          const { kind, target_id } = init?.body ?? {};
-          if (kind === 'note' && target_id === 'nte_live') {
-            return {
-              response: { status: 200, ok: true },
-              data: {
-                status: 'live',
-                kind: 'note',
-                target_id: 'nte_live',
-                title: 'Wave 3 Plan',
-                canonical_uri: 'outpost-item://note/nte_live',
-                in_note_folder: true,
-              },
-            };
+      POST: jest.fn(
+        async (routePath: string, init?: { body?: { kind?: string; target_id?: string } }) => {
+          if (routePath === '/api/v1/notes/resolve-item-link') {
+            const { kind, target_id } = init?.body ?? {};
+            if (kind === 'note' && target_id === 'nte_live') {
+              return {
+                response: { status: 200, ok: true },
+                data: {
+                  status: 'live',
+                  kind: 'note',
+                  target_id: 'nte_live',
+                  title: 'Wave 3 Plan',
+                  canonical_uri: 'outpost-item://note/nte_live',
+                  in_note_folder: true,
+                },
+              };
+            }
+            if (kind === 'note' && target_id === 'nte_nested') {
+              return {
+                response: { status: 200, ok: true },
+                data: {
+                  status: 'live',
+                  kind: 'note',
+                  target_id: 'nte_nested',
+                  title: 'Nested Spec',
+                  canonical_uri: 'outpost-item://note/nte_nested',
+                  in_note_folder: true,
+                },
+              };
+            }
+            if (kind === 'note' && target_id === 'itm_moved_to_drive') {
+              // Go omits `in_note_folder` and `is_folder` (`omitempty`) when false.
+              return {
+                response: { status: 200, ok: true },
+                data: {
+                  status: 'live',
+                  kind: 'note',
+                  target_id: 'itm_moved_to_drive',
+                  title: 'External.md',
+                  canonical_uri: 'outpost-item://note/itm_moved_to_drive',
+                  parent_id: 'fld_archive',
+                },
+              };
+            }
+            if (kind === 'note' && target_id === 'nte_trash') {
+              return {
+                response: { status: 200, ok: true },
+                data: {
+                  status: 'trashed',
+                  kind: 'note',
+                  target_id: 'nte_trash',
+                  title: 'Trashed Note',
+                  canonical_uri: 'outpost-item://note/nte_trash',
+                  in_note_folder: true,
+                },
+              };
+            }
+            if (kind === 'file' && target_id === 'fld_proj') {
+              return {
+                response: { status: 200, ok: true },
+                data: {
+                  status: 'live',
+                  kind: 'file',
+                  target_id: 'fld_proj',
+                  title: 'Projects',
+                  canonical_uri: 'outpost-item://file/fld_proj',
+                  is_folder: true,
+                },
+              };
+            }
+            if (kind === 'file' && target_id === 'drv_child_pdf') {
+              return {
+                response: { status: 200, ok: true },
+                data: {
+                  status: 'live',
+                  kind: 'file',
+                  target_id: 'drv_child_pdf',
+                  title: 'Roadmap.pdf',
+                  canonical_uri: 'outpost-item://file/drv_child_pdf',
+                  parent_id: 'fld_proj',
+                },
+              };
+            }
+            if (kind === 'file' && target_id === 'drv_trash') {
+              return {
+                response: { status: 200, ok: true },
+                data: {
+                  status: 'trashed',
+                  kind: 'file',
+                  target_id: 'drv_trash',
+                  title: 'Old Deck.pdf',
+                  canonical_uri: 'outpost-item://file/drv_trash',
+                  is_folder: false,
+                },
+              };
+            }
+            if (kind === 'file' && target_id === 'drv_gone') {
+              return {
+                response: { status: 200, ok: true },
+                data: {
+                  status: 'deleted',
+                  kind: 'file',
+                  target_id: 'drv_gone',
+                  title: '',
+                  canonical_uri: 'outpost-item://file/drv_gone',
+                },
+              };
+            }
           }
-          if (kind === 'note' && target_id === 'nte_nested') {
-            return {
-              response: { status: 200, ok: true },
-              data: {
-                status: 'live',
-                kind: 'note',
-                target_id: 'nte_nested',
-                title: 'Nested Spec',
-                canonical_uri: 'outpost-item://note/nte_nested',
-                in_note_folder: true,
-              },
-            };
-          }
-          if (kind === 'note' && target_id === 'itm_moved_to_drive') {
-            // Go omits `in_note_folder` and `is_folder` (`omitempty`) when false.
-            return {
-              response: { status: 200, ok: true },
-              data: {
-                status: 'live',
-                kind: 'note',
-                target_id: 'itm_moved_to_drive',
-                title: 'External.md',
-                canonical_uri: 'outpost-item://note/itm_moved_to_drive',
-                parent_id: 'fld_archive',
-              },
-            };
-          }
-          if (kind === 'note' && target_id === 'nte_trash') {
-            return {
-              response: { status: 200, ok: true },
-              data: {
-                status: 'trashed',
-                kind: 'note',
-                target_id: 'nte_trash',
-                title: 'Trashed Note',
-                canonical_uri: 'outpost-item://note/nte_trash',
-                in_note_folder: true,
-              },
-            };
-          }
-          if (kind === 'file' && target_id === 'fld_proj') {
-            return {
-              response: { status: 200, ok: true },
-              data: {
-                status: 'live',
-                kind: 'file',
-                target_id: 'fld_proj',
-                title: 'Projects',
-                canonical_uri: 'outpost-item://file/fld_proj',
-                is_folder: true,
-              },
-            };
-          }
-          if (kind === 'file' && target_id === 'drv_child_pdf') {
-            return {
-              response: { status: 200, ok: true },
-              data: {
-                status: 'live',
-                kind: 'file',
-                target_id: 'drv_child_pdf',
-                title: 'Roadmap.pdf',
-                canonical_uri: 'outpost-item://file/drv_child_pdf',
-                parent_id: 'fld_proj',
-              },
-            };
-          }
-          if (kind === 'file' && target_id === 'drv_trash') {
-            return {
-              response: { status: 200, ok: true },
-              data: {
-                status: 'trashed',
-                kind: 'file',
-                target_id: 'drv_trash',
-                title: 'Old Deck.pdf',
-                canonical_uri: 'outpost-item://file/drv_trash',
-                is_folder: false,
-              },
-            };
-          }
-          if (kind === 'file' && target_id === 'drv_gone') {
-            return {
-              response: { status: 200, ok: true },
-              data: {
-                status: 'deleted',
-                kind: 'file',
-                target_id: 'drv_gone',
-                title: '',
-                canonical_uri: 'outpost-item://file/drv_gone',
-              },
-            };
-          }
-        }
-        return { response: { status: 404, ok: false }, error: { status: 404 } };
-      }),
+          return { response: { status: 404, ok: false }, error: { status: 404 } };
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     const unregister = registerLazyWave3OverlayRenderers({
@@ -1766,22 +1785,27 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
 
     const fakeApiClient = {
       GET: jest.fn(async () => ({ response: { status: 404, ok: false }, error: { status: 404 } })),
-      POST: jest.fn(async (routePath: string, init?: { body?: { kind?: string; target_id?: string } }) => {
-        if (routePath === '/api/v1/notes/resolve-item-link' && init?.body?.target_id === 'nte_save') {
-          return {
-            response: { status: 200, ok: true },
-            data: {
-              status: 'live',
-              kind: 'note',
-              target_id: 'nte_save',
-              title: 'Draft',
-              canonical_uri: 'outpost-item://note/nte_save',
-              in_note_folder: true,
-            },
-          };
-        }
-        return { response: { status: 404, ok: false }, error: { status: 404 } };
-      }),
+      POST: jest.fn(
+        async (routePath: string, init?: { body?: { kind?: string; target_id?: string } }) => {
+          if (
+            routePath === '/api/v1/notes/resolve-item-link' &&
+            init?.body?.target_id === 'nte_save'
+          ) {
+            return {
+              response: { status: 200, ok: true },
+              data: {
+                status: 'live',
+                kind: 'note',
+                target_id: 'nte_save',
+                title: 'Draft',
+                canonical_uri: 'outpost-item://note/nte_save',
+                in_note_folder: true,
+              },
+            };
+          }
+          return { response: { status: 404, ok: false }, error: { status: 404 } };
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     const unregister = registerLazyWave3OverlayRenderers({
@@ -1921,7 +1945,10 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
     interface MockPanGesture {
       readonly handlers: {
         readonly onUpdate?: (event: { translationY: number; velocityY: number }) => void;
-        readonly onEnd?: (event: { translationY: number; velocityY: number }, success?: boolean) => void;
+        readonly onEnd?: (
+          event: { translationY: number; velocityY: number },
+          success?: boolean,
+        ) => void;
       };
     }
     const getPan = () =>
@@ -2027,8 +2054,14 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
         readonly onBegin?: (event: { translationY: number; velocityY: number }) => void;
         readonly onStart?: (event: { translationY: number; velocityY: number }) => void;
         readonly onUpdate?: (event: { translationY: number; velocityY: number }) => void;
-        readonly onEnd?: (event: { translationY: number; velocityY: number }, success?: boolean) => void;
-        readonly onFinalize?: (event: { translationY: number; velocityY: number }, success?: boolean) => void;
+        readonly onEnd?: (
+          event: { translationY: number; velocityY: number },
+          success?: boolean,
+        ) => void;
+        readonly onFinalize?: (
+          event: { translationY: number; velocityY: number },
+          success?: boolean,
+        ) => void;
       };
     }
     const getPan = (id: string) =>
@@ -2513,8 +2546,14 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
 
     const repoRoot = path.resolve(mobileRoot, '..');
     const pureNotesCoreSubpaths: Readonly<Record<string, string>> = {
-      '@outpost/notes-editor-core/tags': path.join(repoRoot, 'packages/notes-editor-core/src/tags.ts'),
-      '@outpost/notes-editor-core/session': path.join(repoRoot, 'packages/notes-editor-core/src/note-session.ts'),
+      '@outpost/notes-editor-core/tags': path.join(
+        repoRoot,
+        'packages/notes-editor-core/src/tags.ts',
+      ),
+      '@outpost/notes-editor-core/session': path.join(
+        repoRoot,
+        'packages/notes-editor-core/src/note-session.ts',
+      ),
     };
     const resolveLocalModule = (fromFile: string, specifier: string): string | null => {
       if (specifier in pureNotesCoreSubpaths) {
@@ -2545,9 +2584,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
 
     const extractStaticSpecifiers = (code: string): string[] => {
       // Strip block comments and line comments so commented imports never cause false positives.
-      const stripped = code
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .replace(/^\s*\/\/.*$/gm, '');
+      const stripped = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
       const specifiers: string[] = [];
       // Match static `import ... from '...'` and `export ... from '...'` (excluding `import type` / `export type`).
       const staticFromRe =
@@ -2594,9 +2631,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
         if (resolved && !visited.has(resolved)) {
           const relPath = path.relative(mobileRoot, resolved);
           if (forbiddenPattern.test(relPath)) {
-            forbiddenHits.push(
-              `${path.relative(mobileRoot, current)} -> ${relPath}`,
-            );
+            forbiddenHits.push(`${path.relative(mobileRoot, current)} -> ${relPath}`);
           }
           queue.push(resolved);
         }
@@ -2693,10 +2728,18 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
     let releaseTask!: () => void;
     let releaseNote!: () => void;
     let releaseDrive!: () => void;
-    const eventGate = new Promise<void>((r) => { releaseEvent = r; });
-    const taskGate = new Promise<void>((r) => { releaseTask = r; });
-    const noteGate = new Promise<void>((r) => { releaseNote = r; });
-    const driveGate = new Promise<void>((r) => { releaseDrive = r; });
+    const eventGate = new Promise<void>((r) => {
+      releaseEvent = r;
+    });
+    const taskGate = new Promise<void>((r) => {
+      releaseTask = r;
+    });
+    const noteGate = new Promise<void>((r) => {
+      releaseNote = r;
+    });
+    const driveGate = new Promise<void>((r) => {
+      releaseDrive = r;
+    });
 
     const fakeApiClient = {
       GET: jest.fn(async (routePath: string) => {
@@ -2752,37 +2795,39 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
         }
         return { response: { status: 404, ok: false }, error: { status: 404 } };
       }),
-      POST: jest.fn(async (routePath: string, init?: { body?: { kind?: string; target_id?: string } }) => {
-        if (routePath === '/api/v1/notes/resolve-item-link' && init?.body?.kind === 'note') {
-          await noteGate;
-          return {
-            response: { status: 200, ok: true },
-            data: {
-              kind: 'note',
-              target_id: 'nte_warm_1',
-              status: 'live',
-              title: 'Fresh Server Note Title',
-              in_note_folder: true,
-              rel_path: 'Fresh Server Note Title.md',
-            },
-          };
-        }
-        if (routePath === '/api/v1/notes/resolve-item-link' && init?.body?.kind === 'file') {
-          await driveGate;
-          return {
-            response: { status: 200, ok: true },
-            data: {
-              kind: 'file',
-              target_id: 'drv_warm_1',
-              status: 'live',
-              title: 'Fresh Server Spec.pdf',
-              is_folder: false,
-              rel_path: 'Fresh Server Spec.pdf',
-            },
-          };
-        }
-        return { response: { status: 404, ok: false }, error: { status: 404 } };
-      }),
+      POST: jest.fn(
+        async (routePath: string, init?: { body?: { kind?: string; target_id?: string } }) => {
+          if (routePath === '/api/v1/notes/resolve-item-link' && init?.body?.kind === 'note') {
+            await noteGate;
+            return {
+              response: { status: 200, ok: true },
+              data: {
+                kind: 'note',
+                target_id: 'nte_warm_1',
+                status: 'live',
+                title: 'Fresh Server Note Title',
+                in_note_folder: true,
+                rel_path: 'Fresh Server Note Title.md',
+              },
+            };
+          }
+          if (routePath === '/api/v1/notes/resolve-item-link' && init?.body?.kind === 'file') {
+            await driveGate;
+            return {
+              response: { status: 200, ok: true },
+              data: {
+                kind: 'file',
+                target_id: 'drv_warm_1',
+                status: 'live',
+                title: 'Fresh Server Spec.pdf',
+                is_folder: false,
+                rel_path: 'Fresh Server Spec.pdf',
+              },
+            };
+          }
+          return { response: { status: 404, ok: false }, error: { status: 404 } };
+        },
+      ),
     } as unknown as OutpostApiClient;
 
     const unregisterWave2 = registerLazyWave2OverlayRenderers({
@@ -2830,9 +2875,13 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
         expect(screen.getByTestId('warm-event-pane').props.children).toBe('Cached Event Title');
       });
       expect(screen.queryByText('Showing cached copy offline')).toBeNull();
-      await act(async () => { releaseEvent(); });
+      await act(async () => {
+        releaseEvent();
+      });
       await waitFor(() => {
-        expect(screen.getByTestId('warm-event-pane').props.children).toBe('Fresh Server Event Title');
+        expect(screen.getByTestId('warm-event-pane').props.children).toBe(
+          'Fresh Server Event Title',
+        );
       });
       await fireEvent.press(screen.getByTestId('overlay-detail-back-button'));
 
@@ -2844,7 +2893,9 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
         expect(screen.getByTestId('warm-task-pane').props.children).toBe('Cached Task Title');
       });
       expect(screen.queryByText('Showing cached copy offline')).toBeNull();
-      await act(async () => { releaseTask(); });
+      await act(async () => {
+        releaseTask();
+      });
       await waitFor(() => {
         expect(screen.getByTestId('warm-task-pane').props.children).toBe('Fresh Server Task Title');
       });
@@ -2858,7 +2909,9 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
         expect(screen.getByTestId('warm-note-pane').props.children).toBe('Cached Note Title');
       });
       expect(screen.queryByText('Showing cached copy offline')).toBeNull();
-      await act(async () => { releaseNote(); });
+      await act(async () => {
+        releaseNote();
+      });
       await waitFor(() => {
         expect(screen.getByTestId('warm-note-pane').props.children).toBe('Fresh Server Note Title');
       });
@@ -2872,7 +2925,9 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
         expect(screen.getByTestId('warm-drive-pane').props.children).toBe('Cached Spec.pdf');
       });
       expect(screen.queryByText('Showing cached copy offline')).toBeNull();
-      await act(async () => { releaseDrive(); });
+      await act(async () => {
+        releaseDrive();
+      });
       await waitFor(() => {
         expect(screen.getByTestId('warm-drive-pane').props.children).toBe('Fresh Server Spec.pdf');
       });

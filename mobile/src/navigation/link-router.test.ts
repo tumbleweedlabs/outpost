@@ -88,7 +88,8 @@ describe('in-app link-router parser & dispatcher', () => {
     expect(contact).toEqual({
       type: 'workspace-item',
       built: true,
-      rawUrl: 'com.tumbleweedlabs.outpost://open?path=%2Fcontacts%2Fcnt_77%3Faddress_book_id%3Dab_2',
+      rawUrl:
+        'com.tumbleweedlabs.outpost://open?path=%2Fcontacts%2Fcnt_77%3Faddress_book_id%3Dab_2',
       target: {
         kind: 'contact',
         appId: 'contacts',
@@ -249,9 +250,12 @@ describe('in-app link-router parser & dispatcher', () => {
     expect(second.handled).toBe(true);
     expect(getOverlayDetailStack()).toHaveLength(2);
 
-    const third = openInAppLink('outpost-item://event/evt_7?uid=sync%40example.test&date=2026-12-20', {
-      label: 'Weekly Sync',
-    });
+    const third = openInAppLink(
+      'outpost-item://event/evt_7?uid=sync%40example.test&date=2026-12-20',
+      {
+        label: 'Weekly Sync',
+      },
+    );
     expect(third.handled).toBe(true);
     expect(getOverlayDetailStack()).toHaveLength(3);
 
@@ -351,8 +355,7 @@ describe('in-app link-router parser & dispatcher', () => {
       id: 'evt_42',
       occurrence: '2026-12-20T10:00:00Z',
       date: '2026-12-20',
-      canonicalPath:
-        '/calendar/events/evt_42?occ=2026-12-20T10%3A00%3A00Z&date=2026-12-20',
+      canonicalPath: '/calendar/events/evt_42?occ=2026-12-20T10%3A00%3A00Z&date=2026-12-20',
     });
     expect(parseWorkspacePath('/calendar?view=agenda&event=evt_single')).toEqual({
       kind: 'calendar-event',
@@ -391,9 +394,7 @@ describe('in-app link-router parser & dispatcher', () => {
       },
     });
     expect(
-      parseOutpostLink(
-        '/calendar?view=agenda&event=evt_9&occurrence=2026-12-21T15%3A00%3A00Z',
-      ),
+      parseOutpostLink('/calendar?view=agenda&event=evt_9&occurrence=2026-12-21T15%3A00%3A00Z'),
     ).toMatchObject({
       type: 'workspace-item',
       built: true,
@@ -513,8 +514,7 @@ describe('in-app link-router parser & dispatcher', () => {
       id: 'evt_55',
       occurrence: '2026-12-20T10:00:00Z',
       date: '2026-12-20',
-      canonicalPath:
-        '/calendar/events/evt_55?occ=2026-12-20T10%3A00%3A00Z&date=2026-12-20',
+      canonicalPath: '/calendar/events/evt_55?occ=2026-12-20T10%3A00%3A00Z&date=2026-12-20',
     });
 
     // Task prefers canonical target_id over human ref when both are supplied
@@ -545,8 +545,7 @@ describe('in-app link-router parser & dispatcher', () => {
       id: 'evt_77',
       occurrence: '2026-12-24T09:00:00Z',
       date: '2026-12-24',
-      canonicalPath:
-        '/calendar/events/evt_77?occ=2026-12-24T09%3A00%3A00Z&date=2026-12-24',
+      canonicalPath: '/calendar/events/evt_77?occ=2026-12-24T09%3A00%3A00Z&date=2026-12-24',
     });
 
     // Unknown or invalid structured inputs return null safely
@@ -616,10 +615,20 @@ function createFakeApiClient(handlers: {
 }): OutpostApiClient {
   return {
     GET: jest.fn((p: string, init?: unknown) =>
-      handlers.get ? handlers.get(p, init) : Promise.resolve({ response: { status: 404 }, error: { status: 404, detail: 'Not found' } }),
+      handlers.get
+        ? handlers.get(p, init)
+        : Promise.resolve({
+            response: { status: 404 },
+            error: { status: 404, detail: 'Not found' },
+          }),
     ),
     POST: jest.fn((p: string, init?: unknown) =>
-      handlers.post ? handlers.post(p, init) : Promise.resolve({ response: { status: 404 }, error: { status: 404, detail: 'Not found' } }),
+      handlers.post
+        ? handlers.post(p, init)
+        : Promise.resolve({
+            response: { status: 404 },
+            error: { status: 404, detail: 'Not found' },
+          }),
     ),
   } as unknown as OutpostApiClient;
 }
@@ -1172,7 +1181,11 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         if (routePath === '/api/v1/notes') {
           return {
             response: { status: 200, ok: true },
-            data: { items: [{ id: 'nte_anchor', title: 'Anchor' }], has_more: false, next_cursor: null },
+            data: {
+              items: [{ id: 'nte_anchor', title: 'Anchor' }],
+              has_more: false,
+              next_cursor: null,
+            },
           };
         }
         if (routePath === '/api/v1/notes/{id}/wikilink' && id === 'nte_anchor') {

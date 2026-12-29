@@ -57,9 +57,7 @@ async function startStubAscServer(
         return;
       }
       const payload =
-        typeof response.body === 'string'
-          ? response.body
-          : JSON.stringify(response.body);
+        typeof response.body === 'string' ? response.body : JSON.stringify(response.body);
       if (!responseHeaders['content-type'] && !responseHeaders['Content-Type']) {
         responseHeaders['Content-Type'] = 'application/json';
       }
@@ -167,12 +165,7 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
     const requests: string[] = [];
 
     const server = await startStubAscServer((req) => {
-      verifyBearerEs256Jwt(
-        req.headers.authorization,
-        publicKeyPem,
-        'TESTKEY123',
-        'issuer-1',
-      );
+      verifyBearerEs256Jwt(req.headers.authorization, publicKeyPem, 'TESTKEY123', 'issuer-1');
       requests.push(`${req.method} ${req.url.pathname}${req.url.search}`);
 
       if (req.method === 'GET' && req.url.pathname === '/v1/apps') {
@@ -181,8 +174,16 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
           status: 200,
           body: {
             data: [
-              { id: 'app-dev', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost.dev' } },
-              { id: 'app-prod', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } },
+              {
+                id: 'app-dev',
+                type: 'apps',
+                attributes: { bundleId: 'com.tumbleweedlabs.outpost.dev' },
+              },
+              {
+                id: 'app-prod',
+                type: 'apps',
+                attributes: { bundleId: 'com.tumbleweedlabs.outpost' },
+              },
             ],
           },
         };
@@ -356,7 +357,9 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } }],
+            data: [
+              { id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } },
+            ],
           },
         };
       }
@@ -388,7 +391,11 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
                 {
                   id: 'build-99',
                   type: 'builds',
-                  attributes: { version: '40000101', processingState: 'PROCESSING', usesNonExemptEncryption: null },
+                  attributes: {
+                    version: '40000101',
+                    processingState: 'PROCESSING',
+                    usesNonExemptEncryption: null,
+                  },
                   relationships: {
                     preReleaseVersion: { data: { type: 'preReleaseVersions', id: 'prv-1' } },
                     buildBetaDetail: { data: { type: 'buildBetaDetails', id: 'bbd-1' } },
@@ -396,8 +403,16 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
                 },
               ],
               included: [
-                { id: 'prv-1', type: 'preReleaseVersions', attributes: { version: '1.2.3', platform: 'IOS' } },
-                { id: 'bbd-1', type: 'buildBetaDetails', attributes: { internalBuildState: 'PROCESSING' } },
+                {
+                  id: 'prv-1',
+                  type: 'preReleaseVersions',
+                  attributes: { version: '1.2.3', platform: 'IOS' },
+                },
+                {
+                  id: 'bbd-1',
+                  type: 'buildBetaDetails',
+                  attributes: { internalBuildState: 'PROCESSING' },
+                },
               ],
             },
           };
@@ -410,7 +425,11 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
                 {
                   id: 'build-99',
                   type: 'builds',
-                  attributes: { version: '40000101', processingState: 'VALID', usesNonExemptEncryption: null },
+                  attributes: {
+                    version: '40000101',
+                    processingState: 'VALID',
+                    usesNonExemptEncryption: null,
+                  },
                   relationships: {
                     preReleaseVersion: { data: { type: 'preReleaseVersions', id: 'prv-1' } },
                     buildBetaDetail: { data: { type: 'buildBetaDetails', id: 'bbd-1' } },
@@ -418,8 +437,16 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
                 },
               ],
               included: [
-                { id: 'prv-1', type: 'preReleaseVersions', attributes: { version: '1.2.3', platform: 'IOS' } },
-                { id: 'bbd-1', type: 'buildBetaDetails', attributes: { internalBuildState: 'MISSING_EXPORT_COMPLIANCE' } },
+                {
+                  id: 'prv-1',
+                  type: 'preReleaseVersions',
+                  attributes: { version: '1.2.3', platform: 'IOS' },
+                },
+                {
+                  id: 'bbd-1',
+                  type: 'buildBetaDetails',
+                  attributes: { internalBuildState: 'MISSING_EXPORT_COMPLIANCE' },
+                },
               ],
             },
           };
@@ -433,7 +460,11 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
                 {
                   id: 'build-99',
                   type: 'builds',
-                  attributes: { version: '40000101', processingState: 'VALID', usesNonExemptEncryption: false },
+                  attributes: {
+                    version: '40000101',
+                    processingState: 'VALID',
+                    usesNonExemptEncryption: false,
+                  },
                   relationships: {
                     preReleaseVersion: { data: { type: 'preReleaseVersions', id: 'prv-1' } },
                     buildBetaDetail: { data: { type: 'buildBetaDetails', id: 'bbd-1' } },
@@ -441,8 +472,16 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
                 },
               ],
               included: [
-                { id: 'prv-1', type: 'preReleaseVersions', attributes: { version: '1.2.3', platform: 'IOS' } },
-                { id: 'bbd-1', type: 'buildBetaDetails', attributes: { internalBuildState: 'IN_EXPORT_COMPLIANCE_REVIEW' } },
+                {
+                  id: 'prv-1',
+                  type: 'preReleaseVersions',
+                  attributes: { version: '1.2.3', platform: 'IOS' },
+                },
+                {
+                  id: 'bbd-1',
+                  type: 'buildBetaDetails',
+                  attributes: { internalBuildState: 'IN_EXPORT_COMPLIANCE_REVIEW' },
+                },
               ],
             },
           };
@@ -454,7 +493,11 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
               {
                 id: 'build-99',
                 type: 'builds',
-                attributes: { version: '40000101', processingState: 'VALID', usesNonExemptEncryption: false },
+                attributes: {
+                  version: '40000101',
+                  processingState: 'VALID',
+                  usesNonExemptEncryption: false,
+                },
                 relationships: {
                   preReleaseVersion: { data: { type: 'preReleaseVersions', id: 'prv-1' } },
                   buildBetaDetail: { data: { type: 'buildBetaDetails', id: 'bbd-1' } },
@@ -462,8 +505,16 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
               },
             ],
             included: [
-              { id: 'prv-1', type: 'preReleaseVersions', attributes: { version: '1.2.3', platform: 'IOS' } },
-              { id: 'bbd-1', type: 'buildBetaDetails', attributes: { internalBuildState: 'IN_BETA_TESTING' } },
+              {
+                id: 'prv-1',
+                type: 'preReleaseVersions',
+                attributes: { version: '1.2.3', platform: 'IOS' },
+              },
+              {
+                id: 'bbd-1',
+                type: 'buildBetaDetails',
+                attributes: { internalBuildState: 'IN_BETA_TESTING' },
+              },
             ],
           },
         };
@@ -479,13 +530,19 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         patched = true;
         return { status: 200, body: { data: { id: 'build-99', type: 'builds' } } };
       }
-      if (req.method === 'GET' && req.url.pathname === '/v1/betaGroups/grp-rc/relationships/builds') {
+      if (
+        req.method === 'GET' &&
+        req.url.pathname === '/v1/betaGroups/grp-rc/relationships/builds'
+      ) {
         return {
           status: 200,
           body: { data: [...assignedBuildIds].map((id) => ({ type: 'builds', id })) },
         };
       }
-      if (req.method === 'POST' && req.url.pathname === '/v1/betaGroups/grp-rc/relationships/builds') {
+      if (
+        req.method === 'POST' &&
+        req.url.pathname === '/v1/betaGroups/grp-rc/relationships/builds'
+      ) {
         assignedBuildIds.add('build-99');
         return { status: 204 };
       }
@@ -536,7 +593,9 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } }],
+            data: [
+              { id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } },
+            ],
           },
         };
       }
@@ -544,7 +603,13 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'grp-1', type: 'betaGroups', attributes: { name: 'Dogfood', isInternalGroup: true } }],
+            data: [
+              {
+                id: 'grp-1',
+                type: 'betaGroups',
+                attributes: { name: 'Dogfood', isInternalGroup: true },
+              },
+            ],
           },
         };
       }
@@ -556,7 +621,11 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
               {
                 id: 'build-already',
                 type: 'builds',
-                attributes: { version: '40000200', processingState: 'VALID', usesNonExemptEncryption: false },
+                attributes: {
+                  version: '40000200',
+                  processingState: 'VALID',
+                  usesNonExemptEncryption: false,
+                },
                 relationships: {
                   preReleaseVersion: { data: { type: 'preReleaseVersions', id: 'prv-1' } },
                   buildBetaDetail: { data: { type: 'buildBetaDetails', id: 'bbd-1' } },
@@ -564,13 +633,24 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
               },
             ],
             included: [
-              { id: 'prv-1', type: 'preReleaseVersions', attributes: { version: '0.2.0', platform: 'IOS' } },
-              { id: 'bbd-1', type: 'buildBetaDetails', attributes: { internalBuildState: 'IN_BETA_TESTING' } },
+              {
+                id: 'prv-1',
+                type: 'preReleaseVersions',
+                attributes: { version: '0.2.0', platform: 'IOS' },
+              },
+              {
+                id: 'bbd-1',
+                type: 'buildBetaDetails',
+                attributes: { internalBuildState: 'IN_BETA_TESTING' },
+              },
             ],
           },
         };
       }
-      if (req.method === 'GET' && req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds') {
+      if (
+        req.method === 'GET' &&
+        req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds'
+      ) {
         if (req.url.searchParams.get('cursor') === 'page2') {
           return {
             status: 200,
@@ -623,7 +703,9 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } }],
+            data: [
+              { id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } },
+            ],
           },
         };
       }
@@ -699,7 +781,9 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } }],
+            data: [
+              { id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } },
+            ],
           },
         };
       }
@@ -707,7 +791,13 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'grp-1', type: 'betaGroups', attributes: { name: 'Dogfood', isInternalGroup: true } }],
+            data: [
+              {
+                id: 'grp-1',
+                type: 'betaGroups',
+                attributes: { name: 'Dogfood', isInternalGroup: true },
+              },
+            ],
           },
         };
       }
@@ -731,7 +821,11 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
               },
             ],
             included: [
-              { id: 'prv-1', type: 'preReleaseVersions', attributes: { version: '0.1.0', platform: 'IOS' } },
+              {
+                id: 'prv-1',
+                type: 'preReleaseVersions',
+                attributes: { version: '0.1.0', platform: 'IOS' },
+              },
               {
                 id: 'bbd-1',
                 type: 'buildBetaDetails',
@@ -808,7 +902,9 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } }],
+            data: [
+              { id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } },
+            ],
           },
         };
       }
@@ -816,7 +912,13 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'grp-1', type: 'betaGroups', attributes: { name: 'Dogfood', isInternalGroup: true } }],
+            data: [
+              {
+                id: 'grp-1',
+                type: 'betaGroups',
+                attributes: { name: 'Dogfood', isInternalGroup: true },
+              },
+            ],
           },
         };
       }
@@ -828,7 +930,11 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
               {
                 id: 'build-ghost',
                 type: 'builds',
-                attributes: { version: '40000400', processingState: 'VALID', usesNonExemptEncryption: false },
+                attributes: {
+                  version: '40000400',
+                  processingState: 'VALID',
+                  usesNonExemptEncryption: false,
+                },
                 relationships: {
                   preReleaseVersion: { data: { type: 'preReleaseVersions', id: 'prv-1' } },
                   buildBetaDetail: { data: { type: 'buildBetaDetails', id: 'bbd-1' } },
@@ -836,17 +942,31 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
               },
             ],
             included: [
-              { id: 'prv-1', type: 'preReleaseVersions', attributes: { version: '0.1.0', platform: 'IOS' } },
-              { id: 'bbd-1', type: 'buildBetaDetails', attributes: { internalBuildState: 'READY_FOR_BETA_TESTING' } },
+              {
+                id: 'prv-1',
+                type: 'preReleaseVersions',
+                attributes: { version: '0.1.0', platform: 'IOS' },
+              },
+              {
+                id: 'bbd-1',
+                type: 'buildBetaDetails',
+                attributes: { internalBuildState: 'READY_FOR_BETA_TESTING' },
+              },
             ],
           },
         };
       }
-      if (req.method === 'GET' && req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds') {
+      if (
+        req.method === 'GET' &&
+        req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds'
+      ) {
         // Deliberately never returns build-ghost to test post-POST verification failure.
         return { status: 200, body: { data: [] } };
       }
-      if (req.method === 'POST' && req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds') {
+      if (
+        req.method === 'POST' &&
+        req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds'
+      ) {
         return { status: 204 };
       }
       throw new Error(`Unexpected request: ${req.method} ${req.url.pathname}`);
@@ -894,7 +1014,9 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } }],
+            data: [
+              { id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } },
+            ],
           },
         };
       }
@@ -902,7 +1024,13 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'grp-1', type: 'betaGroups', attributes: { name: 'Dogfood', isInternalGroup: true } }],
+            data: [
+              {
+                id: 'grp-1',
+                type: 'betaGroups',
+                attributes: { name: 'Dogfood', isInternalGroup: true },
+              },
+            ],
           },
         };
       }
@@ -914,7 +1042,11 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
               {
                 id: 'build-race',
                 type: 'builds',
-                attributes: { version: '40000500', processingState: 'VALID', usesNonExemptEncryption: false },
+                attributes: {
+                  version: '40000500',
+                  processingState: 'VALID',
+                  usesNonExemptEncryption: false,
+                },
                 relationships: {
                   preReleaseVersion: { data: { type: 'preReleaseVersions', id: 'prv-1' } },
                   buildBetaDetail: { data: { type: 'buildBetaDetails', id: 'bbd-1' } },
@@ -922,13 +1054,24 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
               },
             ],
             included: [
-              { id: 'prv-1', type: 'preReleaseVersions', attributes: { version: '0.1.0', platform: 'IOS' } },
-              { id: 'bbd-1', type: 'buildBetaDetails', attributes: { internalBuildState: 'IN_BETA_TESTING' } },
+              {
+                id: 'prv-1',
+                type: 'preReleaseVersions',
+                attributes: { version: '0.1.0', platform: 'IOS' },
+              },
+              {
+                id: 'bbd-1',
+                type: 'buildBetaDetails',
+                attributes: { internalBuildState: 'IN_BETA_TESTING' },
+              },
             ],
           },
         };
       }
-      if (req.method === 'GET' && req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds') {
+      if (
+        req.method === 'GET' &&
+        req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds'
+      ) {
         membershipReads += 1;
         // First read sees empty (before race), second read (after 409) sees build-race present.
         return {
@@ -938,8 +1081,14 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
           },
         };
       }
-      if (req.method === 'POST' && req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds') {
-        return { status: 409, body: { errors: [{ code: 'ENTITY_ERROR', detail: 'Already added' }] } };
+      if (
+        req.method === 'POST' &&
+        req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds'
+      ) {
+        return {
+          status: 409,
+          body: { errors: [{ code: 'ENTITY_ERROR', detail: 'Already added' }] },
+        };
       }
       throw new Error(`Unexpected request: ${req.method} ${req.url.pathname}`);
     });
@@ -972,7 +1121,13 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'app-cli', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } }],
+            data: [
+              {
+                id: 'app-cli',
+                type: 'apps',
+                attributes: { bundleId: 'com.tumbleweedlabs.outpost' },
+              },
+            ],
           },
         };
       }
@@ -980,7 +1135,13 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'grp-cli', type: 'betaGroups', attributes: { name: 'Dogfood', isInternalGroup: true } }],
+            data: [
+              {
+                id: 'grp-cli',
+                type: 'betaGroups',
+                attributes: { name: 'Dogfood', isInternalGroup: true },
+              },
+            ],
           },
         };
       }
@@ -992,7 +1153,11 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
               {
                 id: 'build-cli',
                 type: 'builds',
-                attributes: { version: '40000600', processingState: 'VALID', usesNonExemptEncryption: false },
+                attributes: {
+                  version: '40000600',
+                  processingState: 'VALID',
+                  usesNonExemptEncryption: false,
+                },
                 relationships: {
                   preReleaseVersion: { data: { type: 'preReleaseVersions', id: 'prv-cli' } },
                   buildBetaDetail: { data: { type: 'buildBetaDetails', id: 'bbd-cli' } },
@@ -1000,19 +1165,33 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
               },
             ],
             included: [
-              { id: 'prv-cli', type: 'preReleaseVersions', attributes: { version: '0.1.0', platform: 'IOS' } },
-              { id: 'bbd-cli', type: 'buildBetaDetails', attributes: { internalBuildState: 'IN_BETA_TESTING' } },
+              {
+                id: 'prv-cli',
+                type: 'preReleaseVersions',
+                attributes: { version: '0.1.0', platform: 'IOS' },
+              },
+              {
+                id: 'bbd-cli',
+                type: 'buildBetaDetails',
+                attributes: { internalBuildState: 'IN_BETA_TESTING' },
+              },
             ],
           },
         };
       }
-      if (req.method === 'GET' && req.url.pathname === '/v1/betaGroups/grp-cli/relationships/builds') {
+      if (
+        req.method === 'GET' &&
+        req.url.pathname === '/v1/betaGroups/grp-cli/relationships/builds'
+      ) {
         return {
           status: 200,
           body: { data: [...assigned].map((id) => ({ type: 'builds', id })) },
         };
       }
-      if (req.method === 'POST' && req.url.pathname === '/v1/betaGroups/grp-cli/relationships/builds') {
+      if (
+        req.method === 'POST' &&
+        req.url.pathname === '/v1/betaGroups/grp-cli/relationships/builds'
+      ) {
         assigned.add('build-cli');
         return { status: 204 };
       }
@@ -1102,7 +1281,9 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } }],
+            data: [
+              { id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } },
+            ],
           },
         };
       }
@@ -1110,7 +1291,13 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'grp-1', type: 'betaGroups', attributes: { name: 'Dogfood', isInternalGroup: true } }],
+            data: [
+              {
+                id: 'grp-1',
+                type: 'betaGroups',
+                attributes: { name: 'Dogfood', isInternalGroup: true },
+              },
+            ],
           },
         };
       }
@@ -1128,7 +1315,11 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
                 {
                   id: 'build-ec',
                   type: 'builds',
-                  attributes: { version: '40000800', processingState: 'VALID', usesNonExemptEncryption: null },
+                  attributes: {
+                    version: '40000800',
+                    processingState: 'VALID',
+                    usesNonExemptEncryption: null,
+                  },
                   relationships: {
                     preReleaseVersion: { data: { type: 'preReleaseVersions', id: 'prv-1' } },
                     buildBetaDetail: { data: { type: 'buildBetaDetails', id: 'bbd-1' } },
@@ -1136,8 +1327,16 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
                 },
               ],
               included: [
-                { id: 'prv-1', type: 'preReleaseVersions', attributes: { version: '0.1.0', platform: 'IOS' } },
-                { id: 'bbd-1', type: 'buildBetaDetails', attributes: { internalBuildState: 'MISSING_EXPORT_COMPLIANCE' } },
+                {
+                  id: 'prv-1',
+                  type: 'preReleaseVersions',
+                  attributes: { version: '0.1.0', platform: 'IOS' },
+                },
+                {
+                  id: 'bbd-1',
+                  type: 'buildBetaDetails',
+                  attributes: { internalBuildState: 'MISSING_EXPORT_COMPLIANCE' },
+                },
               ],
             },
           };
@@ -1150,7 +1349,11 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
                 {
                   id: 'build-ec',
                   type: 'builds',
-                  attributes: { version: '40000800', processingState: 'VALID', usesNonExemptEncryption: true },
+                  attributes: {
+                    version: '40000800',
+                    processingState: 'VALID',
+                    usesNonExemptEncryption: true,
+                  },
                   relationships: {
                     preReleaseVersion: { data: { type: 'preReleaseVersions', id: 'prv-1' } },
                     buildBetaDetail: { data: { type: 'buildBetaDetails', id: 'bbd-1' } },
@@ -1158,8 +1361,16 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
                 },
               ],
               included: [
-                { id: 'prv-1', type: 'preReleaseVersions', attributes: { version: '0.1.0', platform: 'IOS' } },
-                { id: 'bbd-1', type: 'buildBetaDetails', attributes: { internalBuildState: 'MISSING_EXPORT_COMPLIANCE' } },
+                {
+                  id: 'prv-1',
+                  type: 'preReleaseVersions',
+                  attributes: { version: '0.1.0', platform: 'IOS' },
+                },
+                {
+                  id: 'bbd-1',
+                  type: 'buildBetaDetails',
+                  attributes: { internalBuildState: 'MISSING_EXPORT_COMPLIANCE' },
+                },
               ],
             },
           };
@@ -1171,7 +1382,11 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
               {
                 id: 'build-ec',
                 type: 'builds',
-                attributes: { version: '40000800', processingState: 'VALID', usesNonExemptEncryption: false },
+                attributes: {
+                  version: '40000800',
+                  processingState: 'VALID',
+                  usesNonExemptEncryption: false,
+                },
                 relationships: {
                   preReleaseVersion: { data: { type: 'preReleaseVersions', id: 'prv-1' } },
                   buildBetaDetail: { data: { type: 'buildBetaDetails', id: 'bbd-1' } },
@@ -1179,7 +1394,11 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
               },
             ],
             included: [
-              { id: 'prv-1', type: 'preReleaseVersions', attributes: { version: '0.1.0', platform: 'IOS' } },
+              {
+                id: 'prv-1',
+                type: 'preReleaseVersions',
+                attributes: { version: '0.1.0', platform: 'IOS' },
+              },
               {
                 id: 'bbd-1',
                 type: 'buildBetaDetails',
@@ -1192,13 +1411,19 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
           },
         };
       }
-      if (req.method === 'GET' && req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds') {
+      if (
+        req.method === 'GET' &&
+        req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds'
+      ) {
         return {
           status: 200,
           body: { data: [...assigned].map((id) => ({ type: 'builds', id })) },
         };
       }
-      if (req.method === 'POST' && req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds') {
+      if (
+        req.method === 'POST' &&
+        req.url.pathname === '/v1/betaGroups/grp-1/relationships/builds'
+      ) {
         assigned.add('build-ec');
         return { status: 204 };
       }
@@ -1288,7 +1513,13 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         groupName: 'Dogfood',
         fetchImpl: async (url) => {
           fetchCalls.push(url);
-          return { ok: true, status: 200, async text() { return '{}'; } };
+          return {
+            ok: true,
+            status: 200,
+            async text() {
+              return '{}';
+            },
+          };
         },
       }),
     ).rejects.toThrow(/Invalid buildNumber "0042"/);
@@ -1318,7 +1549,9 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } }],
+            data: [
+              { id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } },
+            ],
           },
         };
       }
@@ -1326,7 +1559,13 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
         return {
           status: 200,
           body: {
-            data: [{ id: 'grp-1', type: 'betaGroups', attributes: { name: 'Dogfood', isInternalGroup: true } }],
+            data: [
+              {
+                id: 'grp-1',
+                type: 'betaGroups',
+                attributes: { name: 'Dogfood', isInternalGroup: true },
+              },
+            ],
           },
         };
       }
@@ -1339,14 +1578,22 @@ describe('mobile/scripts/assign-testflight-group.mjs', () => {
               {
                 id: 'build-macos',
                 type: 'builds',
-                attributes: { version: '40000700', processingState: 'VALID', usesNonExemptEncryption: false },
+                attributes: {
+                  version: '40000700',
+                  processingState: 'VALID',
+                  usesNonExemptEncryption: false,
+                },
                 relationships: {
                   preReleaseVersion: { data: { type: 'preReleaseVersions', id: 'prv-mac' } },
                 },
               },
             ],
             included: [
-              { id: 'prv-mac', type: 'preReleaseVersions', attributes: { version: '0.1.0', platform: 'MAC_OS' } },
+              {
+                id: 'prv-mac',
+                type: 'preReleaseVersions',
+                attributes: { version: '0.1.0', platform: 'MAC_OS' },
+              },
             ],
           },
         };

@@ -107,15 +107,7 @@ function parseSeqField(value: unknown): bigint | undefined {
 export async function connectMobileSseStream(
   options: ConnectMobileSseOptions,
 ): Promise<SseStreamOutcome> {
-  const {
-    accessToken,
-    signal,
-    lastEventId,
-    pillars,
-    onOpen,
-    onEvent,
-    onComment,
-  } = options;
+  const { accessToken, signal, lastEventId, pillars, onOpen, onEvent, onComment } = options;
 
   if (signal.aborted) {
     return { kind: 'aborted' };

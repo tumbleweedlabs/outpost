@@ -56,7 +56,9 @@ export function ShellHeaderNewButton({
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       accessibilityHint={handleLongPress ? 'Long-press for more ways to create' : undefined}
-      accessibilityActions={handleLongPress ? [{ name: 'longpress', label: 'More ways to create' }] : undefined}
+      accessibilityActions={
+        handleLongPress ? [{ name: 'longpress', label: 'More ways to create' }] : undefined
+      }
       onAccessibilityAction={(event) => {
         if (event.nativeEvent.actionName === 'longpress') handleLongPress?.();
       }}
@@ -75,7 +77,9 @@ export function ShellHeaderNewButton({
           ]}
         >
           <Plus size={14} color={colors.accentFg} strokeWidth={2.25} />
-          <Text style={[typography.caption, styles.label, { color: colors.accentFg }]}>{label}</Text>
+          <Text style={[typography.caption, styles.label, { color: colors.accentFg }]}>
+            {label}
+          </Text>
         </View>
       )}
     </Pressable>

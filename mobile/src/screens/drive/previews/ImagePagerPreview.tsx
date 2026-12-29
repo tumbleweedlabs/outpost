@@ -244,13 +244,24 @@ function ImagePage({
   const gate = useMetadataGate(env, apiClient, item, isOffline);
   const variant = pickImageVariant(gate.metadata.data);
   // The thumbnail shows at once while the full image loads (or while `202` is pending).
-  const thumb = useDriveImage(env, item, { variant: 'thumbnail', etag: null, isOffline, enabled: true });
-  const full = useDriveImage(env, item, { variant, etag: gate.etag, isOffline, enabled: gate.ready });
+  const thumb = useDriveImage(env, item, {
+    variant: 'thumbnail',
+    etag: null,
+    isOffline,
+    enabled: true,
+  });
+  const full = useDriveImage(env, item, {
+    variant,
+    etag: gate.etag,
+    isOffline,
+    enabled: gate.ready,
+  });
 
   const fullUri = full.data?.status === 'ready' ? full.data.uri : null;
   const thumbUri = thumb.data?.status === 'ready' ? thumb.data.uri : null;
   const uri = fullUri ?? thumbUri;
-  const stillLoading = !fullUri && (full.isLoading || full.data?.status === 'pending' || !gate.ready);
+  const stillLoading =
+    !fullUri && (full.isLoading || full.data?.status === 'pending' || !gate.ready);
   const testID = `drive-image-page-${item.id}`;
 
   let body: React.ReactNode;
@@ -285,7 +296,11 @@ function ImagePage({
         tone="media"
         icon={<ImageOff size={40} color="#ffffff" strokeWidth={1.4} />}
         title="Couldn’t show this image"
-        detail={full.error ? describePreviewError(full.error) : 'Try again in a moment, or share it to another app.'}
+        detail={
+          full.error
+            ? describePreviewError(full.error)
+            : 'Try again in a moment, or share it to another app.'
+        }
         testID={`${testID}-error`}
       />
     );
@@ -295,7 +310,11 @@ function ImagePage({
     <View testID={testID} style={[styles.page, { width, height }]}>
       {body}
       {uri && stillLoading ? (
-        <ActivityIndicator testID={`${testID}-upgrading`} color="#ffffff" style={styles.cornerSpinner} />
+        <ActivityIndicator
+          testID={`${testID}-upgrading`}
+          color="#ffffff"
+          style={styles.cornerSpinner}
+        />
       ) : null}
     </View>
   );
@@ -327,8 +346,14 @@ export function ImagePagerPreview({
   }
   const [chromeHidden, setChromeHidden] = useState(false);
   const [dismissCount, setDismissCount] = useState(0);
-  const items = useMemo(() => imagePagerItems(request.item, request.siblings), [request.item, request.siblings]);
-  const index = Math.max(0, items.findIndex((entry) => entry.id === request.item.id));
+  const items = useMemo(
+    () => imagePagerItems(request.item, request.siblings),
+    [request.item, request.siblings],
+  );
+  const index = Math.max(
+    0,
+    items.findIndex((entry) => entry.id === request.item.id),
+  );
   const listRef = useRef<FlatList<DriveItem>>(null);
   const current = useDrivePreviewMetadata(apiClient, request.item, isOffline);
   const share = useDriveShare(env, request.item, { etag: current.data?.etag ?? null, isOffline });

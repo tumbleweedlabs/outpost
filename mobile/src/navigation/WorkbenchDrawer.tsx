@@ -205,17 +205,21 @@ export const WORKBENCH_DRAG_ACTIVATION_DISTANCE = 10;
  * The Scratchpad editor (CodeMirror, Notes editor core) loads when Workbench first opens,
  * never at app start: the tab shell stays free of editor code for a fast cold launch.
  */
-const LazyScratchpadView = lazy(async (): Promise<{ default: React.ComponentType<ScratchpadViewProps> }> => {
-  try {
-    const mod = await import('../screens/notes/ScratchpadView');
-    return { default: mod.ScratchpadView };
-  } catch {
-    // Jest runs without dynamic `import()` support; the app bundle never takes this path.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const mod = require('../screens/notes/ScratchpadView') as typeof import('../screens/notes/ScratchpadView');
-    return { default: mod.ScratchpadView };
-  }
-});
+const LazyScratchpadView = lazy(
+  async (): Promise<{ default: React.ComponentType<ScratchpadViewProps> }> => {
+    try {
+      const mod = await import('../screens/notes/ScratchpadView');
+      return { default: mod.ScratchpadView };
+    } catch {
+      // Jest runs without dynamic `import()` support; the app bundle never takes this path.
+      /* eslint-disable @typescript-eslint/no-require-imports */
+      const mod =
+        require('../screens/notes/ScratchpadView') as typeof import('../screens/notes/ScratchpadView');
+      /* eslint-enable @typescript-eslint/no-require-imports */
+      return { default: mod.ScratchpadView };
+    }
+  },
+);
 
 const WORKBENCH_TABS: readonly { readonly id: WorkbenchTab; readonly label: string }[] = [
   { id: 'tasks', label: 'Tasks' },
@@ -421,9 +425,7 @@ const WorkbenchTaskRow = memo(function WorkbenchTaskRow({
         disabled,
         testID: `workbench-swipe-complete-${task.id}`,
         commitTestID: `workbench-swipe-complete-commit-${task.id}`,
-        accessibilityLabel: isDone
-          ? `Mark ${task.title} incomplete`
-          : `Complete ${task.title}`,
+        accessibilityLabel: isDone ? `Mark ${task.title} incomplete` : `Complete ${task.title}`,
         icon: (fg) =>
           isDone ? (
             <RotateCcw size={16} color={fg} strokeWidth={2.2} />
@@ -470,9 +472,7 @@ const WorkbenchTaskRow = memo(function WorkbenchTaskRow({
   const baseBackgroundColor = blocked ? colors.waitingSurface : colors.bgCanvas;
 
   const isVisuallyLifted = lifted || dragOffset !== null;
-  const liftedShadow = isVisuallyLifted
-    ? shadowTokenToStyle(shadows.shadowOverlay)
-    : undefined;
+  const liftedShadow = isVisuallyLifted ? shadowTokenToStyle(shadows.shadowOverlay) : undefined;
   const liftedTransformStyle = isVisuallyLifted
     ? {
         transform: [
@@ -537,9 +537,7 @@ const WorkbenchTaskRow = memo(function WorkbenchTaskRow({
             }}
             hitSlop={10}
             accessibilityRole="checkbox"
-            accessibilityLabel={
-              isDone ? `Mark ${task.title} incomplete` : `Complete ${task.title}`
-            }
+            accessibilityLabel={isDone ? `Mark ${task.title} incomplete` : `Complete ${task.title}`}
             accessibilityState={{ checked: isDone, disabled }}
             style={styles.circleCheckHitTarget}
           >
@@ -580,13 +578,7 @@ const WorkbenchTaskRow = memo(function WorkbenchTaskRow({
               >
                 {task.title}
               </Text>
-              <Text
-                style={[
-                  typography.monoSmall,
-                  styles.tabular,
-                  { color: colors.textMuted },
-                ]}
-              >
+              <Text style={[typography.monoSmall, styles.tabular, { color: colors.textMuted }]}>
                 {task.ref}
               </Text>
             </View>
@@ -594,16 +586,13 @@ const WorkbenchTaskRow = memo(function WorkbenchTaskRow({
             {waitingLabel ? (
               <View style={styles.waitingRow}>
                 <Clock size={11} color={colors.statusWarn} strokeWidth={2} />
-                <Text
-                  numberOfLines={1}
-                  style={[typography.micro, { color: colors.statusWarn }]}
-                >
+                <Text numberOfLines={1} style={[typography.micro, { color: colors.statusWarn }]}>
                   {waitingLabel}
                 </Text>
               </View>
             ) : null}
 
-            {(priorityMeta || dueLabel || task.has_recurrence || subtaskProgress) ? (
+            {priorityMeta || dueLabel || task.has_recurrence || subtaskProgress ? (
               <View style={styles.metaRow}>
                 {priorityMeta ? (
                   <View
@@ -661,11 +650,7 @@ const WorkbenchTaskRow = memo(function WorkbenchTaskRow({
                   <View style={styles.inlineMeta}>
                     <CheckSquare size={11} color={colors.textMuted} strokeWidth={2} />
                     <Text
-                      style={[
-                        typography.monoSmall,
-                        styles.tabular,
-                        { color: colors.textMuted },
-                      ]}
+                      style={[typography.monoSmall, styles.tabular, { color: colors.textMuted }]}
                     >
                       {subtaskProgress.label}
                     </Text>
@@ -703,9 +688,7 @@ const WorkbenchTaskRow = memo(function WorkbenchTaskRow({
                 },
               ]}
             >
-              <Text style={[typography.micro, { color: colors.accentText }]}>
-                Show now
-              </Text>
+              <Text style={[typography.micro, { color: colors.accentText }]}>Show now</Text>
             </Pressable>
           ) : null}
         </View>
@@ -790,17 +773,11 @@ function WorkbenchDrawerInner({
   const mobileRuntime = useOptionalMobileRuntime();
 
   const apiClient =
-    explicitApiClient !== undefined
-      ? explicitApiClient
-      : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
   const cacheStore =
-    explicitCacheStore !== undefined
-      ? explicitCacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined
-      ? explicitQueueEngine
-      : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
   const stagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
@@ -873,9 +850,7 @@ function WorkbenchDrawerInner({
   const timezone = useMemo(
     () =>
       resolveTimeZone(
-        explicitTimezone ??
-          preferencesQuery.data?.calendar_timezone ??
-          getDeviceTimeZone(),
+        explicitTimezone ?? preferencesQuery.data?.calendar_timezone ?? getDeviceTimeZone(),
       ),
     [explicitTimezone, preferencesQuery.data?.calendar_timezone],
   );
@@ -897,9 +872,7 @@ function WorkbenchDrawerInner({
     }
     prevTodayRef.current = today;
     setSelectedCalDate((prev) => (prev === prevToday ? today : prev));
-    setBrowsingMonthDate((prev) =>
-      prev.slice(0, 7) === prevToday.slice(0, 7) ? today : prev,
-    );
+    setBrowsingMonthDate((prev) => (prev.slice(0, 7) === prevToday.slice(0, 7) ? today : prev));
   }, [today]);
 
   const monthGrid = useMemo(
@@ -947,9 +920,7 @@ function WorkbenchDrawerInner({
   const [rowResetVersions, setRowResetVersions] = useState<Readonly<Record<string, number>>>(
     () => ({}),
   );
-  const [pendingTaskIds, setPendingTaskIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+  const [pendingTaskIds, setPendingTaskIds] = useState<ReadonlySet<string>>(() => new Set());
   const [liftedTaskId, setLiftedTaskId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{
     readonly stageId: string;
@@ -1014,11 +985,7 @@ function WorkbenchDrawerInner({
   }, [allStages]);
 
   const queryView: 'all' | 'today' | 'upcoming' =
-    filter.scope === 'today'
-      ? 'today'
-      : filter.scope === 'upcoming'
-        ? 'upcoming'
-        : 'all';
+    filter.scope === 'today' ? 'today' : filter.scope === 'upcoming' ? 'upcoming' : 'all';
 
   const tasksQuery = useTasksViewQuery(apiClient, {
     view: queryView,
@@ -1112,14 +1079,7 @@ function WorkbenchDrawerInner({
         data: collapsed ? [] : list,
       };
     });
-  }, [
-    collapsedSectionKeys,
-    dateTimePrefs,
-    filter.scope,
-    selectedStages,
-    today,
-    visibleTasks,
-  ]);
+  }, [collapsedSectionKeys, dateTimePrefs, filter.scope, selectedStages, today, visibleTasks]);
 
   const openTaskCount = useMemo(
     () => visibleTasks.filter((t) => !isTaskEffectivelyDone(t, today)).length,
@@ -1277,12 +1237,9 @@ function WorkbenchDrawerInner({
   }, [persistFilterPatch]);
 
   // Mini Calendar actions
-  const stepMonth = useCallback(
-    (delta: number) => {
-      setBrowsingMonthDate((prev) => addCivilMonths(`${prev.slice(0, 7)}-01`, delta));
-    },
-    [],
-  );
+  const stepMonth = useCallback((delta: number) => {
+    setBrowsingMonthDate((prev) => addCivilMonths(`${prev.slice(0, 7)}-01`, delta));
+  }, []);
 
   const handleMiniCalToday = useCallback(() => {
     setBrowsingMonthDate(today);
@@ -1614,11 +1571,7 @@ function WorkbenchDrawerInner({
     showTasksPanel && !isOffline && addingStageId !== null,
   );
   const inlineQuickAddExtensions = useMemo(
-    () =>
-      buildWorkbenchQuickAddExtensions(
-        quickAddContactsQuery.data ?? [],
-        tasksQuery.data ?? [],
-      ),
+    () => buildWorkbenchQuickAddExtensions(quickAddContactsQuery.data ?? [], tasksQuery.data ?? []),
     [quickAddContactsQuery.data, tasksQuery.data],
   );
   const parsedInlineAdd = useMemo(
@@ -1642,13 +1595,10 @@ function WorkbenchDrawerInner({
     setInlineAddError(null);
   }, []);
 
-  const handleRemoveInlineChip = useCallback(
-    (chip: QuickAddParsedChip) => {
-      setInlineAddText((prev) => removeQuickAddChip(prev, chip));
-      setInlineAddError(null);
-    },
-    [],
-  );
+  const handleRemoveInlineChip = useCallback((chip: QuickAddParsedChip) => {
+    setInlineAddText((prev) => removeQuickAddChip(prev, chip));
+    setInlineAddError(null);
+  }, []);
 
   const handleSubmitInlineAdd = useCallback(
     async (stageId: string, defaultDueDate?: string) => {
@@ -1693,8 +1643,7 @@ function WorkbenchDrawerInner({
           setAddingStageId(null);
           const createdTags = res.data?.tags ?? payload.tags;
           const hiddenByTagFilter =
-            filter.tags.length > 0 &&
-            !taskMatchesAnyWorkbenchTagFilter(createdTags, filter.tags);
+            filter.tags.length > 0 && !taskMatchesAnyWorkbenchTagFilter(createdTags, filter.tags);
           if (res.status === 'queued') {
             showToast({
               message: hiddenByTagFilter
@@ -1821,13 +1770,9 @@ function WorkbenchDrawerInner({
         return;
       }
       const beforeId =
-        resolved.edge === 'before' && resolved.targetTask
-          ? resolved.targetTask.id
-          : undefined;
+        resolved.edge === 'before' && resolved.targetTask ? resolved.targetTask.id : undefined;
       const afterId =
-        resolved.edge === 'after' && resolved.targetTask
-          ? resolved.targetTask.id
-          : undefined;
+        resolved.edge === 'after' && resolved.targetTask ? resolved.targetTask.id : undefined;
 
       await runWithTaskPending(task.id, async () => {
         const res = await executeTaskMove({
@@ -1875,7 +1820,14 @@ function WorkbenchDrawerInner({
             taskDueTime: snoozeTarget.due_time,
           })
         : [],
-    [dateTimePrefs.dateFormat, dateTimePrefs.timeFormat, explicitNow, snoozeTarget, timezone, today],
+    [
+      dateTimePrefs.dateFormat,
+      dateTimePrefs.timeFormat,
+      explicitNow,
+      snoozeTarget,
+      timezone,
+      today,
+    ],
   );
 
   // Pinned docked (`>=1024pt`): flush full-height Flat Architectural (0 margin, 0 radius, 1px left divider).
@@ -2047,9 +1999,9 @@ function WorkbenchDrawerInner({
     ({ section }: { readonly section: WorkbenchSection }) => {
       const isStageDropHighlight = Boolean(
         liftedTaskId &&
-          section.stage &&
-          dropTarget?.stageId === section.stage.id &&
-          dropTarget.taskId === null,
+        section.stage &&
+        dropTarget?.stageId === section.stage.id &&
+        dropTarget.taskId === null,
       );
       return (
         <Pressable
@@ -2066,12 +2018,8 @@ function WorkbenchDrawerInner({
           style={[
             styles.sectionHeader,
             {
-              backgroundColor: isStageDropHighlight
-                ? colors.selectionBg
-                : colors.bgSidebar,
-              borderBottomColor: isStageDropHighlight
-                ? colors.accent
-                : colors.borderHairline,
+              backgroundColor: isStageDropHighlight ? colors.selectionBg : colors.bgSidebar,
+              borderBottomColor: isStageDropHighlight ? colors.accent : colors.borderHairline,
               borderBottomWidth: isStageDropHighlight ? 2 : 1,
               paddingHorizontal: spacing.md,
             },
@@ -2109,13 +2057,7 @@ function WorkbenchDrawerInner({
               },
             ]}
           >
-            <Text
-              style={[
-                typography.micro,
-                styles.tabular,
-                { color: colors.badgeText },
-              ]}
-            >
+            <Text style={[typography.micro, styles.tabular, { color: colors.badgeText }]}>
               {section.totalCount}
             </Text>
           </View>
@@ -2159,9 +2101,7 @@ function WorkbenchDrawerInner({
             ]}
           >
             <Plus size={13} color={colors.textMuted} strokeWidth={2} />
-            <Text style={[typography.caption, { color: colors.textMuted }]}>
-              Add task
-            </Text>
+            <Text style={[typography.caption, { color: colors.textMuted }]}>Add task</Text>
           </Pressable>
         );
       }
@@ -2208,10 +2148,7 @@ function WorkbenchDrawerInner({
           />
 
           {parsedInlineAdd.chips.length > 0 ? (
-            <View
-              testID={`workbench-inline-add-chips-${stage.id}`}
-              style={styles.inlineChipsRow}
-            >
+            <View testID={`workbench-inline-add-chips-${stage.id}`} style={styles.inlineChipsRow}>
               {parsedInlineAdd.chips.map((chip) => (
                 <Pressable
                   key={`${chip.kind}-${chip.start}-${chip.raw}`}
@@ -2228,9 +2165,7 @@ function WorkbenchDrawerInner({
                     },
                   ]}
                 >
-                  <Text style={[typography.micro, { color: colors.accentText }]}>
-                    {chip.label}
-                  </Text>
+                  <Text style={[typography.micro, { color: colors.accentText }]}>{chip.label}</Text>
                   <X size={10} color={colors.accentText} strokeWidth={2.2} />
                 </Pressable>
               ))}
@@ -2255,9 +2190,7 @@ function WorkbenchDrawerInner({
               accessibilityLabel="Cancel adding task"
               style={styles.inlineActionBtn}
             >
-              <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                Cancel
-              </Text>
+              <Text style={[typography.caption, { color: colors.textSecondary }]}>Cancel</Text>
             </Pressable>
             <Pressable
               testID={`workbench-inline-add-submit-${stage.id}`}
@@ -2341,9 +2274,7 @@ function WorkbenchDrawerInner({
         dropIndicator={dropTarget?.taskId === item.id ? dropTarget.edge : null}
         openSwipeSide={openSwipeRow?.taskId === item.id ? openSwipeRow.side : null}
         completeRemovesRow={
-          filter.scope === 'columns' &&
-          !item.has_recurrence &&
-          !isTaskEffectivelyDone(item, today)
+          filter.scope === 'columns' && !item.has_recurrence && !isTaskEffectivelyDone(item, today)
         }
         resetKey={`${item.id}:${rowResetVersions[item.id] ?? 0}`}
         showNowAction={filter.scope === 'upcoming'}
@@ -2420,7 +2351,11 @@ function WorkbenchDrawerInner({
                     onTogglePin();
                   }}
                   accessibilityRole="button"
-                  accessibilityLabel={pinned ? 'Unpin Workbench (float over page)' : 'Pin Workbench (dock beside page)'}
+                  accessibilityLabel={
+                    pinned
+                      ? 'Unpin Workbench (float over page)'
+                      : 'Pin Workbench (dock beside page)'
+                  }
                   accessibilityState={{ selected: pinned }}
                   style={({ pressed }) => [
                     styles.iconButton,
@@ -2452,547 +2387,512 @@ function WorkbenchDrawerInner({
             </View>
           </GestureDetector>
 
-        {/* Mini Calendar (ISO week numbers, today highlight, Today jump, prev/next, tap day -> Calendar, NO event dots) */}
-        <View
-          testID="workbench-micro-calendar"
-          style={[styles.calendarWrap, calendarSurfaceStyle]}
-        >
-          <View style={styles.calendarHeader}>
-            <Text
-              testID="workbench-cal-month-label"
-              style={[typography.bodySemibold, { color: colors.textPrimary }]}
-            >
-              {monthGrid.monthLabel}
-            </Text>
-            <View style={styles.calendarNav}>
-              <Pressable
-                testID="workbench-cal-prev"
-                onPress={() => stepMonth(-1)}
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel="Previous month"
-                style={styles.calNavBtn}
-              >
-                <ChevronLeft size={15} color={colors.textSecondary} />
-              </Pressable>
-              <Pressable
-                testID="workbench-cal-today"
-                onPress={handleMiniCalToday}
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel="Today"
-                style={styles.calTodayBtn}
-              >
-                <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                  Today
-                </Text>
-              </Pressable>
-              <Pressable
-                testID="workbench-cal-next"
-                onPress={() => stepMonth(1)}
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel="Next month"
-                style={styles.calNavBtn}
-              >
-                <ChevronRight size={15} color={colors.textSecondary} />
-              </Pressable>
-            </View>
-          </View>
-
-          {/* Weekday header row */}
-          <View style={styles.calRow}>
-            <View
-              style={[
-                styles.weekCol,
-                { borderRightColor: colors.borderHairline },
-              ]}
-            >
-              <Text style={[typography.micro, { color: colors.textMuted }]}>W</Text>
-            </View>
-            {monthGrid.weekdayHeaders.map((letter, idx) => (
-              <View key={`${letter}-${idx}`} style={styles.dayCell}>
-                <Text style={[typography.micro, { color: colors.textMuted }]}>
-                  {letter}
-                </Text>
-              </View>
-            ))}
-          </View>
-
-          {/* Week rows */}
-          {monthGrid.weeks.map((week) => (
-            <View key={`${monthGrid.monthPrefix}-w${week.weekNumber}-${week.days[0]?.date}`} style={styles.calRow}>
-              <View
-                testID={`workbench-cal-week-${week.weekNumber}`}
-                style={[
-                  styles.weekCol,
-                  { borderRightColor: colors.borderHairline },
-                ]}
-              >
-                <Text
-                  style={[
-                    typography.micro,
-                    styles.tabular,
-                    { color: colors.textMuted },
-                  ]}
-                >
-                  {week.weekNumber}
-                </Text>
-              </View>
-              {week.days.map((cell) => {
-                const isSelected = selectedCalDate === cell.date;
-                return (
-                  <Pressable
-                    key={cell.date}
-                    testID={`workbench-cal-day-${cell.date}`}
-                    onPress={() => handlePressMiniCalDay(cell.date)}
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      cell.isToday ? `${cell.date}, Today` : cell.date
-                    }
-                    accessibilityState={{ selected: isSelected }}
-                    style={styles.dayCell}
-                  >
-                    <View
-                      style={[
-                        styles.dayPill,
-                        { borderRadius: dayPillRadius },
-                        cell.isToday && { backgroundColor: colors.accent },
-                        !cell.isToday &&
-                          isSelected && {
-                            backgroundColor: colors.selectionBg,
-                            borderWidth: 1,
-                            borderColor: colors.selectionBorder,
-                          },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          typography.micro,
-                          styles.tabular,
-                          {
-                            color: cell.isToday
-                              ? colors.accentFg
-                              : cell.inCurrentMonth
-                                ? colors.textPrimary
-                                : colors.textMuted,
-                            fontWeight: cell.isToday ? '700' : '400',
-                          },
-                        ]}
-                      >
-                        {cell.day}
-                      </Text>
-                    </View>
-                  </Pressable>
-                );
-              })}
-            </View>
-          ))}
-        </View>
-
-        {/* Tasks | Scratchpad tabs (inside the Tasks App the Scratchpad shows directly) */}
-        {showTabs ? (
+          {/* Mini Calendar (ISO week numbers, today highlight, Today jump, prev/next, tap day -> Calendar, NO event dots) */}
           <View
-            testID="workbench-tabs"
-            accessibilityRole="tablist"
-            style={[
-              styles.tabsRow,
-              { borderBottomColor: colors.borderHairline, paddingHorizontal: spacing.md },
-            ]}
+            testID="workbench-micro-calendar"
+            style={[styles.calendarWrap, calendarSurfaceStyle]}
           >
-            {WORKBENCH_TABS.map((option) => {
-              const selected = activeTab === option.id;
-              return (
+            <View style={styles.calendarHeader}>
+              <Text
+                testID="workbench-cal-month-label"
+                style={[typography.bodySemibold, { color: colors.textPrimary }]}
+              >
+                {monthGrid.monthLabel}
+              </Text>
+              <View style={styles.calendarNav}>
                 <Pressable
-                  key={option.id}
-                  testID={`workbench-tab-${option.id}`}
-                  onPress={() => handleSelectTab(option.id)}
-                  accessibilityRole="tab"
-                  accessibilityLabel={option.label}
-                  accessibilityState={{ selected }}
-                  style={[
-                    styles.tabButton,
-                    { borderBottomColor: selected ? colors.accent : 'transparent' },
-                  ]}
+                  testID="workbench-cal-prev"
+                  onPress={() => stepMonth(-1)}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel="Previous month"
+                  style={styles.calNavBtn}
                 >
-                  <Text
-                    style={[
-                      selected ? typography.bodySemibold : typography.bodyMedium,
-                      { color: selected ? colors.textPrimary : colors.textSecondary },
-                    ]}
-                  >
-                    {option.label}
-                  </Text>
+                  <ChevronLeft size={15} color={colors.textSecondary} />
                 </Pressable>
-              );
-            })}
-          </View>
-        ) : null}
-
-        {/* Live grouped Tasks panel (kept mounted while the Scratchpad tab shows) */}
-        {showTasksPanel ? (
-          <View
-            testID="workbench-tasks-pane"
-            style={[styles.tasksPane, activeTab !== 'tasks' && styles.hiddenPane]}
-          >
-            {/* Tasks panel header + Filter trigger */}
-            <View
-              style={[
-                styles.tasksHeaderBar,
-                {
-                  borderBottomColor: colors.borderHairline,
-                  paddingHorizontal: spacing.md,
-                },
-              ]}
-            >
-              <View style={styles.tasksHeaderLeft}>
-                <Text style={[typography.bodySemibold, { color: colors.textPrimary }]}>
-                  Tasks
-                </Text>
-                <Text
-                  testID="workbench-tasks-open-count"
-                  style={[
-                    typography.micro,
-                    styles.tabular,
-                    { color: colors.textMuted },
-                  ]}
+                <Pressable
+                  testID="workbench-cal-today"
+                  onPress={handleMiniCalToday}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel="Today"
+                  style={styles.calTodayBtn}
                 >
-                  {`${openTaskCount} open`}
-                </Text>
+                  <Text style={[typography.caption, { color: colors.textSecondary }]}>Today</Text>
+                </Pressable>
+                <Pressable
+                  testID="workbench-cal-next"
+                  onPress={() => stepMonth(1)}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel="Next month"
+                  style={styles.calNavBtn}
+                >
+                  <ChevronRight size={15} color={colors.textSecondary} />
+                </Pressable>
               </View>
-
-              <Pressable
-                testID="workbench-tasks-filter-trigger"
-                onPress={() => setFilterPanelOpen((prev) => !prev)}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  hasActiveFilter ? 'Filter tasks (filters active)' : 'Filter tasks'
-                }
-                accessibilityState={{ expanded: filterPanelOpen }}
-                style={({ pressed }) => [
-                  styles.filterTriggerBtn,
-                  {
-                    borderRadius: radii.xs,
-                    backgroundColor: filterPanelOpen
-                      ? colors.selectionBg
-                      : pressed
-                        ? colors.bgHover
-                        : 'transparent',
-                  },
-                ]}
-              >
-                <SlidersHorizontal
-                  size={14}
-                  color={hasActiveFilter ? colors.accentText : colors.textSecondary}
-                  strokeWidth={1.9}
-                />
-                {hasActiveFilter ? (
-                  <View
-                    testID="workbench-tasks-filter-dot"
-                    style={[styles.filterDot, { backgroundColor: colors.accent }]}
-                  />
-                ) : null}
-              </Pressable>
             </View>
 
-            {/* Synced Scope / Stages / #Tag Filter Panel */}
-            {filterPanelOpen ? (
-              <View
-                testID="workbench-tasks-filter-panel"
-                style={[
-                  styles.filterPanel,
-                  {
-                    backgroundColor: colors.bgSubtle,
-                    borderBottomColor: colors.borderHairline,
-                    paddingHorizontal: spacing.md,
-                    paddingVertical: spacing.sm,
-                  },
-                ]}
-              >
-                <View style={styles.filterPanelHead}>
-                  <Text style={[typography.caption, { color: colors.textSecondary, fontWeight: '600' }]}>
-                    View & filter
-                  </Text>
-                  <Pressable
-                    testID="workbench-tasks-filter-reset"
-                    disabled={!hasActiveFilter}
-                    onPress={handleResetFilters}
-                    accessibilityRole="button"
-                    accessibilityLabel="Reset filters"
-                    accessibilityState={{ disabled: !hasActiveFilter }}
-                  >
-                    <Text
-                      style={[
-                        typography.micro,
-                        {
-                          color: hasActiveFilter ? colors.accentText : colors.textMuted,
-                          fontWeight: '600',
-                        },
-                      ]}
-                    >
-                      Reset
-                    </Text>
-                  </Pressable>
+            {/* Weekday header row */}
+            <View style={styles.calRow}>
+              <View style={[styles.weekCol, { borderRightColor: colors.borderHairline }]}>
+                <Text style={[typography.micro, { color: colors.textMuted }]}>W</Text>
+              </View>
+              {monthGrid.weekdayHeaders.map((letter, idx) => (
+                <View key={`${letter}-${idx}`} style={styles.dayCell}>
+                  <Text style={[typography.micro, { color: colors.textMuted }]}>{letter}</Text>
                 </View>
+              ))}
+            </View>
 
-                {/* Scope selector: All (columns) / Today / Upcoming */}
+            {/* Week rows */}
+            {monthGrid.weeks.map((week) => (
+              <View
+                key={`${monthGrid.monthPrefix}-w${week.weekNumber}-${week.days[0]?.date}`}
+                style={styles.calRow}
+              >
                 <View
-                  accessibilityRole="radiogroup"
-                  accessibilityLabel="Task scope"
-                  style={styles.scopeRow}
+                  testID={`workbench-cal-week-${week.weekNumber}`}
+                  style={[styles.weekCol, { borderRightColor: colors.borderHairline }]}
                 >
-                  {SCOPE_OPTIONS.map((opt) => {
-                    const active = filter.scope === opt.value;
-                    return (
-                      <Pressable
-                        key={opt.value}
-                        testID={`workbench-filter-scope-${opt.value}`}
-                        onPress={() => handleChangeScope(opt.value)}
-                        accessibilityRole="radio"
-                        accessibilityLabel={opt.label}
-                        accessibilityState={{ checked: active }}
+                  <Text style={[typography.micro, styles.tabular, { color: colors.textMuted }]}>
+                    {week.weekNumber}
+                  </Text>
+                </View>
+                {week.days.map((cell) => {
+                  const isSelected = selectedCalDate === cell.date;
+                  return (
+                    <Pressable
+                      key={cell.date}
+                      testID={`workbench-cal-day-${cell.date}`}
+                      onPress={() => handlePressMiniCalDay(cell.date)}
+                      accessibilityRole="button"
+                      accessibilityLabel={cell.isToday ? `${cell.date}, Today` : cell.date}
+                      accessibilityState={{ selected: isSelected }}
+                      style={styles.dayCell}
+                    >
+                      <View
                         style={[
-                          styles.scopePill,
-                          {
-                            borderRadius: radii.xs,
-                            borderColor: active
-                              ? colors.selectionBorder
-                              : colors.borderHairline,
-                            backgroundColor: active
-                              ? colors.selectionBg
-                              : colors.bgCanvas,
-                          },
+                          styles.dayPill,
+                          { borderRadius: dayPillRadius },
+                          cell.isToday && { backgroundColor: colors.accent },
+                          !cell.isToday &&
+                            isSelected && {
+                              backgroundColor: colors.selectionBg,
+                              borderWidth: 1,
+                              borderColor: colors.selectionBorder,
+                            },
                         ]}
                       >
                         <Text
                           style={[
                             typography.micro,
+                            styles.tabular,
                             {
-                              color: active ? colors.accentText : colors.textSecondary,
-                              fontWeight: active ? '600' : '500',
+                              color: cell.isToday
+                                ? colors.accentFg
+                                : cell.inCurrentMonth
+                                  ? colors.textPrimary
+                                  : colors.textMuted,
+                              fontWeight: cell.isToday ? '700' : '400',
                             },
                           ]}
                         >
-                          {opt.label}
+                          {cell.day}
                         </Text>
-                      </Pressable>
-                    );
-                  })}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ))}
+          </View>
+
+          {/* Tasks | Scratchpad tabs (inside the Tasks App the Scratchpad shows directly) */}
+          {showTabs ? (
+            <View
+              testID="workbench-tabs"
+              accessibilityRole="tablist"
+              style={[
+                styles.tabsRow,
+                { borderBottomColor: colors.borderHairline, paddingHorizontal: spacing.md },
+              ]}
+            >
+              {WORKBENCH_TABS.map((option) => {
+                const selected = activeTab === option.id;
+                return (
+                  <Pressable
+                    key={option.id}
+                    testID={`workbench-tab-${option.id}`}
+                    onPress={() => handleSelectTab(option.id)}
+                    accessibilityRole="tab"
+                    accessibilityLabel={option.label}
+                    accessibilityState={{ selected }}
+                    style={[
+                      styles.tabButton,
+                      { borderBottomColor: selected ? colors.accent : 'transparent' },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        selected ? typography.bodySemibold : typography.bodyMedium,
+                        { color: selected ? colors.textPrimary : colors.textSecondary },
+                      ]}
+                    >
+                      {option.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+
+          {/* Live grouped Tasks panel (kept mounted while the Scratchpad tab shows) */}
+          {showTasksPanel ? (
+            <View
+              testID="workbench-tasks-pane"
+              style={[styles.tasksPane, activeTab !== 'tasks' && styles.hiddenPane]}
+            >
+              {/* Tasks panel header + Filter trigger */}
+              <View
+                style={[
+                  styles.tasksHeaderBar,
+                  {
+                    borderBottomColor: colors.borderHairline,
+                    paddingHorizontal: spacing.md,
+                  },
+                ]}
+              >
+                <View style={styles.tasksHeaderLeft}>
+                  <Text style={[typography.bodySemibold, { color: colors.textPrimary }]}>
+                    Tasks
+                  </Text>
+                  <Text
+                    testID="workbench-tasks-open-count"
+                    style={[typography.micro, styles.tabular, { color: colors.textMuted }]}
+                  >
+                    {`${openTaskCount} open`}
+                  </Text>
                 </View>
 
-                {/* Multi-select Stage filter (only when Scope === 'columns') */}
-                {filter.scope === 'columns' && activeStages.length > 0 ? (
-                  <View testID="workbench-filter-stages" style={styles.filterGroup}>
-                    <Text style={[typography.micro, { color: colors.textMuted }]}>
-                      Stages
-                    </Text>
-                    <View style={styles.filterChipsWrap}>
-                      {activeStages.map((stage) => {
-                        const checked = selectedStageIds.includes(stage.id);
-                        const isLastSelected = checked && selectedStageIds.length <= 1;
-                        return (
-                          <Pressable
-                            key={stage.id}
-                            testID={`workbench-filter-stage-${stage.id}`}
-                            disabled={isLastSelected}
-                            onPress={() => handleToggleStageFilter(stage.id)}
-                            accessibilityRole="checkbox"
-                            accessibilityLabel={stage.name}
-                            accessibilityState={{ checked, disabled: isLastSelected }}
-                            style={[
-                              styles.filterChip,
-                              {
-                                borderRadius: radii.xs,
-                                borderColor: checked
-                                  ? colors.selectionBorder
-                                  : colors.borderHairline,
-                                backgroundColor: checked
-                                  ? colors.selectionBg
-                                  : colors.bgCanvas,
-                                opacity: isLastSelected ? 0.65 : 1,
-                              },
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                typography.micro,
-                                {
-                                  color: checked
-                                    ? colors.accentText
-                                    : colors.textSecondary,
-                                },
-                              ]}
-                            >
-                              {stage.name}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  </View>
-                ) : null}
+                <Pressable
+                  testID="workbench-tasks-filter-trigger"
+                  onPress={() => setFilterPanelOpen((prev) => !prev)}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    hasActiveFilter ? 'Filter tasks (filters active)' : 'Filter tasks'
+                  }
+                  accessibilityState={{ expanded: filterPanelOpen }}
+                  style={({ pressed }) => [
+                    styles.filterTriggerBtn,
+                    {
+                      borderRadius: radii.xs,
+                      backgroundColor: filterPanelOpen
+                        ? colors.selectionBg
+                        : pressed
+                          ? colors.bgHover
+                          : 'transparent',
+                    },
+                  ]}
+                >
+                  <SlidersHorizontal
+                    size={14}
+                    color={hasActiveFilter ? colors.accentText : colors.textSecondary}
+                    strokeWidth={1.9}
+                  />
+                  {hasActiveFilter ? (
+                    <View
+                      testID="workbench-tasks-filter-dot"
+                      style={[styles.filterDot, { backgroundColor: colors.accent }]}
+                    />
+                  ) : null}
+                </Pressable>
+              </View>
 
-                {/* Multi-select #tag filter + shared TagPicker trigger */}
-                <View testID="workbench-filter-tags" style={styles.filterGroup}>
-                  <View style={styles.filterTagsHeader}>
-                    <Text style={[typography.micro, { color: colors.textMuted }]}>
-                      {filter.tags.length > 1 ? 'Tags · matches any' : 'Tags'}
+              {/* Synced Scope / Stages / #Tag Filter Panel */}
+              {filterPanelOpen ? (
+                <View
+                  testID="workbench-tasks-filter-panel"
+                  style={[
+                    styles.filterPanel,
+                    {
+                      backgroundColor: colors.bgSubtle,
+                      borderBottomColor: colors.borderHairline,
+                      paddingHorizontal: spacing.md,
+                      paddingVertical: spacing.sm,
+                    },
+                  ]}
+                >
+                  <View style={styles.filterPanelHead}>
+                    <Text
+                      style={[
+                        typography.caption,
+                        { color: colors.textSecondary, fontWeight: '600' },
+                      ]}
+                    >
+                      View & filter
                     </Text>
                     <Pressable
-                      testID="workbench-filter-tags-picker-trigger"
-                      onPress={() => setTagPickerOpen(true)}
+                      testID="workbench-tasks-filter-reset"
+                      disabled={!hasActiveFilter}
+                      onPress={handleResetFilters}
                       accessibilityRole="button"
-                      accessibilityLabel="Pick tags"
-                      style={styles.tagPickerBtn}
+                      accessibilityLabel="Reset filters"
+                      accessibilityState={{ disabled: !hasActiveFilter }}
                     >
-                      <Hash size={11} color={colors.accentText} strokeWidth={2} />
-                      <Text style={[typography.micro, { color: colors.accentText }]}>
-                        Pick tags
+                      <Text
+                        style={[
+                          typography.micro,
+                          {
+                            color: hasActiveFilter ? colors.accentText : colors.textMuted,
+                            fontWeight: '600',
+                          },
+                        ]}
+                      >
+                        Reset
                       </Text>
                     </Pressable>
                   </View>
-                  {filterTagItems.length === 0 ? (
-                    <Text style={[typography.micro, { color: colors.textMuted }]}>
-                      No tags yet
-                    </Text>
-                  ) : (
-                    <View style={styles.filterChipsWrap}>
-                      {filterTagItems.map((tag) => {
-                        const selected = filter.tags.includes(tag.path);
-                        return (
-                          <Pressable
-                            key={tag.path}
-                            testID={`workbench-filter-tag-${tag.path}`}
-                            onPress={() => handleToggleTagFilter(tag.path)}
-                            accessibilityRole="button"
-                            accessibilityLabel={`Filter by #${tag.path}`}
-                            accessibilityState={{ selected }}
+
+                  {/* Scope selector: All (columns) / Today / Upcoming */}
+                  <View
+                    accessibilityRole="radiogroup"
+                    accessibilityLabel="Task scope"
+                    style={styles.scopeRow}
+                  >
+                    {SCOPE_OPTIONS.map((opt) => {
+                      const active = filter.scope === opt.value;
+                      return (
+                        <Pressable
+                          key={opt.value}
+                          testID={`workbench-filter-scope-${opt.value}`}
+                          onPress={() => handleChangeScope(opt.value)}
+                          accessibilityRole="radio"
+                          accessibilityLabel={opt.label}
+                          accessibilityState={{ checked: active }}
+                          style={[
+                            styles.scopePill,
+                            {
+                              borderRadius: radii.xs,
+                              borderColor: active ? colors.selectionBorder : colors.borderHairline,
+                              backgroundColor: active ? colors.selectionBg : colors.bgCanvas,
+                            },
+                          ]}
+                        >
+                          <Text
                             style={[
-                              styles.filterChip,
+                              typography.micro,
                               {
-                                borderRadius: radii.xs,
-                                borderColor: selected
-                                  ? colors.selectionBorder
-                                  : colors.borderHairline,
-                                backgroundColor: selected
-                                  ? colors.selectionBg
-                                  : colors.bgCanvas,
+                                color: active ? colors.accentText : colors.textSecondary,
+                                fontWeight: active ? '600' : '500',
                               },
                             ]}
                           >
-                            <Text
+                            {opt.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+
+                  {/* Multi-select Stage filter (only when Scope === 'columns') */}
+                  {filter.scope === 'columns' && activeStages.length > 0 ? (
+                    <View testID="workbench-filter-stages" style={styles.filterGroup}>
+                      <Text style={[typography.micro, { color: colors.textMuted }]}>Stages</Text>
+                      <View style={styles.filterChipsWrap}>
+                        {activeStages.map((stage) => {
+                          const checked = selectedStageIds.includes(stage.id);
+                          const isLastSelected = checked && selectedStageIds.length <= 1;
+                          return (
+                            <Pressable
+                              key={stage.id}
+                              testID={`workbench-filter-stage-${stage.id}`}
+                              disabled={isLastSelected}
+                              onPress={() => handleToggleStageFilter(stage.id)}
+                              accessibilityRole="checkbox"
+                              accessibilityLabel={stage.name}
+                              accessibilityState={{ checked, disabled: isLastSelected }}
                               style={[
-                                typography.micro,
+                                styles.filterChip,
                                 {
-                                  color: selected
-                                    ? colors.accentText
-                                    : colors.textSecondary,
+                                  borderRadius: radii.xs,
+                                  borderColor: checked
+                                    ? colors.selectionBorder
+                                    : colors.borderHairline,
+                                  backgroundColor: checked ? colors.selectionBg : colors.bgCanvas,
+                                  opacity: isLastSelected ? 0.65 : 1,
                                 },
                               ]}
                             >
-                              {`#${tag.path}`}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
+                              <Text
+                                style={[
+                                  typography.micro,
+                                  {
+                                    color: checked ? colors.accentText : colors.textSecondary,
+                                  },
+                                ]}
+                              >
+                                {stage.name}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
                     </View>
-                  )}
-                </View>
-              </View>
-            ) : null}
+                  ) : null}
 
-            {/* Virtualized grouped Tasks SectionList (zero eager ScrollView row maps!) */}
-            {tasksQuery.isLoading && !tasksQuery.data ? (
-              <View testID="workbench-tasks-loading" style={styles.stateCenter}>
-                <ActivityIndicator size="small" color={colors.accent} />
-              </View>
-            ) : (
-              <SectionList<TaskResource, WorkbenchSection>
-                testID="workbench-tasks-section-list"
-                sections={sections}
-                scrollEnabled={liftedTaskId === null}
-                extraData={{
-                  addingStageId,
-                  inlineAddText,
-                  inlineAddError,
-                  inlineAddSubmitting,
-                  liftedTaskId,
-                  dropTarget,
-                  openSwipeRow,
-                  rowResetVersions,
-                }}
-                keyExtractor={(item) => item.id}
-                renderItem={renderTaskItem}
-                renderSectionHeader={renderSectionHeader}
-                renderSectionFooter={renderSectionFooter}
-                stickySectionHeadersEnabled={false}
-                keyboardShouldPersistTaps="handled"
-                removeClippedSubviews={false}
-                onScrollBeginDrag={() => setOpenSwipeRow(null)}
-                contentContainerStyle={[
-                  styles.sectionListContent,
-                  { paddingBottom: spacing.xl },
-                ]}
-                ListEmptyComponent={
-                  <View testID="workbench-tasks-empty" style={styles.stateCenter}>
-                    <Text style={[typography.caption, { color: colors.textMuted }]}>
-                      {filter.scope === 'today'
-                        ? 'Nothing due today.'
-                        : filter.scope === 'upcoming'
-                          ? 'No upcoming tasks.'
-                          : 'No tasks match your filters.'}
-                    </Text>
+                  {/* Multi-select #tag filter + shared TagPicker trigger */}
+                  <View testID="workbench-filter-tags" style={styles.filterGroup}>
+                    <View style={styles.filterTagsHeader}>
+                      <Text style={[typography.micro, { color: colors.textMuted }]}>
+                        {filter.tags.length > 1 ? 'Tags · matches any' : 'Tags'}
+                      </Text>
+                      <Pressable
+                        testID="workbench-filter-tags-picker-trigger"
+                        onPress={() => setTagPickerOpen(true)}
+                        accessibilityRole="button"
+                        accessibilityLabel="Pick tags"
+                        style={styles.tagPickerBtn}
+                      >
+                        <Hash size={11} color={colors.accentText} strokeWidth={2} />
+                        <Text style={[typography.micro, { color: colors.accentText }]}>
+                          Pick tags
+                        </Text>
+                      </Pressable>
+                    </View>
+                    {filterTagItems.length === 0 ? (
+                      <Text style={[typography.micro, { color: colors.textMuted }]}>
+                        No tags yet
+                      </Text>
+                    ) : (
+                      <View style={styles.filterChipsWrap}>
+                        {filterTagItems.map((tag) => {
+                          const selected = filter.tags.includes(tag.path);
+                          return (
+                            <Pressable
+                              key={tag.path}
+                              testID={`workbench-filter-tag-${tag.path}`}
+                              onPress={() => handleToggleTagFilter(tag.path)}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Filter by #${tag.path}`}
+                              accessibilityState={{ selected }}
+                              style={[
+                                styles.filterChip,
+                                {
+                                  borderRadius: radii.xs,
+                                  borderColor: selected
+                                    ? colors.selectionBorder
+                                    : colors.borderHairline,
+                                  backgroundColor: selected ? colors.selectionBg : colors.bgCanvas,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  typography.micro,
+                                  {
+                                    color: selected ? colors.accentText : colors.textSecondary,
+                                  },
+                                ]}
+                              >
+                                {`#${tag.path}`}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    )}
                   </View>
-                }
-              />
-            )}
-          </View>
-        ) : null}
+                </View>
+              ) : null}
 
-        {/* Scratchpad: a second warm editor bound to the same live Scratchpad as Notes */}
-        <View
-          testID="workbench-scratchpad-pane"
-          style={[
-            styles.tasksPane,
-            { borderTopColor: colors.borderHairline },
-            !showTabs && styles.scratchpadPaneDivider,
-            activeTab !== 'scratchpad' && styles.hiddenPane,
-          ]}
-        >
-          <Suspense
-            fallback={
-              <ActivityIndicator
-                testID="workbench-scratchpad-loading"
-                style={{ padding: spacing.lg }}
-                color={colors.textMuted}
-              />
-            }
+              {/* Virtualized grouped Tasks SectionList (zero eager ScrollView row maps!) */}
+              {tasksQuery.isLoading && !tasksQuery.data ? (
+                <View testID="workbench-tasks-loading" style={styles.stateCenter}>
+                  <ActivityIndicator size="small" color={colors.accent} />
+                </View>
+              ) : (
+                <SectionList<TaskResource, WorkbenchSection>
+                  testID="workbench-tasks-section-list"
+                  sections={sections}
+                  scrollEnabled={liftedTaskId === null}
+                  extraData={{
+                    addingStageId,
+                    inlineAddText,
+                    inlineAddError,
+                    inlineAddSubmitting,
+                    liftedTaskId,
+                    dropTarget,
+                    openSwipeRow,
+                    rowResetVersions,
+                  }}
+                  keyExtractor={(item) => item.id}
+                  renderItem={renderTaskItem}
+                  renderSectionHeader={renderSectionHeader}
+                  renderSectionFooter={renderSectionFooter}
+                  stickySectionHeadersEnabled={false}
+                  keyboardShouldPersistTaps="handled"
+                  removeClippedSubviews={false}
+                  onScrollBeginDrag={() => setOpenSwipeRow(null)}
+                  contentContainerStyle={[styles.sectionListContent, { paddingBottom: spacing.xl }]}
+                  ListEmptyComponent={
+                    <View testID="workbench-tasks-empty" style={styles.stateCenter}>
+                      <Text style={[typography.caption, { color: colors.textMuted }]}>
+                        {filter.scope === 'today'
+                          ? 'Nothing due today.'
+                          : filter.scope === 'upcoming'
+                            ? 'No upcoming tasks.'
+                            : 'No tasks match your filters.'}
+                      </Text>
+                    </View>
+                  }
+                />
+              )}
+            </View>
+          ) : null}
+
+          {/* Scratchpad: a second warm editor bound to the same live Scratchpad as Notes */}
+          <View
+            testID="workbench-scratchpad-pane"
+            style={[
+              styles.tasksPane,
+              { borderTopColor: colors.borderHairline },
+              !showTabs && styles.scratchpadPaneDivider,
+              activeTab !== 'scratchpad' && styles.hiddenPane,
+            ]}
           >
-            <LazyScratchpadView
-              testID="workbench-scratchpad-view"
-              surface="workbench"
-              visible={activeTab === 'scratchpad'}
-              showTitle={false}
-              autoFocus={scratchpadAutoFocus}
-              focusRequest={scratchpadFocusTick}
-              apiClient={apiClient}
-              queueEngine={queueEngine}
-              notesStagingStore={notesStagingStore}
-              isOffline={isOffline}
-              onOpenNote={handleOpenScratchpadNote}
-              notify={(message, isError, action) => {
-                showToast({
-                  message,
-                  tone: isError ? 'error' : 'neutral',
-                  action: action
-                    ? { label: action.label, run: action.onPress }
-                    : undefined,
-                });
-              }}
-            />
-          </Suspense>
+            <Suspense
+              fallback={
+                <ActivityIndicator
+                  testID="workbench-scratchpad-loading"
+                  style={{ padding: spacing.lg }}
+                  color={colors.textMuted}
+                />
+              }
+            >
+              <LazyScratchpadView
+                testID="workbench-scratchpad-view"
+                surface="workbench"
+                visible={activeTab === 'scratchpad'}
+                showTitle={false}
+                autoFocus={scratchpadAutoFocus}
+                focusRequest={scratchpadFocusTick}
+                apiClient={apiClient}
+                queueEngine={queueEngine}
+                notesStagingStore={notesStagingStore}
+                isOffline={isOffline}
+                onOpenNote={handleOpenScratchpadNote}
+                notify={(message, isError, action) => {
+                  showToast({
+                    message,
+                    tone: isError ? 'error' : 'neutral',
+                    action: action ? { label: action.label, run: action.onPress } : undefined,
+                  });
+                }}
+              />
+            </Suspense>
+          </View>
         </View>
-      </View>
       </GestureDetector>
 
       {/* Shared #tag picker popover for Workbench tag filters */}
@@ -3029,12 +2929,7 @@ function WorkbenchDrawerInner({
         reduceMotion={reduceMotion}
         backdropAccessibilityLabel="Close Snooze"
       >
-        <View
-          style={[
-            styles.snoozeHeader,
-            { borderBottomColor: colors.borderHairline },
-          ]}
-        >
+        <View style={[styles.snoozeHeader, { borderBottomColor: colors.borderHairline }]}>
           <Clock size={15} color={colors.statusWarn} strokeWidth={2} />
           <Text
             numberOfLines={1}
@@ -3081,9 +2976,7 @@ function WorkbenchDrawerInner({
             <Text style={[typography.bodyMedium, { color: colors.textPrimary }]}>
               {preset.label}
             </Text>
-            <Text style={[typography.caption, { color: colors.textMuted }]}>
-              {preset.hint}
-            </Text>
+            <Text style={[typography.caption, { color: colors.textMuted }]}>{preset.hint}</Text>
           </Pressable>
         ))}
       </SwipeDismissSheet>

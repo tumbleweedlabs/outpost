@@ -9,11 +9,7 @@ import type {
 } from '../core/contracts';
 import { normalizeInstanceUrl, type HostHttpScheduler } from '../core/http';
 import type { CacheStore } from '../storage/cache-db';
-import {
-  persistSyncCursorMonotonic,
-  runDeltaCatchUp,
-  type DeltaCatchUpResult,
-} from './catch-up';
+import { persistSyncCursorMonotonic, runDeltaCatchUp, type DeltaCatchUpResult } from './catch-up';
 import {
   invalidateAllSyncQueries,
   invalidateQueriesForChanges,
@@ -212,8 +208,7 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
   );
 
   const ownsReachability = options.reachability === undefined;
-  const reachability =
-    options.reachability ?? createInstanceReachabilityTracker({ clock });
+  const reachability = options.reachability ?? createInstanceReachabilityTracker({ clock });
 
   let started = false;
   let permanentlyHalted = false;
@@ -527,7 +522,10 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
           }
           if (gapCatchUp.status === 'caught_up') {
             const caughtCursor = parseLatestSeq(gapCatchUp.cursor);
-            if (caughtCursor !== undefined && (currentCursor === null || caughtCursor > currentCursor)) {
+            if (
+              caughtCursor !== undefined &&
+              (currentCursor === null || caughtCursor > currentCursor)
+            ) {
               currentCursor = caughtCursor;
             }
             lastSyncAt = clock.nowIso();
@@ -662,7 +660,10 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
     switch (catchUpResult.status) {
       case 'caught_up': {
         const caughtCursor = parseLatestSeq(catchUpResult.cursor);
-        if (caughtCursor !== undefined && (currentCursor === null || caughtCursor > currentCursor)) {
+        if (
+          caughtCursor !== undefined &&
+          (currentCursor === null || caughtCursor > currentCursor)
+        ) {
           currentCursor = caughtCursor;
         }
         lastSyncAt = clock.nowIso();
@@ -722,9 +723,7 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
         return;
       }
       reachability.recordFailure(
-        reachability.getOsNetworkConnected() === false
-          ? 'network_offline'
-          : 'instance_unreachable',
+        reachability.getOsNetworkConnected() === false ? 'network_offline' : 'instance_unreachable',
       );
       scheduleReconnect(gen, 'No access token available for event stream');
       return;
@@ -796,11 +795,11 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
       outcome.kind === 'disconnected' && outcome.reason === 'heartbeat_timeout';
     const healthyElapsed =
       connectedAt !== null
-        ? (wasHeartbeatTimeout
-            ? lastActivityAt !== null
-              ? lastActivityAt - connectedAt
-              : 0
-            : clock.now() - connectedAt)
+        ? wasHeartbeatTimeout
+          ? lastActivityAt !== null
+            ? lastActivityAt - connectedAt
+            : 0
+          : clock.now() - connectedAt
         : 0;
     if (connectedAt !== null && healthyElapsed >= healthyDurationMs) {
       resetBackoff();

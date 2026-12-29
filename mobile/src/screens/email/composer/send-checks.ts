@@ -156,26 +156,213 @@ export function detectForgottenAttachment(text: string, satisfied: boolean): boo
 // ---------------------------------------------------------------------------
 
 const NON_NAME_STOPWORDS = new Set([
-  'a', 'about', 'after', 'again', 'all', 'also', 'am', 'an', 'and', 'another', 'any', 'anyone',
-  'anything', 'are', 'as', 'at', 'back', 'be', 'because', 'been', 'before', 'being', 'between',
-  'both', 'but', 'by', 'can', 'cc', 'context', 'copy', 'could', 'day', 'details', 'do', 'doc',
-  'docs', 'document', 'documents', 'does', 'done', 'down', 'draft', 'each', 'email', 'emails',
-  'etc', 'every', 'everyone', 'everything', 'extra', 'few', 'file', 'files', 'first', 'folks',
-  'for', 'from', 'get', 'group', 'had', 'has', 'have', 'he', 'her', 'here', 'hers', 'him', 'his',
-  'how', 'i', 'if', 'in', 'info', 'information', 'into', 'is', 'it', 'item', 'items', 'its',
-  'just', 'last', 'later', 'link', 'links', 'list', 'little', 'many', 'may', 'me', 'message',
-  'messages', 'might', 'more', 'most', 'much', 'my', 'new', 'next', 'no', 'nobody', 'none', 'nor',
-  'not', 'note', 'notes', 'now', 'of', 'off', 'on', 'one', 'only', 'onto', 'or', 'other', 'others',
-  'our', 'ours', 'out', 'over', 'people', 'please', 'quick', 're', 'same', 'second', 'see', 'she',
-  'should', 'since', 'so', 'some', 'someone', 'something', 'soon', 'still', 'such', 'team', 'text',
-  'than', 'thanks', 'that', 'the', 'their', 'theirs', 'them', 'then', 'there', 'these', 'they',
-  'thing', 'things', 'this', 'those', 'thread', 'three', 'through', 'to', 'today', 'tomorrow',
-  'tonight', 'too', 'two', 'under', 'up', 'update', 'updates', 'us', 'very', 'was', 'we', 'week',
-  'were', 'what', 'when', 'where', 'which', 'while', 'who', 'why', 'will', 'with', 'without',
-  'would', 'yesterday', 'yet', 'you', 'your', 'yours',
-  'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
-  'january', 'february', 'march', 'april', 'june', 'july', 'august', 'september', 'october',
-  'november', 'december',
+  'a',
+  'about',
+  'after',
+  'again',
+  'all',
+  'also',
+  'am',
+  'an',
+  'and',
+  'another',
+  'any',
+  'anyone',
+  'anything',
+  'are',
+  'as',
+  'at',
+  'back',
+  'be',
+  'because',
+  'been',
+  'before',
+  'being',
+  'between',
+  'both',
+  'but',
+  'by',
+  'can',
+  'cc',
+  'context',
+  'copy',
+  'could',
+  'day',
+  'details',
+  'do',
+  'doc',
+  'docs',
+  'document',
+  'documents',
+  'does',
+  'done',
+  'down',
+  'draft',
+  'each',
+  'email',
+  'emails',
+  'etc',
+  'every',
+  'everyone',
+  'everything',
+  'extra',
+  'few',
+  'file',
+  'files',
+  'first',
+  'folks',
+  'for',
+  'from',
+  'get',
+  'group',
+  'had',
+  'has',
+  'have',
+  'he',
+  'her',
+  'here',
+  'hers',
+  'him',
+  'his',
+  'how',
+  'i',
+  'if',
+  'in',
+  'info',
+  'information',
+  'into',
+  'is',
+  'it',
+  'item',
+  'items',
+  'its',
+  'just',
+  'last',
+  'later',
+  'link',
+  'links',
+  'list',
+  'little',
+  'many',
+  'may',
+  'me',
+  'message',
+  'messages',
+  'might',
+  'more',
+  'most',
+  'much',
+  'my',
+  'new',
+  'next',
+  'no',
+  'nobody',
+  'none',
+  'nor',
+  'not',
+  'note',
+  'notes',
+  'now',
+  'of',
+  'off',
+  'on',
+  'one',
+  'only',
+  'onto',
+  'or',
+  'other',
+  'others',
+  'our',
+  'ours',
+  'out',
+  'over',
+  'people',
+  'please',
+  'quick',
+  're',
+  'same',
+  'second',
+  'see',
+  'she',
+  'should',
+  'since',
+  'so',
+  'some',
+  'someone',
+  'something',
+  'soon',
+  'still',
+  'such',
+  'team',
+  'text',
+  'than',
+  'thanks',
+  'that',
+  'the',
+  'their',
+  'theirs',
+  'them',
+  'then',
+  'there',
+  'these',
+  'they',
+  'thing',
+  'things',
+  'this',
+  'those',
+  'thread',
+  'three',
+  'through',
+  'to',
+  'today',
+  'tomorrow',
+  'tonight',
+  'too',
+  'two',
+  'under',
+  'up',
+  'update',
+  'updates',
+  'us',
+  'very',
+  'was',
+  'we',
+  'week',
+  'were',
+  'what',
+  'when',
+  'where',
+  'which',
+  'while',
+  'who',
+  'why',
+  'will',
+  'with',
+  'without',
+  'would',
+  'yesterday',
+  'yet',
+  'you',
+  'your',
+  'yours',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+  'january',
+  'february',
+  'march',
+  'april',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
 ]);
 
 const CAPITALIZED_WORD_RE = /^@?(\p{Lu}[\p{L}'’-]{1,29})$/u;
@@ -223,7 +410,10 @@ const RECIPIENT_TAIL_RE =
   /^\s+(?:on\s+(?:this|the|cc|bcc|here)|in\s+(?:this|the\s+(?:thread|loop|chain|email|conversation))|to\s+(?:this|the|cc|bcc)|here\b)/iu;
 
 export function normalizeForRecipientMatch(value: string): string {
-  return value.normalize('NFKD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+  return value
+    .normalize('NFKD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase();
 }
 
 export function candidateDismissKey(candidateName: string): string {
@@ -280,13 +470,11 @@ function parseNameList(
   offset += first.consumed;
 
   while (offset < rest.length && names.length < 5) {
-    const sepMatch =
-      /^(?:[ \t]*,[ \t]*(?:(?:and|&)[ \t]+)?|[ \t]+(?:and|&)[ \t]+)/iu.exec(rest.slice(offset));
-    if (!sepMatch) break;
-    const next = parseSingleName(
-      rest.slice(offset + sepMatch[0].length),
-      allowLowercaseSubsequent,
+    const sepMatch = /^(?:[ \t]*,[ \t]*(?:(?:and|&)[ \t]+)?|[ \t]+(?:and|&)[ \t]+)/iu.exec(
+      rest.slice(offset),
     );
+    if (!sepMatch) break;
+    const next = parseSingleName(rest.slice(offset + sepMatch[0].length), allowLowercaseSubsequent);
     if (!next) break;
     names.push(next.name);
     offset += sepMatch[0].length + next.consumed;
@@ -298,7 +486,9 @@ function parseNameList(
 function formatCandidateDisplayName(raw: string): string {
   return raw
     .split(/\s+/u)
-    .map((part) => (part === part.toLowerCase() ? part.charAt(0).toUpperCase() + part.slice(1) : part))
+    .map((part) =>
+      part === part.toLowerCase() ? part.charAt(0).toUpperCase() + part.slice(1) : part,
+    )
     .join(' ');
 }
 
@@ -312,7 +502,10 @@ export function extractNamedRecipientCandidates(text: string): string[] {
     while ((match = trigger.pattern.exec(text)) !== null) {
       const startAfterTrigger = match.index + match[0].length;
       const clauseBefore =
-        text.slice(Math.max(0, match.index - 40), match.index).split(/[.!?;\n,]+/u).pop() ?? '';
+        text
+          .slice(Math.max(0, match.index - 40), match.index)
+          .split(/[.!?;\n,]+/u)
+          .pop() ?? '';
       if (hasPrecedingNegation(clauseBefore, 2)) continue;
 
       const rest = text.slice(startAfterTrigger);
@@ -342,8 +535,10 @@ export function extractNamedRecipientCandidates(text: string): string[] {
   let splitMatch: RegExpExecArray | null;
   while ((splitMatch = SPLIT_PHRASAL_TRIGGER_RE.exec(text)) !== null) {
     const clauseBefore =
-      text.slice(Math.max(0, splitMatch.index - 40), splitMatch.index).split(/[.!?;\n,]+/u).pop() ??
-      '';
+      text
+        .slice(Math.max(0, splitMatch.index - 40), splitMatch.index)
+        .split(/[.!?;\n,]+/u)
+        .pop() ?? '';
     if (hasPrecedingNegation(clauseBefore, 2)) continue;
     const verb = splitMatch[1]!.toLowerCase();
     const middle = splitMatch[2]!;
@@ -395,7 +590,11 @@ function parseRecipientEntry(raw: string): { name: string; address: string } {
 }
 
 export function personMatchesCandidate(
-  person: { readonly name?: string; readonly address?: string; readonly aliases?: readonly string[] },
+  person: {
+    readonly name?: string;
+    readonly address?: string;
+    readonly aliases?: readonly string[];
+  },
   candidateName: string,
   options: { readonly allowPrefix?: boolean } = {},
 ): boolean {
@@ -517,7 +716,11 @@ export function detectRelativeDaySchedule(input: {
   readonly deliverAt: Date;
   readonly zone: string;
   readonly now?: Date;
-}): { readonly matchedPhrase: string; readonly deliverDate: string; readonly nowDate: string } | null {
+}): {
+  readonly matchedPhrase: string;
+  readonly deliverDate: string;
+  readonly nowDate: string;
+} | null {
   const { text, deliverAt, zone, now = new Date() } = input;
   if (!text.trim()) return null;
   const nowDate = instantToWallClock(now, zone).slice(0, 10);

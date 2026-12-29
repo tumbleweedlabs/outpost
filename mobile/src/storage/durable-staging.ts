@@ -148,10 +148,7 @@ export interface DurableMailStagingStore {
   markAttachmentFailed(id: string): Promise<StagedMailAttachmentRecord | null>;
   deleteStagedAttachment(id: string): Promise<boolean>;
   deleteUploadedLocalBytesForDraft(draftLocalKey: string): Promise<void>;
-  bindStagedAttachmentsToServerDraft(
-    draftLocalKey: string,
-    serverDraftId: string,
-  ): Promise<number>;
+  bindStagedAttachmentsToServerDraft(draftLocalKey: string, serverDraftId: string): Promise<number>;
   cleanupDraftStaging(
     draftLocalKey: string,
     options?: { readonly keepDraftLink?: boolean },
@@ -264,10 +261,7 @@ function validateStagingRoot(options: CreateDurableMailStagingStoreOptions): str
       'Durable mail attachment staging must reside in the backup-excluded persistent file tier, never in automaticCacheDir or Android cacheDir (ADR-0036)',
     );
   }
-  if (
-    options.durableFilesDir &&
-    !isSameOrChildPath(pendingUploadsDir, options.durableFilesDir)
-  ) {
+  if (options.durableFilesDir && !isSameOrChildPath(pendingUploadsDir, options.durableFilesDir)) {
     throw new DurableStagingPathError(
       'Durable mail attachment staging pendingUploadsDir must reside inside durableFilesDir (ADR-0036)',
     );
@@ -534,13 +528,7 @@ export function createDurableMailStagingStore(
              server_content_url = ?,
              updated_at = ?
          WHERE id = ?`,
-        [
-          result.serverDraftId,
-          result.serverAttachmentId,
-          result.serverContentUrl,
-          timestamp,
-          id,
-        ],
+        [result.serverDraftId, result.serverAttachmentId, result.serverContentUrl, timestamp, id],
       );
       if (runRes.changes === 0) {
         return null;

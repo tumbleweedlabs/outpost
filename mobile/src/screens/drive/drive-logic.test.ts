@@ -26,14 +26,31 @@ function item(overrides: Partial<DriveItem> & Pick<DriveItem, 'id' | 'name'>): D
 
 describe('resolveDriveLayout', () => {
   it('uses the synced All files override at the top of Drive and the folder override inside a folder', () => {
-    expect(resolveDriveLayout({ scope: { kind: 'folder', folderId: null }, rootLayout: 'grid', fallback: 'list' })).toBe('grid');
     expect(
-      resolveDriveLayout({ scope: { kind: 'folder', folderId: 'fld_a' }, folderLayout: 'list', rootLayout: 'grid', fallback: 'grid' }),
+      resolveDriveLayout({
+        scope: { kind: 'folder', folderId: null },
+        rootLayout: 'grid',
+        fallback: 'list',
+      }),
+    ).toBe('grid');
+    expect(
+      resolveDriveLayout({
+        scope: { kind: 'folder', folderId: 'fld_a' },
+        folderLayout: 'list',
+        rootLayout: 'grid',
+        fallback: 'grid',
+      }),
     ).toBe('list');
   });
 
   it('falls back to drive_layout, except inside top-level Photos and Videos which open as a grid', () => {
-    expect(resolveDriveLayout({ scope: { kind: 'folder', folderId: null }, rootLayout: 'default', fallback: 'list' })).toBe('list');
+    expect(
+      resolveDriveLayout({
+        scope: { kind: 'folder', folderId: null },
+        rootLayout: 'default',
+        fallback: 'list',
+      }),
+    ).toBe('list');
     expect(
       resolveDriveLayout({
         scope: { kind: 'folder', folderId: 'fld_trip' },
@@ -46,7 +63,9 @@ describe('resolveDriveLayout', () => {
       }),
     ).toBe('grid');
     // Views other than folders never read a folder override.
-    expect(resolveDriveLayout({ scope: { kind: 'recent' }, folderLayout: 'grid', fallback: 'list' })).toBe('list');
+    expect(
+      resolveDriveLayout({ scope: { kind: 'recent' }, folderLayout: 'grid', fallback: 'list' }),
+    ).toBe('list');
   });
 });
 
@@ -60,11 +79,26 @@ describe('Drive action rules', () => {
   it('turns write actions off offline with a "Needs connection" reason, and stars unless every item is starred', () => {
     const items = [item({ id: 'a', name: 'a', starred: true }), item({ id: 'b', name: 'b' })];
     const online = planDriveBulkActions(items, { isOffline: false });
-    expect(online).toMatchObject({ canMove: true, canTrash: true, starTarget: true, canAddToTasks: false, disabledReason: null });
-    expect(planDriveBulkActions([items[0]!], { isOffline: false })).toMatchObject({ starTarget: false, canAddToTasks: true });
+    expect(online).toMatchObject({
+      canMove: true,
+      canTrash: true,
+      starTarget: true,
+      canAddToTasks: false,
+      disabledReason: null,
+    });
+    expect(planDriveBulkActions([items[0]!], { isOffline: false })).toMatchObject({
+      starTarget: false,
+      canAddToTasks: true,
+    });
 
     const offline = planDriveBulkActions(items, { isOffline: true });
-    expect(offline).toMatchObject({ canMove: false, canCopy: false, canTrash: false, canStar: false, disabledReason: 'Needs connection' });
+    expect(offline).toMatchObject({
+      canMove: false,
+      canCopy: false,
+      canTrash: false,
+      canStar: false,
+      disabledReason: 'Needs connection',
+    });
   });
 
   it('plans bidirectional offlineTarget, single-only Rename/Share file, and offline-queueable Trash', () => {
@@ -127,12 +161,23 @@ describe('S3 job helpers', () => {
   });
 
   it('describes progress, failure and completion in plain words', () => {
-    const running = { operation: 'trash', status: 'running', name: 'Photos', progress: { completed: 3, total: 10 } } as const;
+    const running = {
+      operation: 'trash',
+      status: 'running',
+      name: 'Photos',
+      progress: { completed: 3, total: 10 },
+    } as const;
     expect(describeDriveJob(running)).toBe('Moving to Trash “Photos”… · 3 of 10');
     expect(driveJobFraction(running)).toBeCloseTo(0.3);
-    expect(describeDriveJob({ operation: 'purge', status: 'running', name: 'Old.pdf' })).toBe('Deleting permanently “Old.pdf”…');
-    expect(describeDriveJob({ operation: 'purge', status: 'succeeded', name: 'Old.pdf' })).toBe('Deleted permanently “Old.pdf”');
-    expect(describeDriveJob({ operation: 'empty', status: 'failed' })).toBe('Couldn’t finish: emptying trash');
+    expect(describeDriveJob({ operation: 'purge', status: 'running', name: 'Old.pdf' })).toBe(
+      'Deleting permanently “Old.pdf”…',
+    );
+    expect(describeDriveJob({ operation: 'purge', status: 'succeeded', name: 'Old.pdf' })).toBe(
+      'Deleted permanently “Old.pdf”',
+    );
+    expect(describeDriveJob({ operation: 'empty', status: 'failed' })).toBe(
+      'Couldn’t finish: emptying trash',
+    );
     expect(driveJobFraction({ status: 'queued' })).toBeNull();
     expect(driveJobFraction({ status: 'succeeded' })).toBe(1);
   });
@@ -145,8 +190,16 @@ describe('sorting and formatting', () => {
       item({ id: 'dir', name: 'z-folder', kind: 'folder' }),
       item({ id: 'big', name: 'a.txt', size_bytes: 900 }),
     ];
-    expect(sortDriveItems(rows, 'size', 'desc').map((row) => row.id)).toEqual(['dir', 'big', 'small']);
-    expect(sortDriveItems(rows, 'name', 'asc').map((row) => row.id)).toEqual(['dir', 'big', 'small']);
+    expect(sortDriveItems(rows, 'size', 'desc').map((row) => row.id)).toEqual([
+      'dir',
+      'big',
+      'small',
+    ]);
+    expect(sortDriveItems(rows, 'name', 'asc').map((row) => row.id)).toEqual([
+      'dir',
+      'big',
+      'small',
+    ]);
   });
 
   it('formats sizes in base 1024 and names views', () => {
@@ -155,7 +208,11 @@ describe('sorting and formatting', () => {
     expect(formatDriveSize(1536)).toBe('1.5 KB');
     expect(formatDriveSize(5 * 1024 * 1024 * 1024)).toBe('5 GB');
     expect(driveScopeTitle({ kind: 'folder', folderId: null })).toBe('All files');
-    expect(driveScopeTitle({ kind: 'folder', folderId: 'f' }, [{ id: 'f', name: 'Projects', hidden: false }])).toBe('Projects');
+    expect(
+      driveScopeTitle({ kind: 'folder', folderId: 'f' }, [
+        { id: 'f', name: 'Projects', hidden: false },
+      ]),
+    ).toBe('Projects');
     expect(driveScopeTitle({ kind: 'tag', tag: 'work' })).toBe('#work');
     expect(defaultDriveSort({ kind: 'recent' })).toEqual({ sort: 'modified', order: 'desc' });
   });

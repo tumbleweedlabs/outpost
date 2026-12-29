@@ -1,12 +1,5 @@
 import React from 'react';
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-  type StyleProp,
-  type ViewStyle,
-} from 'react-native';
+import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { chromeMetrics, useTheme } from '../theme';
 import type { ActionSheetIconComponent } from './ActionSheet';
@@ -163,9 +156,7 @@ export function EmptyState({
                 }
               }}
               accessibilityRole="button"
-              accessibilityLabel={
-                secondaryAction.accessibilityLabel ?? secondaryAction.label
-              }
+              accessibilityLabel={secondaryAction.accessibilityLabel ?? secondaryAction.label}
               accessibilityState={{ disabled: Boolean(secondaryAction.disabled) }}
               style={({ pressed }) => [
                 styles.button,

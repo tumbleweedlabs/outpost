@@ -29,10 +29,7 @@ import { forwardRef, useCallback, useEffect, useRef } from 'react';
 import { buildEditorDomCsp, ensureDomCspMeta } from '../editor-dom/csp';
 import { createDebouncedChangeFlusher } from '../editor-dom/revision-sync';
 import { applyDomThemeTokensToDocument } from '../editor-dom/theme-tokens';
-import {
-  MIN_AUTOCOMPLETE_ROW_HEIGHT,
-  computeAutocompletePlacement,
-} from './autocomplete-position';
+import { MIN_AUTOCOMPLETE_ROW_HEIGHT, computeAutocompletePlacement } from './autocomplete-position';
 import {
   buildMarkdownEditorDomState,
   createDomEditorScope,
@@ -103,7 +100,11 @@ export interface MarkdownEditorDomProps {
   /** Whether native can attach anything here (toolbar Attach, `![[` Embed, pasted files). */
   readonly canAttach?: boolean;
   /** A request for a native service; native answers through `deliverHostResponse`. */
-  readonly onHostRequest?: (requestId: string, kind: MarkdownHostRequestKind, payloadJson: string) => void;
+  readonly onHostRequest?: (
+    requestId: string,
+    kind: MarkdownHostRequestKind,
+    payloadJson: string,
+  ) => void;
   /** An Item Link pill was tapped. */
   readonly onOpenItemLink?: (uri: string, label: string) => void;
   /** An Item Link pill was long-pressed (native shows Edit / Copy). */
@@ -647,9 +648,7 @@ function ensureAccessibleViewportMeta(doc: Document): HTMLMetaElement {
       .map((part) => part.trim())
       .filter(
         (part) =>
-          part.length > 0 &&
-          !/^user-scalable\s*=/i.test(part) &&
-          !/^maximum-scale\s*=/i.test(part),
+          part.length > 0 && !/^user-scalable\s*=/i.test(part) && !/^maximum-scale\s*=/i.test(part),
       );
     const nextContent =
       cleaned.length > 0 ? cleaned.join(', ') : 'width=device-width, initial-scale=1';
@@ -754,7 +753,9 @@ const MarkdownEditorDom = forwardRef<MarkdownEditorDomRef, MarkdownEditorDomProp
     const positionControllerRef = useRef<EditorPositionController | null>(null);
     const loadedDocKeyRef = useRef<string | null>(null);
     const currentItemIdRef = useRef<string | undefined>(undefined);
-    const hostFeaturesRef = useRef<MarkdownHostFeatures>(parseMarkdownHostFeatures(hostFeaturesJson));
+    const hostFeaturesRef = useRef<MarkdownHostFeatures>(
+      parseMarkdownHostFeatures(hostFeaturesJson),
+    );
     const supportsNoteWikilinksRef = useRef(supportsNoteWikilinks);
     const canAttachRef = useRef(canAttach ?? false);
 
@@ -864,12 +865,9 @@ const MarkdownEditorDom = forwardRef<MarkdownEditorDomRef, MarkdownEditorDomProp
         localRevision: number;
         docKey: string | null;
         sourceRevision: number;
-      }>(
-        180,
-        ({ doc, localRevision, docKey, sourceRevision }) => {
-          onDocChangeRef.current(doc, localRevision, docKey, sourceRevision);
-        },
-      ),
+      }>(180, ({ doc, localRevision, docKey, sourceRevision }) => {
+        onDocChangeRef.current(doc, localRevision, docKey, sourceRevision);
+      }),
     );
 
     useEffect(() => {
@@ -1136,7 +1134,12 @@ const MarkdownEditorDom = forwardRef<MarkdownEditorDomRef, MarkdownEditorDomProp
           }
           const source = itemLinkSourceAt(view.state, pos);
           if (!source) return;
-          onItemLinkLongPressRef.current?.(source.uri, source.label || target.label, source.source, source.from);
+          onItemLinkLongPressRef.current?.(
+            source.uri,
+            source.label || target.label,
+            source.source,
+            source.from,
+          );
         },
       });
 
@@ -1167,9 +1170,8 @@ const MarkdownEditorDom = forwardRef<MarkdownEditorDomRef, MarkdownEditorDomProp
       });
       observer.observe(view.dom, { childList: true, subtree: true });
 
-      const editContext = (
-        view.contentDOM as unknown as { editContext?: EventTarget | null }
-      ).editContext ?? null;
+      const editContext =
+        (view.contentDOM as unknown as { editContext?: EventTarget | null }).editContext ?? null;
       const onEditContextCompositionStart = () => {
         handle.beginComposition();
       };
@@ -1342,9 +1344,7 @@ const MarkdownEditorDom = forwardRef<MarkdownEditorDomRef, MarkdownEditorDomProp
           const handle = handleRef.current;
           if (!handle) return;
           const pos =
-            position === 'start' || position === 'end' || position === 'all'
-              ? position
-              : undefined;
+            position === 'start' || position === 'end' || position === 'all' ? position : undefined;
           handle.focus(pos);
           emitFormatState(true);
         },
@@ -1367,9 +1367,8 @@ const MarkdownEditorDom = forwardRef<MarkdownEditorDomRef, MarkdownEditorDomProp
           const view = viewRef.current;
           if (!handle || !view) return;
           const contentDOM = view.contentDOM;
-          const editContext = (
-            contentDOM as unknown as { editContext?: EventTarget | null }
-          )?.editContext ?? null;
+          const editContext =
+            (contentDOM as unknown as { editContext?: EventTarget | null })?.editContext ?? null;
           const targets: EventTarget[] = [];
           if (editContext) targets.push(editContext);
           if (contentDOM) targets.push(contentDOM);
@@ -1465,7 +1464,11 @@ const MarkdownEditorDom = forwardRef<MarkdownEditorDomRef, MarkdownEditorDomProp
           requesterRef.current?.deliver(requestId, responseJson);
         },
 
-        completeAttachment: (token: DomBridgeArg, source: DomBridgeArg, fallbackOffset?: DomBridgeArg) => {
+        completeAttachment: (
+          token: DomBridgeArg,
+          source: DomBridgeArg,
+          fallbackOffset?: DomBridgeArg,
+        ) => {
           const view = viewRef.current;
           const scope = scopeRef.current;
           if (!view || !scope || typeof token !== 'string') return;
@@ -1536,9 +1539,10 @@ const MarkdownEditorDom = forwardRef<MarkdownEditorDomRef, MarkdownEditorDomProp
           if (!view || !autocomplete || typeof candidateJson !== 'string') return;
           const candidate = safeParseObject<ItemLinkCandidate>(candidateJson);
           if (!candidate?.kind || !candidate.targetID) return;
-          const siblings = typeof siblingNotesJson === 'string'
-            ? safeParseArray<ItemLinkCandidate>(siblingNotesJson)
-            : [];
+          const siblings =
+            typeof siblingNotesJson === 'string'
+              ? safeParseArray<ItemLinkCandidate>(siblingNotesJson)
+              : [];
           const startDoc = view.state.doc;
           const startDocKey = loadedDocKeyRef.current;
           const { from, to } = view.state.selection.main;
@@ -1594,7 +1598,9 @@ const MarkdownEditorDom = forwardRef<MarkdownEditorDomRef, MarkdownEditorDomProp
             const handle = handleRef.current;
             const cspMeta =
               typeof document !== 'undefined'
-                ? document.head.querySelector<HTMLMetaElement>('meta[http-equiv="Content-Security-Policy"]')
+                ? document.head.querySelector<HTMLMetaElement>(
+                    'meta[http-equiv="Content-Security-Policy"]',
+                  )
                 : null;
             const viewportMeta =
               typeof document !== 'undefined'
@@ -1618,8 +1624,7 @@ const MarkdownEditorDom = forwardRef<MarkdownEditorDomRef, MarkdownEditorDomProp
               view?.dom.querySelector<HTMLElement>('.emoji-shortcode-menu') ??
               null;
 
-            const { viewportHeight, effectiveKeyboardInset } =
-              computeEffectiveViewportMetrics();
+            const { viewportHeight, effectiveKeyboardInset } = computeEffectiveViewportMetrics();
             const usableViewportBottomPx = Math.max(
               0,
               Math.round(viewportHeight - effectiveKeyboardInset),
@@ -1677,16 +1682,18 @@ const MarkdownEditorDom = forwardRef<MarkdownEditorDomRef, MarkdownEditorDomProp
           })();
         },
       }),
-      [applyOpenPosition, computeEffectiveViewportMetrics, emitFormatState, initialMode, positionActiveAutocomplete],
+      [
+        applyOpenPosition,
+        computeEffectiveViewportMetrics,
+        emitFormatState,
+        initialMode,
+        positionActiveAutocomplete,
+      ],
     );
 
     return (
       <div className="outpost-markdown-dom-root">
-        <div
-          ref={hostElRef}
-          className="notes-editor-host"
-          data-testid="markdown-dom-editor-host"
-        />
+        <div ref={hostElRef} className="notes-editor-host" data-testid="markdown-dom-editor-host" />
       </div>
     );
   },

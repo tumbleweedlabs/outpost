@@ -43,7 +43,10 @@ export interface FilesProviderConflictHandoffStore {
   listConflictFiles(): Promise<FilesProviderConflictEntry[]>;
   readStagedBytes(relativePath: string): Promise<Uint8Array | null>;
   deleteConflictEntry(entry: FilesProviderConflictEntry): Promise<void>;
-  quarantineConflictEntry(entry: FilesProviderConflictEntry, reason: string): Promise<string | null>;
+  quarantineConflictEntry(
+    entry: FilesProviderConflictEntry,
+    reason: string,
+  ): Promise<string | null>;
   clearAll(): Promise<void>;
 }
 

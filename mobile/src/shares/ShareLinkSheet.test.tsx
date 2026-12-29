@@ -41,7 +41,12 @@ interface FakeServer {
 }
 
 function fakeServer(
-  options: { links?: ShareLink[]; shareLinksEnabled?: boolean; maxHours?: number; pageSize?: number } = {},
+  options: {
+    links?: ShareLink[];
+    shareLinksEnabled?: boolean;
+    maxHours?: number;
+    pageSize?: number;
+  } = {},
 ): FakeServer {
   const server: FakeServer = {
     calls: [],
@@ -66,7 +71,11 @@ function fakeServer(
         const start = cursor ? Number(cursor) : 0;
         const end = start + pageSize;
         const hasMore = end < server.links.length;
-        return ok({ items: server.links.slice(start, end), has_more: hasMore, next_cursor: hasMore ? String(end) : null });
+        return ok({
+          items: server.links.slice(start, end),
+          has_more: hasMore,
+          next_cursor: hasMore ? String(end) : null,
+        });
       }
       return { response: new Response(null, { status: 404 }), data: undefined };
     }),
@@ -81,17 +90,26 @@ function fakeServer(
       server.links = [...server.links, created];
       return ok(created, 201);
     }),
-    PATCH: jest.fn(async (path: string, init: { params: { path: { id: string } }; body: Record<string, unknown> }) => {
-      server.calls.push({ method: 'PATCH', path, body: init.body, params: init.params });
-      const current = server.links.find((l) => l.id === init.params.path.id)!;
-      const updated = {
-        ...current,
-        ...(typeof init.body.label === 'string' ? { label: init.body.label } : {}),
-        password_protected: init.body.clear_password ? false : init.body.password ? true : current.password_protected,
-      };
-      server.links = server.links.map((l) => (l.id === updated.id ? updated : l));
-      return ok(updated);
-    }),
+    PATCH: jest.fn(
+      async (
+        path: string,
+        init: { params: { path: { id: string } }; body: Record<string, unknown> },
+      ) => {
+        server.calls.push({ method: 'PATCH', path, body: init.body, params: init.params });
+        const current = server.links.find((l) => l.id === init.params.path.id)!;
+        const updated = {
+          ...current,
+          ...(typeof init.body.label === 'string' ? { label: init.body.label } : {}),
+          password_protected: init.body.clear_password
+            ? false
+            : init.body.password
+              ? true
+              : current.password_protected,
+        };
+        server.links = server.links.map((l) => (l.id === updated.id ? updated : l));
+        return ok(updated);
+      },
+    ),
     DELETE: jest.fn(async (path: string, init: { params: { path: { id: string } } }) => {
       server.calls.push({ method: 'DELETE', path, params: init.params });
       server.links = server.links.filter((l) => l.id !== init.params.path.id);
@@ -118,14 +136,25 @@ function fakeActions(confirmAnswer = true) {
 async function renderSheet(
   server: FakeServer,
   actions?: ShareLinkSheetActions,
-  target: { id: string; name: string; inTrash?: boolean } = { id: 'itm_plan', name: 'Trip plan.md' },
+  target: { id: string; name: string; inTrash?: boolean } = {
+    id: 'itm_plan',
+    name: 'Trip plan.md',
+  },
 ) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   return render(
     <SafeAreaProvider initialMetrics={METRICS}>
       <ThemeProvider initialMode="light">
         <QueryClientProvider client={client}>
-          <ShareLinkSheet visible onDismiss={jest.fn()} target={target} apiClient={server.client} actions={actions} />
+          <ShareLinkSheet
+            visible
+            onDismiss={jest.fn()}
+            target={target}
+            apiClient={server.client}
+            actions={actions}
+          />
         </QueryClientProvider>
       </ThemeProvider>
     </SafeAreaProvider>,
@@ -152,7 +181,11 @@ describe('ShareLinkSheet', () => {
     await screen.findByTestId('share-link-sheet-password-once');
     const post = server.calls.find((c) => c.method === 'POST');
     expect(post?.path).toBe('/api/v1/shares');
-    expect(post?.body).toMatchObject({ item_id: 'itm_plan', label: 'Design review', password: generated });
+    expect(post?.body).toMatchObject({
+      item_id: 'itm_plan',
+      label: 'Design review',
+      password: generated,
+    });
     expect(typeof (post?.body as { expires_at?: unknown } | undefined)?.expires_at).toBe('string');
     expect(screen.getByTestId('share-link-sheet-password-value')).toHaveTextContent(generated);
 
@@ -191,7 +224,9 @@ describe('ShareLinkSheet', () => {
     await fireEvent(screen.getByTestId('share-link-sheet-password-toggle'), 'valueChange', true);
     await fireEvent.changeText(screen.getByTestId('share-link-sheet-password'), 'short');
     await fireEvent.press(screen.getByTestId('share-link-sheet-submit'));
-    expect(screen.getByTestId('share-link-sheet-error')).toHaveTextContent('Use at least 8 characters.');
+    expect(screen.getByTestId('share-link-sheet-error')).toHaveTextContent(
+      'Use at least 8 characters.',
+    );
     expect(server.calls.some((c) => c.method === 'POST')).toBe(false);
   });
 
@@ -207,21 +242,31 @@ describe('ShareLinkSheet', () => {
     await fireEvent.press(screen.getByTestId('share-link-sheet-copy-shr_1'));
     await fireEvent.press(screen.getByTestId('share-link-sheet-share-shr_1'));
     await waitFor(() =>
-      expect(log).toEqual(['copy:https://outpost.example.test/s/abc', 'share:https://outpost.example.test/s/abc']),
+      expect(log).toEqual([
+        'copy:https://outpost.example.test/s/abc',
+        'share:https://outpost.example.test/s/abc',
+      ]),
     );
 
     // Change password: a new one is shown once after saving.
     await fireEvent.press(screen.getByTestId('share-link-sheet-password-shr_1'));
-    await fireEvent.changeText(screen.getByTestId('share-link-sheet-new-password'), 'correct horse battery');
+    await fireEvent.changeText(
+      screen.getByTestId('share-link-sheet-new-password'),
+      'correct horse battery',
+    );
     await fireEvent.press(screen.getByTestId('share-link-sheet-submit-password'));
     await screen.findByTestId('share-link-sheet-password-once');
-    expect(server.calls.find((c) => c.method === 'PATCH')?.body).toEqual({ password: 'correct horse battery' });
+    expect(server.calls.find((c) => c.method === 'PATCH')?.body).toEqual({
+      password: 'correct horse battery',
+    });
     await fireEvent.press(screen.getByTestId('share-link-sheet-done'));
 
     // Remove password after confirming.
     await fireEvent.press(await screen.findByTestId('share-link-sheet-remove-password-shr_1'));
     await waitFor(() =>
-      expect(server.calls.filter((c) => c.method === 'PATCH').at(-1)?.body).toEqual({ clear_password: true }),
+      expect(server.calls.filter((c) => c.method === 'PATCH').at(-1)?.body).toEqual({
+        clear_password: true,
+      }),
     );
 
     // Edit the label.
@@ -229,7 +274,9 @@ describe('ShareLinkSheet', () => {
     await fireEvent.changeText(screen.getByTestId('share-link-sheet-label'), 'Client preview');
     await fireEvent.press(screen.getByTestId('share-link-sheet-submit'));
     await waitFor(() =>
-      expect(server.calls.filter((c) => c.method === 'PATCH').at(-1)?.body).toEqual({ label: 'Client preview' }),
+      expect(server.calls.filter((c) => c.method === 'PATCH').at(-1)?.body).toEqual({
+        label: 'Client preview',
+      }),
     );
 
     // Revoke after confirming.
@@ -259,14 +306,20 @@ describe('ShareLinkSheet', () => {
 
   it('stays hidden for items in Trash and when the Admin turned Share Links off', async () => {
     const trashed = fakeServer();
-    await renderSheet(trashed, fakeActions().actions, { id: 'itm_plan', name: 'Trip plan.md', inTrash: true });
+    await renderSheet(trashed, fakeActions().actions, {
+      id: 'itm_plan',
+      name: 'Trip plan.md',
+      inTrash: true,
+    });
     expect(screen.queryByTestId('share-link-sheet')).toBeNull();
     expect(trashed.calls.some((c) => c.path === '/api/v1/shares')).toBe(false);
     await screen.unmount();
 
     const disabled = fakeServer({ shareLinksEnabled: false });
     await renderSheet(disabled, fakeActions().actions);
-    await waitFor(() => expect(disabled.calls.some((c) => c.path === '/api/v1/me/capabilities')).toBe(true));
+    await waitFor(() =>
+      expect(disabled.calls.some((c) => c.path === '/api/v1/me/capabilities')).toBe(true),
+    );
     await waitFor(() => expect(screen.queryByTestId('share-link-sheet')).toBeNull());
     await screen.unmount();
   });
@@ -315,7 +368,9 @@ describe('ShareLinkSheet', () => {
       await fireEvent.press(screen.getByTestId('share-link-sheet-remove-password-shr_1'));
       await fireEvent.press(await screen.findByTestId('share-link-sheet-confirm-confirm'));
       await waitFor(() =>
-        expect(server.calls.find((c) => c.method === 'PATCH')?.body).toEqual({ clear_password: true }),
+        expect(server.calls.find((c) => c.method === 'PATCH')?.body).toEqual({
+          clear_password: true,
+        }),
       );
       expect(alertSpy).not.toHaveBeenCalled();
 

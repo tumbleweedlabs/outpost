@@ -217,11 +217,18 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
       modResults: createEmptyAndroidManifest(),
       modRawConfig: exp,
     });
-    expect(findAndroidMetaData(manifestRes.modResults, 'expo.modules.updates.ENABLED')).toBe('false');
+    expect(findAndroidMetaData(manifestRes.modResults, 'expo.modules.updates.ENABLED')).toBe(
+      'false',
+    );
     expect(
-      findAndroidMetaData(manifestRes.modResults, 'expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH'),
+      findAndroidMetaData(
+        manifestRes.modResults,
+        'expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH',
+      ),
     ).toBe('NEVER');
-    expect(findAndroidMetaData(manifestRes.modResults, 'expo.modules.updates.EXPO_UPDATE_URL')).toBeUndefined();
+    expect(
+      findAndroidMetaData(manifestRes.modResults, 'expo.modules.updates.EXPO_UPDATE_URL'),
+    ).toBeUndefined();
     expect(
       findAndroidMetaData(manifestRes.modResults, 'expo.modules.updates.CODE_SIGNING_CERTIFICATE'),
     ).toBeUndefined();
@@ -234,7 +241,9 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
     expect(findAndroidMetaData(manifestRes.modResults, ANDROID_BUILD_CHANNEL_META_KEY)).toBe(
       `@string/${ANDROID_BUILD_CHANNEL_STRING_NAME}`,
     );
-    expect(findAndroidMetaData(manifestRes.modResults, ANDROID_NATIVE_GIT_SHA_META_KEY)).toBeUndefined();
+    expect(
+      findAndroidMetaData(manifestRes.modResults, ANDROID_NATIVE_GIT_SHA_META_KEY),
+    ).toBeUndefined();
 
     const stringsRes = await exp.mods!.android!.strings!({
       ...exp,
@@ -242,8 +251,12 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
       modResults: createEmptyStringsXml(),
       modRawConfig: exp,
     });
-    expect(findAndroidString(stringsRes.modResults, ANDROID_BUILD_CHANNEL_STRING_NAME)).toBe('release');
-    expect(findAndroidString(stringsRes.modResults, ANDROID_NATIVE_GIT_SHA_STRING_NAME)).toBeUndefined();
+    expect(findAndroidString(stringsRes.modResults, ANDROID_BUILD_CHANNEL_STRING_NAME)).toBe(
+      'release',
+    );
+    expect(
+      findAndroidString(stringsRes.modResults, ANDROID_NATIVE_GIT_SHA_STRING_NAME),
+    ).toBeUndefined();
     expect(findAndroidString(stringsRes.modResults, 'expo_runtime_version')).toBeUndefined();
   });
 
@@ -293,7 +306,9 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
     expect(expoPlistRes.modResults.EXUpdatesLaunchWaitMs).toBe(0);
     expect(expoPlistRes.modResults.EXUpdatesURL).toBe(DEFAULT_DOGFOOD_UPDATES_URL);
     expect(expoPlistRes.modResults.EXUpdatesCodeSigningCertificate).toBe(TEST_CERT_PEM);
-    expect(expoPlistRes.modResults.EXUpdatesCodeSigningMetadata).toEqual(DOGFOOD_CODE_SIGNING_METADATA);
+    expect(expoPlistRes.modResults.EXUpdatesCodeSigningMetadata).toEqual(
+      DOGFOOD_CODE_SIGNING_METADATA,
+    );
     expect(expoPlistRes.modResults.EXUpdatesRuntimeVersion).toBe('file:fingerprint');
 
     const infoPlistRes = await exp.mods!.ios!.infoPlist!({
@@ -319,16 +334,24 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
       modResults: createEmptyAndroidManifest(),
       modRawConfig: exp,
     });
-    expect(findAndroidMetaData(manifestRes.modResults, 'expo.modules.updates.ENABLED')).toBe('true');
+    expect(findAndroidMetaData(manifestRes.modResults, 'expo.modules.updates.ENABLED')).toBe(
+      'true',
+    );
     expect(
-      findAndroidMetaData(manifestRes.modResults, 'expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH'),
+      findAndroidMetaData(
+        manifestRes.modResults,
+        'expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH',
+      ),
     ).toBe('ERROR_RECOVERY_ONLY');
     expect(
-      findAndroidMetaData(manifestRes.modResults, 'expo.modules.updates.EXPO_UPDATES_LAUNCH_WAIT_MS'),
+      findAndroidMetaData(
+        manifestRes.modResults,
+        'expo.modules.updates.EXPO_UPDATES_LAUNCH_WAIT_MS',
+      ),
     ).toBe('0');
-    expect(findAndroidMetaData(manifestRes.modResults, 'expo.modules.updates.EXPO_UPDATE_URL')).toBe(
-      DEFAULT_DOGFOOD_UPDATES_URL,
-    );
+    expect(
+      findAndroidMetaData(manifestRes.modResults, 'expo.modules.updates.EXPO_UPDATE_URL'),
+    ).toBe(DEFAULT_DOGFOOD_UPDATES_URL);
     expect(
       findAndroidMetaData(manifestRes.modResults, 'expo.modules.updates.CODE_SIGNING_CERTIFICATE'),
     ).toBe(TEST_CERT_PEM);
@@ -351,11 +374,15 @@ describe('Dogfood OTA gating and native build provenance plugin', () => {
       modResults: createEmptyStringsXml(),
       modRawConfig: exp,
     });
-    expect(findAndroidString(stringsRes.modResults, ANDROID_BUILD_CHANNEL_STRING_NAME)).toBe('dogfood');
+    expect(findAndroidString(stringsRes.modResults, ANDROID_BUILD_CHANNEL_STRING_NAME)).toBe(
+      'dogfood',
+    );
     expect(findAndroidString(stringsRes.modResults, ANDROID_NATIVE_GIT_SHA_STRING_NAME)).toBe(
       FULL_TEST_GIT_SHA,
     );
-    expect(findAndroidString(stringsRes.modResults, 'expo_runtime_version')).toBe('file:fingerprint');
+    expect(findAndroidString(stringsRes.modResults, 'expo_runtime_version')).toBe(
+      'file:fingerprint',
+    );
   });
 
   it('hard-fails when OUTPOST_MOBILE_DOGFOOD_OTA=1 is combined with APP_VARIANT=development or unset APP_VARIANT', () => {

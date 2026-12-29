@@ -72,11 +72,7 @@ describe('calendar-primitives/TimeZonePicker', () => {
 
   it('shows empty state on unmatched query and restores sections on clear', async () => {
     await renderWithProviders(
-      <TimeZonePicker
-        value="UTC"
-        deviceTimezone="UTC"
-        onChange={jest.fn()}
-      />,
+      <TimeZonePicker value="UTC" deviceTimezone="UTC" onChange={jest.fn()} />,
     );
 
     await fireEvent.press(screen.getByTestId('timezone-picker-trigger'));

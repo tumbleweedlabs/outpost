@@ -119,8 +119,7 @@ export const PersonAvatar = memo(function PersonAvatar({
 
   const [failedKey, setFailedKey] = useState<string | null>(null);
 
-  const resolvedInitials =
-    explicitInitials?.trim() || personAvatarInitials({ name, email });
+  const resolvedInitials = explicitInitials?.trim() || personAvatarInitials({ name, email });
   const seed = colorSeed?.trim() || email?.trim() || name?.trim() || 'person';
   const swatch = personAvatarSwatch(seed, isDark);
 
@@ -138,9 +137,7 @@ export const PersonAvatar = memo(function PersonAvatar({
     () => resolveAuthorizedImageTarget(trimmedPhotoUrl, effectiveInstanceUrl),
     [effectiveInstanceUrl, trimmedPhotoUrl],
   );
-  const currentAttemptKey = resolvedTarget
-    ? `${resolvedTarget.url}#${evictionEpoch}`
-    : null;
+  const currentAttemptKey = resolvedTarget ? `${resolvedTarget.url}#${evictionEpoch}` : null;
 
   const shouldAttemptImage = Boolean(currentAttemptKey && failedKey !== currentAttemptKey);
   const labelSubject = name?.trim() || email?.trim() || 'person';

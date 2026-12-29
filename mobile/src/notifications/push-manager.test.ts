@@ -96,10 +96,12 @@ function makePermissionsAdapter(
   };
 }
 
-function makeCapabilities(overrides: {
-  readonly capabilities?: readonly string[];
-  readonly mobilePush?: boolean;
-} = {}): MeCapabilities {
+function makeCapabilities(
+  overrides: {
+    readonly capabilities?: readonly string[];
+    readonly mobilePush?: boolean;
+  } = {},
+): MeCapabilities {
   return {
     capabilities: [...(overrides.capabilities ?? ['mobile_oauth', 'mobile_push'])],
     features: {
@@ -162,32 +164,34 @@ describe('mobile push-manager (#1182)', () => {
       throw new Error(`Unexpected GET ${routePath}`);
     });
 
-    const postMock = jest.fn(async (routePath: string, init?: { body?: Record<string, unknown> }) => {
-      if (routePath === '/api/v1/push/mobile/devices') {
-        return {
-          response: { ok: true, status: 201 },
-          data: {
-            challenge_pending: true,
-            relay_instance_id_hash: 'deadbeef'.repeat(8),
-            device: {
-              id: 'mpd_new_1',
-              platform: 'ios',
-              app_id: 'com.tumbleweedlabs.outpost',
-              apns_environment: 'production',
-              device_label: 'Maya iPhone',
-              enabled: true,
-              os_notifications_enabled: true,
-              registration_state: 'pending',
-              timezone: 'America/Los_Angeles',
-              created_at: '2026-12-20T10:00:00Z',
-              last_seen_at: '2026-12-20T10:00:00Z',
-              current: true,
+    const postMock = jest.fn(
+      async (routePath: string, init?: { body?: Record<string, unknown> }) => {
+        if (routePath === '/api/v1/push/mobile/devices') {
+          return {
+            response: { ok: true, status: 201 },
+            data: {
+              challenge_pending: true,
+              relay_instance_id_hash: 'deadbeef'.repeat(8),
+              device: {
+                id: 'mpd_new_1',
+                platform: 'ios',
+                app_id: 'com.tumbleweedlabs.outpost',
+                apns_environment: 'production',
+                device_label: 'Maya iPhone',
+                enabled: true,
+                os_notifications_enabled: true,
+                registration_state: 'pending',
+                timezone: 'America/Los_Angeles',
+                created_at: '2026-12-20T10:00:00Z',
+                last_seen_at: '2026-12-20T10:00:00Z',
+                current: true,
+              },
             },
-          },
-        };
-      }
-      throw new Error(`Unexpected POST ${routePath} with ${JSON.stringify(init)}`);
-    });
+          };
+        }
+        throw new Error(`Unexpected POST ${routePath} with ${JSON.stringify(init)}`);
+      },
+    );
 
     const apiClient = {
       GET: getMock,
@@ -720,7 +724,11 @@ describe('mobile push-manager (#1182)', () => {
 
   it('supports contextual requestOsPermission and setDeviceEnabled for NotificationsSettingsScreen (#1184)', async () => {
     const pushBridge = createMemoryOutpostPushBridge({ initialTokenInfo: IOS_TOKEN });
-    const perms = makePermissionsAdapter({ granted: false, status: 'undetermined', canAskAgain: true });
+    const perms = makePermissionsAdapter({
+      granted: false,
+      status: 'undetermined',
+      canAskAgain: true,
+    });
     perms.requestPermissionsAsync.mockImplementation(async () => {
       const granted = { granted: true, status: 'granted', canAskAgain: false };
       perms.setCurrent(granted);
@@ -1656,7 +1664,11 @@ describe('mobile push-manager (#1182)', () => {
       const unavailableBridge = createMemoryOutpostPushBridge({ available: false });
       const mgr1 = createPushManager({
         getApiClient: () =>
-          ({ GET: baseDevicesGet, POST: jest.fn(), PATCH: jest.fn() }) as unknown as OutpostApiClient,
+          ({
+            GET: baseDevicesGet,
+            POST: jest.fn(),
+            PATCH: jest.fn(),
+          }) as unknown as OutpostApiClient,
         pushBridge: unavailableBridge,
         permissionsAdapter: perms.adapter,
         getCapabilities: () => makeCapabilities({ mobilePush: true }),
@@ -1672,7 +1684,11 @@ describe('mobile push-manager (#1182)', () => {
       });
       const mgr2 = createPushManager({
         getApiClient: () =>
-          ({ GET: baseDevicesGet, POST: jest.fn(), PATCH: jest.fn() }) as unknown as OutpostApiClient,
+          ({
+            GET: baseDevicesGet,
+            POST: jest.fn(),
+            PATCH: jest.fn(),
+          }) as unknown as OutpostApiClient,
         pushBridge: throwingBridge,
         permissionsAdapter: perms.adapter,
         getCapabilities: () => makeCapabilities({ mobilePush: true }),
@@ -2224,7 +2240,8 @@ describe('mobile push-manager (#1182)', () => {
       });
 
       const manager = createPushManager({
-        getApiClient: () => ({ GET: getMock, POST: postMock, PATCH: jest.fn() }) as unknown as OutpostApiClient,
+        getApiClient: () =>
+          ({ GET: getMock, POST: postMock, PATCH: jest.fn() }) as unknown as OutpostApiClient,
         pushBridge,
         permissionsAdapter: perms.adapter,
         getCapabilities: () => makeCapabilities({ mobilePush: true }),
@@ -2242,10 +2259,7 @@ describe('mobile push-manager (#1182)', () => {
 
       // Native silent challenge verifies -> server flips to active -> onChallengeVerified fires.
       serverState = 'active';
-      const becameActive = waitForSnapshot(
-        manager,
-        (s) => s.registrationState === 'active',
-      );
+      const becameActive = waitForSnapshot(manager, (s) => s.registrationState === 'active');
       pushBridge.emitChallengeVerified({
         deviceId: 'mpd_live_1',
         verifiedAt: clock.nowIso(),
@@ -2267,7 +2281,8 @@ describe('mobile push-manager (#1182)', () => {
       postMock.mockClear();
       getMock.mockClear();
       const sseManager = createPushManager({
-        getApiClient: () => ({ GET: getMock, POST: postMock, PATCH: jest.fn() }) as unknown as OutpostApiClient,
+        getApiClient: () =>
+          ({ GET: getMock, POST: postMock, PATCH: jest.fn() }) as unknown as OutpostApiClient,
         pushBridge,
         permissionsAdapter: perms.adapter,
         getCapabilities: () => makeCapabilities({ mobilePush: true }),
@@ -2346,7 +2361,8 @@ describe('mobile push-manager (#1182)', () => {
       });
 
       const manager = createPushManager({
-        getApiClient: () => ({ GET: getMock, POST: postMock, PATCH: jest.fn() }) as unknown as OutpostApiClient,
+        getApiClient: () =>
+          ({ GET: getMock, POST: postMock, PATCH: jest.fn() }) as unknown as OutpostApiClient,
         pushBridge,
         permissionsAdapter: perms.adapter,
         getCapabilities: () => makeCapabilities({ mobilePush: true }),

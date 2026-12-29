@@ -15,7 +15,11 @@ import type { SqliteBindValue, SqliteQueryExecutor } from './types';
 export type AvailableOfflineItemKind = 'file' | 'folder';
 
 export type AvailableOfflineFileSyncStatus =
-  'pending' | 'downloading' | 'synced' | 'stale' | 'failed';
+  | 'pending'
+  | 'downloading'
+  | 'synced'
+  | 'stale'
+  | 'failed';
 
 export type DownloadJobStatus =
   | 'queued'

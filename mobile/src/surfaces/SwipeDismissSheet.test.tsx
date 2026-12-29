@@ -33,7 +33,9 @@ type Handler = (...args: unknown[]) => void;
 
 interface MockGesture {
   readonly config: Record<string, unknown>;
-  readonly handlers: Partial<Record<'onBegin' | 'onStart' | 'onUpdate' | 'onEnd' | 'onFinalize', Handler>>;
+  readonly handlers: Partial<
+    Record<'onBegin' | 'onStart' | 'onUpdate' | 'onEnd' | 'onFinalize', Handler>
+  >;
 }
 
 function getMockGesture(testId: string): MockGesture {
@@ -116,7 +118,13 @@ function Sheet(props: Partial<SwipeDismissSheetProps>) {
 
 describe('swipe-dismiss-sheet-math', () => {
   it('stays open for short drags and dismisses past the distance threshold or on a flick', () => {
-    const base = { velocityY: 0, sheetHeight: 400, detentIndex: 0, detentCount: 0, canSwipeUp: false };
+    const base = {
+      velocityY: 0,
+      sheetHeight: 400,
+      detentIndex: 0,
+      detentCount: 0,
+      canSwipeUp: false,
+    };
     const threshold = computeSheetDismissDistance(400);
     expect(threshold).toBe(100);
 
@@ -127,7 +135,9 @@ describe('swipe-dismiss-sheet-math', () => {
       resolveSheetRelease({ ...base, translationY: 20, velocityY: SHEET_FLICK_VELOCITY }).action,
     ).toBe('dismiss');
     // Dragged far down, then flung back up: stays open.
-    expect(resolveSheetRelease({ ...base, translationY: 300, velocityY: -600 }).action).toBe('stay');
+    expect(resolveSheetRelease({ ...base, translationY: 300, velocityY: -600 }).action).toBe(
+      'stay',
+    );
   });
 
   it('clamps the dismiss distance for tiny and huge sheets', () => {
@@ -137,7 +147,9 @@ describe('swipe-dismiss-sheet-math', () => {
 
   it('walks hierarchical detents one level per swipe and only dismisses from the first', () => {
     const base = { velocityY: 0, sheetHeight: 700, detentCount: 2, canSwipeUp: false };
-    expect(resolveSheetRelease({ ...base, detentIndex: 0, translationY: -SHEET_EXPAND_DISTANCE })).toEqual({
+    expect(
+      resolveSheetRelease({ ...base, detentIndex: 0, translationY: -SHEET_EXPAND_DISTANCE }),
+    ).toEqual({
       action: 'expand',
       targetIndex: 1,
     });
@@ -145,9 +157,13 @@ describe('swipe-dismiss-sheet-math', () => {
       action: 'collapse',
       targetIndex: 0,
     });
-    expect(resolveSheetRelease({ ...base, detentIndex: 0, translationY: 400 }).action).toBe('dismiss');
+    expect(resolveSheetRelease({ ...base, detentIndex: 0, translationY: 400 }).action).toBe(
+      'dismiss',
+    );
     // At the top detent, swiping up only does something when onSwipeUp is wired.
-    expect(resolveSheetRelease({ ...base, detentIndex: 1, translationY: -200 }).action).toBe('stay');
+    expect(resolveSheetRelease({ ...base, detentIndex: 1, translationY: -200 }).action).toBe(
+      'stay',
+    );
     expect(
       resolveSheetRelease({ ...base, detentIndex: 1, translationY: -200, canSwipeUp: true }).action,
     ).toBe('swipe-up');
@@ -158,34 +174,67 @@ describe('swipe-dismiss-sheet-math', () => {
   });
 
   it('frames drags: 1:1 down at rest, shrinks then rubber-bands toward a lower detent, grows toward a taller one', () => {
-    expect(computeSheetDragFrame({ translationY: 80, baseHeight: null, prevHeight: null, nextHeight: null })).toEqual({
+    expect(
+      computeSheetDragFrame({
+        translationY: 80,
+        baseHeight: null,
+        prevHeight: null,
+        nextHeight: null,
+      }),
+    ).toEqual({
       translateY: 80,
       height: null,
     });
 
     // From 700 toward 320: shrinks first, then only a bounded stretch past 320.
-    const shrinking = computeSheetDragFrame({ translationY: 200, baseHeight: 700, prevHeight: 320, nextHeight: null });
+    const shrinking = computeSheetDragFrame({
+      translationY: 200,
+      baseHeight: 700,
+      prevHeight: 320,
+      nextHeight: null,
+    });
     expect(shrinking).toEqual({ translateY: 0, height: 500 });
-    const past = computeSheetDragFrame({ translationY: 900, baseHeight: 700, prevHeight: 320, nextHeight: null });
+    const past = computeSheetDragFrame({
+      translationY: 900,
+      baseHeight: 700,
+      prevHeight: 320,
+      nextHeight: null,
+    });
     expect(past.height).toBe(320);
     expect(past.translateY).toBeGreaterThan(0);
     expect(past.translateY).toBeLessThan(SHEET_RUBBER_BAND_MAX);
 
-    const growing = computeSheetDragFrame({ translationY: -100, baseHeight: 320, prevHeight: null, nextHeight: 700 });
+    const growing = computeSheetDragFrame({
+      translationY: -100,
+      baseHeight: 320,
+      prevHeight: null,
+      nextHeight: 700,
+    });
     expect(growing).toEqual({ translateY: 0, height: 420 });
 
     // Content-sized sheet pulled up only lifts a little.
-    const lifted = computeSheetDragFrame({ translationY: -500, baseHeight: null, prevHeight: null, nextHeight: null });
+    const lifted = computeSheetDragFrame({
+      translationY: -500,
+      baseHeight: null,
+      prevHeight: null,
+      nextHeight: null,
+    });
     expect(lifted.translateY).toBeLessThan(0);
     expect(lifted.translateY).toBeGreaterThan(-SHEET_RUBBER_BAND_MAX);
   });
 
   it('keeps the sheet above the keyboard and resolves detent heights', () => {
     const open = computeSheetMaxHeight({ windowHeight: 844, topInset: 47, keyboardHeight: 0 });
-    const withKeyboard = computeSheetMaxHeight({ windowHeight: 844, topInset: 47, keyboardHeight: 336 });
+    const withKeyboard = computeSheetMaxHeight({
+      windowHeight: 844,
+      topInset: 47,
+      keyboardHeight: 336,
+    });
     expect(open).toBe(Math.round(844 * 0.9));
     expect(withKeyboard).toBe(844 - 47 - 336 - 12);
-    expect(computeSheetMaxHeight({ windowHeight: 300, topInset: 20, keyboardHeight: 250 })).toBe(SHEET_MIN_HEIGHT);
+    expect(computeSheetMaxHeight({ windowHeight: 300, topInset: 20, keyboardHeight: 250 })).toBe(
+      SHEET_MIN_HEIGHT,
+    );
 
     expect(resolveDetentHeights([320, 'max'], 600)).toEqual([320, 600]);
     expect(resolveDetentHeights([900], 600)).toEqual([600]);
@@ -374,7 +423,11 @@ describe('SwipeDismissSheet', () => {
     const original = mocked.withSpring.getMockImplementation();
     const heldCloses: ((finished: boolean) => void)[] = [];
     mocked.withSpring.mockImplementation(
-      (toValue: number, config?: { overshootClamping?: boolean }, callback?: (finished: boolean) => void) => {
+      (
+        toValue: number,
+        config?: { overshootClamping?: boolean },
+        callback?: (finished: boolean) => void,
+      ) => {
         if (config?.overshootClamping && callback) {
           // Hold the close spring "in flight".
           heldCloses.push(callback);
@@ -423,7 +476,9 @@ describe('SwipeDismissSheet', () => {
     await dragSheet('sheet', { updates: [200], end: 200 });
     expect(confirmDismiss).toHaveBeenCalledTimes(1);
 
-    await view.rerenderSheet(<Sheet visible={false} onDismiss={onDismiss} confirmDismiss={confirmDismiss} />);
+    await view.rerenderSheet(
+      <Sheet visible={false} onDismiss={onDismiss} confirmDismiss={confirmDismiss} />,
+    );
     await act(async () => {
       answer(true);
     });
@@ -433,7 +488,11 @@ describe('SwipeDismissSheet', () => {
   it('follows one continuous drag that scrolls content to the top and then pulls the sheet down', async () => {
     const onDetentIndexChange = jest.fn();
     await renderSheet(
-      <Sheet detents={[320, 'max']} initialDetentIndex={1} onDetentIndexChange={onDetentIndexChange}>
+      <Sheet
+        detents={[320, 'max']}
+        initialDetentIndex={1}
+        onDetentIndexChange={onDetentIndexChange}
+      >
         <SwipeDismissSheetScrollView testID="sheet-scroll" gestureTestID="sheet-scroll-native">
           <Text>Long content</Text>
         </SwipeDismissSheetScrollView>
@@ -442,7 +501,9 @@ describe('SwipeDismissSheet', () => {
     const native = getMockGesture('sheet-scroll-native');
     const pan = getMockGesture('sheet-pan');
     const scrollTo = (y: number) =>
-      screen.getByTestId('sheet-scroll').props.onScroll({ nativeEvent: { contentOffset: { x: 0, y } } });
+      screen
+        .getByTestId('sheet-scroll')
+        .props.onScroll({ nativeEvent: { contentOffset: { x: 0, y } } });
 
     await act(async () => {
       scrollTo(240);
@@ -513,7 +574,9 @@ describe('SwipeDismissSheet', () => {
       expect(style.borderRadius).toBe(0);
       expect(style.backgroundColor).toBe(colors.bgCanvas);
       expect(style.borderColor).toBe(colors.borderStrong);
-      expect(StyleSheet.flatten(screen.getByTestId('sheet').props.style).justifyContent).toBe('center');
+      expect(StyleSheet.flatten(screen.getByTestId('sheet').props.style).justifyContent).toBe(
+        'center',
+      );
     },
   );
 

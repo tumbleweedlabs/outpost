@@ -1,16 +1,6 @@
-import {
-  CACHE_SCHEMA_VERSION,
-  openCacheDatabase,
-  type CacheStore,
-} from './cache-db';
-import {
-  DURABLE_MIGRATIONS,
-  type DurableMigration,
-} from './durable-migrations';
-import {
-  openDurableDatabase,
-  type DurableStore,
-} from './durable-db';
+import { CACHE_SCHEMA_VERSION, openCacheDatabase, type CacheStore } from './cache-db';
+import { DURABLE_MIGRATIONS, type DurableMigration } from './durable-migrations';
+import { openDurableDatabase, type DurableStore } from './durable-db';
 import {
   buildStorageLayout,
   resolveStorageNamespaceRoots,
@@ -126,9 +116,7 @@ export async function writeDurableThenCache<TDurable, TCache>(
  * Opens the scoped two-file SQLite storage (durable DB + disposable cache DB)
  * and ensures all backup-excluded directories and file tiers exist.
  */
-export async function openMobileStorage(
-  options: OpenMobileStorageOptions,
-): Promise<MobileStorage> {
+export async function openMobileStorage(options: OpenMobileStorageOptions): Promise<MobileStorage> {
   const layout = buildStorageLayout(options.roots, options.scope);
   const { driver, filesystem } = options;
 

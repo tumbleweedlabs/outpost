@@ -82,7 +82,8 @@ async function stageAssetNativelyAndHash(
       let total = 0;
       const totalSize = typeof handle.size === 'number' ? handle.size : null;
       while (totalSize === null || total < totalSize) {
-        const remaining = totalSize === null ? HASH_CHUNK_BYTES : Math.min(HASH_CHUNK_BYTES, totalSize - total);
+        const remaining =
+          totalSize === null ? HASH_CHUNK_BYTES : Math.min(HASH_CHUNK_BYTES, totalSize - total);
         if (remaining <= 0) {
           break;
         }
@@ -145,10 +146,7 @@ export function DriveTransfersHost({
   // Surface the first interactive 409 upload collision automatically so the user can pick Keep both / Replace.
   const activeCollision =
     snapshot.uploads.find(
-      (job) =>
-        job.status === 'collision' &&
-        job.interactive &&
-        job.id !== dismissedCollisionId,
+      (job) => job.status === 'collision' && job.interactive && job.id !== dismissedCollisionId,
     ) ?? null;
 
   useEffect(() => {
@@ -256,8 +254,8 @@ export function DriveTransfersHost({
       newMenuEntries: ({ folderId, isOffline }) => {
         const canQueueOfflineUpload = Boolean(
           mobileRuntimeRef.current?.queueEngine &&
-            mobileRuntimeRef.current?.storage?.durable &&
-            mobileRuntimeRef.current?.storage?.layout.pendingUploadsDir,
+          mobileRuntimeRef.current?.storage?.durable &&
+          mobileRuntimeRef.current?.storage?.layout.pendingUploadsDir,
         );
         const disabledOffline = isOffline && !canQueueOfflineUpload;
         const offlineHint = disabledOffline ? NEEDS_CONNECTION : undefined;

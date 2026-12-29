@@ -75,13 +75,18 @@ export function normalizeServiceOrigin(rawBaseUrl, allowInsecureHttp = false) {
   try {
     parsed = new URL(rawBaseUrl.trim());
   } catch (err) {
-    throw new Error(`Invalid baseUrl "${rawBaseUrl}": ${err instanceof Error ? err.message : String(err)}`, {
-      cause: err,
-    });
+    throw new Error(
+      `Invalid baseUrl "${rawBaseUrl}": ${err instanceof Error ? err.message : String(err)}`,
+      {
+        cause: err,
+      },
+    );
   }
   if (parsed.protocol === 'http:') {
     if (!allowInsecureHttp) {
-      throw new Error(`baseUrl "${rawBaseUrl}" must use https (pass allowInsecureHttp only for local tests)`);
+      throw new Error(
+        `baseUrl "${rawBaseUrl}" must use https (pass allowInsecureHttp only for local tests)`,
+      );
     }
   } else if (parsed.protocol !== 'https:') {
     throw new Error(`Unsupported baseUrl scheme "${parsed.protocol}"`);
@@ -130,10 +135,20 @@ function parseJsonResponse(bodyText, stepName) {
   }
 }
 
-function buildRequestSignal(timeoutMs, callerSignal, defaultTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
+function buildRequestSignal(
+  timeoutMs,
+  callerSignal,
+  defaultTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+) {
   const effectiveTimeoutMs = timeoutMs ?? defaultTimeoutMs;
-  if (typeof effectiveTimeoutMs !== 'number' || !Number.isFinite(effectiveTimeoutMs) || effectiveTimeoutMs <= 0) {
-    throw new Error(`Invalid timeoutMs "${String(effectiveTimeoutMs)}": expected a positive finite number`);
+  if (
+    typeof effectiveTimeoutMs !== 'number' ||
+    !Number.isFinite(effectiveTimeoutMs) ||
+    effectiveTimeoutMs <= 0
+  ) {
+    throw new Error(
+      `Invalid timeoutMs "${String(effectiveTimeoutMs)}": expected a positive finite number`,
+    );
   }
   const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
   if (callerSignal) {
@@ -331,7 +346,9 @@ export async function publishUpdate({
   const origin = normalizeServiceOrigin(baseUrl, allowInsecureHttp);
   const bearer = requireToken(token);
   if (!signedBundle || !signedBundle.publishMetadata || !signedBundle.manifestBytes) {
-    throw new Error('signedBundle with publishMetadata, manifestBytes, and assetsBySha256 is required');
+    throw new Error(
+      'signedBundle with publishMetadata, manifestBytes, and assetsBySha256 is required',
+    );
   }
 
   const meta = signedBundle.publishMetadata;
@@ -529,10 +546,14 @@ export async function putFingerprint({
     throw new Error(`Invalid nativeGitSha "${String(nativeGitSha)}"`);
   }
   if (!Number.isSafeInteger(nativeSequence) || nativeSequence <= 0) {
-    throw new Error(`Invalid nativeSequence "${String(nativeSequence)}": expected positive integer`);
+    throw new Error(
+      `Invalid nativeSequence "${String(nativeSequence)}": expected positive integer`,
+    );
   }
   if (uploadedAt !== undefined && !isValidRfc3339Timestamp(uploadedAt)) {
-    throw new Error(`Invalid uploadedAt "${String(uploadedAt)}": expected strict RFC 3339 timestamp`);
+    throw new Error(
+      `Invalid uploadedAt "${String(uploadedAt)}": expected strict RFC 3339 timestamp`,
+    );
   }
 
   const origin = normalizeServiceOrigin(baseUrl, allowInsecureHttp);
@@ -668,10 +689,14 @@ export async function putDeliveryState({
     throw new Error(`Invalid lastDeliveredGitSha "${String(lastDeliveredGitSha)}"`);
   }
   if (typeof lastDeliveredKind !== 'string' || !DELIVERY_KINDS.has(lastDeliveredKind)) {
-    throw new Error(`Invalid lastDeliveredKind "${String(lastDeliveredKind)}": expected "ota" or "native"`);
+    throw new Error(
+      `Invalid lastDeliveredKind "${String(lastDeliveredKind)}": expected "ota" or "native"`,
+    );
   }
   if (!Number.isSafeInteger(deliverySequence) || deliverySequence <= 0) {
-    throw new Error(`Invalid deliverySequence "${String(deliverySequence)}": expected positive integer`);
+    throw new Error(
+      `Invalid deliverySequence "${String(deliverySequence)}": expected positive integer`,
+    );
   }
   if (runtimeVersion !== undefined && !isValidRuntimeVersion(runtimeVersion)) {
     throw new Error(`Invalid runtimeVersion "${String(runtimeVersion)}"`);

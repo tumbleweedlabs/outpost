@@ -15,10 +15,7 @@ import {
   type SectionListRenderItemInfo,
 } from 'react-native';
 
-import {
-  formatWallDate,
-  type CalendarDateTimePreferences,
-} from '@/calendar-primitives';
+import { formatWallDate, type CalendarDateTimePreferences } from '@/calendar-primitives';
 import { TaskCheckMotion } from '@/surfaces';
 import { useTheme } from '@/theme';
 
@@ -415,11 +412,7 @@ function CalendarAgendaViewInner({
       // On Android, flinging into the top/bottom edge can stop without firing
       // onMomentumScrollEnd; reset scroll state when reported velocity hits zero.
       const velocity = event.nativeEvent.velocity;
-      if (
-        isScrollingRef.current &&
-        velocity !== undefined &&
-        Math.abs(velocity.y) < 0.01
-      ) {
+      if (isScrollingRef.current && velocity !== undefined && Math.abs(velocity.y) < 0.01) {
         isScrollingRef.current = false;
         flushPendingVisibleMonth();
       }
@@ -535,7 +528,11 @@ function CalendarAgendaViewInner({
   );
 
   const renderItem = useCallback(
-    ({ item: row, index, section }: SectionListRenderItemInfo<AgendaSectionRow, AgendaDaySection>) => {
+    ({
+      item: row,
+      index,
+      section,
+    }: SectionListRenderItemInfo<AgendaSectionRow, AgendaDaySection>) => {
       const isLast = index === section.data.length - 1;
 
       if (row.kind === 'empty-today') {
@@ -633,7 +630,10 @@ function CalendarAgendaViewInner({
                   }}
                   hitSlop={8}
                   accessibilityRole="checkbox"
-                  accessibilityState={{ checked: scheduleItem.isCompletedToday, disabled: !canToggle }}
+                  accessibilityState={{
+                    checked: scheduleItem.isCompletedToday,
+                    disabled: !canToggle,
+                  }}
                   accessibilityLabel={
                     scheduleItem.isCompletedToday
                       ? `Mark ${scheduleItem.title} not done`
@@ -651,7 +651,9 @@ function CalendarAgendaViewInner({
                         styles.taskCheckbox,
                         {
                           borderColor: scheduleItem.isCompletedToday ? colors.accent : accentColor,
-                          backgroundColor: scheduleItem.isCompletedToday ? colors.accent : 'transparent',
+                          backgroundColor: scheduleItem.isCompletedToday
+                            ? colors.accent
+                            : 'transparent',
                           borderRadius: radii.xs,
                         },
                       ]}
@@ -669,7 +671,9 @@ function CalendarAgendaViewInner({
                     styles.taskCheckbox,
                     {
                       borderColor: scheduleItem.isCompletedToday ? colors.accent : accentColor,
-                      backgroundColor: scheduleItem.isCompletedToday ? colors.accent : 'transparent',
+                      backgroundColor: scheduleItem.isCompletedToday
+                        ? colors.accent
+                        : 'transparent',
                       borderRadius: radii.xs,
                     },
                   ]}
@@ -723,9 +727,7 @@ function CalendarAgendaViewInner({
           <Pressable
             testID={`calendar-agenda-birthday-${scheduleItem.contactId}`}
             onPress={onSelectBirthday ? () => onSelectBirthday(scheduleItem) : undefined}
-            onLongPress={
-              onLongPressBirthday ? () => onLongPressBirthday(scheduleItem) : undefined
-            }
+            onLongPress={onLongPressBirthday ? () => onLongPressBirthday(scheduleItem) : undefined}
             accessibilityRole={onSelectBirthday ? 'button' : 'summary'}
             accessibilityLabel={`${scheduleItem.title}, Birthdays, Read only`}
             style={({ pressed }) => [
@@ -863,9 +865,7 @@ function CalendarAgendaViewInner({
         ]}
       >
         <ChevronUp size={15} color={colors.textSecondary} strokeWidth={2} />
-        <Text style={[typography.caption, { color: colors.textSecondary }]}>
-          Load earlier
-        </Text>
+        <Text style={[typography.caption, { color: colors.textSecondary }]}>Load earlier</Text>
       </Pressable>
     ),
     [
@@ -904,9 +904,7 @@ function CalendarAgendaViewInner({
         ) : (
           <ChevronDown size={15} color={colors.textSecondary} strokeWidth={2} />
         )}
-        <Text style={[typography.caption, { color: colors.textSecondary }]}>
-          Load more dates
-        </Text>
+        <Text style={[typography.caption, { color: colors.textSecondary }]}>Load more dates</Text>
       </Pressable>
     ),
     [

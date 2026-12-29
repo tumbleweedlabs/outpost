@@ -5,11 +5,7 @@ import {
   type OutpostApiClient,
 } from '@outpost/api-client';
 
-import {
-  hasCapability,
-  MOBILE_CAPABILITIES,
-  type CapabilitySource,
-} from '../../auth/capabilities';
+import { hasCapability, MOBILE_CAPABILITIES, type CapabilitySource } from '../../auth/capabilities';
 
 export type CalendarCollectionTrashSummaryResource =
   components['schemas']['CalendarCollectionTrashSummaryResource'];
@@ -111,22 +107,18 @@ export function mergeCalendarTrashEntries(
     ? calendars.filter((calendar) => calendar.deleted_at >= oldestLoadedEventDeletedAt)
     : calendars;
   const combined: CalendarTrashEntry[] = [
-    ...visibleCalendars.map(
-      (calendar): CalendarTrashEntry => ({
-        kind: 'calendar',
-        deletedAt: calendar.deleted_at,
-        id: calendar.id,
-        calendar,
-      }),
-    ),
-    ...events.map(
-      (event): CalendarTrashEntry => ({
-        kind: 'event',
-        deletedAt: event.deleted_at,
-        id: event.id,
-        event,
-      }),
-    ),
+    ...visibleCalendars.map((calendar): CalendarTrashEntry => ({
+      kind: 'calendar',
+      deletedAt: calendar.deleted_at,
+      id: calendar.id,
+      calendar,
+    })),
+    ...events.map((event): CalendarTrashEntry => ({
+      kind: 'event',
+      deletedAt: event.deleted_at,
+      id: event.id,
+      event,
+    })),
   ];
   combined.sort((a, b) => {
     if (a.deletedAt !== b.deletedAt) {

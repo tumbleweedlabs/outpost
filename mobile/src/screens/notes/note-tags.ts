@@ -187,7 +187,8 @@ function removeTagsFromFrontmatterYaml(
 /** Whether `#tag` already appears as a canonical tag in frontmatter or outside code spans/fences. */
 function hasCanonicalNoteTag(content: string, canonicalTarget: string): boolean {
   return extractNoteTagsFromMarkdown(content).some(
-    (existing) => (normalizeCanonicalTag(existing) ?? normalizeTagPath(existing)) === canonicalTarget,
+    (existing) =>
+      (normalizeCanonicalTag(existing) ?? normalizeTagPath(existing)) === canonicalTarget,
   );
 }
 
@@ -205,9 +206,7 @@ export function applyInlineNoteTags(
 ): string {
   let body = content;
   const removeCanonical = new Set(
-    remove
-      .map((tag) => normalizeCanonicalTag(tag) ?? normalizeTagPath(tag))
-      .filter(Boolean),
+    remove.map((tag) => normalizeCanonicalTag(tag) ?? normalizeTagPath(tag)).filter(Boolean),
   );
   if (removeCanonical.size > 0) {
     const fm = frontmatterRange(content);

@@ -5,10 +5,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import type { AddressBook } from '../screens/contacts/contacts-queries';
 import { ThemeProvider } from '../theme';
-import {
-  WritableAddressBookPicker,
-  filterWritableAddressBooks,
-} from './WritableAddressBookPicker';
+import { WritableAddressBookPicker, filterWritableAddressBooks } from './WritableAddressBookPicker';
 
 const TEST_METRICS = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
@@ -68,11 +65,7 @@ describe('WritableAddressBookPicker (ADR-0038 / #1240)', () => {
     const onChange = jest.fn();
 
     await renderWithProviders(
-      <WritableAddressBookPicker
-        books={SAMPLE_BOOKS}
-        onChange={onChange}
-        testID="ab-picker"
-      />,
+      <WritableAddressBookPicker books={SAMPLE_BOOKS} onChange={onChange} testID="ab-picker" />,
     );
 
     await waitFor(() => {

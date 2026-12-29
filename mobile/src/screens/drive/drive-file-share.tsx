@@ -161,7 +161,12 @@ export function useDriveFileShare({
                 prev && prev.item.id === item.id
                   ? Math.max(prev.bytesWritten, progress.bytesWritten)
                   : progress.bytesWritten,
-              totalBytes: progress.totalBytes > 0 ? progress.totalBytes : item.size_bytes > 0 ? item.size_bytes : -1,
+              totalBytes:
+                progress.totalBytes > 0
+                  ? progress.totalBytes
+                  : item.size_bytes > 0
+                    ? item.size_bytes
+                    : -1,
             }));
           },
         });
@@ -179,7 +184,11 @@ export function useDriveFileShare({
         }
         return true;
       } catch (error) {
-        if (controller.signal.aborted || error instanceof DriveShareCancelledError || isAbortLikeError(error)) {
+        if (
+          controller.signal.aborted ||
+          error instanceof DriveShareCancelledError ||
+          isAbortLikeError(error)
+        ) {
           return false;
         }
         reportError(describePreviewError(error));
@@ -237,9 +246,7 @@ export function DriveShareProgressSheet({
 
   const hasTotal = Boolean(state && state.totalBytes > 0);
   const fraction =
-    state && hasTotal
-      ? Math.max(0, Math.min(1, state.bytesWritten / state.totalBytes))
-      : null;
+    state && hasTotal ? Math.max(0, Math.min(1, state.bytesWritten / state.totalBytes)) : null;
   const percent = fraction !== null ? Math.round(fraction * 100) : null;
   const progressText = state
     ? hasTotal
@@ -283,10 +290,7 @@ export function DriveShareProgressSheet({
             />
           ) : (
             <View
-              style={[
-                styles.track,
-                { backgroundColor: colors.bgSubtle, borderRadius: radii.pill },
-              ]}
+              style={[styles.track, { backgroundColor: colors.bgSubtle, borderRadius: radii.pill }]}
             />
           )}
 

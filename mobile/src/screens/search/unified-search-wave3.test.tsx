@@ -264,7 +264,9 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
 
     // Notes scope: tag chips come from the results, sort chips map to the server sort.
     await fireEvent.press(screen.getByTestId('unified-search-see-all-notes'));
-    expect(screen.getByTestId('unified-search-scope-notes').props.accessibilityState?.selected).toBe(true);
+    expect(
+      screen.getByTestId('unified-search-scope-notes').props.accessibilityState?.selected,
+    ).toBe(true);
     await waitFor(() => {
       expect(screen.getByTestId('unified-search-filter-note-tag-travel')).toBeTruthy();
       expect(screen.getByTestId('unified-search-filter-note-tag-home')).toBeTruthy();
@@ -303,7 +305,8 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
     });
     expect(
       getCalls.some(
-        (c) => c.url === '/api/v1/drive/search' && c.query.type === 'folder' && c.query.q === undefined,
+        (c) =>
+          c.url === '/api/v1/drive/search' && c.query.type === 'folder' && c.query.q === undefined,
       ),
     ).toBe(true);
   });
@@ -339,7 +342,9 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
       <Text testID={`note-overlay-${target.id}`}>{target.id}</Text>
     ));
     registerOverlayDetailRenderer('drive-file', ({ target }) => (
-      <Text testID={`drive-overlay-${target.id}`}>{`${target.id}|${target.isFolder ? 'folder' : 'file'}`}</Text>
+      <Text
+        testID={`drive-overlay-${target.id}`}
+      >{`${target.id}|${target.isFolder ? 'folder' : 'file'}`}</Text>
     ));
 
     // Tablet: the overlay opens above search, so search stays open underneath.
@@ -353,7 +358,10 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
     await waitFor(() => {
       expect(screen.getByTestId('note-overlay-itm_note_kyoto')).toBeTruthy();
     });
-    expect(getOverlayDetailStack().at(-1)?.target).toMatchObject({ kind: 'note', id: 'itm_note_kyoto' });
+    expect(getOverlayDetailStack().at(-1)?.target).toMatchObject({
+      kind: 'note',
+      id: 'itm_note_kyoto',
+    });
     expect(onClose).not.toHaveBeenCalled();
 
     // Tablet overlays are a centered sheet closed with its X button.
@@ -460,9 +468,7 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
     });
 
     // Nothing went to the network while offline.
-    expect(
-      getCalls.some((c) => c.url.endsWith('/search')),
-    ).toBe(false);
+    expect(getCalls.some((c) => c.url.endsWith('/search'))).toBe(false);
   });
 
   it('lists Calendars from this device in the Calendar picker while TanStack Query is offline', async () => {

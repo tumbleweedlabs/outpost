@@ -4,11 +4,7 @@ import { ActionSheetIOS, Linking, Platform, Pressable, Text } from 'react-native
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { ThemeProvider } from '../theme';
-import {
-  presentIosMapsChooser,
-  useMapsHandoff,
-  type MapsHandoffResult,
-} from './maps-handoff';
+import { presentIosMapsChooser, useMapsHandoff, type MapsHandoffResult } from './maps-handoff';
 
 const INITIAL_METRICS = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
@@ -105,15 +101,11 @@ describe('calendar-primitives/maps-handoff shared ActionSheet chooser', () => {
 
   it('resolves cancelled when dismissing the shared ActionSheet via Cancel without opening any URL', async () => {
     const nativeSheetSpy = jest.spyOn(ActionSheetIOS, 'showActionSheetWithOptions');
-    jest
-      .spyOn(Linking, 'canOpenURL')
-      .mockImplementation(async (url) => url === 'comgooglemaps://');
+    jest.spyOn(Linking, 'canOpenURL').mockImplementation(async (url) => url === 'comgooglemaps://');
     const openUrlSpy = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
     const onResult = jest.fn();
 
-    await renderWithProviders(
-      <MapsHandoffHarness location="Blue Bottle" onResult={onResult} />,
-    );
+    await renderWithProviders(<MapsHandoffHarness location="Blue Bottle" onResult={onResult} />);
 
     await fireEvent.press(screen.getByTestId('open-maps-btn'));
 
@@ -132,9 +124,7 @@ describe('calendar-primitives/maps-handoff shared ActionSheet chooser', () => {
 
   it('routes presentIosMapsChooser through the mounted ActionSheet host without calling ActionSheetIOS', async () => {
     const nativeSheetSpy = jest.spyOn(ActionSheetIOS, 'showActionSheetWithOptions');
-    await renderWithProviders(
-      <MapsHandoffHarness location="HQ" onResult={jest.fn()} />,
-    );
+    await renderWithProviders(<MapsHandoffHarness location="HQ" onResult={jest.fn()} />);
 
     let pending!: Promise<'apple' | 'google' | 'waze' | null>;
     await act(async () => {

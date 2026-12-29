@@ -53,9 +53,7 @@ export function NoteConflictSheet({
       error={error}
       onReloadLatest={onReloadLatest}
       onSaveCopy={onSaveCopy}
-      saveCopyLabel={
-        kind === 'scratchpad' ? 'Save local copy as Note' : 'Save as Conflict Copy'
-      }
+      saveCopyLabel={kind === 'scratchpad' ? 'Save local copy as Note' : 'Save as Conflict Copy'}
       onOverwrite={onOverwrite}
       onCopyUnsaved={onCopyUnsaved}
       onDismiss={onDismiss}

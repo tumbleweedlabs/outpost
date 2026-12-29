@@ -8,11 +8,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react-nativ
 import { Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import {
-  getCachedDriveItem,
-  openCacheDatabase,
-  upsertCachedDriveItems,
-} from '@/storage';
+import { getCachedDriveItem, openCacheDatabase, upsertCachedDriveItems } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import { ThemeProvider } from '@/theme';
 

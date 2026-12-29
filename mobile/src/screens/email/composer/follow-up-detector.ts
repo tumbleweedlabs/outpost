@@ -257,10 +257,7 @@ const DEADLINE_WEEKDAY_RE = new RegExp(
   `\\b${DEADLINE_CUE}\\s+${OPTIONAL_TOD}${WEEKDAY_PATTERN}`,
   'iu',
 );
-const DEADLINE_TOMORROW_RE = new RegExp(
-  `\\b${DEADLINE_CUE}\\s+${OPTIONAL_TOD}tomorrow\\b`,
-  'iu',
-);
+const DEADLINE_TOMORROW_RE = new RegExp(`\\b${DEADLINE_CUE}\\s+${OPTIONAL_TOD}tomorrow\\b`, 'iu');
 const DEADLINE_EOW_RE = new RegExp(
   `\\b${DEADLINE_CUE}\\s+(?:the\\s+)?(?:end\\s+of\\s+(?:the\\s+)?week|eow)\\b`,
   'iu',

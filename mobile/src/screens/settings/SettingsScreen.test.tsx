@@ -7,10 +7,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { createMemoryOutpostBuildProvenanceBridge } from '../../../modules/outpost-build-provenance/src';
 import { RootProviders, type AuthSessionProvider, type AuthSessionState } from '@/core';
-import {
-  getLastSelectedSettingsSection,
-  resetSettingsSectionRequest,
-} from '@/navigation';
+import { getLastSelectedSettingsSection, resetSettingsSectionRequest } from '@/navigation';
 import { AppLockOverlayContext } from '@/security/app-lock-overlay-context';
 import { resetToastStore, ToastHost } from '@/surfaces';
 import { ThemeProvider } from '@/theme';
@@ -273,10 +270,7 @@ describe('SettingsScreen App version section', () => {
     const phoneView = await render(
       <SafeAreaProvider initialMetrics={phonePortrait}>
         <ThemeProvider initialPaletteId="graphite" initialMode="light">
-          <SettingsScreen
-            devDiagnosticsEnabled={false}
-            dogfoodOtaController={publicController}
-          />
+          <SettingsScreen devDiagnosticsEnabled={false} dogfoodOtaController={publicController} />
         </ThemeProvider>
       </SafeAreaProvider>,
     );
@@ -304,10 +298,7 @@ describe('SettingsScreen App version section', () => {
     const landscapeView = await render(
       <SafeAreaProvider initialMetrics={phoneLandscape}>
         <ThemeProvider initialPaletteId="graphite" initialMode="dark">
-          <SettingsScreen
-            devDiagnosticsEnabled={false}
-            dogfoodOtaController={publicController}
-          />
+          <SettingsScreen devDiagnosticsEnabled={false} dogfoodOtaController={publicController} />
         </ThemeProvider>
       </SafeAreaProvider>,
     );
@@ -322,10 +313,7 @@ describe('SettingsScreen App version section', () => {
     await render(
       <SafeAreaProvider initialMetrics={tabletMetrics}>
         <ThemeProvider initialPaletteId="graphite" initialMode="light">
-          <SettingsScreen
-            devDiagnosticsEnabled={false}
-            dogfoodOtaController={publicController}
-          />
+          <SettingsScreen devDiagnosticsEnabled={false} dogfoodOtaController={publicController} />
         </ThemeProvider>
       </SafeAreaProvider>,
     );
@@ -403,9 +391,7 @@ describe('SettingsScreen App version section', () => {
       );
 
       // Shortened update ID + copyable full UUID with global toast feedback
-      expect(screen.getByTestId('settings-app-version-update-id').props.children).toBe(
-        'aaaaaaaa…',
-      );
+      expect(screen.getByTestId('settings-app-version-update-id').props.children).toBe('aaaaaaaa…');
       await fireEvent.press(screen.getByTestId('settings-app-version-copy-update-id'));
       await waitFor(() => {
         expect(clipboardSpy).toHaveBeenCalledWith(activeUpdateId);
@@ -759,8 +745,9 @@ describe('SettingsScreen App version section', () => {
       },
     };
 
-    let resolveFlush: ((result: { label: string; dirty: boolean; reason?: string }) => void) | null =
-      null;
+    let resolveFlush:
+      | ((result: { label: string; dirty: boolean; reason?: string }) => void)
+      | null = null;
     let resolveReload: (() => void) | null = null;
 
     const updates = createDogfoodUpdatesAdapter({

@@ -37,10 +37,7 @@ afterEach(() => {
 });
 
 function escapeXml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function writeMinimalValidPrebuiltIosFixture(
@@ -659,7 +656,11 @@ exit 1
 
 async function startStubAscServerForRelease(expectedGroupName: string): Promise<{
   readonly baseUrl: string;
-  readonly assignedCalls: { readonly groupName: string; readonly buildNumber: string; readonly marketingVersion: string }[];
+  readonly assignedCalls: {
+    readonly groupName: string;
+    readonly buildNumber: string;
+    readonly marketingVersion: string;
+  }[];
   readonly close: () => Promise<void>;
 }> {
   const assignedCalls: { groupName: string; buildNumber: string; marketingVersion: string }[] = [];
@@ -681,7 +682,9 @@ async function startStubAscServerForRelease(expectedGroupName: string): Promise<
 
     if (req.method === 'GET' && url.pathname === '/v1/apps') {
       sendJson(200, {
-        data: [{ id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } }],
+        data: [
+          { id: 'app-1', type: 'apps', attributes: { bundleId: 'com.tumbleweedlabs.outpost' } },
+        ],
       });
       return;
     }
@@ -689,7 +692,13 @@ async function startStubAscServerForRelease(expectedGroupName: string): Promise<
       const requestedName = url.searchParams.get('filter[name]') ?? '';
       if (requestedName === expectedGroupName) {
         sendJson(200, {
-          data: [{ id: 'grp-1', type: 'betaGroups', attributes: { name: expectedGroupName, isInternalGroup: true } }],
+          data: [
+            {
+              id: 'grp-1',
+              type: 'betaGroups',
+              attributes: { name: expectedGroupName, isInternalGroup: true },
+            },
+          ],
         });
       } else {
         sendJson(200, { data: [] });
@@ -848,9 +857,15 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
         expect(exportPlist.testFlightInternalTestingOnly).toBe(true);
 
         // Prebuild, pod install, and xcodebuild archive must see identical OUTPOST_MOBILE_* env vars.
-        const prebuildEnv = fs.readFileSync(path.join(sandbox.captureDir, 'prebuild-env.txt'), 'utf8');
+        const prebuildEnv = fs.readFileSync(
+          path.join(sandbox.captureDir, 'prebuild-env.txt'),
+          'utf8',
+        );
         const podEnv = fs.readFileSync(path.join(sandbox.captureDir, 'pod-env.txt'), 'utf8');
-        const archiveEnv = fs.readFileSync(path.join(sandbox.captureDir, 'archive-env.txt'), 'utf8');
+        const archiveEnv = fs.readFileSync(
+          path.join(sandbox.captureDir, 'archive-env.txt'),
+          'utf8',
+        );
         expect(prebuildEnv).toBe(archiveEnv);
         expect(podEnv).toBe(archiveEnv);
         expect(archiveEnv).toContain('OUTPOST_MOBILE_DOGFOOD_OTA=1');
@@ -1016,17 +1031,13 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
         OUTPOST_MOBILE_GIT_SHA: SAMPLE_GIT_SHA,
       });
       expect(liveDogfoodMissingFp.failed).toBe(true);
-      expect(liveDogfoodMissingFp.stderr).toMatch(/live dogfood upload requires --expected-runtime-version/i);
+      expect(liveDogfoodMissingFp.stderr).toMatch(
+        /live dogfood upload requires --expected-runtime-version/i,
+      );
 
       // Strict per-channel TestFlight group allowlist rejects cross-channel or unknown groups.
       const dogfoodWrongGroup = await runExpectFail(
-        [
-          '--channel',
-          'dogfood',
-          '--testflight-group',
-          'Release Candidates',
-          '--preflight-only',
-        ],
+        ['--channel', 'dogfood', '--testflight-group', 'Release Candidates', '--preflight-only'],
         {
           APP_VARIANT: 'production',
           OUTPOST_MOBILE_DOGFOOD_OTA: '1',
@@ -1034,7 +1045,9 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
         },
       );
       expect(dogfoodWrongGroup.failed).toBe(true);
-      expect(dogfoodWrongGroup.stderr).toMatch(/TestFlight group "Release Candidates" is forbidden for channel "dogfood"/i);
+      expect(dogfoodWrongGroup.stderr).toMatch(
+        /TestFlight group "Release Candidates" is forbidden for channel "dogfood"/i,
+      );
 
       const releaseWrongGroup = await runExpectFail(
         ['--channel', 'release', '--testflight-group', 'Dogfood', '--preflight-only'],
@@ -1044,7 +1057,9 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
         },
       );
       expect(releaseWrongGroup.failed).toBe(true);
-      expect(releaseWrongGroup.stderr).toMatch(/TestFlight group "Dogfood" is forbidden for channel "release"/i);
+      expect(releaseWrongGroup.stderr).toMatch(
+        /TestFlight group "Dogfood" is forbidden for channel "release"/i,
+      );
 
       const releaseUnknownGroup = await runExpectFail(
         ['--channel', 'release', '--preflight-only'],
@@ -1055,7 +1070,9 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
         },
       );
       expect(releaseUnknownGroup.failed).toBe(true);
-      expect(releaseUnknownGroup.stderr).toMatch(/TestFlight group "External Beta" is forbidden for channel "release"/i);
+      expect(releaseUnknownGroup.stderr).toMatch(
+        /TestFlight group "External Beta" is forbidden for channel "release"/i,
+      );
 
       // Live (DRY_RUN=0) upload with APP_VARIANT=development must be rejected before prebuild.
       const liveDevUpload = await runExpectFail(['--channel', 'release'], {
@@ -1063,7 +1080,9 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
         OUTPOST_MOBILE_DOGFOOD_OTA: '0',
       });
       expect(liveDevUpload.failed).toBe(true);
-      expect(liveDevUpload.stderr).toMatch(/refusing live TestFlight upload for APP_VARIANT="development"/i);
+      expect(liveDevUpload.stderr).toMatch(
+        /refusing live TestFlight upload for APP_VARIANT="development"/i,
+      );
 
       expect(fs.existsSync(path.join(sandbox.captureDir, 'prebuild-env.txt'))).toBe(false);
     });
@@ -1079,12 +1098,7 @@ describe('mobile/scripts/release-ios.sh (#1563)', () => {
       try {
         const result = await execFileAsync(
           'bash',
-          [
-            sandbox.releaseScriptPath,
-            '--dry-run',
-            '--expected-runtime-version',
-            SAMPLE_RUNTIME_FP,
-          ],
+          [sandbox.releaseScriptPath, '--dry-run', '--expected-runtime-version', SAMPLE_RUNTIME_FP],
           {
             encoding: 'utf8',
             env: buildSandboxEnv(sandbox, {

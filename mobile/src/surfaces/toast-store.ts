@@ -194,9 +194,7 @@ function resolveActions(options: ToastOptions): {
 } {
   if (options.actions && options.actions.length > 0) {
     const copied = [...options.actions];
-    return copied.length === 1
-      ? { action: copied[0], actions: copied }
-      : { actions: copied };
+    return copied.length === 1 ? { action: copied[0], actions: copied } : { actions: copied };
   }
   if (options.action) {
     return { action: options.action };
@@ -209,9 +207,7 @@ function resolveDuration(options: ToastOptions, hasAnyAction: boolean): number {
     return 0;
   }
   if (options.duration !== undefined) {
-    return Number.isFinite(options.duration) && options.duration > 0
-      ? options.duration
-      : 0;
+    return Number.isFinite(options.duration) && options.duration > 0 ? options.duration : 0;
   }
   return hasAnyAction ? TOAST_ACTION_DURATION_MS : TOAST_DEFAULT_DURATION_MS;
 }
@@ -272,8 +268,7 @@ function enforceStackLimit(): void {
   const overflow = openRecords.length - TOAST_MAX_VISIBLE;
   for (let i = 0; i < overflow; i += 1) {
     const remainingOpen = records.filter((item) => !item.closing);
-    const candidate =
-      remainingOpen.find((item) => item.duration > 0) ?? remainingOpen[0];
+    const candidate = remainingOpen.find((item) => item.duration > 0) ?? remainingOpen[0];
     if (!candidate) {
       break;
     }
@@ -537,8 +532,7 @@ export function registerToastHost(
   return () => {
     const before = computeActiveHostId();
     registeredHosts = registeredHosts.filter((h) => h.id !== hostId);
-    const prunedClosing =
-      registeredHosts.length === 0 && records.some((item) => item.closing);
+    const prunedClosing = registeredHosts.length === 0 && records.some((item) => item.closing);
     if (prunedClosing) {
       records = records.filter((item) => !item.closing);
     }

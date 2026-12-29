@@ -16,11 +16,7 @@ import {
   MOBILE_CAPABILITIES,
   type CapabilitySource,
 } from '@/auth/capabilities';
-import {
-  useOptionalCoreRuntime,
-  useOptionalMobileRuntime,
-  useOptionalQueryClient,
-} from '@/core';
+import { useOptionalCoreRuntime, useOptionalMobileRuntime, useOptionalQueryClient } from '@/core';
 import type { FilesProviderController, FilesProviderSnapshot } from '@/files-provider';
 import {
   createDeviceSettingsStore,
@@ -388,7 +384,11 @@ export function StorageScreen({
     );
   };
 
-  const divider = { borderTopWidth: 1, borderTopColor: colors.borderHairline, paddingTop: spacing.sm };
+  const divider = {
+    borderTopWidth: 1,
+    borderTopColor: colors.borderHairline,
+    paddingTop: spacing.sm,
+  };
 
   return (
     <WorkSurface testID="storage-screen">
@@ -416,9 +416,7 @@ export function StorageScreen({
           >
             <View style={styles.toolbarTitle}>
               <HardDrive size={15} color={colors.accentText} strokeWidth={1.9} />
-              <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                Storage use
-              </Text>
+              <Text style={[typography.caption, { color: colors.textSecondary }]}>Storage use</Text>
             </View>
             <Pressable
               testID="storage-refresh-usage"
@@ -487,9 +485,7 @@ export function StorageScreen({
                     'storage-notes-offline-size',
                     'Notes offline text',
                     breakdown?.notesOfflineBytes,
-                    breakdown
-                      ? pluralize(breakdown.notesOfflineCount, 'note', 'notes')
-                      : null,
+                    breakdown ? pluralize(breakdown.notesOfflineCount, 'note', 'notes') : null,
                   )}
                   <Text style={[typography.caption, { color: colors.textSecondary }]}>
                     Note text kept for reading and searching offline, up to 500 MB.

@@ -33,11 +33,7 @@ export {
   type ResolveCompatibilityNoticeInput,
   type ServerProtocolInfo,
 } from './compatibility';
-export {
-  AuthStoreProvider,
-  useOptionalAuthStore,
-  type AuthStoreProviderProps,
-} from './context';
+export { AuthStoreProvider, useOptionalAuthStore, type AuthStoreProviderProps } from './context';
 export {
   DEFAULT_DISCOVERY_TIMEOUT_MS,
   INSECURE_HTTP_EXPLANATION,

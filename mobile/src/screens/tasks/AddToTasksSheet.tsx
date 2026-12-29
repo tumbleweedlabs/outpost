@@ -1,26 +1,10 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  Check,
-  ListPlus,
-  ListTodo,
-  Plus,
-  Search,
-  X,
-} from 'lucide-react-native';
+import { Check, ListPlus, ListTodo, Plus, Search, X } from 'lucide-react-native';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import {
-  getDeviceTimeZone,
-  type CalendarDateTimePreferences,
-} from '@/calendar-primitives';
+import { getDeviceTimeZone, type CalendarDateTimePreferences } from '@/calendar-primitives';
 import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
 import type { PendingChangesEngine } from '@/queue';
 import {
@@ -37,10 +21,7 @@ import {
   confirmDiscardChanges,
   showToast,
 } from '@/surfaces';
-import {
-  chromeMetrics as designChromeMetrics,
-  useTheme,
-} from '@/theme';
+import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
 import {
   buildAddToTasksQuickAddPrefill,
@@ -216,13 +197,9 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
   const apiClient =
     explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
   const cacheStore =
-    explicitCacheStore !== undefined
-      ? explicitCacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined
-      ? explicitQueueEngine
-      : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
   const stagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
@@ -459,9 +436,7 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
         alreadyLinked: linkedTaskIds.has(item.id),
         task: item.task ?? taskById.get(item.id),
       }));
-      return results.length > 0
-        ? [{ id: 'results', label: 'Matching tasks', items: results }]
-        : [];
+      return results.length > 0 ? [{ id: 'results', label: 'Matching tasks', items: results }] : [];
     }
 
     const seen = new Set<string>();
@@ -641,10 +616,7 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
     ],
   );
 
-  const prefill = useMemo(
-    () => (target ? buildAddToTasksQuickAddPrefill(target) : null),
-    [target],
-  );
+  const prefill = useMemo(() => (target ? buildAddToTasksQuickAddPrefill(target) : null), [target]);
 
   const isPickerLoading =
     trimmedQuery.length > 0
@@ -666,9 +638,7 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
         visible={visible && Boolean(target)}
         onDismiss={onClose}
         confirmDismiss={
-          mode === 'quick_add' && quickAddDirty
-            ? () => confirmDiscardChanges()
-            : undefined
+          mode === 'quick_add' && quickAddDirty ? () => confirmDiscardChanges() : undefined
         }
         onSwipeUp={
           mode === 'quick_add' && onExpandToFullSheet
@@ -952,9 +922,7 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
                         const isBusy = linkingId === candidate.id;
                         const disabled = candidate.alreadyLinked || Boolean(linkingId);
                         const subParts = [
-                          candidate.parentTitle
-                            ? `Subtask of ${candidate.parentTitle}`
-                            : undefined,
+                          candidate.parentTitle ? `Subtask of ${candidate.parentTitle}` : undefined,
                           candidate.stageName,
                           formatTaskDueLabel(
                             candidate.dueDate,
@@ -976,8 +944,7 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
                             style={({ pressed }) => [
                               styles.optionRow,
                               {
-                                borderRadius:
-                                  effectiveSurface === 'flat' ? radii.none : radii.sm,
+                                borderRadius: effectiveSurface === 'flat' ? radii.none : radii.sm,
                                 backgroundColor:
                                   pressed && !disabled ? colors.bgHover : 'transparent',
                                 opacity: candidate.alreadyLinked ? 0.55 : 1,
@@ -1003,12 +970,8 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
                                 style={[
                                   typography.secondary,
                                   {
-                                    color: candidate.done
-                                      ? colors.textMuted
-                                      : colors.textPrimary,
-                                    textDecorationLine: candidate.done
-                                      ? 'line-through'
-                                      : 'none',
+                                    color: candidate.done ? colors.textMuted : colors.textPrimary,
+                                    textDecorationLine: candidate.done ? 'line-through' : 'none',
                                   },
                                 ]}
                               >

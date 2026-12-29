@@ -1,10 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import {
-  StyleSheet,
-  View,
-  type StyleProp,
-  type ViewStyle,
-} from 'react-native';
+import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, {
   ReduceMotion,
   cancelAnimation,
@@ -77,11 +72,7 @@ function peekMonotonicProgress(
   nextValue: number,
   options?: ResolveMonotonicProgressOptions,
 ): number {
-  return computeMonotonicValue(
-    monotonicProgressStore.get(key),
-    clampProgress(nextValue),
-    options,
-  );
+  return computeMonotonicValue(monotonicProgressStore.get(key), clampProgress(nextValue), options);
 }
 
 /**
@@ -201,9 +192,7 @@ export function AnimatedProgressBar({
   } else {
     const resetChanged = localState.resetKey !== resetKey;
     const nextLocal =
-      resetChanged || allowRegression
-        ? clamped
-        : Math.max(localState.value, clamped);
+      resetChanged || allowRegression ? clamped : Math.max(localState.value, clamped);
     if (resetChanged || nextLocal !== localState.value) {
       setLocalState({ resetKey, value: nextLocal });
     }
@@ -232,14 +221,11 @@ export function AnimatedProgressBar({
     resetKey,
   });
 
-  const reduceMotionMode = reduceMotion
-    ? ReduceMotion.Always
-    : ReduceMotion.System;
+  const reduceMotionMode = reduceMotion ? ReduceMotion.Always : ReduceMotion.System;
 
   useEffect(() => {
     const prev = previousRef.current;
-    const contextReset =
-      prev.progressKey !== progressKey || prev.resetKey !== resetKey;
+    const contextReset = prev.progressKey !== progressKey || prev.resetKey !== resetKey;
     previousRef.current = {
       value: effectiveProgress,
       progressKey,
@@ -260,14 +246,7 @@ export function AnimatedProgressBar({
       duration: Math.max(0, durationMs),
       reduceMotion: reduceMotionMode,
     });
-  }, [
-    animatedProgress,
-    durationMs,
-    effectiveProgress,
-    progressKey,
-    reduceMotionMode,
-    resetKey,
-  ]);
+  }, [animatedProgress, durationMs, effectiveProgress, progressKey, reduceMotionMode, resetKey]);
 
   useEffect(() => {
     return () => {

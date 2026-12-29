@@ -19,8 +19,4 @@ export {
   type LocalAuthenticator,
   type ScreenPrivacyAdapter,
 } from './app-lock';
-export {
-  AppLockGate,
-  useAppLockOverlayActive,
-  type AppLockGateProps,
-} from './AppLockGate';
+export { AppLockGate, useAppLockOverlayActive, type AppLockGateProps } from './AppLockGate';

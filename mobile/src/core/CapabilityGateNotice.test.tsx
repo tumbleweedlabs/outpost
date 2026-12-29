@@ -1,10 +1,7 @@
 import { render, screen } from '@testing-library/react-native';
 import { Text } from 'react-native';
 
-import {
-  CAPABILITY_MIN_SERVER_VERSION,
-  MOBILE_CAPABILITIES,
-} from '../auth';
+import { CAPABILITY_MIN_SERVER_VERSION, MOBILE_CAPABILITIES } from '../auth';
 import { ThemeProvider } from '../theme';
 import { CapabilityGateNotice } from './CapabilityGateNotice';
 import { RootProviders } from './root-providers';
@@ -29,7 +26,8 @@ function makeSignedInSession(capabilities: readonly string[]): AuthSessionProvid
 
 describe('CapabilityGateNotice (ADR-0037)', () => {
   it('renders "Needs Outpost server X or later" and blocks child control when capability is missing', async () => {
-    const expectedVersion = CAPABILITY_MIN_SERVER_VERSION[MOBILE_CAPABILITIES.MAIL_SWIPE_PREFERENCES];
+    const expectedVersion =
+      CAPABILITY_MIN_SERVER_VERSION[MOBILE_CAPABILITIES.MAIL_SWIPE_PREFERENCES];
 
     await render(
       <ThemeProvider initialPaletteId="graphite" initialMode="light">

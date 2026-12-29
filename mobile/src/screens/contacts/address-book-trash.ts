@@ -5,11 +5,7 @@ import {
   type OutpostApiClient,
 } from '@outpost/api-client';
 
-import {
-  hasCapability,
-  MOBILE_CAPABILITIES,
-  type CapabilitySource,
-} from '../../auth/capabilities';
+import { hasCapability, MOBILE_CAPABILITIES, type CapabilitySource } from '../../auth/capabilities';
 
 export type AddressBookTrashSummaryResource =
   components['schemas']['AddressBookTrashSummaryResource'];
@@ -98,22 +94,18 @@ export function mergeContactsTrashEntries(
   books: readonly AddressBookTrashSummaryResource[],
 ): ContactsTrashEntry[] {
   const combined: ContactsTrashEntry[] = [
-    ...books.map(
-      (book): ContactsTrashEntry => ({
-        kind: 'book',
-        deletedAt: book.deleted_at,
-        id: book.id,
-        book,
-      }),
-    ),
-    ...items.map(
-      (contact): ContactsTrashEntry => ({
-        kind: 'contact',
-        deletedAt: contact.deleted_at,
-        id: contact.id,
-        contact,
-      }),
-    ),
+    ...books.map((book): ContactsTrashEntry => ({
+      kind: 'book',
+      deletedAt: book.deleted_at,
+      id: book.id,
+      book,
+    })),
+    ...items.map((contact): ContactsTrashEntry => ({
+      kind: 'contact',
+      deletedAt: contact.deleted_at,
+      id: contact.id,
+      contact,
+    })),
   ];
   combined.sort((a, b) => {
     if (a.deletedAt !== b.deletedAt) {

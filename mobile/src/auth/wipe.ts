@@ -21,10 +21,7 @@ import {
   type StorageRootPaths,
   type TextFileStore,
 } from '../storage';
-import {
-  resumePendingWipeIfNeeded,
-  type WipeInProgressMarkerStore,
-} from './signout';
+import { resumePendingWipeIfNeeded, type WipeInProgressMarkerStore } from './signout';
 import type { OutpostAuthStore } from './store';
 
 export const WIPE_IN_PROGRESS_FILENAME = 'outpost-wipe-in-progress.json';
@@ -195,8 +192,7 @@ function parsePreFirstPaintAppearanceJson(raw: string): PreFirstPaintAppearanceS
       typeof obj.desktopSurface === 'string' && VALID_SURFACES.has(obj.desktopSurface)
         ? (obj.desktopSurface as SurfaceStyle)
         : undefined;
-    const etag =
-      typeof obj.etag === 'string' ? obj.etag : obj.etag === null ? null : undefined;
+    const etag = typeof obj.etag === 'string' ? obj.etag : obj.etag === null ? null : undefined;
     const pendingSync = typeof obj.pendingSync === 'boolean' ? obj.pendingSync : undefined;
     const syncWithAccount =
       typeof obj.syncWithAccount === 'boolean' ? obj.syncWithAccount : undefined;

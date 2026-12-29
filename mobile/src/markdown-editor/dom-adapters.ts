@@ -41,7 +41,11 @@ import {
 } from '@outpost/notes-editor-core';
 
 import { isAllowedInlineImageDataUrl } from './attachment-hydration';
-import type { DomHostRequester, MarkdownHostFeatures, MobileResolvedAttachment } from './host-bridge';
+import type {
+  DomHostRequester,
+  MarkdownHostFeatures,
+  MobileResolvedAttachment,
+} from './host-bridge';
 import type { MarkdownEditorSurface } from './types';
 
 /** Surfaces that edit a full Note or Drive `.md` file (YAML frontmatter, attachments). */
@@ -201,11 +205,14 @@ export function createDomEditorScope(deps: DomEditorScopeDeps): DomEditorScope {
         }
       }
       const clean = target.split('|', 1)[0]?.split('#', 1)[0]?.trim().toLowerCase() ?? '';
-      const match = deps.noteSuggestions().find(
-        (item) => item.target.toLowerCase() === clean || item.label.toLowerCase() === clean,
-      );
+      const match = deps
+        .noteSuggestions()
+        .find((item) => item.target.toLowerCase() === clean || item.label.toLowerCase() === clean);
       if (match) {
-        return { status: 'resolved', target: { id: match.target, name: match.label, in_note_folder: true } };
+        return {
+          status: 'resolved',
+          target: { id: match.target, name: match.label, in_note_folder: true },
+        };
       }
       return { status: 'missing', creatable: false, target: null };
     },
@@ -232,7 +239,9 @@ export function createDomEditorScope(deps: DomEditorScopeDeps): DomEditorScope {
   const tagAutocomplete: TagAutocompleteAdapter = {
     suggestTags: async (prefix) => {
       const normalized = prefix.trim().toLowerCase();
-      return deps.tagSuggestions().filter((tag) => !normalized || tag.path.toLowerCase().includes(normalized));
+      return deps
+        .tagSuggestions()
+        .filter((tag) => !normalized || tag.path.toLowerCase().includes(normalized));
     },
   };
 
@@ -271,7 +280,11 @@ export function createDomEditorScope(deps: DomEditorScopeDeps): DomEditorScope {
             if (!has('resolveNoteWikilinkTarget')) return null;
             return requester.request(
               'resolveNoteWikilinkTarget',
-              { targetID: candidate.targetID, title: candidate.title, subtitle: candidate.subtitle },
+              {
+                targetID: candidate.targetID,
+                title: candidate.title,
+                subtitle: candidate.subtitle,
+              },
               signal,
             );
           },
@@ -398,21 +411,23 @@ export interface BuildDomStateConfig {
 }
 
 function blurListener(onBlur: () => void): Extension {
-  return ViewPlugin.fromClass(class {
-    private readonly handleFocusOut = (event: FocusEvent) => {
-      const related = event.relatedTarget;
-      if (related instanceof Node && this.view.dom.contains(related)) return;
-      onBlur();
-    };
+  return ViewPlugin.fromClass(
+    class {
+      private readonly handleFocusOut = (event: FocusEvent) => {
+        const related = event.relatedTarget;
+        if (related instanceof Node && this.view.dom.contains(related)) return;
+        onBlur();
+      };
 
-    constructor(private readonly view: EditorView) {
-      view.dom.addEventListener('focusout', this.handleFocusOut);
-    }
+      constructor(private readonly view: EditorView) {
+        view.dom.addEventListener('focusout', this.handleFocusOut);
+      }
 
-    destroy() {
-      this.view.dom.removeEventListener('focusout', this.handleFocusOut);
-    }
-  });
+      destroy() {
+        this.view.dom.removeEventListener('focusout', this.handleFocusOut);
+      }
+    },
+  );
 }
 
 /**
@@ -430,7 +445,9 @@ export function buildMarkdownEditorDomState(config: BuildDomStateConfig): Editor
       styledTagOptions.of({ enabled: true, onFilterTag: scope.filterTag }),
       wikilinkHostAdapter.of(scope.wikilinks),
       itemLinkHostAdapter.of(scope.itemLinks),
-      ...(scope.itemLinkAutocomplete ? [itemLinkAutocompleteAdapter.of(scope.itemLinkAutocomplete)] : []),
+      ...(scope.itemLinkAutocomplete
+        ? [itemLinkAutocompleteAdapter.of(scope.itemLinkAutocomplete)]
+        : []),
       tagAutocompleteAdapter.of(scope.tagAutocomplete),
       externalLinkHostAdapter.of(scope.externalLinks),
       positionStoreAdapter.of(scope.positionStore),
@@ -446,7 +463,10 @@ export function buildMarkdownEditorDomState(config: BuildDomStateConfig): Editor
       onDocChange: config.onDocChange,
       resourceExtensions: [
         config.scopeCompartment.of(scopeExtension),
-        config.readOnlyCompartment.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
+        config.readOnlyCompartment.of([
+          EditorState.readOnly.of(readOnly),
+          EditorView.editable.of(!readOnly),
+        ]),
         tooltips({ position: 'fixed' }),
         // Pasted or dropped files cannot cross the bridge as `File` objects; open
         // the native attach tray at that spot instead of silently dropping them.
@@ -530,7 +550,6 @@ export function planOpenPosition(
   };
 }
 
-
 export interface ItemLinkSource {
   readonly from: number;
   readonly to: number;
@@ -549,7 +568,11 @@ export function itemLinkSourceAt(state: EditorState, pos: number): ItemLinkSourc
   if (pos < 0 || pos > state.doc.length) return null;
   const line = state.doc.lineAt(pos);
   ITEM_LINK_SOURCE_RE.lastIndex = 0;
-  for (let match = ITEM_LINK_SOURCE_RE.exec(line.text); match; match = ITEM_LINK_SOURCE_RE.exec(line.text)) {
+  for (
+    let match = ITEM_LINK_SOURCE_RE.exec(line.text);
+    match;
+    match = ITEM_LINK_SOURCE_RE.exec(line.text)
+  ) {
     const from = line.from + match.index;
     const to = from + match[0].length;
     if (pos >= from && pos < to) {

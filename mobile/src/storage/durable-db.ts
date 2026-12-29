@@ -6,12 +6,7 @@ import {
 } from './durable-migrations';
 import type { SqliteBindValue, SqliteDatabase, SqliteDatabaseDriver } from './types';
 
-export type PendingChangeStatus =
-  | 'pending'
-  | 'in_flight'
-  | 'failed'
-  | 'conflict'
-  | 'waiting_user';
+export type PendingChangeStatus = 'pending' | 'in_flight' | 'failed' | 'conflict' | 'waiting_user';
 
 export interface PendingChangeRecord {
   readonly seq: number;
@@ -382,7 +377,9 @@ class SqliteDurableStore implements DurableStore {
     let limitClause = '';
     if (filter.limit !== undefined) {
       if (!Number.isInteger(filter.limit) || filter.limit < 0) {
-        throw new Error(`Pending changes limit must be a non-negative integer (got ${filter.limit})`);
+        throw new Error(
+          `Pending changes limit must be a non-negative integer (got ${filter.limit})`,
+        );
       }
       limitClause = ' LIMIT ?';
       params.push(filter.limit);

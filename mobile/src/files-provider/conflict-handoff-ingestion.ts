@@ -14,10 +14,7 @@ import {
 } from '../queue/drive-replay-rules';
 import type { PendingChangesEngine } from '../queue/engine';
 import type { DurableStore } from '../storage/durable-db';
-import type {
-  DriveConflictKind,
-  DurableDriveStagingStore,
-} from '../storage/durable-drive-staging';
+import type { DriveConflictKind, DurableDriveStagingStore } from '../storage/durable-drive-staging';
 import { joinStoragePath, normalizeInstanceOrigin } from '../storage/paths';
 import type { BinaryFileStore, StorageFilesystem } from '../storage/types';
 import type {
@@ -283,9 +280,7 @@ export function createFilesProviderConflictIngestor(
           deferredNewerSchema += 1;
           continue;
         }
-        await store
-          .quarantineConflictEntry(entry, entry.parsed.reason)
-          .catch(() => undefined);
+        await store.quarantineConflictEntry(entry, entry.parsed.reason).catch(() => undefined);
         invalidDiscarded += 1;
         continue;
       }
@@ -414,8 +409,7 @@ export function createFilesProviderConflictIngestor(
             serverRelPath: stagedServerRelPath,
             serverContentText: env.serverVersion?.contentText ?? null,
             serverContentSha256: env.serverVersion?.contentSha256 ?? null,
-            serverByteSize:
-              env.serverVersion?.byteSize ?? serverBytes?.byteLength ?? null,
+            serverByteSize: env.serverVersion?.byteSize ?? serverBytes?.byteLength ?? null,
             serverWriteEtag: env.serverVersion?.writeEtag ?? null,
             serverModifiedAt: env.serverVersion?.modifiedAt ?? null,
             serverModifiedDeviceName: env.serverVersion?.lastModifiedDeviceName ?? null,

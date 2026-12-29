@@ -1,12 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useTheme } from '@/theme';
@@ -42,7 +35,11 @@ export const GATE1_SAMPLE_MARKDOWN = [
 export const GATE1_SUGGESTIONS: MarkdownAutocompleteSuggestions = {
   notes: [
     { target: 'Launch Plan', label: 'Launch Plan', path: 'Projects/Launch Plan.md' },
-    { target: 'Mobile Architecture', label: 'Mobile Architecture', path: 'Engineering/Mobile Architecture.md' },
+    {
+      target: 'Mobile Architecture',
+      label: 'Mobile Architecture',
+      path: 'Engineering/Mobile Architecture.md',
+    },
     { target: 'Release Checklist', label: 'Release Checklist', path: 'Ops/Release Checklist.md' },
   ],
   tasks: [
@@ -72,11 +69,7 @@ function nextAnimationFrame(): Promise<void> {
  * - C3: `>= 44pt` autocomplete rows flipping cleanly above the keyboard.
  * - C4: IME composition guard (no mid-composition overwrite) + NativeMarkdownView parity.
  */
-export function Gate1MarkdownHarness({
-  autoVerify = false,
-}: {
-  readonly autoVerify?: boolean;
-}) {
+export function Gate1MarkdownHarness({ autoVerify = false }: { readonly autoVerify?: boolean }) {
   const { theme, mode, setMode } = useTheme();
   const { colors, radii, spacing, typography } = theme;
   const editorRef = useRef<MarkdownEditorSheetHandle | null>(null);
@@ -136,7 +129,10 @@ export function Gate1MarkdownHarness({
   const [check3, setCheck3] = useState<Gate1CheckResult>(INITIAL_CHECK);
   const [check4, setCheck4] = useState<Gate1CheckResult>(INITIAL_CHECK);
 
-  const runCheck1 = useCallback(async (): Promise<{ ok: boolean; diag: MarkdownDomDiagnostics | null }> => {
+  const runCheck1 = useCallback(async (): Promise<{
+    ok: boolean;
+    diag: MarkdownDomDiagnostics | null;
+  }> => {
     if (!metricsRef.current.domReady) {
       setCheck1({ status: 'fail', detail: 'DOM host not ready yet' });
       return { ok: false, diag: null };
@@ -199,7 +195,10 @@ export function Gate1MarkdownHarness({
     return ok;
   }, [waitForDiagnostics, waitForDocumentLoaded]);
 
-  const runCheck3 = useCallback(async (): Promise<{ ok: boolean; diag: MarkdownDomDiagnostics | null }> => {
+  const runCheck3 = useCallback(async (): Promise<{
+    ok: boolean;
+    diag: MarkdownDomDiagnostics | null;
+  }> => {
     const editor = editorRef.current;
     if (!editor) return { ok: false, diag: null };
 
@@ -249,9 +248,7 @@ export function Gate1MarkdownHarness({
     editor.loadDocument({ docKey, doc: 'REMOTE_OVERWRITE_DURING_IME', revision: 2 });
     const midDiag = await waitForDiagnostics((d) => d.viewComposing && d.composing);
     const heldDuringIme =
-      Boolean(midDiag?.viewComposing) &&
-      Boolean(midDiag?.composing) &&
-      midDiag?.doc === 'IME: ';
+      Boolean(midDiag?.viewComposing) && Boolean(midDiag?.composing) && midDiag?.doc === 'IME: ';
 
     // Dispatch real DOM CompositionEvent('compositionend') with CJK text; deferred update
     // flushes cleanly only after CodeMirror clears view.composing / view.compositionStarted.
@@ -317,11 +314,7 @@ export function Gate1MarkdownHarness({
   }, [autoVerify, metrics.domReady, runAllChecks]);
 
   const badgeColor = (status: Gate1CheckResult['status']) =>
-    status === 'pass'
-      ? colors.statusOk
-      : status === 'fail'
-        ? colors.statusErr
-        : colors.textMuted;
+    status === 'pass' ? colors.statusOk : status === 'fail' ? colors.statusErr : colors.textMuted;
 
   return (
     <SafeAreaView
@@ -478,16 +471,28 @@ export function Gate1MarkdownHarness({
             },
           ]}
         >
-          <Text numberOfLines={2} style={[typography.caption, { color: badgeColor(check1.status) }]}>
+          <Text
+            numberOfLines={2}
+            style={[typography.caption, { color: badgeColor(check1.status) }]}
+          >
             C1 [{check1.status.toUpperCase()}]: {check1.detail}
           </Text>
-          <Text numberOfLines={2} style={[typography.caption, { color: badgeColor(check2.status) }]}>
+          <Text
+            numberOfLines={2}
+            style={[typography.caption, { color: badgeColor(check2.status) }]}
+          >
             C2 [{check2.status.toUpperCase()}]: {check2.detail}
           </Text>
-          <Text numberOfLines={2} style={[typography.caption, { color: badgeColor(check3.status) }]}>
+          <Text
+            numberOfLines={2}
+            style={[typography.caption, { color: badgeColor(check3.status) }]}
+          >
             C3 [{check3.status.toUpperCase()}]: {check3.detail}
           </Text>
-          <Text numberOfLines={2} style={[typography.caption, { color: badgeColor(check4.status) }]}>
+          <Text
+            numberOfLines={2}
+            style={[typography.caption, { color: badgeColor(check4.status) }]}
+          >
             C4 [{check4.status.toUpperCase()}]: {check4.detail}
           </Text>
         </View>

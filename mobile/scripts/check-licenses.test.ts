@@ -224,7 +224,7 @@ describe('mobile/scripts/check-licenses.mjs', () => {
     writeFileSync(
       path.join(iosDir, 'OutpostTus.podspec'),
       [
-        "Pod::Spec.new do |s|",
+        'Pod::Spec.new do |s|',
         "  s.dependency 'ExpoModulesCore'",
         "  s.dependency 'OutpostAuthStore/Core'",
         "  s.dependency 'SomePod', '1.2.3'",
@@ -258,7 +258,11 @@ describe('mobile/scripts/check-licenses.mjs', () => {
     // SomePod has no reviewed license entry, so it fails closed; work-runtime 2.10.0 is
     // a version nobody read the license for.
     expect(result.violations).toEqual([
-      expect.objectContaining({ name: 'SomePod', version: '1.2.3', license: 'unreviewed native dependency' }),
+      expect.objectContaining({
+        name: 'SomePod',
+        version: '1.2.3',
+        license: 'unreviewed native dependency',
+      }),
       expect.objectContaining({
         name: 'androidx.work:work-runtime',
         version: '2.10.0',

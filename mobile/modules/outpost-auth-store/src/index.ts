@@ -205,7 +205,12 @@ function parseSignInMarker(raw: Record<string, unknown>): NativeSignInMarker {
   if (raw.signedIn !== true) {
     return { signedIn: false };
   }
-  const rawUserId = typeof raw.userId === 'string' ? raw.userId : typeof raw.user_id === 'string' ? raw.user_id : undefined;
+  const rawUserId =
+    typeof raw.userId === 'string'
+      ? raw.userId
+      : typeof raw.user_id === 'string'
+        ? raw.user_id
+        : undefined;
   const trimmedUserId = rawUserId?.trim();
   return {
     signedIn: true,
@@ -216,7 +221,9 @@ function parseSignInMarker(raw: Record<string, unknown>): NativeSignInMarker {
   };
 }
 
-function parseSharedCapabilities(raw: Record<string, unknown> | null | undefined): SharedCapabilitiesMetadata | null {
+function parseSharedCapabilities(
+  raw: Record<string, unknown> | null | undefined,
+): SharedCapabilitiesMetadata | null {
   if (!raw || typeof raw !== 'object') {
     return null;
   }
@@ -225,9 +232,21 @@ function parseSharedCapabilities(raw: Record<string, unknown> | null | undefined
     return null;
   }
   const rawCaps = Array.isArray(raw.capabilities) ? raw.capabilities : [];
-  const capabilities = [...new Set(rawCaps.filter((c): c is string => typeof c === 'string' && c.trim().length > 0).map((c) => c.trim()))].sort();
-  const serverVersion = typeof raw.serverVersion === 'string' && raw.serverVersion.trim() ? raw.serverVersion.trim() : undefined;
-  const updatedAt = typeof raw.updatedAt === 'string' && raw.updatedAt.trim() ? raw.updatedAt.trim() : new Date().toISOString();
+  const capabilities = [
+    ...new Set(
+      rawCaps
+        .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+        .map((c) => c.trim()),
+    ),
+  ].sort();
+  const serverVersion =
+    typeof raw.serverVersion === 'string' && raw.serverVersion.trim()
+      ? raw.serverVersion.trim()
+      : undefined;
+  const updatedAt =
+    typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
+      ? raw.updatedAt.trim()
+      : new Date().toISOString();
   return {
     instanceUrl,
     capabilities,
@@ -236,18 +255,23 @@ function parseSharedCapabilities(raw: Record<string, unknown> | null | undefined
   };
 }
 
-function parseSharedAppLock(raw: Record<string, unknown> | null | undefined): SharedAppLockMetadata {
+function parseSharedAppLock(
+  raw: Record<string, unknown> | null | undefined,
+): SharedAppLockMetadata {
   if (!raw || typeof raw !== 'object') {
     return { appLockEnabled: false };
   }
-  const updatedAt = typeof raw.updatedAt === 'string' && raw.updatedAt.trim() ? raw.updatedAt.trim() : undefined;
+  const updatedAt =
+    typeof raw.updatedAt === 'string' && raw.updatedAt.trim() ? raw.updatedAt.trim() : undefined;
   return {
     appLockEnabled: raw.appLockEnabled === true,
     ...(updatedAt ? { updatedAt } : {}),
   };
 }
 
-function parseSharedDriveFolders(raw: Record<string, unknown> | null | undefined): SharedDriveFolderSnapshot | null {
+function parseSharedDriveFolders(
+  raw: Record<string, unknown> | null | undefined,
+): SharedDriveFolderSnapshot | null {
   if (!raw || typeof raw !== 'object') {
     return null;
   }
@@ -260,11 +284,14 @@ function parseSharedDriveFolders(raw: Record<string, unknown> | null | undefined
   for (const item of rawFolders) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
-    if (typeof obj.id !== 'string' || !obj.id || typeof obj.name !== 'string' || !obj.name) continue;
+    if (typeof obj.id !== 'string' || !obj.id || typeof obj.name !== 'string' || !obj.name)
+      continue;
     folders.push({
       id: obj.id,
       name: obj.name,
-      ...(typeof obj.parentId === 'string' || obj.parentId === null ? { parentId: obj.parentId } : {}),
+      ...(typeof obj.parentId === 'string' || obj.parentId === null
+        ? { parentId: obj.parentId }
+        : {}),
       ...(typeof obj.path === 'string' || obj.path === null ? { path: obj.path } : {}),
     });
   }
@@ -278,7 +305,10 @@ function parseSharedDriveFolders(raw: Record<string, unknown> | null | undefined
     typeof raw.lastUsedFolderId === 'string' && raw.lastUsedFolderId.trim()
       ? raw.lastUsedFolderId.trim()
       : undefined;
-  const updatedAt = typeof raw.updatedAt === 'string' && raw.updatedAt.trim() ? raw.updatedAt.trim() : new Date().toISOString();
+  const updatedAt =
+    typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
+      ? raw.updatedAt.trim()
+      : new Date().toISOString();
   return {
     instanceUrl,
     ...(userId ? { userId } : {}),
@@ -313,8 +343,7 @@ export async function setAndroidScreenPrivacyEnabled(enabled: boolean): Promise<
   }
 }
 
-const BASE64_ALPHABET =
-  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
 function encodeUint8ArrayToBase64(bytes: Uint8Array): string {
   if (bytes.length === 0) {
@@ -509,10 +538,7 @@ export async function listAndroidNoBackupFiles(
   return { handled: true, value: Array.isArray(files) ? files : [] };
 }
 
-export async function copyAndroidNoBackupFile(
-  srcPath: string,
-  destPath: string,
-): Promise<boolean> {
+export async function copyAndroidNoBackupFile(srcPath: string, destPath: string): Promise<boolean> {
   const mod = getNativeModule();
   if (!mod || typeof mod.copyNoBackupFile !== 'function') {
     return false;
@@ -521,10 +547,7 @@ export async function copyAndroidNoBackupFile(
   return true;
 }
 
-export async function moveAndroidNoBackupFile(
-  srcPath: string,
-  destPath: string,
-): Promise<boolean> {
+export async function moveAndroidNoBackupFile(srcPath: string, destPath: string): Promise<boolean> {
   const mod = getNativeModule();
   if (!mod || typeof mod.moveNoBackupFile !== 'function') {
     return false;
@@ -651,7 +674,9 @@ export function createNativeAuthStoreBridge(): NativeAuthStoreBridge {
         await mod.setSharedCapabilities({
           instanceUrl: metadata.instanceUrl,
           capabilities: [...metadata.capabilities],
-          ...(metadata.serverVersion !== undefined ? { serverVersion: metadata.serverVersion } : {}),
+          ...(metadata.serverVersion !== undefined
+            ? { serverVersion: metadata.serverVersion }
+            : {}),
           updatedAt: metadata.updatedAt,
         });
       }
@@ -687,7 +712,9 @@ export function createNativeAuthStoreBridge(): NativeAuthStoreBridge {
             ...(f.parentId !== undefined ? { parentId: f.parentId } : {}),
             ...(f.path !== undefined ? { path: f.path } : {}),
           })),
-          ...(snapshot.lastUsedFolderId !== undefined ? { lastUsedFolderId: snapshot.lastUsedFolderId } : {}),
+          ...(snapshot.lastUsedFolderId !== undefined
+            ? { lastUsedFolderId: snapshot.lastUsedFolderId }
+            : {}),
           updatedAt: snapshot.updatedAt,
         });
       }
@@ -703,10 +730,7 @@ export function createNativeAuthStoreBridge(): NativeAuthStoreBridge {
 
 export { createMemoryAuthStoreBridge } from './memory-bridge';
 export type { MemoryAuthStoreBridge, MemoryAuthStoreBridgeOptions } from './memory-bridge';
-export {
-  DEFAULT_ACCESS_TOKEN_LEEWAY_SECONDS,
-  DEFAULT_MOBILE_PROTOCOL_REVISION,
-} from './types';
+export { DEFAULT_ACCESS_TOKEN_LEEWAY_SECONDS, DEFAULT_MOBILE_PROTOCOL_REVISION } from './types';
 export type {
   NativeAuthStoreBridge,
   NativeCredentialReadResult,

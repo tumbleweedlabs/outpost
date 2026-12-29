@@ -221,10 +221,7 @@ export function ForegroundPushBanner({
               <Text
                 testID="foreground-push-banner-kicker"
                 numberOfLines={1}
-                style={[
-                  typography.caption,
-                  { color: colors.accent, fontWeight: '600' },
-                ]}
+                style={[typography.caption, { color: colors.accent, fontWeight: '600' }]}
               >
                 {category.kicker}
               </Text>
@@ -232,10 +229,7 @@ export function ForegroundPushBanner({
             <Text
               testID="foreground-push-banner-title"
               numberOfLines={1}
-              style={[
-                typography.bodyMedium,
-                { color: colors.textPrimary },
-              ]}
+              style={[typography.bodyMedium, { color: colors.textPrimary }]}
             >
               {title}
             </Text>
@@ -243,10 +237,7 @@ export function ForegroundPushBanner({
               <Text
                 testID="foreground-push-banner-body"
                 numberOfLines={2}
-                style={[
-                  typography.secondary,
-                  { color: colors.textSecondary, marginTop: 1 },
-                ]}
+                style={[typography.secondary, { color: colors.textSecondary, marginTop: 1 }]}
               >
                 {body}
               </Text>

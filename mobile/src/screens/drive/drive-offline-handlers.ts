@@ -1,6 +1,10 @@
 import { resetMonotonicProgress } from '@/surfaces';
 
-import { registerDriveExtensions, type DriveAvailableOfflineEvent, type DriveExtensions } from './drive-extensions';
+import {
+  registerDriveExtensions,
+  type DriveAvailableOfflineEvent,
+  type DriveExtensions,
+} from './drive-extensions';
 import { formatDriveSize, pluralize } from './drive-logic';
 import type { DriveTransferManager, FolderOfflineSummaryCheck } from './drive-transfer-manager';
 
@@ -21,10 +25,7 @@ export function driveUploadProgressKey(jobId: string): string {
  * Resets cached monotonic high-water progress for an Available Offline item or folder
  * and any associated download jobs, so re-marking or retrying starts cleanly from 0%.
  */
-export function resetDriveOfflineItemProgress(
-  manager: DriveTransferManager,
-  itemId: string,
-): void {
+export function resetDriveOfflineItemProgress(manager: DriveTransferManager, itemId: string): void {
   const snapshot = manager.getSnapshot();
   for (const job of snapshot.downloads) {
     if (job.markItemId === itemId || job.itemId === itemId) {
@@ -55,7 +56,9 @@ export function describeOfflineConfirmRequest(request: DriveOfflineConfirmReques
     return {
       title: `Download “${request.folderName}” offline?`,
       body: `This folder contains ${pluralize(summary.file_count, 'file', 'files')}${
-        summary.folder_count > 0 ? ` in ${pluralize(summary.folder_count, 'folder', 'folders')}` : ''
+        summary.folder_count > 0
+          ? ` in ${pluralize(summary.folder_count, 'folder', 'folders')}`
+          : ''
       } totaling ${formatDriveSize(summary.total_bytes)}. Downloads run in the background and stay on this device until removed.`,
       confirmLabel: 'Download',
     };
@@ -173,13 +176,18 @@ interface AvailableOfflineHandlerOptions {
 export function availableOfflineHandlers(
   manager: DriveTransferManager,
   options: AvailableOfflineHandlerOptions,
-): Pick<DriveExtensions, 'confirmAvailableOffline' | 'onAvailableOfflineMarked' | 'onAvailableOfflineUnmarked'> {
+): Pick<
+  DriveExtensions,
+  'confirmAvailableOffline' | 'onAvailableOfflineMarked' | 'onAvailableOfflineUnmarked'
+> {
   return {
     confirmAvailableOffline: async ({ item }: DriveAvailableOfflineEvent) => {
       if (item.kind !== 'folder') {
         return true;
       }
-      const check = await manager.checkFolderOfflineSummary(item.id, { showHidden: options.getShowHidden() });
+      const check = await manager.checkFolderOfflineSummary(item.id, {
+        showHidden: options.getShowHidden(),
+      });
       if (check.kind === 'summary' && !check.requiresConfirmation) {
         return true;
       }

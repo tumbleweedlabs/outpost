@@ -1,10 +1,4 @@
-import {
-  AlertTriangle,
-  ArrowUpCircle,
-  ChevronRight,
-  Clock,
-  RefreshCw,
-} from 'lucide-react-native';
+import { AlertTriangle, ArrowUpCircle, ChevronRight, Clock, RefreshCw } from 'lucide-react-native';
 import { useCallback, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -88,8 +82,7 @@ export function resolveWaitingToSendCopy(
     };
   }
 
-  const hasRetryableItems =
-    counts.failed > 0 || counts.waitingUser > 0 || counts.waitingRetry > 0;
+  const hasRetryableItems = counts.failed > 0 || counts.waitingUser > 0 || counts.waitingRetry > 0;
 
   if (counts.stuck > 0 && activeCount > 0) {
     const detail = `${activeCount} waiting · ${counts.stuck} need attention`;
@@ -174,10 +167,7 @@ export function WaitingToSendRow({
     (listener: () => void) => (engine ? engine.subscribe(listener) : () => undefined),
     [engine],
   );
-  const getSnapshot = useCallback(
-    () => (engine ? engine.getSnapshot() : EMPTY_SNAPSHOT),
-    [engine],
-  );
+  const getSnapshot = useCallback(() => (engine ? engine.getSnapshot() : EMPTY_SNAPSHOT), [engine]);
   const subscribedSnapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const snapshot = explicitSnapshot ?? subscribedSnapshot;
 
@@ -236,22 +226,13 @@ export function WaitingToSendRow({
                 },
               ]}
             >
-              <Text
-                style={[
-                  typography.micro,
-                  styles.tabular,
-                  { color: colors.badgeText },
-                ]}
-              >
+              <Text style={[typography.micro, styles.tabular, { color: colors.badgeText }]}>
                 {String(snapshot.counts.total)}
               </Text>
             </View>
           ) : null}
         </View>
-        <Text
-          numberOfLines={1}
-          style={[typography.caption, { color: colors.textSecondary }]}
-        >
+        <Text numberOfLines={1} style={[typography.caption, { color: colors.textSecondary }]}>
           {copy.detail}
         </Text>
       </View>
@@ -282,12 +263,7 @@ export function WaitingToSendRow({
       ) : null}
 
       {onPress ? (
-        <ChevronRight
-          size={16}
-          color={colors.textMuted}
-          strokeWidth={1.8}
-          style={styles.chevron}
-        />
+        <ChevronRight size={16} color={colors.textMuted} strokeWidth={1.8} style={styles.chevron} />
       ) : null}
     </View>
   );

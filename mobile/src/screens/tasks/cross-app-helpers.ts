@@ -34,7 +34,8 @@ import { TASKS_QUERY_KEYS } from './query-keys';
 import type { TaskLinkResource, TaskResource } from './types';
 
 export type CrossAppTaskLinkKind = Exclude<TaskLinkKind, 'task'>;
-export type MailCalendarSuggestionResource = components['schemas']['MailCalendarSuggestionResource'];
+export type MailCalendarSuggestionResource =
+  components['schemas']['MailCalendarSuggestionResource'];
 export type CalendarCreateEventBody = components['schemas']['CreateCalendarEventInputBody'];
 export type CalendarEventDocument = components['schemas']['CalendarEventDocument'];
 
@@ -463,18 +464,15 @@ function patchTaskAcrossCaches(
   };
 
   for (const keyPrefix of [TASKS_QUERY_KEYS.listRoot, TASKS_QUERY_KEYS.linkedRoot] as const) {
-    queryClient.setQueriesData<readonly TaskResource[]>(
-      { queryKey: keyPrefix },
-      (prev) => {
-        if (!prev) return prev;
-        const next: TaskResource[] = [];
-        for (const item of prev) {
-          const updated = applyToTask(item);
-          if (updated) next.push(updated);
-        }
-        return next;
-      },
-    );
+    queryClient.setQueriesData<readonly TaskResource[]>({ queryKey: keyPrefix }, (prev) => {
+      if (!prev) return prev;
+      const next: TaskResource[] = [];
+      for (const item of prev) {
+        const updated = applyToTask(item);
+        if (updated) next.push(updated);
+      }
+      return next;
+    });
   }
   queryClient.setQueriesData<TaskResource | undefined>(
     { queryKey: TASKS_QUERY_KEYS.detailRoot },
@@ -563,8 +561,7 @@ export async function executeCrossAppNewTask(
       queryClient.setQueriesData<readonly TaskResource[]>(
         {
           queryKey: TASKS_QUERY_KEYS.linkedMultiRoot(kind),
-          predicate: (query) =>
-            doesMultiLinkedQueryContainTarget(query.queryKey, kind, targetId),
+          predicate: (query) => doesMultiLinkedQueryContainTarget(query.queryKey, kind, targetId),
         },
         (prev) => {
           if (!prev) return prev;
@@ -884,7 +881,8 @@ export async function executeAddToTaskLink(
     );
     const resolvedLink =
       (updated.links ?? []).find(
-        (entry) => entry.kind === normalizedLink.kind && entry.target_id === normalizedLink.target_id,
+        (entry) =>
+          entry.kind === normalizedLink.kind && entry.target_id === normalizedLink.target_id,
       ) ?? normalizedLink;
     applyOptimisticLink(updated);
     void queryClient.invalidateQueries({ queryKey: CROSS_APP_TASKS_QUERY_KEYS.root });
@@ -1026,8 +1024,7 @@ export function buildMailCalendarSeedFromSuggestion(options: {
   readonly suggestion?: MailCalendarSuggestionResource | null;
 }): MailCalendarQuickSeed {
   const cleanSubject = options.subject?.trim() || '(No subject)';
-  const senderLabel =
-    options.senderName?.trim() || options.senderAddress?.trim() || undefined;
+  const senderLabel = options.senderName?.trim() || options.senderAddress?.trim() || undefined;
   const cleanMsgId = options.messageId?.trim() || '';
   const linkedEmail = cleanMsgId
     ? {
@@ -1067,9 +1064,7 @@ export function buildMailCalendarSeedFromSuggestion(options: {
   const locationSuggestion = !location
     ? suggestion?.location_suggestion?.trim() || undefined
     : undefined;
-  const locationSuggestionSuppressed = Boolean(
-    suggestion && !location && !locationSuggestion,
-  );
+  const locationSuggestionSuppressed = Boolean(suggestion && !location && !locationSuggestion);
   const url = suggestion?.url?.trim() || undefined;
 
   return {
@@ -1084,9 +1079,7 @@ export function buildMailCalendarSeedFromSuggestion(options: {
     ...(locationSuggestion ? { locationSuggestion } : {}),
     ...(locationSuggestionSuppressed ? { locationSuggestionSuppressed: true } : {}),
     url,
-    inferred: Boolean(
-      suggestion?.inferred && (startRaw || location || locationSuggestion || url),
-    ),
+    inferred: Boolean(suggestion?.inferred && (startRaw || location || locationSuggestion || url)),
     linkedEmail,
   };
 }

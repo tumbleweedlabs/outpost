@@ -42,7 +42,8 @@ export async function loadRememberedDriveFolder(
     if (!raw || typeof raw !== 'object') {
       return null;
     }
-    const folderId = typeof raw.folderId === 'string' && raw.folderId.trim() ? raw.folderId.trim() : null;
+    const folderId =
+      typeof raw.folderId === 'string' && raw.folderId.trim() ? raw.folderId.trim() : null;
     const trail = Array.isArray(raw.trail)
       ? raw.trail
           .filter(

@@ -9,11 +9,7 @@ import { Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
-import {
-  getCachedContact,
-  openCacheDatabase,
-  upsertCachedContacts,
-} from '@/storage';
+import { getCachedContact, openCacheDatabase, upsertCachedContacts } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import { ThemeProvider } from '@/theme';
 
@@ -98,10 +94,7 @@ function makeContactSummary(
   };
 }
 
-function makeContactDetail(
-  summary: ContactSummary,
-  noteText: string,
-): ContactDetail {
+function makeContactDetail(summary: ContactSummary, noteText: string): ContactDetail {
   return {
     id: summary.id,
     address_book_id: summary.address_book_id,
@@ -263,7 +256,8 @@ describe('Online SQLite-first Mobile Contacts reads (#1405)', () => {
           .flatMap((p) => p.items)
           .map((c) => c.display_name)
           .join('|');
-        const noteField = detail.data?.card.details?.find((d) => d.kind === 'NOTE')?.value ?? 'none';
+        const noteField =
+          detail.data?.card.details?.find((d) => d.kind === 'NOTE')?.value ?? 'none';
 
         return (
           <View>
@@ -606,59 +600,61 @@ describe('Online SQLite-first Mobile Contacts reads (#1405)', () => {
       const indexGate = createDeferred<void>();
       const observedCursors: (string | undefined)[] = [];
       const screenApi = {
-        GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, string> } }) => {
-          if (url === '/api/v1/address-books') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: [book], has_more: false, next_cursor: null },
-            };
-          }
-          if (url === '/api/v1/address-books/{id}/groups') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: [], has_more: false, next_cursor: null },
-            };
-          }
-          if (url === '/api/v1/address-books/{id}/contacts/index') {
-            await indexGate.promise;
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                total_count: 101,
-                sections: [
-                  { letter: 'A', count: 100, offset: 0, start_cursor: 'srv_a' },
-                  { letter: 'Z', count: 1, offset: 100, start_cursor: 'srv_z' },
-                ],
-              },
-            };
-          }
-          if (url === '/api/v1/address-books/{id}/contacts') {
-            const cursor = opts?.params?.query?.cursor;
-            observedCursors.push(cursor);
-            if (cursor === 'srv_z') {
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, string> } }) => {
+            if (url === '/api/v1/address-books') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [book], has_more: false, next_cursor: null },
+              };
+            }
+            if (url === '/api/v1/address-books/{id}/groups') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { items: [], has_more: false, next_cursor: null },
+              };
+            }
+            if (url === '/api/v1/address-books/{id}/contacts/index') {
+              await indexGate.promise;
               return {
                 response: new Response(null, { status: 200 }),
                 data: {
-                  items: [makeContactSummary('cnt_z_live', 'Zelda', 'LiveServer')],
-                  has_more: false,
-                  next_cursor: null,
+                  total_count: 101,
+                  sections: [
+                    { letter: 'A', count: 100, offset: 0, start_cursor: 'srv_a' },
+                    { letter: 'Z', count: 1, offset: 100, start_cursor: 'srv_z' },
+                  ],
+                },
+              };
+            }
+            if (url === '/api/v1/address-books/{id}/contacts') {
+              const cursor = opts?.params?.query?.cursor;
+              observedCursors.push(cursor);
+              if (cursor === 'srv_z') {
+                return {
+                  response: new Response(null, { status: 200 }),
+                  data: {
+                    items: [makeContactSummary('cnt_z_live', 'Zelda', 'LiveServer')],
+                    has_more: false,
+                    next_cursor: null,
+                  },
+                };
+              }
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: cachedContacts.slice(0, 100),
+                  has_more: true,
+                  next_cursor: 'srv_page2',
                 },
               };
             }
             return {
               response: new Response(null, { status: 200 }),
-              data: {
-                items: cachedContacts.slice(0, 100),
-                has_more: true,
-                next_cursor: 'srv_page2',
-              },
+              data: { items: [], has_more: false, next_cursor: null },
             };
-          }
-          return {
-            response: new Response(null, { status: 200 }),
-            data: { items: [], has_more: false, next_cursor: null },
-          };
-        }),
+          },
+        ),
       } as unknown as OutpostApiClient;
 
       const screenQC = new QueryClient({

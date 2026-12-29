@@ -46,12 +46,20 @@ export interface DriveDetailsContentProps {
   readonly testID?: string;
 }
 
-function SectionHeading({ title, action }: { readonly title: string; readonly action?: React.ReactNode }) {
+function SectionHeading({
+  title,
+  action,
+}: {
+  readonly title: string;
+  readonly action?: React.ReactNode;
+}) {
   const { theme } = useTheme();
   const { colors, typography } = theme;
   return (
     <View style={styles.sectionHeading}>
-      <Text style={[typography.micro, styles.headingText, { color: colors.textMuted }]}>{title}</Text>
+      <Text style={[typography.micro, styles.headingText, { color: colors.textMuted }]}>
+        {title}
+      </Text>
       {action}
     </View>
   );
@@ -109,8 +117,14 @@ function MetaRow({
   }
   return (
     <View style={styles.metaRow}>
-      <Text style={[typography.caption, styles.metaLabel, { color: colors.textMuted }]}>{label}</Text>
-      <Text testID={testID} selectable style={[typography.secondary, styles.flex, { color: colors.textPrimary }]}>
+      <Text style={[typography.caption, styles.metaLabel, { color: colors.textMuted }]}>
+        {label}
+      </Text>
+      <Text
+        testID={testID}
+        selectable
+        style={[typography.secondary, styles.flex, { color: colors.textPrimary }]}
+      >
         {value}
       </Text>
     </View>
@@ -149,11 +163,16 @@ export function DriveDetailsContent({
   return (
     <View testID={testID} style={{ gap: spacing.lg }}>
       <View style={styles.titleRow}>
-        <View style={[styles.iconTile, { borderRadius: radii.md, backgroundColor: colors.bgSubtle }]}>
+        <View
+          style={[styles.iconTile, { borderRadius: radii.md, backgroundColor: colors.bgSubtle }]}
+        >
           <DriveItemIcon item={item} size={26} strokeWidth={1.6} />
         </View>
         <View style={styles.flex}>
-          <Text testID={`${testID}-name`} style={[typography.heading, { color: colors.textPrimary }]}>
+          <Text
+            testID={`${testID}-name`}
+            style={[typography.heading, { color: colors.textPrimary }]}
+          >
             {item.name}
           </Text>
           <Text numberOfLines={2} style={[typography.caption, { color: colors.textMuted }]}>
@@ -167,10 +186,16 @@ export function DriveDetailsContent({
         {item.kind === 'folder' ? (
           <MetaRow
             label="Contains"
-            value={typeof item.item_count === 'number' ? pluralize(item.item_count, 'item', 'items') : ''}
+            value={
+              typeof item.item_count === 'number' ? pluralize(item.item_count, 'item', 'items') : ''
+            }
           />
         ) : (
-          <MetaRow label="Size" value={formatDriveSize(item.size_bytes)} testID={`${testID}-size`} />
+          <MetaRow
+            label="Size"
+            value={formatDriveSize(item.size_bytes)}
+            testID={`${testID}-size`}
+          />
         )}
         <MetaRow label="Modified" value={formatDriveDate(item.modified_at)} />
         <MetaRow label="Starred" value={item.starred ? 'Yes' : ''} />
@@ -189,12 +214,21 @@ export function DriveDetailsContent({
             {
               borderRadius: radii.sm,
               borderColor: isAvailableOffline ? colors.selectionBorder : colors.borderHairline,
-              backgroundColor: isAvailableOffline ? colors.selectionBg : pressed ? colors.bgHover : 'transparent',
+              backgroundColor: isAvailableOffline
+                ? colors.selectionBg
+                : pressed
+                  ? colors.bgHover
+                  : 'transparent',
             },
           ]}
         >
-          <ArrowDownToLine size={16} color={isAvailableOffline ? colors.accentText : colors.textSecondary} />
-          <Text style={[typography.body, styles.flex, { color: colors.textPrimary }]}>Available Offline</Text>
+          <ArrowDownToLine
+            size={16}
+            color={isAvailableOffline ? colors.accentText : colors.textSecondary}
+          />
+          <Text style={[typography.body, styles.flex, { color: colors.textPrimary }]}>
+            Available Offline
+          </Text>
           <Text
             style={[
               typography.caption,
@@ -230,7 +264,9 @@ export function DriveDetailsContent({
             ) : (
               <Share2 size={16} color={colors.textSecondary} />
             )}
-            <Text style={[typography.body, styles.flex, { color: colors.textPrimary }]}>Share file…</Text>
+            <Text style={[typography.body, styles.flex, { color: colors.textPrimary }]}>
+              Share file…
+            </Text>
           </Pressable>
         ) : null}
       </View>
@@ -260,15 +296,23 @@ export function DriveDetailsContent({
             ) : null}
             {contentTags.length > 0 ? (
               <>
-                <Text style={[typography.caption, { color: colors.textMuted }]}>From the file’s text</Text>
-                <TagPillList tags={contentTags} interactive={Boolean(onTagPress)} onTagPress={onTagPress} />
+                <Text style={[typography.caption, { color: colors.textMuted }]}>
+                  From the file’s text
+                </Text>
+                <TagPillList
+                  tags={contentTags}
+                  interactive={Boolean(onTagPress)}
+                  onTagPress={onTagPress}
+                />
               </>
             ) : null}
           </View>
         ) : (
           <Text style={[typography.caption, { color: colors.textMuted }]}>No tags.</Text>
         )}
-        {isOffline ? <Text style={[typography.caption, { color: colors.textMuted }]}>{NEEDS_CONNECTION}</Text> : null}
+        {isOffline ? (
+          <Text style={[typography.caption, { color: colors.textMuted }]}>{NEEDS_CONNECTION}</Text>
+        ) : null}
       </View>
 
       {sharingAvailable ? (
@@ -286,7 +330,9 @@ export function DriveDetailsContent({
             }
           />
           {isOffline ? (
-            <Text style={[typography.caption, { color: colors.textMuted }]}>{NEEDS_CONNECTION}</Text>
+            <Text style={[typography.caption, { color: colors.textMuted }]}>
+              {NEEDS_CONNECTION}
+            </Text>
           ) : sharesQuery.isLoading ? (
             <Text style={[typography.caption, { color: colors.textMuted }]}>Loading…</Text>
           ) : activeLinks.length === 0 ? (
@@ -296,7 +342,10 @@ export function DriveDetailsContent({
               <View key={link.id} testID={`${testID}-share-${link.id}`} style={styles.shareRow}>
                 <Link2 size={14} color={colors.accentText} />
                 <View style={styles.flex}>
-                  <Text numberOfLines={1} style={[typography.secondary, { color: colors.textPrimary }]}>
+                  <Text
+                    numberOfLines={1}
+                    style={[typography.secondary, { color: colors.textPrimary }]}
+                  >
                     {shareLinkDisplayName(link)}
                   </Text>
                   <Text numberOfLines={1} style={[typography.caption, { color: colors.textMuted }]}>
@@ -395,7 +444,9 @@ export function DriveDetailsPanel({
           },
         ]}
       >
-        <Text style={[typography.bodySemibold, styles.flex, { color: colors.textPrimary }]}>Details</Text>
+        <Text style={[typography.bodySemibold, styles.flex, { color: colors.textPrimary }]}>
+          Details
+        </Text>
         <Pressable
           testID="drive-details-panel-close"
           onPress={onClose}
@@ -421,7 +472,9 @@ export function DriveDetailsPanel({
         </ScrollView>
       ) : (
         <View style={[styles.emptyPanel, { padding: spacing.lg }]}>
-          <Text style={[typography.secondary, styles.center, { color: colors.textMuted }]}>{emptyMessage}</Text>
+          <Text style={[typography.secondary, styles.center, { color: colors.textMuted }]}>
+            {emptyMessage}
+          </Text>
         </View>
       )}
     </View>

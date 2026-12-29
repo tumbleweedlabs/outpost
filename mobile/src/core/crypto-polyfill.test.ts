@@ -16,13 +16,15 @@ describe('installCryptoPolyfill', () => {
   });
 
   it('installs getRandomValues and randomUUID when globalThis.crypto is missing (Hermes)', () => {
-    jest.spyOn(ExpoCrypto, 'getRandomValues').mockImplementation(<T extends ArrayBufferView>(arr: T): T => {
-      const view = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
-      for (let i = 0; i < view.length; i += 1) {
-        view[i] = (i * 17 + 5) & 0xff;
-      }
-      return arr;
-    });
+    jest
+      .spyOn(ExpoCrypto, 'getRandomValues')
+      .mockImplementation(<T extends ArrayBufferView>(arr: T): T => {
+        const view = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+        for (let i = 0; i < view.length; i += 1) {
+          view[i] = (i * 17 + 5) & 0xff;
+        }
+        return arr;
+      });
     jest.spyOn(ExpoCrypto, 'randomUUID').mockReturnValue('11111111-2222-4333-8444-555555555555');
 
     Object.defineProperty(globalThis, 'crypto', {

@@ -6,10 +6,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ThemeProvider } from '../theme';
 import { createMemoryInviteCalendarStore } from './calendars';
 import type { CalendarResource } from './types';
-import {
-  WritableCalendarPicker,
-  WritableCalendarPickerSheet,
-} from './WritableCalendarPicker';
+import { WritableCalendarPicker, WritableCalendarPickerSheet } from './WritableCalendarPicker';
 
 const INITIAL_METRICS = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
@@ -31,7 +28,11 @@ function makeCalendar(overrides: Partial<CalendarResource> = {}): CalendarResour
   };
 }
 
-function makeResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+function makeResponse(
+  status: number,
+  body: unknown,
+  headers: Record<string, string> = {},
+): Response {
   return {
     ok: status >= 200 && status < 300,
     status,
@@ -54,8 +55,20 @@ function renderWithProviders(ui: React.ReactElement) {
 describe('calendar-primitives/WritableCalendarPicker', () => {
   it('queries GET /api/v1/calendars, filters out read-only & synced calendars, shows color swatches, defaults to mail_invite_calendar_id, and persists selection', async () => {
     const calendars: CalendarResource[] = [
-      makeCalendar({ id: 'cal_synced', name: 'Google Calendar', color: '#ef4444', sync_connection_id: 'scn_1', order: 0 }),
-      makeCalendar({ id: 'cal_ro', name: 'US Holidays', color: '#a855f7', read_only: true, order: 1 }),
+      makeCalendar({
+        id: 'cal_synced',
+        name: 'Google Calendar',
+        color: '#ef4444',
+        sync_connection_id: 'scn_1',
+        order: 0,
+      }),
+      makeCalendar({
+        id: 'cal_ro',
+        name: 'US Holidays',
+        color: '#a855f7',
+        read_only: true,
+        order: 1,
+      }),
       makeCalendar({ id: 'cal_personal', name: 'Personal', color: '#3b82f6', order: 2 }),
       makeCalendar({ id: 'cal_work', name: 'Work Local', color: '#10b981', order: 3 }),
     ];
@@ -84,7 +97,9 @@ describe('calendar-primitives/WritableCalendarPicker', () => {
 
     // Resolves default to mail_invite_calendar_id ('cal_work')
     await waitFor(() => {
-      expect(screen.getByTestId('writable-calendar-picker-trigger')).toHaveTextContent('Work Local');
+      expect(screen.getByTestId('writable-calendar-picker-trigger')).toHaveTextContent(
+        'Work Local',
+      );
     });
     expect(onChange).toHaveBeenCalledWith(
       'cal_work',
@@ -119,7 +134,12 @@ describe('calendar-primitives/WritableCalendarPicker', () => {
 
   it('falls back to first writable local calendar when mail_invite_calendar_id is missing or ineligible', async () => {
     const calendars: CalendarResource[] = [
-      makeCalendar({ id: 'cal_synced', name: 'iCloud', sync_connection_id: 'scn_icloud', order: 0 }),
+      makeCalendar({
+        id: 'cal_synced',
+        name: 'iCloud',
+        sync_connection_id: 'scn_icloud',
+        order: 0,
+      }),
       makeCalendar({ id: 'cal_first_local', name: 'Home', color: '#f59e0b', order: 1 }),
       makeCalendar({ id: 'cal_second_local', name: 'Side Projects', color: '#6366f1', order: 2 }),
     ];
@@ -180,8 +200,20 @@ describe('calendar-primitives/WritableCalendarPicker', () => {
 
   it('supports scope="all" for Calendar Quick Create with both local and synced writable calendars, Synced badge, and no invite persistence by default', async () => {
     const calendars: CalendarResource[] = [
-      makeCalendar({ id: 'cal_synced', name: 'Google Work', color: '#ef4444', sync_connection_id: 'scn_google', order: 0 }),
-      makeCalendar({ id: 'cal_ro', name: 'US Holidays', color: '#a855f7', read_only: true, order: 1 }),
+      makeCalendar({
+        id: 'cal_synced',
+        name: 'Google Work',
+        color: '#ef4444',
+        sync_connection_id: 'scn_google',
+        order: 0,
+      }),
+      makeCalendar({
+        id: 'cal_ro',
+        name: 'US Holidays',
+        color: '#a855f7',
+        read_only: true,
+        order: 1,
+      }),
       makeCalendar({ id: 'cal_local', name: 'Personal', color: '#3b82f6', order: 2 }),
     ];
     const patchMock = jest.fn();
@@ -223,7 +255,13 @@ describe('calendar-primitives/WritableCalendarPicker', () => {
   it('supports automaticOption and standalone WritableCalendarPickerSheet for Settings default calendar reuse', async () => {
     const calendars: CalendarResource[] = [
       makeCalendar({ id: 'cal_personal', name: 'Personal', color: '#3b82f6', order: 0 }),
-      makeCalendar({ id: 'cal_synced', name: 'iCloud', color: '#10b981', sync_connection_id: 'scn_icloud', order: 1 }),
+      makeCalendar({
+        id: 'cal_synced',
+        name: 'iCloud',
+        color: '#10b981',
+        sync_connection_id: 'scn_icloud',
+        order: 1,
+      }),
       makeCalendar({ id: 'cal_ro', name: 'Birthdays', read_only: true, order: 2 }),
     ];
     const onChange = jest.fn();

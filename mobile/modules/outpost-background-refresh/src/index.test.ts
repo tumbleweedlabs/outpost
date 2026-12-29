@@ -40,10 +40,12 @@ describe('outpost-background-refresh JS bridge', () => {
       getStatusAsync: jest.fn(async () => OUTPOST_BACKGROUND_REFRESH_STATUS.Available),
       registerTaskAsync: jest.fn(async () => undefined),
       unregisterTaskAsync: jest.fn(async () => undefined),
-      addListener: jest.fn((_eventName: string, listener: (event: { trigger?: string }) => void) => {
-        listeners.push(listener);
-        return { remove };
-      }),
+      addListener: jest.fn(
+        (_eventName: string, listener: (event: { trigger?: string }) => void) => {
+          listeners.push(listener);
+          return { remove };
+        },
+      ),
     };
     mockedRequireOptional.mockReturnValue(native);
 

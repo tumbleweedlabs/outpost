@@ -32,9 +32,7 @@ function clampSelection(text: string, selection: TextSelection): TextSelection {
   const max = text.length;
   const rawStart = Math.max(0, Math.min(selection.start, max));
   const rawEnd = Math.max(0, Math.min(selection.end, max));
-  return rawStart <= rawEnd
-    ? { start: rawStart, end: rawEnd }
-    : { start: rawEnd, end: rawStart };
+  return rawStart <= rawEnd ? { start: rawStart, end: rawEnd } : { start: rawEnd, end: rawStart };
 }
 
 function applyInlineWrap(
@@ -54,8 +52,7 @@ function applyInlineWrap(
     text.slice(start - markerLen, start) === marker &&
     text.slice(end, end + markerLen) === marker
   ) {
-    const nextText =
-      text.slice(0, start - markerLen) + selected + text.slice(end + markerLen);
+    const nextText = text.slice(0, start - markerLen) + selected + text.slice(end + markerLen);
     return {
       text: nextText,
       selection: {
@@ -107,10 +104,7 @@ function applyInlineWrap(
   };
 }
 
-function applyLinkFormat(
-  text: string,
-  selection: TextSelection,
-): MarkdownFormatResult {
+function applyLinkFormat(text: string, selection: TextSelection): MarkdownFormatResult {
   const { start, end } = clampSelection(text, selection);
   const selected = text.slice(start, end);
 
@@ -261,10 +255,7 @@ function applyLinePrefix(
   };
 }
 
-function applyCodeBlock(
-  text: string,
-  selection: TextSelection,
-): MarkdownFormatResult {
+function applyCodeBlock(text: string, selection: TextSelection): MarkdownFormatResult {
   const { start, end } = clampSelection(text, selection);
   const selected = text.slice(start, end);
   const body = selected.length > 0 ? selected : 'code';
@@ -278,10 +269,7 @@ function applyCodeBlock(
   };
 }
 
-function applyDivider(
-  text: string,
-  selection: TextSelection,
-): MarkdownFormatResult {
+function applyDivider(text: string, selection: TextSelection): MarkdownFormatResult {
   const { start, end } = clampSelection(text, selection);
   const leading = start > 0 && text[start - 1] !== '\n' ? '\n\n' : '';
   const inserted = `${leading}---\n`;

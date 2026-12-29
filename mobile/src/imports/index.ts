@@ -54,7 +54,4 @@ export {
   createOsImportExternalIntentHandler,
   type CreateOsImportExternalIntentHandlerOptions,
 } from './external-import-handler';
-export {
-  OsImportSheetHost,
-  type OsImportSheetHostProps,
-} from './OsImportSheetHost';
+export { OsImportSheetHost, type OsImportSheetHostProps } from './OsImportSheetHost';

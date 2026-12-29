@@ -35,7 +35,10 @@ export interface PersonActionSheetProps {
   readonly testID?: string;
 }
 
-function splitDisplayName(rawName: string | undefined, email: string): {
+function splitDisplayName(
+  rawName: string | undefined,
+  email: string,
+): {
   firstName: string;
   lastName: string;
 } {
@@ -291,16 +294,10 @@ export function PersonActionSheet({
             size={40}
           />
           <View style={styles.identityCol}>
-            <Text
-              numberOfLines={1}
-              style={[typography.bodyMedium, { color: colors.textPrimary }]}
-            >
+            <Text numberOfLines={1} style={[typography.bodyMedium, { color: colors.textPrimary }]}>
               {displayName}
             </Text>
-            <Text
-              numberOfLines={1}
-              style={[typography.caption, { color: colors.textMuted }]}
-            >
+            <Text numberOfLines={1} style={[typography.caption, { color: colors.textMuted }]}>
               {person.address}
             </Text>
           </View>
@@ -358,9 +355,7 @@ export function PersonActionSheet({
           >
             <UserPlus size={18} color={colors.textSecondary} strokeWidth={1.85} />
             <View style={styles.actionTextCol}>
-              <Text style={[typography.body, { color: colors.textPrimary }]}>
-                Add to Contacts
-              </Text>
+              <Text style={[typography.body, { color: colors.textPrimary }]}>Add to Contacts</Text>
               {isOffline ? (
                 <Text style={[typography.caption, { color: colors.textMuted }]}>
                   Connect to add to Contacts

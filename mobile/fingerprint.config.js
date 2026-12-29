@@ -151,7 +151,11 @@ function buildExtraSources(projectRoot = __dirname, env = process.env) {
   // OTA is enabled so in-place certificate rotation invalidates the native
   // fingerprint automatically.
   const rawDogfoodFlag = env?.[OUTPOST_MOBILE_DOGFOOD_OTA_ENV];
-  if (rawDogfoodFlag !== undefined && String(rawDogfoodFlag).trim() !== '' && String(rawDogfoodFlag).trim() !== '0') {
+  if (
+    rawDogfoodFlag !== undefined &&
+    String(rawDogfoodFlag).trim() !== '' &&
+    String(rawDogfoodFlag).trim() !== '0'
+  ) {
     const variant = resolveVariantName(env?.APP_VARIANT);
     const dogfoodOta = resolveDogfoodOtaConfig({ variant, projectRoot, env });
     if (dogfoodOta.enabled && dogfoodOta.certificatePath) {

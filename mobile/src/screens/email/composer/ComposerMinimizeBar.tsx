@@ -59,10 +59,7 @@ export function ComposerMinimizeBar({
         ]}
       >
         <View
-          style={[
-            styles.iconPill,
-            { backgroundColor: colors.selectionBg, borderRadius: radii.sm },
-          ]}
+          style={[styles.iconPill, { backgroundColor: colors.selectionBg, borderRadius: radii.sm }]}
         >
           <PenLine size={15} color={colors.accentText} strokeWidth={2} />
         </View>
@@ -74,10 +71,7 @@ export function ComposerMinimizeBar({
           >
             {title}
           </Text>
-          <Text
-            numberOfLines={1}
-            style={[typography.caption, { color: colors.textMuted }]}
-          >
+          <Text numberOfLines={1} style={[typography.caption, { color: colors.textMuted }]}>
             {statusLabel}
             {recipientsSummary ? ` · ${recipientsSummary}` : ''}
           </Text>
