@@ -201,6 +201,27 @@ class DocumentsConflictHandoffStore(
       ?: emptyList()
   }
 
+  fun hasConflictFile(conflictId: String): Boolean = synchronized(lock) {
+    val safeId = conflictId.trim()
+    if (!SAFE_ID_REGEX.matches(safeId)) return false
+    File(conflictsDir, "$safeId.json").isFile
+  }
+
+  fun listConflictedItemIds(): Set<String> = synchronized(lock) {
+    if (!conflictsDir.isDirectory) return emptySet()
+    val files = conflictsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return emptySet()
+    val ids = mutableSetOf<String>()
+    for (file in files) {
+      val itemId = runCatching {
+        JSONObject(file.readText(Charsets.UTF_8)).optString("itemId", "").trim()
+      }.getOrNull()
+      if (!itemId.isNullOrEmpty()) {
+        ids.add(itemId)
+      }
+    }
+    ids
+  }
+
   fun clearAll() = synchronized(lock) {
     if (rootDir.exists()) {
       rootDir.deleteRecursively()

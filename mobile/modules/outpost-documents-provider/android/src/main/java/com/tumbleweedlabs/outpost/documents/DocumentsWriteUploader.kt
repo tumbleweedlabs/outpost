@@ -11,9 +11,11 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.tumbleweedlabs.outpost.tus.OutpostTransferManager
 import com.tumbleweedlabs.outpost.tus.RunOutcome
+import com.tumbleweedlabs.outpost.tus.TransferHttp
 import com.tumbleweedlabs.outpost.tus.TransferProcess
 import com.tumbleweedlabs.outpost.tus.TransferState
 import com.tumbleweedlabs.outpost.tus.UploadRequest
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -111,11 +113,89 @@ data class DocumentsTusUploadRequest(
 sealed class DocumentsTusUploadOutcome {
   data class Completed(val itemId: String?, val writeETag: String?) : DocumentsTusUploadOutcome()
   data class Conflict(val currentETag: String?) : DocumentsTusUploadOutcome()
-  data class NameCollision(val existingName: String? = null) : DocumentsTusUploadOutcome()
+  data class NameCollision(
+    val existingName: String? = null,
+    val remoteWriteETag: String? = null
+  ) : DocumentsTusUploadOutcome()
+  data class NotFound(val message: String) : DocumentsTusUploadOutcome()
   data class StorageJobConflict(val message: String) : DocumentsTusUploadOutcome()
   data class Offline(val message: String) : DocumentsTusUploadOutcome()
   object Unauthenticated : DocumentsTusUploadOutcome()
   data class Failed(val message: String) : DocumentsTusUploadOutcome()
+}
+
+/**
+ * Production HTTP status + RFC 9457 error-code mapper for `tus` uploads (`POST /api/v1/uploads`
+ * and chunk `PATCH`), routing raw HTTP error bodies through [TransferHttp.errorInfo] so
+ * [OutpostTusDocumentsUploader] and pure-JVM contract tests share the exact same mapper.
+ */
+object DocumentsTusOutcomeMapper {
+  fun fromHttpError(
+    statusCode: Int,
+    body: ByteArray? = null,
+    headers: Map<String, String> = emptyMap()
+  ): DocumentsTusUploadOutcome {
+    val bodyStr = body?.takeIf { it.isNotEmpty() }?.toString(Charsets.UTF_8)
+    val info = TransferHttp.errorInfo(statusCode, bodyStr, TransferHttp.UPLOAD_FAILED)
+    val json = bodyStr?.let { runCatching { JSONObject(it) }.getOrNull() }
+    val existingName = json?.optString("existing_name", "")?.trim()?.takeIf { it.isNotEmpty() }
+    val responseETag = DocumentMetadataHelper.normalizedStrongETag(
+      json?.optString("etag", "")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: json?.optString("current_etag", "")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: headers.entries.firstOrNull { it.key.equals("ETag", ignoreCase = true) }?.value
+    )
+    return fromStatusAndCode(
+      statusCode = info.httpStatus,
+      code = info.code,
+      message = info.message,
+      existingName = existingName,
+      remoteWriteETag = responseETag
+    )
+  }
+
+  fun fromStatusAndCode(
+    statusCode: Int? = null,
+    code: String? = null,
+    message: String = "tus upload failed.",
+    existingName: String? = null,
+    remoteWriteETag: String? = null
+  ): DocumentsTusUploadOutcome {
+    val normalizedCode = code?.trim()?.lowercase().orEmpty()
+    val effectiveMessage = message.ifBlank { "tus upload failed." }
+    val isGenericOrEmpty = normalizedCode.isEmpty() || normalizedCode == TransferHttp.UPLOAD_FAILED
+    return when {
+      normalizedCode == "storage_job_conflict" ->
+        DocumentsTusUploadOutcome.StorageJobConflict(effectiveMessage)
+      normalizedCode == "tus_version_unsupported" ->
+        DocumentsTusUploadOutcome.Failed(effectiveMessage)
+      normalizedCode == "version_conflict" || normalizedCode == "precondition_failed" || normalizedCode == "http_412" ->
+        DocumentsTusUploadOutcome.Conflict(currentETag = remoteWriteETag)
+      normalizedCode == "already_exists" || normalizedCode == "name_conflict" || normalizedCode == "http_409" ->
+        DocumentsTusUploadOutcome.NameCollision(existingName = existingName, remoteWriteETag = remoteWriteETag)
+      normalizedCode == "unauthenticated" || normalizedCode == "unauthorized" ||
+        normalizedCode == "http_401" || normalizedCode == "auth_unavailable" ->
+        DocumentsTusUploadOutcome.Unauthenticated
+      normalizedCode == "network_error" || normalizedCode == "http_408" || normalizedCode == "http_425" ||
+        normalizedCode == "http_429" || normalizedCode == "http_500" || normalizedCode == "http_502" ||
+        normalizedCode == "http_503" || normalizedCode == "http_504" || normalizedCode == "http_507" ->
+        DocumentsTusUploadOutcome.Offline(effectiveMessage)
+      statusCode == 401 -> DocumentsTusUploadOutcome.Unauthenticated
+      statusCode == 409 && isGenericOrEmpty -> DocumentsTusUploadOutcome.NameCollision(
+        existingName = existingName,
+        remoteWriteETag = remoteWriteETag
+      )
+      statusCode == 412 && isGenericOrEmpty -> DocumentsTusUploadOutcome.Conflict(
+        currentETag = remoteWriteETag
+      )
+      (statusCode == 404 || statusCode == 410) &&
+        (isGenericOrEmpty || normalizedCode == "not_found" || normalizedCode == "parent_not_found" || normalizedCode == "upload_session_expired") ->
+        DocumentsTusUploadOutcome.NotFound(effectiveMessage)
+      statusCode == 408 || statusCode == 425 || statusCode == 429 ||
+        (statusCode != null && statusCode in 500..599 && statusCode != 501) ->
+        DocumentsTusUploadOutcome.Offline(effectiveMessage)
+      else -> DocumentsTusUploadOutcome.Failed(effectiveMessage)
+    }
+  }
 }
 
 interface DocumentsTusUploader {
@@ -163,24 +243,11 @@ class OutpostTusDocumentsUploader(
         itemId = record.itemId,
         writeETag = DocumentMetadataHelper.normalizedStrongETag(record.etag)
       )
-      TransferState.FAILED -> {
-        val code = record.error?.code.orEmpty()
-        val msg = record.error?.message ?: "tus upload failed."
-        when {
-          code == "version_conflict" || code == "precondition_failed" || code == "http_412" ->
-            DocumentsTusUploadOutcome.Conflict(currentETag = null)
-          code == "storage_job_conflict" ->
-            DocumentsTusUploadOutcome.StorageJobConflict(msg)
-          code == "already_exists" || code == "name_conflict" || code == "http_409" ->
-            DocumentsTusUploadOutcome.NameCollision()
-          code == "unauthenticated" || code == "http_401" || code == "auth_unavailable" ->
-            DocumentsTusUploadOutcome.Unauthenticated
-          code == "network_error" || code == "http_408" || code == "http_425" || code == "http_429" ||
-            code == "http_500" || code == "http_502" || code == "http_503" || code == "http_504" || code == "http_507" ->
-            DocumentsTusUploadOutcome.Offline(msg)
-          else -> DocumentsTusUploadOutcome.Failed(msg)
-        }
-      }
+      TransferState.FAILED -> DocumentsTusOutcomeMapper.fromStatusAndCode(
+        statusCode = record.error?.httpStatus,
+        code = record.error?.code,
+        message = record.error?.message ?: "tus upload failed."
+      )
       TransferState.CANCELLED -> DocumentsTusUploadOutcome.Unauthenticated
       else -> DocumentsTusUploadOutcome.Offline("Transfer did not complete yet.")
     }
