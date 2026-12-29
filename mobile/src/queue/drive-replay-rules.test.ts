@@ -4,7 +4,12 @@ import path from 'node:path';
 
 import { MOBILE_CAPABILITIES } from '../auth/capabilities';
 import { sha256Hex } from '../core/sha256';
-import { createDurableDriveStagingStore, openCacheDatabase, openDurableDatabase } from '../storage';
+import {
+  createDurableDriveStagingStore,
+  openCacheDatabase,
+  openDurableDatabase,
+  upsertDriveSearchItems,
+} from '../storage';
 import {
   createNodeBinaryFileStore,
   createNodeSqliteDriver,
@@ -78,6 +83,7 @@ async function createDriveQueueHarness(options?: {
   const registry = createPendingChangesRegistry();
   registerDriveReplayRules(registry, {
     durableStore,
+    cacheStore,
     driveStagingStore,
     binaryFiles,
     filesystem,
@@ -160,6 +166,7 @@ async function createDriveQueueHarness(options?: {
   return {
     engine,
     durableStore,
+    cacheStore,
     driveStagingStore,
     binaryFiles,
     filesystem,
@@ -1191,7 +1198,7 @@ describe('Drive unified offline replay rules (#1287)', () => {
           const key = req.headers.get('idempotency-key');
           uploadedCopies.push({ name, collision, ifMatch, key });
           if (name === 'a.txt' && !collision) {
-            return json({ code: 'name_conflict', existing_name: 'a.txt' }, 409);
+            return json({ code: 'already_exists', existing_name: 'a.txt' }, 409);
           }
           if (name === 'a.txt' && collision === 'replace') {
             return json(
@@ -1234,7 +1241,7 @@ describe('Drive unified offline replay rules (#1287)', () => {
           return json({ trashed: ids.length });
         }
         if (req.pathname === '/api/v1/drive/items/folders' && req.method === 'POST') {
-          return json({ code: 'name_conflict', existing_name: 'SharedFolder' }, 409);
+          return json({ code: 'already_exists', existing_name: 'SharedFolder' }, 409);
         }
         return json({ title: 'Unexpected' }, 500);
       });
@@ -1532,7 +1539,7 @@ describe('Drive unified offline replay rules (#1287)', () => {
             return json({ title: 'Service unavailable' }, 503);
           }
           // Simulate idempotency cache expiry on retry: folder already exists -> 409.
-          return json({ code: 'name_taken', existing_name: 'Offline Vault' }, 409);
+          return json({ code: 'already_exists', existing_name: 'Offline Vault' }, 409);
         }
         if (req.pathname === '/api/v1/drive/items' && req.method === 'GET') {
           return json({
@@ -1579,6 +1586,334 @@ describe('Drive unified offline replay rules (#1287)', () => {
       expect(await harness.driveStagingStore.resolveServerId(created.localFolderId)).toBe(
         'fld_adopted_1',
       );
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('transitively blocks grandparent folder Move to Trash behind pending grandchild edits', async () => {
+    const harness = await createDriveQueueHarness();
+    try {
+      await harness.engine.stop();
+      await harness.driveStagingStore.upsertLink({
+        localId: 'fld_root',
+        serverId: 'fld_root',
+        kind: 'folder',
+        parentId: null,
+        name: 'Archive',
+      });
+      await harness.driveStagingStore.upsertLink({
+        localId: 'fld_nested',
+        serverId: 'fld_nested',
+        kind: 'folder',
+        parentId: 'fld_root',
+        name: '2026',
+      });
+
+      const editRec = await enqueueDriveFileEdit(
+        harness.engine,
+        harness.durableStore,
+        {
+          itemId: 'itm_grandchild',
+          name: 'notes.txt',
+          parentId: 'fld_nested',
+          textContent: 'updated grandchild',
+          baseWriteEtag: '"v1:leaf"',
+        },
+        harness.driveStagingStore,
+      );
+      const trashRec = await enqueueDriveItemTrash(
+        harness.engine,
+        {
+          itemId: 'fld_root',
+          name: 'Archive',
+          kind: 'folder',
+        },
+        harness.durableStore,
+        harness.driveStagingStore,
+      );
+      expect(trashRec.dependsOnIds).toContain(editRec.id);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('fails closed on POST /api/v1/drive/trash/impact 404-still-exists, 501, and malformed 200 without calling /trash', async () => {
+    const harness = await createDriveQueueHarness();
+    try {
+      await harness.engine.stop();
+      await enqueueDriveItemTrash(
+        harness.engine,
+        { itemId: 'itm_404_exists', name: 'exists.txt', kind: 'file' },
+        harness.durableStore,
+        harness.driveStagingStore,
+      );
+      await enqueueDriveItemTrash(
+        harness.engine,
+        { itemId: 'itm_501', name: 'unimpl.txt', kind: 'file' },
+        harness.durableStore,
+        harness.driveStagingStore,
+      );
+      await enqueueDriveItemTrash(
+        harness.engine,
+        { itemId: 'itm_bad_json', name: 'bad.txt', kind: 'file' },
+        harness.durableStore,
+        harness.driveStagingStore,
+      );
+
+      harness.setFetchHandler((req) => {
+        if (req.pathname === '/api/v1/drive/trash/impact' && req.method === 'POST') {
+          const id = (req.body as { item_ids: string[] }).item_ids[0];
+          if (id === 'itm_404_exists') {
+            return json({ code: 'not_found', detail: 'Route missing' }, 404);
+          }
+          if (id === 'itm_501') {
+            return new Response('Not Implemented', { status: 501 });
+          }
+          if (id === 'itm_bad_json') {
+            return new Response('{broken', {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+        }
+        if (req.pathname === '/api/v1/drive/items/itm_404_exists' && req.method === 'GET') {
+          return json({ id: 'itm_404_exists', kind: 'file', name: 'exists.txt' }, 200);
+        }
+        return json({ title: 'Unexpected' }, 500);
+      });
+
+      await harness.engine.start();
+      const snap = await harness.engine.flush();
+      expect(snap.counts.failed).toBe(3);
+      expect(snap.counts.total).toBe(3);
+      expect(harness.requests.some((r) => r.pathname === '/api/v1/drive/trash')).toBe(false);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('never drops queued Trash when impact 404 live GET returns 401, 403, or malformed 200', async () => {
+    const harness = await createDriveQueueHarness();
+    try {
+      await harness.engine.stop();
+      await enqueueDriveItemTrash(
+        harness.engine,
+        { itemId: 'itm_get_403', name: 'forbidden.txt', kind: 'file' },
+        harness.durableStore,
+        harness.driveStagingStore,
+      );
+      await enqueueDriveItemTrash(
+        harness.engine,
+        { itemId: 'itm_get_malformed', name: 'corrupt.txt', kind: 'file' },
+        harness.durableStore,
+        harness.driveStagingStore,
+      );
+      await enqueueDriveItemTrash(
+        harness.engine,
+        { itemId: 'itm_get_401', name: 'unauth.txt', kind: 'file' },
+        harness.durableStore,
+        harness.driveStagingStore,
+      );
+
+      let authGetCalls = 0;
+      harness.setFetchHandler((req) => {
+        if (req.pathname === '/api/v1/drive/trash/impact' && req.method === 'POST') {
+          return json({ code: 'not_found', detail: 'Route not found' }, 404);
+        }
+        if (req.pathname === '/api/v1/drive/items/itm_get_403' && req.method === 'GET') {
+          return json({ code: 'forbidden', detail: 'Forbidden' }, 403);
+        }
+        if (req.pathname === '/api/v1/drive/items/itm_get_malformed' && req.method === 'GET') {
+          return new Response('{not-json', {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (req.pathname === '/api/v1/drive/items/itm_get_401' && req.method === 'GET') {
+          authGetCalls += 1;
+          return json({ code: 'unauthenticated', detail: 'Token expired' }, 401);
+        }
+        return json({ title: 'Unexpected' }, 500);
+      });
+
+      await harness.engine.start();
+      const snap = await harness.engine.flush();
+
+      // 403 and malformed 200 park `failed`; 401 triggers refresh + retry and stays retained `pending`.
+      expect(snap.counts.total).toBe(3);
+      expect(snap.counts.failed).toBe(2);
+      expect(snap.counts.waitingRetry).toBe(1);
+      expect(authGetCalls).toBe(2);
+      expect(harness.requests.some((r) => r.pathname === '/api/v1/drive/trash')).toBe(false);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('blocks grandparent folder Trash behind grandchild edits via cacheStore AND replay-time ancestor walk without hand-seeded folder links, and joins local/server folder aliases', async () => {
+    const harness = await createDriveQueueHarness();
+    try {
+      await harness.engine.stop();
+
+      // Case A: cached drive_search_items resolves server folder chain A -> B -> C.txt at enqueue time.
+      await upsertDriveSearchItems(harness.cacheStore, [
+        {
+          itemId: 'fld_a',
+          parentId: null,
+          kind: 'folder',
+          name: 'A',
+          path: 'A',
+          sizeBytes: 0,
+          starred: false,
+          hidden: false,
+          tags: [],
+          modifiedAt: '2026-12-23T09:00:00Z',
+        },
+        {
+          itemId: 'fld_b',
+          parentId: 'fld_a',
+          kind: 'folder',
+          name: 'B',
+          path: 'A/B',
+          sizeBytes: 0,
+          starred: false,
+          hidden: false,
+          tags: [],
+          modifiedAt: '2026-12-23T09:00:00Z',
+        },
+      ]);
+      const editCached = await enqueueDriveFileEdit(
+        harness.engine,
+        harness.durableStore,
+        {
+          itemId: 'itm_c',
+          name: 'c.txt',
+          parentId: 'fld_b',
+          textContent: 'edited c',
+          baseWriteEtag: '"v1:c"',
+        },
+        harness.driveStagingStore,
+      );
+      const trashCached = await enqueueDriveItemTrash(
+        harness.engine,
+        {
+          itemId: 'fld_a',
+          name: 'A',
+          kind: 'folder',
+          cacheStore: harness.cacheStore,
+        },
+        harness.durableStore,
+        harness.driveStagingStore,
+      );
+      expect(trashCached.dependsOnIds).toContain(editCached.id);
+
+      // Case B: local folder ID synced to server ID (alias join) blocks Trash on server ID.
+      await harness.driveStagingStore.upsertLink({
+        localId: 'local_drv_fld_synced',
+        serverId: 'fld_synced_srv',
+        kind: 'folder',
+        parentId: null,
+        name: 'Synced',
+      });
+      const editUnderLocal = await enqueueDriveFileEdit(
+        harness.engine,
+        harness.durableStore,
+        {
+          itemId: 'itm_under_local',
+          name: 'inside.txt',
+          parentId: 'local_drv_fld_synced',
+          textContent: 'inside local folder',
+          baseWriteEtag: '"v1:in"',
+        },
+        harness.driveStagingStore,
+      );
+      const trashByServerId = await enqueueDriveItemTrash(
+        harness.engine,
+        { itemId: 'fld_synced_srv', name: 'Synced', kind: 'folder' },
+        harness.durableStore,
+        harness.driveStagingStore,
+      );
+      expect(trashByServerId.dependsOnIds).toContain(editUnderLocal.id);
+
+      // Clear Case A & B rows before Case C.
+      await harness.engine.discardItem(trashCached.id);
+      await harness.engine.discardItem(editCached.id);
+      await harness.engine.discardItem(trashByServerId.id);
+      await harness.engine.discardItem(editUnderLocal.id);
+
+      // Case C: NO folder links in durable.db AND NO cacheStore rows -> replay-time walk discovers
+      // fld_uncached_b -> fld_uncached_a and defers Trash until grandchild edit finishes!
+      const order: string[] = [];
+      let editBusyOnce = false;
+      await enqueueDriveFileEdit(
+        harness.engine,
+        harness.durableStore,
+        {
+          itemId: 'itm_uncached_c',
+          name: 'deep.txt',
+          parentId: 'fld_uncached_b',
+          textContent: 'deep v2',
+          baseWriteEtag: '"v1:deep"',
+        },
+        harness.driveStagingStore,
+      );
+      await enqueueDriveItemTrash(
+        harness.engine,
+        { itemId: 'fld_uncached_a', name: 'UncachedA', kind: 'folder' },
+        harness.durableStore,
+        harness.driveStagingStore,
+      );
+
+      harness.setFetchHandler((req) => {
+        if (req.pathname === '/api/v1/drive/items/fld_uncached_b' && req.method === 'GET') {
+          return json({
+            id: 'fld_uncached_b',
+            kind: 'folder',
+            name: 'UncachedB',
+            parent_id: 'fld_uncached_a',
+          });
+        }
+        if (req.pathname === '/api/v1/drive/items/itm_uncached_c' && req.method === 'GET') {
+          return json({
+            id: 'itm_uncached_c',
+            kind: 'file',
+            name: 'deep.txt',
+            parent_id: 'fld_uncached_b',
+            write_etag: '"v1:deep"',
+          });
+        }
+        if (req.pathname === '/api/v1/drive/items/upload' && req.method === 'POST') {
+          if (!editBusyOnce) {
+            editBusyOnce = true;
+            return json({ code: 'storage_job_conflict', detail: 'Busy' }, 409);
+          }
+          order.push('edit_deep');
+          return json({
+            id: 'itm_uncached_c',
+            kind: 'file',
+            name: 'deep.txt',
+            parent_id: 'fld_uncached_b',
+            write_etag: '"v2:deep"',
+          });
+        }
+        if (req.pathname === '/api/v1/drive/trash/impact' && req.method === 'POST') {
+          return json({ active_share_count: 0, affected_item_count: 0 });
+        }
+        if (req.pathname === '/api/v1/drive/trash' && req.method === 'POST') {
+          order.push('trash_a');
+          return new Response(null, { status: 204 });
+        }
+        return json({ title: `Unexpected ${req.method} ${req.pathname}` }, 500);
+      });
+
+      await harness.engine.start();
+      await harness.engine.flush();
+      expect(order).toEqual([]); // edit_deep hit 409 busy; trash_a MUST have waited!
+      harness.advanceClock(2_000);
+      const done = await harness.engine.flush();
+      expect(done.counts.total).toBe(0);
+      expect(order).toEqual(['edit_deep', 'trash_a']);
     } finally {
       await harness.cleanup();
     }

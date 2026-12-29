@@ -268,6 +268,9 @@ export function createPendingChangesEngine(
   let pumpRunning = false;
   let pumpNeeded = false;
   let pendingIgnoreBackoff = false;
+  let suppressingReachabilityDrain = false;
+  const abortedEntityTypes = new Set<string>();
+  const abortedUntilMsByEntityType = new Map<string, number>();
   let lastReachabilityStatus: InstanceReachabilityStatus | null =
     reachability?.getState().status ?? null;
 
@@ -337,6 +340,7 @@ export function createPendingChangesEngine(
       nextRetryAt,
       lastDrainAt,
       appTooOldDetails,
+      lastPassAborted: abortedEntityTypes.size > 0 || abortedUntilMsByEntityType.size > 0,
     };
   }
 
@@ -513,7 +517,7 @@ export function createPendingChangesEngine(
     record: PendingChangeRecord,
     rule: PendingActionReplayRule<unknown>,
     outcome: Extract<PendingReplayOutcome, { readonly kind: 'retryable' }>,
-  ): Promise<void> {
+  ): Promise<number | null> {
     if (outcome.affectsReachability !== false) {
       if (typeof outcome.statusCode === 'number' && outcome.statusCode < 500) {
         reachability?.recordSuccess(clock.nowIso());
@@ -529,7 +533,7 @@ export function createPendingChangesEngine(
     }
 
     if (isDiscarding(record.id) || haltedState === 'revoked') {
-      return;
+      return null;
     }
 
     const nextAttemptCount = record.attemptCount + 1;
@@ -546,7 +550,7 @@ export function createPendingChangesEngine(
         lastErrorCode: outcome.code ?? 'max_retries_exceeded',
         updatedAt: nowIso,
       });
-      return;
+      return null;
     }
 
     const expDelay = Math.min(
@@ -555,7 +559,8 @@ export function createPendingChangesEngine(
     );
     const delayMs =
       outcome.retryAfterMs !== undefined ? Math.max(0, outcome.retryAfterMs) : expDelay;
-    const nextRetryAt = new Date(clock.now() + delayMs).toISOString();
+    const retryUntilMs = clock.now() + delayMs;
+    const nextRetryAt = new Date(retryUntilMs).toISOString();
 
     await durableStore.updatePendingChange(record.id, {
       status: 'pending',
@@ -566,6 +571,7 @@ export function createPendingChangesEngine(
       lastErrorCode: outcome.code ?? 'retryable_error',
       updatedAt: nowIso,
     });
+    return retryUntilMs;
   }
 
   async function executeWorker(
@@ -811,9 +817,34 @@ export function createPendingChangesEngine(
           });
           return;
 
-        case 'retryable':
-          await applyRetryableOutcome(record, rule, outcome);
+        case 'retryable': {
+          const abortsPass =
+            outcome.abortPass === true ||
+            (rule.abortPassOnTransientOutage === true &&
+              outcome.affectsReachability !== false &&
+              (outcome.code === 'network_error' ||
+                outcome.code === 'refresh_transient_error' ||
+                outcome.statusCode === 401 ||
+                outcome.statusCode === 429 ||
+                (typeof outcome.statusCode === 'number' && outcome.statusCode >= 500)));
+          if (abortsPass) {
+            abortedEntityTypes.add(record.entityType);
+            suppressingReachabilityDrain = true;
+          }
+          let retryUntilMs: number | null;
+          try {
+            retryUntilMs = await applyRetryableOutcome(record, rule, outcome);
+          } finally {
+            if (abortsPass) {
+              suppressingReachabilityDrain = false;
+            }
+          }
+          if (abortsPass && retryUntilMs !== null) {
+            const prevUntil = abortedUntilMsByEntityType.get(record.entityType) ?? 0;
+            abortedUntilMsByEntityType.set(record.entityType, Math.max(prevUntil, retryUntilMs));
+          }
           return;
+        }
       }
     } finally {
       const current = inFlightByItemKey.get(record.itemKey);
@@ -821,7 +852,7 @@ export function createPendingChangesEngine(
         inFlightByItemKey.delete(record.itemKey);
       }
       if (started && haltedState === null) {
-        scheduleDrain();
+        scheduleDrain({ fromWorkerCompletion: true });
       } else {
         notifyIdleWaitersIfSettled();
       }
@@ -858,6 +889,12 @@ export function createPendingChangesEngine(
     const readyHeads: PendingChangeRecord[] = [];
     let earliestNextRetryMs = Infinity;
 
+    for (const [entityType, untilMs] of abortedUntilMsByEntityType) {
+      if (untilMs <= nowMs) {
+        abortedUntilMsByEntityType.delete(entityType);
+      }
+    }
+
     // Strict per-item FIFO + causal dependency ordering + zero head-of-line blocking
     // across independent subtrees:
     // Only the lowest-seq row per itemKey is inspected. If that head is stuck
@@ -891,6 +928,16 @@ export function createPendingChangesEngine(
           }
           continue;
         }
+      }
+      if (abortedEntityTypes.has(row.entityType)) {
+        continue;
+      }
+      const abortedUntilMs = abortedUntilMsByEntityType.get(row.entityType);
+      if (abortedUntilMs !== undefined && abortedUntilMs > nowMs) {
+        if (abortedUntilMs < earliestNextRetryMs) {
+          earliestNextRetryMs = abortedUntilMs;
+        }
+        continue;
       }
       if (options.replayFilter && !options.replayFilter(row)) {
         continue;
@@ -955,7 +1002,7 @@ export function createPendingChangesEngine(
       retryTimer = clock.setTimeout(() => {
         retryTimer = null;
         if (started && haltedState === null) {
-          scheduleDrain();
+          scheduleDrain({ fromRetryTimer: true });
         }
       }, delayMs);
     }
@@ -967,10 +1014,20 @@ export function createPendingChangesEngine(
     }
   }
 
-  function scheduleDrain(options?: { readonly ignoreBackoff?: boolean }): void {
+  function scheduleDrain(options?: {
+    readonly ignoreBackoff?: boolean;
+    readonly fromWorkerCompletion?: boolean;
+    readonly fromRetryTimer?: boolean;
+  }): void {
     if (!started || haltedState !== null) {
       notifyIdleWaitersIfSettled();
       return;
+    }
+    if (!options?.fromWorkerCompletion) {
+      abortedEntityTypes.clear();
+      if (!options?.fromRetryTimer) {
+        abortedUntilMsByEntityType.clear();
+      }
     }
     if (options?.ignoreBackoff) {
       pendingIgnoreBackoff = true;
@@ -1033,7 +1090,13 @@ export function createPendingChangesEngine(
       unsubscribeReachability = reachability.subscribe((next) => {
         const previous = lastReachabilityStatus;
         lastReachabilityStatus = next.status;
-        if (started && haltedState === null && next.status === 'online' && previous !== 'online') {
+        if (
+          started &&
+          haltedState === null &&
+          !suppressingReachabilityDrain &&
+          next.status === 'online' &&
+          previous !== 'online'
+        ) {
           scheduleDrain({ ignoreBackoff: true });
         }
       });

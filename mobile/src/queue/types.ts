@@ -45,10 +45,17 @@ export type PendingReplayOutcome =
       readonly error?: unknown;
       /**
        * Set to `false` when the failure happened purely locally (e.g. device locked
-       * before first unlock) and no request was attempted against the Instance, so
-       * `InstanceReachabilityTracker` is not erroneously marked offline.
+       * before first unlock) or is a per-item busy signal (e.g. S3 `409 storage_job_conflict`),
+       * so `InstanceReachabilityTracker` is not erroneously marked offline.
        */
       readonly affectsReachability?: boolean;
+      /**
+       * Set to `true` when the transient failure indicates a whole-Instance or auth
+       * outage (e.g. `429`, `5xx`, network error, or post-refresh `401`) so the
+       * current drain pass stops dispatching subsequent items. Set to `false` for
+       * per-item transient waits so unrelated subtrees keep draining.
+       */
+      readonly abortPass?: boolean;
     }
   | {
       readonly kind: 'unauthorized';
@@ -131,6 +138,13 @@ export interface PendingActionReplayRule<TPayload = unknown> {
   /** Optional cap on transient retry attempts before marking the item `failed`. */
   readonly maxRetryAttempts?: number;
   /**
+   * When `true`, transient whole-Instance/auth outages (`429`, `5xx`, network error,
+   * post-refresh `401`) abort the rest of the current drain pass for this rule's
+   * `entityType`, while per-item waits (`affectsReachability: false`, e.g. S3 `409
+   * storage_job_conflict` or S3 `202` job polls) skip only that item and its dependents.
+   */
+  readonly abortPassOnTransientOutage?: boolean;
+  /**
    * Optional optimistic cache projection executed STRICTLY AFTER the durable
    * row commits in `durable.db` (`writeDurableThenCache`).
    */
@@ -199,6 +213,8 @@ export interface PendingChangesSnapshot {
   readonly nextRetryAt: string | null;
   readonly lastDrainAt: string | null;
   readonly appTooOldDetails: AppTooOldDetails | null;
+  /** `true` when the most recent drain pass stopped early due to a transient outage. */
+  readonly lastPassAborted?: boolean;
 }
 
 export type PendingChangesListener = (snapshot: PendingChangesSnapshot) => void;
