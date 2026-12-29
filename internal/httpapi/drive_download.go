@@ -93,7 +93,7 @@ func downloadDriveArchive(w http.ResponseWriter, r *http.Request, deps Dependenc
 		writeDownloadProblem(w, r, deps, err)
 		return
 	}
-	defer archive.Close()
+	defer func() { _ = archive.Close() }()
 	if downloadCheck(r) {
 		w.WriteHeader(http.StatusNoContent)
 		return

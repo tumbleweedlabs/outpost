@@ -25,6 +25,7 @@ This table is the checked-in capacity plan verified by `scripts/test-mobile-comp
 | --- | --- | --- | --- | --- |
 | `go-mod-Linux-*` (`~/go/pkg/mod`) | `ci.yml` (`go-vet`, `go-app`, `go-drive`, `go-rest`, `build-binaries`, `vps-edge-build`), `nightly-flake.yml` (`build-binaries`, `go-app`, `go-drive`, `go-rest`) | Single `main`-only saver (`ci.yml:go-vet`); all other rolling jobs restore-only | 0.35 GB | Shared across all rolling Go profiles (#1523, #1569) |
 | `go-vet-build-Linux-*` (`vet` `GOCACHE`) | `ci.yml` (`go-vet`) | Single `main`-only saver (`ci.yml:go-vet`) | 0.50 GB | ~0.25 GB/entry × ~2 active rolling generations (#1523) |
+| `golangci-lint-Linux-*` (`GOLANGCI_LINT_CACHE`) | `ci.yml` (`go-vet`) | Single `main`-only saver (`ci.yml:go-vet`) | 0.05 GB | ~0.01–0.02 GB/entry × ~2 active rolling generations (#1535) |
 | `go-race-build-Linux-*` (`race` `GOCACHE`) | `ci.yml` + `nightly-flake.yml` (`go-app`, `go-drive`, `go-rest`) | Single `main`-only saver (`ci.yml:go-app`, `matrix.slice == 1`); all other shards & nightly restore-only | 0.80 GB | ~0.40 GB/entry × ~2 active rolling generations (#1523) |
 | `go-webui-build-Linux-*` (`webui` `GOCACHE`) | `ci.yml` + `nightly-flake.yml` (`build-binaries`) | Single `main`-only saver (`ci.yml:build-binaries`); nightly restore-only | 0.60 GB | ~0.30 GB/entry × ~2 active rolling generations (#1523) |
 | `vps-edge-go-trimpath-webui-Linux-*` (`vps-edge-build` `GOCACHE`) | `ci.yml` (`vps-edge-build`) | Single `main`-only saver (`ci.yml:vps-edge-build`) | 0.25 GB | Dedicated `-trimpath -tags webui` rolling `GOCACHE` for `main` `:edge` binary linking (#1561, #1569) |
@@ -45,7 +46,7 @@ This table is the checked-in capacity plan verified by `scripts/test-mobile-comp
 | Playwright headless-shell (`playwright-Linux-*`) | `nightly-perf.yml` (`web-perf` only) | Lockfile-keyed (`actions/cache@v6`, `main` nightly) | 0.18 GB | Retired from `ci.yml` + `nightly-flake.yml` by #1521 |
 | XcodeGen (`xcodegen-macos-*`) | `ci.yml`, `nightly-flake.yml` (`drive-macos-checks`) | Script-hash keyed (`actions/cache@v6`) | 0.05 GB | `~/.cache/outpost-xcodegen` |
 | Perf history (`perf-history-v1-main-*`) | `nightly-perf.yml` | Rolling `main`-only JSON history (`actions/cache/save@v6`) | 0.01 GB | Tiny JSON time-series file |
-| **Total (peak with active release Docker caches)** | **All workflows repo-wide** | **Bounded below 9.00 GB safety ceiling / 10.00 GB limit** | **8.87 GB** | **1.13 GB headroom at peak; 7.14 GB daily steady-state (2.86 GB headroom) when 7-day release Docker caches expire** |
+| **Total (peak with active release Docker caches)** | **All workflows repo-wide** | **Bounded below 9.00 GB safety ceiling / 10.00 GB limit** | **8.92 GB** | **1.08 GB headroom at peak; 7.19 GB daily steady-state (2.81 GB headroom) when 7-day release Docker caches expire** |
 
 ## Retired & Deferred Caches
 

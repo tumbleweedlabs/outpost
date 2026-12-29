@@ -521,7 +521,7 @@ func (m *storageMutation) prepareStagedMarkdownMetadata(ctx context.Context, sta
 			if err != nil {
 				return nil, nil, err
 			}
-			defer file.Close()
+			defer func() { _ = file.Close() }()
 			info, err := file.Stat()
 			if err != nil {
 				return nil, nil, err

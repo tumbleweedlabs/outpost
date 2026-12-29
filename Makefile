@@ -190,7 +190,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version check-js-tool-versions test-check-js-tool-versions check-root-hygiene test-check-root-hygiene check-drive-packaging-pins test-drive-packaging-pins check-repo-contracts test-repo-contracts ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e lint-scripts test-lint-scripts lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet test-ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version check-js-tool-versions test-check-js-tool-versions check-root-hygiene test-check-root-hygiene check-drive-packaging-pins test-drive-packaging-pins check-repo-contracts test-repo-contracts ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e lint-scripts test-lint-scripts lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -213,10 +213,26 @@ ci-go: ci-go-vet
 # GitHub runs the Go suite as several jobs side by side
 # (.github/workflows/ci.yml): the vets, internal/app in slices, internal/drive
 # in slices, and every other package. Together they cover what ci-go covers.
+# golangci-lint follows the external-binary convention: fail hard when CI is
+# set, warn and skip locally only when golangci-lint is absent, and fail
+# locally whenever an installed golangci-lint reports violations.
 ci-go-vet:
 	go vet ./...
 	go vet -tags=interop $(INTEROP_PACKAGES)
 	scripts/check-repo-contracts --only go-tests
+	@if command -v golangci-lint >/dev/null 2>&1; then \
+		golangci-lint run ./... && \
+		golangci-lint run --build-tags=interop $(INTEROP_PACKAGES); \
+	elif [ -n "$$CI" ]; then \
+		echo "golangci-lint is required in CI" >&2; exit 1; \
+	else \
+		echo "golangci-lint not found; skipping Go lint (CI runs it; install with 'brew install golangci-lint')" >&2; \
+	fi
+
+# Lints scripts/ci-go-vet.test.sh and verifies make ci-go-vet's missing-binary
+# fallback locally vs. fail-hard behavior under CI and Go vet workflow wiring.
+test-ci-go-vet:
+	scripts/ci-go-vet.test.sh
 
 # Packages slow enough to need slicing.
 GO_SLICED_PACKAGE = ./internal/app/
@@ -503,7 +519,7 @@ ci-contract: ci-contract-checks
 # oversubscribed.
 CONTRACT_JOBS = $(shell (nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null) | awk '{n=int($$1); if (n<1) n=4; if (n>8) n=8; print n} END {if (NR==0) print 4}')
 ci-contract-scripts:
-	$(MAKE) -j$(CONTRACT_JOBS) lint-scripts lint-workflows test-lint-scripts check-interop-scripts check-node-version test-check-node-version \
+	$(MAKE) -j$(CONTRACT_JOBS) lint-scripts lint-workflows test-lint-scripts test-ci-go-vet check-interop-scripts check-node-version test-check-node-version \
 		check-js-tool-versions test-check-js-tool-versions \
 		check-root-hygiene test-check-root-hygiene \
 		test-go-test-shard test-e2e-shard test-refresh-ci-weights test-ci-plan test-build-release test-ghcr-manifest \

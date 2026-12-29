@@ -30,7 +30,7 @@ func init() {
 	})
 }
 
-func runAdmin(cli cliContext, args []string) error {
+func runAdmin(cli cliContext, args []string) (retErr error) {
 	if len(args) == 0 {
 		return errors.New("expected admin enable-hybrid, reset-password, disable-totp, or purge-mcp")
 	}
@@ -70,7 +70,11 @@ func runAdmin(cli cliContext, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer func() {
+		if cerr := lock.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
 
 	path := filepath.Join(cfg.DataDir, "outpost.db")
 	if _, err := os.Stat(path); err != nil {
@@ -82,7 +86,11 @@ func runAdmin(cli cliContext, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer store.Close()
+	defer func() {
+		if cerr := store.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
 	if err := store.Migrate(ctx); err != nil {
 		return err
 	}

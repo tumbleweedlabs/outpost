@@ -251,7 +251,7 @@ func mobileProtocolProblem(r *http.Request, res MobileProtocolCheckResult) *Prob
 	if r != nil {
 		prob.RequestID = logging.RequestIDFromContext(r.Context())
 	}
-	prob.WithHeader("Cache-Control", "no-store")
+	prob = prob.WithHeader("Cache-Control", "no-store")
 	return prob
 }
 

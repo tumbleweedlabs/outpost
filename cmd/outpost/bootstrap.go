@@ -20,7 +20,7 @@ func init() {
 	})
 }
 
-func runBootstrap(cli cliContext, args []string) error {
+func runBootstrap(cli cliContext, args []string) (retErr error) {
 	fs := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var (
@@ -55,8 +55,16 @@ func runBootstrap(cli cliContext, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	defer inst.Close()
+	defer func() {
+		if cerr := lock.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
+	defer func() {
+		if cerr := inst.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
 
 	if err := inst.Start(ctx); err != nil {
 		return err

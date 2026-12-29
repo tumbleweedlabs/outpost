@@ -46,7 +46,7 @@ func authenticateRequest(r *http.Request, authFn func() authctx.Authenticator, c
 		if principal.AuthKind == authctx.AuthKindMCP {
 			p := NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
 			p.RequestID = logging.RequestIDFromContext(r.Context())
-			p.WithHeader("WWW-Authenticate", `Bearer error="invalid_token"`)
+			p = p.WithHeader("WWW-Authenticate", `Bearer error="invalid_token"`)
 			return nil, p
 		}
 		if principal.AuthKind == authctx.AuthKindOAuthBearer && principal.OAuthClientID == auth.ClientIDDrive {
@@ -75,9 +75,9 @@ func authenticateRequest(r *http.Request, authFn func() authctx.Authenticator, c
 
 	p := NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
 	p.RequestID = reqID
-	p.WithHeader("WWW-Authenticate", "Bearer")
+	p = p.WithHeader("WWW-Authenticate", "Bearer")
 	if fields := strings.Fields(r.Header.Get("Authorization")); len(fields) > 0 && strings.EqualFold(fields[0], "Bearer") {
-		p.WithHeader("WWW-Authenticate", `Bearer error="invalid_token"`)
+		p = p.WithHeader("WWW-Authenticate", `Bearer error="invalid_token"`)
 	}
 	return nil, p
 }

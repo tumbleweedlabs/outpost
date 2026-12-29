@@ -534,7 +534,7 @@ func readNotePreview(root *os.Root, row sqlcgen.DriveItem) string {
 	if err != nil {
 		return ""
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(file, notePreviewBytes))
 	if err != nil {
 		return ""
@@ -562,7 +562,7 @@ func (s *Service) GetNote(ctx context.Context, workspaceID, itemID string) (Note
 	}
 	folders, err := s.store.Queries().ListRegisteredNoteFolders(ctx, workspaceID)
 	unlock()
-	defer backend.Close()
+	defer func() { _ = backend.Close() }()
 	if err != nil {
 		return NoteDocument{}, err
 	}
@@ -753,7 +753,7 @@ func (s *Service) SaveNoteContent(ctx context.Context, workspaceID, itemID, ifMa
 	if err != nil {
 		return NoteSaveResult{}, err
 	}
-	defer staging.Remove(stage)
+	defer func() { _ = staging.Remove(stage) }()
 
 	var etag string
 	var folders []sqlcgen.DriveItem

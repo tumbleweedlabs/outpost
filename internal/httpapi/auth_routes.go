@@ -1125,7 +1125,7 @@ func mapSettingsError(ctx context.Context, logger *slog.Logger, err error) error
 	case errors.As(err, &prefConflict):
 		p = NewProblem(http.StatusPreconditionFailed, "version_conflict", err.Error()).WithExtension("current_etag", prefConflict.ETag)
 		if prefConflict.UpdatedAt != nil {
-			p.WithExtension("updated_at", prefConflict.UpdatedAt)
+			p = p.WithExtension("updated_at", prefConflict.UpdatedAt)
 		}
 	case errors.As(err, &modelSwitchErr):
 		p = NewProblem(http.StatusConflict, "model_switch_confirmation_required", modelSwitchErr.Error()).
@@ -1153,7 +1153,7 @@ func mapSettingsError(ctx context.Context, logger *slog.Logger, err error) error
 			WithExtension("license_name", licenseErr.LicenseName).
 			WithExtension("license_url", licenseErr.LicenseURL)
 		if licenseErr.ProhibitedUseURL != "" {
-			p.WithExtension("prohibited_use_url", licenseErr.ProhibitedUseURL)
+			p = p.WithExtension("prohibited_use_url", licenseErr.ProhibitedUseURL)
 		}
 	case errors.Is(err, embeddings.ErrUnknownModel):
 		p = NewProblem(http.StatusBadRequest, "unknown_model", err.Error())

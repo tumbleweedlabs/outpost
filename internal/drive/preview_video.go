@@ -38,7 +38,7 @@ func (tools previewTools) renderVideo(ctx context.Context, content *Content, med
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 
 	result := &Thumbnail{}
 	if tools.ffprobe != "" {

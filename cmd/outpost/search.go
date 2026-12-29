@@ -47,7 +47,7 @@ func init() {
 	})
 }
 
-func runSearchReindex(cli cliContext, args []string) error {
+func runSearchReindex(cli cliContext, args []string) (retErr error) {
 	flags := flag.NewFlagSet("search reindex", flag.ContinueOnError)
 	flags.SetOutput(cli.stderr)
 	configPath := flags.String("config", "", "Path to optional outpost.toml configuration file")
@@ -96,7 +96,11 @@ func runSearchReindex(cli cliContext, args []string) error {
 		}
 		return err
 	}
-	defer lock.Close()
+	defer func() {
+		if cerr := lock.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
 
 	ctx := cli.ctx
 	clk := clock.RealClock{}
@@ -104,7 +108,11 @@ func runSearchReindex(cli cliContext, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer store.Close()
+	defer func() {
+		if cerr := store.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
 	if err := store.Migrate(ctx); err != nil {
 		return err
 	}
@@ -149,7 +157,11 @@ func runSearchReindex(cli cliContext, args []string) error {
 		if err != nil {
 			return fmt.Errorf("open Drive storage: %w", err)
 		}
-		defer driveSvc.Close()
+		defer func() {
+			if cerr := driveSvc.Close(); cerr != nil {
+				retErr = errors.Join(retErr, cerr)
+			}
+		}()
 	}
 
 	var jobsMgr *jobs.Manager

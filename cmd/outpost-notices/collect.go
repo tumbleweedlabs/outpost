@@ -178,7 +178,7 @@ func collectGoDeps(root string) ([]GoDep, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	binDir := filepath.Join(tmpDir, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -321,7 +321,7 @@ func collectWebDeps(root string) ([]WebDep, []WebResourceLicense, error) {
 	}
 	outPath := tmpFile.Name()
 	_ = tmpFile.Close()
-	defer os.Remove(outPath)
+	defer func() { _ = os.Remove(outPath) }()
 
 	cmd := exec.Command("node", "scripts/export-licenses.mjs", outPath)
 	cmd.Dir = filepath.Join(root, "web")

@@ -24,7 +24,7 @@ func (s *Service) ResolveSharedReference(ctx context.Context, source SharedLocat
 	if err != nil {
 		return "", err
 	}
-	defer a.Close()
+	defer func() { _ = a.Close() }()
 	if ext := strings.ToLower(path.Ext(note.Name)); ext != ".md" && ext != ".markdown" {
 		return "", ErrNotFound
 	}

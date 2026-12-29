@@ -350,7 +350,7 @@ func (s *Service) commitS3LinkSource(ctx context.Context, write *storageMutation
 	if err != nil {
 		return "", err
 	}
-	defer staging.Remove(stage)
+	defer func() { _ = staging.Remove(stage) }()
 	return write.commitStagedAt(ctx, staging, stage, stage, path.Dir(row.RelPath), row.Name, FileCommitOptions{
 		IfMatch:       etag,
 		exactName:     true,

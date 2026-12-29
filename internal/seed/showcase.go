@@ -121,7 +121,7 @@ func ParseAnchorTime(raw string, loc *time.Location) (time.Time, error) {
 // opts.DataDir using Outpost's own services, waits for all background indexing
 // and mail sync jobs to finish, and returns verified counts, login credentials,
 // and the anchor timestamp.
-func RunShowcase(ctx context.Context, opts ShowcaseOptions) (Result, error) {
+func RunShowcase(ctx context.Context, opts ShowcaseOptions) (_ Result, retErr error) {
 	normalizeShowcaseOptions(&opts)
 
 	var busyCount atomic.Int64
@@ -138,7 +138,11 @@ func RunShowcase(ctx context.Context, opts ShowcaseOptions) (Result, error) {
 		return Result{}, err
 	}
 	dataDir := inst.Config().DataDir
-	defer lock.Close()
+	defer func() {
+		if cerr := lock.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
 
 	var mailCleanup func()
 	defer func() {
@@ -146,7 +150,11 @@ func RunShowcase(ctx context.Context, opts ShowcaseOptions) (Result, error) {
 			mailCleanup()
 		}
 	}()
-	defer inst.Close()
+	defer func() {
+		if cerr := inst.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
 
 	if err := inst.Start(ctx); err != nil {
 		return Result{}, fmt.Errorf("seed showcase: start instance: %w", err)

@@ -35,7 +35,7 @@ func (s *Service) InspectLiveFile(ctx context.Context, workspaceID, itemID strin
 		unlock()
 		return LiveFileInfo{}, err
 	}
-	defer backend.Close()
+	defer func() { _ = backend.Close() }()
 	if row.Kind != "file" {
 		unlock()
 		return LiveFileInfo{}, ErrNotFound
@@ -94,7 +94,7 @@ func (s *Service) openBrowsableContent(ctx context.Context, workspaceID, itemID 
 		unlock()
 		return nil, err
 	}
-	defer backend.Close()
+	defer func() { _ = backend.Close() }()
 	if row.Kind != "file" {
 		unlock()
 		return nil, ErrNotFound
@@ -233,7 +233,7 @@ func openIndexedFile(root *os.Root, row sqlcgen.DriveItem) (*os.File, fs.FileInf
 	}
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || !os.SameFile(before, info) {
-		file.Close()
+		_ = file.Close()
 		return nil, nil, ErrUnsafePath
 	}
 	return file, info, nil

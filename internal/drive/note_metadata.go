@@ -261,7 +261,7 @@ func readLocalNoteMetadata(root *os.Root, row sqlcgen.DriveItem, options notePro
 	if err != nil {
 		return noteProjection{}, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	version := selfWriteFingerprint(info)
 	if version != row.LocalVersion {
 		return noteProjection{}, ErrSourceChanged
@@ -466,7 +466,7 @@ func (s *Service) refreshS3NoteMetadata(ctx context.Context, workspaceID string,
 			return noteProjection{}, ErrSourceChanged
 		}
 		reader := newS3ContentReader(ctx, client, target.objectKey(row.RelPath), s3ObjectMeta{ETag: etag, Size: row.SizeBytes})
-		defer reader.Close()
+		defer func() { _ = reader.Close() }()
 		return readNoteMetadata(reader, row.SizeBytes, s.noteProjectionOptions())
 	})
 }

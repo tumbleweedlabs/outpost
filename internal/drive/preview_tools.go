@@ -105,7 +105,7 @@ func (tools previewTools) renderPhotoOrPDF(ctx context.Context, raw []byte, medi
 	if err != nil {
 		return nil, "", err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 
 	input := filepath.Join(dir, "input")
 	if err := os.WriteFile(input, raw, 0600); err != nil {
