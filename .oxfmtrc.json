@@ -1,0 +1,46 @@
+{
+  "singleQuote": true,
+  "printWidth": 100,
+  "semi": true,
+  "tabWidth": 2,
+  "useTabs": false,
+  "singleAttributePerLine": false,
+  "sortImports": false,
+  "sortPackageJson": false,
+  "sortTailwindcss": false,
+  "overrides": [
+    {
+      "files": ["*.css"],
+      "options": {
+        "singleQuote": false
+      }
+    }
+  ],
+  "ignorePatterns": [
+    "*",
+    "!*/",
+    "!*.js",
+    "!*.mjs",
+    "!*.ts",
+    "!*.tsx",
+    "!*.css",
+    "api/openapi.json",
+    "packages/api-client/src/schema.d.ts",
+    "packages/design-tokens/src/generated.ts",
+    "docs/configuration.md",
+    "NOTICE",
+    "LICENSE",
+    "notices/**",
+    "internal/dav/LICENSE.go-webdav",
+    "testdata/**",
+    "**/testdata/**",
+    "internal/db/sqlcgen/**",
+    "internal/db/migrations/**",
+    "**/package-lock.json",
+    "**/bun.lock*",
+    "**/Cargo.lock",
+    "web/dist/**",
+    "web/build/**",
+    "internal/mail/bimi/roots.pem"
+  ]
+}
