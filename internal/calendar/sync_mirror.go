@@ -124,7 +124,7 @@ func (s *Service) MirrorRemoteEventTx(
 
 	accountAddress := in.AccountAddress
 	if accountAddress == "" && in.CalendarID != "" {
-		accountAddress, err = AccountAddressTx(ctx, q, in.WorkspaceID, in.CalendarID)
+		accountAddress, err = accountAddressTx(ctx, q, in.WorkspaceID, in.CalendarID)
 		if err != nil {
 			return MirrorRemoteEventResult{}, err
 		}
@@ -192,7 +192,7 @@ func (s *Service) MirrorRemoteEventTx(
 			if in.IsTrashClaimed != nil && in.IsTrashClaimed(trashed.ID) {
 				return MirrorRemoteEventResult{Kind: RemoteEventMirrorDuplicate}, nil
 			}
-			if IsEventCancelled(payload.Raw) {
+			if isEventCancelled(payload.Raw) {
 				cancelledAt := trashed.CancelledAt
 				if cancelledAt == "" {
 					cancelledAt = db.FormatTime(s.clock.Now())
@@ -295,7 +295,7 @@ func (s *Service) MirrorRemoteEventTx(
 			RecurrenceID: "",
 		}); serr == nil {
 			remotePart := Participation(payload.Raw, accountAddress)
-			if !IsEventCancelled(payload.Raw) &&
+			if !isEventCancelled(payload.Raw) &&
 				(remotePart == ParticipationAccepted || remotePart == ParticipationTentative) {
 				// Accepted or marked tentative on another device: clear
 				// suppression and resurrect live below.
@@ -390,7 +390,7 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 	}
 	if accountAddress == "" {
 		var err error
-		accountAddress, err = AccountAddressTx(ctx, q, workspaceID, calendarID)
+		accountAddress, err = accountAddressTx(ctx, q, workspaceID, calendarID)
 		if err != nil {
 			return payload, err
 		}
@@ -442,7 +442,7 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 		if rid == "" {
 			continue
 		}
-		occ, oerr := InspectRemoteOccurrence(ctx, payload.Raw, rid, accountAddress)
+		occ, oerr := inspectRemoteOccurrence(ctx, payload.Raw, rid, accountAddress)
 		if oerr != nil {
 			return payload, oerr
 		}
@@ -453,7 +453,7 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 				if err := q.MarkCalendarEventTrashCancelled(ctx, sqlcgen.MarkCalendarEventTrashCancelledParams{
 					WorkspaceID:        workspaceID,
 					ID:                 t.ID,
-					Ical:               MarkEventCancelled(t.Ical),
+					Ical:               markEventCancelled(t.Ical),
 					RecurrenceMetaJson: "",
 					CancelledAt:        db.FormatTime(s.clock.Now()),
 				}); err != nil {
@@ -484,7 +484,7 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 			if isPending && opts.PreserveTrashOnPending {
 				continue
 			}
-			snap, serr := PrepareDeclinedOccurrenceSnapshot(ctx, payload.Raw, rid, accountAddress)
+			snap, serr := prepareDeclinedOccurrenceSnapshot(ctx, payload.Raw, rid, accountAddress)
 			if serr != nil {
 				return payload, serr
 			}
@@ -501,7 +501,7 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 		if rid == "" {
 			continue
 		}
-		occ, oerr := InspectRemoteOccurrence(ctx, payload.Raw, rid, accountAddress)
+		occ, oerr := inspectRemoteOccurrence(ctx, payload.Raw, rid, accountAddress)
 		if oerr != nil {
 			return payload, oerr
 		}
@@ -538,7 +538,7 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 			if isPending && opts.PreserveTrashOnPending {
 				continue
 			}
-			snap, serr := PrepareDeclinedOccurrenceSnapshot(ctx, payload.Raw, rid, accountAddress)
+			snap, serr := prepareDeclinedOccurrenceSnapshot(ctx, payload.Raw, rid, accountAddress)
 			if serr != nil {
 				return payload, serr
 			}
@@ -564,7 +564,7 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 
 	livePayload := payload
 	for _, rid := range hideRIDs {
-		hidden, herr := ChangeOccurrence(ctx, livePayload.Raw, rid, nil)
+		hidden, herr := changeOccurrence(ctx, livePayload.Raw, rid, nil)
 		if errors.Is(herr, ErrDeleteStandaloneEvent) {
 			continue
 		}
@@ -760,13 +760,13 @@ func (s *Service) hideDeclinedOccurrencesOnLocalPayloadTx(
 	workspaceID, calendarID string,
 	payload Payload,
 ) (Payload, error) {
-	overrides, err := LoadHiddenDeclinedOccurrenceOverridesTx(ctx, q, workspaceID, calendarID, payload.UID)
+	overrides, err := loadHiddenDeclinedOccurrenceOverridesTx(ctx, q, workspaceID, calendarID, payload.UID)
 	if err != nil || len(overrides) == 0 {
 		return payload, err
 	}
 	livePayload := payload
 	for _, ov := range overrides {
-		hidden, herr := ChangeOccurrence(ctx, livePayload.Raw, ov.RecurrenceID, nil)
+		hidden, herr := changeOccurrence(ctx, livePayload.Raw, ov.RecurrenceID, nil)
 		if errors.Is(herr, ErrOccurrenceNotFound) || errors.Is(herr, ErrDeleteStandaloneEvent) {
 			continue
 		}
@@ -818,7 +818,7 @@ func (s *Service) markTrashedDeclinedOccurrencesCancelledTx(ctx context.Context,
 		if err := q.MarkCalendarEventTrashCancelled(ctx, sqlcgen.MarkCalendarEventTrashCancelledParams{
 			WorkspaceID:        workspaceID,
 			ID:                 row.ID,
-			Ical:               MarkEventCancelled(row.Ical),
+			Ical:               markEventCancelled(row.Ical),
 			RecurrenceMetaJson: "",
 			CancelledAt:        db.FormatTime(s.clock.Now()),
 		}); err != nil {
@@ -849,7 +849,7 @@ func (s *Service) markTrashedDeclineCancelledTx(ctx context.Context, q *sqlcgen.
 	if err := q.MarkCalendarEventTrashCancelled(ctx, sqlcgen.MarkCalendarEventTrashCancelledParams{
 		WorkspaceID:        workspaceID,
 		ID:                 trashed.ID,
-		Ical:               MarkEventCancelled(trashed.Ical),
+		Ical:               markEventCancelled(trashed.Ical),
 		RecurrenceMetaJson: "",
 		CancelledAt:        db.FormatTime(s.clock.Now()),
 	}); err != nil {

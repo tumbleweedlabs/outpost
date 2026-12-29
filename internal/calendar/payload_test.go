@@ -241,7 +241,7 @@ func TestStandaloneRecurrenceIDExpansionSearchAndReminders(t *testing.T) {
 		"SUMMARY:Only occurrence",
 		"END:VEVENT", "END:VCALENDAR", "",
 	}, "\r\n")
-	if _, err := ChangeOccurrence(t.Context(), singleOnly, "2026-12-14T16:00:00Z", nil); !errors.Is(err, ErrDeleteStandaloneEvent) {
-		t.Fatalf("ChangeOccurrence(delete only standalone) err = %v, want ErrDeleteStandaloneEvent", err)
+	if _, err := changeOccurrence(t.Context(), singleOnly, "2026-12-14T16:00:00Z", nil); !errors.Is(err, ErrDeleteStandaloneEvent) {
+		t.Fatalf("changeOccurrence(delete only standalone) err = %v, want ErrDeleteStandaloneEvent", err)
 	}
 }

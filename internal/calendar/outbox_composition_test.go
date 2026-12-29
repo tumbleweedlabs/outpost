@@ -672,7 +672,7 @@ func TestOutboxMultiOccurrenceDeclineMergingAndNonDeclineEditPreservation(t *tes
 			p.OccurrenceRSVP[apr19] != (calendar.OccurrenceRSVPIntent{Notify: false, Comment: "Conflict"}) {
 			t.Fatalf("merged OccurrenceRSVP = %+v", p.OccurrenceRSVP)
 		}
-		if calendar.RSVPCommentForOccurrence(p.Ical, apr12) != "Flight" || calendar.RSVPCommentForOccurrence(p.Ical, apr19) != "Conflict" {
+		if testOverrideRSVPComment(p.Ical, apr12) != "Flight" || testOverrideRSVPComment(p.Ical, apr19) != "Conflict" {
 			t.Fatalf("merged wire payload missing independent RSVP comments:\n%s", p.Ical)
 		}
 	})
@@ -711,7 +711,7 @@ func TestOutboxMultiOccurrenceDeclineMergingAndNonDeclineEditPreservation(t *tes
 		if len(p.OccurrenceRSVP) != 1 || p.OccurrenceRSVP[apr12] != (calendar.OccurrenceRSVPIntent{Notify: false, Comment: "Quiet reason"}) {
 			t.Fatalf("OccurrenceRSVP after non-decline edit = %+v", p.OccurrenceRSVP)
 		}
-		if calendar.RSVPCommentForOccurrence(p.Ical, apr12) != "Quiet reason" {
+		if testOverrideRSVPComment(p.Ical, apr12) != "Quiet reason" {
 			t.Fatalf("wire payload dropped Apr 12 RSVP comment:\n%s", p.Ical)
 		}
 
@@ -737,7 +737,7 @@ func TestOutboxMultiOccurrenceDeclineMergingAndNonDeclineEditPreservation(t *tes
 		if p.IsDecline || !p.Notify || p.Comment != "" || p.RecurrenceID != "" || len(p.OccurrenceRSVP) != 0 {
 			t.Fatalf("accepting restored occurrence must drop decline metadata, got %+v", p)
 		}
-		if calendar.RSVPCommentForOccurrence(p.Ical, apr12) != "" {
+		if testOverrideRSVPComment(p.Ical, apr12) != "" {
 			t.Fatalf("accepted occurrence must not retain stale RSVP comment:\n%s", p.Ical)
 		}
 	})
@@ -1243,7 +1243,31 @@ func TestOutboxMailInvitationReplyReDeclinePaths(t *testing.T) {
 		p.OccurrenceRSVP[apr19] != (calendar.OccurrenceRSVPIntent{Notify: true, Comment: "Sibling"}) {
 		t.Fatalf("unexpected occ mail re-decline OccurrenceRSVP: %+v", p.OccurrenceRSVP)
 	}
-	if calendar.RSVPCommentForOccurrence(p.Ical, apr12) != "Revised First" || calendar.RSVPCommentForOccurrence(p.Ical, apr19) != "Sibling" {
+	if testOverrideRSVPComment(p.Ical, apr12) != "Revised First" || testOverrideRSVPComment(p.Ical, apr19) != "Sibling" {
 		t.Fatalf("occ mail re-decline wire payload missing merged comments:\n%s", p.Ical)
 	}
+}
+
+func testOverrideRSVPComment(raw, recurrenceID string) string {
+	want := calendar.NormalizeRecurrenceID(recurrenceID)
+	wantCompact := strings.NewReplacer("-", "", ":", "").Replace(want)
+	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(calendar.NormalizeRemote(raw))
+	for _, block := range strings.Split(unfolded, "BEGIN:VEVENT\r\n")[1:] {
+		body, _, _ := strings.Cut(block, "END:VEVENT")
+		var rid, comment string
+		for _, line := range strings.Split(body, "\r\n") {
+			if strings.HasPrefix(line, "RECURRENCE-ID") {
+				if _, val, ok := strings.Cut(line, ":"); ok {
+					rid = strings.TrimSpace(val)
+				}
+			}
+			if val, ok := strings.CutPrefix(line, "COMMENT;X-OUTPOST-RSVP=1:"); ok {
+				comment = strings.TrimSpace(val)
+			}
+		}
+		if rid == wantCompact || calendar.NormalizeRecurrenceID(rid) == want {
+			return comment
+		}
+	}
+	return ""
 }

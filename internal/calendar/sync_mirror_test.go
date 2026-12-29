@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db"
@@ -255,7 +256,7 @@ func TestMirrorRemoteEventWholeEventTrashUpdateCancelAndResurrection(t *testing.
 	if err != nil {
 		t.Fatalf("reload cancelled trash: %v", err)
 	}
-	if cancelledTrash.CancelledAt == "" || !calendar.IsEventCancelled(cancelledTrash.Ical) {
+	if cancelledTrash.CancelledAt == "" || !hasStatusCancelled(cancelledTrash.Ical) {
 		t.Fatalf("expected cancelled Trash row, got cancelledAt=%q ical=%s", cancelledTrash.CancelledAt, cancelledTrash.Ical)
 	}
 	if !hasWorkspaceChange(h.snapshotChanges(), "calendar_trash", trashed.ID, wsync.OpUpsert) {
@@ -588,7 +589,7 @@ func TestMirrorRemoteEventRecurringOccurrenceReconciliationAndPendingOptions(t *
 	if err != nil {
 		t.Fatalf("reload cancelled Apr 19 trash: %v", err)
 	}
-	if apr19Row.CancelledAt == "" || !calendar.IsEventCancelled(apr19Row.Ical) {
+	if apr19Row.CancelledAt == "" || !hasStatusCancelled(apr19Row.Ical) {
 		t.Fatalf("expected Apr 19 Trash marked cancelled, got cancelledAt=%q", apr19Row.CancelledAt)
 	}
 	if !hasWorkspaceChange(h.snapshotChanges(), "calendar_trash", apr19TrashID, wsync.OpUpsert) {
@@ -974,7 +975,7 @@ func TestDeleteRemoteEventTxCleansSuppressionsTrashAndLiveEvent(t *testing.T) {
 	cancelledOcc, err := h.store.Queries().GetCalendarEventTrash(ctx, sqlcgen.GetCalendarEventTrashParams{
 		WorkspaceID: wsID, ID: occTrashID,
 	})
-	if err != nil || cancelledOcc.CancelledAt == "" || !calendar.IsEventCancelled(cancelledOcc.Ical) {
+	if err != nil || cancelledOcc.CancelledAt == "" || !hasStatusCancelled(cancelledOcc.Ical) {
 		t.Fatalf("expected trashed occurrence marked cancelled, got %+v err=%v", cancelledOcc, err)
 	}
 	if !hasWorkspaceChange(h.snapshotChanges(), "calendar_trash", occTrashID, wsync.OpUpsert) {
@@ -1009,7 +1010,7 @@ func TestDeleteRemoteEventTxCleansSuppressionsTrashAndLiveEvent(t *testing.T) {
 	cancelledWhole, err := h.store.Queries().GetTrashedDeclinedEventByID(ctx, sqlcgen.GetTrashedDeclinedEventByIDParams{
 		WorkspaceID: wsID, ID: wholeEvt.ID, CalendarID: sql.NullString{String: calID, Valid: true},
 	})
-	if err != nil || cancelledWhole.CancelledAt == "" || !calendar.IsEventCancelled(cancelledWhole.Ical) {
+	if err != nil || cancelledWhole.CancelledAt == "" || !hasStatusCancelled(cancelledWhole.Ical) {
 		t.Fatalf("expected whole Trash marked cancelled, got %+v err=%v", cancelledWhole, err)
 	}
 	if !hasWorkspaceChange(h.snapshotChanges(), "calendar_trash", wholeEvt.ID, wsync.OpUpsert) {
@@ -1192,5 +1193,179 @@ func TestDisconnectSyncedCalendarTxKeepTrueAndKeepFalse(t *testing.T) {
 		WorkspaceID: wsID, CalendarID: calOther, Uid: "sup-other@example.test", RecurrenceID: "",
 	}); err != nil {
 		t.Fatalf("expected calOther suppression untouched, got err=%v", err)
+	}
+}
+
+func hasStatusCancelled(raw string) bool {
+	return strings.Contains(strings.ToUpper(calendar.NormalizeRemote(raw)), "STATUS:CANCELLED\r\n")
+}
+
+func TestMirrorRemoteEventExpiredUnpurgedTrashAndCancelledSuppressionRules(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	ctx := t.Context()
+	wsID := h.principal.WorkspaceID
+
+	calID, _, _ := seedSyncedCalendarForOutboxTest(t, h, "Work Sync", "caldav", "alice@example.test")
+
+	// 1. Expired-but-unpurged Trash rows (>30 days old, before maintenance purge
+	// runs) must stay hidden without resurrecting during inbound resync for both
+	// whole-event and recurring-occurrence declines.
+	oldWholeUID := "expired-whole@example.test"
+	oldWhole := seedMirroredEvent(t, h, calID, mirrorEventICal(oldWholeUID, "Old Whole", "20270415T100000Z", "20270415T110000Z", "", "NEEDS-ACTION"))
+	declineWholeEvent(t, h, oldWhole)
+
+	oldSeriesUID := "expired-series@example.test"
+	oldSeries := seedMirroredEvent(t, h, calID, mirrorSeriesICal(oldSeriesUID, "Old Series", "ACCEPTED"))
+	apr19 := "2027-04-19T10:00:00Z"
+	oldSeries = declineOccurrenceEvent(t, h, oldSeries, apr19)
+
+	expiredAt := db.FormatTime(h.clk.Now().UTC().Add(-31 * 24 * time.Hour))
+	if _, err := h.store.Writer().ExecContext(ctx, `UPDATE calendar_event_trash SET deleted_at = ?`, expiredAt); err != nil {
+		t.Fatalf("backdate trash rows: %v", err)
+	}
+
+	var wholeRes, seriesRes calendar.MirrorRemoteEventResult
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		wholeRes, err = h.svc.MirrorRemoteEventTx(ctx, q, calendar.MirrorRemoteEventInput{
+			WorkspaceID:    wsID,
+			CalendarID:     calID,
+			AccountAddress: "alice@example.test",
+			DavHref:        "/cal/old-whole.ics",
+			RawICal:        mirrorEventICal(oldWholeUID, "Old Whole (Edited)", "20270415T100000Z", "20270415T110000Z", "", "DECLINED"),
+		})
+		if err != nil {
+			return err
+		}
+		seriesRes, err = h.svc.MirrorRemoteEventTx(ctx, q, calendar.MirrorRemoteEventInput{
+			WorkspaceID:     wsID,
+			CalendarID:      calID,
+			AccountAddress:  "alice@example.test",
+			DavHref:         "/cal/old-series.ics",
+			RawICal:         mirrorSeriesICal(oldSeriesUID, "Old Series (Edited)", "ACCEPTED", mirrorOccurrenceVEvent(oldSeriesUID, "20270419T100000Z", "20270419T100000Z", "20270419T110000Z", "Old Series (Edited)", "", "DECLINED")),
+			PreviousEventID: oldSeries.ID,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("mirror expired-but-unpurged rows: %v", err)
+	}
+	if wholeRes.Kind != calendar.RemoteEventMirrorTrashed || wholeRes.TrashEventID != oldWhole.ID {
+		t.Fatalf("expired-but-unpurged whole Trash resurrected: %+v", wholeRes)
+	}
+	if _, err := h.store.Queries().GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: wsID, ID: oldWhole.ID}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expired-but-unpurged whole event must stay absent from live table, got err=%v", err)
+	}
+	if seriesRes.Kind != calendar.RemoteEventMirrorLive || !strings.Contains(seriesRes.Event.Ical, "20270419T100000Z") || !strings.Contains(seriesRes.Event.Ical, "EXDATE") {
+		t.Fatalf("expired-but-unpurged Apr 19 must stay hidden via EXDATE, got %+v\n%s", seriesRes.Kind, seriesRes.Event.Ical)
+	}
+
+	// 2. Organizer cancellation suppression rules:
+	// - Purging a non-cancelled Trash row creates a suppression marker.
+	// - Incoming remote STATUS:CANCELLED override deletes that suppression marker.
+	// - Incoming remote EXDATE marks the trashed occurrence cancelled.
+	// - Purging an organizer-cancelled Trash row creates ZERO suppression markers.
+	// - Subsequent outbound edit does NOT re-inject either cancelled occurrence.
+	cancelUID := "cancel-suppression@example.test"
+	cancelSeries := seedMirroredEvent(t, h, calID, mirrorSeriesICal(cancelUID, "Cancel Series", "ACCEPTED"))
+	apr26 := "2027-04-26T10:00:00Z"
+	may03 := "2027-05-03T10:00:00Z"
+	cancelSeries = declineOccurrenceEvent(t, h, cancelSeries, apr19)
+	cancelSeries = declineOccurrenceEvent(t, h, cancelSeries, apr26)
+
+	trashedRows, err := h.store.Queries().ListTrashedDeclinedOccurrencesByCalendarUID(ctx, sqlcgen.ListTrashedDeclinedOccurrencesByCalendarUIDParams{
+		WorkspaceID: wsID, CalendarID: sql.NullString{String: calID, Valid: true}, Uid: cancelUID,
+	})
+	if err != nil || len(trashedRows) != 2 {
+		t.Fatalf("expected 2 trashed occurrences, got %d err=%v", len(trashedRows), err)
+	}
+	var apr19TrashID, apr26TrashID string
+	for _, r := range trashedRows {
+		switch calendar.NormalizeRecurrenceID(r.RecurrenceID) {
+		case apr19:
+			apr19TrashID = r.ID
+		case apr26:
+			apr26TrashID = r.ID
+		}
+	}
+	// Permanently delete non-cancelled Apr 26 -> creates 1 suppression marker.
+	if err := h.svc.PermanentDeleteTrashEvent(ctx, h.principal, apr26TrashID); err != nil {
+		t.Fatalf("purge Apr 26: %v", err)
+	}
+	sups, err := h.store.Queries().ListCalendarDeclineOccurrenceSuppressions(ctx, sqlcgen.ListCalendarDeclineOccurrenceSuppressionsParams{
+		WorkspaceID: wsID, CalendarID: calID, Uid: cancelUID,
+	})
+	if err != nil || len(sups) != 1 {
+		t.Fatalf("expected 1 suppression after purging non-cancelled Apr 26, got %d err=%v", len(sups), err)
+	}
+
+	// Organizer cancels Apr 19 via EXDATE and Apr 26 via STATUS:CANCELLED override.
+	remoteCancelled := strings.Replace(
+		mirrorSeriesICal(cancelUID, "Cancel Series", "ACCEPTED",
+			mirrorOccurrenceVEvent(cancelUID, "20270426T100000Z", "20270426T100000Z", "20270426T110000Z", "Cancel Series", "CANCELLED", "DECLINED"),
+		),
+		"RRULE:FREQ=WEEKLY;COUNT=4\r\n",
+		"RRULE:FREQ=WEEKLY;COUNT=4\r\nEXDATE:20270419T100000Z\r\n",
+		1,
+	)
+	var mirroredCancel calendar.MirrorRemoteEventResult
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		mirroredCancel, err = h.svc.MirrorRemoteEventTx(ctx, q, calendar.MirrorRemoteEventInput{
+			WorkspaceID:     wsID,
+			CalendarID:      calID,
+			AccountAddress:  "alice@example.test",
+			DavHref:         "/cal/cancel-series.ics",
+			RawICal:         remoteCancelled,
+			PreviousEventID: cancelSeries.ID,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("mirror cancelled occurrences: %v", err)
+	}
+
+	// STATUS:CANCELLED on Apr 26 must delete its suppression marker.
+	sups, err = h.store.Queries().ListCalendarDeclineOccurrenceSuppressions(ctx, sqlcgen.ListCalendarDeclineOccurrenceSuppressionsParams{
+		WorkspaceID: wsID, CalendarID: calID, Uid: cancelUID,
+	})
+	if err != nil || len(sups) != 0 {
+		t.Fatalf("STATUS:CANCELLED did not clear Apr 26 suppression marker: got %d err=%v", len(sups), err)
+	}
+	// EXDATE on Apr 19 must mark its Trash row cancelled; purging it must NOT
+	// create a suppression marker.
+	apr19Row, err := h.store.Queries().GetCalendarEventTrash(ctx, sqlcgen.GetCalendarEventTrashParams{
+		WorkspaceID: wsID, ID: apr19TrashID,
+	})
+	if err != nil || apr19Row.CancelledAt == "" {
+		t.Fatalf("expected Apr 19 Trash marked cancelled, got %+v err=%v", apr19Row, err)
+	}
+	if err := h.svc.PermanentDeleteTrashEvent(ctx, h.principal, apr19TrashID); err != nil {
+		t.Fatalf("purge cancelled Apr 19: %v", err)
+	}
+	sups, err = h.store.Queries().ListCalendarDeclineOccurrenceSuppressions(ctx, sqlcgen.ListCalendarDeclineOccurrenceSuppressionsParams{
+		WorkspaceID: wsID, CalendarID: calID, Uid: cancelUID,
+	})
+	if err != nil || len(sups) != 0 {
+		t.Fatalf("purging cancelled Trash row created suppression marker: got %d err=%v", len(sups), err)
+	}
+
+	// Answering May 03 tentative must NOT re-inject cancelled Apr 19 or drop
+	// organizer's EXDATE / STATUS:CANCELLED.
+	h.outbox.reset()
+	if _, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), mirroredCancel.Event.ID,
+		calendar.CollectionETag(mirroredCancel.Event.ID, mirroredCancel.Event.Version), calendar.ParticipationTentative,
+		calendar.EventScope{Scope: "occurrence", RecurrenceID: may03}, calendar.RespondEventOptions{},
+	); err != nil {
+		t.Fatalf("respond tentative May 03: %v", err)
+	}
+	pushes := h.outbox.snapshotPushes()
+	if len(pushes) != 1 {
+		t.Fatalf("expected 1 push after May 03 response, got %d", len(pushes))
+	}
+	if strings.Contains(pushes[0].Ical, "RECURRENCE-ID:20270419T100000Z") {
+		t.Fatalf("cancelled Apr 19 was re-injected into outbound payload:\n%s", pushes[0].Ical)
+	}
+	if !strings.Contains(pushes[0].Ical, "EXDATE:20270419T100000Z") || !strings.Contains(pushes[0].Ical, "STATUS:CANCELLED") || !strings.Contains(pushes[0].Ical, "RECURRENCE-ID:20270503T100000Z") {
+		t.Fatalf("outbound payload missing expected EXDATE/STATUS:CANCELLED/May 03:\n%s", pushes[0].Ical)
 	}
 }

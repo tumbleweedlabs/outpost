@@ -1261,8 +1261,8 @@ func TestDeclineRebaseEdgeCases(t *testing.T) {
 
 		// Build a pre-upgrade sent payload carrying RSVP comments on both overrides
 		// while passing OccurrenceRSVP: nil (decoded from '{}').
-		sentLegacy := calendar.WithCommentForOccurrence(lastPush.Ical, apr19, "Scalar 19 note")
-		sentLegacy = calendar.WithCommentForOccurrence(sentLegacy, apr26, "Legacy sibling 26 note")
+		sentLegacy := calendar.PrepareCalDAVPushICal(lastPush.Ical, apr19, "Scalar 19 note", "{}")
+		sentLegacy = calendar.PrepareCalDAVPushICal(sentLegacy, apr26, "Legacy sibling 26 note", "{}")
 
 		// 1. Rebase with primary Apr 19 cancelled remotely and nil OccurrenceRSVP:
 		//    must promote Apr 26 preserving scalar Notify=false and its wire comment.

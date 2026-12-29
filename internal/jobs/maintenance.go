@@ -88,7 +88,7 @@ func (m *Manager) taskDAVSyncHook() func(ctx context.Context, q *sqlcgen.Queries
 }
 
 // SetCalendarDeclinedOverrideBuilder registers the shared Calendar helper
-// (calendar.DeclinedOccurrenceOverrideFromTrash) used by daily Trash expiry so
+// (calendar.declinedOccurrenceOverrideFromTrash) used by daily Trash expiry so
 // expired declined synced occurrences always retain a valid RECURRENCE-ID
 // override VCALENDAR even when detached_override_raw is absent.
 func (m *Manager) SetCalendarDeclinedOverrideBuilder(fn func(trashICal, recurrenceID, recurrenceMetaJSON string) string) {

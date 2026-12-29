@@ -676,17 +676,17 @@ func reattachOccurrenceOntoEditedParent(ctx context.Context, parentRaw, recurren
 	return restored, true, nil
 }
 
-// DeclinedOccurrenceOverride holds one locally hidden declined occurrence's
+// declinedOccurrenceOverride holds one locally hidden declined occurrence's
 // normalized RECURRENCE-ID and retained self-contained override VCALENDAR.
-type DeclinedOccurrenceOverride struct {
+type declinedOccurrenceOverride struct {
 	RecurrenceID string
 	OverrideICal string
 }
 
-// DeclinedOccurrenceOverrideFromTrash builds a self-contained VCALENDAR
+// declinedOccurrenceOverrideFromTrash builds a self-contained VCALENDAR
 // carrying the declined RECURRENCE-ID override VEVENT (and any VTIMEZONEs)
 // from a partial Calendar Trash row's stored payload and recurrence metadata.
-func DeclinedOccurrenceOverrideFromTrash(trashICal, recurrenceID, recurrenceMetaJSON string) string {
+func declinedOccurrenceOverrideFromTrash(trashICal, recurrenceID, recurrenceMetaJSON string) string {
 	var meta partialTrashMeta
 	if recurrenceMetaJSON != "" {
 		_ = json.Unmarshal([]byte(recurrenceMetaJSON), &meta)
@@ -703,16 +703,16 @@ func DeclinedOccurrenceOverrideFromTrash(trashICal, recurrenceID, recurrenceMeta
 	return trashICal
 }
 
-// RecomposeDeclinedOccurrences removes ONLY the local hide EXDATEs matching
+// recomposeDeclinedOccurrences removes ONLY the local hide EXDATEs matching
 // overrides from liveSeriesRaw (preserving unrelated organizer EXDATEs) and
 // re-attaches each declined RECURRENCE-ID override VEVENT so outbound provider
 // sync sends declined overrides instead of EXDATEs.
-func RecomposeDeclinedOccurrences(ctx context.Context, liveSeriesRaw string, overrides []DeclinedOccurrenceOverride) (string, error) {
+func recomposeDeclinedOccurrences(ctx context.Context, liveSeriesRaw string, overrides []declinedOccurrenceOverride) (string, error) {
 	if len(overrides) == 0 {
 		return liveSeriesRaw, nil
 	}
 	hideKeys := make(map[string]bool, len(overrides))
-	ordered := make([]DeclinedOccurrenceOverride, 0, len(overrides))
+	ordered := make([]declinedOccurrenceOverride, 0, len(overrides))
 	for _, ov := range overrides {
 		key := NormalizeRecurrenceID(ov.RecurrenceID)
 		if key == "" || hideKeys[key] {
@@ -839,10 +839,10 @@ func RecomposeDeclinedOccurrences(ctx context.Context, liveSeriesRaw string, ove
 	return inspected.Raw, nil
 }
 
-// LoadHiddenDeclinedOccurrenceOverridesTx loads all active declined occurrence
+// loadHiddenDeclinedOccurrenceOverridesTx loads all active declined occurrence
 // overrides (from partial Calendar Trash without a 30-day UI cutoff and from
 // post-purge suppression markers) for one synced series.
-func LoadHiddenDeclinedOccurrenceOverridesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, uid string) ([]DeclinedOccurrenceOverride, error) {
+func loadHiddenDeclinedOccurrenceOverridesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, uid string) ([]declinedOccurrenceOverride, error) {
 	if calendarID == "" || uid == "" {
 		return nil, nil
 	}
@@ -866,16 +866,16 @@ func LoadHiddenDeclinedOccurrenceOverridesTx(ctx context.Context, q *sqlcgen.Que
 		return nil, nil
 	}
 	seen := make(map[string]bool, len(trashedRows)+len(supRows))
-	out := make([]DeclinedOccurrenceOverride, 0, len(trashedRows)+len(supRows))
+	out := make([]declinedOccurrenceOverride, 0, len(trashedRows)+len(supRows))
 	for _, t := range trashedRows {
 		rid := NormalizeRecurrenceID(t.RecurrenceID)
 		if rid == "" || seen[rid] {
 			continue
 		}
 		seen[rid] = true
-		out = append(out, DeclinedOccurrenceOverride{
+		out = append(out, declinedOccurrenceOverride{
 			RecurrenceID: rid,
-			OverrideICal: DeclinedOccurrenceOverrideFromTrash(t.Ical, rid, t.RecurrenceMetaJson),
+			OverrideICal: declinedOccurrenceOverrideFromTrash(t.Ical, rid, t.RecurrenceMetaJson),
 		})
 	}
 	for _, sup := range supRows {
@@ -884,7 +884,7 @@ func LoadHiddenDeclinedOccurrenceOverridesTx(ctx context.Context, q *sqlcgen.Que
 			continue
 		}
 		seen[rid] = true
-		out = append(out, DeclinedOccurrenceOverride{
+		out = append(out, declinedOccurrenceOverride{
 			RecurrenceID: rid,
 			OverrideICal: sup.OverrideIcal,
 		})
@@ -892,9 +892,9 @@ func LoadHiddenDeclinedOccurrenceOverridesTx(ctx context.Context, q *sqlcgen.Que
 	return out, nil
 }
 
-// DeclinedOverrideRecurrenceIDs returns the normalized RECURRENCE-ID of every
+// declinedOverrideRecurrenceIDs returns the normalized RECURRENCE-ID of every
 // non-range override VEVENT in raw where accountAddress has PARTSTAT=DECLINED.
-func DeclinedOverrideRecurrenceIDs(raw, accountAddress string) []string {
+func declinedOverrideRecurrenceIDs(raw, accountAddress string) []string {
 	if strings.TrimSpace(accountAddress) == "" {
 		return nil
 	}
@@ -923,9 +923,9 @@ func DeclinedOverrideRecurrenceIDs(raw, accountAddress string) []string {
 	return out
 }
 
-// RSVPCommentForOccurrence returns the Outpost attendee RSVP COMMENT text set
+// rsvpCommentForOccurrence returns the Outpost attendee RSVP COMMENT text set
 // on the matching RECURRENCE-ID override VEVENT in raw, or "" if none is set.
-func RSVPCommentForOccurrence(raw, recurrenceID string) string {
+func rsvpCommentForOccurrence(raw, recurrenceID string) string {
 	want := NormalizeRecurrenceID(recurrenceID)
 	if want == "" {
 		return ""
@@ -957,111 +957,27 @@ func RSVPCommentForOccurrence(raw, recurrenceID string) string {
 	return ""
 }
 
-// RSVPNotifyForOccurrence returns the internal queued-push notify choice
-// recorded on the matching RECURRENCE-ID override VEVENT in raw.
-func RSVPNotifyForOccurrence(raw, recurrenceID string) (notify bool, ok bool) {
-	want := NormalizeRecurrenceID(recurrenceID)
-	if want == "" {
-		return false, false
-	}
-	normalized := NormalizeRemote(raw)
-	cal, err := decodeCalendar(normalized)
-	if err != nil {
-		return false, false
-	}
-	clocks := newOccurrenceClocks(cal, maxCalendarWall(cal).AddDate(0, 0, 2))
-	for _, ev := range cal.Events() {
-		rid := ev.Props.Get(ical.PropRecurrenceID)
-		if rid == nil || isRange(ev) {
-			continue
-		}
-		key, matched := recurrencePropKey(rid, &clocks)
-		if !matched || key != want {
-			continue
-		}
-		if prop := ev.Props.Get(rsvpNotifyProp); prop != nil {
-			val := strings.TrimSpace(prop.Value)
-			return val == "1" || strings.EqualFold(val, "true"), true
-		}
-	}
-	return false, false
-}
-
-// OccurrenceRSVPOption holds per-occurrence RSVP transport metadata stored on a
-// queued override VEVENT in dav_pushes.ical.
-type OccurrenceRSVPOption struct {
-	Comment   string
-	HasNotify bool
-	Notify    bool
-}
-
-// OccurrenceRSVPOptions returns per-occurrence RSVP comment and notify metadata
-// keyed by normalized RECURRENCE-ID for every override VEVENT carrying either
-// COMMENT;X-OUTPOST-RSVP=1 or X-OUTPOST-RSVP-NOTIFY.
-func OccurrenceRSVPOptions(raw string) map[string]OccurrenceRSVPOption {
-	normalized := NormalizeRemote(raw)
-	cal, err := decodeCalendar(normalized)
-	if err != nil {
-		return nil
-	}
-	clocks := newOccurrenceClocks(cal, maxCalendarWall(cal).AddDate(0, 0, 2))
-	var out map[string]OccurrenceRSVPOption
-	for _, ev := range cal.Events() {
-		rid := ev.Props.Get(ical.PropRecurrenceID)
-		if rid == nil || isRange(ev) {
-			continue
-		}
-		key, matched := recurrencePropKey(rid, &clocks)
-		if !matched || key == "" {
-			continue
-		}
-		var opt OccurrenceRSVPOption
-		for _, prop := range ev.Props.Values(ical.PropComment) {
-			if prop.Params.Get(rsvpCommentParam) != "" {
-				if text, err := prop.Text(); err == nil {
-					opt.Comment = strings.TrimSpace(text)
-				} else {
-					opt.Comment = strings.TrimSpace(prop.Value)
-				}
-				break
-			}
-		}
-		if prop := ev.Props.Get(rsvpNotifyProp); prop != nil {
-			val := strings.TrimSpace(prop.Value)
-			opt.HasNotify = true
-			opt.Notify = val == "1" || strings.EqualFold(val, "true")
-		}
-		if opt.Comment != "" || opt.HasNotify {
-			if out == nil {
-				out = map[string]OccurrenceRSVPOption{}
-			}
-			out[key] = opt
-		}
-	}
-	return out
-}
-
-// RemoteOccurrenceState summarizes how a specific occurrence appears in an
+// remoteOccurrenceState summarizes how a specific occurrence appears in an
 // incoming remote recurring series.
-type RemoteOccurrenceState struct {
+type remoteOccurrenceState struct {
 	Exists        bool
 	Cancelled     bool
 	Participation string
 }
 
-// InspectRemoteOccurrence checks whether recurrenceID still exists in raw,
+// inspectRemoteOccurrence checks whether recurrenceID still exists in raw,
 // whether it was cancelled by the organizer, and what self-PARTSTAT
 // accountAddress currently has for that occurrence. Only an explicit
 // ErrOccurrenceNotFound is treated as non-existent; context cancellation,
 // decode errors, or expansion failures are returned as errors so callers never
 // falsely mark Trash cancelled or delete suppression markers.
-func InspectRemoteOccurrence(ctx context.Context, raw, recurrenceID, accountAddress string) (RemoteOccurrenceState, error) {
+func inspectRemoteOccurrence(ctx context.Context, raw, recurrenceID, accountAddress string) (remoteOccurrenceState, error) {
 	key := NormalizeRecurrenceID(recurrenceID)
 	if key == "" {
-		return RemoteOccurrenceState{}, ErrOccurrenceNotFound
+		return remoteOccurrenceState{}, ErrOccurrenceNotFound
 	}
-	if IsEventCancelled(raw) {
-		return RemoteOccurrenceState{Exists: false, Cancelled: true}, nil
+	if isEventCancelled(raw) {
+		return remoteOccurrenceState{Exists: false, Cancelled: true}, nil
 	}
 	sel, err := readSeriesSelection(ctx, raw, key)
 	if err == nil {
@@ -1069,14 +985,14 @@ func InspectRemoteOccurrence(ctx context.Context, raw, recurrenceID, accountAddr
 		if sel.effective != nil {
 			source = *sel.effective
 		}
-		return RemoteOccurrenceState{
+		return remoteOccurrenceState{
 			Exists:        true,
 			Cancelled:     false,
 			Participation: componentParticipation(source.event.Component, accountAddress),
 		}, nil
 	}
 	if !errors.Is(err, ErrOccurrenceNotFound) {
-		return RemoteOccurrenceState{}, err
+		return remoteOccurrenceState{}, err
 	}
 	// Distinguish an explicit STATUS:CANCELLED override from an EXDATE/truncation.
 	if cal, derr := decodeCalendar(raw); derr == nil {
@@ -1084,32 +1000,32 @@ func InspectRemoteOccurrence(ctx context.Context, raw, recurrenceID, accountAddr
 			clocks := newOccurrenceClocks(cal, through.AddDate(0, 0, 2))
 			overrides, _ := readOverrides(cal, &clocks)
 			if ov, ok := overrides[key]; ok && cancelled(ov.event) {
-				return RemoteOccurrenceState{Exists: false, Cancelled: true}, nil
+				return remoteOccurrenceState{Exists: false, Cancelled: true}, nil
 			}
 		}
 	}
-	return RemoteOccurrenceState{Exists: false, Cancelled: false}, nil
+	return remoteOccurrenceState{Exists: false, Cancelled: false}, nil
 }
 
-// DeclinedOccurrenceSnapshot is a refreshed partial Trash and suppression
+// declinedOccurrenceSnapshot is a refreshed partial Trash and suppression
 // snapshot for one declined occurrence, preserving PARTSTAT=DECLINED.
-type DeclinedOccurrenceSnapshot struct {
+type declinedOccurrenceSnapshot struct {
 	RecurrenceID string
 	Payload      Payload
 	MetaJSON     string
 	OverrideICal string
 }
 
-// PrepareDeclinedOccurrenceSnapshot materializes a self-contained Trash
+// prepareDeclinedOccurrenceSnapshot materializes a self-contained Trash
 // snapshot, recurrence_meta_json, and declined RECURRENCE-ID override VCALENDAR
 // for recurrenceID in raw while preserving PARTSTAT=DECLINED for accountAddress.
-func PrepareDeclinedOccurrenceSnapshot(ctx context.Context, raw, recurrenceID, accountAddress string) (DeclinedOccurrenceSnapshot, error) {
+func prepareDeclinedOccurrenceSnapshot(ctx context.Context, raw, recurrenceID, accountAddress string) (declinedOccurrenceSnapshot, error) {
 	key := NormalizeRecurrenceID(recurrenceID)
 	sourceRaw := raw
 	if strings.TrimSpace(accountAddress) != "" {
 		declined, err := respondOccurrence(ctx, raw, accountAddress, key, ParticipationDeclined)
 		if err != nil && !errors.Is(err, ErrNotInvited) {
-			return DeclinedOccurrenceSnapshot{}, err
+			return declinedOccurrenceSnapshot{}, err
 		}
 		if err == nil {
 			sourceRaw = declined.Raw
@@ -1117,17 +1033,17 @@ func PrepareDeclinedOccurrenceSnapshot(ctx context.Context, raw, recurrenceID, a
 	}
 	snap, err := prepareOccurrenceTrashSnapshot(ctx, sourceRaw, key)
 	if err != nil {
-		return DeclinedOccurrenceSnapshot{}, err
+		return declinedOccurrenceSnapshot{}, err
 	}
 	metaRaw, err := json.Marshal(snap.Meta)
 	if err != nil {
-		return DeclinedOccurrenceSnapshot{}, err
+		return declinedOccurrenceSnapshot{}, err
 	}
 	metaJSON := string(metaRaw)
-	return DeclinedOccurrenceSnapshot{
+	return declinedOccurrenceSnapshot{
 		RecurrenceID: snap.RecurrenceID,
 		Payload:      snap.Payload,
 		MetaJSON:     metaJSON,
-		OverrideICal: DeclinedOccurrenceOverrideFromTrash(snap.Payload.Raw, snap.RecurrenceID, metaJSON),
+		OverrideICal: declinedOccurrenceOverrideFromTrash(snap.Payload.Raw, snap.RecurrenceID, metaJSON),
 	}, nil
 }
