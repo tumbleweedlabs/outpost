@@ -1016,7 +1016,8 @@ describe('@outpost/notes-editor-core: mobile keyboard input', () => {
     }));
     const atHint = await completeItemLink(new CompletionContext(mobileAt, atDoc.length, true));
     expect(atHint?.options.map((o) => o.label)).toEqual(['No matches yet — keep typing']);
-    expect((atHint?.validFor as (text: string) => boolean)('@maya l')).toBe(true);
+    expect(typeof atHint?.validFor).toBe('function');
+    expect((atHint!.validFor as (text: string) => boolean)('@maya l')).toBe(true);
 
     expect(caretInsideCompletionTrigger(mobileAt)).toBe(true);
     expect(caretInsideCompletionTrigger(mobileWiki)).toBe(true);

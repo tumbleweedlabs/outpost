@@ -193,7 +193,7 @@ export function startEventStream(
       delay = initialDelay;
     }
     setStatus('reconnecting');
-    timer = setTimeout(run, delay);
+    timer = setTimeout(() => void run(), delay);
     delay = Math.min(maximumDelay, delay * 2);
   }
 

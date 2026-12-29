@@ -71,7 +71,7 @@ export function useTasksShortcuts({
     options?: { keepFocus?: boolean; announcement?: string },
   ) => void;
   onMoveTasks: (targets: readonly Task[], column: TaskColumn) => void;
-  onToggleDone: (task: Task, nextDone: boolean, options?: { keepFocus?: boolean }) => void;
+  onToggleDone: (task: Task, nextDone: boolean, options?: { keepFocus?: boolean }) => void | Promise<boolean>;
 }) {
   const navigate = useNavigate();
 
@@ -233,7 +233,7 @@ export function useTasksShortcuts({
               return;
             }
             if (!activeTask) return;
-            onToggleDone(activeTask, !Boolean(activeTask.completed_at), { keepFocus: true });
+            void onToggleDone(activeTask, !activeTask.completed_at, { keepFocus: true });
             return;
           }
           case 'tasks.trash': {

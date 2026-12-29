@@ -78,12 +78,12 @@ function isInsideWikiReference(text: string, hashPos: number): boolean {
   const open = before.lastIndexOf('[[');
   if (open < 0) return false;
   const innerBefore = before.slice(open + 2);
-  if (/[\[\]\r\n]/.test(innerBefore)) return false;
+  if (/[[\]\r\n]/.test(innerBefore)) return false;
   const after = text.slice(hashPos, lineEnd);
   const close = after.indexOf(']]');
   if (close < 0) return false;
   const innerAfter = after.slice(0, close);
-  if (/[\[\]\r\n]/.test(innerAfter)) return false;
+  if (/[[\]\r\n]/.test(innerAfter)) return false;
   return innerBefore.length + innerAfter.length > 0;
 }
 

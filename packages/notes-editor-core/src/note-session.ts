@@ -220,7 +220,7 @@ function fileCopyName(doc: NoteDocument, conflict: boolean, now: () => Date): st
   const date = `${current.getFullYear()}-${part(current.getMonth() + 1)}-${part(current.getDate())}`;
   const time = `${part(current.getHours())}-${part(current.getMinutes())}`;
   const suffix = conflict ? ` (conflict ${date} ${time}).md` : ' (recovered).md';
-  const title = doc.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim() || 'Recovered note';
+  const title = doc.title.replace(/[<>:"/\\|?*]|(?=\p{ASCII})\p{Cc}/gu, '_').trim() || 'Recovered note';
   const encoder = new TextEncoder();
   let bytes = encoder.encode(suffix).length;
   let stem = '';

@@ -429,6 +429,11 @@ function appendInlineDOM(
           button.append(icon, labelSpan);
 
           let pending = false;
+          const clearPending = () => {
+            pending = false;
+            delete button.dataset.resolving;
+            button.removeAttribute('aria-busy');
+          };
           button.addEventListener('click', (event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -436,11 +441,18 @@ function appendInlineDOM(
             pending = true;
             button.dataset.resolving = 'true';
             button.setAttribute('aria-busy', 'true');
-            Promise.resolve(openItemLink(node.parsed, node.plainLabel)).finally(() => {
-              pending = false;
-              delete button.dataset.resolving;
-              button.removeAttribute('aria-busy');
-            });
+            let openResult: void | Promise<void>;
+            try {
+              openResult = openItemLink(node.parsed, node.plainLabel);
+            } catch {
+              clearPending();
+              return;
+            }
+            Promise.resolve(openResult)
+              .finally(clearPending)
+              .catch(() => {
+                // Host open handler surfaces its own failure UI; guard against unhandled rejection.
+              });
           });
 
           parent.append(button);
@@ -473,6 +485,11 @@ function appendInlineDOM(
           button.textContent = node.label;
 
           let pending = false;
+          const clearPending = () => {
+            pending = false;
+            delete button.dataset.resolving;
+            button.removeAttribute('aria-busy');
+          };
           button.addEventListener('click', (event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -480,11 +497,18 @@ function appendInlineDOM(
             pending = true;
             button.dataset.resolving = 'true';
             button.setAttribute('aria-busy', 'true');
-            Promise.resolve(openWikilink(node.target, node.label)).finally(() => {
-              pending = false;
-              delete button.dataset.resolving;
-              button.removeAttribute('aria-busy');
-            });
+            let openResult: void | Promise<void>;
+            try {
+              openResult = openWikilink(node.target, node.label);
+            } catch {
+              clearPending();
+              return;
+            }
+            Promise.resolve(openResult)
+              .finally(clearPending)
+              .catch(() => {
+                // Host open handler surfaces its own failure UI; guard against unhandled rejection.
+              });
           });
 
           parent.append(button);

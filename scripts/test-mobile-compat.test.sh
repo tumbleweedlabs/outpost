@@ -1492,6 +1492,7 @@ PY
     dry_web=$(clean_make -f "$mf" -n ci-contract-web)
     assert_contains "$dry_web" "npm --prefix web run check:api"
     assert_contains "$dry_web" "npm --prefix web run typecheck"
+    assert_contains "$dry_web" "npm --prefix web exec -- oxlint --type-aware --deny-warnings web packages drive/tray"
     assert_contains "$dry_web" "npm --prefix web test"
     assert_not_contains "$dry_web" "go build"
 

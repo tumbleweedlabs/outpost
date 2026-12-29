@@ -67,7 +67,7 @@ function fieldsFor(source: string): PropertiesModel {
 
 function stringScalar(value: string, style?: Scalar.Type) {
   if (style === Scalar.QUOTE_SINGLE) return "'" + value.replaceAll("'", "''") + "'";
-  if (style !== Scalar.QUOTE_DOUBLE && value && value.trim() === value && !/[#:\[\]{},'"\r\n]/.test(value)) {
+  if (style !== Scalar.QUOTE_DOUBLE && value && value.trim() === value && !/[#:[\]{},'"\r\n]/.test(value)) {
     const parsed = parseDocument(value);
     if (!parsed.errors.length && isScalar(parsed.contents) && parsed.contents.value === value) return value;
   }

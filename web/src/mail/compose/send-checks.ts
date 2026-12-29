@@ -89,7 +89,7 @@ const BLOCK_TAGS = new Set([
 
 // Outpost Drive Share Links use `/s/<token>` on the current Outpost origin (or relative path).
 const SHARE_LINK_PATH_RE = /^\/s\/[A-Za-z0-9_-]{4,}$/u;
-const SHARE_LINK_CANDIDATE_RE = /(?:https?:\/\/[^\s<>()]+|(?:^|(?<=[\s<(\[]))\/s\/[A-Za-z0-9_-]{4,})(?=$|[\s<>().,;!?'"\]])/giu;
+const SHARE_LINK_CANDIDATE_RE = /(?:https?:\/\/[^\s<>()]+|(?:^|(?<=[\s<([]))\/s\/[A-Za-z0-9_-]{4,})(?=$|[\s<>().,;!?'"\]])/giu;
 
 function resolveAppOrigin(appOrigin?: string): string {
   if (appOrigin !== undefined) return appOrigin;

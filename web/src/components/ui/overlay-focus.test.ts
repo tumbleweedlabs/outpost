@@ -111,7 +111,8 @@ class MockEl {
   }
 
   closest(selector: string): MockEl | null {
-    let cursor: MockEl | null = this;
+    if (this.matches(selector)) return this;
+    let cursor: MockEl | null = this.parentElement;
     while (cursor) {
       if (cursor.matches(selector)) return cursor;
       cursor = cursor.parentElement;

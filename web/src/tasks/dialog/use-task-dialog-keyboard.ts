@@ -92,7 +92,7 @@ export function useTaskDialogKeyboard({
       } else if (match.action === 'tasks.complete') {
         if (latestTaskRef.current.archived_at || latestTaskRef.current.deleted_at) return;
         event.preventDefault();
-        onToggleCurrentDone(latestTaskRef.current, !Boolean(latestTaskRef.current.completed_at));
+        onToggleCurrentDone(latestTaskRef.current, !latestTaskRef.current.completed_at);
       } else if (match.action === 'tasks.waitingOn') {
         if (latestTaskRef.current.archived_at || latestTaskRef.current.deleted_at) return;
         event.preventDefault();

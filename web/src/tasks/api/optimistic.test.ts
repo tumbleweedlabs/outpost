@@ -646,10 +646,11 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
 
     // Parent toggle fails -> parent rolls back, but subtask MUST keep its newer edit (M4)!
     toggleTx.rollback();
-    const afterParentFail = queryClient.getQueryData<Task[]>(boardKey)?.[0]!;
-    expect(afterParentFail.completed_at).toBeUndefined();
-    expect(afterParentFail.column_id).toBe(columns.inbox.id);
-    expect(afterParentFail.subtasks?.[0]).toMatchObject({
+    const afterParentFail = queryClient.getQueryData<Task[]>(boardKey)?.[0];
+    expect(afterParentFail).toBeDefined();
+    expect(afterParentFail!.completed_at).toBeUndefined();
+    expect(afterParentFail!.column_id).toBe(columns.inbox.id);
+    expect(afterParentFail!.subtasks?.[0]).toMatchObject({
       title: 'Edited subtask',
       priority: 'high',
     });
@@ -676,14 +677,16 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     queryClient.setQueryData(boardKey, [recurring]);
 
     const tx = applyOptimisticTaskToggle(queryClient, USER_ID, TZ, { task: recurring, done: true });
-    const optimistic = queryClient.getQueryData<Task[]>(boardKey)?.[0]!;
-    expect(optimistic.return_date).toBeUndefined();
-    expect(isTaskEffectivelyDone(optimistic, TODAY)).toBe(true);
+    const optimistic = queryClient.getQueryData<Task[]>(boardKey)?.[0];
+    expect(optimistic).toBeDefined();
+    expect(optimistic!.return_date).toBeUndefined();
+    expect(isTaskEffectivelyDone(optimistic!, TODAY)).toBe(true);
 
     tx.rollback();
-    const rolled = queryClient.getQueryData<Task[]>(boardKey)?.[0]!;
-    expect(rolled.return_date).toBe(TODAY);
-    expect(isTaskEffectivelyDone(rolled, TODAY)).toBe(false);
+    const rolled = queryClient.getQueryData<Task[]>(boardKey)?.[0];
+    expect(rolled).toBeDefined();
+    expect(rolled!.return_date).toBe(TODAY);
+    expect(isTaskEffectivelyDone(rolled!, TODAY)).toBe(false);
   });
 
   it('removes a task from board/list when patched with a future start_date and restores it on rollback (L5)', () => {

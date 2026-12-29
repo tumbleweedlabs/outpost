@@ -71,7 +71,7 @@ function relativeReference(note: string, reference: string) {
       if (!parts.length) return;
       parts.pop();
     } else {
-      if (part.startsWith('.') || part.startsWith('~$') || /[\/\\\u0000-\u001f\u007f]/u.test(part)) return;
+      if (part.startsWith('.') || part.startsWith('~$') || /[/\\]|(?=\p{ASCII})\p{Cc}/u.test(part)) return;
       parts.push(part);
     }
   }

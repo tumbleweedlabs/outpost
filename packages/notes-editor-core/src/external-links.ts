@@ -39,7 +39,8 @@ export interface ExternalLinkCandidate {
   tooltip?: string;
 }
 
-const ASCII_CONTROL_RE = /[\u0000-\u001F\u007F]/;
+const ASCII_CONTROL_RE = /(?=\p{ASCII})\p{Cc}/u;
+const hasAsciiControlChar = (value: string): boolean => ASCII_CONTROL_RE.test(value);
 const HTTP_SCHEME_RE = /^https?:\/\/[^/\s?#]/i;
 const WEBCAL_SCHEME_RE = /^webcals?:\/\/[^/\s?#]/i;
 const MAILTO_SCHEME_RE = /^mailto:[^\s<>?#]+/i;
@@ -96,19 +97,19 @@ export function parseSafeExternalURL(
   raw: string,
   options: { unescapeMarkdown?: boolean } = {},
 ): string | null {
-  if (!raw || ASCII_CONTROL_RE.test(raw)) return null;
+  if (!raw || hasAsciiControlChar(raw)) return null;
 
   let candidate = raw.trim();
   if (options.unescapeMarkdown && candidate.startsWith('<') && candidate.endsWith('>')) {
     candidate = candidate.slice(1, -1).trim();
   }
-  if (!candidate || candidate.includes('<') || candidate.includes('>') || ASCII_CONTROL_RE.test(candidate)) {
+  if (!candidate || candidate.includes('<') || candidate.includes('>') || hasAsciiControlChar(candidate)) {
     return null;
   }
 
   if (options.unescapeMarkdown) {
     candidate = unescapeMarkdown(candidate);
-    if (!candidate || ASCII_CONTROL_RE.test(candidate)) return null;
+    if (!candidate || hasAsciiControlChar(candidate)) return null;
   }
 
   const isHttp = HTTP_SCHEME_RE.test(candidate);
@@ -118,7 +119,7 @@ export function parseSafeExternalURL(
 
   if (options.unescapeMarkdown && candidate.includes('&')) {
     candidate = decodeHtmlEntities(candidate);
-    if (!candidate || ASCII_CONTROL_RE.test(candidate)) return null;
+    if (!candidate || hasAsciiControlChar(candidate)) return null;
     if (!(HTTP_SCHEME_RE.test(candidate) || WEBCAL_SCHEME_RE.test(candidate) || MAILTO_SCHEME_RE.test(candidate))) {
       return null;
     }
@@ -606,22 +607,22 @@ export function parseSafeRelativeLinkDestination(
   raw: string,
   options: { unescapeMarkdown?: boolean } = {},
 ): string | null {
-  if (!raw || ASCII_CONTROL_RE.test(raw)) return null;
+  if (!raw || hasAsciiControlChar(raw)) return null;
 
   let candidate = raw.trim();
   if (options.unescapeMarkdown && candidate.startsWith('<') && candidate.endsWith('>')) {
     candidate = candidate.slice(1, -1).trim();
   }
-  if (!candidate || candidate.includes('<') || candidate.includes('>') || ASCII_CONTROL_RE.test(candidate)) {
+  if (!candidate || candidate.includes('<') || candidate.includes('>') || hasAsciiControlChar(candidate)) {
     return null;
   }
 
   if (options.unescapeMarkdown) {
     candidate = unescapeMarkdown(candidate);
-    if (!candidate || ASCII_CONTROL_RE.test(candidate)) return null;
+    if (!candidate || hasAsciiControlChar(candidate)) return null;
     if (candidate.includes('&')) {
       candidate = decodeHtmlEntities(candidate);
-      if (!candidate || ASCII_CONTROL_RE.test(candidate)) return null;
+      if (!candidate || hasAsciiControlChar(candidate)) return null;
     }
   }
 

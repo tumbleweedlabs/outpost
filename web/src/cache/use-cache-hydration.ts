@@ -216,14 +216,14 @@ export async function wipeUserCacheBounded(
 
   await new Promise<void>((resolve) => {
     let settled = false;
-    const done = () => {
+    const settle = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       resolve();
     };
-    const timer = setTimeout(done, Math.max(0, timeoutMs));
-    void wipePromise.then(done, done);
+    const timer = setTimeout(settle, Math.max(0, timeoutMs));
+    void wipePromise.then(settle, settle);
   });
 }
 

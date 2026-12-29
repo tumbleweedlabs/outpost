@@ -59,7 +59,7 @@ function addressText(detail: Detail) {
 
 function validAddress(value: string) {
   const address = value.trim();
-  return address.includes('@') && !/[\u0000-\u001f\u007f]/.test(address) ? address : '';
+  return address.includes('@') && !/(?=\p{ASCII})\p{Cc}/u.test(address) ? address : '';
 }
 
 function phoneHref(value: string) {
@@ -108,7 +108,7 @@ function dateText(value: string, prefs?: DateTimePrefsInput) {
 }
 
 function compose(address: string, name: string) {
-  openCompose({ to: [formatRecipient({ name, address })] });
+  void openCompose({ to: [formatRecipient({ name, address })] });
 }
 
 // What a field shows, and what its copy button copies.
