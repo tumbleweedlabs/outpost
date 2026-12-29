@@ -553,4 +553,299 @@ func TestOccurrenceRSVPTransportAndWireReadyPushHTTP(t *testing.T) {
 			t.Fatalf("Keep as copy leaked wire-only RSVP lines into local event:\n%s", dupICal)
 		}
 	})
+
+	t.Run("412 rebase with already-synced quiet decline stays quiet when cancelled sibling was notifying", func(t *testing.T) {
+		t.Parallel()
+		const apr05 = "2027-04-05T14:00:00Z"
+		f := newTwoWayFixture(t)
+		f.provider.put("home", "rebase-prior-synced.ics", caldavRecurringReceivedInvite("rebase-prior@other.test", "Rebase Prior Synced", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["Rebase Prior Synced"]
+
+		// 1. Quietly decline Apr 05 and let it sync completely so Apr 05 is an
+		//    already-synced declined occurrence in Calendar Trash (not in any
+		//    queued push's occurrence_rsvp_json).
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr05,
+			"notify":        false,
+			"comment":       "Already synced quiet",
+		}, http.StatusOK, "")
+		f.awaitIdle(t)
+
+		// 2. Now hold the next write and fail with 503 while queueing a quiet
+		//    decline on Apr 12 + a notifying decline on Apr 19.
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unlock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unlock()
+		hooked := false
+		f.provider.onWrite(func(member, _ string) {
+			if member != "rebase-prior-synced.ics" || hooked {
+				return
+			}
+			hooked = true
+			close(started)
+			<-release
+		})
+		f.provider.failNext("rebase-prior-synced.ics", http.StatusServiceUnavailable)
+
+		latest := f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+			"comment":       "Quiet Apr 12",
+		}, http.StatusOK, "")
+		<-started
+
+		latest = f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr19,
+			"notify":        true,
+			"comment":       "Loud Apr 19",
+		}, http.StatusOK, "")
+
+		// 3. Organizer updates the series AND cancels Apr 19 remotely (while
+		//    keeping already-synced Apr 05 declined and Apr 12 active).
+		declinedApr05 := "BEGIN:VEVENT\r\nUID:rebase-prior@other.test\r\nRECURRENCE-ID:20270405T140000Z\r\nDTSTAMP:20260102T000000Z\r\nDTSTART:20270405T140000Z\r\nDTEND:20270405T143000Z\r\nSUMMARY:Rebase Prior Synced (Edited)\r\nORGANIZER;CN=Boss:mailto:boss@other.test\r\nATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=DECLINED:mailto:alice@provider.test\r\nEND:VEVENT\r\n"
+		cancelledApr19 := "BEGIN:VEVENT\r\nUID:rebase-prior@other.test\r\nRECURRENCE-ID:20270419T140000Z\r\nDTSTAMP:20260102T000000Z\r\nDTSTART:20270419T140000Z\r\nDTEND:20270419T143000Z\r\nSUMMARY:Rebase Prior Synced (Edited)\r\nSTATUS:CANCELLED\r\nORGANIZER;CN=Boss:mailto:boss@other.test\r\nATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:alice@provider.test\r\nEND:VEVENT\r\n"
+		f.provider.put("home", "rebase-prior-synced.ics", caldavRecurringReceivedInvite("rebase-prior@other.test", "Rebase Prior Synced (Edited)", "20270405T140000Z", "20270405T143000Z", "ACCEPTED", declinedApr05, cancelledApr19))
+
+		// Hold the post-rebase retry so we can inspect the rebased dav_pushes row
+		// (notify + occurrence_rsvp_json) before it drains.
+		rebasedStarted := make(chan struct{})
+		rebasedRelease := make(chan struct{})
+		var rebasedReleaseOnce sync.Once
+		unlockRebased := func() { rebasedReleaseOnce.Do(func() { close(rebasedRelease) }) }
+		defer unlockRebased()
+		sawCount := 0
+		f.provider.onWrite(func(member, _ string) {
+			if member != "rebase-prior-synced.ics" {
+				return
+			}
+			sawCount++
+			if sawCount == 2 {
+				// 1st write after unlock is the 412; 2nd write is the rebased PUT.
+				close(rebasedStarted)
+				<-rebasedRelease
+			}
+		})
+
+		unlock()
+		<-rebasedStarted
+
+		var rebasedNotify bool
+		var rebasedRID, rebasedComment, rebasedOccJSON string
+		if err := f.TI.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT notify, recurrence_id, comment, occurrence_rsvp_json FROM dav_pushes WHERE href LIKE '%/rebase-prior-synced.ics'`,
+		).Scan(&rebasedNotify, &rebasedRID, &rebasedComment, &rebasedOccJSON); err != nil {
+			t.Fatalf("query rebased dav_pushes: %v", err)
+		}
+		wantRebasedJSON := calendar.EncodeOccurrenceRSVP(map[string]calendar.OccurrenceRSVPIntent{
+			apr12: {Notify: false, Comment: "Quiet Apr 12"},
+		})
+		if rebasedNotify || rebasedRID != apr12 || rebasedComment != "Quiet Apr 12" || rebasedOccJSON != wantRebasedJSON {
+			t.Fatalf("rebased dav_pushes = notify:%v rid:%q comment:%q json:%s; want notify:false rid:%q comment:'Quiet Apr 12' json:%s",
+				rebasedNotify, rebasedRID, rebasedComment, rebasedOccJSON, apr12, wantRebasedJSON)
+		}
+
+		unlockRebased()
+		f.awaitIdle(t)
+
+		writes := f.writesTo("rebase-prior-synced.ics")
+		last := writes[len(writes)-1]
+		if last.Method != http.MethodPut || last.Status != http.StatusNoContent {
+			t.Fatalf("final rebased PUT = %+v, want 204", last)
+		}
+		if last.ScheduleReply != "F" {
+			t.Fatalf("rebased PUT Schedule-Reply = %q, want \"F\" (already-synced Apr 05 must not inherit cancelled Apr 19 notify=true)", last.ScheduleReply)
+		}
+		assertContains(t, last.Body,
+			"RECURRENCE-ID:20270412T140000Z",
+			"COMMENT;X-OUTPOST-RSVP=1:Quiet Apr 12",
+		)
+		if strings.Contains(last.Body, "Loud Apr 19") {
+			t.Fatalf("rebased PUT leaked cancelled Apr 19 comment:\n%s", last.Body)
+		}
+	})
+
+	t.Run("Keep mine filters out restored and accepted occurrence from stale decline metadata", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+		f.provider.put("home", "keepmine-restored.ics", caldavRecurringReceivedInvite("keepmine-rest@other.test", "KeepMine Restored", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["KeepMine Restored"]
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unlock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unlock()
+		hooked := false
+		f.provider.onWrite(func(member, _ string) {
+			if member != "keepmine-restored.ics" || hooked {
+				return
+			}
+			hooked = true
+			close(started)
+			<-release
+		})
+		f.provider.failNext("keepmine-restored.ics", http.StatusServiceUnavailable)
+
+		// 1. Queue quiet decline on Apr 12 + notifying decline on Apr 19.
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+			"comment":       "Quiet Apr 12",
+		}, http.StatusOK, "")
+		<-started
+
+		latest := f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr19,
+			"notify":        true,
+			"comment":       "Loud Apr 19",
+		}, http.StatusOK, "")
+
+		// 2. Provider rejects the retry with 403 -> creates open Sync Conflict
+		//    carrying both Apr 12 (quiet) and Apr 19 (notifying).
+		f.provider.failNext("keepmine-restored.ics", http.StatusForbidden)
+		unlock()
+		f.awaitIdle(t)
+
+		conflicts := f.conflicts(t)
+		if len(conflicts) != 1 {
+			t.Fatalf("expected 1 conflict, got %+v", conflicts)
+		}
+		conflictID := conflicts[0].ID
+
+		// 3. User restores Apr 19 from Calendar Trash and accepts Apr 19!
+		trashItems := listCalendarTrashHTTP(t, f.syncFixture)
+		var apr19TrashID string
+		for _, item := range trashItems {
+			if item.RecurrenceID == apr19 {
+				apr19TrashID = item.ID
+				break
+			}
+		}
+		if apr19TrashID == "" {
+			t.Fatalf("missing Apr 19 in Calendar Trash: %+v", trashItems)
+		}
+		restoreCalendarTrashHTTP(t, f.syncFixture, apr19TrashID)
+		latest = f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status":        "accepted",
+			"scope":         "occurrence",
+			"recurrence_id": apr19,
+		}, http.StatusOK, "")
+		f.awaitIdle(t)
+
+		// 4. Now user resolves the still-open conflict via Keep mine (/overwrite).
+		//    Apr 19 is now ACCEPTED, so Keep mine MUST NOT stamp "Loud Apr 19"
+		//    onto the ACCEPTED occurrence and MUST stay quiet (Schedule-Reply: F)
+		//    for the remaining quiet Apr 12 decline!
+		freshConflict := f.conflict(t, conflictID)
+		f.change(t, http.MethodPost, syncConflictsPath+"/"+freshConflict.ID+"/overwrite", freshConflict.ETag, nil, http.StatusNoContent, "")
+		f.awaitIdle(t)
+
+		writes := f.writesTo("keepmine-restored.ics")
+		last := writes[len(writes)-1]
+		if last.Method != http.MethodPut || last.Status != http.StatusNoContent {
+			t.Fatalf("Keep mine PUT = %+v, want 204", last)
+		}
+		if last.ScheduleReply != "F" {
+			t.Fatalf("Keep mine PUT Schedule-Reply = %q, want \"F\" (notifying Apr 19 was restored & accepted)", last.ScheduleReply)
+		}
+		if strings.Contains(last.Body, "Loud Apr 19") {
+			t.Fatalf("Keep mine stamped stale decline comment onto restored/accepted Apr 19:\n%s", last.Body)
+		}
+		assertContains(t, last.Body,
+			"RECURRENCE-ID:20270412T140000Z",
+			"COMMENT;X-OUTPOST-RSVP=1:Quiet Apr 12",
+			"RECURRENCE-ID:20270419T140000Z",
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:alice@provider.test",
+		)
+	})
+
+	t.Run("notify then restore then quiet re-decline on sole queued occurrence switches to quiet", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+		f.provider.put("home", "redecline-quiet.ics", caldavRecurringReceivedInvite("redecline@other.test", "Redeclined Quiet", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["Redeclined Quiet"]
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unlock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unlock()
+		hooked := false
+		f.provider.onWrite(func(member, _ string) {
+			if member != "redecline-quiet.ics" || hooked {
+				return
+			}
+			hooked = true
+			close(started)
+			<-release
+		})
+		f.provider.failNext("redecline-quiet.ics", http.StatusServiceUnavailable)
+
+		// 1. Decline Apr 12 with notify=true.
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        true,
+			"comment":       "Initial loud note",
+		}, http.StatusOK, "")
+		<-started
+
+		// 2. While still queued, restore Apr 12 from Trash and re-decline quietly.
+		trashItems := listCalendarTrashHTTP(t, f.syncFixture)
+		var apr12TrashID string
+		for _, item := range trashItems {
+			if item.RecurrenceID == apr12 {
+				apr12TrashID = item.ID
+				break
+			}
+		}
+		if apr12TrashID == "" {
+			t.Fatalf("missing Apr 12 in Calendar Trash: %+v", trashItems)
+		}
+		restoreCalendarTrashHTTP(t, f.syncFixture, apr12TrashID)
+		latest := f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+			"comment":       "Quiet re-decline",
+		}, http.StatusOK, "")
+
+		unlock()
+		f.awaitIdle(t)
+
+		writes := f.writesTo("redecline-quiet.ics")
+		if len(writes) < 2 {
+			t.Fatalf("expected 503 + quiet retry PUT, got %+v", writes)
+		}
+		last := writes[len(writes)-1]
+		if last.Status != http.StatusNoContent || last.ScheduleReply != "F" {
+			t.Fatalf("re-decline PUT = %+v, want 204 with Schedule-Reply: F", last)
+		}
+		if strings.Contains(last.Body, "Initial loud note") {
+			t.Fatalf("re-decline PUT leaked stale loud comment:\n%s", last.Body)
+		}
+		assertContains(t, last.Body, "COMMENT;X-OUTPOST-RSVP=1:Quiet re-decline")
+	})
 }

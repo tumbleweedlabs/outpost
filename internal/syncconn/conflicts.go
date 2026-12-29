@@ -400,17 +400,54 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 				}
 				pushICal = recomposed
 			}
-			anyNotify := false
+			accountAddress, aerr := calendar.AccountAddressTx(ctx, q, row.WorkspaceID, calendarID)
+			if aerr != nil {
+				return aerr
+			}
+			stillDeclined := map[string]bool{}
+			if accountAddress != "" {
+				for _, declinedRID := range calendar.DeclinedOverrideRecurrenceIDs(pushICal, accountAddress) {
+					stillDeclined[declinedRID] = true
+				}
+			}
+			ordered := make([]string, 0, len(occRSVP))
+			if _, ok := occRSVP[occRID]; ok && (accountAddress == "" || stillDeclined[occRID]) {
+				ordered = append(ordered, occRID)
+			}
 			for _, rid := range sortedOccurrenceRSVPKeys(occRSVP) {
+				if rid == occRID || (accountAddress != "" && !stillDeclined[rid]) {
+					continue
+				}
+				ordered = append(ordered, rid)
+			}
+			if len(ordered) == 0 {
+				// All originally declined occurrences from this conflict were
+				// already restored/accepted; do not stamp stale RSVP comments
+				// or carry stale decline metadata onto the live event push.
+				push.Ical = pushICal
+				push.Quiet = false
+				push.Comment = ""
+				push.IsDecline = false
+				push.RecurrenceID = ""
+				push.OccurrenceRSVP = nil
+				return s.savePush(ctx, q, collection, push)
+			}
+			filtered := make(map[string]calendar.OccurrenceRSVPIntent, len(ordered))
+			anyNotify := false
+			for _, rid := range ordered {
 				intent := occRSVP[rid]
+				filtered[rid] = intent
 				if intent.Notify {
 					anyNotify = true
 				}
 				pushICal = calendar.WithCommentForOccurrence(pushICal, rid, intent.Comment)
 			}
+			primaryRID := ordered[0]
 			push.Ical = pushICal
 			push.Quiet = !anyNotify
-			push.OccurrenceRSVP = occRSVP
+			push.Comment = filtered[primaryRID].Comment
+			push.RecurrenceID = primaryRID
+			push.OccurrenceRSVP = filtered
 			return s.savePush(ctx, q, collection, push)
 		}
 		wireWholeDecline := func(raw string) string {

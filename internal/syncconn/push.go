@@ -682,6 +682,8 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 	// push finishes are all preserved on rebase and never treated as "accepted
 	// elsewhere" due to inherited master ACCEPTED status.
 	if occRID != "" {
+		decodedOcc := calendar.DecodeOccurrenceRSVP(sent.OccurrenceRsvpJson)
+		hasStructuredOcc := len(decodedOcc) > 0
 		sentOcc := queuedOccurrenceRSVP(sent, accountAddress)
 		pendingSet := map[string]bool{occRID: true}
 		pendingList := []string{occRID}
@@ -736,9 +738,16 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 
 		survivingOcc := make(map[string]calendar.OccurrenceRSVPIntent, len(existingPending))
 		rebasedNotify := false
+		rebasedRID := ""
 		for _, rid := range existingPending {
 			intent, ok := sentOcc[rid]
 			if !ok {
+				// When occurrence_rsvp_json was populated, any declined override
+				// in sent.Ical outside sentOcc is an earlier already-synced
+				// decline — never inherit sent.Notify from a cancelled sibling.
+				if hasStructuredOcc {
+					continue
+				}
 				comment := calendar.RSVPCommentForOccurrence(sent.Ical, rid)
 				if rid == occRID && strings.TrimSpace(sent.Comment) != "" {
 					comment = strings.TrimSpace(sent.Comment)
@@ -749,8 +758,19 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 			if intent.Notify {
 				rebasedNotify = true
 			}
+			if rebasedRID == "" {
+				rebasedRID = rid
+			}
 		}
-		rebasedRID := existingPending[0]
+		if rebasedRID == "" {
+			// Every occurrence in sentOcc was cancelled remotely, leaving only
+			// earlier already-synced declined occurrence(s) in existingPending.
+			rebasedRID = existingPending[0]
+			survivingOcc[rebasedRID] = calendar.OccurrenceRSVPIntent{
+				Notify:  false,
+				Comment: calendar.RSVPCommentForOccurrence(sent.Ical, rebasedRID),
+			}
+		}
 		rebasedComment := survivingOcc[rebasedRID].Comment
 		survivingOccJSON := calendar.EncodeOccurrenceRSVP(survivingOcc)
 
@@ -795,7 +815,11 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 					// pushICal for every surviving pending occurrence (including
 					// the primary occurrence).
 					for _, rid := range existingPending {
-						pushICal = calendar.WithCommentForOccurrence(pushICal, rid, survivingOcc[rid].Comment)
+						if intent, ok := survivingOcc[rid]; ok {
+							pushICal = calendar.WithCommentForOccurrence(pushICal, rid, intent.Comment)
+						} else if prevComment := calendar.RSVPCommentForOccurrence(sent.Ical, rid); prevComment != "" {
+							pushICal = calendar.WithCommentForOccurrence(pushICal, rid, prevComment)
+						}
 					}
 					if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
 						CollectionID: collection.ID, Href: sent.Href, Etag: remoteETag, Kind: "event", EventID: liveID,
