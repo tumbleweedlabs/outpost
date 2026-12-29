@@ -1206,6 +1206,9 @@ test_single_pillar_drive_and_scripts_prs() {
         "scripts/build-release" \
         "scripts/check-drive-packaging-pins" \
         "scripts/check-drive-packaging-pins.test.sh" \
+        "scripts/check-go-test-hygiene.go" \
+        "scripts/check-repo-contracts" \
+        "scripts/check-repo-contracts.test.sh" \
         "scripts/refresh-ci-weights" \
         "scripts/refresh-ci-weights.test.sh"; do
         printf '# tweak %s\n' "$standalone_script" >>"$repo/$standalone_script"
@@ -1221,6 +1224,18 @@ test_single_pillar_drive_and_scripts_prs() {
         assert_eq "$(kv "$out" expected_contract_jobs)" "1" "$standalone_script expected_contract_jobs"
         git -C "$repo" reset -q --hard "$base_sha"
     done
+
+    # 3b. CODING_STANDARDS.md is docs-only (skips Go, contract, and E2E).
+    printf '\n<!-- tweak -->\n' >>"$repo/CODING_STANDARDS.md"
+    git -C "$repo" add CODING_STANDARDS.md
+    git -C "$repo" commit -q -m "touch CODING_STANDARDS.md"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "CODING_STANDARDS.md docs-only"
+    assert_eq "$(kv "$out" plan_scope)" "docs-only" "CODING_STANDARDS.md must be docs-only"
+    assert_eq "$(kv "$out" docs_only)" "true" "CODING_STANDARDS.md docs_only"
+    assert_eq "$(kv "$out" expected_go_jobs)" "0" "CODING_STANDARDS.md skips Go"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "0" "CODING_STANDARDS.md skips contract"
+    git -C "$repo" reset -q --hard "$base_sha"
 
     # 4. Shared CI planner script (scripts/ci-plan) -> fail-closed FULL (all 22 contract jobs).
     printf '# planner tweak\n' >>"$repo/scripts/ci-plan"

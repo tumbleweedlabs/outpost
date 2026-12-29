@@ -216,6 +216,7 @@ ci-go: ci-go-vet
 ci-go-vet:
 	go vet ./...
 	go vet -tags=interop $(INTEROP_PACKAGES)
+	scripts/check-repo-contracts --only go-tests
 
 # Packages slow enough to need slicing.
 GO_SLICED_PACKAGE = ./internal/app/
@@ -529,6 +530,7 @@ test-check-node-version:
 # Mobile static checks: Node pin sync, design-token drift & unit tests,
 # licenses, identity manifest, TypeScript, and ESLint.
 ci-mobile-static: check-node-version test-check-node-version
+	scripts/check-repo-contracts --only mobile-modules
 	npm --prefix mobile run tokens:check
 	npm --prefix mobile run tokens:test
 	npm --prefix mobile run check:licenses

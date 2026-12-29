@@ -5,7 +5,7 @@ name: CI
 # manual runs (workflow_dispatch). The lightweight `plan` job runs first with a
 # fail-closed change planner (`scripts/ci-plan`): PRs and main pushes touching
 # only unverified docs (`docs/**` excluding CI-checked docs, CHANGELOG.md,
-# GLOSSARY.md, README.md) skip heavy build/test jobs; `workflow_dispatch`
+# CODING_STANDARDS.md, GLOSSARY.md, README.md) skip heavy build/test jobs; `workflow_dispatch`
 # always plans the full 11-Go / 22-Contract suite unconditionally; non-docs
 # pushes to main run Go/Web/E2E/Mobile JS at 100% while gating Outpost Drive
 # and split mobile native jobs (`mobile-native-ios`, `mobile-native-android`)

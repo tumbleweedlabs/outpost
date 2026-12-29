@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Deterministic repository contract checks enforced by `make ci-contract-scripts`:
+# Deterministic repository contract checks enforced by `make ci-contract-scripts`
+# (and by `make ci-go-vet` for --only go-tests, `make ci-mobile-static` for
+# --only mobile-modules):
 #   1. scripts:        Every scripts/*.test.sh is reachable from Makefile's ci-contract-scripts
 #                      (unless explicitly allowlisted with a reason).
 #   2. mobile-modules: Every mobile/modules/*/ios/Package.swift and mobile/modules/*/android/src/test
@@ -9,7 +11,7 @@
 #                      time.Sleep and context.WithTimeout-before-DB-open in *_test.go.
 #   4. pipefail:       Shell guard over scripts/* with `pipefail` banning pipelines into
 #                      awk blocks calling `exit`, and unguarded pipelines into `head` or
-#                      `grep -*q` (which fail intermittently with SIGPIPE exit 141).
+#                      `grep -*q` / `--quiet` (which fail intermittently with SIGPIPE exit 141).
 set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -47,12 +49,14 @@ case "$only" in
         ;;
 esac
 
+overall_status=0
+
 if [[ -z $only || $only != "go-tests" ]]; then
     command -v python3 >/dev/null 2>&1 || {
         echo "check-repo-contracts: python3 is required" >&2
         exit 2
     }
-    python3 -I - "$repo_root" "$only" <<'PY'
+    if ! python3 -I - "$repo_root" "$only" <<'PY'
 import pathlib
 import re
 import sys
@@ -98,7 +102,6 @@ def check_script_tests():
         return
 
     raw_lines = mk_path.read_text(encoding="utf-8").splitlines()
-    # Join Makefile line continuations (`\` at EOL).
     joined = []
     buf = ""
     for line in raw_lines:
@@ -124,8 +127,8 @@ def check_script_tests():
                 recipes.setdefault(t, []).append(line.strip())
             continue
         stripped = line.strip()
+        # Blank lines and comments inside a Makefile do not end a target's recipe in GNU make.
         if not stripped or stripped.startswith("#"):
-            current_targets = []
             continue
         m = target_re.match(line)
         if m:
@@ -145,11 +148,10 @@ def check_script_tests():
         errors.append("[scripts] Makefile is missing target ci-contract-scripts")
         return
 
-    # Walk ci-contract-scripts prerequisites and $(MAKE) sub-invocations.
     visited = set()
     queue = ["ci-contract-scripts"]
     wired_scripts = set()
-    script_ref_re = re.compile(r"scripts/[A-Za-z0-9_.-]+\.test\.sh")
+    script_ref_re = re.compile(r"(?<![A-Za-z0-9_./-])scripts/[A-Za-z0-9_.-]+\.test\.sh")
 
     while queue:
         tgt = queue.pop(0)
@@ -162,7 +164,6 @@ def check_script_tests():
         for cmd in recipes.get(tgt, []):
             for ref in script_ref_re.findall(cmd):
                 wired_scripts.add(ref)
-            # Parse `$(MAKE) ... target1 target2` inside recipes.
             if "$(MAKE)" in cmd or "${MAKE}" in cmd:
                 tokens = cmd.replace("$(MAKE)", "").replace("${MAKE}", "").split()
                 for tok in tokens:
@@ -194,8 +195,14 @@ def check_mobile_modules():
         errors.append("[mobile-modules] missing .github/workflows/ci.yml or mobile-release.yml")
         return
 
-    ci_text = ci_path.read_text(encoding="utf-8")
-    mr_text = mr_path.read_text(encoding="utf-8")
+    def uncommented_text(path: pathlib.Path) -> str:
+        return "\n".join(
+            ln for ln in path.read_text(encoding="utf-8").splitlines()
+            if not ln.lstrip().startswith("#")
+        )
+
+    ci_text = uncommented_text(ci_path)
+    mr_text = uncommented_text(mr_path)
 
     for mod_dir in sorted(modules_dir.iterdir()):
         if not mod_dir.is_dir():
@@ -241,14 +248,15 @@ def check_pipefail_early_exits():
         return
 
     pipe_awk_re = re.compile(r"(?<!\|)\|\s*awk\b")
-    pipe_head_grepq_re = re.compile(r"(?<!\|)\|\s*(?:head\b|grep\b[^\n|]*\s-[a-zA-Z]*q\b)")
-    guarded_re = re.compile(r"\|\|\s*(?:true|:)\b")
+    pipe_head_re = re.compile(r"(?<!\|)\|\s*head\b")
+    pipe_grepq_re = re.compile(r"(?<!\|)\|\s*grep\b[^\n|]*\s-(?:[a-zA-Z]*q[a-zA-Z]*|-quiet)\b")
+    head_guarded_re = re.compile(r"\|\s*head\b[^\n;]*\|\|\s*(?:true\b|:(?:\s|;|$))")
+    heredoc_re = re.compile(r"(?<!<)<<-?\s*['\"]([A-Za-z0-9_]+)['\"]")
 
     for p in sorted(scripts_dir.iterdir()):
         if not p.is_file():
             continue
         rel = p.relative_to(root).as_posix()
-        # Skip self-check script containing regexes describing these patterns.
         if rel == "scripts/check-repo-contracts":
             continue
         text = p.read_text(encoding="utf-8", errors="ignore")
@@ -265,8 +273,7 @@ def check_pipefail_early_exits():
                 if stripped == in_heredoc_delim:
                     in_heredoc_delim = None
                 continue
-            # Detect single/double-quoted heredoc start (skip embedded Python/fixture scripts).
-            hd = re.search(r"<<-?\s*['\"]([A-Za-z0-9_]+)['\"]", stripped)
+            hd = heredoc_re.search(stripped)
             if hd:
                 in_heredoc_delim = hd.group(1)
                 continue
@@ -277,10 +284,12 @@ def check_pipefail_early_exits():
             if ALLOW_PIPEFAIL_DIRECTIVE.search(line) or ALLOW_PIPEFAIL_DIRECTIVE.search(prev):
                 continue
 
-            if pipe_awk_re.search(stripped):
-                # Inspect the single-line or multi-line awk program for an `exit` call.
-                window_lines = [line]
-                quote_count = line.count("'")
+            awk_match = pipe_awk_re.search(line)
+            if awk_match:
+                # Inspect ONLY the awk portion (starting at `| awk`) across single or multi-line quotes.
+                awk_tail = line[awk_match.start():]
+                window_lines = [awk_tail]
+                quote_count = awk_tail.count("'")
                 look = idx
                 while quote_count % 2 == 1 and look < len(lines):
                     window_lines.append(lines[look])
@@ -292,17 +301,18 @@ def check_pipefail_early_exits():
                         f"[pipefail] {rel}:{idx}: pipeline into awk calling `exit` under pipefail risks SIGPIPE (exit 141); "
                         f"buffer the producer into a variable and pass via here-string (<<<\"$var\") instead"
                     )
-                continue
 
-            if pipe_head_grepq_re.search(stripped) and not guarded_re.search(stripped):
+            has_unguarded_head = bool(pipe_head_re.search(stripped)) and not bool(head_guarded_re.search(stripped))
+            has_grepq = bool(pipe_grepq_re.search(stripped))
+            if has_unguarded_head or has_grepq:
                 head_grep_hits.append((idx, stripped))
 
         allowed_count = LEGACY_PIPEFAIL_HEAD_GREP_ALLOWLIST.get(rel, 0)
         if len(head_grep_hits) > allowed_count:
             for idx, stripped in head_grep_hits:
                 errors.append(
-                    f"[pipefail] {rel}:{idx}: unguarded pipeline into `head` or `grep -q` under pipefail risks SIGPIPE (exit 141); "
-                    f"buffer output into a variable + here-string, guard with `|| true`, or document with `# outpost:allow-pipefail-early-exit: <reason>`: {stripped}"
+                    f"[pipefail] {rel}:{idx}: unguarded pipeline into `head` or `grep -q/--quiet` under pipefail risks SIGPIPE (exit 141); "
+                    f"buffer output into a variable and pass via here-string (<<<\"$var\"), or document with `# outpost:allow-pipefail-early-exit: <reason>`: {stripped}"
                 )
 
 
@@ -319,6 +329,9 @@ if errors:
     print(f"check-repo-contracts: {len(errors)} violation(s) found", file=sys.stderr)
     sys.exit(1)
 PY
+    then
+        overall_status=1
+    fi
 fi
 
 if [[ -z $only || $only == "go-tests" ]]; then
@@ -326,7 +339,13 @@ if [[ -z $only || $only == "go-tests" ]]; then
         echo "check-repo-contracts: go is required for go-tests check" >&2
         exit 2
     }
-    go run "$script_dir/check-go-test-hygiene.go" "$repo_root"
+    if ! go run "$script_dir/check-go-test-hygiene.go" "$repo_root"; then
+        overall_status=1
+    fi
+fi
+
+if ((overall_status != 0)); then
+    exit "$overall_status"
 fi
 
 echo "check-repo-contracts: all checks passed"

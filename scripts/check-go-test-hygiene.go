@@ -8,8 +8,9 @@
 //     events, rows, responses, or channels instead).
 //  2. No context.WithTimeout(...) created before opening a DB/store/fixture
 //     when that timeout context is still used after the open in the same
-//     function or t.Run block (under -race CI load, dbtest's once-per-package
-//     migration template lock can exceed short timeouts before setup finishes).
+//     function, loop, or t.Run block (under -race CI load, dbtest's
+//     once-per-package migration template lock can exceed short timeouts before
+//     setup finishes).
 //
 // Pre-existing legacy exceptions are listed explicitly below by relpath +
 // enclosing function name so line shifts never break unrelated edits, while any
@@ -29,6 +30,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -42,18 +44,23 @@ var (
 var legacySleepAllowlist = map[string]bool{
 	"cmd/outpost/main_test.go:TestPureGoBinaryBuildOpenAPIDumpAndServeShutdown":      true,
 	"internal/clock/clock_test.go:TestFakeClockConcurrentAccess":                     true,
-	"internal/drive/watch_test.go:waitForMonitor":                                    true,
+	"internal/drive/watch_test.go:awaitMonitorCheck":                                 true,
 	"internal/mcp/server_test.go:TestSubscriptionsListenToolListChangedAndIsolation": true,
 }
 
-var skipDirs = map[string]bool{
+// skipBaseDirs are skipped anywhere in the tree.
+var skipBaseDirs = map[string]bool{
 	".git":         true,
 	"node_modules": true,
 	"vendor":       true,
-	"web":          true,
-	"mobile":       true,
-	"drive":        true,
 	"testdata":     true,
+}
+
+// skipRootDirs are skipped ONLY at the repository root (so internal/drive is scanned).
+var skipRootDirs = map[string]bool{
+	"web":    true,
+	"mobile": true,
+	"drive":  true,
 }
 
 type finding struct {
@@ -99,7 +106,14 @@ func checkRepo(root string) ([]finding, error) {
 			return err
 		}
 		if d.IsDir() {
-			if path != root && skipDirs[d.Name()] {
+			if path == root {
+				return nil
+			}
+			if skipBaseDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			relDir, relErr := filepath.Rel(root, path)
+			if relErr == nil && skipRootDirs[filepath.ToSlash(relDir)] {
 				return filepath.SkipDir
 			}
 			return nil
@@ -131,6 +145,29 @@ func checkFile(absPath, rel string) ([]finding, error) {
 	file, err := parser.ParseFile(fset, absPath, src, parser.ParseComments)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", rel, err)
+	}
+
+	timeAliases := map[string]bool{"time": true}
+	contextAliases := map[string]bool{"context": true}
+	for _, imp := range file.Imports {
+		importPath, unqErr := strconv.Unquote(imp.Path.Value)
+		if unqErr != nil {
+			continue
+		}
+		alias := ""
+		if imp.Name != nil && imp.Name.Name != "_" && imp.Name.Name != "." {
+			alias = imp.Name.Name
+		}
+		switch importPath {
+		case "time":
+			if alias != "" {
+				timeAliases[alias] = true
+			}
+		case "context":
+			if alias != "" {
+				contextAliases[alias] = true
+			}
+		}
 	}
 
 	commentLines := map[int][]string{}
@@ -169,7 +206,7 @@ func checkFile(absPath, rel string) ([]finding, error) {
 			if !ok {
 				return true
 			}
-			if isSelectorCall(call, "time", "Sleep") {
+			if isAliasedSelectorCall(call, timeAliases, "Sleep") {
 				ln := fset.Position(call.Pos()).Line
 				if !legacySleepAllowlist[rel+":"+funcName] && !hasDirective(ln, allowSleepDirective) {
 					out = append(out, finding{
@@ -185,7 +222,7 @@ func checkFile(absPath, rel string) ([]finding, error) {
 
 		// 2. Check context.WithTimeout created before opening a DB/store/fixture
 		// when that timeout context is still used after the open.
-		checkBlockForTimeoutBeforeOpen(fset, rel, funcName, fn.Body, hasDirective, &out)
+		checkBlockForTimeoutBeforeOpen(fset, rel, funcName, fn.Body, contextAliases, hasDirective, &out)
 	}
 
 	return out, nil
@@ -200,6 +237,7 @@ func checkBlockForTimeoutBeforeOpen(
 	fset *token.FileSet,
 	rel, funcName string,
 	block *ast.BlockStmt,
+	contextAliases map[string]bool,
 	hasDirective func(int, *regexp.Regexp) bool,
 	out *[]finding,
 ) {
@@ -209,20 +247,24 @@ func checkBlockForTimeoutBeforeOpen(
 	var timeouts []pendingTimeout
 
 	for i, stmt := range block.List {
-		// Recurse into nested FuncLit bodies (e.g. t.Run closures) with fresh state.
-		ast.Inspect(stmt, func(n ast.Node) bool {
-			if lit, ok := n.(*ast.FuncLit); ok {
-				checkBlockForTimeoutBeforeOpen(fset, rel, funcName, lit.Body, hasDirective, out)
-				return false
-			}
-			return true
+		// Recurse into nested FuncLit bodies and nested control-flow blocks
+		// (for, range, if, switch, select, inner blocks) with fresh state.
+		recurseNestedBlocks(stmt, func(nested *ast.BlockStmt) {
+			checkBlockForTimeoutBeforeOpen(fset, rel, funcName, nested, contextAliases, hasDirective, out)
 		})
 
 		stmtLine := fset.Position(stmt.Pos()).Line
 
-		if ctxVar, ok := assignedTimeoutContextVar(stmt); ok {
+		if ctxVar, ok := assignedTimeoutContextVar(stmt, contextAliases); ok {
 			if !hasDirective(stmtLine, allowTimeoutDirective) {
-				timeouts = append(timeouts, pendingTimeout{ctxVar: ctxVar, line: stmtLine})
+				// Replace any earlier pending timeout bound to the same variable name.
+				filtered := timeouts[:0]
+				for _, pt := range timeouts {
+					if pt.ctxVar != ctxVar {
+						filtered = append(filtered, pt)
+					}
+				}
+				timeouts = append(filtered, pendingTimeout{ctxVar: ctxVar, line: stmtLine})
 			}
 			continue
 		}
@@ -252,13 +294,55 @@ func checkBlockForTimeoutBeforeOpen(
 	}
 }
 
-func assignedTimeoutContextVar(stmt ast.Stmt) (string, bool) {
+func recurseNestedBlocks(stmt ast.Stmt, visit func(*ast.BlockStmt)) {
+	switch s := stmt.(type) {
+	case *ast.BlockStmt:
+		visit(s)
+	case *ast.ForStmt:
+		visit(s.Body)
+	case *ast.RangeStmt:
+		visit(s.Body)
+	case *ast.IfStmt:
+		visit(s.Body)
+		if s.Else != nil {
+			recurseNestedBlocks(s.Else, visit)
+		}
+	case *ast.SwitchStmt:
+		for _, cc := range s.Body.List {
+			if clause, ok := cc.(*ast.CaseClause); ok {
+				visit(&ast.BlockStmt{List: clause.Body})
+			}
+		}
+	case *ast.TypeSwitchStmt:
+		for _, cc := range s.Body.List {
+			if clause, ok := cc.(*ast.CaseClause); ok {
+				visit(&ast.BlockStmt{List: clause.Body})
+			}
+		}
+	case *ast.SelectStmt:
+		for _, cc := range s.Body.List {
+			if clause, ok := cc.(*ast.CommClause); ok {
+				visit(&ast.BlockStmt{List: clause.Body})
+			}
+		}
+	default:
+		ast.Inspect(stmt, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.FuncLit); ok {
+				visit(lit.Body)
+				return false
+			}
+			return true
+		})
+	}
+}
+
+func assignedTimeoutContextVar(stmt ast.Stmt, contextAliases map[string]bool) (string, bool) {
 	assign, ok := stmt.(*ast.AssignStmt)
 	if !ok || len(assign.Rhs) != 1 {
 		return "", false
 	}
 	call, ok := assign.Rhs[0].(*ast.CallExpr)
-	if !ok || !isSelectorCall(call, "context", "WithTimeout") {
+	if !ok || !isAliasedSelectorCall(call, contextAliases, "WithTimeout") {
 		return "", false
 	}
 	if len(assign.Lhs) >= 1 {
@@ -275,8 +359,11 @@ func statementFixtureOpen(stmt ast.Stmt) (string, bool) {
 		if found != "" {
 			return false
 		}
-		if _, ok := n.(*ast.FuncLit); ok {
-			return false
+		switch n.(type) {
+		case *ast.FuncLit, *ast.BlockStmt, *ast.ForStmt, *ast.RangeStmt, *ast.IfStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+			if n != stmt {
+				return false
+			}
 		}
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -291,44 +378,81 @@ func statementFixtureOpen(stmt ast.Stmt) (string, bool) {
 	return found, found != ""
 }
 
+// stmtOrLaterUsesIdent reports whether `name` is read in stmts before any
+// unconditional reassignment of `name` on the left-hand side of an AssignStmt.
 func stmtOrLaterUsesIdent(stmts []ast.Stmt, name string) bool {
-	used := false
 	for _, s := range stmts {
-		ast.Inspect(s, func(n ast.Node) bool {
-			if used {
-				return false
+		if assign, ok := s.(*ast.AssignStmt); ok {
+			// Check RHS first (e.g. `ctx, cancel = context.WithTimeout(ctx, ...)` reads old ctx).
+			for _, rhs := range assign.Rhs {
+				if exprUsesIdent(rhs, name) {
+					return true
+				}
 			}
-			// Ignore selector fields (x.ctx) and struct field keys; match real ident refs.
-			if sel, ok := n.(*ast.SelectorExpr); ok {
-				ast.Inspect(sel.X, func(inner ast.Node) bool {
-					if id, ok := inner.(*ast.Ident); ok && id.Name == name {
-						used = true
+			// If LHS unconditionally overwrites `name` (plain `=` or `:=`), later reads refer to the new binding.
+			if assign.Tok == token.ASSIGN || assign.Tok == token.DEFINE {
+				for _, lhs := range assign.Lhs {
+					if id, ok := lhs.(*ast.Ident); ok && id.Name == name {
 						return false
 					}
-					return true
-				})
-				return false
+				}
 			}
-			if id, ok := n.(*ast.Ident); ok && id.Name == name {
-				used = true
-				return false
-			}
-			return true
-		})
-		if used {
+			continue
+		}
+		if nodeUsesIdent(s, name) {
 			return true
 		}
 	}
 	return false
 }
 
-func isSelectorCall(call *ast.CallExpr, pkg, fn string) bool {
+func exprUsesIdent(expr ast.Expr, name string) bool {
+	return nodeUsesIdent(expr, name)
+}
+
+func nodeUsesIdent(root ast.Node, name string) bool {
+	used := false
+	ast.Inspect(root, func(n ast.Node) bool {
+		if used {
+			return false
+		}
+		switch node := n.(type) {
+		case *ast.SelectorExpr:
+			if nodeUsesIdent(node.X, name) {
+				used = true
+			}
+			return false
+		case *ast.KeyValueExpr:
+			if nodeUsesIdent(node.Value, name) {
+				used = true
+			}
+			return false
+		case *ast.AssignStmt:
+			for _, rhs := range node.Rhs {
+				if nodeUsesIdent(rhs, name) {
+					used = true
+					return false
+				}
+			}
+			return false
+		case *ast.Ident:
+			if node.Name == name {
+				used = true
+				return false
+			}
+		}
+		return true
+	})
+	return used
+}
+
+func isAliasedSelectorCall(call *ast.CallExpr, aliases map[string]bool, fn string) bool {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok || sel.Sel.Name != fn {
 		return false
 	}
 	id, ok := sel.X.(*ast.Ident)
-	return ok && id.Name == pkg
+	return ok && aliases[id.Name]
 }
 
 func fixtureOpenCallName(call *ast.CallExpr) (string, bool) {

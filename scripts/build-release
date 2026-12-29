@@ -158,7 +158,9 @@ pack_dir() {
     local name=$1 archive=$2
     # Normalize archive ownership so builds do not leak the build host's user.
     # Use GNU tar deterministic flags on Linux; fall back to BSD tar on macOS.
-    if tar --version 2>/dev/null | grep -qi 'gnu tar'; then
+    local tar_ver
+    tar_ver=$(tar --version 2>/dev/null || true)
+    if grep -qi 'gnu tar' <<<"$tar_ver"; then
         local mtime_args=()
         if [[ -n ${SOURCE_DATE_EPOCH:-} ]]; then
             mtime_args=(--mtime="@$SOURCE_DATE_EPOCH")

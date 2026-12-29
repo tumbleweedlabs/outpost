@@ -1761,6 +1761,31 @@ EOF
         assert_not_contains "$(plan_line "$out" "go-test")" "./internal/backup"
         git checkout -q -- "$p"
     done
+
+    # 7. CODING_STANDARDS.md is docs-only; check-repo-contracts* and check-go-test-hygiene.go map strictly to scripts.
+    printf '# Coding Standards\n' >CODING_STANDARDS.md
+    git add CODING_STANDARDS.md
+    git commit -q -m "seed CODING_STANDARDS.md"
+    git branch -f main HEAD
+    printf '\n<!-- edit -->\n' >>CODING_STANDARDS.md
+    out=$("$script" --list main 2>&1)
+    assert_not_contains "$out" "WARNING: unmapped path"
+    assert_contains "$(plan_line "$out" "vet")" "(skip:"
+    assert_contains "$(plan_line "$out" "scripts")" "(skip:"
+    assert_contains "$(plan_line "$out" "e2e")" "(skip:"
+    git checkout -q -- CODING_STANDARDS.md
+
+    for p in \
+        "scripts/check-repo-contracts" \
+        "scripts/check-repo-contracts.test.sh" \
+        "scripts/check-go-test-hygiene.go"; do
+        printf '# edit\n' >"$p"
+        out=$("$script" --list main 2>&1)
+        assert_not_contains "$out" "WARNING: unmapped path"
+        assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+        assert_contains "$(plan_line "$out" "go-test")" "(skip:"
+        rm -f "$p"
+    done
 }
 
 test_verified_docs_and_dynamic_scripts_coverage() {

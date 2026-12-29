@@ -213,6 +213,8 @@ while IFS= read -r file; do
         go.mod | go.sum)
             go_mod_changed=1
             ;;
+        scripts/*.go)
+            ;;
         *.go | */testdata/* | testdata/* | internal/mail/bimi/roots.pem)
             has_go_candidates=1
             go_vet_selected=1
