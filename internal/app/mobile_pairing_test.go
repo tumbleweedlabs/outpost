@@ -417,7 +417,24 @@ func TestMobilePairingProtocolRevisionCheckedBeforeConsumption(t *testing.T) {
 	}, nil, map[string]string{httpapi.HeaderMobileProtocolRevision: "2"})
 	assertAccountStatus(t, resp, body, http.StatusBadRequest, "invalid_request")
 
-	// 5. Updating to revision 2 succeeds using the EXACT SAME pairing code!
+	// 5. Cross-profile conflict: valid X-Outpost-Drive-Protocol header paired with
+	// mobile_protocol_revision in the JSON body -> 400 invalid_request (Cache-Control: no-store)
+	// strictly before the mobile check and without consuming the pairing code.
+	for _, bodyRev := range []int{1, 2} {
+		resp, body = exchangeMobilePairingHTTP(t, ti, map[string]any{
+			"code":                     created.Code,
+			"mobile_protocol_revision": bodyRev,
+		}, nil, map[string]string{httpapi.HeaderDriveProtocolRevision: strconv.Itoa(version.DriveProtocolRevision)})
+		assertAccountStatus(t, resp, body, http.StatusBadRequest, "invalid_request")
+		if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("cross-profile conflict (bodyRev=%d) Cache-Control = %q, want no-store", bodyRev, cc)
+		}
+		if !strings.Contains(string(body), "conflicting protocol headers:") {
+			t.Fatalf("cross-profile conflict (bodyRev=%d) detail missing conflicting protocol headers: prefix: %s", bodyRev, body)
+		}
+	}
+
+	// 6. Updating to revision 2 succeeds using the EXACT SAME pairing code!
 	resp, body = exchangeMobilePairingHTTP(t, ti, map[string]any{
 		"code": created.Code,
 	}, nil, map[string]string{httpapi.HeaderMobileProtocolRevision: "2"})
