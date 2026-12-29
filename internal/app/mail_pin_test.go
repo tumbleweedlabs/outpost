@@ -262,9 +262,9 @@ func TestMailPinConversationSemanticsHTTP(t *testing.T) {
 			From: "bob@example.test", To: []string{"alice@example.test"}, Subject: "Re: Project kickoff",
 			Body: "Second note", Date: base.Add(10 * time.Minute),
 			Headers: map[string]string{
-				"Message-ID": "<kickoff-2@example.test>",
+				"Message-ID":  "<kickoff-2@example.test>",
 				"In-Reply-To": "<kickoff-1@example.test>",
-				"References": "<kickoff-1@example.test>",
+				"References":  "<kickoff-1@example.test>",
 			},
 		}); err != nil {
 			t.Fatal(err)
@@ -273,9 +273,9 @@ func TestMailPinConversationSemanticsHTTP(t *testing.T) {
 			From: "alice@example.test", To: []string{"bob@example.test"}, Subject: "Re: Project kickoff",
 			Body: "Sent reply", Date: base.Add(20 * time.Minute), Flags: []imap.Flag{imap.FlagSeen},
 			Headers: map[string]string{
-				"Message-ID": "<kickoff-3@example.test>",
+				"Message-ID":  "<kickoff-3@example.test>",
 				"In-Reply-To": "<kickoff-2@example.test>",
-				"References": "<kickoff-1@example.test> <kickoff-2@example.test>",
+				"References":  "<kickoff-1@example.test> <kickoff-2@example.test>",
 			},
 		}); err != nil {
 			t.Fatal(err)
@@ -366,9 +366,9 @@ func TestMailPinConversationSemanticsHTTP(t *testing.T) {
 		From: "bob@example.test", To: []string{"alice@example.test"}, Subject: "Re: Project kickoff",
 		Body: "Third note fresh reply", Date: base.Add(40 * time.Minute),
 		Headers: map[string]string{
-			"Message-ID": "<kickoff-4@example.test>",
+			"Message-ID":  "<kickoff-4@example.test>",
 			"In-Reply-To": "<kickoff-3@example.test>",
-			"References": "<kickoff-1@example.test> <kickoff-2@example.test> <kickoff-3@example.test>",
+			"References":  "<kickoff-1@example.test> <kickoff-2@example.test> <kickoff-3@example.test>",
 		},
 	}); err != nil {
 		t.Fatal(err)

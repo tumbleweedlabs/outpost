@@ -200,14 +200,14 @@ func TestSyncTokenValidation(t *testing.T) {
 		t.Fatalf("valid token = (%d, %v)", rev, ok)
 	}
 	for _, bad := range []string{
-		"urn:outpost:caldav:sync:virtual-birthdays-ws_abc:2:7",  // stale epoch
-		"urn:outpost:caldav:sync:virtual-birthdays-ws_abc:4:7",  // future epoch
-		"urn:outpost:caldav:sync:virtual-birthdays-ws_abc:3:11", // future rev
-		"urn:outpost:caldav:sync:virtual-birthdays-ws_abc:3:-1", // negative rev
-		"urn:outpost:caldav:sync:virtual-birthdays-ws_abc:3:07", // non-canonical
-		"urn:outpost:caldav:sync:virtual-tasks-ws_abc:3:7",      // wrong kind
+		"urn:outpost:caldav:sync:virtual-birthdays-ws_abc:2:7",   // stale epoch
+		"urn:outpost:caldav:sync:virtual-birthdays-ws_abc:4:7",   // future epoch
+		"urn:outpost:caldav:sync:virtual-birthdays-ws_abc:3:11",  // future rev
+		"urn:outpost:caldav:sync:virtual-birthdays-ws_abc:3:-1",  // negative rev
+		"urn:outpost:caldav:sync:virtual-birthdays-ws_abc:3:07",  // non-canonical
+		"urn:outpost:caldav:sync:virtual-tasks-ws_abc:3:7",       // wrong kind
 		"urn:outpost:caldav:sync:virtual-birthdays-ws_other:3:7", // wrong workspace
-		"urn:outpost:carddav:sync:virtual-birthdays-ws_abc:3:7", // wrong scheme
+		"urn:outpost:carddav:sync:virtual-birthdays-ws_abc:3:7",  // wrong scheme
 		"garbage",
 	} {
 		if _, ok := virtualdav.ParseSyncToken(bad, scheme, virtualdav.KindBirthdays, ws, 3, 10); ok {

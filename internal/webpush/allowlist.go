@@ -20,11 +20,11 @@ var dnsLabelPattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.
 // Known browser push service hosts (ADR-0026).
 // Outbound Web Push requests are sent only to these hosts.
 var allowedExactHosts = map[string]struct{}{
-	"fcm.googleapis.com":                 {},
-	"android.googleapis.com":             {},
-	"updates.push.services.mozilla.com":  {},
-	"push.services.mozilla.com":          {},
-	"web.push.apple.com":                 {},
+	"fcm.googleapis.com":                {},
+	"android.googleapis.com":            {},
+	"updates.push.services.mozilla.com": {},
+	"push.services.mozilla.com":         {},
+	"web.push.apple.com":                {},
 }
 
 var allowedHostSuffixes = []string{

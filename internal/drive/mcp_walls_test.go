@@ -901,14 +901,14 @@ func TestActiveShareLinkWriteWallS3BackgroundWorkers(t *testing.T) {
 		stubS3 := newDispatchStubS3(t, "test-bucket", fc.Now)
 
 		cfg, err := config.Resolve(config.Input{Env: map[string]string{
-			"OUTPOST_DATA_DIR":                   dataDir,
-			"OUTPOST_STORAGE_BACKEND":            StorageBackendS3,
-			"OUTPOST_STORAGE_S3_ENDPOINT":        stubS3.server.URL,
-			"OUTPOST_STORAGE_S3_REGION":          "us-east-1",
-			"OUTPOST_STORAGE_S3_BUCKET":          "test-bucket",
-			"OUTPOST_STORAGE_S3_PREFIX":          "outpost",
-			"OUTPOST_STORAGE_S3_PATH_STYLE":      "true",
-			"OUTPOST_STORAGE_S3_ACCESS_KEY_ID":   "AKIAUNITTEST1234",
+			"OUTPOST_DATA_DIR":                     dataDir,
+			"OUTPOST_STORAGE_BACKEND":              StorageBackendS3,
+			"OUTPOST_STORAGE_S3_ENDPOINT":          stubS3.server.URL,
+			"OUTPOST_STORAGE_S3_REGION":            "us-east-1",
+			"OUTPOST_STORAGE_S3_BUCKET":            "test-bucket",
+			"OUTPOST_STORAGE_S3_PREFIX":            "outpost",
+			"OUTPOST_STORAGE_S3_PATH_STYLE":        "true",
+			"OUTPOST_STORAGE_S3_ACCESS_KEY_ID":     "AKIAUNITTEST1234",
 			"OUTPOST_STORAGE_S3_SECRET_ACCESS_KEY": "unit-test-secret-key-5678",
 		}})
 		if err != nil {
@@ -1094,14 +1094,14 @@ func TestActiveShareLinkWriteWallS3BackgroundWorkers(t *testing.T) {
 		t.Cleanup(srv.Close)
 
 		cfg, err := config.Resolve(config.Input{Env: map[string]string{
-			"OUTPOST_DATA_DIR":                   dataDir,
-			"OUTPOST_STORAGE_BACKEND":            StorageBackendS3,
-			"OUTPOST_STORAGE_S3_ENDPOINT":        srv.URL,
-			"OUTPOST_STORAGE_S3_REGION":          "us-east-1",
-			"OUTPOST_STORAGE_S3_BUCKET":          "test-bucket",
-			"OUTPOST_STORAGE_S3_PREFIX":          "outpost",
-			"OUTPOST_STORAGE_S3_PATH_STYLE":      "true",
-			"OUTPOST_STORAGE_S3_ACCESS_KEY_ID":   "AKIAUNITTEST1234",
+			"OUTPOST_DATA_DIR":                     dataDir,
+			"OUTPOST_STORAGE_BACKEND":              StorageBackendS3,
+			"OUTPOST_STORAGE_S3_ENDPOINT":          srv.URL,
+			"OUTPOST_STORAGE_S3_REGION":            "us-east-1",
+			"OUTPOST_STORAGE_S3_BUCKET":            "test-bucket",
+			"OUTPOST_STORAGE_S3_PREFIX":            "outpost",
+			"OUTPOST_STORAGE_S3_PATH_STYLE":        "true",
+			"OUTPOST_STORAGE_S3_ACCESS_KEY_ID":     "AKIAUNITTEST1234",
 			"OUTPOST_STORAGE_S3_SECRET_ACCESS_KEY": "unit-test-secret-key-5678",
 		}})
 		if err != nil {

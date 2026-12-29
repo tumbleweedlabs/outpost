@@ -73,13 +73,13 @@ var conditionalGETAllowlist = map[string]struct{}{
 	"/api/v1/calendar/birthdays":   {},
 
 	// Contacts collections & snapshots
-	"/api/v1/address-books":                    {},
-	"/api/v1/address-books/{id}/contacts":      {},
+	"/api/v1/address-books":                     {},
+	"/api/v1/address-books/{id}/contacts":       {},
 	"/api/v1/address-books/{id}/contacts/index": {},
-	"/api/v1/address-books/{id}/groups":        {},
-	"/api/v1/contacts":                         {},
-	"/api/v1/contacts/index":                   {},
-	"/api/v1/contacts/{id}/groups":             {},
+	"/api/v1/address-books/{id}/groups":         {},
+	"/api/v1/contacts":                          {},
+	"/api/v1/contacts/index":                    {},
+	"/api/v1/contacts/{id}/groups":              {},
 
 	// Drive collections & snapshots
 	"/api/v1/drive/items": {},

@@ -800,7 +800,7 @@ func TestTasksTrashFiltersExpiredRowsImmediatelyAndExposesRetentionDays(t *testi
 		t.Fatalf("paginated in:trash page 2 after expiry = total=%d items=%+v, want 0", trashSearchP2.TotalCount, trashSearchP2.Items)
 	}
 	// Restore the 3 fresh tasks' deleted_at relative to the advanced clock (t0+2s) for the remaining checks below.
-	stillFresh := db.FormatTime(t0.Add(2*time.Second).Add(-(30*24*time.Hour - time.Second)))
+	stillFresh := db.FormatTime(t0.Add(2 * time.Second).Add(-(30*24*time.Hour - time.Second)))
 	for _, id := range []string{freshTask.ID, freshSubOfExpiredParent.ID, freshParent.ID} {
 		if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
 			`UPDATE tasks SET deleted_at = ? WHERE id = ?`, stillFresh, id); err != nil {

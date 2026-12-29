@@ -145,11 +145,11 @@ func TestConfigDumpRedactsSecrets(t *testing.T) {
 	t.Parallel()
 	cli := newTestCLI(t)
 	const (
-		envSecret   = "env-master-key-secret-0001"
-		fileSecret  = "toml-s3-secret-0002"
-		dbSecret    = "db-smtp-password-secret-0003"
-		dbAISecret  = "db-ai-embeddings-api-key-secret-0007"
-		bootstrap   = "bootstrap-password-secret-0004"
+		envSecret  = "env-master-key-secret-0001"
+		fileSecret = "toml-s3-secret-0002"
+		dbSecret   = "db-smtp-password-secret-0003"
+		dbAISecret = "db-ai-embeddings-api-key-secret-0007"
+		bootstrap  = "bootstrap-password-secret-0004"
 	)
 	store := seedConfigDB(t, cli.DataDir, map[string]string{
 		config.SMTPPasswordKey:       dbSecret,

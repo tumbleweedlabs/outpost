@@ -115,11 +115,11 @@ func TestMailPreferencesHTTP(t *testing.T) {
 	// Update every Mail preference, including falsy/zero overrides (false, 0) that must not revert to defaults.
 	headers["If-Match"] = prefs.ETag
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
-		"mail_layout":                "bottom_split",
-		"mail_density":               "comfortable",
-		"mail_conversation_grouping": false,
-		"mail_mark_read_delay":       "immediate",
-		"mail_undo_send_seconds":     0,
+		"mail_layout":                         "bottom_split",
+		"mail_density":                        "comfortable",
+		"mail_conversation_grouping":          false,
+		"mail_mark_read_delay":                "immediate",
+		"mail_undo_send_seconds":              0,
 		"mail_inline_image_size":              "small",
 		"mail_send_checks_enabled":            false,
 		"mail_suggest_follow_up":              false,
@@ -127,11 +127,11 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		"mail_tab_title_count":                true,
 		"mail_desktop_notifications":          true,
 		"mail_followup_desktop_notifications": true,
-		"calendar_default_id":        cal.ID,
-		"mail_invite_calendar_id":         cal.ID,
-		"mail_startup_account_id":         acct.ID,
-		"mail_hidden_views":               []string{"newsletters", "purchases"},
-		"mail_purchases_include_shipping": false,
+		"calendar_default_id":                 cal.ID,
+		"mail_invite_calendar_id":             cal.ID,
+		"mail_startup_account_id":             acct.ID,
+		"mail_hidden_views":                   []string{"newsletters", "purchases"},
+		"mail_purchases_include_shipping":     false,
 	}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, body, 200, "")
 

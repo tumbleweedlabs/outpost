@@ -278,4 +278,3 @@ func TestSignatureDeleteClearsIdentityRefs(t *testing.T) {
 	checkIdentity(aliasMixedID, "", sigB.ID, 2)
 	checkIdentity(aliasOtherID, sigB.ID, sigB.ID, 1)
 }
-

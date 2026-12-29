@@ -29,10 +29,10 @@ const (
 )
 
 var (
-	ErrReadOnly                = errors.New("drive: storage backend is read-only")
-	ErrStorageS3Config         = errors.New("enter valid S3-compatible storage settings and credentials")
-	ErrStorageS3Connect        = errors.New("could not connect to S3-compatible storage with those settings")
-	ErrInviteStorageCredsGone  = errors.New("invite storage credentials were purged or cannot be decrypted")
+	ErrReadOnly               = errors.New("drive: storage backend is read-only")
+	ErrStorageS3Config        = errors.New("enter valid S3-compatible storage settings and credentials")
+	ErrStorageS3Connect       = errors.New("could not connect to S3-compatible storage with those settings")
+	ErrInviteStorageCredsGone = errors.New("invite storage credentials were purged or cannot be decrypted")
 )
 
 const (

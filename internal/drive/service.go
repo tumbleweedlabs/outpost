@@ -104,14 +104,14 @@ type Service struct {
 
 	localMissingGrace atomic.Int64 // Nanoseconds; zero means LocalMissingGrace.
 
-	scanMu              sync.Mutex
-	scanCtx             context.Context
-	scanCancel          context.CancelFunc
-	scanWG              sync.WaitGroup
-	monitors            map[string]*workspaceMonitor
-	newWatcher          func() (*fsnotify.Watcher, error)
-	hashFile            func(context.Context, *os.Root, foundItem) (string, error)
-	onWatchStatus       func(string, WatchStatus)
+	scanMu        sync.Mutex
+	scanCtx       context.Context
+	scanCancel    context.CancelFunc
+	scanWG        sync.WaitGroup
+	monitors      map[string]*workspaceMonitor
+	newWatcher    func() (*fsnotify.Watcher, error)
+	hashFile      func(context.Context, *os.Root, foundItem) (string, error)
+	onWatchStatus func(string, WatchStatus)
 	// Test-only hooks for verifying workspace lock concurrency and exclusion.
 	onWorkspaceLock     atomic.Pointer[func(string)]
 	onWorkspaceRLock    atomic.Pointer[func(string) func()]

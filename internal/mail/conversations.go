@@ -32,20 +32,20 @@ type MailConversationSummary struct {
 	Participants []MailAddress `json:"participants" doc:"Distinct senders, oldest first, at most four."`
 	MessageCount int64         `json:"message_count" doc:"Messages in the conversation; copies of one message in several folders count once."`
 	UnreadCount  int64         `json:"unread_count"`
-	IsRead         bool   `json:"is_read" doc:"True when no message in the conversation is unread."`
-	IsFlagged      bool   `json:"is_flagged"`
-	IsPinned       bool   `json:"is_pinned"`
-	PinnedAt       string `json:"pinned_at,omitempty" doc:"When the conversation was last pinned inside Outpost (empty when not pinned)."`
+	IsRead       bool          `json:"is_read" doc:"True when no message in the conversation is unread."`
+	IsFlagged    bool          `json:"is_flagged"`
+	IsPinned     bool          `json:"is_pinned"`
+	PinnedAt     string        `json:"pinned_at,omitempty" doc:"When the conversation was last pinned inside Outpost (empty when not pinned)."`
 	// HasAttachments is true when any message has an attachment.
-	HasAttachments bool   `json:"has_attachments"`
-	LatestAt       string `json:"latest_at" doc:"When the newest message in the folder or view arrived."`
-	LatestID       string `json:"latest_message_id" doc:"The newest message in the folder or view (msg_...). Pages are keyed on it."`
-	SortAt         string `json:"sort_at" doc:"Where the conversation sorts, newest first: latest_at, when it came back from Snooze, or when its linked draft was last edited, whichever is latest."`
-	ResurfacedAt   string `json:"resurfaced_at,omitempty" doc:"When the conversation last came back from Snooze."`
-	SnoozedUntil   string `json:"snoozed_until,omitempty" doc:"When the conversation comes back to the Inbox, while it is snoozed."`
-	CanMoveToInbox bool   `json:"can_move_to_inbox,omitempty" doc:"True in mixed unified views (All Mail, Starred) and Rule-backed Mail Views when the conversation has at least one in-scope message outside the Inbox eligible for move_to_inbox."`
-	HasDraft       bool   `json:"has_draft,omitempty" doc:"True when the conversation has at least one saved draft linked to it."`
-	DraftCount     int64  `json:"draft_count,omitempty" doc:"Number of deduplicated saved drafts linked to the conversation."`
+	HasAttachments bool     `json:"has_attachments"`
+	LatestAt       string   `json:"latest_at" doc:"When the newest message in the folder or view arrived."`
+	LatestID       string   `json:"latest_message_id" doc:"The newest message in the folder or view (msg_...). Pages are keyed on it."`
+	SortAt         string   `json:"sort_at" doc:"Where the conversation sorts, newest first: latest_at, when it came back from Snooze, or when its linked draft was last edited, whichever is latest."`
+	ResurfacedAt   string   `json:"resurfaced_at,omitempty" doc:"When the conversation last came back from Snooze."`
+	SnoozedUntil   string   `json:"snoozed_until,omitempty" doc:"When the conversation comes back to the Inbox, while it is snoozed."`
+	CanMoveToInbox bool     `json:"can_move_to_inbox,omitempty" doc:"True in mixed unified views (All Mail, Starred) and Rule-backed Mail Views when the conversation has at least one in-scope message outside the Inbox eligible for move_to_inbox."`
+	HasDraft       bool     `json:"has_draft,omitempty" doc:"True when the conversation has at least one saved draft linked to it."`
+	DraftCount     int64    `json:"draft_count,omitempty" doc:"Number of deduplicated saved drafts linked to the conversation."`
 	DraftID        string   `json:"draft_id,omitempty" doc:"Newest saved draft linked to the conversation (drf_... or msg_...)."`
 	DraftSnippet   string   `json:"draft_snippet,omitempty" doc:"Preview of the newest saved draft linked to the conversation."`
 	DraftUpdatedAt string   `json:"draft_updated_at,omitempty" doc:"When the newest saved draft linked to the conversation was last edited."`

@@ -127,15 +127,15 @@ func ValidateSVG(raw []byte) error {
 		seenAnyToken bool
 		seenRoot     bool
 		rootClosed   bool
-		depth       int
-		elemCount   int
-		useCount    int
-		hasTitle    bool
-		inRootTitle bool
-		titleText   strings.Builder
-		idStack     []string
-		idHasUse    = make(map[string]bool)
-		useTargets  []string
+		depth        int
+		elemCount    int
+		useCount     int
+		hasTitle     bool
+		inRootTitle  bool
+		titleText    strings.Builder
+		idStack      []string
+		idHasUse     = make(map[string]bool)
+		useTargets   []string
 	)
 
 	for {

@@ -602,6 +602,7 @@ func TestCardDAVIsolationHTTP(t *testing.T) {
 	})
 	assertDAVStatus(t, resp, body, 201)
 }
+
 // TestCardDAViOS2721GroupFixturesHTTP verifies Outpost's CardDAV person-card
 // UIDs, Apple-style group member references, opaque non-UUID round-trips, and
 // vCard 4.0 KIND:group RFC 6350 compliance against the checked-in iOS 27.2.1

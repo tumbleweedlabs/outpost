@@ -69,17 +69,17 @@ func NewService(opts Options) (*Service, error) {
 		logger.InfoContext(bgCtx, "tasks: task_reminder_pushes table not present; reminder push clearing disabled until migrated")
 	}
 	return &Service{
-		store:                 opts.Store,
-		crypto:                opts.Crypto,
-		clock:                 clk,
-		logger:                logger,
-		authorizeMutation:     opts.AuthorizeMutation,
-		onWorkspaceChange:     opts.OnWorkspaceChange,
-		timezone:              opts.Timezone,
-		weekStart:             opts.WeekStart,
-		reminderDefaults:      opts.ReminderDefaults,
-		ftsEnabled:            detectTasksSearch(bgCtx, opts.Store, logger),
-		taskTagsEnabled:       detectTableOrView(bgCtx, opts.Store, "table", "task_tag_paths"),
+		store:             opts.Store,
+		crypto:            opts.Crypto,
+		clock:             clk,
+		logger:            logger,
+		authorizeMutation: opts.AuthorizeMutation,
+		onWorkspaceChange: opts.OnWorkspaceChange,
+		timezone:          opts.Timezone,
+		weekStart:         opts.WeekStart,
+		reminderDefaults:  opts.ReminderDefaults,
+		ftsEnabled:        detectTasksSearch(bgCtx, opts.Store, logger),
+		taskTagsEnabled:   detectTableOrView(bgCtx, opts.Store, "table", "task_tag_paths"),
 		taskWaitingEnabled: detectTableOrView(bgCtx, opts.Store, "table", "task_waiting_on") &&
 			detectTableColumn(bgCtx, opts.Store, "task_waiting_on", "mail_message_id_header") &&
 			detectTableColumn(bgCtx, opts.Store, "task_waiting_on", "mail_account_id"),

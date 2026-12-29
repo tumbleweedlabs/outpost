@@ -263,7 +263,6 @@ func (f *threadDraftFixture) folderByRole(role string) (folderID, imapName strin
 	return folderID, imapName
 }
 
-
 // TestThreadDraftsLifecycleAndSSE covers CreateDraft (reply, forward,
 // standalone), OpenRemoteDraft (reply vs standalone), SendDraft/UndoSend,
 // DiscardDrafts, GetConversation.drafts[]/messages[], and SSE change events.
@@ -792,7 +791,6 @@ func TestThreadDraftsIMAPDeduplication(t *testing.T) {
 		t.Fatalf("ListDraftsView IDs = %v, want %v", gotViewIDs, wantDraftIDs)
 	}
 }
-
 
 // TestThreadDraftSortBumpLifecycle covers stored draft_bumped_at and sort_at
 // updates across draft creation, edit, second draft, discard, send, Undo Send,

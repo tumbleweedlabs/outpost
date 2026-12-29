@@ -68,10 +68,10 @@ const (
 	// MaxVectorSearchK is sqlite-vec's hard upper bound on the vec0 k parameter.
 	MaxVectorSearchK = 4096
 
-	vecTablePrefix      = "embedding_vec_"
-	chunkTriggerPrefix  = "embedding_chunks_after_delete_"
-	purgeBatchSize      = 200
-	defaultDirtyLimit   = 64
+	vecTablePrefix     = "embedding_vec_"
+	chunkTriggerPrefix = "embedding_chunks_after_delete_"
+	purgeBatchSize     = 200
+	defaultDirtyLimit  = 64
 )
 
 var (

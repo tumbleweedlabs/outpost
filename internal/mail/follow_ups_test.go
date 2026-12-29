@@ -1386,20 +1386,20 @@ func TestListFollowUpsEnrichmentSources(t *testing.T) {
 	nowStr := db.FormatTime(now)
 	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if _, err := q.CreateMailOutbox(ctx, sqlcgen.CreateMailOutboxParams{
-			ID:              outboxID,
-			WorkspaceID:     h.wsID,
-			MailAccountID:   acct.ID,
-			IdempotencyKey:  "fu-enrich-outbox",
-			MessageIDHeader: "<outbox-unsynced@example.test>",
-			Subject:         "Outbox Pending Subject",
-			EnvelopeFrom:    "alice@example.test",
-			RecipientsJson:  `["dana@external.test"]`,
-			RawMessage:      []byte("Subject: Outbox Pending Subject\r\n\r\nOutbox body"),
+			ID:                 outboxID,
+			WorkspaceID:        h.wsID,
+			MailAccountID:      acct.ID,
+			IdempotencyKey:     "fu-enrich-outbox",
+			MessageIDHeader:    "<outbox-unsynced@example.test>",
+			Subject:            "Outbox Pending Subject",
+			EnvelopeFrom:       "alice@example.test",
+			RecipientsJson:     `["dana@external.test"]`,
+			RawMessage:         []byte("Subject: Outbox Pending Subject\r\n\r\nOutbox body"),
 			DraftJson:          `{"plain_text":true,"body_text":"Outbox draft preview","to":[{"name":"Dana","address":"dana@external.test"}]}`,
 			CalendarEventState: "none",
 			DeliverAt:          nowStr,
-			CreatedAt:       nowStr,
-			UpdatedAt:       nowStr,
+			CreatedAt:          nowStr,
+			UpdatedAt:          nowStr,
 		}); err != nil {
 			return err
 		}

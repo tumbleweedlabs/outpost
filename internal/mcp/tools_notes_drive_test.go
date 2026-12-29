@@ -241,7 +241,7 @@ func TestSliceUTF8WithOffsetAndReadSeekerChunking(t *testing.T) {
 	// Binary detection catches NUL bytes and invalid UTF-8 at both offset=0 and offset>0.
 	for name, payload := range map[string][]byte{
 		"nul_start":   []byte("abc\x00def"),
-		"invalid_utf": []byte{0xff, 0xfe, 0xfd, 'a', 'b'},
+		"invalid_utf": {0xff, 0xfe, 0xfd, 'a', 'b'},
 	} {
 		for _, off := range []int{0, 2} {
 			_, _, _, isBin, err := readUTF8ChunkFromSeeker(bytes.NewReader(payload), int64(len(payload)), off, 64)

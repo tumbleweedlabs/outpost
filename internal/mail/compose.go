@@ -161,25 +161,25 @@ type DraftParams struct {
 
 // MailOutboxResource is the public JSON representation of an Outbox entry.
 type MailOutboxResource struct {
-	ID                 string   `json:"id" doc:"Outbox entry identifier (obx_...)."`
-	AccountID          string   `json:"account_id"`
-	DraftID            string   `json:"draft_id" doc:"The draft this message was sent from. The draft itself is gone."`
-	MessageID          string   `json:"message_id" doc:"The Message-ID header, without angle brackets."`
-	Subject            string   `json:"subject"`
-	Snippet            string   `json:"snippet,omitempty" doc:"Short plain-text preview of the message body."`
-	Recipients         []string `json:"recipients" doc:"Every address the message goes to, Bcc included."`
+	ID         string   `json:"id" doc:"Outbox entry identifier (obx_...)."`
+	AccountID  string   `json:"account_id"`
+	DraftID    string   `json:"draft_id" doc:"The draft this message was sent from. The draft itself is gone."`
+	MessageID  string   `json:"message_id" doc:"The Message-ID header, without angle brackets."`
+	Subject    string   `json:"subject"`
+	Snippet    string   `json:"snippet,omitempty" doc:"Short plain-text preview of the message body."`
+	Recipients []string `json:"recipients" doc:"Every address the message goes to, Bcc included."`
 	// Keep the v1.0.0 OpenAPI enum values unchanged so oasdiff stays
 	// backward-compatible for strict 1.x clients; MCP-staged entries also emit
 	// "pending_approval" (documented below and handled by the web UI).
-	Status             string   `json:"status" enum:"queued,sending,sent,failed" doc:"Outbox status (queued, sending, sent, failed, or pending_approval for MCP-staged messages awaiting browser approval)."`
-	Attempts           int64    `json:"attempts"`
-	LastError          string   `json:"last_error,omitempty"`
-	DeliverAt          string   `json:"deliver_at"`
-	Scheduled          bool     `json:"scheduled,omitempty" doc:"True while this message is waiting in Scheduled for its deliver_at time."`
-	Calendar           bool     `json:"calendar,omitempty" doc:"True for a Calendar invitation, update, cancellation or reply. It has no draft, so it can't go back to one."`
-	CalendarEventState string   `json:"calendar_event_state" enum:"none,pending,created,skipped" doc:"State of the local Calendar event created from a Mail-composer meeting invite."`
-	SMTPAcceptedAt     string   `json:"smtp_accepted_at,omitempty" doc:"When the SMTP server accepted the message."`
-	SentCopy           string   `json:"sent_copy" enum:"pending,appended,skipped,failed" doc:"Whether the copy in Sent was saved, or skipped because the provider saves it."`
+	Status             string `json:"status" enum:"queued,sending,sent,failed" doc:"Outbox status (queued, sending, sent, failed, or pending_approval for MCP-staged messages awaiting browser approval)."`
+	Attempts           int64  `json:"attempts"`
+	LastError          string `json:"last_error,omitempty"`
+	DeliverAt          string `json:"deliver_at"`
+	Scheduled          bool   `json:"scheduled,omitempty" doc:"True while this message is waiting in Scheduled for its deliver_at time."`
+	Calendar           bool   `json:"calendar,omitempty" doc:"True for a Calendar invitation, update, cancellation or reply. It has no draft, so it can't go back to one."`
+	CalendarEventState string `json:"calendar_event_state" enum:"none,pending,created,skipped" doc:"State of the local Calendar event created from a Mail-composer meeting invite."`
+	SMTPAcceptedAt     string `json:"smtp_accepted_at,omitempty" doc:"When the SMTP server accepted the message."`
+	SentCopy           string `json:"sent_copy" enum:"pending,appended,skipped,failed" doc:"Whether the copy in Sent was saved, or skipped because the provider saves it."`
 
 	MCPSourceKind          string                 `json:"mcp_source_kind,omitempty" enum:",connection,token" doc:"When staged via MCP, whether the credential was an OAuth connection or an MCP Access Token."`
 	MCPSourceID            string                 `json:"mcp_source_id,omitempty" doc:"Opaque identifier of the MCP connection or token that staged this message."`

@@ -248,76 +248,76 @@ type TaskWaitingOnItem struct {
 // beneath a parent Task (strictly non-recursive to match Outpost's 1-level limit
 // and JSON Schema generation).
 type SubtaskItem struct {
-	ID                 string              `json:"id"`
-	TaskNumber         int64               `json:"task_number"`
-	Ref                string              `json:"ref"`
-	ParentID           *string             `json:"parent_id,omitempty"`
-	ParentTitle        *string             `json:"parent_title,omitempty"`
-	ColumnID           string              `json:"column_id"`
-	PreviousColumnID   *string             `json:"previous_column_id,omitempty"`
-	Position           string              `json:"position"`
+	ID                   string              `json:"id"`
+	TaskNumber           int64               `json:"task_number"`
+	Ref                  string              `json:"ref"`
+	ParentID             *string             `json:"parent_id,omitempty"`
+	ParentTitle          *string             `json:"parent_title,omitempty"`
+	ColumnID             string              `json:"column_id"`
+	PreviousColumnID     *string             `json:"previous_column_id,omitempty"`
+	Position             string              `json:"position"`
 	Title                string              `json:"title"`
 	Description          string              `json:"description,omitempty"`
 	DescriptionTruncated bool                `json:"description_truncated,omitempty"`
 	Priority             string              `json:"priority"`
-	DueDate            *string             `json:"due_date,omitempty"`
-	DueTime            *string             `json:"due_time,omitempty"`
-	ScheduledDueDate   *string             `json:"scheduled_due_date,omitempty"`
-	ScheduledDueTime   *string             `json:"scheduled_due_time,omitempty"`
-	StartDate          *string             `json:"start_date,omitempty"`
-	Follow             *TaskFollowItem     `json:"follow,omitempty"`
-	FollowEventDeleted bool                `json:"follow_event_deleted,omitempty"`
-	CompletedAt        *time.Time          `json:"completed_at,omitempty"`
-	ArchivedAt         *time.Time          `json:"archived_at,omitempty"`
-	DeletedAt          *time.Time          `json:"deleted_at,omitempty"`
-	Tags               []string            `json:"tags"`
-	Links              []TaskLinkItem      `json:"links"`
-	WaitingOn          []TaskWaitingOnItem `json:"waiting_on"`
-	IsBlocked          bool                `json:"is_blocked"`
-	Version            int64               `json:"version"`
-	ETag               string              `json:"etag"`
-	CreatedAt          time.Time           `json:"created_at"`
-	UpdatedAt          time.Time           `json:"updated_at"`
+	DueDate              *string             `json:"due_date,omitempty"`
+	DueTime              *string             `json:"due_time,omitempty"`
+	ScheduledDueDate     *string             `json:"scheduled_due_date,omitempty"`
+	ScheduledDueTime     *string             `json:"scheduled_due_time,omitempty"`
+	StartDate            *string             `json:"start_date,omitempty"`
+	Follow               *TaskFollowItem     `json:"follow,omitempty"`
+	FollowEventDeleted   bool                `json:"follow_event_deleted,omitempty"`
+	CompletedAt          *time.Time          `json:"completed_at,omitempty"`
+	ArchivedAt           *time.Time          `json:"archived_at,omitempty"`
+	DeletedAt            *time.Time          `json:"deleted_at,omitempty"`
+	Tags                 []string            `json:"tags"`
+	Links                []TaskLinkItem      `json:"links"`
+	WaitingOn            []TaskWaitingOnItem `json:"waiting_on"`
+	IsBlocked            bool                `json:"is_blocked"`
+	Version              int64               `json:"version"`
+	ETag                 string              `json:"etag"`
+	CreatedAt            time.Time           `json:"created_at"`
+	UpdatedAt            time.Time           `json:"updated_at"`
 }
 
 // TaskItem is the structured MCP representation of a Task or Subtask.
 type TaskItem struct {
-	ID                 string              `json:"id"`
-	TaskNumber         int64               `json:"task_number"`
-	Ref                string              `json:"ref"`
-	ParentID           *string             `json:"parent_id,omitempty"`
-	ParentTitle        *string             `json:"parent_title,omitempty"`
-	ColumnID           string              `json:"column_id"`
-	PreviousColumnID   *string             `json:"previous_column_id,omitempty"`
-	Position           string              `json:"position"`
+	ID                   string              `json:"id"`
+	TaskNumber           int64               `json:"task_number"`
+	Ref                  string              `json:"ref"`
+	ParentID             *string             `json:"parent_id,omitempty"`
+	ParentTitle          *string             `json:"parent_title,omitempty"`
+	ColumnID             string              `json:"column_id"`
+	PreviousColumnID     *string             `json:"previous_column_id,omitempty"`
+	Position             string              `json:"position"`
 	Title                string              `json:"title"`
 	Description          string              `json:"description,omitempty"`
 	DescriptionTruncated bool                `json:"description_truncated,omitempty"`
 	Priority             string              `json:"priority"`
-	DueDate            *string             `json:"due_date,omitempty"`
-	DueTime            *string             `json:"due_time,omitempty"`
-	ScheduledDueDate   *string             `json:"scheduled_due_date,omitempty"`
-	ScheduledDueTime   *string             `json:"scheduled_due_time,omitempty"`
-	StartDate          *string             `json:"start_date,omitempty"`
-	ReturnDate         *string             `json:"return_date,omitempty"`
-	HasRecurrence      bool                `json:"has_recurrence"`
-	Recurrence         *TaskRecurrenceItem `json:"recurrence,omitempty"`
-	Follow             *TaskFollowItem     `json:"follow,omitempty"`
-	FollowEventDeleted bool                `json:"follow_event_deleted,omitempty"`
-	CompletionCount    int64               `json:"completion_count,omitempty"`
-	LastCompletedAt    *time.Time          `json:"last_completed_at,omitempty"`
-	CompletedAt        *time.Time          `json:"completed_at,omitempty"`
-	ArchivedAt         *time.Time          `json:"archived_at,omitempty"`
-	DeletedAt          *time.Time          `json:"deleted_at,omitempty"`
-	Tags               []string            `json:"tags"`
-	Links              []TaskLinkItem      `json:"links"`
-	WaitingOn          []TaskWaitingOnItem `json:"waiting_on"`
-	IsBlocked          bool                `json:"is_blocked"`
-	Subtasks           []SubtaskItem       `json:"subtasks"`
-	Version            int64               `json:"version"`
-	ETag               string              `json:"etag"`
-	CreatedAt          time.Time           `json:"created_at"`
-	UpdatedAt          time.Time           `json:"updated_at"`
+	DueDate              *string             `json:"due_date,omitempty"`
+	DueTime              *string             `json:"due_time,omitempty"`
+	ScheduledDueDate     *string             `json:"scheduled_due_date,omitempty"`
+	ScheduledDueTime     *string             `json:"scheduled_due_time,omitempty"`
+	StartDate            *string             `json:"start_date,omitempty"`
+	ReturnDate           *string             `json:"return_date,omitempty"`
+	HasRecurrence        bool                `json:"has_recurrence"`
+	Recurrence           *TaskRecurrenceItem `json:"recurrence,omitempty"`
+	Follow               *TaskFollowItem     `json:"follow,omitempty"`
+	FollowEventDeleted   bool                `json:"follow_event_deleted,omitempty"`
+	CompletionCount      int64               `json:"completion_count,omitempty"`
+	LastCompletedAt      *time.Time          `json:"last_completed_at,omitempty"`
+	CompletedAt          *time.Time          `json:"completed_at,omitempty"`
+	ArchivedAt           *time.Time          `json:"archived_at,omitempty"`
+	DeletedAt            *time.Time          `json:"deleted_at,omitempty"`
+	Tags                 []string            `json:"tags"`
+	Links                []TaskLinkItem      `json:"links"`
+	WaitingOn            []TaskWaitingOnItem `json:"waiting_on"`
+	IsBlocked            bool                `json:"is_blocked"`
+	Subtasks             []SubtaskItem       `json:"subtasks"`
+	Version              int64               `json:"version"`
+	ETag                 string              `json:"etag"`
+	CreatedAt            time.Time           `json:"created_at"`
+	UpdatedAt            time.Time           `json:"updated_at"`
 }
 
 // ListTasksOutput is the structured response for list_tasks.
@@ -1104,76 +1104,76 @@ func shapeTaskItem(res tasks.TaskResource, perms auth.MCPPermissions, maxDescByt
 	for _, sub := range res.Subtasks {
 		shapedSub, _ := shapeTaskItem(sub, perms, maxSearchExcerptBytes)
 		subtasks = append(subtasks, SubtaskItem{
-			ID:                 shapedSub.ID,
-			TaskNumber:         shapedSub.TaskNumber,
-			Ref:                shapedSub.Ref,
-			ParentID:           shapedSub.ParentID,
-			ParentTitle:        shapedSub.ParentTitle,
-			ColumnID:           shapedSub.ColumnID,
-			PreviousColumnID:   shapedSub.PreviousColumnID,
-			Position:           shapedSub.Position,
+			ID:                   shapedSub.ID,
+			TaskNumber:           shapedSub.TaskNumber,
+			Ref:                  shapedSub.Ref,
+			ParentID:             shapedSub.ParentID,
+			ParentTitle:          shapedSub.ParentTitle,
+			ColumnID:             shapedSub.ColumnID,
+			PreviousColumnID:     shapedSub.PreviousColumnID,
+			Position:             shapedSub.Position,
 			Title:                shapedSub.Title,
 			Description:          shapedSub.Description,
 			DescriptionTruncated: shapedSub.DescriptionTruncated,
 			Priority:             shapedSub.Priority,
-			DueDate:            shapedSub.DueDate,
-			DueTime:            shapedSub.DueTime,
-			ScheduledDueDate:   shapedSub.ScheduledDueDate,
-			ScheduledDueTime:   shapedSub.ScheduledDueTime,
-			StartDate:          shapedSub.StartDate,
-			Follow:             shapedSub.Follow,
-			FollowEventDeleted: shapedSub.FollowEventDeleted,
-			CompletedAt:        shapedSub.CompletedAt,
-			ArchivedAt:         shapedSub.ArchivedAt,
-			DeletedAt:          shapedSub.DeletedAt,
-			Tags:               shapedSub.Tags,
-			Links:              shapedSub.Links,
-			WaitingOn:          shapedSub.WaitingOn,
-			IsBlocked:          shapedSub.IsBlocked,
-			Version:            shapedSub.Version,
-			ETag:               shapedSub.ETag,
-			CreatedAt:          shapedSub.CreatedAt,
-			UpdatedAt:          shapedSub.UpdatedAt,
+			DueDate:              shapedSub.DueDate,
+			DueTime:              shapedSub.DueTime,
+			ScheduledDueDate:     shapedSub.ScheduledDueDate,
+			ScheduledDueTime:     shapedSub.ScheduledDueTime,
+			StartDate:            shapedSub.StartDate,
+			Follow:               shapedSub.Follow,
+			FollowEventDeleted:   shapedSub.FollowEventDeleted,
+			CompletedAt:          shapedSub.CompletedAt,
+			ArchivedAt:           shapedSub.ArchivedAt,
+			DeletedAt:            shapedSub.DeletedAt,
+			Tags:                 shapedSub.Tags,
+			Links:                shapedSub.Links,
+			WaitingOn:            shapedSub.WaitingOn,
+			IsBlocked:            shapedSub.IsBlocked,
+			Version:              shapedSub.Version,
+			ETag:                 shapedSub.ETag,
+			CreatedAt:            shapedSub.CreatedAt,
+			UpdatedAt:            shapedSub.UpdatedAt,
 		})
 	}
 
 	return TaskItem{
-		ID:                 res.ID,
-		TaskNumber:         res.TaskNumber,
-		Ref:                res.Ref,
-		ParentID:           res.ParentID,
-		ParentTitle:        res.ParentTitle,
-		ColumnID:           res.ColumnID,
-		PreviousColumnID:   res.PreviousColumnID,
-		Position:           res.Position,
+		ID:                   res.ID,
+		TaskNumber:           res.TaskNumber,
+		Ref:                  res.Ref,
+		ParentID:             res.ParentID,
+		ParentTitle:          res.ParentTitle,
+		ColumnID:             res.ColumnID,
+		PreviousColumnID:     res.PreviousColumnID,
+		Position:             res.Position,
 		Title:                res.Title,
 		Description:          desc,
 		DescriptionTruncated: meta.Truncated,
 		Priority:             res.Priority,
-		DueDate:            res.DueDate,
-		DueTime:            res.DueTime,
-		ScheduledDueDate:   res.ScheduledDueDate,
-		ScheduledDueTime:   res.ScheduledDueTime,
-		StartDate:          res.StartDate,
-		ReturnDate:         res.ReturnDate,
-		HasRecurrence:      res.HasRecurrence,
-		Recurrence:         rec,
-		Follow:             follow,
-		FollowEventDeleted: followDeleted,
-		CompletionCount:    res.CompletionCount,
-		LastCompletedAt:    res.LastCompletedAt,
-		CompletedAt:        res.CompletedAt,
-		ArchivedAt:         res.ArchivedAt,
-		DeletedAt:          res.DeletedAt,
-		Tags:               tags,
-		Links:              links,
-		WaitingOn:          waitingOn,
-		IsBlocked:          res.IsBlocked,
-		Subtasks:           subtasks,
-		Version:            res.Version,
-		ETag:               res.ETag,
-		CreatedAt:          res.CreatedAt,
-		UpdatedAt:          res.UpdatedAt,
+		DueDate:              res.DueDate,
+		DueTime:              res.DueTime,
+		ScheduledDueDate:     res.ScheduledDueDate,
+		ScheduledDueTime:     res.ScheduledDueTime,
+		StartDate:            res.StartDate,
+		ReturnDate:           res.ReturnDate,
+		HasRecurrence:        res.HasRecurrence,
+		Recurrence:           rec,
+		Follow:               follow,
+		FollowEventDeleted:   followDeleted,
+		CompletionCount:      res.CompletionCount,
+		LastCompletedAt:      res.LastCompletedAt,
+		CompletedAt:          res.CompletedAt,
+		ArchivedAt:           res.ArchivedAt,
+		DeletedAt:            res.DeletedAt,
+		Tags:                 tags,
+		Links:                links,
+		WaitingOn:            waitingOn,
+		IsBlocked:            res.IsBlocked,
+		Subtasks:             subtasks,
+		Version:              res.Version,
+		ETag:                 res.ETag,
+		CreatedAt:            res.CreatedAt,
+		UpdatedAt:            res.UpdatedAt,
 	}, meta
 }
 

@@ -408,7 +408,7 @@ func TestSharedLiveResolverAcrossAllEventTypes(t *testing.T) {
 		if _, err := q.InsertTask(ctx, sqlcgen.InsertTaskParams{
 			ID: taskID, WorkspaceID: wsID, ColumnID: colID, TaskNumber: 1,
 			Title: "Review PR", Priority: "none",
-			DueDate: sql.NullString{String: "2027-05-10", Valid: true},
+			DueDate:            sql.NullString{String: "2027-05-10", Valid: true},
 			RecurrenceInterval: 1, RecurrenceWeekdays: "[]",
 			ReminderKind: "at_time", FollowKind: "", Position: "a0",
 			CreatedAt: nowStr, UpdatedAt: nowStr,
@@ -588,7 +588,7 @@ func TestComputeWorkspaceBadgeCountModesAndTimezone(t *testing.T) {
 			if _, err := q.InsertTask(ctx, sqlcgen.InsertTaskParams{
 				ID: id.MustNew(id.PrefixTask), WorkspaceID: wsID, ColumnID: colID, TaskNumber: int64(i + 1),
 				Title: "Task " + due, Priority: "none",
-				DueDate: sql.NullString{String: due, Valid: true},
+				DueDate:            sql.NullString{String: due, Valid: true},
 				RecurrenceInterval: 1, RecurrenceWeekdays: "[]",
 				ReminderKind: "none", FollowKind: "", Position: "a0",
 				CreatedAt: nowStr, UpdatedAt: nowStr,

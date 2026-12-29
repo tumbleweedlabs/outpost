@@ -298,7 +298,7 @@ func (s *Service) trashLocalCalendarTx(ctx context.Context, q *sqlcgen.Queries, 
 		if err := s.RecordChangeTx(ctx, q, workspaceID, "event", ev.ID, cal.ID, "", wsync.OpDelete); err != nil {
 			return err
 		}
-	// Pass OriginProviderMirror so following Tasks preserve follow_event_uid
+		// Pass OriginProviderMirror so following Tasks preserve follow_event_uid
 		// and relink automatically if the Calendar bundle is restored from Trash.
 		if hook := s.getEventFollowHook(); hook != nil {
 			if err := hook.OnCalendarEventDeleteTx(ctx, q, OriginProviderMirror(), ev, EventFollowActionKeep); err != nil {

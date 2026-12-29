@@ -13,10 +13,10 @@ import (
 
 const (
 	// Resource caps for raw-HTML schema.org extraction (ADR-0005 / #930 / #938).
-	maxPurchaseSchemaHTMLBytes     = 512 << 10 // 512 KiB HTML scan cap
-	maxPurchaseSchemaJSONLDBlocks  = 8         // at most 8 JSON-LD script blocks
-	maxPurchaseSchemaJSONLDBytes   = 64 << 10  // 64 KiB per JSON-LD script block
-	maxPurchaseSchemaDepth         = 32        // recursion / nesting depth cap
+	maxPurchaseSchemaHTMLBytes    = 512 << 10 // 512 KiB HTML scan cap
+	maxPurchaseSchemaJSONLDBlocks = 8         // at most 8 JSON-LD script blocks
+	maxPurchaseSchemaJSONLDBytes  = 64 << 10  // 64 KiB per JSON-LD script block
+	maxPurchaseSchemaDepth        = 32        // recursion / nesting depth cap
 )
 
 // PurchaseSchemaSignals summarizes purchase, shipping, and promotional
@@ -65,15 +65,15 @@ func ExtractPurchaseSchemaSignals(rawHTML string) PurchaseSchemaSignals {
 	tok := html.NewTokenizer(strings.NewReader(rawHTML))
 
 	type microdataFrame struct {
-		elemDepth           int
-		types               []string
-		isPartOfOrder       bool
-		insideParcel        bool
-		hasPriceField       bool
-		hasNonZeroPrice     bool
-		hasExplicitZero     bool
-		hasPriceCurrency    bool
-		hasOrderOrPayField  bool
+		elemDepth          int
+		types              []string
+		isPartOfOrder      bool
+		insideParcel       bool
+		hasPriceField      bool
+		hasNonZeroPrice    bool
+		hasExplicitZero    bool
+		hasPriceCurrency   bool
+		hasOrderOrPayField bool
 	}
 
 	type propCapture struct {
