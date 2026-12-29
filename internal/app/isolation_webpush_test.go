@@ -341,10 +341,7 @@ func listPushSubscriptionsHTTP(t *testing.T, ti *testutilInstance, cookie *http.
 	t.Helper()
 	resp, body := doJSONReq(t, ti, http.MethodGet, pushSubscriptionsPath, nil, cookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	var payload struct {
-		Items []webpush.Subscription `json:"items"`
-	}
-	payload = decodeIsolation[struct {
+	payload := decodeIsolation[struct {
 		Items []webpush.Subscription `json:"items"`
 	}](t, body)
 	return payload.Items

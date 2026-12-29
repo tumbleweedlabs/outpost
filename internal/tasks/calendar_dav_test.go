@@ -3,6 +3,7 @@ package tasks_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -33,12 +34,6 @@ type taskDAVHarness struct {
 	doneID    string
 	tzMu      sync.RWMutex
 	tz        string
-}
-
-func (h *taskDAVHarness) setTimezone(tz string) {
-	h.tzMu.Lock()
-	defer h.tzMu.Unlock()
-	h.tz = tz
 }
 
 func (h *taskDAVHarness) getTimezone() string {
@@ -304,7 +299,7 @@ func TestTasksWritePathsAndDailyRollover(t *testing.T) {
 		ch, err := h.store.Queries().GetVirtualDAVChange(ctx, sqlcgen.GetVirtualDAVChangeParams{
 			WorkspaceID: ws, Kind: virtualdav.KindTasks, Name: tasks.TaskDAVName(taskID),
 		})
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return sqlcgen.VirtualDavChange{}, false
 		}
 		if err != nil {

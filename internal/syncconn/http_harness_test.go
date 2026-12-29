@@ -471,17 +471,6 @@ type davFixtureResponse struct {
 	} `xml:"DAV: propstat"`
 }
 
-func (r davFixtureResponse) props(t testing.TB) davFixtureProperties {
-	t.Helper()
-	for _, stat := range r.PropStats {
-		if stat.Status == "HTTP/1.1 200 OK" {
-			return stat.Prop
-		}
-	}
-	t.Fatalf("no successful props on %+v", r)
-	return davFixtureProperties{}
-}
-
 type davFixtureMultistatus struct {
 	XMLName   xml.Name             `xml:"DAV: multistatus"`
 	Responses []davFixtureResponse `xml:"DAV: response"`

@@ -291,7 +291,7 @@ func TestMailLocalCopyPrefetchAndOnDemandHTTP(t *testing.T) {
 	}
 	etag := resp.Header.Get("ETag")
 
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, partPath+"?disposition=inline", nil, f.aliceCookie, nil)
+	resp, _ = doJSONReq(t, f.ti, http.MethodGet, partPath+"?disposition=inline", nil, f.aliceCookie, nil)
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Disposition") != "inline" || resp.Header.Get("Content-Type") != "image/png" {
 		t.Fatalf("inline part: %d %v", resp.StatusCode, resp.Header)
 	}
@@ -316,7 +316,7 @@ func TestMailLocalCopyPrefetchAndOnDemandHTTP(t *testing.T) {
 	}
 
 	// A Share Link unlock cookie is not a session.
-	shareCookie := &http.Cookie{Name: "outpost_share_unlock", Value: "not-a-session"}
+	shareCookie := requestCookie("outpost_share_unlock", "not-a-session")
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, partPath, nil, shareCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusUnauthorized, "unauthenticated")
 }

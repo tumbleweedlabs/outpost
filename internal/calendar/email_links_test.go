@@ -217,5 +217,3 @@ func TestCalendarLinkedEmailPrivacyBoundary(t *testing.T) {
 		t.Fatalf("link-only edit unexpectedly queued %d organizer emails", orgCount)
 	}
 }
-
-func ptr(s string) *string { return &s }

@@ -138,7 +138,7 @@ func TestDriveRawDisplayUsesEmbeddedJPEGPixels(t *testing.T) {
 			if meta.Handler != "fallback" || meta.MediaType != "image/x-camera-raw" || !meta.DisplayPreviewSupported {
 				t.Fatalf("wrong RAW metadata: %s", raw)
 			}
-			res, raw = getDisplayPreview(t, f, itemDisplayPreviewPath(item.ID)+"?version="+url.QueryEscape(meta.ETag))
+			_, raw = getDisplayPreview(t, f, itemDisplayPreviewPath(item.ID)+"?version="+url.QueryEscape(meta.ETag))
 			cfg, err := webp.DecodeConfig(bytes.NewReader(raw))
 			if err != nil || cfg.Width != 102 || cfg.Height != 408 || bytes.Contains(raw, []byte("private camera data")) {
 				t.Fatalf("preview should contain the re-encoded, rotated JPEG: %+v, %v", cfg, err)

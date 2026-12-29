@@ -1151,9 +1151,7 @@ func normalizeHostname(s string) (string, bool) {
 	if s == "" {
 		return "", false
 	}
-	if strings.HasSuffix(s, ".") {
-		s = s[:len(s)-1]
-	}
+	s = strings.TrimSuffix(s, ".")
 	if s == "" || len(s) > 253 {
 		return "", false
 	}

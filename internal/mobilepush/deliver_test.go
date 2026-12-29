@@ -93,20 +93,6 @@ func (c *deliverUpstreamSender) snapshotNonChallenge() []pushrelay.UpstreamMessa
 	return out
 }
 
-func (c *deliverUpstreamSender) waitOp(t *testing.T, wantOp string) pushrelay.UpstreamMessage {
-	t.Helper()
-	for {
-		select {
-		case msg := <-c.sentCh:
-			if msg.Op == wantOp {
-				return msg
-			}
-		case <-t.Context().Done():
-			t.Fatalf("timed out waiting for upstream op %q", wantOp)
-		}
-	}
-}
-
 type deliverHarness struct {
 	svc        *mobilepush.Service
 	store      *db.Store

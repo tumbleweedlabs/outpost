@@ -211,7 +211,7 @@ func (s *conformanceStubS3) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.version++
-		sum := md5.Sum(append(append([]byte(nil), raw...), byte(s.version)))
+		sum := md5.Sum(append(append([]byte(nil), raw...), byte(s.version))) //nolint:gosec // S3 stub computes MD5 ETag per S3 protocol
 		etag := hex.EncodeToString(sum[:])
 		s.objects[key] = conformanceS3Object{
 			data:     append([]byte(nil), raw...),

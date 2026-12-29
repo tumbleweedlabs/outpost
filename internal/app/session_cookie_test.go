@@ -181,7 +181,7 @@ func TestHTTPSSessionCookieIssuanceFallbackReissueAndLogout(t *testing.T) {
 	}
 	ti.Clock.Advance(4 * 24 * time.Hour) // Now at day 8 of 10 -> remaining expiry capped at ~2 days (<= absolute max).
 
-	legacyCookie := &http.Cookie{Name: auth.SessionCookieName, Value: loginCookie.Value}
+	legacyCookie := requestCookie(auth.SessionCookieName, loginCookie.Value)
 	reissueResp, reissueBody := doJSONReq(t, ti, http.MethodGet, "/api/v1/me", nil, legacyCookie, nil)
 	assertAccountStatus(t, reissueResp, reissueBody, http.StatusOK, "")
 
@@ -271,7 +271,7 @@ func TestHTTPSSessionCookieIssuanceFallbackReissueAndLogout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	badHostReq.AddCookie(&http.Cookie{Name: auth.HostSessionCookieName, Value: "revoked-or-invalid-token"})
+	badHostReq.AddCookie(requestCookie(auth.HostSessionCookieName, "revoked-or-invalid-token"))
 	badHostReq.AddCookie(legacyCookie)
 	badHostResp, err := ti.Client.Do(badHostReq)
 	if err != nil {
@@ -289,7 +289,7 @@ func TestHTTPSSessionCookieIssuanceFallbackReissueAndLogout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dupLegacyReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: aliceCookie.Value})
+	dupLegacyReq.AddCookie(requestCookie(auth.SessionCookieName, aliceCookie.Value))
 	dupLegacyReq.AddCookie(legacyCookie)
 	dupLegacyResp, err := ti.Client.Do(dupLegacyReq)
 	if err != nil {
@@ -317,6 +317,10 @@ func TestHTTPSSessionCookieIssuanceFallbackReissueAndLogout(t *testing.T) {
 			t.Fatalf("logout with legacy cookie must not reissue a non-empty cookie: %+v", c)
 		}
 	}
+}
+
+func requestCookie(name, value string) *http.Cookie {
+	return &http.Cookie{Name: name, Value: value} //nolint:gosec // client request Cookie header only carries Name and Value
 }
 
 func TestPlainHTTPSessionCookieFallback(t *testing.T) {
@@ -352,7 +356,7 @@ func TestPlainHTTPSessionCookieFallback(t *testing.T) {
 			}
 
 			// Plain HTTP does not accept __Host-outpost_session.
-			hostAttempt := &http.Cookie{Name: auth.HostSessionCookieName, Value: sessionCookie.Value}
+			hostAttempt := requestCookie(auth.HostSessionCookieName, sessionCookie.Value)
 			rejectResp, _ := doJSONReq(t, ti, http.MethodGet, "/api/v1/me", nil, hostAttempt, nil)
 			if rejectResp.StatusCode != http.StatusUnauthorized {
 				t.Fatalf("plain HTTP accepted %s cookie with status %d, want 401", auth.HostSessionCookieName, rejectResp.StatusCode)
@@ -625,7 +629,7 @@ func TestSharedDeviceVsPersonalSessionCookies(t *testing.T) {
 
 		// 3. Legacy outpost_session fallback reissue for a Shared Device session
 		// also emits a session-only __Host-outpost_session without Expires/Max-Age.
-		legacyShared := &http.Cookie{Name: auth.SessionCookieName, Value: sharedCookie.Value}
+		legacyShared := requestCookie(auth.SessionCookieName, sharedCookie.Value)
 		reissueResp, reissueBody := doJSONReq(t, ti, http.MethodGet, "/api/v1/me", nil, legacyShared, nil)
 		assertAccountStatus(t, reissueResp, reissueBody, http.StatusOK, "")
 		reissued := assertSessionOnlyCookie(t, reissueResp, auth.HostSessionCookieName, true)

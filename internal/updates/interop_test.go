@@ -853,6 +853,6 @@ func sha256Hex(b []byte) string {
 }
 
 func md5Hex(b []byte) string {
-	sum := md5.Sum(b)
+	sum := md5.Sum(b) //nolint:gosec // Expo Updates protocol uses MD5 asset hashes
 	return hex.EncodeToString(sum[:])
 }

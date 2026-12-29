@@ -22,10 +22,7 @@ func init() {
 		// Jobs endpoint exposes zero Workspace content markers.
 		listResp, listBody := doJSONReq(t, f.ti, http.MethodGet, mailAccountsPath, nil, f.aliceCookie, nil)
 		assertAccountStatus(t, listResp, listBody, http.StatusOK, "")
-		var accounts struct {
-			Items []mail.MailAccountResource `json:"items"`
-		}
-		accounts = decodeIsolation[struct {
+		accounts := decodeIsolation[struct {
 			Items []mail.MailAccountResource `json:"items"`
 		}](t, listBody)
 		if len(accounts.Items) == 0 {

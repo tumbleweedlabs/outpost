@@ -122,12 +122,6 @@ func (p *davProvider) onRead(fn func(method, path string)) {
 	p.beforeRead = fn
 }
 
-func (p *davProvider) setNoWriteETag() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.noWriteETag = true
-}
-
 func (p *davProvider) redirectWrites(location string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

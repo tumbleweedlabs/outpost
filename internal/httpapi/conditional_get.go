@@ -247,10 +247,7 @@ func ifNoneMatchMatchesWeakETag(headerValues []string, currentWeakETag string) b
 // entity-tag per RFC 9110 §8.8.3 (case-sensitive W/ prefix) and returns its
 // quoted opaque-tag portion for weak comparison.
 func extractWeakCompareOpaqueTag(tag string) (string, bool) {
-	tag = strings.TrimSpace(tag)
-	if strings.HasPrefix(tag, "W/") {
-		tag = tag[2:]
-	}
+	tag = strings.TrimPrefix(strings.TrimSpace(tag), "W/")
 	if len(tag) < 2 || tag[0] != '"' || tag[len(tag)-1] != '"' {
 		return "", false
 	}

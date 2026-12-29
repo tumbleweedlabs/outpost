@@ -52,12 +52,17 @@ type listeningEvent struct {
 }
 
 func main() {
+	os.Exit(mainExit())
+}
+
+func mainExit() int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "outpost-push-relay: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func envOrDefault(key, def string) string {

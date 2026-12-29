@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
@@ -29,6 +30,14 @@ func DefaultCodeForStatus(status int) string {
 // WriteProblem writes an RFC 9457 application/problem+json response on raw chi handlers.
 func WriteProblem(w http.ResponseWriter, r *http.Request, p *Problem) {
 	httpx.WriteProblem(w, r, p)
+}
+
+func problemFromError(err error) *Problem {
+	var p *Problem
+	if errors.As(err, &p) {
+		return p
+	}
+	return NewProblem(http.StatusInternalServerError, "internal_error", "an internal error occurred")
 }
 
 func configureHumaErrors() {

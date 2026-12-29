@@ -176,23 +176,6 @@ func deliverSubject(t *testing.T, acct *fakemail.Account, mailbox, subject strin
 	return uid
 }
 
-// countsFor finds a mail.counts_updated event for accountID that reports
-// folderID with the given counts.
-func countsFor(accountID, folderID string, unread, total int64) func([]byte) bool {
-	return func(data []byte) bool {
-		var ev sse.MailCountsUpdatedEvent
-		if json.Unmarshal(data, &ev) != nil || ev.AccountID != accountID {
-			return false
-		}
-		for _, c := range ev.Folders {
-			if c.FolderID == folderID && c.UnreadCount == unread && c.TotalCount == total {
-				return true
-			}
-		}
-		return false
-	}
-}
-
 func syncStatus(accountID, state string) func([]byte) bool {
 	return func(data []byte) bool {
 		var ev sse.SyncStatusEvent

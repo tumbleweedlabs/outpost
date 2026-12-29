@@ -526,6 +526,7 @@ func driveBM25Expr(ftsTagsEnabled bool) string {
 }
 
 func queryDriveSearchRankIDsTx(ctx context.Context, tx *sql.Tx, fromWhere string, baseArgs []any, ftsTagsEnabled bool) ([]string, error) {
+	//nolint:gosec // driveBM25Expr and fromWhere are built from static SQL clauses with bound parameters.
 	query := `SELECT di.id AS item_id,
 	` + driveBM25Expr(ftsTagsEnabled) + ` AS rank_score,
 	lower(CASE WHEN instr(di.rel_path, '/') > 0 THEN substr(di.rel_path, length(rtrim(di.rel_path, replace(di.rel_path, '/', ''))) + 1) ELSE di.rel_path END) AS sort_name
@@ -563,6 +564,7 @@ func loadDriveFTSPageHitsByIDTx(ctx context.Context, tx *sql.Tx, fromWhere strin
 	if err != nil {
 		return nil, fmt.Errorf("drive search: marshal FTS page ids: %w", err)
 	}
+	//nolint:gosec // fromWhere is assembled from static SQL clauses with bound parameter placeholders.
 	query := `SELECT di.id AS item_id, di.parent_id, di.rel_path, di.kind, di.size_bytes,
 	di.modified_ns, (ds.item_id IS NOT NULL) AS starred,
 	highlight(drive_fts, 2, ?, ?) AS hl_name,

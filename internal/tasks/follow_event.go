@@ -486,21 +486,7 @@ func (s *Service) loadFollowedEventTx(ctx context.Context, q *sqlcgen.Queries, w
 			return sqlcgen.GetFollowCalendarEventByIDRow{}, false, err
 		}
 		if len(candidates) > 0 {
-			c := candidates[0]
-			return sqlcgen.GetFollowCalendarEventByIDRow{
-				ID:               c.ID,
-				WorkspaceID:      c.WorkspaceID,
-				CalendarID:       c.CalendarID,
-				Uid:              c.Uid,
-				Ical:             c.Ical,
-				Summary:          c.Summary,
-				StartsAt:         c.StartsAt,
-				EndsAt:           c.EndsAt,
-				Recurring:        c.Recurring,
-				Version:          c.Version,
-				CalendarReadOnly: c.CalendarReadOnly,
-				IsSubscription:   c.IsSubscription,
-			}, true, nil
+			return sqlcgen.GetFollowCalendarEventByIDRow(candidates[0]), true, nil
 		}
 	}
 	return sqlcgen.GetFollowCalendarEventByIDRow{}, false, nil
@@ -523,7 +509,6 @@ func (s *Service) applyEventFollowCompletionTx(
 	schedDueDate = row.ScheduledDueDate
 	schedDueTime = row.ScheduledDueTime
 	startDate = row.StartDate
-	returnDate = sql.NullString{}
 
 	if row.FollowKind != FollowKindEvent {
 		return dueDate, dueTime, schedDueDate, schedDueTime, startDate, row.ReturnDate, nil

@@ -657,6 +657,37 @@ func TestVerifyRejectsArchiveEdgeCases(t *testing.T) {
 			wantErr: backup.ErrInvalidArchive,
 		},
 		{
+			name: "excessive trailing padding inside gzip stream",
+			build: func() string {
+				gzr, err := gzip.NewReader(bytes.NewReader(goodBytes))
+				if err != nil {
+					t.Fatal(err)
+				}
+				tarBytes, err := io.ReadAll(io.LimitReader(gzr, 64<<20))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = gzr.Close()
+				var buf bytes.Buffer
+				gzw := gzip.NewWriter(&buf)
+				if _, err := gzw.Write(tarBytes); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := gzw.Write(make([]byte, 128<<10)); err != nil {
+					t.Fatal(err)
+				}
+				if err := gzw.Close(); err != nil {
+					t.Fatal(err)
+				}
+				p := filepath.Join(t.TempDir(), "padded.tar.gz")
+				if err := os.WriteFile(p, buf.Bytes(), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return p
+			},
+			wantErr: backup.ErrInvalidArchive,
+		},
+		{
 			name: "checksum mismatch inside valid gzip and tar",
 			build: func() string {
 				return writeTarGz("bad-sha.tar.gz",

@@ -397,7 +397,7 @@ JOIN mail_accounts a ON a.id = f.mail_account_id AND a.workspace_id = f.workspac
 WHERE f.workspace_id = ? AND f.selectable = 1 AND a.protocol = ?`
 	args := []any{workspaceID, protocolIMAP}
 	for _, p := range scope.conditions(fts.WorkspaceToken(workspaceID)) {
-		sqlText += " AND " + p.sql
+		sqlText += " AND " + p.sql //nolint:gosec // p.sql comes from static query predicate builders; values are bound via p.args
 		args = append(args, p.args...)
 	}
 	wanted := map[string]map[string]bool{}

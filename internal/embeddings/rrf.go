@@ -82,12 +82,7 @@ func FilterAndDedupeVectorHits(hits []VectorChunkHit, similarityFloor float64) [
 		}
 		prev, exists := bestByItem[h.ItemID]
 		if !exists || h.Similarity > prev.Similarity || (h.Similarity == prev.Similarity && h.ChunkIndex < prev.ChunkIndex) {
-			bestByItem[h.ItemID] = VectorItemHit{
-				ItemID:      h.ItemID,
-				ChunkIndex:  h.ChunkIndex,
-				Similarity:  h.Similarity,
-				ExcerptText: h.ExcerptText,
-			}
+			bestByItem[h.ItemID] = VectorItemHit(h)
 		}
 	}
 	if len(bestByItem) == 0 {

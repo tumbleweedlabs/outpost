@@ -708,7 +708,7 @@ func (s *Supervisor) run(ctx context.Context, binaryPath, prlimitPath, nicePath 
 			return
 		}
 		attempt++
-		wasStable, runErr, stderrTail := s.runAttempt(ctx, attempt, binaryPath, prlimitPath, nicePath)
+		wasStable, stderrTail, runErr := s.runAttempt(ctx, attempt, binaryPath, prlimitPath, nicePath)
 		if ctx.Err() != nil {
 			return
 		}
@@ -765,19 +765,19 @@ func (s *Supervisor) run(ctx context.Context, binaryPath, prlimitPath, nicePath 
 	}
 }
 
-func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, prlimitPath, nicePath string) (wasStable bool, retErr error, stderrTail string) {
+func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, prlimitPath, nicePath string) (wasStable bool, stderrTail string, retErr error) {
 	allocPort := s.allocatePort
 	if allocPort == nil {
 		allocPort = allocateLoopbackPort
 	}
 	port, err := allocPort()
 	if err != nil {
-		return false, fmt.Errorf("allocate loopback port: %w", err), ""
+		return false, "", fmt.Errorf("allocate loopback port: %w", err)
 	}
 
 	runDir, apiKeyPath, apiKey, err := createRuntimeDirAndKey(s.cfg.TempDir)
 	if err != nil {
-		return false, fmt.Errorf("prepare helper runtime dir: %w", err), ""
+		return false, "", fmt.Errorf("prepare helper runtime dir: %w", err)
 	}
 	defer func() {
 		_ = os.RemoveAll(runDir)
@@ -807,7 +807,7 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 		Getenv:           s.cfg.Getenv,
 	})
 	if err != nil {
-		return false, err, ""
+		return false, "", err
 	}
 
 	cmd := exec.Command(spec.Path, spec.Args...)
@@ -834,7 +834,7 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 		exitCh <- cmd.Wait()
 	}()
 	if err := <-startCh; err != nil {
-		return false, fmt.Errorf("start llama-server: %w", err), ""
+		return false, "", fmt.Errorf("start llama-server: %w", err)
 	}
 
 	pid := cmd.Process.Pid
@@ -930,7 +930,7 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 	if !ready || ctx.Err() != nil {
 		terminate()
 		if ctx.Err() != nil {
-			return false, ctx.Err(), ""
+			return false, "", ctx.Err()
 		}
 		if startErr == nil {
 			startErr = normalizeUnexpectedExit(exitErr)
@@ -945,7 +945,7 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 			Err:        startErr,
 			StderrTail: tail,
 		})
-		return false, startErr, tail
+		return false, tail, startErr
 	}
 
 	readyAt := s.clock.Now()
@@ -982,7 +982,7 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 		case <-ctx.Done():
 			s.clearEndpoint()
 			terminate()
-			return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, ctx.Err(), ""
+			return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, "", ctx.Err()
 
 		case err := <-exitCh:
 			exited = true
@@ -998,7 +998,7 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 				Err:        exitErr,
 				StderrTail: tail,
 			})
-			return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, exitErr, tail
+			return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, tail, exitErr
 
 		case <-healthTicker.C():
 			probeErr := s.probeHealth(ctx, port)
@@ -1019,7 +1019,7 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 			if ctx.Err() != nil {
 				s.clearEndpoint()
 				terminate()
-				return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, ctx.Err(), ""
+				return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, "", ctx.Err()
 			}
 			select {
 			case err := <-exitCh:
@@ -1036,7 +1036,7 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 					Err:        exitErr,
 					StderrTail: tail,
 				})
-				return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, exitErr, tail
+				return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, tail, exitErr
 			default:
 			}
 
@@ -1067,7 +1067,7 @@ func (s *Supervisor) runAttempt(ctx context.Context, attempt int, binaryPath, pr
 					Err:        probeErr,
 					StderrTail: tail,
 				})
-				return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, probeErr, tail
+				return s.clock.Now().Sub(readyAt) >= s.cfg.StableResetDuration, tail, probeErr
 			}
 		}
 	}

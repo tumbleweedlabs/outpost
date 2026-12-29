@@ -166,7 +166,7 @@ func TestMailReconnectPauseAndResumeHTTP(t *testing.T) {
 	if bytes.Contains(body, []byte(rotated)) {
 		t.Fatal("Reconnect response leaked the password")
 	}
-	frames = f.stream.collectUntilSyncReady(t, f.account.ID)
+	f.stream.collectUntilSyncReady(t, f.account.ID)
 	if _, err := f.box.WaitConnections(t.Context(), func(s fakemail.ConnStats) bool { return s.Idling == 1 }); err != nil {
 		t.Fatalf("wait for IDLE after Reconnect: %v", err)
 	}

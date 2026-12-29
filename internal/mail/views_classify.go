@@ -360,32 +360,3 @@ func bodyStructureHasCalendarPart(bs imap.BodyStructure) bool {
 	}
 	return false
 }
-
-func sortMailViewIDs(ids []string) []string {
-	if len(ids) <= 1 {
-		return ids
-	}
-	rank := func(viewID string) int {
-		switch viewID {
-		case MailViewVIP:
-			return 0
-		case MailViewInvites:
-			return 1
-		case MailViewNotifications:
-			return 2
-		case MailViewNewsletters:
-			return 3
-		case MailViewPurchases:
-			return 4
-		default:
-			return 5
-		}
-	}
-	slices.SortFunc(ids, func(a, b string) int {
-		if ra, rb := rank(a), rank(b); ra != rb {
-			return ra - rb
-		}
-		return strings.Compare(a, b)
-	})
-	return slices.Compact(ids)
-}

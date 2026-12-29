@@ -72,9 +72,9 @@ func mapWorkspaceStorageProblem(ctx context.Context, deps Dependencies, err erro
 	var permissionError drive.S3PermissionError
 	switch {
 	case errors.Is(err, drive.ErrNotFound):
-		return mapSettingsError(ctx, deps.Logger, settings.ErrNotFound).(*Problem)
+		return problemFromError(mapSettingsError(ctx, deps.Logger, settings.ErrNotFound))
 	case errors.Is(err, drive.ErrUnavailable), errors.Is(err, drive.ErrStorageBusy):
-		return mapDriveError(ctx, deps, err).(*Problem)
+		return problemFromError(mapDriveError(ctx, deps, err))
 	case errors.Is(err, drive.ErrStoragePath), errors.Is(err, drive.ErrStorageS3Config):
 		problem = NewProblem(http.StatusUnprocessableEntity, "validation_failed", err.Error())
 	case errors.Is(err, drive.ErrStorageOverlap):
@@ -86,7 +86,8 @@ func mapWorkspaceStorageProblem(ctx context.Context, deps Dependencies, err erro
 	case errors.Is(err, drive.ErrStorageS3Connect):
 		problem = NewProblem(http.StatusBadGateway, "storage_connection_failed", "Could not connect to S3-compatible storage with those settings.")
 	default:
-		if p, ok := mapSettingsError(ctx, deps.Logger, err).(*Problem); ok {
+		var p *Problem
+		if errors.As(mapSettingsError(ctx, deps.Logger, err), &p) {
 			return p
 		}
 		return mapAuthError(ctx, deps.Logger, err)

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -416,28 +415,6 @@ func providerCard(uid, name string, extra ...string) string {
 		strings.Join(extra, "") + "END:VCARD\r\n"
 }
 
-func providerGroup(uid, name string, members ...string) string {
-	var lines strings.Builder
-	for _, member := range members {
-		lines.WriteString("MEMBER:urn:uuid:" + member + "\r\n")
-	}
-	return "BEGIN:VCARD\r\nVERSION:4.0\r\nKIND:group\r\nUID:" + uid + "\r\nFN:" + name + "\r\n" + lines.String() + "END:VCARD\r\n"
-}
-
-func appleCard(uid, name string, extra ...string) string {
-	return "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + uid + "\r\nFN:" + name + "\r\nN:" + name + ";;;;\r\n" +
-		strings.Join(extra, "") + "END:VCARD\r\n"
-}
-
-func appleGroup(uid, name string, members ...string) string {
-	var lines strings.Builder
-	for _, member := range members {
-		lines.WriteString("X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:" + member + "\r\n")
-	}
-	return "BEGIN:VCARD\r\nVERSION:3.0\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nUID:" + uid + "\r\nFN:" + name +
-		"\r\nN:" + name + ";;;;\r\n" + lines.String() + "END:VCARD\r\n"
-}
-
 type davConnectFixture struct {
 	isolationFixture
 	provider *davProvider
@@ -572,13 +549,6 @@ func (f davConnectFixture) calendar(t *testing.T, calendarID string) httpapi.Cal
 	return decodeIsolation[httpapi.CalendarResource](t, body)
 }
 
-func (f davConnectFixture) event(t *testing.T, eventID string) httpapi.CalendarEventDocument {
-	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+eventID, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	return decodeIsolation[httpapi.CalendarEventDocument](t, body)
-}
-
 type twoWayFixture struct {
 	davConnectFixture
 	connectionID string
@@ -635,59 +605,6 @@ func (f twoWayFixture) awaitIdle(t *testing.T) {
 	})
 }
 
-func (f twoWayFixture) change(t *testing.T, method, path, etag string, body any, status int, code string) []byte {
-	t.Helper()
-	headers := sameOriginHeaders(f.ti)
-	if etag != "" {
-		headers["If-Match"] = etag
-	}
-	resp, raw := doJSONReq(t, f.ti, method, path, body, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, raw, status, code)
-	return raw
-}
-
-func (f twoWayFixture) edit(t *testing.T, event httpapi.CalendarEventResource, fields any) httpapi.CalendarEventDocument {
-	t.Helper()
-	return decodeIsolation[httpapi.CalendarEventDocument](t, f.change(t, http.MethodPatch, calendarEventsPath+"/"+event.ID, event.ETag, fields, 200, ""))
-}
-
-func (f twoWayFixture) conflicts(t *testing.T) []httpapi.SyncConflictResource {
-	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, connectionsPath+"/"+f.connectionID+"/conflicts", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	return decodeIsolation[struct {
-		Items []httpapi.SyncConflictResource
-	}](t, body).Items
-}
-
-func (f twoWayFixture) conflict(t *testing.T, conflictID string) httpapi.SyncConflictDocument {
-	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, syncConflictsPath+"/"+conflictID, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	return decodeIsolation[httpapi.SyncConflictDocument](t, body)
-}
-
-type listedAddressBook struct {
-	ID               string
-	Name             string
-	Slug             string
-	Writable         bool
-	SyncConnectionID string `json:"sync_connection_id"`
-	DAVExposed       bool   `json:"dav_exposed"`
-	PhotosWritable   bool   `json:"photos_writable"`
-}
-
-func listAddressBooks(t *testing.T, f davConnectFixture) map[string]listedAddressBook {
-	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, addressBooksPath, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	books := map[string]listedAddressBook{}
-	for _, book := range decodeIsolation[struct{ Items []listedAddressBook }](t, body).Items {
-		books[book.ID] = book
-	}
-	return books
-}
-
 func contactsByName(t *testing.T, f davConnectFixture, bookID string) map[string]bookContact {
 	t.Helper()
 	byName := map[string]bookContact{}
@@ -695,78 +612,6 @@ func contactsByName(t *testing.T, f davConnectFixture, bookID string) map[string
 		byName[contact.DisplayName] = contact
 	}
 	return byName
-}
-
-type contactMemberships struct {
-	Items            []struct{ ID, Name string }
-	InlineCategories []string `json:"inline_categories"`
-}
-
-func memberships(t *testing.T, f davConnectFixture, contactID string) contactMemberships {
-	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, contactsPath+"/"+contactID+"/groups", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	return decodeIsolation[contactMemberships](t, body)
-}
-
-type cardTwoWayFixture struct {
-	twoWayFixture
-	people, work string
-}
-
-func (f cardTwoWayFixture) contacts(t *testing.T, bookID string) map[string]bookContact {
-	t.Helper()
-	return contactsByName(t, f.davConnectFixture, bookID)
-}
-
-func (f cardTwoWayFixture) group(t *testing.T, bookID, name string) groupDocument {
-	t.Helper()
-	for _, group := range bookGroups(t, f.isolationFixture, bookID) {
-		if group.Name == name {
-			return group
-		}
-	}
-	t.Fatalf("no Contact Group %q", name)
-	return groupDocument{}
-}
-
-func (f cardTwoWayFixture) create(t *testing.T, bookID, name string) bookContact {
-	t.Helper()
-	resp, body := f.post(t, addressBooksPath+"/"+bookID+"/contacts", map[string]string{"first_name": name})
-	assertAccountStatus(t, resp, body, 201, "")
-	return decodeIsolation[bookContact](t, body)
-}
-
-func (f cardTwoWayFixture) editContact(t *testing.T, contact bookContact, fields any) bookContact {
-	t.Helper()
-	return decodeIsolation[bookContact](t, f.change(t, http.MethodPatch, contactsPath+"/"+contact.ID, contact.ETag, fields, 200, ""))
-}
-
-func (f cardTwoWayFixture) createGroup(t *testing.T, bookID, name string) groupDocument {
-	t.Helper()
-	resp, body := f.post(t, addressBooksPath+"/"+bookID+"/groups", map[string]string{"name": name})
-	assertAccountStatus(t, resp, body, 201, "")
-	return decodeIsolation[groupDocument](t, body)
-}
-
-func (f cardTwoWayFixture) cardOf(t *testing.T, contactID string) string {
-	t.Helper()
-	card, _ := rawContactVCard(t, f.isolationFixture, contactID)
-	return card
-}
-
-func sorted(items ...string) []string {
-	slices.Sort(items)
-	return items
-}
-
-func assertContains(t *testing.T, raw string, want ...string) {
-	t.Helper()
-	for _, line := range want {
-		if !strings.Contains(raw, line+"\r\n") {
-			t.Fatalf("missing %q in:\n%s", line, raw)
-		}
-	}
 }
 
 func assertICal(t *testing.T, name, ical string, lines ...string) {

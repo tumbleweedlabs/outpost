@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -210,7 +211,7 @@ func TestAdminStreamPublishesEventsAndPingsAndShutsDownCleanly(t *testing.T) {
 
 	// 4. Shutdown closes active stream so client hits EOF and httptest.Server.Close never hangs.
 	hub.Shutdown()
-	if _, err := readNextFrame(t, br); err != io.EOF {
+	if _, err := readNextFrame(t, br); !errors.Is(err, io.EOF) {
 		t.Fatalf("expected EOF after Shutdown, got err=%v", err)
 	}
 	if hub.ActiveConnections() != 0 {
@@ -265,7 +266,7 @@ func TestAdminStreamDisconnectsOnExpiryRevocationAndBackpressure(t *testing.T) {
 	if f.Event != adminstream.EventAuthExpired {
 		t.Fatalf("event = %q, want %q", f.Event, adminstream.EventAuthExpired)
 	}
-	if _, err := readNextFrame(t, br); err != io.EOF {
+	if _, err := readNextFrame(t, br); !errors.Is(err, io.EOF) {
 		t.Fatalf("expected EOF after auth.expired, got %v", err)
 	}
 	resp.Body.Close()
@@ -287,7 +288,7 @@ func TestAdminStreamDisconnectsOnExpiryRevocationAndBackpressure(t *testing.T) {
 		t.Fatalf("GET stream 2: %v", err)
 	}
 	hub.DisconnectToken("ses_revoke_me", "session_revoked")
-	if _, err := readNextFrame(t, bufio.NewReader(resp2.Body)); err != io.EOF {
+	if _, err := readNextFrame(t, bufio.NewReader(resp2.Body)); !errors.Is(err, io.EOF) {
 		t.Fatalf("expected EOF after DisconnectToken, got %v", err)
 	}
 	resp2.Body.Close()

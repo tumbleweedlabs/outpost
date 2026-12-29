@@ -489,7 +489,7 @@ func TestOneClickUnsubscribeClientSSRF(t *testing.T) {
 
 		switch r.URL.Path {
 		case "/ok":
-			http.SetCookie(w, &http.Cookie{Name: "session", Value: "should-never-persist"})
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "should-never-persist"}) //nolint:gosec // mock remote server emits bare Set-Cookie to prove client ignores cookies
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("ok"))
 		case "/accepted":
