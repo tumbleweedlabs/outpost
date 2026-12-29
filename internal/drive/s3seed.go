@@ -65,8 +65,12 @@ func (s *Service) runS3Seed(ctx context.Context, rc jobs.RunContext) error {
 			return err
 		}
 		change, err := s.appendStorageChange(ctx, q, workspaceID)
-		changes = append(indexed, change)
-		return err
+		if err != nil {
+			return err
+		}
+		indexed = append(indexed, change)
+		changes = indexed
+		return nil
 	})
 	if err == nil {
 		s.notifyChanges(changes)

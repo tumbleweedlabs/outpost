@@ -757,6 +757,7 @@ func TestRulesExecRunNowTruncationCap2000(t *testing.T) {
 		_ = tx.Rollback()
 		t.Fatal(err)
 	}
+	defer stmt.Close()
 	for i := 1; i <= MaxRuleRunScanLimit+1; i++ {
 		msgID := id.MustNew(id.PrefixMessage)
 		thrID := id.MustNew(id.PrefixThread)
@@ -1066,6 +1067,7 @@ func seedBulkInboxMessages(t *testing.T, f *ruleExecFixture, acctID, inboxID str
 		_ = tx.Rollback()
 		t.Fatal(err)
 	}
+	defer stmt.Close()
 	for i := 1; i <= count; i++ {
 		msgID := id.MustNew(id.PrefixMessage)
 		thrID := id.MustNew(id.PrefixThread)

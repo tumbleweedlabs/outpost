@@ -1270,16 +1270,13 @@ func enrichFollowUpResourcesTx(ctx context.Context, q *sqlcgen.Queries, workspac
 	if len(rows) == 0 {
 		return []MailFollowUpResource{}, nil
 	}
-	var msgIDs, outboxIDs, threadIDs []string
+	var msgIDs, outboxIDs []string
 	for _, r := range rows {
 		if r.SentMessageID != "" {
 			msgIDs = append(msgIDs, r.SentMessageID)
 		}
 		if r.OutboxID != "" {
 			outboxIDs = append(outboxIDs, r.OutboxID)
-		}
-		if r.ThreadID != "" {
-			threadIDs = append(threadIDs, r.ThreadID)
 		}
 	}
 	msgByID := map[string]sqlcgen.ListMailMessagesForFollowUpRow{}

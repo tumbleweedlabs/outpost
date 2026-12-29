@@ -101,28 +101,33 @@ WHERE id IN (SELECT value FROM json_each(?))`, string(rawIDs))
 		if err := checkMailReindexStop(ctx, shouldStop); err != nil {
 			return indexed, err
 		}
-		rows, err := store.Reader().QueryContext(ctx,
-			`SELECT id FROM mail_correspondents WHERE id > ? ORDER BY id LIMIT ?`,
-			afterCorrID, mailSearchReindexBatchSize,
-		)
-		if err != nil {
-			return indexed, fmt.Errorf("mail search reindex: list correspondents: %w", err)
-		}
-		ids := make([]int64, 0, mailSearchReindexBatchSize)
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
-				return indexed, fmt.Errorf("mail search reindex: scan correspondent id: %w", err)
+		ids, err := func() ([]int64, error) {
+			rows, err := store.Reader().QueryContext(ctx,
+				`SELECT id FROM mail_correspondents WHERE id > ? ORDER BY id LIMIT ?`,
+				afterCorrID, mailSearchReindexBatchSize,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("mail search reindex: list correspondents: %w", err)
 			}
-			ids = append(ids, id)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return indexed, fmt.Errorf("mail search reindex: iterate correspondents: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return indexed, fmt.Errorf("mail search reindex: close correspondents: %w", err)
+			defer rows.Close()
+			ids := make([]int64, 0, mailSearchReindexBatchSize)
+			for rows.Next() {
+				var id int64
+				if err := rows.Scan(&id); err != nil {
+					return nil, fmt.Errorf("mail search reindex: scan correspondent id: %w", err)
+				}
+				ids = append(ids, id)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, fmt.Errorf("mail search reindex: iterate correspondents: %w", err)
+			}
+			if err := rows.Close(); err != nil {
+				return nil, fmt.Errorf("mail search reindex: close correspondents: %w", err)
+			}
+			return ids, nil
+		}()
+		if err != nil {
+			return indexed, err
 		}
 		if len(ids) == 0 {
 			break

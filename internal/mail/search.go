@@ -136,6 +136,7 @@ func (s *Service) searchWithHybridFTSCap(ctx context.Context, workspaceID string
 		if err != nil {
 			return fmt.Errorf("mail search: %w", err)
 		}
+		defer rows.Close()
 		var ranked []rankedHit
 		var subjects []string
 		for rows.Next() {
@@ -144,7 +145,6 @@ func (s *Service) searchWithHybridFTSCap(ctx context.Context, workspaceID string
 			var excerpts [4]string
 			if err := rows.Scan(&row.hit.ID, &row.hit.FolderName, &row.hit.FolderRole, &row.rank, &subjectMarked,
 				&excerpts[0], &excerpts[1], &excerpts[2], &excerpts[3]); err != nil {
-				rows.Close()
 				return err
 			}
 			for _, marked := range excerpts {
@@ -155,10 +155,10 @@ func (s *Service) searchWithHybridFTSCap(ctx context.Context, workspaceID string
 			ranked = append(ranked, row)
 			subjects = append(subjects, subjectMarked)
 		}
-		if err := rows.Close(); err != nil {
+		if err := rows.Err(); err != nil {
 			return err
 		}
-		if err := rows.Err(); err != nil {
+		if err := rows.Close(); err != nil {
 			return err
 		}
 		for i := range ranked {

@@ -354,19 +354,19 @@ func (s *Service) Search(ctx context.Context, workspaceID string, params SearchP
 		if err != nil {
 			return fmt.Errorf("tasks: search query: %w", err)
 		}
+		defer rows.Close()
 		var ranked []rankedHit
 		for rows.Next() {
 			var r rankedHit
 			if err := rows.Scan(&r.id, &r.pinRank, &r.score, &r.titleMarked, &r.excerpts[0], &r.excerpts[1], &r.excerpts[2]); err != nil {
-				_ = rows.Close()
 				return err
 			}
 			ranked = append(ranked, r)
 		}
-		if err := rows.Close(); err != nil {
+		if err := rows.Err(); err != nil {
 			return err
 		}
-		if err := rows.Err(); err != nil {
+		if err := rows.Close(); err != nil {
 			return err
 		}
 

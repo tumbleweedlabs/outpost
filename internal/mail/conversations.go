@@ -566,33 +566,35 @@ ORDER BY canonical_thread_id ASC, updated_at DESC, id DESC`, placeholders, place
 			args = append(args, tid)
 		}
 
-		rows, err := tx.QueryContext(ctx, query, args...)
-		if err != nil {
-			return nil, fmt.Errorf("list thread draft summaries: %w", err)
-		}
-		for rows.Next() {
-			var tid, draftID, snippet, updatedAt string
-			if err := rows.Scan(&tid, &draftID, &snippet, &updatedAt); err != nil {
-				rows.Close()
-				return nil, err
+		if err := func() error {
+			rows, err := tx.QueryContext(ctx, query, args...)
+			if err != nil {
+				return fmt.Errorf("list thread draft summaries: %w", err)
 			}
-			cur, exists := out[tid]
-			if !exists {
-				out[tid] = threadDraftSummary{
-					Count:     1,
-					DraftID:   draftID,
-					Snippet:   snippet,
-					UpdatedAt: updatedAt,
+			defer rows.Close()
+			for rows.Next() {
+				var tid, draftID, snippet, updatedAt string
+				if err := rows.Scan(&tid, &draftID, &snippet, &updatedAt); err != nil {
+					return err
 				}
-			} else {
-				cur.Count++
-				out[tid] = cur
+				cur, exists := out[tid]
+				if !exists {
+					out[tid] = threadDraftSummary{
+						Count:     1,
+						DraftID:   draftID,
+						Snippet:   snippet,
+						UpdatedAt: updatedAt,
+					}
+				} else {
+					cur.Count++
+					out[tid] = cur
+				}
 			}
-		}
-		if err := rows.Close(); err != nil {
-			return nil, err
-		}
-		if err := rows.Err(); err != nil {
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			return rows.Close()
+		}(); err != nil {
 			return nil, err
 		}
 	}

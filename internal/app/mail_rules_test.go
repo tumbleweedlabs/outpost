@@ -761,6 +761,7 @@ func TestMailRuleRunBackgroundHTTPAndAdminRetryBlocked(t *testing.T) {
 		_ = tx.Rollback()
 		t.Fatal(err)
 	}
+	defer stmt.Close()
 	for i := 1; i <= totalMessages; i++ {
 		msgID := id.MustNew(id.PrefixMessage)
 		thrID := id.MustNew(id.PrefixThread)

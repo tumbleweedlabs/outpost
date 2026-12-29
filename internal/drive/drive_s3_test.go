@@ -230,27 +230,29 @@ func TestDriveS3ConfigPrecedenceEncryptionAndOverlap(t *testing.T) {
 		"SELECT value FROM instance_settings WHERE key IN ('storage.s3.access_key_id', 'storage.s3.secret_access_key')",
 		"SELECT access_key_id_enc, secret_access_key_enc FROM workspace_s3_overrides",
 	} {
-		rows, err := f.TI.DB.Reader().QueryContext(t.Context(), query)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cols, _ := rows.Columns()
-		for rows.Next() {
-			vals := make([]string, len(cols))
-			ptrs := make([]any, len(cols))
-			for i := range vals {
-				ptrs[i] = &vals[i]
-			}
-			if err := rows.Scan(ptrs...); err != nil {
+		func() {
+			rows, err := f.TI.DB.Reader().QueryContext(t.Context(), query)
+			if err != nil {
 				t.Fatal(err)
 			}
-			for _, v := range vals {
-				if strings.Contains(v, fakes3.TestAccessKey) || strings.Contains(v, fakes3.TestSecretKey) {
-					t.Fatalf("plaintext S3 credential stored in SQLite (%s)", query)
+			defer rows.Close()
+			cols, _ := rows.Columns()
+			for rows.Next() {
+				vals := make([]string, len(cols))
+				ptrs := make([]any, len(cols))
+				for i := range vals {
+					ptrs[i] = &vals[i]
+				}
+				if err := rows.Scan(ptrs...); err != nil {
+					t.Fatal(err)
+				}
+				for _, v := range vals {
+					if strings.Contains(v, fakes3.TestAccessKey) || strings.Contains(v, fakes3.TestSecretKey) {
+						t.Fatalf("plaintext S3 credential stored in SQLite (%s)", query)
+					}
 				}
 			}
-		}
-		_ = rows.Close()
+		}()
 	}
 	if logs := f.TI.Logs.String(); strings.Contains(logs, fakes3.TestAccessKey) || strings.Contains(logs, fakes3.TestSecretKey) {
 		t.Fatal("S3 credentials appeared in structured logs")

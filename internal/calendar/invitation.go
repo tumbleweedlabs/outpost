@@ -598,7 +598,7 @@ func ApplyInvitation(stored string, inv Invitation) (applied Payload, deleted bo
 		if !ok {
 			return Payload{}, false, ErrInvitation
 		}
-		kept := cal.Children[:0:0]
+		kept := make([]*ical.Component, 0, len(cal.Children)+1)
 		for _, child := range cal.Children {
 			if child.Name == ical.CompEvent {
 				if saved := child.Props.Get(ical.PropRecurrenceID); saved != nil {
@@ -609,7 +609,8 @@ func ApplyInvitation(stored string, inv Invitation) (applied Payload, deleted bo
 			}
 			kept = append(kept, child)
 		}
-		cal.Children = append(kept, override)
+		kept = append(kept, override)
+		cal.Children = kept
 	}
 	addTimezones(cal, inv.cal)
 	raw, err := encodeCalendar(cal)

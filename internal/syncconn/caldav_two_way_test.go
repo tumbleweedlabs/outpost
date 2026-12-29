@@ -61,8 +61,12 @@ func (f twoWayFixture) awaitIdle(t *testing.T) {
 		_ = f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT j.last_error FROM sync_connections c
 			JOIN jobs j ON j.id = c.job_id WHERE c.id = ?`, f.connectionID).Scan(&jobError)
 		var pushes []string
-		rows, err := f.TI.DB.Reader().QueryContext(t.Context(), `SELECT href, op, attempts, error, next_attempt_at FROM dav_pushes WHERE connection_id = ?`, f.connectionID)
-		if err == nil {
+		func() {
+			rows, err := f.TI.DB.Reader().QueryContext(t.Context(), `SELECT href, op, attempts, error, next_attempt_at FROM dav_pushes WHERE connection_id = ?`, f.connectionID)
+			if err != nil {
+				return
+			}
+			defer rows.Close()
 			for rows.Next() {
 				var href, op, pushErr, next string
 				var attempts int
@@ -70,8 +74,7 @@ func (f twoWayFixture) awaitIdle(t *testing.T) {
 					pushes = append(pushes, fmt.Sprintf("%s %s attempts=%d next=%s error=%q", op, href, attempts, next, pushErr))
 				}
 			}
-			_ = rows.Close()
-		}
+		}()
 		return fmt.Sprintf("the connection never settled: job %v (%s), %d changes due: %v", status, jobError.String, due, pushes)
 	}, func() bool {
 		now := f.TI.Clock.Now().UTC().Format("2006-01-02T15:04:05.000000Z")

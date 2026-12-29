@@ -37,28 +37,33 @@ func ReindexCalendarSearch(ctx context.Context, store *Store, shouldStop func() 
 		if err := checkReindexStop(ctx, shouldStop); err != nil {
 			return indexed, err
 		}
-		rows, err := store.Reader().QueryContext(ctx,
-			`SELECT id FROM calendar_events WHERE id > ? ORDER BY id LIMIT ?`,
-			afterID, searchReindexBatchSize,
-		)
-		if err != nil {
-			return indexed, fmt.Errorf("calendar search reindex: list events: %w", err)
-		}
-		ids := make([]string, 0, searchReindexBatchSize)
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
-				return indexed, fmt.Errorf("calendar search reindex: scan event id: %w", err)
+		ids, err := func() ([]string, error) {
+			rows, err := store.Reader().QueryContext(ctx,
+				`SELECT id FROM calendar_events WHERE id > ? ORDER BY id LIMIT ?`,
+				afterID, searchReindexBatchSize,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("calendar search reindex: list events: %w", err)
 			}
-			ids = append(ids, id)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return indexed, fmt.Errorf("calendar search reindex: iterate events: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return indexed, fmt.Errorf("calendar search reindex: close events: %w", err)
+			defer rows.Close()
+			ids := make([]string, 0, searchReindexBatchSize)
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					return nil, fmt.Errorf("calendar search reindex: scan event id: %w", err)
+				}
+				ids = append(ids, id)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, fmt.Errorf("calendar search reindex: iterate events: %w", err)
+			}
+			if err := rows.Close(); err != nil {
+				return nil, fmt.Errorf("calendar search reindex: close events: %w", err)
+			}
+			return ids, nil
+		}()
+		if err != nil {
+			return indexed, err
 		}
 		if len(ids) == 0 {
 			break
@@ -107,28 +112,33 @@ DELETE FROM calendar_fts WHERE rowid IN (
 		if err := checkReindexStop(ctx, shouldStop); err != nil {
 			return indexed, err
 		}
-		rows, err := store.Reader().QueryContext(ctx,
-			`SELECT id FROM calendar_event_trash WHERE id > ? ORDER BY id LIMIT ?`,
-			afterID, searchReindexBatchSize,
-		)
-		if err != nil {
-			return indexed, fmt.Errorf("calendar search reindex: list trashed events: %w", err)
-		}
-		ids := make([]string, 0, searchReindexBatchSize)
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
-				return indexed, fmt.Errorf("calendar search reindex: scan trashed event id: %w", err)
+		ids, err := func() ([]string, error) {
+			rows, err := store.Reader().QueryContext(ctx,
+				`SELECT id FROM calendar_event_trash WHERE id > ? ORDER BY id LIMIT ?`,
+				afterID, searchReindexBatchSize,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("calendar search reindex: list trashed events: %w", err)
 			}
-			ids = append(ids, id)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return indexed, fmt.Errorf("calendar search reindex: iterate trashed events: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return indexed, fmt.Errorf("calendar search reindex: close trashed events: %w", err)
+			defer rows.Close()
+			ids := make([]string, 0, searchReindexBatchSize)
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					return nil, fmt.Errorf("calendar search reindex: scan trashed event id: %w", err)
+				}
+				ids = append(ids, id)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, fmt.Errorf("calendar search reindex: iterate trashed events: %w", err)
+			}
+			if err := rows.Close(); err != nil {
+				return nil, fmt.Errorf("calendar search reindex: close trashed events: %w", err)
+			}
+			return ids, nil
+		}()
+		if err != nil {
+			return indexed, err
 		}
 		if len(ids) == 0 {
 			break
@@ -200,29 +210,34 @@ func ReindexContactsSearch(ctx context.Context, store *Store, shouldStop func() 
 		if err := checkReindexStop(ctx, shouldStop); err != nil {
 			return indexed, err
 		}
-		rows, err := store.Reader().QueryContext(ctx, `
+		batch, err := func() ([]contactKey, error) {
+			rows, err := store.Reader().QueryContext(ctx, `
 SELECT workspace_id, id FROM contacts
 WHERE (workspace_id, id) > (?, ?)
 ORDER BY workspace_id, id
 LIMIT ?`, afterWorkspace, afterID, searchReindexBatchSize)
-		if err != nil {
-			return indexed, fmt.Errorf("contacts search reindex: list contacts: %w", err)
-		}
-		batch := make([]contactKey, 0, searchReindexBatchSize)
-		for rows.Next() {
-			var k contactKey
-			if err := rows.Scan(&k.workspaceID, &k.id); err != nil {
-				_ = rows.Close()
-				return indexed, fmt.Errorf("contacts search reindex: scan contact: %w", err)
+			if err != nil {
+				return nil, fmt.Errorf("contacts search reindex: list contacts: %w", err)
 			}
-			batch = append(batch, k)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return indexed, fmt.Errorf("contacts search reindex: iterate contacts: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return indexed, fmt.Errorf("contacts search reindex: close contacts: %w", err)
+			defer rows.Close()
+			batch := make([]contactKey, 0, searchReindexBatchSize)
+			for rows.Next() {
+				var k contactKey
+				if err := rows.Scan(&k.workspaceID, &k.id); err != nil {
+					return nil, fmt.Errorf("contacts search reindex: scan contact: %w", err)
+				}
+				batch = append(batch, k)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, fmt.Errorf("contacts search reindex: iterate contacts: %w", err)
+			}
+			if err := rows.Close(); err != nil {
+				return nil, fmt.Errorf("contacts search reindex: close contacts: %w", err)
+			}
+			return batch, nil
+		}()
+		if err != nil {
+			return indexed, err
 		}
 		if len(batch) == 0 {
 			break
@@ -282,28 +297,33 @@ WHERE rowid NOT IN (SELECT fts_rowid FROM contacts_fts_entries)`)
 		if err := checkReindexStop(ctx, shouldStop); err != nil {
 			return indexed, err
 		}
-		rows, err := store.Reader().QueryContext(ctx,
-			`SELECT id FROM contact_trash WHERE id > ? ORDER BY id LIMIT ?`,
-			afterTrashID, searchReindexBatchSize,
-		)
-		if err != nil {
-			return indexed, fmt.Errorf("contacts search reindex: list trashed contacts: %w", err)
-		}
-		ids := make([]string, 0, searchReindexBatchSize)
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
-				return indexed, fmt.Errorf("contacts search reindex: scan trashed contact id: %w", err)
+		ids, err := func() ([]string, error) {
+			rows, err := store.Reader().QueryContext(ctx,
+				`SELECT id FROM contact_trash WHERE id > ? ORDER BY id LIMIT ?`,
+				afterTrashID, searchReindexBatchSize,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("contacts search reindex: list trashed contacts: %w", err)
 			}
-			ids = append(ids, id)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return indexed, fmt.Errorf("contacts search reindex: iterate trashed contacts: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return indexed, fmt.Errorf("contacts search reindex: close trashed contacts: %w", err)
+			defer rows.Close()
+			ids := make([]string, 0, searchReindexBatchSize)
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					return nil, fmt.Errorf("contacts search reindex: scan trashed contact id: %w", err)
+				}
+				ids = append(ids, id)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, fmt.Errorf("contacts search reindex: iterate trashed contacts: %w", err)
+			}
+			if err := rows.Close(); err != nil {
+				return nil, fmt.Errorf("contacts search reindex: close trashed contacts: %w", err)
+			}
+			return ids, nil
+		}()
+		if err != nil {
+			return indexed, err
 		}
 		if len(ids) == 0 {
 			break
@@ -381,29 +401,34 @@ func ReindexTasksSearch(ctx context.Context, store *Store, shouldStop func() boo
 		if err := checkReindexStop(ctx, shouldStop); err != nil {
 			return indexed, err
 		}
-		rows, err := store.Reader().QueryContext(ctx, `
+		batch, err := func() ([]taskKey, error) {
+			rows, err := store.Reader().QueryContext(ctx, `
 SELECT workspace_id, id FROM tasks
 WHERE (workspace_id, id) > (?, ?)
 ORDER BY workspace_id, id
 LIMIT ?`, afterWorkspace, afterID, searchReindexBatchSize)
-		if err != nil {
-			return indexed, fmt.Errorf("tasks search reindex: list tasks: %w", err)
-		}
-		batch := make([]taskKey, 0, searchReindexBatchSize)
-		for rows.Next() {
-			var k taskKey
-			if err := rows.Scan(&k.workspaceID, &k.id); err != nil {
-				_ = rows.Close()
-				return indexed, fmt.Errorf("tasks search reindex: scan task: %w", err)
+			if err != nil {
+				return nil, fmt.Errorf("tasks search reindex: list tasks: %w", err)
 			}
-			batch = append(batch, k)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return indexed, fmt.Errorf("tasks search reindex: iterate tasks: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return indexed, fmt.Errorf("tasks search reindex: close tasks: %w", err)
+			defer rows.Close()
+			batch := make([]taskKey, 0, searchReindexBatchSize)
+			for rows.Next() {
+				var k taskKey
+				if err := rows.Scan(&k.workspaceID, &k.id); err != nil {
+					return nil, fmt.Errorf("tasks search reindex: scan task: %w", err)
+				}
+				batch = append(batch, k)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, fmt.Errorf("tasks search reindex: iterate tasks: %w", err)
+			}
+			if err := rows.Close(); err != nil {
+				return nil, fmt.Errorf("tasks search reindex: close tasks: %w", err)
+			}
+			return batch, nil
+		}()
+		if err != nil {
+			return indexed, err
 		}
 		if len(batch) == 0 {
 			break
