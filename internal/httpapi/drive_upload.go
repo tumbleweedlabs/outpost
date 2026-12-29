@@ -156,11 +156,12 @@ func uploadProblem(ctx context.Context, deps Dependencies, err error) *Problem {
 			problem = NewProblem(http.StatusPreconditionFailed, "version_conflict", "The existing file changed. Choose how to handle the latest version.")
 		}
 		if conflict.Name != "" {
-			problem.WithExtension("existing_name", conflict.Name)
+			problem = problem.WithExtension("existing_name", conflict.Name)
 		}
 		if conflict.ETag != "" {
-			problem.WithExtension("etag", conflict.ETag).WithExtension("updated_at", conflict.ModifiedAt)
-			problem.WithHeader("ETag", conflict.ETag)
+			problem = problem.WithExtension("etag", conflict.ETag).
+				WithExtension("updated_at", conflict.ModifiedAt).
+				WithHeader("ETag", conflict.ETag)
 		}
 	default:
 		return problemFromError(mapDriveError(ctx, deps, err))

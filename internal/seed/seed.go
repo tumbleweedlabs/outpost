@@ -162,7 +162,7 @@ type Result struct {
 // Run populates a Workspace in opts.DataDir (or OUTPOST_DATA_DIR from opts.Env)
 // across Drive, Notes, Calendar, Contacts, and Email, waits for all background
 // indexing and mail sync jobs to finish, and returns verified counts.
-func Run(ctx context.Context, opts Options) (Result, error) {
+func Run(ctx context.Context, opts Options) (_ Result, retErr error) {
 	if err := validateOptions(&opts); err != nil {
 		return Result{}, err
 	}
@@ -181,7 +181,11 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, err
 	}
 	dataDir := inst.Config().DataDir
-	defer lock.Close()
+	defer func() {
+		if cerr := lock.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
 	// Close any ephemeral fake mail server AFTER inst.Close() stops IDLE connections.
 	var mailCleanup func()
 	defer func() {
@@ -189,7 +193,11 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			mailCleanup()
 		}
 	}()
-	defer inst.Close()
+	defer func() {
+		if cerr := inst.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
 
 	if err := inst.Start(ctx); err != nil {
 		return Result{}, fmt.Errorf("seed: start instance: %w", err)

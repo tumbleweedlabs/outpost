@@ -110,7 +110,8 @@ func registerMobilePairingRoutes(api huma.API, stepUpAPI huma.API, deps Dependen
 		if err != nil {
 			var prob *Problem
 			if errors.As(err, &prob) {
-				prob.WithHeader("Cache-Control", "no-store")
+				prob = prob.WithHeader("Cache-Control", "no-store")
+				return nil, prob
 			}
 			return nil, err
 		}

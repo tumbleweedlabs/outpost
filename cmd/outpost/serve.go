@@ -58,7 +58,7 @@ func runServe(cli cliContext, args []string) error {
 	}
 }
 
-func serveInstance(ctx context.Context, env map[string]string, configPath string, stdout io.Writer) error {
+func serveInstance(ctx context.Context, env map[string]string, configPath string, stdout io.Writer) (retErr error) {
 	// Keep idle and post-load RSS compact on small self-hosted servers unless
 	// the operator explicitly configured GOGC.
 	if strings.TrimSpace(env["GOGC"]) == "" {
@@ -77,8 +77,16 @@ func serveInstance(ctx context.Context, env map[string]string, configPath string
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	defer inst.Close()
+	defer func() {
+		if cerr := lock.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
+	defer func() {
+		if cerr := inst.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
 
 	var tlsReload chan os.Signal
 	if inst.Config().TLSCertFile != "" {

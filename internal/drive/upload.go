@@ -93,7 +93,7 @@ func (s *Service) CommitFile(ctx context.Context, workspaceID, parentID, rawName
 	if err != nil {
 		return UploadResult{}, err
 	}
-	defer staging.Remove(stage)
+	defer func() { _ = staging.Remove(stage) }()
 	options.contentSHA256 = contentSHA256
 
 	var replay *UploadResult
@@ -190,7 +190,7 @@ func (s *Service) reapPrivateUploads(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }()
 	for {
 		entries, err := dir.ReadDir(128)
 		for _, entry := range entries {

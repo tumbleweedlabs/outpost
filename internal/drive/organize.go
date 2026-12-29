@@ -578,7 +578,7 @@ func syncDirectory(root *os.Root) error {
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }()
 	return dir.Sync()
 }
 
@@ -587,12 +587,12 @@ func renameExclusive(source *os.Root, old string, dest *os.Root, name string) er
 	if err != nil {
 		return err
 	}
-	defer from.Close()
+	defer func() { _ = from.Close() }()
 	to, err := dest.Open(".")
 	if err != nil {
 		return err
 	}
-	defer to.Close()
+	defer func() { _ = to.Close() }()
 	err = renameNoReplace(int(from.Fd()), old, int(to.Fd()), name)
 	if errors.Is(err, fs.ErrExist) {
 		return ErrNameTaken

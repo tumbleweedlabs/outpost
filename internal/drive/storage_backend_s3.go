@@ -347,7 +347,7 @@ func (b *s3StorageBackend) WriteStaged(ctx context.Context, req storageStagedWri
 	if err != nil {
 		return storageWriteResult{}, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
 		return storageWriteResult{}, err

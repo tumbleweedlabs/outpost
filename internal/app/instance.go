@@ -1045,7 +1045,7 @@ func (i *Instance) Serve(ctx context.Context, tlsReload <-chan os.Signal) error 
 	if err != nil {
 		return fmt.Errorf("app: listen on %s: %w", cfg.ListenAddr, err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
 	return i.serveHTTPServer(ctx, cfg, srv, ln)
 }

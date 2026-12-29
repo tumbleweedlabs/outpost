@@ -567,7 +567,7 @@ func readScratchpadFile(dir, fileName string) ([]byte, time.Time, bool, error) {
 	if err != nil {
 		return nil, time.Time{}, false, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	raw, err := io.ReadAll(io.LimitReader(f, MaxNoteBytes+1))
 	if err != nil {
