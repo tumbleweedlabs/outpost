@@ -1629,6 +1629,59 @@ final class FileProviderDriveSemanticsTests: XCTestCase {
     }
     XCTAssertFalse(trashCalled.current)
 
+    // 1b. Missing active_share_count in 200 impact response -> fails closed (NEVER defaults to 0).
+    h.http.onSend = { request in
+      if request.method == "POST" && request.url.path == "/api/v1/drive/trash/impact" {
+        return FileProviderHttpResponse(statusCode: 200, body: Data(#"{"affected_item_count":1}"#.utf8))
+      }
+      if request.method == "POST" && request.url.path == "/api/v1/drive/trash" {
+        trashCalled.withValue { $0 = true }
+        return FileProviderHttpResponse(statusCode: 204)
+      }
+      return FileProviderHttpResponse(statusCode: 500)
+    }
+    XCTAssertThrowsError(try h.service.deleteItem(itemIdentifier: "itm_s", baseWriteETag: "\"etag-s1\"")) { error in
+      guard case FileProviderError.serverUnreachable = error else {
+        XCTFail("Expected .serverUnreachable on missing active_share_count, got \(error)")
+        return
+      }
+    }
+    XCTAssertFalse(trashCalled.current)
+
+    // 1c. Non-version-conflict 412 (e.g. tus_version_unsupported) maps to .cannotSynchronize, not .versionConflict.
+    h.http.onSend = { _ in
+      FileProviderHttpResponse(
+        statusCode: 412,
+        body: Data(#"{"status":412,"code":"tus_version_unsupported","detail":"Unsupported tus version"}"#.utf8)
+      )
+    }
+    XCTAssertThrowsError(try h.service.fetchItem(identifier: "itm_s")) { error in
+      guard case FileProviderError.cannotSynchronize = error else {
+        XCTFail("Expected .cannotSynchronize on non-version 412, got \(error)")
+        return
+      }
+    }
+
+    // 1d. S3 job poll returning 410 Gone fails cleanly as .jobFailed in .drive mode.
+    h.http.onSend = { request in
+      if request.method == "POST" && request.url.path == "/api/v1/drive/trash/impact" {
+        return FileProviderHttpResponse(statusCode: 200, body: Data(#"{"active_share_count":0,"affected_item_count":1}"#.utf8))
+      }
+      if request.method == "POST" && request.url.path == "/api/v1/drive/trash" {
+        return FileProviderHttpResponse(statusCode: 202, body: Data(#"{"job_id":"job_gone_410"}"#.utf8))
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/jobs/job_gone_410" {
+        return FileProviderHttpResponse(statusCode: 410, body: Data(#"{"code":"gone"}"#.utf8))
+      }
+      return FileProviderHttpResponse(statusCode: 500)
+    }
+    XCTAssertThrowsError(try h.service.deleteItem(itemIdentifier: "itm_s", baseWriteETag: "\"etag-s1\"")) { error in
+      guard case FileProviderError.jobFailed = error else {
+        XCTFail("Expected .jobFailed on 410 job poll in .drive mode, got \(error)")
+        return
+      }
+    }
+
     // 2. 405 on impact -> fails closed with .cannotSynchronize.
     h.http.onSend = { request in
       if request.method == "POST" && request.url.path == "/api/v1/drive/trash/impact" {

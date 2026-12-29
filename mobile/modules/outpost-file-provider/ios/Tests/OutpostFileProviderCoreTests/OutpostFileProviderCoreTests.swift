@@ -3199,6 +3199,1399 @@ final class OutpostFileProviderCoreTests: XCTestCase {
     XCTAssertEqual(store.listPendingMutations().first(where: { $0.id == moveMut.id })?.pendingJobId, "job_s3_move_1")
   }
 
+  // MARK: - 7b. Issue #1612 Offline Drive Convergence Tests
+
+  func testStopTransientAbortsPassOn4295xxAndNetworkWhileStorageJobConflictSkipsOnlyBusySubtree() throws {
+    // 1. 429, 5xx, network errors, and tus .offline MUST abort the drain pass immediately without touching remaining items.
+    for scenario in ["429", "502", "network", "tus_offline"] {
+      let h = makeHarness(
+        signedIn: true,
+        capabilities: ["drive_write_etag", "drive_mutation_preconditions"],
+        simpleUploadThresholdBytes: 16
+      )
+      try h.service.clearState()
+      h.stateStore.saveWriteETag("\"etag-a1\"", for: "itm_a", name: "a.txt", parentId: "fld_a")
+      h.stateStore.saveWriteETag("\"etag-b1\"", for: "itm_b", name: "b.txt", parentId: "fld_b")
+
+      h.http.onSend = { _ in throw URLError(.notConnectedToInternet) }
+      h.http.onUpload = { _, _ in throw URLError(.notConnectedToInternet) }
+      h.tus.handler = { _ in .offline("offline") }
+      if scenario == "tus_offline" {
+        let bigA = try writeTempFile("big-a-\(scenario).bin", contents: Data(repeating: 0xAA, count: 64))
+        _ = try h.service.modifyItem(
+          itemIdentifier: "itm_a",
+          parentIdentifier: "fld_a",
+          filename: "a.txt",
+          parentChanged: false,
+          filenameChanged: false,
+          contentsChanged: true,
+          baseWriteETag: "\"etag-a1\"",
+          contentsURL: bigA,
+          temporaryDirectoryURL: tempDir
+        )
+      } else {
+        _ = try h.service.modifyItem(
+          itemIdentifier: "itm_a",
+          parentIdentifier: "fld_a",
+          filename: "a-new.txt",
+          parentChanged: false,
+          filenameChanged: true,
+          contentsChanged: false,
+          baseWriteETag: "\"etag-a1\"",
+          contentsURL: nil,
+          temporaryDirectoryURL: tempDir
+        )
+      }
+      _ = try h.service.modifyItem(
+        itemIdentifier: "itm_b",
+        parentIdentifier: "fld_b",
+        filename: "b-new.txt",
+        parentChanged: false,
+        filenameChanged: true,
+        contentsChanged: false,
+        baseWriteETag: "\"etag-b1\"",
+        contentsURL: nil,
+        temporaryDirectoryURL: tempDir
+      )
+
+      let attemptedPaths = LockedBox<[String]>([])
+      h.tus.handler = { _ in
+        attemptedPaths.withValue { $0.append("tus:itm_a") }
+        return .offline("network drop")
+      }
+      h.http.onSend = { request in
+        attemptedPaths.withValue { $0.append(request.url.path) }
+        switch scenario {
+        case "429":
+          return FileProviderHttpResponse(statusCode: 429, body: Data("{\"code\":\"rate_limited\"}".utf8))
+        case "502":
+          return FileProviderHttpResponse(statusCode: 502, body: Data("Bad Gateway".utf8))
+        default:
+          throw URLError(.notConnectedToInternet)
+        }
+      }
+
+      let summary = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+      let expectedFirst = (scenario == "tus_offline") ? "tus:itm_a" : "/api/v1/drive/items/itm_a"
+      XCTAssertEqual(attemptedPaths.get(), [expectedFirst], "Scenario \(scenario) must abort pass after first transient error")
+      XCTAssertTrue(summary.succeededIds.isEmpty, "Scenario \(scenario) must not succeed any later items")
+      XCTAssertEqual(summary.retainedOfflineIds.count, 2, "Scenario \(scenario) must retain all pending items")
+      XCTAssertEqual(h.stateStore.listPendingMutations().count, 2)
+    }
+
+    // 2. 409 storage_job_conflict skips ONLY the busy item + dependents while independent subtree completes,
+    //    preserving the exact same Idempotency-Key and staging zero conflicts.
+    let h = makeHarness(
+      signedIn: true,
+      capabilities: ["drive_write_etag", "drive_mutation_preconditions"],
+      simpleUploadThresholdBytes: 16
+    )
+    try h.service.clearState()
+    h.stateStore.saveWriteETag("\"etag-busy-1\"", for: "itm_busy", name: "busy.txt", parentId: "fld_1")
+    h.stateStore.saveWriteETag("\"etag-big-1\"", for: "itm_big", name: "big.bin", parentId: "fld_2")
+    h.stateStore.saveWriteETag("\"etag-free-1\"", for: "itm_free", name: "free.txt", parentId: "fld_3")
+
+    h.http.onSend = { _ in throw URLError(.notConnectedToInternet) }
+    h.http.onUpload = { _, _ in throw URLError(.notConnectedToInternet) }
+    h.tus.handler = { _ in .offline("offline") }
+
+    // Busy subtree 1: rename -> move on itm_busy
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_busy",
+      parentIdentifier: "fld_1",
+      filename: "busy-renamed.txt",
+      parentChanged: false,
+      filenameChanged: true,
+      contentsChanged: false,
+      baseWriteETag: "\"etag-busy-1\"",
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_busy",
+      parentIdentifier: "fld_dest",
+      filename: "busy-renamed.txt",
+      parentChanged: true,
+      filenameChanged: false,
+      contentsChanged: false,
+      baseWriteETag: "\"etag-busy-1\"",
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+    // Busy subtree 2: large tus edit on itm_big
+    let bigFile = try writeTempFile("big-busy.bin", contents: Data(repeating: 0xAB, count: 64))
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_big",
+      parentIdentifier: "fld_2",
+      filename: "big.bin",
+      parentChanged: false,
+      filenameChanged: false,
+      contentsChanged: true,
+      baseWriteETag: "\"etag-big-1\"",
+      contentsURL: bigFile,
+      temporaryDirectoryURL: tempDir
+    )
+    // Independent item: rename on itm_free
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_free",
+      parentIdentifier: "fld_3",
+      filename: "free-renamed.txt",
+      parentChanged: false,
+      filenameChanged: true,
+      contentsChanged: false,
+      baseWriteETag: "\"etag-free-1\"",
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+
+    let busyRenameKeyBefore = try XCTUnwrap(h.stateStore.listPendingMutations().first(where: { $0.itemId == "itm_busy" && $0.kind == .itemRename })?.idempotencyKey)
+    let busyKeysSeen = LockedBox<[String]>([])
+    let moveCalled = LockedBox(false)
+
+    h.tus.handler = { _ in .storageJobConflict("S3 job busy") }
+    h.http.onSend = { request in
+      if request.method == "PATCH" && request.url.path == "/api/v1/drive/items/itm_busy" {
+        if let key = request.headers["Idempotency-Key"] {
+          busyKeysSeen.withValue { $0.append(key) }
+        }
+        return FileProviderHttpResponse(
+          statusCode: 409,
+          body: Data("{\"status\":409,\"code\":\"storage_job_conflict\",\"detail\":\"Storage job running\"}".utf8)
+        )
+      }
+      if request.url.path == "/api/v1/drive/items/transfer" {
+        moveCalled.withValue { $0 = true }
+        return FileProviderHttpResponse(statusCode: 500)
+      }
+      if request.method == "PATCH" && request.url.path == "/api/v1/drive/items/itm_free" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"id\":\"itm_free\",\"parent_id\":\"fld_3\",\"name\":\"free-renamed.txt\",\"kind\":\"file\",\"size_bytes\":10,\"write_etag\":\"\\\"etag-free-2\\\"\"}".utf8)
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 500)
+    }
+
+    let pass1 = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+    XCTAssertEqual(pass1.succeededIds.count, 1, "Independent itm_free must succeed while busy subtrees are skipped")
+    XCTAssertEqual(pass1.retainedOfflineIds.count, 3, "Busy rename + dependent move + busy tus edit must stay queued")
+    XCTAssertTrue(pass1.handedOffConflictIds.isEmpty, "storage_job_conflict must NEVER stage a Sync Conflict")
+    XCTAssertTrue(h.conflictStore.listConflictEnvelopes().isEmpty)
+    XCTAssertFalse(moveCalled.get(), "Dependent move must stay blocked behind busy rename")
+    XCTAssertEqual(busyKeysSeen.get(), [busyRenameKeyBefore])
+
+    // Verify Idempotency-Key stayed identical for the next retry
+    let busyRenameKeyAfter = try XCTUnwrap(h.stateStore.listPendingMutations().first(where: { $0.itemId == "itm_busy" && $0.kind == .itemRename })?.idempotencyKey)
+    XCTAssertEqual(busyRenameKeyAfter, busyRenameKeyBefore)
+
+    // 3. 412 tus_version_unsupported must NEVER stage a Sync Conflict.
+    h.http.onSend = { _ in
+      FileProviderHttpResponse(
+        statusCode: 412,
+        body: Data("{\"status\":412,\"code\":\"tus_version_unsupported\",\"detail\":\"Unsupported tus version\"}".utf8)
+      )
+    }
+    h.tus.handler = { _ in .storageJobConflict("still busy") }
+    let pass2 = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+    XCTAssertTrue(pass2.handedOffConflictIds.isEmpty, "Non-version 412 must NOT stage a Sync Conflict")
+    XCTAssertTrue(h.conflictStore.listConflictEnvelopes().isEmpty)
+  }
+
+  func testTransitiveFolderTrashDependencyAndSlotVacatingOrdering() throws {
+    let h = makeHarness(signedIn: true, capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+    h.stateStore.saveWriteETags(from: [
+      FileProviderDriveItem(id: "fld_root", parentId: nil, name: "RootDir", kind: "folder", sizeBytes: 0),
+      FileProviderDriveItem(id: "fld_sub", parentId: "fld_root", name: "SubDir", kind: "folder", sizeBytes: 0),
+      FileProviderDriveItem(id: "itm_grandchild", parentId: "fld_sub", name: "leaf.txt", kind: "file", sizeBytes: 5, writeETag: "\"etag-leaf-1\""),
+      FileProviderDriveItem(id: "fld_slot", parentId: nil, name: "SlotDir", kind: "folder", sizeBytes: 0),
+      FileProviderDriveItem(id: "itm_old", parentId: "fld_slot", name: "Report.md", kind: "file", sizeBytes: 5, writeETag: "\"etag-old-1\""),
+      FileProviderDriveItem(id: "itm_mover", parentId: "fld_slot", name: "Budget.csv", kind: "file", sizeBytes: 5, writeETag: "\"etag-mov-1\""),
+      FileProviderDriveItem(id: "itm_other", parentId: "fld_slot", name: "Draft.csv", kind: "file", sizeBytes: 5, writeETag: "\"etag-oth-1\""),
+    ])
+
+    h.http.onSend = { _ in throw URLError(.notConnectedToInternet) }
+    h.http.onUpload = { _, _ in throw URLError(.notConnectedToInternet) }
+
+    // A. Transitive descendant: edit grandchild inside fld_sub inside fld_root, then Trash fld_root!
+    let leafEditURL = try writeTempFile("leaf-edit.txt", contents: Data("updated leaf".utf8))
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_grandchild",
+      parentIdentifier: "fld_sub",
+      filename: "leaf.txt",
+      parentChanged: false,
+      filenameChanged: false,
+      contentsChanged: true,
+      baseWriteETag: "\"etag-leaf-1\"",
+      contentsURL: leafEditURL,
+      temporaryDirectoryURL: tempDir
+    )
+    _ = try h.service.deleteItem(itemIdentifier: "fld_root")
+
+    // B. Slot-vacating via rename: rename Report.md -> Report-old.md, then create report.md (case-insensitive) in fld_slot!
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_old",
+      parentIdentifier: "fld_slot",
+      filename: "Report-old.md",
+      parentChanged: false,
+      filenameChanged: true,
+      contentsChanged: false,
+      baseWriteETag: "\"etag-old-1\"",
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+    let newReportURL = try writeTempFile("report-new.md", contents: Data("new report".utf8))
+    _ = try h.service.createItem(
+      parentIdentifier: "fld_slot",
+      filename: "report.md",
+      isFolder: false,
+      contentsURL: newReportURL
+    )
+
+    // C. Slot-vacating via move: move Budget.csv out of fld_slot -> fld_archive, then rename Draft.csv -> Budget.csv in fld_slot!
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_mover",
+      parentIdentifier: "fld_archive",
+      filename: "Budget.csv",
+      parentChanged: true,
+      filenameChanged: false,
+      contentsChanged: false,
+      baseWriteETag: "\"etag-mov-1\"",
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_other",
+      parentIdentifier: "fld_slot",
+      filename: "Budget.csv",
+      parentChanged: false,
+      filenameChanged: true,
+      contentsChanged: false,
+      baseWriteETag: "\"etag-oth-1\"",
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+
+    let queued = h.stateStore.listPendingMutations()
+    let leafMut = try XCTUnwrap(queued.first(where: { $0.itemId == "itm_grandchild" }))
+    let rootTrashMut = try XCTUnwrap(queued.first(where: { $0.itemId == "fld_root" && $0.kind == .itemTrash }))
+    let renameOldMut = try XCTUnwrap(queued.first(where: { $0.itemId == "itm_old" && $0.kind == .itemRename }))
+    let createReportMut = try XCTUnwrap(queued.first(where: { $0.kind == .fileCreate && $0.name == "report.md" }))
+    let moveOutMut = try XCTUnwrap(queued.first(where: { $0.itemId == "itm_mover" && $0.kind == .itemMove }))
+    let claimBudgetMut = try XCTUnwrap(queued.first(where: { $0.itemId == "itm_other" && $0.kind == .itemRename }))
+
+    XCTAssertTrue(rootTrashMut.dependsOnIds.contains(leafMut.id), "Folder trash must transitively depend on grandchild edit")
+    XCTAssertTrue(createReportMut.dependsOnIds.contains(renameOldMut.id), "Create claiming vacated slot must depend on slot-vacating rename")
+    XCTAssertTrue(claimBudgetMut.dependsOnIds.contains(moveOutMut.id), "Rename claiming vacated slot must depend on slot-vacating move")
+
+    // Pass 1: block leaf edit, renameOld, and moveOut with 409 storage_job_conflict -> NONE of their dependents may fire!
+    let fired = LockedBox<[String]>([])
+    h.http.onUpload = { request, _ in
+      let name = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?
+        .queryItems?.first(where: { $0.name == "name" })?.value ?? ""
+      fired.withValue { $0.append("upload:\(name)") }
+      return FileProviderHttpResponse(statusCode: 409, body: Data("{\"code\":\"storage_job_conflict\"}".utf8))
+    }
+    h.http.onSend = { request in
+      fired.withValue { $0.append("\(request.method):\(request.url.path)") }
+      return FileProviderHttpResponse(statusCode: 409, body: Data("{\"code\":\"storage_job_conflict\"}".utf8))
+    }
+
+    let pass1 = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+    XCTAssertEqual(pass1.retainedOfflineIds.count, 6)
+    XCTAssertFalse(fired.get().contains("POST:/api/v1/drive/trash/impact"), "Grandparent trash must NOT fire while grandchild edit is pending")
+    XCTAssertFalse(fired.get().contains("upload:report.md"), "Slot-claiming create must NOT fire while slot-vacating rename is pending")
+    XCTAssertFalse(fired.get().contains("PATCH:/api/v1/drive/items/itm_other"), "Slot-claiming rename must NOT fire while slot-vacating move is pending")
+
+    // Pass 2: everything succeeds in strict causal order!
+    fired.withValue { $0.removeAll() }
+    h.http.onUpload = { request, _ in
+      let name = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?
+        .queryItems?.first(where: { $0.name == "name" })?.value ?? ""
+      fired.withValue { $0.append("upload:\(name)") }
+      if name == "leaf.txt" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"id\":\"itm_grandchild\",\"parent_id\":\"fld_sub\",\"name\":\"leaf.txt\",\"kind\":\"file\",\"size_bytes\":12,\"write_etag\":\"\\\"etag-leaf-2\\\"\"}".utf8)
+        )
+      }
+      return FileProviderHttpResponse(
+        statusCode: 201,
+        body: Data("{\"id\":\"itm_report_new\",\"parent_id\":\"fld_slot\",\"name\":\"report.md\",\"kind\":\"file\",\"size_bytes\":10,\"write_etag\":\"\\\"etag-rep-1\\\"\"}".utf8)
+      )
+    }
+    h.http.onSend = { request in
+      fired.withValue { $0.append("\(request.method):\(request.url.path)") }
+      if request.url.path == "/api/v1/drive/trash/impact" {
+        return FileProviderHttpResponse(statusCode: 200, body: Data("{\"active_share_count\":0,\"affected_item_count\":1}".utf8))
+      }
+      if request.url.path == "/api/v1/drive/trash" {
+        return FileProviderHttpResponse(statusCode: 204)
+      }
+      if request.url.path == "/api/v1/drive/items/itm_old" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"id\":\"itm_old\",\"parent_id\":\"fld_slot\",\"name\":\"Report-old.md\",\"kind\":\"file\",\"size_bytes\":5,\"write_etag\":\"\\\"etag-old-2\\\"\"}".utf8)
+        )
+      }
+      if request.url.path == "/api/v1/drive/items/transfer" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"items\":[{\"id\":\"itm_mover\",\"parent_id\":\"fld_archive\",\"name\":\"Budget.csv\",\"kind\":\"file\",\"size_bytes\":5,\"write_etag\":\"\\\"etag-mov-2\\\"\"}]}".utf8)
+        )
+      }
+      if request.url.path == "/api/v1/drive/items/itm_other" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"id\":\"itm_other\",\"parent_id\":\"fld_slot\",\"name\":\"Budget.csv\",\"kind\":\"file\",\"size_bytes\":5,\"write_etag\":\"\\\"etag-oth-2\\\"\"}".utf8)
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 500)
+    }
+
+    let pass2 = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+    XCTAssertEqual(pass2.succeededIds.count, 6)
+    XCTAssertTrue(h.stateStore.listPendingMutations().isEmpty)
+    let order = fired.get()
+    let leafIdx = try XCTUnwrap(order.firstIndex(of: "upload:leaf.txt"))
+    let trashIdx = try XCTUnwrap(order.firstIndex(of: "POST:/api/v1/drive/trash"))
+    XCTAssertLessThan(leafIdx, trashIdx)
+    let renameOldIdx = try XCTUnwrap(order.firstIndex(of: "PATCH:/api/v1/drive/items/itm_old"))
+    let createRepIdx = try XCTUnwrap(order.firstIndex(of: "upload:report.md"))
+    XCTAssertLessThan(renameOldIdx, createRepIdx)
+    let moveOutIdx = try XCTUnwrap(order.firstIndex(of: "POST:/api/v1/drive/items/transfer"))
+    let claimBudgetIdx = try XCTUnwrap(order.firstIndex(of: "PATCH:/api/v1/drive/items/itm_other"))
+    XCTAssertLessThan(moveOutIdx, claimBudgetIdx)
+  }
+
+  func testLocalDiskPathEtagShiftRecoveryAndPersistedOneShotGuard() throws {
+    let h = makeHarness(signedIn: true, capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+    let baseBytes = Data("original file content before local disk parent move".utf8)
+    let baseURL = try writeTempFile("base-local.md", contents: baseBytes)
+    let baseSha = try FileProviderByteComparator.sha256Hex(ofFileAt: baseURL)
+
+    let editedBytes = Data("updated file content written offline".utf8)
+    let editedURL = try writeTempFile("edited-local.md", contents: editedBytes)
+
+    // Cache file with base write_etag AND base content_sha256 (captured before offline edit).
+    h.stateStore.saveWriteETags(from: [
+      FileProviderDriveItem(
+        id: "itm_shift",
+        parentId: "fld_old",
+        name: "notes.md",
+        kind: "file",
+        sizeBytes: Int64(baseBytes.count),
+        writeETag: "\"etag-path-v1\"",
+        contentSha256: baseSha
+      ),
+      FileProviderDriveItem(
+        id: "itm_guard",
+        parentId: "fld_old",
+        name: "guard.md",
+        kind: "file",
+        sizeBytes: Int64(baseBytes.count),
+        writeETag: "\"etag-guard-v1\"",
+        contentSha256: baseSha
+      ),
+    ])
+
+    h.http.onSend = { _ in throw URLError(.notConnectedToInternet) }
+    h.http.onUpload = { _, _ in throw URLError(.notConnectedToInternet) }
+
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_shift",
+      parentIdentifier: "fld_old",
+      filename: "notes.md",
+      parentChanged: false,
+      filenameChanged: false,
+      contentsChanged: true,
+      baseWriteETag: "\"etag-path-v1\"",
+      contentsURL: editedURL,
+      temporaryDirectoryURL: tempDir
+    )
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_guard",
+      parentIdentifier: "fld_old",
+      filename: "guard-renamed.md",
+      parentChanged: false,
+      filenameChanged: true,
+      contentsChanged: false,
+      baseWriteETag: "\"etag-guard-v1\"",
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+
+    // 1. itm_shift: first upload gets 412; live GET shows shifted write_etag "\"etag-path-v2\"" in moved parent "fld_moved"
+    //    with unchanged content_sha256 == baseSha -> recovers once with rotated Idempotency-Key and succeeds!
+    // 2. itm_guard: first PATCH gets 412 -> recovers once (persisting pathEtagRecovered = true) -> second PATCH ALSO gets 412 ->
+    //    MUST NOT loop and MUST hand off a genuine version_conflict!
+    let uploadIfMatches = LockedBox<[String]>([])
+    let uploadKeys = LockedBox<[String]>([])
+    let uploadParents = LockedBox<[String?]>([])
+    let guardPatchCount = LockedBox(0)
+
+    h.http.onUpload = { request, _ in
+      let ifMatch = request.headers["If-Match"] ?? ""
+      let key = request.headers["Idempotency-Key"] ?? ""
+      let parent = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?
+        .queryItems?.first(where: { $0.name == "parent_id" })?.value
+      uploadIfMatches.withValue { $0.append(ifMatch) }
+      uploadKeys.withValue { $0.append(key) }
+      uploadParents.withValue { $0.append(parent) }
+      if ifMatch == "\"etag-path-v1\"" {
+        return FileProviderHttpResponse(statusCode: 412, body: Data("{\"status\":412,\"code\":\"version_conflict\"}".utf8))
+      }
+      XCTAssertEqual(ifMatch, "\"etag-path-v2\"")
+      return FileProviderHttpResponse(
+        statusCode: 200,
+        body: Data("{\"id\":\"itm_shift\",\"parent_id\":\"fld_moved\",\"name\":\"notes.md\",\"kind\":\"file\",\"size_bytes\":\(editedBytes.count),\"write_etag\":\"\\\"etag-path-v3\\\"\"}".utf8)
+      )
+    }
+    h.http.onSend = { request in
+      if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_shift" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"id\":\"itm_shift\",\"parent_id\":\"fld_moved\",\"name\":\"notes.md\",\"kind\":\"file\",\"size_bytes\":\(baseBytes.count),\"write_etag\":\"\\\"etag-path-v2\\\"\",\"content_sha256\":\"\(baseSha)\"}".utf8)
+        )
+      }
+      if request.method == "PATCH" && request.url.path == "/api/v1/drive/items/itm_guard" {
+        guardPatchCount.withValue { $0 += 1 }
+        return FileProviderHttpResponse(statusCode: 412, body: Data("{\"status\":412,\"code\":\"version_conflict\"}".utf8))
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_guard" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"id\":\"itm_guard\",\"parent_id\":\"fld_moved\",\"name\":\"guard.md\",\"kind\":\"file\",\"size_bytes\":\(baseBytes.count),\"write_etag\":\"\\\"etag-guard-v2\\\"\",\"content_sha256\":\"\(baseSha)\"}".utf8)
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 500)
+    }
+
+    let summary = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+    XCTAssertEqual(summary.succeededIds.count, 1)
+    XCTAssertEqual(summary.handedOffConflictIds.count, 1)
+    XCTAssertTrue(h.stateStore.listPendingMutations().isEmpty)
+
+    XCTAssertEqual(uploadIfMatches.get(), ["\"etag-path-v1\"", "\"etag-path-v2\""])
+    XCTAssertEqual(uploadParents.get(), ["fld_old", "fld_moved"])
+    XCTAssertEqual(uploadKeys.get().count, 2)
+    if uploadKeys.get().count == 2 {
+      XCTAssertNotEqual(uploadKeys.get()[0], uploadKeys.get()[1], "Path-ETag recovery must rotate Idempotency-Key")
+    }
+    XCTAssertEqual(guardPatchCount.get(), 2, "One-shot pathEtagRecovered guard must allow exactly one recovery retry")
+    XCTAssertEqual(h.conflictStore.listConflictEnvelopes().first?.conflictKind, .versionConflict)
+
+    // 3. Legacy PendingDriveMutation JSON without `pathEtagRecovered` or `jobMissingRetries` decodes cleanly with defaults.
+    let legacyJSON = """
+    {
+      "id": "mut_legacy_1",
+      "sequence": 1,
+      "kind": "file_edit",
+      "itemId": "itm_leg",
+      "isFolder": false,
+      "name": "leg.md",
+      "idempotencyKey": "idem_leg",
+      "instanceUrl": "https://outpost.example.com",
+      "userId": "usr_alice",
+      "createdAt": "2026-12-23T10:00:00Z",
+      "heldForActiveShareLinks": false,
+      "observedActiveShareCount": 0,
+      "confirmedActiveShareCount": 0,
+      "dependsOnIds": []
+    }
+    """
+    let decodedLegacy = try JSONDecoder().decode(PendingDriveMutation.self, from: Data(legacyJSON.utf8))
+    XCTAssertFalse(decodedLegacy.pathEtagRecovered)
+    XCTAssertEqual(decodedLegacy.jobMissingRetries, 0)
+  }
+
+  func testS3JobFailureClearsJobIdRotatesKeyInspectsLiveStateWithoutSubstringMatching() throws {
+    let h = makeHarness(signedIn: true, capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+    h.stateStore.saveWriteETag("\"etag-div-1\"", for: "itm_div", name: "div.txt", parentId: "fld_1")
+    h.stateStore.saveWriteETag("\"etag-col-1\"", for: "itm_col", name: "col.txt", parentId: "fld_2")
+    h.stateStore.saveWriteETag("\"etag-non-1\"", for: "itm_non", name: "non.txt", parentId: "fld_3")
+
+    h.http.onSend = { _ in throw URLError(.notConnectedToInternet) }
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_div",
+      parentIdentifier: "fld_1",
+      filename: "div-new.txt",
+      parentChanged: false,
+      filenameChanged: true,
+      contentsChanged: false,
+      baseWriteETag: "\"etag-div-1\"",
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_col",
+      parentIdentifier: "fld_dest",
+      filename: "col.txt",
+      parentChanged: true,
+      filenameChanged: false,
+      contentsChanged: false,
+      baseWriteETag: "\"etag-col-1\"",
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_non",
+      parentIdentifier: "fld_3",
+      filename: "non-new.txt",
+      parentChanged: false,
+      filenameChanged: true,
+      contentsChanged: false,
+      baseWriteETag: "\"etag-non-1\"",
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+
+    let nonOriginalKey = try XCTUnwrap(h.stateStore.listPendingMutations().first(where: { $0.itemId == "itm_non" })?.idempotencyKey)
+    let nonPatchKeys = LockedBox<[String]>([])
+    let deadJobPolls = LockedBox(0)
+
+    // Pass 1: all three return 202 and their S3 jobs fail with opaque non-English error strings!
+    h.http.onSend = { request in
+      if request.method == "PATCH" && request.url.path == "/api/v1/drive/items/itm_div" {
+        return FileProviderHttpResponse(statusCode: 202, body: Data("{\"job_id\":\"job_div\"}".utf8))
+      }
+      if request.method == "POST" && request.url.path == "/api/v1/drive/items/transfer" {
+        return FileProviderHttpResponse(statusCode: 202, body: Data("{\"job_id\":\"job_col\"}".utf8))
+      }
+      if request.method == "PATCH" && request.url.path == "/api/v1/drive/items/itm_non" {
+        if let key = request.headers["Idempotency-Key"] {
+          nonPatchKeys.withValue { $0.append(key) }
+        }
+        return FileProviderHttpResponse(statusCode: 202, body: Data("{\"job_id\":\"job_non_dead\"}".utf8))
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/jobs/job_div" {
+        return FileProviderHttpResponse(statusCode: 200, body: Data("{\"id\":\"job_div\",\"status\":\"failed\",\"last_error\":\"opaque_code_1\"}".utf8))
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/jobs/job_col" {
+        return FileProviderHttpResponse(statusCode: 200, body: Data("{\"id\":\"job_col\",\"status\":\"failed\",\"last_error\":\"opaque_code_2\"}".utf8))
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/jobs/job_non_dead" {
+        deadJobPolls.withValue { $0 += 1 }
+        return FileProviderHttpResponse(statusCode: 200, body: Data("{\"id\":\"job_non_dead\",\"status\":\"failed\",\"last_error\":\"s3 backend timeout\"}".utf8))
+      }
+      // Live state inspection:
+      // itm_div has shifted write_etag -> version_conflict!
+      if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_div" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"id\":\"itm_div\",\"parent_id\":\"fld_1\",\"name\":\"div.txt\",\"kind\":\"file\",\"size_bytes\":10,\"write_etag\":\"\\\"etag-div-remote\\\"\",\"last_modified_device_name\":\"MacBook\",\"last_modified_source\":\"drive\"}".utf8)
+        )
+      }
+      // itm_col has unchanged write_etag, but destination fld_dest has colliding sibling itm_other_col!
+      if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_col" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"id\":\"itm_col\",\"parent_id\":\"fld_2\",\"name\":\"col.txt\",\"kind\":\"file\",\"size_bytes\":10,\"write_etag\":\"\\\"etag-col-1\\\"\"}".utf8)
+        )
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/drive/items" {
+        let parent = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?
+          .queryItems?.first(where: { $0.name == "parent_id" })?.value
+        if parent == "fld_dest" {
+          return FileProviderHttpResponse(
+            statusCode: 200,
+            body: Data("{\"items\":[{\"id\":\"itm_other_col\",\"parent_id\":\"fld_dest\",\"name\":\"col.txt\",\"kind\":\"file\",\"size_bytes\":99,\"write_etag\":\"\\\"etag-other\\\"\"}],\"next_cursor\":null,\"has_more\":false}".utf8)
+          )
+        }
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"items\":[],\"next_cursor\":null,\"has_more\":false}".utf8)
+        )
+      }
+      // itm_non has unchanged write_etag and no collision -> non-conflict retryable!
+      if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_non" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"id\":\"itm_non\",\"parent_id\":\"fld_3\",\"name\":\"non.txt\",\"kind\":\"file\",\"size_bytes\":10,\"write_etag\":\"\\\"etag-non-1\\\"\"}".utf8)
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 500)
+    }
+
+    let pass1 = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+    XCTAssertEqual(pass1.handedOffConflictIds.count, 2)
+    XCTAssertEqual(pass1.retainedOfflineIds.count, 1)
+
+    let envelopes = h.conflictStore.listConflictEnvelopes()
+    XCTAssertEqual(envelopes.first(where: { $0.itemId == "itm_div" })?.conflictKind, .versionConflict)
+    XCTAssertEqual(envelopes.first(where: { $0.itemId == "itm_col" })?.conflictKind, .nameCollision)
+
+    // Non-conflict itm_non MUST have dead job_id cleared and Idempotency-Key rotated!
+    let retainedNon = try XCTUnwrap(h.stateStore.listPendingMutations().first(where: { $0.itemId == "itm_non" }))
+    XCTAssertNil(retainedNon.pendingJobId, "Dead job_id must be cleared after S3 job failure")
+    XCTAssertNotEqual(retainedNon.idempotencyKey, nonOriginalKey, "Idempotency-Key must rotate after S3 job failure")
+
+    // Pass 2: itm_non submits fresh PATCH with rotated key and NEVER re-polls job_non_dead!
+    h.http.onSend = { request in
+      if request.method == "PATCH" && request.url.path == "/api/v1/drive/items/itm_non" {
+        if let key = request.headers["Idempotency-Key"] {
+          nonPatchKeys.withValue { $0.append(key) }
+        }
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"id\":\"itm_non\",\"parent_id\":\"fld_3\",\"name\":\"non-new.txt\",\"kind\":\"file\",\"size_bytes\":10,\"write_etag\":\"\\\"etag-non-2\\\"\"}".utf8)
+        )
+      }
+      if request.url.path == "/api/v1/jobs/job_non_dead" {
+        deadJobPolls.withValue { $0 += 1 }
+      }
+      return FileProviderHttpResponse(statusCode: 500)
+    }
+
+    let pass2 = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+    XCTAssertEqual(pass2.succeededIds.count, 1)
+    XCTAssertEqual(deadJobPolls.get(), 1, "Must NEVER poll dead job_id again on retry")
+    XCTAssertEqual(nonPatchKeys.get().count, 2)
+    XCTAssertNotEqual(nonPatchKeys.get()[0], nonPatchKeys.get()[1])
+    XCTAssertTrue(h.stateStore.listPendingMutations().isEmpty)
+  }
+
+  func testS3MissingJob404And410PreservesJobIdAcrossThreeRetriesThenReconcilesLiveState() throws {
+    // Sub-case A: File rename job returns 404/410 x3, live GET proves rename applied -> completes & chains write_etag into dependent move!
+    let h = makeHarness(signedIn: true, capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+    h.stateStore.saveWriteETag("\"etag-m1\"", for: "itm_m", name: "orig.txt", parentId: "fld_1")
+    h.stateStore.saveWriteETags(from: [
+      FileProviderDriveItem(id: "fld_dir", parentId: "fld_src", name: "Team", kind: "folder", sizeBytes: 0),
+    ])
+
+    h.http.onSend = { _ in throw URLError(.notConnectedToInternet) }
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_m",
+      parentIdentifier: "fld_1",
+      filename: "applied.txt",
+      parentChanged: false,
+      filenameChanged: true,
+      contentsChanged: false,
+      baseWriteETag: "\"etag-m1\"",
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+    _ = try h.service.modifyItem(
+      itemIdentifier: "itm_m",
+      parentIdentifier: "fld_2",
+      filename: "applied.txt",
+      parentChanged: true,
+      filenameChanged: false,
+      contentsChanged: false,
+      baseWriteETag: "\"etag-m1\"",
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+    // Sub-case B: Folder move job returns 410 x3, live GET shows folder itself is STILL in fld_src (not applied!) ->
+    // MUST clear job_id, rotate Idempotency-Key, retain retryable, and succeed on retry!
+    _ = try h.service.modifyItem(
+      itemIdentifier: "fld_dir",
+      parentIdentifier: "fld_dst",
+      filename: "Team",
+      parentChanged: true,
+      filenameChanged: false,
+      contentsChanged: false,
+      baseWriteETag: nil,
+      contentsURL: nil,
+      temporaryDirectoryURL: tempDir
+    )
+
+    let folderOrigKey = try XCTUnwrap(h.stateStore.listPendingMutations().first(where: { $0.itemId == "fld_dir" })?.idempotencyKey)
+    let jobFilePolls = LockedBox(0)
+    let jobFolderPolls = LockedBox(0)
+    let filePatchCount = LockedBox(0)
+    let folderTransferKeys = LockedBox<[String]>([])
+    let dependentMoveETag = LockedBox<String?>(nil)
+
+    h.http.onSend = { request in
+      if request.method == "PATCH" && request.url.path == "/api/v1/drive/items/itm_m" {
+        filePatchCount.withValue { $0 += 1 }
+        return FileProviderHttpResponse(statusCode: 202, body: Data("{\"job_id\":\"job_missing_file\"}".utf8))
+      }
+      if request.method == "POST" && request.url.path == "/api/v1/drive/items/transfer" {
+        let json = try JSONSerialization.jsonObject(with: request.body ?? Data()) as? [String: Any]
+        let ids = json?["item_ids"] as? [String] ?? []
+        if ids == ["itm_m"] {
+          let etags = json?["expected_write_etag"] as? [String: String]
+          dependentMoveETag.withValue { $0 = etags?["itm_m"] }
+          return FileProviderHttpResponse(
+            statusCode: 200,
+            body: Data("{\"items\":[{\"id\":\"itm_m\",\"parent_id\":\"fld_2\",\"name\":\"applied.txt\",\"kind\":\"file\",\"size_bytes\":10,\"write_etag\":\"\\\"etag-m3\\\"\"}]}".utf8)
+          )
+        }
+        if let key = request.headers["Idempotency-Key"] {
+          folderTransferKeys.withValue { $0.append(key) }
+        }
+        if folderTransferKeys.get().count == 1 {
+          return FileProviderHttpResponse(statusCode: 202, body: Data("{\"job_id\":\"job_missing_folder\"}".utf8))
+        }
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"items\":[{\"id\":\"fld_dir\",\"parent_id\":\"fld_dst\",\"name\":\"Team\",\"kind\":\"folder\",\"size_bytes\":0}]}".utf8)
+        )
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/jobs/job_missing_file" {
+        jobFilePolls.withValue { $0 += 1 }
+        return FileProviderHttpResponse(statusCode: 404, body: Data("{\"code\":\"not_found\"}".utf8))
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/jobs/job_missing_folder" {
+        jobFolderPolls.withValue { $0 += 1 }
+        return FileProviderHttpResponse(statusCode: 410, body: Data("{\"code\":\"gone\"}".utf8))
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_m" {
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"id\":\"itm_m\",\"parent_id\":\"fld_1\",\"name\":\"applied.txt\",\"kind\":\"file\",\"size_bytes\":10,\"write_etag\":\"\\\"etag-m2\\\"\"}".utf8)
+        )
+      }
+      if request.method == "GET" && request.url.path == "/api/v1/drive/items/fld_dir" {
+        // Folder itself is still in fld_src (not yet in fld_dst) -> NOT applied!
+        return FileProviderHttpResponse(
+          statusCode: 200,
+          body: Data("{\"id\":\"fld_dir\",\"parent_id\":\"fld_src\",\"name\":\"Team\",\"kind\":\"folder\",\"size_bytes\":0}".utf8)
+        )
+      }
+      return FileProviderHttpResponse(statusCode: 500)
+    }
+
+    // Pass 1 (miss #1): both jobs preserve pendingJobId and do NOT reconcile yet!
+    let pass1 = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+    XCTAssertTrue(pass1.succeededIds.isEmpty)
+    XCTAssertEqual(h.stateStore.listPendingMutations().first(where: { $0.itemId == "itm_m" && $0.kind == .itemRename })?.pendingJobId, "job_missing_file")
+    XCTAssertEqual(h.stateStore.listPendingMutations().first(where: { $0.itemId == "fld_dir" })?.pendingJobId, "job_missing_folder")
+
+    // Pass 2 (miss #2): still preserves pendingJobId without re-POSTing!
+    let pass2 = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+    XCTAssertTrue(pass2.succeededIds.isEmpty)
+    XCTAssertEqual(filePatchCount.get(), 1)
+    XCTAssertEqual(folderTransferKeys.get().count, 1)
+    XCTAssertEqual(h.stateStore.listPendingMutations().first(where: { $0.itemId == "itm_m" && $0.kind == .itemRename })?.pendingJobId, "job_missing_file")
+    XCTAssertEqual(h.stateStore.listPendingMutations().first(where: { $0.itemId == "fld_dir" })?.pendingJobId, "job_missing_folder")
+
+    // Pass 3 (miss #3): reconciles against live server state!
+    // - itm_m rename is confirmed applied -> completes, chains "\"etag-m2\"" into dependent move, which also succeeds!
+    // - fld_dir move is NOT applied -> clears pendingJobId, rotates Idempotency-Key, retains retryable!
+    let pass3 = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+    XCTAssertEqual(pass3.succeededIds.count, 2, "itm_m rename (reconciled) and dependent move must both complete")
+    XCTAssertEqual(dependentMoveETag.get(), "\"etag-m2\"")
+    XCTAssertEqual(jobFilePolls.get(), 3)
+    XCTAssertEqual(jobFolderPolls.get(), 3)
+
+    let retainedFolder = try XCTUnwrap(h.stateStore.listPendingMutations().first(where: { $0.itemId == "fld_dir" }))
+    XCTAssertNil(retainedFolder.pendingJobId)
+    XCTAssertNotEqual(retainedFolder.idempotencyKey, folderOrigKey)
+
+    // Pass 4: fld_dir replays with rotated Idempotency-Key and succeeds!
+    let pass4 = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+    XCTAssertEqual(pass4.succeededIds, [retainedFolder.id])
+    XCTAssertEqual(folderTransferKeys.get().count, 2)
+    XCTAssertNotEqual(folderTransferKeys.get()[0], folderTransferKeys.get()[1])
+    XCTAssertTrue(h.stateStore.listPendingMutations().isEmpty)
+  }
+
+  func testSharedFailClosedTrashImpactHelperCoversQueuedAndOnlineMobileDeletesAndNonRevoked401() throws {
+    // 1. Queued replay fail-closed subtree-skip cases: 403, 405, 410, 501, malformed 200, missing active_share_count,
+    //    negative active_share_count, and 404 when live GET proves item still exists ->
+    //    NEVER sends Trash, NEVER discards queued Trash, AND allows unrelated subtree to succeed!
+    let subtreeSkipCases: [(name: String, impactResponse: FileProviderHttpResponse, liveGetStatus: Int?)] = [
+      ("403_sharing_paused", FileProviderHttpResponse(statusCode: 403, body: Data("{\"code\":\"sharing_paused\"}".utf8)), nil),
+      ("405", FileProviderHttpResponse(statusCode: 405), nil),
+      ("410", FileProviderHttpResponse(statusCode: 410), nil),
+      ("501", FileProviderHttpResponse(statusCode: 501), nil),
+      ("200_malformed", FileProviderHttpResponse(statusCode: 200, body: Data("{not-json".utf8)), nil),
+      ("200_missing_count", FileProviderHttpResponse(statusCode: 200, body: Data("{\"affected_item_count\":1}".utf8)), nil),
+      ("200_negative_count", FileProviderHttpResponse(statusCode: 200, body: Data("{\"active_share_count\":-1}".utf8)), nil),
+      ("404_item_still_exists", FileProviderHttpResponse(statusCode: 404, body: Data("{\"code\":\"not_found\"}".utf8)), 200),
+    ]
+
+    for testCase in subtreeSkipCases {
+      let h = makeHarness(signedIn: true, capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+      try h.service.clearState()
+      h.stateStore.saveWriteETag("\"etag-tr\"", for: "itm_tr", name: "shared.pdf", parentId: "fld_1")
+      h.stateStore.saveWriteETag("\"etag-ind\"", for: "itm_ind", name: "other.txt", parentId: "fld_2")
+
+      h.http.onSend = { _ in throw URLError(.notConnectedToInternet) }
+      _ = try h.service.deleteItem(itemIdentifier: "itm_tr", baseWriteETag: "\"etag-tr\"")
+      _ = try h.service.modifyItem(
+        itemIdentifier: "itm_ind",
+        parentIdentifier: "fld_2",
+        filename: "other-renamed.txt",
+        parentChanged: false,
+        filenameChanged: true,
+        contentsChanged: false,
+        baseWriteETag: "\"etag-ind\"",
+        contentsURL: nil,
+        temporaryDirectoryURL: tempDir
+      )
+
+      let trashCalled = LockedBox(false)
+      let liveGetCalled = LockedBox(false)
+      h.http.onSend = { request in
+        if request.method == "POST" && request.url.path == "/api/v1/drive/trash/impact" {
+          return testCase.impactResponse
+        }
+        if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_tr" {
+          liveGetCalled.withValue { $0 = true }
+          let status = testCase.liveGetStatus ?? 500
+          return FileProviderHttpResponse(
+            statusCode: status,
+            body: Data("{\"id\":\"itm_tr\",\"parent_id\":\"fld_1\",\"name\":\"shared.pdf\",\"kind\":\"file\",\"size_bytes\":10,\"write_etag\":\"\\\"etag-tr\\\"\"}".utf8)
+          )
+        }
+        if request.method == "POST" && request.url.path == "/api/v1/drive/trash" {
+          trashCalled.withValue { $0 = true }
+          return FileProviderHttpResponse(statusCode: 204)
+        }
+        if request.method == "PATCH" && request.url.path == "/api/v1/drive/items/itm_ind" {
+          return FileProviderHttpResponse(
+            statusCode: 200,
+            body: Data("{\"id\":\"itm_ind\",\"parent_id\":\"fld_2\",\"name\":\"other-renamed.txt\",\"kind\":\"file\",\"size_bytes\":5,\"write_etag\":\"\\\"etag-ind-2\\\"\"}".utf8)
+          )
+        }
+        return FileProviderHttpResponse(statusCode: 500)
+      }
+
+      let summary = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+      XCTAssertFalse(trashCalled.get(), "Case \(testCase.name): must NEVER send Trash")
+      XCTAssertEqual(summary.retainedOfflineIds.count, 1, "Case \(testCase.name): must retain queued Trash")
+      XCTAssertEqual(summary.succeededIds.count, 1, "Case \(testCase.name): unrelated subtree must continue and succeed")
+      XCTAssertEqual(h.stateStore.listPendingMutations().map(\.itemId), ["itm_tr"], "Case \(testCase.name): must never discard queued Trash")
+      if testCase.liveGetStatus != nil {
+        XCTAssertTrue(liveGetCalled.get(), "Case \(testCase.name): 404 on trash/impact must confirm via live GET")
+      }
+    }
+
+    // 2. Queued replay transient-stop cases on trash/impact: 429, 500, network error ->
+    //    NEVER sends Trash, NEVER discards queued Trash, AND aborts the drain pass!
+    for transientCase in ["429", "500", "network"] {
+      let h = makeHarness(signedIn: true, capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+      try h.service.clearState()
+      h.stateStore.saveWriteETag("\"etag-tr\"", for: "itm_tr", name: "shared.pdf", parentId: "fld_1")
+      h.stateStore.saveWriteETag("\"etag-ind\"", for: "itm_ind", name: "other.txt", parentId: "fld_2")
+
+      h.http.onSend = { _ in throw URLError(.notConnectedToInternet) }
+      _ = try h.service.deleteItem(itemIdentifier: "itm_tr", baseWriteETag: "\"etag-tr\"")
+      _ = try h.service.modifyItem(
+        itemIdentifier: "itm_ind",
+        parentIdentifier: "fld_2",
+        filename: "other-renamed.txt",
+        parentChanged: false,
+        filenameChanged: true,
+        contentsChanged: false,
+        baseWriteETag: "\"etag-ind\"",
+        contentsURL: nil,
+        temporaryDirectoryURL: tempDir
+      )
+
+      let indCalled = LockedBox(false)
+      let trashCalled = LockedBox(false)
+      h.http.onSend = { request in
+        if request.method == "POST" && request.url.path == "/api/v1/drive/trash/impact" {
+          switch transientCase {
+          case "429":
+            return FileProviderHttpResponse(statusCode: 429, body: Data("{\"code\":\"rate_limited\"}".utf8))
+          case "500":
+            return FileProviderHttpResponse(statusCode: 500)
+          default:
+            throw URLError(.notConnectedToInternet)
+          }
+        }
+        if request.url.path == "/api/v1/drive/trash" {
+          trashCalled.withValue { $0 = true }
+        }
+        if request.url.path == "/api/v1/drive/items/itm_ind" {
+          indCalled.withValue { $0 = true }
+        }
+        return FileProviderHttpResponse(statusCode: 200)
+      }
+
+      let summary = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+      XCTAssertFalse(trashCalled.get(), "Transient \(transientCase): must NEVER send Trash")
+      XCTAssertFalse(indCalled.get(), "Transient \(transientCase): must abort drain pass before independent items")
+      XCTAssertTrue(summary.succeededIds.isEmpty)
+      XCTAssertEqual(summary.retainedOfflineIds.count, 2)
+      XCTAssertEqual(h.stateStore.listPendingMutations().count, 2)
+    }
+
+    // 3. Queued 404 on trash/impact + live GET returns 404 -> self-heals cleanly without calling Trash!
+    do {
+      let h = makeHarness(signedIn: true, capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+      try h.service.clearState()
+      h.stateStore.saveWriteETag("\"etag-gone\"", for: "itm_gone", name: "gone.txt", parentId: "fld_1")
+      h.http.onSend = { _ in throw URLError(.notConnectedToInternet) }
+      _ = try h.service.deleteItem(itemIdentifier: "itm_gone", baseWriteETag: "\"etag-gone\"")
+
+      let trashCalled = LockedBox(false)
+      let liveGetCalled = LockedBox(false)
+      h.http.onSend = { request in
+        if request.method == "POST" && request.url.path == "/api/v1/drive/trash/impact" {
+          return FileProviderHttpResponse(statusCode: 404, body: Data("{\"code\":\"not_found\"}".utf8))
+        }
+        if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_gone" {
+          liveGetCalled.withValue { $0 = true }
+          return FileProviderHttpResponse(statusCode: 404, body: Data("{\"code\":\"not_found\"}".utf8))
+        }
+        if request.url.path == "/api/v1/drive/trash" {
+          trashCalled.withValue { $0 = true }
+        }
+        return FileProviderHttpResponse(statusCode: 500)
+      }
+
+      let summary = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+      XCTAssertTrue(liveGetCalled.get())
+      XCTAssertFalse(trashCalled.get())
+      XCTAssertEqual(summary.succeededIds.count, 1)
+      XCTAssertTrue(h.stateStore.listPendingMutations().isEmpty)
+    }
+
+    // 4. Online .mobile deleteItem uses the SAME fail-closed trash/impact helper:
+    //    never sends Trash on 405/501/410/missing-count/404-while-item-exists; confirms 404 when GET returns 404!
+    do {
+      let h = makeHarness(signedIn: true, capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+      try h.service.clearState()
+      h.stateStore.saveWriteETag("\"etag-on\"", for: "itm_on", name: "online.pdf", parentId: "fld_1")
+
+      for onlineFailCase in [
+        FileProviderHttpResponse(statusCode: 405),
+        FileProviderHttpResponse(statusCode: 501),
+        FileProviderHttpResponse(statusCode: 410),
+        FileProviderHttpResponse(statusCode: 200, body: Data("{}".utf8)),
+        FileProviderHttpResponse(statusCode: 404, body: Data("{\"code\":\"not_found\"}".utf8)),
+      ] {
+        let trashCalled = LockedBox(false)
+        h.http.onSend = { request in
+          if request.method == "POST" && request.url.path == "/api/v1/drive/trash/impact" {
+            return onlineFailCase
+          }
+          if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_on" {
+            return FileProviderHttpResponse(
+              statusCode: 200,
+              body: Data("{\"id\":\"itm_on\",\"parent_id\":\"fld_1\",\"name\":\"online.pdf\",\"kind\":\"file\",\"size_bytes\":10,\"write_etag\":\"\\\"etag-on\\\"\"}".utf8)
+            )
+          }
+          if request.url.path == "/api/v1/drive/trash" {
+            trashCalled.withValue { $0 = true }
+            return FileProviderHttpResponse(statusCode: 204)
+          }
+          return FileProviderHttpResponse(statusCode: 500)
+        }
+        XCTAssertThrowsError(try h.service.deleteItem(itemIdentifier: "itm_on", baseWriteETag: "\"etag-on\""))
+        XCTAssertFalse(trashCalled.get(), "Online delete must fail closed for status \(onlineFailCase.statusCode)")
+      }
+    }
+
+    // 5. Non-revoked post-refresh 401 on trash/impact: refresh succeeds, second request still returns 401 ->
+    //    MUST retain the queue and stop the pass WITHOUT wiping stateStore or sign-in marker!
+    do {
+      let h = makeHarness(
+        signedIn: true,
+        capabilities: ["drive_write_etag", "drive_mutation_preconditions"],
+        authHttpHandler: { _, _, _ in
+          AuthHttpResponse(
+            statusCode: 200,
+            body: Data("{\"access_token\":\"tok_refreshed\",\"refresh_token\":\"rt_2\",\"expires_in\":3600}".utf8)
+          )
+        }
+      )
+      try h.service.clearState()
+      h.stateStore.saveWriteETag("\"etag-401\"", for: "itm_401", name: "keep.pdf", parentId: "fld_1")
+      h.stateStore.saveWriteETag("\"etag-next\"", for: "itm_next", name: "next.txt", parentId: "fld_2")
+
+      h.http.onSend = { _ in throw URLError(.notConnectedToInternet) }
+      _ = try h.service.deleteItem(itemIdentifier: "itm_401", baseWriteETag: "\"etag-401\"")
+      _ = try h.service.modifyItem(
+        itemIdentifier: "itm_next",
+        parentIdentifier: "fld_2",
+        filename: "next-new.txt",
+        parentChanged: false,
+        filenameChanged: true,
+        contentsChanged: false,
+        baseWriteETag: "\"etag-next\"",
+        contentsURL: nil,
+        temporaryDirectoryURL: tempDir
+      )
+
+      let nextCalled = LockedBox(false)
+      h.http.onSend = { request in
+        if request.url.path == "/api/v1/drive/trash/impact" {
+          return FileProviderHttpResponse(statusCode: 401, body: Data("{\"code\":\"unauthenticated\"}".utf8))
+        }
+        if request.url.path == "/api/v1/drive/items/itm_next" {
+          nextCalled.withValue { $0 = true }
+        }
+        return FileProviderHttpResponse(statusCode: 200)
+      }
+
+      let summary = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+      XCTAssertFalse(nextCalled.get(), "Post-refresh 401 must stop the drain pass")
+      XCTAssertTrue(summary.succeededIds.isEmpty)
+      XCTAssertEqual(summary.retainedOfflineIds.count, 2)
+      XCTAssertEqual(h.stateStore.listPendingMutations().count, 2, "Non-revoked post-refresh 401 must NOT wipe queued mutations")
+      XCTAssertEqual(h.stateStore.writeETag(for: "itm_401"), "\"etag-401\"", "Non-revoked post-refresh 401 must NOT wipe stateStore")
+      XCTAssertTrue(h.authStore.getSignInMarker().signedIn)
+    }
+
+    // 6. Online .mobile deleteItem against 403, 429, 500, and network error (enqueues offline Trash) — never calls /drive/trash!
+    do {
+      let h = makeHarness(signedIn: true, capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+      try h.service.clearState()
+      h.stateStore.saveWriteETag("\"etag-err\"", for: "itm_err", name: "doc.pdf", parentId: "fld_1")
+
+      for status in [403, 429, 500] {
+        let trashCalled = LockedBox(false)
+        h.http.onSend = { request in
+          if request.method == "POST" && request.url.path == "/api/v1/drive/trash/impact" {
+            return FileProviderHttpResponse(statusCode: status, body: Data("{\"code\":\"err_\(status)\"}".utf8))
+          }
+          if request.url.path == "/api/v1/drive/trash" {
+            trashCalled.withValue { $0 = true }
+          }
+          return FileProviderHttpResponse(statusCode: 204)
+        }
+        XCTAssertThrowsError(try h.service.deleteItem(itemIdentifier: "itm_err", baseWriteETag: "\"etag-err\""))
+        XCTAssertFalse(trashCalled.get(), "Online delete must fail closed on HTTP \(status)")
+      }
+
+      // Network error on online trash/impact queues offline Trash without calling /drive/trash.
+      let trashCalledNet = LockedBox(false)
+      h.http.onSend = { request in
+        if request.url.path == "/api/v1/drive/trash" {
+          trashCalledNet.withValue { $0 = true }
+        }
+        throw URLError(.notConnectedToInternet)
+      }
+      let netOutcome = try h.service.deleteItem(itemIdentifier: "itm_err", baseWriteETag: "\"etag-err\"")
+      XCTAssertTrue(netOutcome.queuedOffline)
+      XCTAssertFalse(trashCalledNet.get())
+    }
+
+    // 7. Rejected refresh 401 (`invalid_grant`) during .mobile replay preserves ADR-0036 terminal wipe!
+    do {
+      let h = makeHarness(
+        signedIn: true,
+        capabilities: ["drive_write_etag", "drive_mutation_preconditions"],
+        authHttpHandler: { _, _, _ in
+          AuthHttpResponse(statusCode: 400, body: Data("{\"error\":\"invalid_grant\"}".utf8))
+        }
+      )
+      try h.service.clearState()
+      h.stateStore.saveWriteETag("\"etag-rev\"", for: "itm_rev", name: "rev.pdf", parentId: "fld_1")
+      h.http.onSend = { _ in throw URLError(.notConnectedToInternet) }
+      _ = try h.service.deleteItem(itemIdentifier: "itm_rev", baseWriteETag: "\"etag-rev\"")
+
+      h.http.onSend = { _ in
+        FileProviderHttpResponse(statusCode: 401, body: Data("{\"code\":\"unauthenticated\"}".utf8))
+      }
+      _ = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+      XCTAssertFalse(h.authStore.getSignInMarker().signedIn, "Rejected refresh must clear sign-in marker (ADR-0036)")
+      XCTAssertNil(h.stateStore.writeETag(for: "itm_rev"), "Rejected refresh must wipe stateStore (ADR-0036)")
+      XCTAssertTrue(h.stateStore.listPendingMutations().isEmpty, "Rejected refresh must wipe pending queue (ADR-0036)")
+    }
+  }
+
+  func testCritic1612RegressionsStaleBaseShaMismatchPermanent409OnlineFolderDeleteAndS3EdgeCases() throws {
+    // 1. Finding 1 (HIGH): Stale caller ETag v1 with cache already at v2 must NOT capture v2's content_sha256,
+    //    so replay stages a genuine Sync Conflict instead of overwriting or trashing v2!
+    do {
+      let h = makeHarness(signedIn: true, capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+      try h.service.clearState()
+      let v2Bytes = Data("remote version 2 from another device".utf8)
+      let v2URL = try writeTempFile("stale-v2.md", contents: v2Bytes)
+      let v2Sha = try FileProviderByteComparator.sha256Hex(ofFileAt: v2URL)
+      let localEditURL = try writeTempFile("stale-local-edit.md", contents: Data("stale edit based on v1".utf8))
+
+      // Cache has v2 (from a background refresh) while caller holds v1's ETag.
+      h.stateStore.saveWriteETags(from: [
+        FileProviderDriveItem(
+          id: "itm_stale_edit",
+          parentId: "fld_1",
+          name: "doc.md",
+          kind: "file",
+          sizeBytes: Int64(v2Bytes.count),
+          writeETag: "\"etag-v2\"",
+          contentSha256: v2Sha
+        ),
+        FileProviderDriveItem(
+          id: "itm_stale_trash",
+          parentId: "fld_1",
+          name: "trash.md",
+          kind: "file",
+          sizeBytes: Int64(v2Bytes.count),
+          writeETag: "\"etag-v2\"",
+          contentSha256: v2Sha
+        ),
+      ])
+      // Also verify saveWriteETag drops stale contentSha256 when ETag changes without supplying a new hash!
+      h.stateStore.saveWriteETag("\"etag-v3\"", for: "itm_stale_trash", name: "trash.md", parentId: "fld_1")
+      XCTAssertNil(h.stateStore.cachedItem(for: "itm_stale_trash")?.contentSha256)
+
+      // Restore v2 hash on itm_stale_trash to test mismatch between caller's v1 and cache's v2.
+      h.stateStore.saveWriteETag("\"etag-v2\"", for: "itm_stale_trash", name: "trash.md", parentId: "fld_1", contentSha256: v2Sha)
+
+      h.http.onSend = { _ in throw URLError(.notConnectedToInternet) }
+      h.http.onUpload = { _, _ in throw URLError(.notConnectedToInternet) }
+
+      _ = try h.service.modifyItem(
+        itemIdentifier: "itm_stale_edit",
+        parentIdentifier: "fld_1",
+        filename: "doc.md",
+        parentChanged: false,
+        filenameChanged: false,
+        contentsChanged: true,
+        baseWriteETag: "\"etag-v1\"",
+        contentsURL: localEditURL,
+        temporaryDirectoryURL: tempDir
+      )
+      _ = try h.service.deleteItem(itemIdentifier: "itm_stale_trash", baseWriteETag: "\"etag-v1\"")
+
+      let queued = h.stateStore.listPendingMutations()
+      XCTAssertNil(queued.first(where: { $0.itemId == "itm_stale_edit" })?.baseContentSha256)
+      XCTAssertNil(queued.first(where: { $0.itemId == "itm_stale_trash" })?.baseContentSha256)
+
+      let uploadAttempts = LockedBox(0)
+      let trashAttempts = LockedBox(0)
+      h.http.onUpload = { _, _ in
+        uploadAttempts.withValue { $0 += 1 }
+        return FileProviderHttpResponse(statusCode: 412, body: Data("{\"status\":412,\"code\":\"version_conflict\"}".utf8))
+      }
+      h.http.onDownload = { _, destURL in
+        try v2Bytes.write(to: destURL)
+        return FileProviderDownloadResponse(statusCode: 200, headers: ["X-Outpost-Write-ETag": "\"etag-v2\""], fileURL: destURL)
+      }
+      h.http.onSend = { request in
+        if request.method == "POST" && request.url.path == "/api/v1/drive/trash/impact" {
+          return FileProviderHttpResponse(statusCode: 200, body: Data("{\"active_share_count\":0,\"affected_item_count\":1}".utf8))
+        }
+        if request.method == "POST" && request.url.path == "/api/v1/drive/trash" {
+          trashAttempts.withValue { $0 += 1 }
+          return FileProviderHttpResponse(statusCode: 412, body: Data("{\"status\":412,\"code\":\"version_conflict\"}".utf8))
+        }
+        if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_stale_edit" {
+          return FileProviderHttpResponse(
+            statusCode: 200,
+            body: Data("{\"id\":\"itm_stale_edit\",\"parent_id\":\"fld_1\",\"name\":\"doc.md\",\"kind\":\"file\",\"size_bytes\":\(v2Bytes.count),\"write_etag\":\"\\\"etag-v2\\\"\",\"content_sha256\":\"\(v2Sha)\"}".utf8)
+          )
+        }
+        if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_stale_trash" {
+          return FileProviderHttpResponse(
+            statusCode: 200,
+            body: Data("{\"id\":\"itm_stale_trash\",\"parent_id\":\"fld_1\",\"name\":\"trash.md\",\"kind\":\"file\",\"size_bytes\":\(v2Bytes.count),\"write_etag\":\"\\\"etag-v2\\\"\",\"content_sha256\":\"\(v2Sha)\"}".utf8)
+          )
+        }
+        return FileProviderHttpResponse(statusCode: 500)
+      }
+
+      let summary = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+      XCTAssertEqual(summary.handedOffConflictIds.count, 2, "Both stale v1 edit and trash must stage conflicts, NEVER overwrite v2")
+      XCTAssertTrue(summary.succeededIds.isEmpty)
+      XCTAssertEqual(uploadAttempts.get(), 1)
+      XCTAssertEqual(trashAttempts.get(), 1)
+    }
+
+    // 2. Finding 2: Permanent 409 codes (`protected_notes`, `invalid_destination`) hand off conflicts instead of looping forever.
+    do {
+      let h = makeHarness(signedIn: true, capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+      try h.service.clearState()
+      h.stateStore.saveWriteETag("\"etag-p1\"", for: "itm_prot", name: "Notes", parentId: nil)
+      h.http.onSend = { _ in throw URLError(.notConnectedToInternet) }
+      _ = try h.service.modifyItem(
+        itemIdentifier: "itm_prot",
+        parentIdentifier: nil,
+        filename: "MyNotes",
+        parentChanged: false,
+        filenameChanged: true,
+        contentsChanged: false,
+        baseWriteETag: "\"etag-p1\"",
+        contentsURL: nil,
+        temporaryDirectoryURL: tempDir
+      )
+
+      h.http.onSend = { request in
+        if request.method == "PATCH" {
+          return FileProviderHttpResponse(statusCode: 409, body: Data("{\"status\":409,\"code\":\"protected_notes\"}".utf8))
+        }
+        if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_prot" {
+          return FileProviderHttpResponse(
+            statusCode: 200,
+            body: Data("{\"id\":\"itm_prot\",\"name\":\"Notes\",\"kind\":\"file\",\"size_bytes\":5,\"write_etag\":\"\\\"etag-p1\\\"\"}".utf8)
+          )
+        }
+        return FileProviderHttpResponse(statusCode: 500)
+      }
+
+      let summary = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+      XCTAssertEqual(summary.handedOffConflictIds.count, 1)
+      XCTAssertTrue(h.stateStore.listPendingMutations().isEmpty)
+    }
+
+    // 3. Finding 3: Online folder delete while a descendant has queued mutations MUST queue behind it rather than overtaking!
+    do {
+      let h = makeHarness(signedIn: true, capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+      try h.service.clearState()
+      h.stateStore.saveWriteETags(from: [
+        FileProviderDriveItem(id: "fld_parent", parentId: nil, name: "Parent", kind: "folder", sizeBytes: 0),
+        FileProviderDriveItem(id: "fld_child", parentId: "fld_parent", name: "Child", kind: "folder", sizeBytes: 0),
+        FileProviderDriveItem(id: "itm_leaf", parentId: "fld_child", name: "leaf.txt", kind: "file", sizeBytes: 5, writeETag: "\"etag-l1\""),
+      ])
+
+      h.http.onUpload = { _, _ in throw URLError(.notConnectedToInternet) }
+      let leafURL = try writeTempFile("online-del-leaf.txt", contents: Data("pending leaf edit".utf8))
+      _ = try h.service.modifyItem(
+        itemIdentifier: "itm_leaf",
+        parentIdentifier: "fld_child",
+        filename: "leaf.txt",
+        parentChanged: false,
+        filenameChanged: false,
+        contentsChanged: true,
+        baseWriteETag: "\"etag-l1\"",
+        contentsURL: leafURL,
+        temporaryDirectoryURL: tempDir
+      )
+
+      // Now back online: delete fld_parent -> MUST queue behind queued descendant edit instead of sending Trash immediately!
+      let trashSent = LockedBox(false)
+      h.http.onSend = { request in
+        if request.url.path == "/api/v1/drive/trash" || request.url.path == "/api/v1/drive/trash/impact" {
+          trashSent.withValue { $0 = true }
+        }
+        return FileProviderHttpResponse(statusCode: 204)
+      }
+      let delOutcome = try h.service.deleteItem(itemIdentifier: "fld_parent")
+      XCTAssertTrue(delOutcome.queuedOffline, "Online folder delete must queue behind queued descendant mutation")
+      XCTAssertFalse(trashSent.get())
+      XCTAssertEqual(h.stateStore.listPendingMutations().count, 2)
+    }
+
+    // 4. Finding 6, 7 & 9:
+    //    - Path-ETag recovery on rename, move, AND trash (including download-fallback when content_sha256 is absent)
+    //    - S3 job failure where target state was ALREADY applied completes cleanly instead of raising a false conflict
+    //    - Failed S3 Trash job (remote edit -> trash_conflict, remote 404 -> self-heal, non-conflict -> clear job & rotate key)
+    //    - Online mobile delete 202 job failure where item is confirmed 404 self-heals cleanly
+    //    - Missing S3 folder job confirmed applied (folder itself moved) completes cleanly
+    do {
+      let h = makeHarness(signedIn: true, capabilities: ["drive_write_etag", "drive_mutation_preconditions"])
+      try h.service.clearState()
+      let content = Data("shared immutable bytes for move and trash recovery".utf8)
+      let contentURL = try writeTempFile("recover-struct.txt", contents: content)
+      let contentSha = try FileProviderByteComparator.sha256Hex(ofFileAt: contentURL)
+
+      h.stateStore.saveWriteETags(from: [
+        FileProviderDriveItem(id: "itm_rec_move", parentId: "fld_1", name: "m.txt", kind: "file", sizeBytes: Int64(content.count), writeETag: "\"em1\"", contentSha256: contentSha),
+        FileProviderDriveItem(id: "itm_rec_trash", parentId: "fld_1", name: "t.txt", kind: "file", sizeBytes: Int64(content.count), writeETag: "\"et1\"", contentSha256: contentSha),
+        FileProviderDriveItem(id: "itm_s3_applied", parentId: "fld_1", name: "before.txt", kind: "file", sizeBytes: Int64(content.count), writeETag: "\"ea1\"", contentSha256: contentSha),
+        FileProviderDriveItem(id: "itm_s3_tr_gone", parentId: "fld_1", name: "gone.txt", kind: "file", sizeBytes: 5, writeETag: "\"eg1\""),
+        FileProviderDriveItem(id: "fld_miss_ok", parentId: "fld_src", name: "MovedDir", kind: "folder", sizeBytes: 0),
+      ])
+
+      h.http.onSend = { _ in throw URLError(.notConnectedToInternet) }
+      _ = try h.service.modifyItem(itemIdentifier: "itm_rec_move", parentIdentifier: "fld_2", filename: "m.txt", parentChanged: true, filenameChanged: false, contentsChanged: false, baseWriteETag: "\"em1\"", contentsURL: nil, temporaryDirectoryURL: tempDir)
+      _ = try h.service.deleteItem(itemIdentifier: "itm_rec_trash", baseWriteETag: "\"et1\"")
+      _ = try h.service.modifyItem(itemIdentifier: "itm_s3_applied", parentIdentifier: "fld_1", filename: "after.txt", parentChanged: false, filenameChanged: true, contentsChanged: false, baseWriteETag: "\"ea1\"", contentsURL: nil, temporaryDirectoryURL: tempDir)
+      _ = try h.service.deleteItem(itemIdentifier: "itm_s3_tr_gone", baseWriteETag: "\"eg1\"")
+      _ = try h.service.modifyItem(itemIdentifier: "fld_miss_ok", parentIdentifier: "fld_dst", filename: "MovedDir", parentChanged: true, filenameChanged: false, contentsChanged: false, baseWriteETag: nil, contentsURL: nil, temporaryDirectoryURL: tempDir)
+
+      h.http.onDownload = { _, destURL in
+        try content.write(to: destURL)
+        return FileProviderDownloadResponse(statusCode: 200, headers: ["X-Outpost-Write-ETag": "\"et2\""], fileURL: destURL)
+      }
+      h.http.onSend = { request in
+        if request.method == "POST" && request.url.path == "/api/v1/drive/trash/impact" {
+          return FileProviderHttpResponse(statusCode: 200, body: Data("{\"active_share_count\":0,\"affected_item_count\":1}".utf8))
+        }
+        if request.method == "POST" && request.url.path == "/api/v1/drive/items/transfer" {
+          let json = try JSONSerialization.jsonObject(with: request.body ?? Data()) as? [String: Any]
+          let ids = json?["item_ids"] as? [String] ?? []
+          if ids == ["itm_rec_move"] {
+            let etag = (json?["expected_write_etag"] as? [String: String])?["itm_rec_move"]
+            if etag == "\"em1\"" {
+              return FileProviderHttpResponse(statusCode: 412, body: Data("{\"status\":412,\"code\":\"version_conflict\"}".utf8))
+            }
+            XCTAssertEqual(etag, "\"em2\"")
+            return FileProviderHttpResponse(statusCode: 200, body: Data("{\"items\":[{\"id\":\"itm_rec_move\",\"parent_id\":\"fld_2\",\"name\":\"m.txt\",\"kind\":\"file\",\"size_bytes\":\(content.count),\"write_etag\":\"\\\"em3\\\"\"}]}".utf8))
+          }
+          return FileProviderHttpResponse(statusCode: 202, body: Data("{\"job_id\":\"job_fld_applied\"}".utf8))
+        }
+        if request.method == "POST" && request.url.path == "/api/v1/drive/trash" {
+          let json = try JSONSerialization.jsonObject(with: request.body ?? Data()) as? [String: Any]
+          let ids = json?["item_ids"] as? [String] ?? []
+          if ids == ["itm_rec_trash"] {
+            let etag = (json?["expected_write_etag"] as? [String: String])?["itm_rec_trash"]
+            if etag == "\"et1\"" {
+              return FileProviderHttpResponse(statusCode: 412, body: Data("{\"status\":412,\"code\":\"version_conflict\"}".utf8))
+            }
+            XCTAssertEqual(etag, "\"et2\"")
+            return FileProviderHttpResponse(statusCode: 204)
+          }
+          return FileProviderHttpResponse(statusCode: 202, body: Data("{\"job_id\":\"job_tr_gone\"}".utf8))
+        }
+        if request.method == "PATCH" && request.url.path == "/api/v1/drive/items/itm_s3_applied" {
+          return FileProviderHttpResponse(statusCode: 202, body: Data("{\"job_id\":\"job_ren_applied\"}".utf8))
+        }
+        if request.method == "GET" && request.url.path == "/api/v1/jobs/job_ren_applied" {
+          return FileProviderHttpResponse(statusCode: 200, body: Data("{\"id\":\"job_ren_applied\",\"status\":\"failed\",\"last_error\":\"post_commit_err\"}".utf8))
+        }
+        if request.method == "GET" && request.url.path == "/api/v1/jobs/job_tr_gone" {
+          return FileProviderHttpResponse(statusCode: 200, body: Data("{\"id\":\"job_tr_gone\",\"status\":\"failed\",\"last_error\":\"already_gone\"}".utf8))
+        }
+        if request.method == "GET" && request.url.path == "/api/v1/jobs/job_fld_applied" {
+          return FileProviderHttpResponse(statusCode: 404, body: Data("{\"code\":\"not_found\"}".utf8))
+        }
+        if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_rec_move" {
+          return FileProviderHttpResponse(statusCode: 200, body: Data("{\"id\":\"itm_rec_move\",\"parent_id\":\"fld_1\",\"name\":\"m.txt\",\"kind\":\"file\",\"size_bytes\":\(content.count),\"write_etag\":\"\\\"em2\\\"\",\"content_sha256\":\"\(contentSha)\"}".utf8))
+        }
+        if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_rec_trash" {
+          // Omit content_sha256 to exercise download-fallback path-ETag recovery on Trash!
+          return FileProviderHttpResponse(statusCode: 200, body: Data("{\"id\":\"itm_rec_trash\",\"parent_id\":\"fld_1\",\"name\":\"t.txt\",\"kind\":\"file\",\"size_bytes\":\(content.count),\"write_etag\":\"\\\"et2\\\"\"}".utf8))
+        }
+        if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_s3_applied" {
+          return FileProviderHttpResponse(statusCode: 200, body: Data("{\"id\":\"itm_s3_applied\",\"parent_id\":\"fld_1\",\"name\":\"after.txt\",\"kind\":\"file\",\"size_bytes\":\(content.count),\"write_etag\":\"\\\"ea2\\\"\",\"content_sha256\":\"\(contentSha)\"}".utf8))
+        }
+        if request.method == "GET" && request.url.path == "/api/v1/drive/items/itm_s3_tr_gone" {
+          return FileProviderHttpResponse(statusCode: 404, body: Data("{\"code\":\"not_found\"}".utf8))
+        }
+        if request.method == "GET" && request.url.path == "/api/v1/drive/items/fld_miss_ok" {
+          return FileProviderHttpResponse(statusCode: 200, body: Data("{\"id\":\"fld_miss_ok\",\"parent_id\":\"fld_dst\",\"name\":\"MovedDir\",\"kind\":\"folder\",\"size_bytes\":0}".utf8))
+        }
+        return FileProviderHttpResponse(statusCode: 500)
+      }
+
+      // Pass 1: move recovery, trash download-fallback recovery, already-applied S3 rename, and 404 S3 trash all succeed!
+      // fld_miss_ok hits missing job miss #1.
+      let p1 = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+      XCTAssertEqual(p1.succeededIds.count, 4)
+      XCTAssertTrue(p1.handedOffConflictIds.isEmpty)
+      XCTAssertEqual(h.stateStore.listPendingMutations().map(\.itemId), ["fld_miss_ok"])
+
+      // Pass 2 (miss #2) -> still retained; Pass 3 (miss #3) -> folder move confirmed applied -> succeeds!
+      _ = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+      XCTAssertEqual(h.stateStore.listPendingMutations().count, 1)
+      let p3 = h.service.replayPendingMutations(temporaryDirectoryURL: tempDir)
+      XCTAssertEqual(p3.succeededIds.count, 1)
+      XCTAssertTrue(h.stateStore.listPendingMutations().isEmpty)
+
+      // Online mobile delete 202 job failure where live GET confirms 404 -> succeeds cleanly!
+      h.stateStore.saveWriteETag("\"eon1\"", for: "itm_on_gone", name: "gone-on.txt", parentId: "fld_1")
+      h.http.onSend = { request in
+        if request.url.path == "/api/v1/drive/trash/impact" {
+          return FileProviderHttpResponse(statusCode: 200, body: Data("{\"active_share_count\":0,\"affected_item_count\":1}".utf8))
+        }
+        if request.url.path == "/api/v1/drive/trash" {
+          return FileProviderHttpResponse(statusCode: 202, body: Data("{\"job_id\":\"job_on_gone\"}".utf8))
+        }
+        if request.url.path == "/api/v1/jobs/job_on_gone" {
+          return FileProviderHttpResponse(statusCode: 200, body: Data("{\"id\":\"job_on_gone\",\"status\":\"failed\",\"last_error\":\"gone\"}".utf8))
+        }
+        if request.url.path == "/api/v1/drive/items/itm_on_gone" {
+          return FileProviderHttpResponse(statusCode: 404, body: Data("{\"code\":\"not_found\"}".utf8))
+        }
+        return FileProviderHttpResponse(statusCode: 500)
+      }
+      let onGoneOutcome = try h.service.deleteItem(itemIdentifier: "itm_on_gone", baseWriteETag: "\"eon1\"")
+      XCTAssertFalse(onGoneOutcome.queuedOffline)
+      XCTAssertFalse(onGoneOutcome.jobStillRunning)
+      XCTAssertNil(h.stateStore.writeETag(for: "itm_on_gone"))
+    }
+  }
+
   // MARK: - 8. ADR-0035 / ADR-0036 Source Hygiene Scan (Zero SQLite / RN / Hermes / ExpoModulesCore in Extension)
 
   func testExtensionAndCoreSourcesContainZeroSQLiteReactNativeOrExpoModulesImports() throws {
