@@ -206,7 +206,12 @@ expand_full_coverage() {
 
 is_shell_shebang() {
     local line=${1%$'\r'}
-    [[ $line =~ ^#![[:space:]]*(/(usr/)?(local/)?bin/(env[[:space:]]+(-[A-Za-z0-9]+[[:space:]]+)*)?)(ba|da|a|k)?sh([[:space:]]|$) ]]
+    [[ $line == '#!'* ]] || return 1
+    local rest=${line#'#!'}
+    rest=${rest#"${rest%%[![:space:]]*}"}
+    local direct_re='^(/[^[:space:]]+)?/(ba|da|a|k)?sh([[:space:]]|$)'
+    local env_re='^(/[^[:space:]]+)?/env([[:space:]]+-[^[:space:]]+)*[[:space:]]+(ba|da|a|k)?sh([[:space:]]|$)'
+    [[ $rest =~ $direct_re || $rest =~ $env_re ]]
 }
 
 # Returns 0 if file is a shell script (*.sh or extensionless regular file with
@@ -583,8 +588,9 @@ while IFS= read -r file; do
         scripts/build-release* | scripts/check-binary* | \
             scripts/check-deploy* | scripts/check-drive-packaging-pins* | \
             scripts/check-go-test-hygiene.go | scripts/check-repo-contracts* | \
-            scripts/check-vulns* | scripts/docs-screenshots | \
-            scripts/ghcr-manifest* | scripts/interop/* | \
+            scripts/check-root-hygiene* | scripts/check-vulns* | \
+            scripts/docs-screenshots | scripts/ghcr-manifest* | \
+            scripts/interop/* | scripts/lint-scripts* | \
             scripts/mobile-cd-workflows.test.sh | scripts/plan-vps-edge* | \
             scripts/pre-mobile-release | scripts/refresh-ci-weights* | \
             scripts/report-perf-drift* | scripts/restore-perf-history* | \
