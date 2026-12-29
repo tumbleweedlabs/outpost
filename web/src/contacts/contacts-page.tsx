@@ -223,7 +223,6 @@ export function ContactsPage({ userID, contactID: routeContactID, trashBookID = 
   const mutations = useContactsMutations({
     userID,
     activeBook,
-    groupID,
     contactID,
     mode: draft.mode,
     restoredDraft: draft.restoredDraft,

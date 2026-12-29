@@ -74,8 +74,11 @@ export function DriveFolderTree({
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const foldersRef = useRef(new Map<string, Item>());
   const treeID = useId();
-  const ancestorKey = activeAncestors.join('/');
-  const ancestorSet = useMemo(() => new Set(activeAncestors), [ancestorKey]);
+  const ancestorKey = activeAncestors.join('\0');
+  const ancestorSet = useMemo(
+    () => new Set(ancestorKey ? ancestorKey.split('\0') : []),
+    [ancestorKey],
+  );
 
   const clearOpen = useCallback((id: string) => {
     setOpen((current) => {
@@ -245,11 +248,12 @@ function DriveFolderBranch({
   const openState = ctx.open[folder.id];
   const expanded = hasSubfolders && (openState ?? isAncestor);
 
+  const { clearOpen } = ctx;
   useEffect(() => {
     if (folder.has_subfolders === false && openState !== undefined) {
-      ctx.clearOpen(folder.id);
+      clearOpen(folder.id);
     }
-  }, [folder.has_subfolders, folder.id, openState, ctx.clearOpen]);
+  }, [folder.has_subfolders, folder.id, openState, clearOpen]);
 
   const query = useListing(
     ctx.userID,

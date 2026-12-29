@@ -1961,6 +1961,313 @@ test_verified_docs_and_dynamic_scripts_coverage() {
     git clean -fdq
 }
 
+test_spec_1528_hygiene_tray_script_and_linter_routing() {
+    new_repo
+    git checkout -q main
+    mkdir -p \
+        drive/ci \
+        drive/crates/outpost-drive-core/src \
+        drive/linux/folio-plugin \
+        drive/packaging/appimage \
+        drive/tray/src-tauri/src \
+        drive/tray/tests \
+        drive/tray/ui \
+        mobile/scripts \
+        mobile/src \
+        .github/workflows
+    printf 'version: "2"\n' >.golangci.yml
+    printf '{"rules":{}}\n' >.oxlintrc.json
+    printf '{"singleQuote":true}\n' >.oxfmtrc.json
+    printf 'root = true\n' >.editorconfig
+    printf '# Agents\n' >AGENTS.md
+    ln -s AGENTS.md CLAUDE.md
+    printf 'reviews:\n  request_changes_workflow: false\n' >.coderabbit.yaml
+    printf '# ignore revs\n' >.git-blame-ignore-revs
+    printf 'pub fn core() {}\n' >drive/crates/outpost-drive-core/src/lib.rs
+    printf '{"name":"outpost-drive-ui"}\n' >drive/tray/package.json
+    printf 'export const app = 1;\n' >drive/tray/ui/app.js
+    printf 'body {}\n' >drive/tray/ui/styles.css
+    printf 'import assert from "node:assert";\n' >drive/tray/tests/components.test.mjs
+    printf 'pub fn tray_main() {}\n' >drive/tray/src-tauri/src/lib.rs
+    printf '#!/usr/bin/env bash\necho tray\n' >drive/ci/07-tray-ui.sh
+    printf '#!/bin/sh\nexec ./usr/bin/outpost-drive "$@"\n' >drive/packaging/appimage/AppRun
+    printf '#!/usr/bin/env python3\nprint("ok")\n' >drive/linux/folio-plugin/action
+    printf '{"name":"mobile"}\n' >mobile/package.json
+    printf 'export const screen = 1;\n' >mobile/src/app.tsx
+    printf 'name: CI\n' >.github/workflows/ci.yml
+    commit "seed spec 1528 paths"
+    git checkout -q -B branch main
+    stub_tools
+
+    local out calls status p
+
+    # 1. .golangci.yml -> make ci-go-vet ONLY (skipping scripts, web, artifacts, oasdiff, go-test, mobile, drive, e2e).
+    printf '# edit\n' >>.golangci.yml
+    out=$("$script" --list main 2>&1)
+    assert_not_contains "$out" "WARNING:"
+    assert_contains "$(plan_line "$out" "vet")" "make ci-go-vet"
+    assert_contains "$(plan_line "$out" "scripts")" "(skip: no script/CI/verified-doc changes)"
+    assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+    assert_contains "$(plan_line "$out" "artifacts")" "(skip: no build/artifact contract changes)"
+    assert_contains "$(plan_line "$out" "oasdiff")" "(skip: no API/OpenAPI changes)"
+    assert_contains "$(plan_line "$out" "go-test")" "(skip: no affected Go packages)"
+    assert_contains "$(plan_line "$out" "mobile")" "(skip: mobile not affected)"
+    assert_contains "$(plan_line "$out" "drive")" "(skip: drive not affected)"
+    assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
+
+    : >"$t/calls.log"
+    out=$(PATH="$t/bin:$PATH" "$script" main 2>&1)
+    calls=$(cat "$t/calls.log")
+    assert_eq "$calls" "make ci-go-vet
+check-new-tests --fast --no-build main"
+    assert_contains "$out" "Result: PASS (2 of 2 steps passed)"
+
+    # Failing ci-go-vet reports FAIL while still executing check-new-tests.
+    : >"$t/calls.log"
+    status=0
+    out=$(FAIL_MAKE_TARGETS=ci-go-vet PATH="$t/bin:$PATH" "$script" main 2>&1) || status=$?
+    ((status != 0)) || fail "expected non-zero exit when ci-go-vet fails"
+    assert_contains "$out" "FAIL  ci-go-vet"
+    assert_contains "$out" "PASS  check-new-tests (--fast --no-build)"
+    assert_contains "$out" "Result: FAIL (1 of 2 steps failed)"
+    git checkout -q -- .golangci.yml
+
+    # 2. .oxlintrc.json, .oxfmtrc.json, .editorconfig -> make ci-contract-web + make ci-mobile-static ONLY.
+    mkdir -p mobile/node_modules
+    for p in ".oxlintrc.json" ".oxfmtrc.json" ".editorconfig"; do
+        printf '\n' >>"$p"
+        out=$("$script" --list main 2>&1)
+        assert_not_contains "$out" "WARNING:"
+        assert_contains "$(plan_line "$out" "vet")" "(skip: no Go changes)"
+        assert_contains "$(plan_line "$out" "scripts")" "(skip: no script/CI/verified-doc changes)"
+        assert_contains "$(plan_line "$out" "web")" "make ci-contract-web"
+        assert_contains "$(plan_line "$out" "artifacts")" "(skip: no build/artifact contract changes)"
+        assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-static"
+        assert_contains "$(plan_line "$out" "mobile-int")" "(skip: mobile integration not affected)"
+        assert_contains "$(plan_line "$out" "drive")" "(skip: drive not affected)"
+        assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
+        git checkout -q -- "$p"
+    done
+
+    # Execution for .oxlintrc.json: runs ci-contract-web + ci-mobile-static (NOT ci-mobile-checks),
+    # and skipped ci-contract-scripts/ci-go-vet never fail even if FAIL_MAKE_TARGETS names them.
+    printf '\n' >>.oxlintrc.json
+    : >"$t/calls.log"
+    out=$(FAIL_MAKE_TARGETS="ci-go-vet ci-contract-scripts ci-contract-artifacts" PATH="$t/bin:$PATH" "$script" main 2>&1)
+    calls=$(cat "$t/calls.log")
+    assert_contains "$calls" "make ci-contract-web"
+    assert_contains "$calls" "make ci-mobile-static"
+    assert_not_contains "$calls" "make ci-mobile-checks"
+    assert_not_contains "$calls" "make ci-contract-scripts"
+    assert_contains "$out" "Result: PASS (3 of 3 steps passed)"
+
+    # Failing ci-contract-web still runs ci-mobile-static and check-new-tests.
+    : >"$t/calls.log"
+    status=0
+    out=$(FAIL_MAKE_TARGETS=ci-contract-web PATH="$t/bin:$PATH" "$script" main 2>&1) || status=$?
+    ((status != 0)) || fail "expected non-zero exit when ci-contract-web fails"
+    assert_contains "$out" "FAIL  ci-contract-web"
+    assert_contains "$out" "PASS  ci-mobile-static"
+    assert_contains "$out" "Result: FAIL (1 of 3 steps failed)"
+
+    # Missing mobile/node_modules fails ci-mobile-static with actionable hint while running ci-contract-web.
+    rmdir mobile/node_modules
+    : >"$t/calls.log"
+    status=0
+    out=$(PATH="$t/bin:$PATH" "$script" main 2>&1) || status=$?
+    ((status != 0)) || fail "expected non-zero exit when mobile/node_modules is missing for ci-mobile-static"
+    assert_contains "$out" "PASS  ci-contract-web"
+    assert_contains "$out" "FAIL  ci-mobile-static"
+    assert_contains "$out" "npm --prefix mobile ci"
+    assert_not_contains "$(cat "$t/calls.log")" "make ci-mobile-static"
+    mkdir -p mobile/node_modules
+
+    # Mixed .oxlintrc.json + mobile/src/app.tsx upgrades [mobile] to make ci-mobile-checks (no duplicate run).
+    printf '// edit\n' >>mobile/src/app.tsx
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "web")" "make ci-contract-web"
+    assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
+    git checkout -q -- .oxlintrc.json mobile/src/app.tsx
+    rmdir mobile/node_modules
+
+    # 3. Outpost Drive tray UI and tests -> make ci-contract-web + make ci-drive-checks ONLY.
+    for p in \
+        "drive/tray/ui/app.js" \
+        "drive/tray/ui/styles.css" \
+        "drive/tray/tests/components.test.mjs" \
+        "drive/tray/package.json" \
+        "drive/tray/helper.mjs"; do
+        printf '// tray edit\n' >>"$p"
+        out=$("$script" --list main 2>&1)
+        assert_not_contains "$out" "WARNING:"
+        assert_contains "$(plan_line "$out" "vet")" "(skip: no Go changes)"
+        assert_contains "$(plan_line "$out" "scripts")" "(skip: no script/CI/verified-doc changes)"
+        assert_contains "$(plan_line "$out" "web")" "make ci-contract-web"
+        assert_contains "$(plan_line "$out" "artifacts")" "(skip: no build/artifact contract changes)"
+        assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+        assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
+        git reset -q --hard main
+        git clean -fdq
+    done
+
+    printf '// tray edit\n' >>drive/tray/ui/app.js
+    : >"$t/calls.log"
+    status=0
+    out=$(FAIL_MAKE_TARGETS=ci-contract-web PATH="$t/bin:$PATH" "$script" main 2>&1) || status=$?
+    ((status != 0)) || fail "expected non-zero exit when tray ci-contract-web fails"
+    assert_contains "$out" "FAIL  ci-contract-web"
+    assert_contains "$out" "PASS  ci-drive-checks"
+    assert_contains "$out" "Result: FAIL (1 of 3 steps failed)"
+    git checkout -q -- drive/tray/ui/app.js
+
+    # 4. Pure Rust Outpost Drive (including tray src-tauri Rust and extensionless Python)
+    #    continues skipping ci-contract-web and ci-contract-scripts cleanly!
+    for p in \
+        "drive/crates/outpost-drive-core/src/lib.rs" \
+        "drive/tray/src-tauri/src/lib.rs" \
+        "drive/linux/folio-plugin/action"; do
+        printf '\n' >>"$p"
+        out=$("$script" --list main 2>&1)
+        assert_not_contains "$out" "WARNING:"
+        assert_contains "$(plan_line "$out" "scripts")" "(skip: no script/CI/verified-doc changes)"
+        assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+        assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+        : >"$t/calls.log"
+        # Even when ci-contract-web and ci-contract-scripts would fail, skipped steps pass cleanly!
+        out=$(FAIL_MAKE_TARGETS="ci-contract-web ci-contract-scripts" PATH="$t/bin:$PATH" "$script" main 2>&1)
+        assert_contains "$out" "Result: PASS (2 of 2 steps passed)"
+        assert_not_contains "$(cat "$t/calls.log")" "ci-contract-web"
+        assert_not_contains "$(cat "$t/calls.log")" "ci-contract-scripts"
+        git checkout -q -- "$p"
+    done
+
+    # 5. Tracked/untracked shell scripts (*.sh and extensionless shebang scripts) add make ci-contract-scripts.
+    for p in \
+        "drive/ci/07-tray-ui.sh" \
+        "drive/packaging/appimage/AppRun"; do
+        printf '# edit\n' >>"$p"
+        out=$("$script" --list main 2>&1)
+        assert_not_contains "$out" "WARNING:"
+        assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+        assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+        assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+        : >"$t/calls.log"
+        status=0
+        out=$(FAIL_MAKE_TARGETS=ci-contract-scripts PATH="$t/bin:$PATH" "$script" main 2>&1) || status=$?
+        ((status != 0)) || fail "expected non-zero exit when ci-contract-scripts fails on $p"
+        assert_contains "$out" "FAIL  ci-contract-scripts"
+        assert_contains "$out" "PASS  ci-drive-checks"
+        assert_contains "$out" "Result: FAIL (1 of 3 steps failed)"
+        git checkout -q -- "$p"
+    done
+
+    # Deleting extensionless AppRun still routes to ci-contract-scripts + ci-drive-checks (merge-base blob check).
+    git rm -q drive/packaging/appimage/AppRun
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+    assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+    git reset -q --hard main
+
+    # Renaming AppRun -> docs/AppRun.md (with diff.renames=copies) still routes to ci-contract-scripts + ci-drive-checks.
+    git config diff.renames copies
+    git mv drive/packaging/appimage/AppRun docs/AppRun.md
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+    assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
+    git reset -q --hard main
+
+    # Mobile shell script adds ci-contract-scripts alongside ci-mobile-checks.
+    mkdir -p mobile/scripts
+    printf '#!/usr/bin/env bash\necho ok\n' >mobile/scripts/custom.sh
+    out=$("$script" --list main 2>&1)
+    assert_not_contains "$out" "WARNING:"
+    assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+    assert_contains "$(plan_line "$out" "mobile")" "make ci-mobile-checks"
+    rm -rf mobile/scripts
+
+    # Shell script under docs/ is NOT skipped as docs-only; routes to ci-contract-scripts.
+    printf '#!/usr/bin/env bash\necho doc-sh\n' >docs/helper.sh
+    out=$("$script" --list main 2>&1)
+    assert_not_contains "$out" "WARNING:"
+    assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+    assert_contains "$(plan_line "$out" "vet")" "(skip: no Go changes)"
+    rm -f docs/helper.sh
+
+    # 6. Web & mobile manifest edits trigger make ci-contract-scripts (version-parity check) alongside surface checks.
+    mkdir -p mobile/node_modules
+    for p in "web/package.json" "mobile/package.json"; do
+        printf '\n' >>"$p"
+        : >"$t/calls.log"
+        status=0
+        out=$(FAIL_MAKE_TARGETS=ci-contract-scripts PATH="$t/bin:$PATH" "$script" main 2>&1) || status=$?
+        ((status != 0)) || fail "expected non-zero exit when ci-contract-scripts fails on $p"
+        calls=$(cat "$t/calls.log")
+        assert_contains "$calls" "make ci-contract-scripts"
+        assert_contains "$calls" "make ci-contract-web"
+        assert_contains "$calls" "make ci-mobile-checks"
+        assert_contains "$out" "FAIL  ci-contract-scripts"
+        git checkout -q -- "$p"
+    done
+    rmdir mobile/node_modules
+
+    # 7. Root repo-hygiene files (AGENTS.md, CLAUDE.md symlink, .coderabbit.yaml, .git-blame-ignore-revs)
+    #    route to fast make ci-contract-scripts ONLY (never skipped as docs-only, never fail-closed full).
+    for p in "AGENTS.md" ".coderabbit.yaml" ".git-blame-ignore-revs"; do
+        printf '# edit\n' >>"$p"
+        out=$("$script" --list main 2>&1)
+        assert_not_contains "$out" "WARNING:"
+        assert_contains "$(plan_line "$out" "vet")" "(skip: no Go changes)"
+        assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+        assert_contains "$(plan_line "$out" "web")" "(skip: no web changes)"
+        assert_contains "$(plan_line "$out" "artifacts")" "(skip: no build/artifact contract changes)"
+        assert_contains "$(plan_line "$out" "oasdiff")" "(skip: no API/OpenAPI changes)"
+        assert_contains "$(plan_line "$out" "go-test")" "(skip: no affected Go packages)"
+        assert_contains "$(plan_line "$out" "mobile")" "(skip: mobile not affected)"
+        assert_contains "$(plan_line "$out" "drive")" "(skip: drive not affected)"
+        assert_contains "$(plan_line "$out" "e2e")" "(skip: no affected E2E specs)"
+        git checkout -q -- "$p"
+    done
+
+    # CLAUDE.md symlink update runs ONLY ci-contract-scripts + check-new-tests and reports FAIL cleanly if it fails.
+    rm -f CLAUDE.md
+    ln -s ./AGENTS.md CLAUDE.md
+    : >"$t/calls.log"
+    out=$(PATH="$t/bin:$PATH" "$script" main 2>&1)
+    calls=$(cat "$t/calls.log")
+    assert_eq "$calls" "make ci-contract-scripts
+check-new-tests --fast --no-build main"
+    assert_contains "$out" "Result: PASS (2 of 2 steps passed)"
+
+    : >"$t/calls.log"
+    status=0
+    out=$(FAIL_MAKE_TARGETS=ci-contract-scripts PATH="$t/bin:$PATH" "$script" main 2>&1) || status=$?
+    ((status != 0)) || fail "expected non-zero exit when ci-contract-scripts fails on CLAUDE.md"
+    assert_contains "$out" "FAIL  ci-contract-scripts"
+    assert_contains "$out" "Result: FAIL (1 of 2 steps failed)"
+    git checkout -q -- CLAUDE.md
+
+    # 8. Ambiguous / near-miss paths and workflow deletion fail closed to full coverage.
+    for p in "sub/AGENTS.md" "sub/.golangci.yml" ".coderabbit.yml"; do
+        mkdir -p "$(dirname -- "$p")"
+        printf 'ambiguous\n' >"$p"
+        out=$("$script" --list main 2>&1)
+        assert_contains "$out" "WARNING: unmapped path '$p'"
+        assert_contains "$(plan_line "$out" "vet")" "make ci-go-vet"
+        assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+        assert_contains "$(plan_line "$out" "web")" "make ci-contract-web"
+        assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
+        assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
+        git clean -fdq
+    done
+
+    git rm -q .github/workflows/ci.yml
+    out=$("$script" --list main 2>&1)
+    assert_contains "$(plan_line "$out" "scripts")" "make ci-contract-scripts"
+    assert_contains "$(plan_line "$out" "go-test")" "./internal/backup"
+    assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
+    git reset -q --hard main
+}
+
 lint
 run test_go_changes_and_direct_reverse_deps
 run test_test_only_reverse_deps
@@ -1982,6 +2289,7 @@ run test_mobile_swift_selection_and_execution
 run test_targeted_e2e_repeat_and_override
 run test_spec_1530_cd_and_updates_mappings
 run test_verified_docs_and_dynamic_scripts_coverage
+run test_spec_1528_hygiene_tray_script_and_linter_routing
 wait_all
 
 if ((failures > 0)); then

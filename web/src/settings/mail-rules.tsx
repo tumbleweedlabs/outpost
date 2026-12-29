@@ -61,7 +61,7 @@ export function MailRules({ userID }: { userID: string }) {
   const dropTargetRef = useRef<{ ruleID: string; placement: AccountDropPlacement } | null>(null);
   const newButtonRef = useRef<HTMLButtonElement>(null);
 
-  const rules = rulesQuery.data ?? [];
+  const rules = useMemo(() => rulesQuery.data ?? [], [rulesQuery.data]);
   const ruleIDs = useMemo(() => rules.map((r) => r.id), [rules]);
   const canReorder = rules.length >= 2;
 

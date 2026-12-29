@@ -299,6 +299,15 @@ export function TasksPage({
     setSnoozeDialog({ task, mode: 'presets' });
   }, []);
 
+  const {
+    handleSnoozeTask,
+    handleArchiveTasks,
+    handleUnarchiveTask,
+    handleDeleteTasks,
+    handleArchiveAllDone,
+  } = mutations;
+  const archiveColumnDonePending = mutations.pending.archiveColumnDone;
+
   const actionExtensions = useMemo<TaskActionExtensions>(
     () => ({
       onWaitingOn: (task) => setWaitingDialogTask(task),
@@ -309,25 +318,25 @@ export function TasksPage({
           timezone={timezone}
           timeFormat={timeFormat}
           portalContainer={portalContainer}
-          onSnooze={(dueDate, dueTime) => mutations.handleSnoozeTask(task, dueDate, dueTime)}
+          onSnooze={(dueDate, dueTime) => handleSnoozeTask(task, dueDate, dueTime)}
           onPickDate={() => setSnoozeDialog({ task, mode: 'custom' })}
         />
       ),
       onSnooze: handleOpenSnoozeDialog,
       onAddTag: (targets) => setTagDialog({ targets }),
       onMakeSubtaskOf: (task) => setNestDialogTask(task),
-      onArchive: mutations.handleArchiveTasks,
-      onUnarchive: mutations.handleUnarchiveTask,
-      onDelete: mutations.handleDeleteTasks,
+      onArchive: handleArchiveTasks,
+      onUnarchive: handleUnarchiveTask,
+      onDelete: handleDeleteTasks,
       ...extensions?.actionExtensions,
     }),
     [
       extensions?.actionExtensions,
+      handleArchiveTasks,
+      handleDeleteTasks,
       handleOpenSnoozeDialog,
-      mutations.handleArchiveTasks,
-      mutations.handleDeleteTasks,
-      mutations.handleSnoozeTask,
-      mutations.handleUnarchiveTask,
+      handleSnoozeTask,
+      handleUnarchiveTask,
       timeFormat,
       timezone,
       today,
@@ -403,8 +412,8 @@ export function TasksPage({
           <MenuItem
             className="menu-item"
             data-testid="tasks-column-archive-done"
-            disabled={mutations.pending.archiveColumnDone || archivableCount === 0}
-            onClick={() => mutations.handleArchiveAllDone(column)}
+            disabled={archiveColumnDonePending || archivableCount === 0}
+            onClick={() => handleArchiveAllDone(column)}
           >
             Archive all done
           </MenuItem>
@@ -412,7 +421,7 @@ export function TasksPage({
         </>
       );
     },
-    [extensions, mutations.handleArchiveAllDone, mutations.pending.archiveColumnDone, tasks],
+    [archiveColumnDonePending, extensions, handleArchiveAllDone, tasks],
   );
 
   const handleNavigateView = useCallback(

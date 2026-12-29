@@ -10,13 +10,13 @@ const srcRoot = dirname(fileURLToPath(import.meta.url));
 const specifierCache = new Map<string, string[]>();
 let tsApi: TypeScriptAPI | null = null;
 
-function parseSourceFile<T>(filePath: string, source: string, use: (ast: ts.SourceFile) => T): T {
+function parseSourceFile<T>(filePath: string, source: string, readAst: (ast: ts.SourceFile) => T): T {
   tsApi ??= new TypeScriptAPI();
   const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const rootedPath = filePath.startsWith('/') ? filePath : `/${filePath.replace(/^\/+/, '')}`;
   const retained = tsApi.createSourceFile(rootedPath, source, { scriptKind });
   try {
-    return use(retained.sourceFile);
+    return readAst(retained.sourceFile);
   } finally {
     retained.dispose();
   }

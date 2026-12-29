@@ -1,6 +1,5 @@
 import * as Haptics from 'expo-haptics';
 import { Plus } from 'lucide-react-native';
-import React from 'react';
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { chromeMetrics as designChromeMetrics, useTheme } from '../theme';

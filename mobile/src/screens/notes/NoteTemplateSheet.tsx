@@ -1,7 +1,7 @@
 import { newIdempotencyKey, type OutpostApiClient } from '@outpost/api-client';
 import type { NoteDocument } from '@outpost/notes-editor-core/session';
 import { FileText } from 'lucide-react-native';
-import React, { useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { SwipeDismissSheet, SwipeDismissSheetScrollView } from '@/surfaces';

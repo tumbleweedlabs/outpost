@@ -12,7 +12,17 @@ export const DOGFOOD_PLAY_TRACK = 'internal';
 export const FORBIDDEN_RELEASE_PLAY_TRACKS = Object.freeze(['internal', 'production', 'beta']);
 export const PLAY_RELEASE_STATUSES = Object.freeze(['completed', 'draft']);
 
-const INVALID_TRACK_CHARS_PATTERN = /[\u0000-\u001f\u007f/\\?#%:]/;
+const INVALID_TRACK_PUNCTUATION_PATTERN = /[/\\?#%:]/;
+
+function hasAsciiControlChar(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function assertValidTrackName(track, label = 'Google Play track') {
   if (typeof track !== 'string' || track.length === 0) {
@@ -21,7 +31,11 @@ function assertValidTrackName(track, label = 'Google Play track') {
   if (track.trim() !== track) {
     throw new Error(`Invalid ${label} "${track}": must not have leading or trailing whitespace.`);
   }
-  if (INVALID_TRACK_CHARS_PATTERN.test(track) || track.includes('..')) {
+  if (
+    INVALID_TRACK_PUNCTUATION_PATTERN.test(track) ||
+    hasAsciiControlChar(track) ||
+    track.includes('..')
+  ) {
     throw new Error(
       `Invalid ${label} "${track}": contains forbidden path, control, or form-factor prefix (":") characters.`,
     );

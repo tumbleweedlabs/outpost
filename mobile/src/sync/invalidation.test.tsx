@@ -4,7 +4,6 @@ import path from 'node:path';
 
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react-native';
-import React from 'react';
 import { Text } from 'react-native';
 
 import { AuthorizedImage, clearAuthorizedImageCache } from '@/core';

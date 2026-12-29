@@ -186,6 +186,15 @@ function utf8Length(ch: string): number {
   return 4;
 }
 
+function replaceAsciiControlChars(value: string, replacement: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    out += code <= 0x1f || code === 0x7f ? replacement : value[i];
+  }
+  return out;
+}
+
 function sanitizeTitleCandidate(rawLine: string): string {
   const withoutBlockPrefix = rawLine
     .trim()
@@ -194,8 +203,8 @@ function sanitizeTitleCandidate(rawLine: string): string {
     .replace(/[ \t]+#+[ \t]*$/, '')
     .replace(/^(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/, '');
 
-  const cleaned = stripInlineMarkdown(withoutBlockPrefix)
-    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, ' ')
+  const cleaned = replaceAsciiControlChars(stripInlineMarkdown(withoutBlockPrefix), ' ')
+    .replace(/[<>:"/\\|?*]/g, ' ')
     .replace(/\s+/g, ' ')
     .replace(/^\.+|\.+$/g, '')
     .trim();

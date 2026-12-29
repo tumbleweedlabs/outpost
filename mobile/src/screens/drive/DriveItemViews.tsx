@@ -14,7 +14,7 @@ import {
   Star,
   Trash2,
 } from 'lucide-react-native';
-import React, { memo } from 'react';
+import { memo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { SwipeableRow, type SwipeableRowAction } from '@/surfaces';

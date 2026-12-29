@@ -33,15 +33,15 @@ Usage: scripts/pre-pr [--list] [<base-ref>]
 Runs the fail-closed, surface-aware local blast-radius pre-PR gate comparing
 the working tree (including uncommitted and untracked files) against its merge
 base with <base-ref> (default: origin/main):
-  1. make ci-go-vet (if Go code or docs/configuration.md changed)
-  2. make ci-contract-scripts (if scripts, docs/development.md, E2E specs, or shared/fail-closed files changed)
-  3. make ci-contract-web (if web files or shared/fail-closed files changed)
+  1. make ci-go-vet (if Go code, .golangci.yml, or docs/configuration.md changed)
+  2. make ci-contract-scripts (if scripts, tracked shell scripts, root hygiene files, docs/development.md, E2E specs, or shared/fail-closed files changed)
+  3. make ci-contract-web (if web files, Outpost Drive tray UI/tests, .oxlintrc.json/.oxfmtrc.json/.editorconfig, or shared/fail-closed files changed)
   4. make ci-contract-artifacts (if web, docs/configuration.md, cmd/outpost-notices, or shared/fail-closed files changed)
   5. make oasdiff BASE=<base-ref> (if API/OpenAPI, check-api-break, or shared/fail-closed files changed; requires local tag refs/tags/v1.0.0)
   6. go test (affected packages + direct reverse-dependents, excluding ./internal/app;
      always includes ./internal/db/... when internal/db/migrations/ changed)
   7. go test ./internal/app cross-cutting contract tests (if ./internal/app affected)
-  8. make ci-mobile-checks (if mobile/*, packages/*, or shared appearance palettes changed)
+  8. make ci-mobile-checks / ci-mobile-static (ci-mobile-checks if mobile/*, packages/*, or shared appearance palettes changed; ci-mobile-static if only .oxlintrc.json/.oxfmtrc.json/.editorconfig changed)
   9. swift test (affected mobile/modules/*/ios packages on macOS; expands to all iOS Swift
      packages when shared Swift modules outpost-auth-store, outpost-tus, or Packages/* change)
   10. npm --prefix mobile run test:integration (if mobile/*, packages/api-client/*, or
@@ -148,6 +148,7 @@ unknown_web_areas=()
 unknown_paths=()
 has_web_cross_pillar=0
 mobile_selected=0
+mobile_static_selected=0
 mobile_integration_selected=0
 drive_selected=0
 mobile_swift_all=0
@@ -203,8 +204,69 @@ expand_full_coverage() {
     mobile_swift_all=1
 }
 
+is_shell_shebang() {
+    local line=${1%$'\r'}
+    [[ $line == '#!'* ]] || return 1
+    local rest=${line#'#!'}
+    rest=${rest#"${rest%%[![:space:]]*}"}
+    local direct_re='^(/[^[:space:]]+)?/(ba|da|a|k)?sh([[:space:]]|$)'
+    local env_re='^(/[^[:space:]]+)?/env([[:space:]]+-[^[:space:]]+)*[[:space:]]+(ba|da|a|k)?sh([[:space:]]|$)'
+    [[ $rest =~ $direct_re || $rest =~ $env_re ]]
+}
+
+# Returns 0 if file is a shell script (*.sh or extensionless regular file with
+# a shell shebang in the working tree or merge-base), 1 if not, or 2 on
+# unexpected inspection error (caller fails closed).
+check_shell_script_path() {
+    local file=$1
+    if [[ $file == *.sh ]]; then
+        return 0
+    fi
+    local base_name=${file##*/}
+    if [[ $base_name == *.* ]]; then
+        return 1
+    fi
+    if [[ -e $file && ! -L $file && -f $file ]]; then
+        if [[ ! -r $file ]]; then
+            return 2
+        fi
+        local first_line=""
+        IFS= read -r -n 256 first_line <"$file" || true
+        if is_shell_shebang "$first_line"; then
+            return 0
+        fi
+    fi
+    local ls_tree_out
+    if ! ls_tree_out=$(git --literal-pathspecs ls-tree "$merge_base" -- "$file" 2>/dev/null); then
+        return 2
+    fi
+    if [[ -n $ls_tree_out ]]; then
+        local mode obj_type oid
+        IFS=$' \t' read -r mode obj_type oid _ <<<"$ls_tree_out" || true
+        if [[ $obj_type == "blob" && ($mode == "100644" || $mode == "100755") ]]; then
+            if ! git cat-file -e "$oid" 2>/dev/null; then
+                return 2
+            fi
+            local blob_first_line=""
+            IFS= read -r -n 256 blob_first_line < <(git cat-file blob "$oid" 2>/dev/null) || true
+            if is_shell_shebang "$blob_first_line"; then
+                return 0
+            fi
+        fi
+    fi
+    return 1
+}
+
 while IFS= read -r file; do
     [[ -n $file ]] || continue
+    shell_rc=0
+    check_shell_script_path "$file" || shell_rc=$?
+    if ((shell_rc == 0)); then
+        contract_scripts_selected=1
+    elif ((shell_rc != 1)); then
+        expand_full_coverage
+        unknown_paths+=("$file")
+    fi
     case "$file" in
         internal/db/migrations/*)
             migrations_changed=1
@@ -231,6 +293,19 @@ while IFS= read -r file; do
     case "$file" in
         # Unverified documentation: pure docs skip heavy checks (mirroring scripts/ci-plan).
         CHANGELOG.md | CODING_STANDARDS.md | GLOSSARY.md | README.md)
+            ;;
+        # Root repo-hygiene files: fast contract-scripts validation only.
+        AGENTS.md | CLAUDE.md | .coderabbit.yaml | .git-blame-ignore-revs)
+            contract_scripts_selected=1
+            ;;
+        # Go linter config: Go vet only.
+        .golangci.yml)
+            go_vet_selected=1
+            ;;
+        # Shared JS/TS/CSS linter & formatter configs: web static + mobile static.
+        .oxlintrc.json | .oxfmtrc.json | .editorconfig)
+            contract_web_selected=1
+            mobile_static_selected=1
             ;;
         # Verified documentation: explicitly mapped to the check that validates each file.
         docs/outpost-drive-install.md | drive/linux/omarchy-plugin/README.md)
@@ -273,6 +348,18 @@ while IFS= read -r file; do
         drive/ci/Dockerfile)
             drive_selected=1
             contract_scripts_selected=1
+            ;;
+        drive/tray/ui/* | drive/tray/tests/* | drive/tray/package.json)
+            drive_selected=1
+            contract_web_selected=1
+            ;;
+        drive/tray/src-tauri/*)
+            drive_selected=1
+            ;;
+        drive/tray/*.js | drive/tray/*.mjs | drive/tray/*.cjs | drive/tray/*.jsx | \
+            drive/tray/*.ts | drive/tray/*.tsx | drive/tray/*.css | drive/tray/*.html)
+            drive_selected=1
+            contract_web_selected=1
             ;;
         drive/*)
             drive_selected=1
@@ -500,9 +587,11 @@ while IFS= read -r file; do
             ;;
         scripts/build-release* | scripts/check-binary* | \
             scripts/check-deploy* | scripts/check-drive-packaging-pins* | \
-            scripts/check-go-test-hygiene.go | scripts/check-repo-contracts* | \
-            scripts/check-vulns* | scripts/docs-screenshots | \
-            scripts/ghcr-manifest* | scripts/interop/* | \
+            scripts/check-go-test-hygiene.go | scripts/check-js-tool-versions* | \
+            scripts/check-repo-contracts* | scripts/check-root-hygiene* | \
+            scripts/check-vulns* | \
+            scripts/docs-screenshots | scripts/ghcr-manifest* | \
+            scripts/interop/* | scripts/lint-scripts* | \
             scripts/mobile-cd-workflows.test.sh | scripts/plan-vps-edge* | \
             scripts/pre-mobile-release | scripts/refresh-ci-weights* | \
             scripts/report-perf-drift* | scripts/restore-perf-history* | \
@@ -833,6 +922,8 @@ else
 fi
 if ((mobile_selected)); then
     printf '  [mobile]     make ci-mobile-checks\n'
+elif ((mobile_static_selected)); then
+    printf '  [mobile]     make ci-mobile-static\n'
 else
     printf '  [mobile]     (skip: mobile not affected)\n'
 fi
@@ -974,15 +1065,19 @@ if ((app_selected)); then
     fi
 fi
 
-if ((mobile_selected)); then
-    printf '\n=== [mobile] make ci-mobile-checks\n'
+if ((mobile_selected || mobile_static_selected)); then
+    mobile_target="ci-mobile-static"
+    if ((mobile_selected)); then
+        mobile_target="ci-mobile-checks"
+    fi
+    printf '\n=== [mobile] make %s\n' "$mobile_target"
     if [[ -f mobile/package.json && ! -d mobile/node_modules ]]; then
         printf "pre-pr: mobile/node_modules is missing; run 'npm --prefix mobile ci' first\n" >&2
-        record_fail "ci-mobile-checks  (missing mobile/node_modules; run 'npm --prefix mobile ci')"
-    elif make ci-mobile-checks; then
-        record_pass "ci-mobile-checks"
+        record_fail "${mobile_target}  (missing mobile/node_modules; run 'npm --prefix mobile ci')"
+    elif make "$mobile_target"; then
+        record_pass "$mobile_target"
     else
-        record_fail "ci-mobile-checks"
+        record_fail "$mobile_target"
     fi
 fi
 

@@ -473,7 +473,8 @@ export function ComposeSheet({
   // User picks another one themselves, so a message never goes out from an
   // address they did not pick.
   const identities = useMailIdentities(userID).data;
-  const signatures = useMailSignatures(userID).data ?? [];
+  const signaturesData = useMailSignatures(userID).data;
+  const signatures = useMemo(() => signaturesData ?? [], [signaturesData]);
   const [preferredSignatureID, setPreferredSignatureID] = useState<string | undefined>(session.seed.replySignatureID);
   const ownName = useOwnName();
   // A paused account (waiting to be reconnected) cannot send either.

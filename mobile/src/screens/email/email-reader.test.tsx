@@ -7,7 +7,6 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import * as Clipboard from 'expo-clipboard';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
-import React from 'react';
 import { Dimensions, StyleSheet, View } from 'react-native';
 import * as GestureHandler from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';

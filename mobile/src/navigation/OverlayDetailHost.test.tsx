@@ -1031,7 +1031,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
     },
   ])(
     'respects Phone look safe-area insets (top/bottom/left/right) for Task & Calendar overlays on $label',
-    async ({ width, height, insets, mode, surface }) => {
+    async ({ width, height, insets, mode }) => {
       const initialMetrics = mockViewport(width, height, insets);
 
       await render(

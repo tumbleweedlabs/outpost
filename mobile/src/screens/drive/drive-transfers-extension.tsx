@@ -49,10 +49,17 @@ export interface DriveTransfersHostProps {
  */
 const HASH_CHUNK_BYTES = 1024 * 1024;
 
+function replaceAsciiControlChars(value: string, replacement: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    out += value.charCodeAt(i) <= 0x1f ? replacement : value[i];
+  }
+  return out;
+}
+
 function sanitizeOfflineFileSegment(name: string): string {
-  const cleaned = name
-    .trim()
-    .replace(/[/\\:*?"<>|\x00-\x1f]/g, '_')
+  const cleaned = replaceAsciiControlChars(name.trim(), '_')
+    .replace(/[/\\:*?"<>|]/g, '_')
     .replace(/^\.+/, '');
   return cleaned.slice(0, 120) || 'file';
 }

@@ -6,7 +6,7 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react-native';
-import React, { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { StartupStorageError } from '../../core/mobile-runtime-context';

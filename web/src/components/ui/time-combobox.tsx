@@ -12,6 +12,7 @@
 import { Combobox } from '@base-ui/react/combobox';
 import { ChevronDown, X } from 'lucide-react';
 import {
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -389,7 +390,10 @@ export function TimeCombobox({
   const normalizedValue = normalizeClockTimeValue(value, { allowMidnightEnd });
   const interactive = !disabled && !readOnly;
 
-  const notifyValidity = (valid: boolean, errorMessage: string) => {
+  const onValidityChangeRef = useRef(onValidityChange);
+  onValidityChangeRef.current = onValidityChange;
+
+  const notifyValidity = useCallback((valid: boolean, errorMessage: string) => {
     if (
       lastValidityRef.current.valid === valid
       && lastValidityRef.current.error === errorMessage
@@ -397,8 +401,8 @@ export function TimeCombobox({
       return;
     }
     lastValidityRef.current = { valid, error: errorMessage };
-    onValidityChange?.(valid, errorMessage);
-  };
+    onValidityChangeRef.current?.(valid, errorMessage);
+  }, []);
 
   // Sync draft/error when parent updates `value` externally.
   useEffect(() => {
@@ -408,7 +412,7 @@ export function TimeCombobox({
       setLocalError('');
       notifyValidity(true, '');
     }
-  }, [value]);
+  }, [value, notifyValidity]);
 
   const options = useMemo(
     () =>

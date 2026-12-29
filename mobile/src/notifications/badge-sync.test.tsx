@@ -1,7 +1,6 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, waitFor } from '@testing-library/react-native';
-import React from 'react';
 import { AppState } from 'react-native';
 
 import { createMemoryOutpostPushBridge } from '../../modules/outpost-push/src';

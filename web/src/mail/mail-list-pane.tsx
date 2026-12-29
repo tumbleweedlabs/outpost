@@ -60,7 +60,6 @@ import { openDraft, type ReplyKind } from './compose/store';
 import type { FolderDialogState } from './folder-manage';
 import { formatShortDate } from './format';
 import { MailListEnd } from './list-end';
-import type { MailListSectionKind } from './mail-list-groups';
 import type { ListRow } from './mail-list-rows';
 import {
   buildMailVirtualItems,

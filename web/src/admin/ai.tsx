@@ -1108,7 +1108,7 @@ export function AdminAI({ userID }: { userID: string }) {
   });
 
   const catalog = resource.catalog ?? [];
-  const installedModels = resource.installed_models ?? [];
+  const installedModels = useMemo(() => resource.installed_models ?? [], [resource.installed_models]);
   const sig = settingsSignature(resource.settings);
   const lastSyncedSigRef = useRef(sig);
 

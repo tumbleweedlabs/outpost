@@ -12,7 +12,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react-native';
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Pressable,
   ScrollView,

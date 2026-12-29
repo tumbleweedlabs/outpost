@@ -118,6 +118,7 @@ export function PhotoCrop({ file, size = cropSize, onUse, onClose, onError }: {
     dirty: zoom !== 1 || horizontal !== 50 || vertical !== 50,
   });
 
+  const { closeDialog } = modal;
   useLayoutEffect(() => {
     const node = modal.dialogRef.current;
     if (node && !node.open) node.showModal();
@@ -135,14 +136,14 @@ export function PhotoCrop({ file, size = cropSize, onUse, onClose, onError }: {
     }).catch((error: Error) => {
       if (active) {
         onError(error.message);
-        modal.closeDialog();
+        closeDialog();
       }
     });
     return () => {
       active = false;
       bitmap?.close();
     };
-  }, [file, onError, modal.closeDialog]);
+  }, [file, onError, closeDialog]);
   useLayoutEffect(() => {
     const context = canvas.current?.getContext('2d');
     if (!image || !context) return;

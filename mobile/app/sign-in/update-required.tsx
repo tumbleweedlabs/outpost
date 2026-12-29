@@ -1,5 +1,4 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import React from 'react';
 
 import { DEFAULT_MIN_REQUIRED_SERVER_VERSION } from '@/auth';
 import { AppTooOldScreen, ServerTooOldScreen } from '@/screens/auth';

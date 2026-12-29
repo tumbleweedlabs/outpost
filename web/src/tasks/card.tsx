@@ -137,7 +137,7 @@ export function Card({
         surface: 'board',
       }),
     });
-  }, [draggableEnabled, task.column_id, task.has_recurrence, task.id, task.ref, task.title]);
+  }, [draggableEnabled, isOptimistic, task.column_id, task.has_recurrence, task.id, task.ref, task.title]);
 
   const subtasks = (task.subtasks ?? []).filter((s) => !s.deleted_at && !s.archived_at);
   const openSubs = subtasks.filter((s) => !s.completed_at);
@@ -352,7 +352,7 @@ function SubtaskLine({
         columnID: task.column_id,
       }),
     });
-  }, [draggableEnabled, parentID, task.column_id, task.id, task.parent_id, task.ref, task.title]);
+  }, [draggableEnabled, isOptimistic, parentID, task.column_id, task.id, task.parent_id, task.ref, task.title]);
 
   return (
     <li

@@ -16,6 +16,23 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 const palettesCSS = readFileSync(resolve(here, 'palettes.css'), 'utf8');
 
+function normalizePaletteSelector(raw: string): string {
+  return raw
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/\s*,\s*/g, ', ');
+}
+
+function matchesPaletteSelector(raw: string | undefined, id: string): boolean {
+  if (!raw) return false;
+  const normalized = normalizePaletteSelector(raw);
+  const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(
+    `^:root\\[data-theme=(["'])${escapedId}\\1\\], \\[data-palette-preview=(["'])${escapedId}\\2\\]$`,
+  ).test(normalized);
+}
+
 describe('theme palette catalog', () => {
   it('ships all 14 paired palettes with Nord keeping the nordic stored ID', () => {
     expect(themeIDs).toEqual([
@@ -45,13 +62,33 @@ describe('theme palette catalog', () => {
 
     for (const id of themeIDs) {
       if (id === 'graphite') continue;
-      const selector = `:root[data-theme="${id}"], [data-palette-preview="${id}"]`;
-      const block = blocks.find((b) => b[1]?.trim() === selector);
+      const block = blocks.find((b) => matchesPaletteSelector(b[1], id));
       expect(block, `missing CSS block for ${id}`).toBeDefined();
       const tokens = [...(block?.[2] ?? '').matchAll(/--([a-z-]+):/g)].map((m) => m[1]).sort();
       expect(tokens, `token mismatch for ${id}`).toEqual(defaultTokens);
       expect(block?.[2], `${id} tokens must use light-dark()`).toContain('light-dark(');
     }
+  });
+
+  it('matches palette selectors across quote styles and formatted multiline whitespace', () => {
+    expect(
+      matchesPaletteSelector(':root[data-theme="cobalt"], [data-palette-preview="cobalt"]', 'cobalt'),
+    ).toBe(true);
+    expect(
+      matchesPaletteSelector(':root[data-theme="cobalt"],\n[data-palette-preview="cobalt"]', 'cobalt'),
+    ).toBe(true);
+    expect(
+      matchesPaletteSelector(":root[data-theme='tokyo-night'],\n  [data-palette-preview='tokyo-night']", 'tokyo-night'),
+    ).toBe(true);
+    expect(
+      matchesPaletteSelector('/* palette */\n:root[data-theme="nordic"] ,\n[data-palette-preview="nordic"]', 'nordic'),
+    ).toBe(true);
+    expect(
+      matchesPaletteSelector(':root[data-theme="cobalt\'], [data-palette-preview="cobalt"]', 'cobalt'),
+    ).toBe(false);
+    expect(
+      matchesPaletteSelector(':root[data-theme="crimson"], [data-palette-preview="crimson"]', 'cobalt'),
+    ).toBe(false);
   });
 
   it('defines --waiting-surface across all 14 themes in Light and Dark with >= 4.5:1 text contrast', () => {
@@ -74,7 +111,10 @@ describe('theme palette catalog', () => {
       return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
     };
     const lightDarkPair = (body: string, name: string): [string, string] => {
-      const re = new RegExp(`--${name}:\\s*light-dark\\((#[0-9a-f]{6}),\\s*(#[0-9a-f]{6})\\)`, 'i');
+      const re = new RegExp(
+        `--${name}:\\s*light-dark\\(\\s*(#[0-9a-f]{6})\\s*,\\s*(#[0-9a-f]{6})\\s*\\)`,
+        'i',
+      );
       const m = re.exec(body);
       if (!m) throw new Error(`missing light-dark hex token --${name}`);
       return [m[1]!, m[2]!];
@@ -86,7 +126,7 @@ describe('theme palette catalog', () => {
     for (const id of themeIDs) {
       const block = id === 'graphite'
         ? blocks[0]
-        : blocks.find((b) => b[1]?.trim() === `:root[data-theme="${id}"], [data-palette-preview="${id}"]`);
+        : blocks.find((b) => matchesPaletteSelector(b[1], id));
       expect(block, `missing CSS block for ${id}`).toBeDefined();
       const body = block![2]!;
       const [waitLight, waitDark] = lightDarkPair(body, 'waiting-surface');

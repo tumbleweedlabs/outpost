@@ -1,5 +1,3 @@
-import React from 'react';
-
 import { ConflictCompareSheet } from '@/surfaces';
 
 export interface NoteConflictSheetProps {

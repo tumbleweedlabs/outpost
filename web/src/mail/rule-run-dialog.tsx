@@ -74,7 +74,10 @@ export function MailRuleRunDialog({
   const foldersQuery = useMailFolders(userID);
   const applyRunMutation = useRunMailRule(userID);
 
-  const folders = providedFolders ?? foldersQuery.data ?? [];
+  const folders = useMemo(
+    () => providedFolders ?? foldersQuery.data ?? [],
+    [providedFolders, foldersQuery.data],
+  );
   const foldersByID = useMemo(() => {
     const map = new Map<string, MailFolder>();
     for (const folder of folders) map.set(folder.id, folder);

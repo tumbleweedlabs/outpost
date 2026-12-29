@@ -1,7 +1,6 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import React from 'react';
 import { Alert, Keyboard } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -154,7 +153,7 @@ describe('ShareLinkSheet', () => {
     const post = server.calls.find((c) => c.method === 'POST');
     expect(post?.path).toBe('/api/v1/shares');
     expect(post?.body).toMatchObject({ item_id: 'itm_plan', label: 'Design review', password: generated });
-    expect(typeof (post?.body as { expires_at?: unknown }).expires_at).toBe('string');
+    expect(typeof (post?.body as { expires_at?: unknown } | undefined)?.expires_at).toBe('string');
     expect(screen.getByTestId('share-link-sheet-password-value')).toHaveTextContent(generated);
 
     await fireEvent.press(screen.getByTestId('share-link-sheet-copy-password'));

@@ -14,12 +14,18 @@ export interface NoteShareActions {
   readonly copyText: (text: string) => Promise<void>;
 }
 
+function replaceAsciiControlChars(value: string, replacement: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    out += value.charCodeAt(i) <= 0x1f ? replacement : value[i];
+  }
+  return out;
+}
+
 /** Safe `.md` file name for sharing (keeps the title readable). */
 export function noteShareFileName(title: string): string {
-  const stem = title
-    .trim()
-    .replace(/\.md$/i, '')
-    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+  const stem = replaceAsciiControlChars(title.trim().replace(/\.md$/i, ''), '_')
+    .replace(/[<>:"/\\|?*]/g, '_')
     .slice(0, 120)
     .trim();
   return `${stem || 'Untitled Note'}.md`;

@@ -811,7 +811,7 @@ function ListGroupSection({
   const { group, slug } = span;
   const sectionRef = useRef<HTMLElement | null>(null);
   const collapsed = Boolean(group.collapsible && !doneOpen);
-  const visibleRows = collapsed ? [] : group.tasks;
+  const visibleRows = useMemo(() => (collapsed ? [] : group.tasks), [collapsed, group.tasks]);
 
   const latestRef = useRef({ group, manualSort, collapsed, onUpdateDrop });
   latestRef.current = { group, manualSort, collapsed, onUpdateDrop };

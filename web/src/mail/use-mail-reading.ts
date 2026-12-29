@@ -126,15 +126,19 @@ export function useMailReading({
       : null;
   const focusMessageInTrash = Boolean(activeFocusMessageID && focusedMessage?.inTrash);
 
+  const activeMessageRecordID = activeMessage?.id;
+  const activeMessageSubject = activeMessage?.subject;
+  const activeMessageFromName = activeMessage?.from?.name;
+  const activeMessageFromAddress = activeMessage?.from?.address;
   useEffect(() => {
-    if (!activeMessage) return;
+    if (!activeMessageRecordID) return;
     recordRecentItem(userID, {
       kind: 'email',
-      id: activeMessage.id,
-      title: activeMessage.subject || '(No subject)',
-      subtitle: activeMessage.from?.name || activeMessage.from?.address || undefined,
+      id: activeMessageRecordID,
+      title: activeMessageSubject || '(No subject)',
+      subtitle: activeMessageFromName || activeMessageFromAddress || undefined,
     });
-  }, [activeMessage?.from?.address, activeMessage?.from?.name, activeMessage?.id, activeMessage?.subject, userID]);
+  }, [activeMessageFromAddress, activeMessageFromName, activeMessageRecordID, activeMessageSubject, userID]);
 
   // Track whether the user manually marked the current selection unread so auto-read doesn't override it.
   const manualUnreadKeyRef = useRef<string | null>(null);

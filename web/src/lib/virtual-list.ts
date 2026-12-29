@@ -288,6 +288,7 @@ export function useWindowScrollMargin(
   const [margin, setMargin] = useState(0);
   const [observedNode, setObservedNode] = useState<HTMLElement | null>(null);
 
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- intentionally checks listRef.current after each commit so ResizeObserver re-attaches when the list node mounts or unmounts; equality check prevents loops
   useLayoutEffect(() => {
     const nextNode = enabled ? listRef.current : null;
     if (nextNode !== observedNode) {
@@ -417,6 +418,7 @@ export function useStickyTopInset(
   const [inset, setInset] = useState(enabled ? fallback : 0);
   const [observedNode, setObservedNode] = useState<HTMLElement | null>(null);
 
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- intentionally checks listRef.current after each commit so ResizeObserver re-attaches when the list node mounts or unmounts; equality check prevents loops
   useLayoutEffect(() => {
     const nextNode = enabled ? listRef.current : null;
     if (nextNode !== observedNode) {
