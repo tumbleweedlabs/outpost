@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
@@ -373,30 +374,52 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 		}
 		return s.savePush(ctx, q, collection, push)
 	}
-	payload, err := calendar.Inspect(row.LocalIcal)
+	payload, err := calendar.Inspect(calendar.StripWireRSVPProps(row.LocalIcal))
 	if err != nil {
 		return calendar.FieldsError(err)
 	}
 	if row.IsDecline {
 		// "Keep mine" for a single-occurrence declined-to-Trash conflict keeps
 		// the live series' local hide EXDATE intact (never resurrecting the
-		// declined occurrence live) and re-queues the re-composed decline push
-		// preserving notify, comment, is_decline, and recurrence_id.
-		if calendar.NormalizeRecurrenceID(row.RecurrenceID) != "" {
-			push.Ical, push.Summary = payload.Raw, payload.Summary
+		// declined occurrence live) and re-queues the re-composed wire-ready
+		// decline push preserving per-occurrence {notify, comment} metadata.
+		if occRID := calendar.NormalizeRecurrenceID(row.RecurrenceID); occRID != "" {
+			occRSVP := calendar.DecodeOccurrenceRSVP(row.OccurrenceRsvpJson)
+			if len(occRSVP) == 0 {
+				occRSVP = map[string]calendar.OccurrenceRSVPIntent{
+					occRID: {Notify: row.Notify, Comment: strings.TrimSpace(row.Comment)},
+				}
+			}
+			pushICal := payload.Raw
+			push.Summary = payload.Summary
 			if event.ID != "" {
 				push.EventID = event.ID
 				recomposed, rerr := s.recomposeSyncedEventICalTx(ctx, q, event)
 				if rerr != nil {
 					return rerr
 				}
-				push.Ical = recomposed
+				pushICal = recomposed
 			}
+			anyNotify := false
+			for _, rid := range sortedOccurrenceRSVPKeys(occRSVP) {
+				intent := occRSVP[rid]
+				if intent.Notify {
+					anyNotify = true
+				}
+				pushICal = calendar.WithCommentForOccurrence(pushICal, rid, intent.Comment)
+			}
+			push.Ical = pushICal
+			push.Quiet = !anyNotify
+			push.OccurrenceRSVP = occRSVP
 			return s.savePush(ctx, q, collection, push)
 		}
+		wireWholeDecline := func(raw string) string {
+			return calendar.WithCommentForOccurrence(raw, "", strings.TrimSpace(row.Comment))
+		}
 		// "Keep mine" for a whole-event declined-to-Trash conflict updates the
-		// linked Trash copy in place without inserting a duplicate live event,
-		// and re-queues the decline push preserving notify, comment, and is_decline.
+		// linked Trash copy in place (sanitized of wire-only RSVP lines)
+		// without inserting a duplicate live event, and re-queues the
+		// wire-ready decline push preserving notify, comment, and is_decline.
 		var trashed sqlcgen.CalendarEventTrash
 		hasTrash := false
 		if hasDAVObj && davObj.TrashEventID.Valid {
@@ -445,7 +468,7 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 					return err
 				}
 			}
-			push.EventID, push.Ical, push.Summary = trashed.ID, payload.Raw, payload.Summary
+			push.EventID, push.Ical, push.Summary = trashed.ID, wireWholeDecline(payload.Raw), payload.Summary
 			return s.savePush(ctx, q, collection, push)
 		}
 		if event.ID != "" {
@@ -453,12 +476,12 @@ func (s *Service) overwriteRemoteTx(ctx context.Context, q *sqlcgen.Queries, row
 			if err != nil {
 				return err
 			}
-			push.EventID, push.Ical, push.Summary = event.ID, event.Ical, event.Summary
+			push.EventID, push.Ical, push.Summary = event.ID, wireWholeDecline(event.Ical), event.Summary
 			return s.savePush(ctx, q, collection, push)
 		}
 		// Trash row was already permanently purged: re-queue the decline push
 		// without inserting a duplicate live event.
-		push.Ical, push.Summary = payload.Raw, payload.Summary
+		push.Ical, push.Summary = wireWholeDecline(payload.Raw), payload.Summary
 		return s.savePush(ctx, q, collection, push)
 	}
 	livePayload, err := s.hideDeclinedOccurrencesOnLocalPayloadTx(ctx, q, row.WorkspaceID, calendarID, payload)

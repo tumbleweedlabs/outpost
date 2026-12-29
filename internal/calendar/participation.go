@@ -2,6 +2,7 @@ package calendar
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -129,6 +130,151 @@ const (
 	rsvpNotifyProp   = "X-OUTPOST-RSVP-NOTIFY"
 )
 
+// OccurrenceRSVPIntent records one queued per-occurrence RSVP notification and
+// comment preference, serialized as JSON in dav_pushes.occurrence_rsvp_json and
+// sync_conflicts.occurrence_rsvp_json keyed by normalized RECURRENCE-ID.
+type OccurrenceRSVPIntent struct {
+	Notify  bool   `json:"notify"`
+	Comment string `json:"comment"`
+}
+
+// EncodeOccurrenceRSVP serializes per-occurrence RSVP intents as a canonical
+// JSON object keyed by normalized RECURRENCE-ID (UTC RFC3339 or YYYY-MM-DD).
+// Empty or nil maps encode as "{}".
+func EncodeOccurrenceRSVP(intents map[string]OccurrenceRSVPIntent) string {
+	if len(intents) == 0 {
+		return "{}"
+	}
+	keys := make([]string, 0, len(intents))
+	for k := range intents {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	normalized := make(map[string]OccurrenceRSVPIntent, len(intents))
+	for _, k := range keys {
+		rid := NormalizeRecurrenceID(k)
+		if rid == "" {
+			continue
+		}
+		v := intents[k]
+		normalized[rid] = OccurrenceRSVPIntent{
+			Notify:  v.Notify,
+			Comment: strings.TrimSpace(v.Comment),
+		}
+	}
+	if len(normalized) == 0 {
+		return "{}"
+	}
+	b, err := json.Marshal(normalized)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+// DecodeOccurrenceRSVP parses a JSON occurrence_rsvp_json object into a map
+// keyed by normalized RECURRENCE-ID. Empty, "{}", or malformed inputs return
+// nil so callers can fall back to scalar columns cleanly.
+func DecodeOccurrenceRSVP(raw string) map[string]OccurrenceRSVPIntent {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return nil
+	}
+	var parsed map[string]OccurrenceRSVPIntent
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil || len(parsed) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(parsed))
+	for k := range parsed {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	out := make(map[string]OccurrenceRSVPIntent, len(parsed))
+	for _, k := range keys {
+		rid := NormalizeRecurrenceID(k)
+		if rid == "" {
+			continue
+		}
+		v := parsed[k]
+		out[rid] = OccurrenceRSVPIntent{
+			Notify:  v.Notify,
+			Comment: strings.TrimSpace(v.Comment),
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// StripWireRSVPProps removes Outpost's wire-only RSVP properties
+// (COMMENT;X-OUTPOST-RSVP=1:... and any stray legacy X-OUTPOST-RSVP-NOTIFY:...)
+// while preserving unrelated organizer COMMENT lines and all other iCalendar
+// properties.
+func StripWireRSVPProps(raw string) string {
+	if !containsFoldASCII(raw, rsvpCommentParam) && !containsFoldASCII(raw, rsvpNotifyProp) {
+		return raw
+	}
+	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(NormalizeRemote(raw))
+	var out strings.Builder
+	for _, line := range strings.Split(unfolded, "\r\n") {
+		if line == "" {
+			continue
+		}
+		if isRSVPCommentLine(line) || isRSVPNotifyLine(line) {
+			continue
+		}
+		writeContentLine(&out, line)
+	}
+	return out.String()
+}
+
+// PrepareCalDAVPushICal returns a wire-safe CalDAV iCalendar payload for an
+// outbound event push. It strips any stray pre-upgrade X-OUTPOST-RSVP-NOTIFY
+// line and, on pre-upgrade rows (occurrence_rsvp_json == "{}" or empty),
+// idempotently ensures scalar comment is stamped as COMMENT;X-OUTPOST-RSVP=1:
+// on the targeted VEVENT.
+func PrepareCalDAVPushICal(raw, recurrenceID, comment, occurrenceRSVPJSON string) string {
+	out := stripLegacyRSVPNotifyProps(raw)
+	if len(DecodeOccurrenceRSVP(occurrenceRSVPJSON)) == 0 && strings.TrimSpace(comment) != "" {
+		out = WithCommentForOccurrence(out, recurrenceID, comment)
+	}
+	return out
+}
+
+func stripLegacyRSVPNotifyProps(raw string) string {
+	if !containsFoldASCII(raw, rsvpNotifyProp) {
+		return raw
+	}
+	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(NormalizeRemote(raw))
+	var out strings.Builder
+	for _, line := range strings.Split(unfolded, "\r\n") {
+		if line == "" {
+			continue
+		}
+		if isRSVPNotifyLine(line) {
+			continue
+		}
+		writeContentLine(&out, line)
+	}
+	return out.String()
+}
+
+func unquotedColon(line string) (int, bool) {
+	quoted := false
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '"':
+			quoted = !quoted
+		case ':':
+			if !quoted {
+				return i, true
+			}
+		}
+	}
+	return -1, false
+}
+
 // WithNotifyForOccurrence records an internal per-occurrence notify flag
 // (X-OUTPOST-RSVP-NOTIFY:1 or :0) on the matching RECURRENCE-ID override VEVENT
 // inside queued dav_pushes payloads so multi-occurrence Google Calendar pushes
@@ -200,8 +346,8 @@ func StripInternalRSVPProps(raw string) string {
 }
 
 func isRSVPNotifyLine(line string) bool {
-	delim := strings.IndexByte(line, ':')
-	if delim <= 0 {
+	delim, ok := unquotedColon(line)
+	if !ok || delim <= 0 {
 		return false
 	}
 	name, _, _ := strings.Cut(line[:delim], ";")
@@ -322,8 +468,8 @@ func WithCommentForOccurrence(raw, recurrenceID, comment string) string {
 }
 
 func isRSVPCommentLine(line string) bool {
-	delim := strings.IndexByte(line, ':')
-	if delim <= 0 {
+	delim, ok := unquotedColon(line)
+	if !ok || delim <= 0 {
 		return false
 	}
 	header := line[:delim]
@@ -331,11 +477,31 @@ func isRSVPCommentLine(line string) bool {
 	if !strings.EqualFold(name, ical.PropComment) || !hasParams {
 		return false
 	}
-	return containsFoldASCII(params, rsvpCommentParam+"=")
+	quoted := false
+	start := 0
+	for i := 0; i <= len(params); i++ {
+		if i < len(params) {
+			if params[i] == '"' {
+				quoted = !quoted
+			}
+			if quoted || params[i] != ';' {
+				continue
+			}
+		}
+		paramName, _, hasEq := strings.Cut(params[start:i], "=")
+		if hasEq && strings.EqualFold(paramName, rsvpCommentParam) {
+			return true
+		}
+		start = i + 1
+	}
+	return false
 }
 
 func setComponentRSVPComment(componentRaw, comment string) string {
 	trimmed := strings.TrimSpace(comment)
+	if trimmed == "" && !containsFoldASCII(componentRaw, rsvpCommentParam) {
+		return componentRaw
+	}
 	var commentLine string
 	if trimmed != "" {
 		prop := ical.NewProp(ical.PropComment)
