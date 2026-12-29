@@ -106,8 +106,8 @@ func registerMetaRoute(api huma.API, deps Dependencies, gate *clientProtocolGate
 		}
 		forgotPasswordEnabled := initialized && cur != nil && cur.BuiltInLoginEnabled() &&
 			deps.Mailer != nil && deps.Mailer() != nil && deps.Mailer().Configured()
-		protoPolicy, _ := gate.policyForClient(auth.ClientIDMobile)
-		driveProtoPolicy, _ := gate.policyForClient(auth.ClientIDDrive)
+		protoPolicy := gate.mustPolicyForClient(auth.ClientIDMobile)
+		driveProtoPolicy := gate.mustPolicyForClient(auth.ClientIDDrive)
 		return &metaOutput{
 			CacheControl: "no-store",
 			Body: MetaResponseBody{

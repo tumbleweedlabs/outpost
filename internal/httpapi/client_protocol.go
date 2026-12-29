@@ -93,28 +93,16 @@ func (p *clientProtocolProfile) paramValues(params url.Values) []string {
 	return params[p.ParamName]
 }
 
-func (p *clientProtocolProfile) signalLabel(r *http.Request, params url.Values, extraClientID string) (string, bool) {
+func (p *clientProtocolProfile) signalLabel(r *http.Request, params url.Values) (string, bool) {
 	hasHdr := p.hasHeader(r)
-	hasParam := len(p.paramValues(params)) > 0 || (extraClientID != "" && p.ClientID == extraClientID)
+	hasParam := len(p.paramValues(params)) > 0
 	switch {
 	case hasHdr && hasParam:
-		if p.HeaderName != "" && p.ParamName != "" {
-			return p.HeaderName + "/" + p.ParamName, true
-		}
-		if p.HeaderName != "" {
-			return p.HeaderName, true
-		}
-		return p.ParamName, true
+		return p.HeaderName + "/" + p.ParamName, true
 	case hasHdr:
-		if p.HeaderName != "" {
-			return p.HeaderName, true
-		}
-		return p.ClientID, true
+		return p.HeaderName, true
 	case hasParam:
-		if p.ParamName != "" {
-			return p.ParamName, true
-		}
-		return p.ClientID, true
+		return p.ParamName, true
 	default:
 		return "", false
 	}
@@ -287,10 +275,20 @@ func (g *clientProtocolGate) policyForClient(clientID string) (version.ClientPro
 	return p.policy(), true
 }
 
-func (g *clientProtocolGate) conflictingSignals(r *http.Request, params url.Values, extraClientID string) []string {
+// mustPolicyForClient evaluates and normalizes the active policy for a
+// required registered OAuth client ID, panicking if the profile is missing.
+func (g *clientProtocolGate) mustPolicyForClient(clientID string) version.ClientProtocolPolicy {
+	policy, ok := g.policyForClient(clientID)
+	if !ok {
+		panic("httpapi: clientProtocolGate missing profile for client " + clientID)
+	}
+	return policy
+}
+
+func (g *clientProtocolGate) conflictingSignals(r *http.Request, params url.Values) []string {
 	var signals []string
 	for i := range g.profiles {
-		if label, ok := g.profiles[i].signalLabel(r, params, extraClientID); ok {
+		if label, ok := g.profiles[i].signalLabel(r, params); ok {
 			signals = append(signals, label)
 		}
 	}
@@ -307,31 +305,30 @@ func formatProtocolConflictMessage(signals []string) string {
 	return "conflicting protocol headers: " + strings.Join(signals, ", ") + " cannot be combined"
 }
 
-func protocolConflictProblem(r *http.Request, msg string) *Problem {
-	p := NewProblem(http.StatusBadRequest, "invalid_request", msg)
-	if r != nil {
-		p.RequestID = logging.RequestIDFromContext(r.Context())
+func (g *clientProtocolGate) evaluateOptionalSignals(r *http.Request, params url.Values, skipClientID string) clientProtocolResult {
+	if conflicts := g.conflictingSignals(r, params); len(conflicts) > 0 {
+		return clientProtocolResult{
+			Status:       clientProtocolInvalid,
+			ErrorMessage: formatProtocolConflictMessage(conflicts),
+		}
 	}
-	return p.WithHeader("Cache-Control", "no-store")
+	for i := range g.profiles {
+		p := &g.profiles[i]
+		if (skipClientID != "" && p.ClientID == skipClientID) || !p.hasSignal(r, params) {
+			continue
+		}
+		if res := p.evaluate(r, p.paramValues(params), false); res.Status != clientProtocolOK {
+			return res
+		}
+	}
+	return clientProtocolResult{Status: clientProtocolOK}
 }
 
 // checkAPIRequestPreAuth rejects multi-client protocol header conflicts (400)
 // and validates any explicitly supplied registered profile header (400/426)
 // strictly before token or session authentication.
 func (g *clientProtocolGate) checkAPIRequestPreAuth(r *http.Request) *Problem {
-	if conflicts := g.conflictingSignals(r, nil, ""); len(conflicts) > 0 {
-		return protocolConflictProblem(r, formatProtocolConflictMessage(conflicts))
-	}
-	for i := range g.profiles {
-		p := &g.profiles[i]
-		if !p.hasHeader(r) {
-			continue
-		}
-		if res := p.evaluate(r, nil, false); res.Status != clientProtocolOK {
-			return res.problem(r)
-		}
-	}
-	return nil
+	return g.evaluateOptionalSignals(r, nil, "").problem(r)
 }
 
 // checkAPIRequestPostAuth enforces required protocol headers after bearer
@@ -369,19 +366,9 @@ func (g *clientProtocolGate) enforceOAuthAuthorize(
 	clientID, redirectURI, issuer string,
 	verifyRedirect func(context.Context, string, string) error,
 ) bool {
-	if conflicts := g.conflictingSignals(r, query, ""); len(conflicts) > 0 {
-		writeOAuthErrorDescription(w, http.StatusBadRequest, "invalid_request", formatProtocolConflictMessage(conflicts))
+	if res := g.evaluateOptionalSignals(r, query, clientID); res.Status != clientProtocolOK {
+		res.writeOAuthError(w)
 		return false
-	}
-	for i := range g.profiles {
-		p := &g.profiles[i]
-		if p.ClientID == clientID || !p.hasSignal(r, query) {
-			continue
-		}
-		if res := p.evaluate(r, p.paramValues(query), false); res.Status != clientProtocolOK {
-			res.writeOAuthError(w)
-			return false
-		}
 	}
 	if p := g.profileByClientID(clientID); p != nil {
 		if res := p.evaluate(r, p.paramValues(query), true); res.Status != clientProtocolOK {
@@ -405,19 +392,9 @@ func (g *clientProtocolGate) enforceOAuthAuthorize(
 //
 // Returns true when the request may proceed, or false after writing the refusal.
 func (g *clientProtocolGate) enforceOAuthTokenPreLookup(w http.ResponseWriter, r *http.Request, form url.Values) bool {
-	if conflicts := g.conflictingSignals(r, form, ""); len(conflicts) > 0 {
-		writeOAuthErrorDescription(w, http.StatusBadRequest, "invalid_request", formatProtocolConflictMessage(conflicts))
+	if res := g.evaluateOptionalSignals(r, form, ""); res.Status != clientProtocolOK {
+		res.writeOAuthError(w)
 		return false
-	}
-	for i := range g.profiles {
-		p := &g.profiles[i]
-		if !p.hasSignal(r, form) {
-			continue
-		}
-		if res := p.evaluate(r, p.paramValues(form), false); res.Status != clientProtocolOK {
-			res.writeOAuthError(w)
-			return false
-		}
 	}
 	return true
 }
@@ -446,29 +423,21 @@ func (g *clientProtocolGate) enforceOAuthTokenPostLookup(w http.ResponseWriter, 
 //  2. Enforces the required outpost-mobile protocol revision across the header
 //     and/or JSON integer field.
 func (g *clientProtocolGate) checkPairingExchange(r *http.Request, bodyRevision *int) *Problem {
-	extraClientID := ""
-	if bodyRevision != nil {
-		extraClientID = auth.ClientIDMobile
-	}
-	if conflicts := g.conflictingSignals(r, nil, extraClientID); len(conflicts) > 0 {
-		return protocolConflictProblem(r, formatProtocolConflictMessage(conflicts))
-	}
 	p := g.profileByClientID(auth.ClientIDMobile)
 	if p == nil {
 		panic("httpapi: clientProtocolGate missing outpost-mobile profile")
 	}
-	if bodyRevision == nil {
-		return p.evaluate(r, nil, true).problem(r)
+	var bodyParams url.Values
+	if bodyRevision != nil {
+		bodyParams = url.Values{p.ParamName: {strconv.Itoa(*bodyRevision)}}
 	}
-	if *bodyRevision < 0 {
+	if conflicts := g.conflictingSignals(r, bodyParams); len(conflicts) > 0 {
 		return clientProtocolResult{
-			Profile:      p,
 			Status:       clientProtocolInvalid,
-			MinRevision:  p.policy().Min,
-			ErrorMessage: "invalid " + p.ParamName + ": expected non-negative integer revision",
+			ErrorMessage: formatProtocolConflictMessage(conflicts),
 		}.problem(r)
 	}
-	return p.evaluate(r, []string{strconv.Itoa(*bodyRevision)}, true).problem(r)
+	return p.evaluate(r, p.paramValues(bodyParams), true).problem(r)
 }
 
 // parseProtocolRevision parses a canonical non-negative base-10 integer

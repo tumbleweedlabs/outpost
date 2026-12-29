@@ -25954,7 +25954,7 @@
     }
   },
   "info": {
-    "description": "Outpost personal workspace and productivity suite HTTP API. First-party native clients send their integer protocol revision header (X-Outpost-Mobile-Protocol for mobile, X-Outpost-Drive-Protocol for Outpost Drive); requests below the client's minimum supported revision (min_mobile_protocol_revision or min_drive_protocol_revision) are refused before token validation with HTTP 426 Upgrade Required and RFC 9457 code app_too_old.",
+    "description": "Outpost personal workspace and productivity suite HTTP API. Mobile clients send X-Outpost-Mobile-Protocol (integer revision); requests below min_mobile_protocol_revision are refused before token validation with HTTP 426 Upgrade Required and RFC 9457 code app_too_old (carrying min_mobile_protocol_revision).",
     "title": "Outpost API",
     "version": "0.0.0-dev"
   },

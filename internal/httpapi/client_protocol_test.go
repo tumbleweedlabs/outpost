@@ -735,8 +735,21 @@ func TestClientProtocolDynamicPolicyCallbackAndPairingIntBody(t *testing.T) {
 		t.Fatalf("nil body without header = %+v, want 426 min=3", prob)
 	}
 	neg := -1
-	if prob := gate.checkPairingExchange(pairReq, &neg); prob == nil || prob.Status != http.StatusBadRequest || prob.Code != "invalid_request" {
-		t.Fatalf("negative body = %+v, want 400 invalid_request", prob)
+	negProb := gate.checkPairingExchange(pairReq, &neg)
+	if negProb == nil || negProb.Status != http.StatusBadRequest || negProb.Code != "invalid_request" {
+		t.Fatalf("negative body = %+v, want 400 invalid_request", negProb)
+	}
+	if negProb.RequestID != testSyntheticReqID || negProb.GetHeaders().Get("Cache-Control") != "no-store" {
+		t.Fatalf("negative body missing RequestID or no-store: id=%q cc=%q", negProb.RequestID, negProb.GetHeaders().Get("Cache-Control"))
+	}
+	if want := "invalid " + ParamMobileProtocolRevision + " parameter: expected non-negative integer revision"; negProb.Detail != want {
+		t.Fatalf("negative body detail = %q, want %q", negProb.Detail, want)
+	}
+	badHdrNegBodyReq := requestWithID(http.MethodPost, "/api/v1/auth/mobile-pairing/exchange")
+	badHdrNegBodyReq.Header.Set(HeaderMobileProtocolRevision, "bad")
+	badHdrProb := gate.checkPairingExchange(badHdrNegBodyReq, &neg)
+	if badHdrProb == nil || badHdrProb.Status != http.StatusBadRequest || !strings.Contains(badHdrProb.Detail, HeaderMobileProtocolRevision) {
+		t.Fatalf("malformed header + negative body = %+v, want 400 mentioning header", badHdrProb)
 	}
 	stale := 2
 	if prob := gate.checkPairingExchange(pairReq, &stale); prob == nil || prob.Status != http.StatusUpgradeRequired || prob.MinMobileProtocolRevision != 3 {
@@ -751,4 +764,16 @@ func TestClientProtocolDynamicPolicyCallbackAndPairingIntBody(t *testing.T) {
 	if prob := gate.checkPairingExchange(hdrConflictReq, &valid); prob == nil || prob.Status != http.StatusBadRequest || prob.Code != "invalid_request" {
 		t.Fatalf("header=4 body=3 = %+v, want 400 invalid_request", prob)
 	}
+
+	if got := gate.mustPolicyForClient(auth.ClientIDMobile); got != p2 {
+		t.Fatalf("mustPolicyForClient(mobile) = %+v, want %+v", got, p2)
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("mustPolicyForClient(missing) did not panic")
+			}
+		}()
+		_ = gate.mustPolicyForClient("unknown-client")
+	}()
 }

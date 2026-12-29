@@ -5,24 +5,44 @@ import "testing"
 func TestDefaultClientProtocolPolicies(t *testing.T) {
 	t.Parallel()
 
-	mobile := DefaultMobileProtocolPolicy()
-	wantMobile := ClientProtocolPolicy{
-		Current: MobileProtocolRevision,
-		Min:     MinMobileProtocolRevision,
-		Warn:    WarnMobileProtocolRevision,
-	}
-	if mobile != wantMobile {
-		t.Fatalf("DefaultMobileProtocolPolicy() = %+v, want %+v", mobile, wantMobile)
+	cases := []struct {
+		name string
+		got  ClientProtocolPolicy
+		want ClientProtocolPolicy
+	}{
+		{
+			name: "mobile",
+			got:  DefaultMobileProtocolPolicy(),
+			want: ClientProtocolPolicy{
+				Current: MobileProtocolRevision,
+				Min:     MinMobileProtocolRevision,
+				Warn:    WarnMobileProtocolRevision,
+			},
+		},
+		{
+			name: "drive",
+			got:  DefaultDriveProtocolPolicy(),
+			want: ClientProtocolPolicy{
+				Current: DriveProtocolRevision,
+				Min:     MinDriveProtocolRevision,
+				Warn:    WarnDriveProtocolRevision,
+			},
+		},
 	}
 
-	drive := DefaultDriveProtocolPolicy()
-	wantDrive := ClientProtocolPolicy{
-		Current: DriveProtocolRevision,
-		Min:     MinDriveProtocolRevision,
-		Warn:    WarnDriveProtocolRevision,
-	}
-	if drive != wantDrive {
-		t.Fatalf("DefaultDriveProtocolPolicy() = %+v, want %+v", drive, wantDrive)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if tc.got != tc.want {
+				t.Fatalf("default policy = %+v, want %+v", tc.got, tc.want)
+			}
+			if tc.got.Min < 1 || tc.got.Min > tc.got.Warn || tc.got.Warn > tc.got.Current {
+				t.Fatalf("default policy %+v violates 1 <= Min <= Warn <= Current", tc.got)
+			}
+			if norm := tc.got.Normalize(tc.got); norm != tc.got {
+				t.Fatalf("default policy Normalize(self) = %+v, want %+v", norm, tc.got)
+			}
+		})
 	}
 }
 
