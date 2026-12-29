@@ -192,9 +192,15 @@ jobs:
         env:
           GOCACHE: ${{ runner.temp }}/go-vet-cache
           GOLANGCI_LINT_CACHE: ${{ runner.temp }}/golangci-lint-cache
+          WILL_SAVE_MOD: ${{ github.ref == 'refs/heads/main' && steps.cache-mod.outputs.cache-hit != 'true' }}
           WILL_SAVE_GOCACHE: ${{ github.ref == 'refs/heads/main' && steps.cache-build.outputs.cache-hit != 'true' }}
         run: |
           mkdir -p "$GOCACHE" "$GOLANGCI_LINT_CACHE"
+          if [[ $WILL_SAVE_MOD == "true" ]]; then
+            # On go.mod/go.sum changes on main, start from a clean module cache so
+            # go-mod-Linux-* never accumulates obsolete pre-bump module versions.
+            go clean -modcache
+          fi
           if [[ $WILL_SAVE_GOCACHE == "true" ]]; then
             scripts/gocache-trim prepare "$GOCACHE" "${RUNNER_TEMP}/gocache-vet.marker"
           fi
@@ -1453,6 +1459,7 @@ jobs:
           workspaces: |
             drive -> target
             drive/tray/src-tauri -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny@0.22.3
@@ -2297,6 +2304,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Prune superseded main rolling caches and closed-PR caches
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-

@@ -246,22 +246,24 @@ EOF
         FAKE_DELETED_IDS="$t/deleted.ids" \
         FAKE_404_IDS="601" \
         PRUNE_CI_CACHES_NOW="2026-12-29T19:00:00Z" \
+        PRUNE_CI_CACHES_RETRY_DELAY="0" \
         "$script" --repo tumbleweedlabs/outpost --prune-closed-prs --summary-file "$t/summary.md")
 
     local deleted
     deleted=$(sort -n "$t/deleted.ids" | tr '\n' ',')
 
     # Expected deletions:
-    # - 101 & 102: go-vet-build-Linux- has 3 entries (>2), so BOTH superseded entries
-    #   are pruned (even though 102 was recently accessed, pile-up >2 still trims).
-    # - 201 is NOT deleted because go-race-build-Linux- has only 2 entries AND 201
-    #   was accessed 15s ago (< 60s min-idle grace window).
+    # - 101: oldest go-vet-build-Linux- (idle 11h) is deleted; 102 is deferred
+    #   because it was accessed 10s ago (< 60s min-idle grace window).
+    # - 201 is NOT deleted because it was accessed 15s ago (< 60s min-idle grace window).
     # - 301: retired setup-go-Linux- prefix deleted even with count=1.
     # - 401 & 402: shared node-cache-Linux- prefix NEVER touched on main.
     # - 501 & 502: closed PR #1590 caches deleted (and PR #1590 queried only once).
     # - 503: open PR #1599 cache kept.
     # - 601: superseded npm-web-Linux- deleted (404 treated gracefully as already gone).
-    [[ $deleted == "101,102,301,501,502,601," ]] || fail "unexpected deleted IDs: $deleted"
+    [[ $deleted == "101,301,501,502,601," ]] || fail "unexpected deleted IDs: $deleted"
+    assert_contains "$out" "skipped active id=102"
+    assert_contains "$out" "skipped active id=201"
 
     local pr1590_queries
     pr1590_queries=$(grep -c 'repos/tumbleweedlabs/outpost/pulls/1590' "$t/gh.log" || true)
@@ -325,10 +327,13 @@ test_paginated_json_and_non_404_delete_error_propagate() {
     make_fake_gh "$bin"
 
     # Two concatenated JSON pages (as returned by `gh api --paginate`) where
-    # page 1 has the older entry and page 2 has the newer entry.
+    # page 1 has the older entry, page 2 has the newer entry, AND a single-entry
+    # family (id=900) appears duplicated across both pages due to pagination drift.
+    # The duplicate id=900 must be deduplicated BEFORE retention sorting so it is
+    # never mistaken for a superseded second copy and deleted.
     cat >"$t/caches.json" <<'EOF'
-{"total_count":2,"actions_caches":[{"id":801,"ref":"refs/heads/main","key":"go-webui-build-Linux-page1-old","created_at":"2026-12-28T10:00:00Z","last_accessed_at":"2026-12-28T11:00:00Z","size_in_bytes":160000000}]}
-{"total_count":2,"actions_caches":[{"id":802,"ref":"refs/heads/main","key":"go-webui-build-Linux-page2-new","created_at":"2026-12-29T10:00:00Z","last_accessed_at":"2026-12-29T11:00:00Z","size_in_bytes":170000000}]}
+{"total_count":3,"actions_caches":[{"id":801,"ref":"refs/heads/main","key":"go-webui-build-Linux-page1-old","created_at":"2026-12-28T10:00:00Z","last_accessed_at":"2026-12-28T11:00:00Z","size_in_bytes":160000000},{"id":900,"ref":"refs/heads/main","key":"go-mod-Linux-only-copy","created_at":"2026-12-28T12:00:00Z","last_accessed_at":"2026-12-28T12:00:00Z","size_in_bytes":300000000}]}
+{"total_count":3,"actions_caches":[{"id":802,"ref":"refs/heads/main","key":"go-webui-build-Linux-page2-new","created_at":"2026-12-29T10:00:00Z","last_accessed_at":"2026-12-29T11:00:00Z","size_in_bytes":170000000},{"id":900,"ref":"refs/heads/main","key":"go-mod-Linux-only-copy","created_at":"2026-12-28T12:00:00Z","last_accessed_at":"2026-12-29T12:00:00Z","size_in_bytes":300000000}]}
 EOF
     echo '{}' >"$t/prs.json"
     : >"$t/gh.log"
@@ -340,13 +345,38 @@ EOF
         FAKE_PRS_JSON="$t/prs.json" \
         FAKE_DELETED_IDS="$t/deleted.ids" \
         PRUNE_CI_CACHES_NOW="2026-12-29T19:00:00Z" \
+        PRUNE_CI_CACHES_RETRY_DELAY="0" \
         "$script" --repo tumbleweedlabs/outpost >/dev/null
 
     local deleted
     deleted=$(tr '\n' ',' <"$t/deleted.ids")
-    [[ $deleted == "801," ]] || fail "expected paginated prune to delete older page-1 entry 801 only, got: $deleted"
+    [[ $deleted == "801," ]] || fail "expected paginated prune to delete older page-1 entry 801 only (keeping deduplicated 900), got: $deleted"
 
-    # Non-404 API failure (e.g. HTTP 403/500) must exit non-zero instead of succeeding silently.
+    # Transient 500 followed by 200 succeeds on retry; persistent 403 exits non-zero.
+    local attempts="$t/retry.count"
+    echo 0 >"$attempts"
+    cat >"$bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $* == *"-X DELETE"* ]]; then
+    n=$(cat "${FAKE_ATTEMPTS_FILE}")
+    n=$((n + 1))
+    echo "$n" >"${FAKE_ATTEMPTS_FILE}"
+    if ((n == 1)); then
+        echo "gh: Internal Server Error (HTTP 500)" >&2
+        exit 1
+    fi
+    exit 0
+fi
+cat "${FAKE_CACHES_JSON}"
+EOF
+    chmod +x "$bin/gh"
+    PATH="$bin:$PATH" FAKE_CACHES_JSON="$t/caches.json" FAKE_ATTEMPTS_FILE="$attempts" \
+        PRUNE_CI_CACHES_NOW="2026-12-29T19:00:00Z" PRUNE_CI_CACHES_RETRY_DELAY="0" \
+        "$script" --repo tumbleweedlabs/outpost >/dev/null
+    [[ $(cat "$attempts") == "2" ]] || fail "expected transient HTTP 500 to succeed on attempt 2, got $(cat "$attempts")"
+
+    # Non-404 API failure (e.g. HTTP 403) must exit non-zero after exhausting retries.
     cat >"$bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -357,7 +387,8 @@ fi
 cat "${FAKE_CACHES_JSON}"
 EOF
     chmod +x "$bin/gh"
-    if PATH="$bin:$PATH" FAKE_CACHES_JSON="$t/caches.json" PRUNE_CI_CACHES_NOW="2026-12-29T19:00:00Z" \
+    if PATH="$bin:$PATH" FAKE_CACHES_JSON="$t/caches.json" \
+        PRUNE_CI_CACHES_NOW="2026-12-29T19:00:00Z" PRUNE_CI_CACHES_RETRY_DELAY="0" \
         "$script" --repo tumbleweedlabs/outpost >/dev/null 2>&1; then
         fail "expected HTTP 403 delete failure to exit non-zero"
     fi

@@ -108,6 +108,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 # Strictly single-family prefixes on refs/heads/main where only the newest
 # generation is needed. Deliberately excludes `node-cache-Linux-*` and
@@ -135,6 +136,9 @@ SINGLE_FAMILY_PREFIXES = (
 # Retired cache families on refs/heads/main that should keep 0 generations.
 RETIRED_MAIN_PREFIXES = (
     "setup-go-Linux-",
+    "v0-rust-drive-edge-Linux-x64-",
+    "v0-rust-server-edge-Linux-x64-",
+    "v0-rust-current-self-test-Linux-x64-",
 )
 
 PR_REF_RE = re.compile(r"^refs/pull/([0-9]+)/merge$")
@@ -176,13 +180,47 @@ def load_paginated_caches(raw: str) -> list[dict]:
     return caches
 
 
-def run_gh(args: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["gh", *args],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+def dedupe_caches_by_id(caches: list[dict]) -> list[dict]:
+    """Deduplicate paginated cache entries by id, keeping the latest access record.
+
+    Pagination over a live cache list can return the same cache ID on two pages
+    if entries shift between page fetches; without deduplication before sorting,
+    the duplicate record would be treated as a superseded generation and delete
+    the sole healthy cache.
+    """
+    by_id: dict[int, dict] = {}
+    order: list[int] = []
+    for entry in caches:
+        cid = int(entry.get("id") or 0)
+        if cid <= 0:
+            continue
+        prev = by_id.get(cid)
+        if prev is None:
+            by_id[cid] = entry
+            order.append(cid)
+        else:
+            prev_ts = parse_iso8601(str(prev.get("last_accessed_at") or ""))
+            cur_ts = parse_iso8601(str(entry.get("last_accessed_at") or ""))
+            if cur_ts >= prev_ts:
+                by_id[cid] = entry
+    return [by_id[cid] for cid in order]
+
+
+def run_gh(args: list[str], retries: int = 3, retry_delay: float = 2.0) -> subprocess.CompletedProcess:
+    proc = None
+    for attempt in range(retries):
+        proc = subprocess.run(
+            ["gh", *args],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode == 0 or "404" in proc.stderr or "Not Found" in proc.stderr:
+            return proc
+        if attempt + 1 < retries and retry_delay > 0:
+            time.sleep(retry_delay * (attempt + 1))
+    assert proc is not None
+    return proc
 
 
 def main() -> int:
@@ -196,13 +234,18 @@ def main() -> int:
 
     now_override = os.environ.get("PRUNE_CI_CACHES_NOW", "").strip()
     now = parse_iso8601(now_override) if now_override else dt.datetime.now(dt.timezone.utc)
+    retry_delay_raw = os.environ.get("PRUNE_CI_CACHES_RETRY_DELAY", "2").strip()
+    try:
+        retry_delay = max(0.0, float(retry_delay_raw))
+    except ValueError:
+        retry_delay = 2.0
 
-    list_proc = run_gh(["api", "--paginate", f"repos/{repo}/actions/caches?per_page=100"])
+    list_proc = run_gh(["api", "--paginate", f"repos/{repo}/actions/caches?per_page=100"], retry_delay=retry_delay)
     if list_proc.returncode != 0:
         print(f"prune-ci-caches: failed to list caches: {list_proc.stderr.strip()}", file=sys.stderr)
         return 1
 
-    caches = load_paginated_caches(list_proc.stdout)
+    caches = dedupe_caches_by_id(load_paginated_caches(list_proc.stdout))
     total_before_bytes = sum(int(c.get("size_in_bytes") or 0) for c in caches)
 
     to_delete: list[tuple[dict, str]] = []
@@ -226,11 +269,10 @@ def main() -> int:
             reverse=True,
         )
         superseded = matching[keep:]
-        pileup = len(matching) > keep + 1
         for entry in superseded:
             last_accessed = parse_iso8601(str(entry.get("last_accessed_at") or ""))
             idle_seconds = (now - last_accessed).total_seconds()
-            if not pileup and min_idle_seconds > 0 and idle_seconds < min_idle_seconds:
+            if min_idle_seconds > 0 and idle_seconds < min_idle_seconds:
                 skipped_active.append((entry, f"accessed {idle_seconds:.0f}s ago (< {min_idle_seconds}s)"))
                 continue
             to_delete.append((entry, f"superseded {prefix} (keeping newest {keep})"))
@@ -245,7 +287,7 @@ def main() -> int:
                 continue
             pr_num = m.group(1)
             if pr_num not in pr_state_cache:
-                pr_proc = run_gh(["api", f"repos/{repo}/pulls/{pr_num}"])
+                pr_proc = run_gh(["api", f"repos/{repo}/pulls/{pr_num}"], retry_delay=retry_delay)
                 if pr_proc.returncode != 0:
                     pr_state_cache[pr_num] = "unknown"
                 else:
@@ -281,7 +323,7 @@ def main() -> int:
             freed_bytes += size_bytes
             continue
 
-        del_proc = run_gh(["api", "-X", "DELETE", f"repos/{repo}/actions/caches/{cid}"])
+        del_proc = run_gh(["api", "-X", "DELETE", f"repos/{repo}/actions/caches/{cid}"], retry_delay=retry_delay)
         if del_proc.returncode == 0:
             print(f"deleted id={cid} ({size_mb:.1f} MiB) key={key} reason={reason}")
             deleted_count += 1
