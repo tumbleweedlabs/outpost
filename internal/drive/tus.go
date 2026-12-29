@@ -684,7 +684,7 @@ func (s *Service) PruneExpiredUploads(ctx context.Context) (int64, error) {
 	if err != nil {
 		return pruned, err
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }()
 	prefix := s.tusStagePrefix()
 	for {
 		entries, err := dir.ReadDir(128)

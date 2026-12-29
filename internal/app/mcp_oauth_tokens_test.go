@@ -337,6 +337,9 @@ func TestMCPOAuthDiscoveryMetadataAndSPABypass(t *testing.T) {
 		t.Fatalf("after MCP disable, protected resource status = %d, want 404", resp.StatusCode)
 	}
 	resp, body = getNoRedirect(http.MethodGet, auth.OAuthAuthorizationServerPath, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("after MCP disable, authorization server metadata status = %d, want 200", resp.StatusCode)
+	}
 	rawAS = nil
 	if err := json.Unmarshal(body, &rawAS); err != nil {
 		t.Fatal(err)

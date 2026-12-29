@@ -1230,6 +1230,7 @@ func (s *Store) SearchVectors(ctx context.Context, opts VectorSearchOptions) ([]
 			floor = *opts.SimilarityFloor
 		}
 
+		//nolint:gosec // idx.VecTableName is validated by validateVecTableName; all values use bound parameters.
 		querySQL := fmt.Sprintf(`
 			WITH knn AS (
 				SELECT rowid, distance

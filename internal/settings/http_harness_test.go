@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -95,22 +94,6 @@ func uploadBytes(t testing.TB, ti *testutil.TestInstance, path string, content [
 
 func trashSelection(ids ...string) map[string][]string {
 	return map[string][]string{"item_ids": ids}
-}
-
-func trashDriveSelection(t testing.TB, f settingsFixture, ids ...string) {
-	t.Helper()
-	res, raw := apiclient.DoJSON(t, f.TI, http.MethodPost, driveTrashPath, trashSelection(ids...), f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
-	apiclient.AssertStatus(t, res, raw, http.StatusNoContent, "")
-}
-
-func seedDownloadFile(t testing.TB, f settingsFixture, name, content string) drive.Item {
-	t.Helper()
-	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
-	apiclient.WriteFixtureFile(t, filepath.Join(root, name), []byte(content))
-	if err := f.TI.Instance.Drive().ScanExisting(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	return driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, name)
 }
 
 func attachWorkspaceS3(t testing.TB, ti *testutil.TestInstance, adminCookie *http.Cookie, userID string, s3 *fakes3.Server, bucket, prefix string, readOnly ...bool) drive.WorkspaceStorage {

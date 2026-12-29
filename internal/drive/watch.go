@@ -183,7 +183,7 @@ func (s *Service) monitorLocked(workspace sqlcgen.ListDriveWorkspacesRow) *works
 	// before the worker can consume its initial wake.
 	s.scanWG.Go(func() {
 		s.scanMu.Lock()
-		s.scanMu.Unlock()
+		s.scanMu.Unlock() //nolint:staticcheck // SA2001: intentional mutex barrier waiting for caller to finish scheduling startup sweep
 		s.followWorkspace(ctx, workspace, m, watchSafetySweep, watchPollInterval)
 	})
 	return m

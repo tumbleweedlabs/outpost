@@ -128,7 +128,7 @@ func (f *Server) Put(bucket, key string, data []byte, modTime time.Time) string 
 	if f.buckets[bucket] == nil {
 		f.buckets[bucket] = make(map[string]object)
 	}
-	sum := md5.Sum(data)
+	sum := md5.Sum(data) //nolint:gosec // S3 protocol defines single-part object ETag as the MD5 digest
 	etag := hex.EncodeToString(sum[:])
 	copied := append([]byte(nil), data...)
 	if modTime.IsZero() {
@@ -533,7 +533,7 @@ func (f *Server) serveWrite(w http.ResponseWriter, r *http.Request, bucket, key 
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	sum := md5.Sum(data)
+	sum := md5.Sum(data) //nolint:gosec // S3 protocol defines single-part object ETag as the MD5 digest
 	obj = object{
 		Data: data, ETag: hex.EncodeToString(sum[:]), ModTime: time.Now().UTC().Truncate(time.Second),
 		Mutation: r.Header.Get("X-Amz-Meta-Outpost-Mutation"),

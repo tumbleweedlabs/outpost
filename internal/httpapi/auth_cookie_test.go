@@ -210,7 +210,7 @@ func TestLegacySessionCookieReissueMiddleware(t *testing.T) {
 
 			// 1. HTTPS + legacy outpost_session -> reissues __Host-outpost_session and clears outpost_session.
 			req := httptest.NewRequest(http.MethodGet, "https://outpost.example.com/api/v1/me", nil)
-			req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "legacy-token-123"})
+			req.AddCookie(reqCookie(auth.SessionCookieName, "legacy-token-123"))
 			rec := httptest.NewRecorder()
 			httpsHandler.ServeHTTP(rec, req)
 			if rec.Code != mode.wantOK {
@@ -237,8 +237,8 @@ func TestLegacySessionCookieReissueMiddleware(t *testing.T) {
 
 			// 2. HTTPS + __Host-outpost_session already present -> no Set-Cookie.
 			reqHost := httptest.NewRequest(http.MethodGet, "https://outpost.example.com/api/v1/me", nil)
-			reqHost.AddCookie(&http.Cookie{Name: auth.HostSessionCookieName, Value: "host-token"})
-			reqHost.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "legacy-token"})
+			reqHost.AddCookie(reqCookie(auth.HostSessionCookieName, "host-token"))
+			reqHost.AddCookie(reqCookie(auth.SessionCookieName, "legacy-token"))
 			recHost := httptest.NewRecorder()
 			httpsHandler.ServeHTTP(recHost, reqHost)
 			if recHost.Code != mode.wantOK {
@@ -251,7 +251,7 @@ func TestLegacySessionCookieReissueMiddleware(t *testing.T) {
 			// 3. HTTPS + OAuth Bearer (even if legacy cookie also sent) -> no Set-Cookie.
 			reqBearer := httptest.NewRequest(http.MethodGet, "https://outpost.example.com/api/v1/me", nil)
 			reqBearer.Header.Set("Authorization", "Bearer oauth-tok")
-			reqBearer.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "legacy-token"})
+			reqBearer.AddCookie(reqCookie(auth.SessionCookieName, "legacy-token"))
 			recBearer := httptest.NewRecorder()
 			httpsHandler.ServeHTTP(recBearer, reqBearer)
 			if recBearer.Code != mode.wantOK {
@@ -265,7 +265,7 @@ func TestLegacySessionCookieReissueMiddleware(t *testing.T) {
 			reqLogout := httptest.NewRequest(http.MethodPost, "https://outpost.example.com/api/v1/auth/logout", nil)
 			reqLogout.Header.Set("Origin", "https://outpost.example.com")
 			reqLogout.Header.Set("Sec-Fetch-Site", "same-origin")
-			reqLogout.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "legacy-token"})
+			reqLogout.AddCookie(reqCookie(auth.SessionCookieName, "legacy-token"))
 			recLogout := httptest.NewRecorder()
 			httpsHandler.ServeHTTP(recLogout, reqLogout)
 			if recLogout.Code != mode.wantNoCtx {
@@ -277,7 +277,7 @@ func TestLegacySessionCookieReissueMiddleware(t *testing.T) {
 
 			// 5. HTTPS + CSRF failure with legacy cookie -> 403 and no Set-Cookie.
 			reqBadCSRF := httptest.NewRequest(http.MethodPost, "https://outpost.example.com/api/v1/me", nil)
-			reqBadCSRF.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "legacy-token"})
+			reqBadCSRF.AddCookie(reqCookie(auth.SessionCookieName, "legacy-token"))
 			recBadCSRF := httptest.NewRecorder()
 			httpsHandler.ServeHTTP(recBadCSRF, reqBadCSRF)
 			if recBadCSRF.Code != http.StatusForbidden {
@@ -289,8 +289,8 @@ func TestLegacySessionCookieReissueMiddleware(t *testing.T) {
 
 			// 6. HTTPS + duplicate legacy outpost_session cookies -> middleware refuses to reissue.
 			reqDup := httptest.NewRequest(http.MethodGet, "https://outpost.example.com/api/v1/me", nil)
-			reqDup.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "planted-token"})
-			reqDup.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "victim-token"})
+			reqDup.AddCookie(reqCookie(auth.SessionCookieName, "planted-token"))
+			reqDup.AddCookie(reqCookie(auth.SessionCookieName, "victim-token"))
 			recDup := httptest.NewRecorder()
 			httpsHandler.ServeHTTP(recDup, reqDup)
 			if recDup.Code != mode.wantOK {
@@ -303,7 +303,7 @@ func TestLegacySessionCookieReissueMiddleware(t *testing.T) {
 			// 7. Plain HTTP + outpost_session -> no reissue.
 			reqHTTP := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/v1/me", nil)
 			reqHTTP.RemoteAddr = "127.0.0.1:54321"
-			reqHTTP.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "http-token"})
+			reqHTTP.AddCookie(reqCookie(auth.SessionCookieName, "http-token"))
 			recHTTP := httptest.NewRecorder()
 			httpHandler.ServeHTTP(recHTTP, reqHTTP)
 			if recHTTP.Code != mode.wantOK {
@@ -317,7 +317,7 @@ func TestLegacySessionCookieReissueMiddleware(t *testing.T) {
 			reqTLSWithHTTPPub := httptest.NewRequest(http.MethodGet, "https://127.0.0.1:8080/api/v1/me", nil)
 			reqTLSWithHTTPPub.TLS = &tls.ConnectionState{}
 			reqTLSWithHTTPPub.RemoteAddr = "127.0.0.1:54321"
-			reqTLSWithHTTPPub.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "upgraded-token"})
+			reqTLSWithHTTPPub.AddCookie(reqCookie(auth.SessionCookieName, "upgraded-token"))
 			recTLSWithHTTPPub := httptest.NewRecorder()
 			httpHandler.ServeHTTP(recTLSWithHTTPPub, reqTLSWithHTTPPub)
 			if recTLSWithHTTPPub.Code != mode.wantOK {
@@ -328,4 +328,8 @@ func TestLegacySessionCookieReissueMiddleware(t *testing.T) {
 			}
 		})
 	}
+}
+
+func reqCookie(name, value string) *http.Cookie {
+	return &http.Cookie{Name: name, Value: value} //nolint:gosec // client request Cookie header only carries Name and Value
 }

@@ -178,7 +178,7 @@ func (c *previewCache) write(key string, data []byte) bool {
 	if err != nil {
 		return false
 	}
-	defer os.Remove(file.Name())
+	defer func() { _ = os.Remove(file.Name()) }()
 	_, writeErr := file.Write(data)
 	closeErr := file.Close()
 	if writeErr != nil || closeErr != nil || os.Rename(file.Name(), filepath.Join(c.dir, key)) != nil {

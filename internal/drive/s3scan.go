@@ -575,7 +575,7 @@ func (r *s3ContentReader) Read(p []byte) (int, error) {
 	n, err := r.body.Read(p)
 	r.offset += int64(n)
 	if err == io.EOF {
-		r.closeBody()
+		_ = r.closeBody()
 		if r.bodyEnd >= 0 && r.offset < r.bodyEnd {
 			return n, io.ErrUnexpectedEOF
 		}
@@ -676,7 +676,7 @@ func (r *s3ContentReader) Seek(offset int64, whence int) (int64, error) {
 		return 0, errors.New("drive: negative seek offset")
 	}
 	if next != r.offset {
-		r.closeBody()
+		_ = r.closeBody()
 		r.offset = next
 	}
 	return r.offset, nil

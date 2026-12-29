@@ -97,7 +97,7 @@ func (s *Service) copySelection(ctx context.Context, workspaceID, folderID strin
 	if err := dest.Mkdir(stageName, 0o700); err != nil {
 		return fallbackReplay(err)
 	}
-	defer dest.RemoveAll(stageName)
+	defer func() { _ = dest.RemoveAll(stageName) }()
 	staging, err := openDirectory(dest, stageName)
 	if err != nil {
 		return fallbackReplay(err)
@@ -286,7 +286,7 @@ func (c *stagedCopy) copyChildren(ctx context.Context, source, dest *os.Root, so
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }()
 	names := make(map[string]bool)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -333,7 +333,7 @@ func copyRegular(ctx context.Context, source *os.Root, old string, original fs.F
 	if err != nil {
 		return nil, "", err
 	}
-	defer input.Close()
+	defer func() { _ = input.Close() }()
 	before, err := input.Stat()
 	if err != nil || !before.Mode().IsRegular() || !os.SameFile(original, before) {
 		return nil, "", ErrUnsafePath

@@ -36,7 +36,7 @@ func init() {
 	})
 }
 
-func runKeysRotate(cli cliContext, args []string) error {
+func runKeysRotate(cli cliContext, args []string) (retErr error) {
 	flags := flag.NewFlagSet("keys rotate", flag.ContinueOnError)
 	flags.SetOutput(cli.stderr)
 	configPath := flags.String("config", "", "Path to optional outpost.toml configuration file")
@@ -91,7 +91,11 @@ func runKeysRotate(cli cliContext, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer func() {
+		if cerr := lock.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
 
 	currentRing, err := crypto.LoadKeyRingWithAutoGenerate(cfg.MasterKey, cfg.MasterKeyFile, cfg.DataDir, false)
 	if err != nil {
@@ -144,7 +148,11 @@ func runKeysRotate(cli cliContext, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer store.Close()
+	defer func() {
+		if cerr := store.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
 	if err := store.Migrate(ctx); err != nil {
 		return err
 	}
@@ -187,7 +195,7 @@ func readSingleMasterKeyFile(path string) (*crypto.KeyRing, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read new Master Key file %q: %w", path, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	ring, err := readSingleMasterKeyReader(f, fmt.Sprintf("new Master Key file %q", path))
 	if err != nil {
 		return nil, err

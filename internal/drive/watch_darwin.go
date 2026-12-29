@@ -11,7 +11,7 @@ func canWatchDirectory(dir *os.Root) bool {
 	if err != nil {
 		return false
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var stat unix.Statfs_t
 	return unix.Fstatfs(int(f.Fd()), &stat) == nil && stat.Flags&unix.MNT_LOCAL != 0
 }

@@ -38,15 +38,15 @@ func (c *retryClock) NewTimer(d time.Duration) clock.Timer {
 }
 
 // run calls op and steps the clock past every retry wait until op returns.
-// It returns op's error and the waits in order.
-func (c *retryClock) run(op func() error) (error, []time.Duration) {
+// It returns the waits in order and op's error.
+func (c *retryClock) run(op func() error) ([]time.Duration, error) {
 	done := make(chan error, 1)
 	go func() { done <- op() }()
 	var waits []time.Duration
 	for {
 		select {
 		case err := <-done:
-			return err, waits
+			return waits, err
 		case wait := <-c.waits:
 			waits = append(waits, wait)
 			c.Advance(wait)
@@ -341,7 +341,7 @@ func TestS3RetrySendsAReadAgainAfterOneFailure(t *testing.T) {
 				store.set("a.md", "note", "")
 				faults, server := newFaultyS3(t, store, s3Fault{op: op, status: status})
 				clk := newRetryClock()
-				err, waits := clk.run(func() error { return read(retryClientFor(server, clk)) })
+				waits, err := clk.run(func() error { return read(retryClientFor(server, clk)) })
 				if err != nil {
 					t.Fatalf("%s after one %d = %v, want success", op, status, err)
 				}
@@ -357,7 +357,7 @@ func TestS3RetryGivesUpWhenEveryTryFails(t *testing.T) {
 	t.Parallel()
 	faults, server := newFaultyS3(t, newMemS3(), failing("head", http.StatusServiceUnavailable, s3MaxAttempts+1)...)
 	clk := newRetryClock()
-	err, waits := clk.run(func() error {
+	waits, err := clk.run(func() error {
 		_, err := retryClientFor(server, clk).HeadObject(context.Background(), "a.md")
 		return err
 	})
@@ -385,7 +385,7 @@ func TestS3RetryWaitsAsTheProviderAsks(t *testing.T) {
 			t.Parallel()
 			_, server := newFaultyS3(t, newMemS3(), s3Fault{op: "list", status: http.StatusTooManyRequests, retryAfter: test.retryAfter})
 			clk := newRetryClock()
-			err, waits := clk.run(func() error { return retryClientFor(server, clk).CheckAccess(context.Background(), "") })
+			waits, err := clk.run(func() error { return retryClientFor(server, clk).CheckAccess(context.Background(), "") })
 			if err != nil || !slices.Equal(waits, []time.Duration{test.want}) {
 				t.Fatalf("CheckAccess = %v with waits %v, want success after one %v wait", err, waits, test.want)
 			}
@@ -399,7 +399,7 @@ func TestS3RetryLeavesOtherAnswersAlone(t *testing.T) {
 		t.Parallel()
 		faults, server := newFaultyS3(t, newMemS3(), s3Fault{op: "head", status: http.StatusForbidden})
 		clk := newRetryClock()
-		err, waits := clk.run(func() error {
+		waits, err := clk.run(func() error {
 			_, err := retryClientFor(server, clk).HeadObject(context.Background(), "a.md")
 			return err
 		})
@@ -411,7 +411,7 @@ func TestS3RetryLeavesOtherAnswersAlone(t *testing.T) {
 		t.Parallel()
 		faults, server := newFaultyS3(t, newMemS3(), s3Fault{op: "start", status: http.StatusServiceUnavailable})
 		clk := newRetryClock()
-		err, waits := clk.run(func() error {
+		waits, err := clk.run(func() error {
 			return retryClientFor(server, clk).putMultipart(context.Background(), "big.bin", strings.NewReader("bytes"), 5, "", nil)
 		})
 		if !errors.Is(err, ErrUnavailable) || faults.count("start") != 1 || len(waits) != 0 {
@@ -425,7 +425,7 @@ func TestS3RetryResendsAWriteAfterADroppedConnection(t *testing.T) {
 	store := newMemS3()
 	faults, server := newFaultyS3(t, store, s3Fault{op: "put", drop: true})
 	clk := newRetryClock()
-	err, _ := clk.run(func() error {
+	_, err := clk.run(func() error {
 		return retryClientFor(server, clk).putObject(context.Background(), "a.md", strings.NewReader("note"), 4, "", "token", "")
 	})
 	if obj, _ := store.object("a.md"); err != nil || obj.body != "note" || faults.count("put") != 2 {
@@ -511,7 +511,7 @@ func TestS3RetryRecognizesItsOwnEarlierWrite(t *testing.T) {
 			}
 			faults, server := newFaultyS3(t, store, fault)
 			clk := newRetryClock()
-			err, waits := clk.run(func() error { return test.write(retryClientFor(server, clk), before.etag) })
+			waits, err := clk.run(func() error { return test.write(retryClientFor(server, clk), before.etag) })
 			if !errors.Is(err, test.want) || (test.want == nil && err != nil) || len(waits) != 1 {
 				t.Fatalf("write = %v after waits %v, want %v after one retry", err, waits, test.want)
 			}
@@ -577,7 +577,7 @@ func TestS3RetryComparesAgainBeforeAFallbackResend(t *testing.T) {
 			fault.after = func() { store.set("a.md", "theirs", "someone-else") }
 			faults, server := newFaultyS3(t, store, fault)
 			clk := newRetryClock()
-			err, _ := clk.run(func() error {
+			_, err := clk.run(func() error {
 				client := retryClientFor(server, clk)
 				client.locks = &s3KeyLocks{}
 				client.mode = &atomic.Uint32{}
@@ -635,7 +635,7 @@ func TestS3RetryReportsAnUnreadableOutcomeAsUnavailable(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			clk := newRetryClock()
-			err, _ := clk.run(func() error {
+			_, err := clk.run(func() error {
 				return retryClientFor(server, clk).putObject(context.Background(), "a.md", strings.NewReader("mine"), 4, "", "token", "")
 			})
 			if !errors.Is(err, ErrUnavailable) || errors.Is(err, errS3Condition) {
@@ -688,7 +688,7 @@ func TestS3WriteCheckSurvivesOne503AfterTheFallback(t *testing.T) {
 			client := retryClientFor(server, clk)
 			client.locks = &s3KeyLocks{}
 			var fallback *s3CheckFailure
-			err, waits := clk.run(func() error {
+			waits, err := clk.run(func() error {
 				var err error
 				fallback, err = checkS3Writes(context.Background(), client, ".outpost/conditional-probe", true)
 				return err

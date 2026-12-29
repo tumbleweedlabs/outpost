@@ -145,7 +145,7 @@ func (w *accountEmailJobWatcher) wait(t *testing.T, jobID, wantStatus string, mi
 			t.Fatalf("admin SSE stream closed while waiting for job %s to reach status=%q attempts>=%d (got status=%q attempts=%d last_error=%q): %v",
 				jobID, wantStatus, minAttempts, status, attempts, lastError, err)
 		case <-t.Context().Done():
-			status, attempts, payload, lastError = w.readJobRow(t, jobID)
+			status, attempts, _, lastError = w.readJobRow(t, jobID)
 			t.Fatalf("test context ended waiting for job %s to reach status=%q attempts>=%d (got status=%q attempts=%d last_error=%q): %v",
 				jobID, wantStatus, minAttempts, status, attempts, lastError, t.Context().Err())
 		}

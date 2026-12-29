@@ -586,7 +586,7 @@ func recoverMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if rec := recover(); rec != nil {
-					if rec == http.ErrAbortHandler {
+					if recErr, ok := rec.(error); ok && errors.Is(recErr, http.ErrAbortHandler) {
 						panic(rec)
 					}
 					if logger != nil {

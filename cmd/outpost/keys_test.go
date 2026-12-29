@@ -58,7 +58,7 @@ func TestResetUnreadableRecoversLoginAfterMasterKeyLoss(t *testing.T) {
 			req.Header.Set("Idempotency-Key", key)
 		}
 		cookieName := auth.SessionCookieNameForHTTPS(inst.Config().IsHTTPS())
-		req.AddCookie(&http.Cookie{Name: cookieName, Value: token})
+		req.AddCookie(&http.Cookie{Name: cookieName, Value: token}) //nolint:gosec // client request Cookie header only carries Name and Value
 		res := httptest.NewRecorder()
 		inst.Handler().ServeHTTP(res, req)
 		return res

@@ -22,9 +22,13 @@ import (
 )
 
 func main() {
+	os.Exit(mainExit())
+}
+
+func mainExit() int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	os.Exit(run(ctx, os.Args[1:], config.EnvMapFromOS(), os.Stdout, os.Stderr, nil))
+	return run(ctx, os.Args[1:], config.EnvMapFromOS(), os.Stdout, os.Stderr, nil)
 }
 
 func run(ctx context.Context, args []string, env map[string]string, stdout, stderr io.Writer, argon2 *app.Argon2Params) int {

@@ -344,7 +344,7 @@ func newSettingsHarness(t *testing.T, env map[string]string, withJobs bool) *set
 func principalFromSession(t *testing.T, ctx context.Context, authSvc *auth.Service, rawToken string) *authctx.Principal {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "https://outpost.example.test/", nil)
-	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: rawToken})
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: rawToken}) //nolint:gosec // client request Cookie header only carries Name and Value
 	p, err := authSvc.AuthenticateSession(ctx, req)
 	if err != nil {
 		t.Fatalf("AuthenticateSession: %v", err)

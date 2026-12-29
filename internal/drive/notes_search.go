@@ -664,6 +664,7 @@ func (s *Service) searchNotesHybridTx(
 }
 
 func queryNoteFTSCandidateIDs(ctx context.Context, tx *sql.Tx, fromWhere string, baseArgs []any, rankDay int64) ([]string, error) {
+	//nolint:gosec // fromWhere is assembled from static SQL clauses with bound parameter placeholders.
 	query := `SELECT note.item_id ` + fromWhere + `
 	ORDER BY bm25(notes_fts, 0, 0, 12, 6, 5, 4, 6, 2, 1) *
 		(1.0 + 0.1 / (1.0 + max(0.0, ? - note.modified_ns / 86400000000000.0) / 30.0)) ASC,

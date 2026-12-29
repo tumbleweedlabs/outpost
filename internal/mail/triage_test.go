@@ -212,8 +212,6 @@ type moveJobTestEnv struct {
 	inboxID    string
 	archiveID  string
 	trashID    string
-	vInbox     int64
-	mInbox     int64
 }
 
 func newMoveJobTestEnv(t *testing.T, opts fakemail.Options) *moveJobTestEnv {

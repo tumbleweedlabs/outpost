@@ -104,7 +104,7 @@ func checkDualProtocolHeadersProblem(r *http.Request) *Problem {
 	if r != nil {
 		p.RequestID = logging.RequestIDFromContext(r.Context())
 	}
-	p.WithHeader("Cache-Control", "no-store")
+	p = p.WithHeader("Cache-Control", "no-store")
 	return p
 }
 
@@ -192,7 +192,7 @@ func driveProtocolProblem(r *http.Request, res MobileProtocolCheckResult) *Probl
 	if r != nil {
 		prob.RequestID = logging.RequestIDFromContext(r.Context())
 	}
-	prob.WithHeader("Cache-Control", "no-store")
+	prob = prob.WithHeader("Cache-Control", "no-store")
 	return prob
 }
 

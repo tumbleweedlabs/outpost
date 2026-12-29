@@ -167,7 +167,7 @@ func findEquivalentNameExcept(parent *os.Root, name, except string) (string, err
 	if err != nil {
 		return "", err
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }()
 	key := equivalentName(name)
 	var match string
 	for {
@@ -223,7 +223,7 @@ func commitNewFile(ctx context.Context, staging, parent *os.Root, name string, s
 	if err := stageBytes(staging, stage, cancelableCopy{ctx: ctx, input: source}); err != nil {
 		return nil, err
 	}
-	defer staging.Remove(stage)
+	defer func() { _ = staging.Remove(stage) }()
 	info, _, err := commitStagedFile(ctx, staging, parent, stage, name, temporaryName(), nil)
 	return info, err
 }
@@ -245,12 +245,12 @@ func commitStagedFile(ctx context.Context, staging, parent *os.Root, stage, name
 	if err != nil {
 		return nil, false, err
 	}
-	defer completed.Close()
+	defer func() { _ = completed.Close() }()
 	srcInfo, statErr := completed.Stat()
 	if err := stageBytes(parent, sibling, cancelableCopy{ctx: ctx, input: completed}); err != nil {
 		return nil, false, err
 	}
-	defer parent.Remove(sibling)
+	defer func() { _ = parent.Remove(sibling) }()
 	if statErr == nil {
 		_ = setStagedFileMode(parent, sibling, srcInfo.Mode().Perm())
 	}
@@ -299,12 +299,12 @@ func publishFile(ctx context.Context, staging, parent *os.Root, stage, name stri
 	if err != nil {
 		return nil, false, err
 	}
-	defer from.Close()
+	defer func() { _ = from.Close() }()
 	to, err := parent.Open(".")
 	if err != nil {
 		return nil, false, err
 	}
-	defer to.Close()
+	defer func() { _ = to.Close() }()
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}

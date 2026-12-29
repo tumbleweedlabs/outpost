@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"strings"
 	"time"
 
@@ -48,10 +47,7 @@ func (kp *VAPIDKeyPair) Zeroize() {
 		return
 	}
 	clear(kp.PrivateKeyRaw)
-	if kp.PrivateKey != nil && kp.PrivateKey.D != nil {
-		clear(kp.PrivateKey.D.Bits())
-		kp.PrivateKey.D.SetInt64(0)
-	}
+	kp.PrivateKey = nil
 }
 
 // GenerateVAPIDKeyPair generates a fresh P-256 keypair for VAPID signing.
@@ -70,31 +66,23 @@ func ParseVAPIDKeyPair(privRaw []byte) (*VAPIDKeyPair, error) {
 	if len(privRaw) != vapidPrivateKeySize {
 		return nil, fmt.Errorf("webpush: invalid VAPID private key length %d", len(privRaw))
 	}
-	ecdhPriv, err := ecdh.P256().NewPrivateKey(privRaw)
+	ecdsaPriv, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), privRaw)
 	if err != nil {
 		return nil, fmt.Errorf("webpush: invalid VAPID private key: %w", err)
 	}
-	pubRaw := ecdhPriv.PublicKey().Bytes()
+	pubRaw, err := ecdsaPriv.PublicKey.Bytes()
+	if err != nil {
+		return nil, fmt.Errorf("webpush: encode VAPID public key: %w", err)
+	}
 	if len(pubRaw) != p256UncompressedSize || pubRaw[0] != 0x04 {
 		return nil, errors.New("webpush: unexpected P-256 public key encoding")
 	}
-	x := new(big.Int).SetBytes(pubRaw[1:33])
-	y := new(big.Int).SetBytes(pubRaw[33:65])
-	d := new(big.Int).SetBytes(privRaw)
 
 	privCopy := make([]byte, vapidPrivateKeySize)
 	copy(privCopy, privRaw)
 	pubCopy := make([]byte, p256UncompressedSize)
 	copy(pubCopy, pubRaw)
 
-	ecdsaPriv := &ecdsa.PrivateKey{
-		PublicKey: ecdsa.PublicKey{
-			Curve: elliptic.P256(),
-			X:     x,
-			Y:     y,
-		},
-		D: d,
-	}
 	return &VAPIDKeyPair{
 		PrivateKey:      ecdsaPriv,
 		PrivateKeyRaw:   privCopy,

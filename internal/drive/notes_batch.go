@@ -112,7 +112,7 @@ func (s *Service) GetNotesBatch(ctx context.Context, workspaceID string, itemIDs
 		return batch, err
 	}
 	if backend != nil {
-		defer backend.Close()
+		defer func() { _ = backend.Close() }()
 	}
 
 	used := 0

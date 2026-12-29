@@ -126,6 +126,7 @@ func registerPublicShares(root chi.Router, api huma.API, deps Dependencies) {
 		if deps.Config != nil {
 			cfg = deps.Config()
 		}
+		//nolint:gosec // HttpOnly and SameSite=Lax are set; Secure tracks HTTPS context for local HTTP support.
 		cookie := http.Cookie{
 			Name: publicShareUnlockCookie, Value: grant,
 			Path:     strings.Replace(publicSharesBasePath, "{token}", input.Token, 1),

@@ -215,9 +215,14 @@ func verifyAndExtract(ctx context.Context, archivePath, destDBPath, tempParentOv
 	}
 
 	// Drain any remaining tar padding inside the gzip member so gzip verifies
-	// its CRC32 and ISIZE trailer completely.
-	if _, err := io.Copy(io.Discard, gz); err != nil {
+	// its CRC32 and ISIZE trailer completely, bounded to prevent decompression bombs.
+	const maxTarTrailerBytes = 64 << 10
+	trailerBytes, err := io.Copy(io.Discard, io.LimitReader(gz, maxTarTrailerBytes+1))
+	if err != nil {
 		return Manifest{}, fmt.Errorf("%w: corrupt gzip trailer: %w", ErrInvalidArchive, err)
+	}
+	if trailerBytes > maxTarTrailerBytes {
+		return Manifest{}, fmt.Errorf("%w: excessive trailing data inside gzip stream", ErrInvalidArchive)
 	}
 	gzClosed = true
 	if err := gz.Close(); err != nil {
@@ -291,7 +296,7 @@ func validateTarHeader(hdr *tar.Header) error {
 	}
 
 	switch hdr.Typeflag {
-	case tar.TypeReg, tar.TypeRegA:
+	case tar.TypeReg:
 		// Allowed regular file.
 	case tar.TypeSymlink, tar.TypeLink:
 		return fmt.Errorf("%w: link entry %q -> %q is not allowed", ErrUnsafeArchivePath, name, hdr.Linkname)

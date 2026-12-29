@@ -54,9 +54,11 @@ linters:
         - fmt.Print
         - fmt.Printf
         - fmt.Println
-        # Read-only Close handles (HTTP response bodies, SQL cursors, read-only readers/archives).
+        # Read-only Close handles (HTTP response bodies, SQL cursors, read-only readers/archives/directory roots).
         - (io.ReadCloser).Close
         - (io.ReadSeekCloser).Close
+        - (io/fs.File).Close
+        - (*os.Root).Close
         - (*database/sql.Rows).Close
         - (*database/sql.Stmt).Close
         - (*archive/zip.ReadCloser).Close
@@ -88,4 +90,9 @@ linters:
       - path: ^internal/(testutil|db/dbtest)/
         linters:
           - bodyclose
+          - errcheck
+      # cmd/outpost-dev is a local dev-loop runner explicitly out of scope for
+      # Spec #1528 edits; keep all other linters active on it.
+      - path: ^cmd/outpost-dev/
+        linters:
           - errcheck

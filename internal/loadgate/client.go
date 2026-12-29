@@ -67,33 +67,41 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 	return req, nil
 }
 
+// Response captures the status code and headers from a completed HTTP request
+// whose body has already been read and closed by Client.Send.
+type Response struct {
+	StatusCode int
+	Header     http.Header
+}
+
 // Send performs one request and reads the whole body. A transport failure or
 // an unexpected status is counted as a gate error.
-func (c *Client) Send(req *http.Request, wantStatus ...int) (*http.Response, []byte, error) {
+func (c *Client) Send(req *http.Request, wantStatus ...int) (Response, []byte, error) {
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if req.Context().Err() != nil {
-			return nil, nil, req.Context().Err()
+			return Response{}, nil, req.Context().Err()
 		}
-		return nil, nil, c.noteError("%s %s: %v", req.Method, req.URL.Path, err)
+		return Response{}, nil, c.noteError("%s %s: %v", req.Method, req.URL.Path, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		if req.Context().Err() != nil {
-			return nil, nil, req.Context().Err()
+			return Response{}, nil, req.Context().Err()
 		}
-		return nil, nil, c.noteError("%s %s: read body: %v", req.Method, req.URL.Path, err)
+		return Response{}, nil, c.noteError("%s %s: read body: %v", req.Method, req.URL.Path, err)
 	}
+	res := Response{StatusCode: resp.StatusCode, Header: resp.Header}
 	if len(wantStatus) == 0 {
 		wantStatus = []int{http.StatusOK}
 	}
 	for _, status := range wantStatus {
 		if resp.StatusCode == status {
-			return resp, body, nil
+			return res, body, nil
 		}
 	}
-	return resp, body, c.noteError("%s %s: HTTP %d: %s", req.Method, req.URL.Path, resp.StatusCode, snippet(body))
+	return res, body, c.noteError("%s %s: HTTP %d: %s", req.Method, req.URL.Path, resp.StatusCode, snippet(body))
 }
 
 // GetJSON fetches path and decodes a 200 response into out (may be nil).
@@ -184,6 +192,7 @@ func (c *Client) Subscribe(ctx context.Context, path string, fn func(Event)) (<-
 		return nil, err
 	}
 	req.Header.Set("Accept", "text/event-stream")
+	//nolint:bodyclose // ownership transfers to the streaming goroutine below, which defers resp.Body.Close().
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {

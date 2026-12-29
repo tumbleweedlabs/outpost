@@ -218,6 +218,7 @@ func oidcStartHandler(deps Dependencies, purpose auth.OIDCPurpose, defaultNext s
 }
 
 func oidcStateCookie(secure bool, state, value string, maxAge int) *http.Cookie {
+	//nolint:gosec // HttpOnly and SameSite=Lax are set; Secure tracks HTTPS context for local HTTP support.
 	return &http.Cookie{
 		Name: auth.OIDCStateCookiePrefix + state, Value: value, Path: auth.OIDCCallbackPath,
 		MaxAge: maxAge, HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode,

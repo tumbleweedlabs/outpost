@@ -374,12 +374,7 @@ func TestPurchasesExactSenderLearningUndoAndReset(t *testing.T) {
 	// 2. Undo restores BOTH prior bias_level (deleted/0) AND memberships (including r3 auto!).
 	undoItems := make([]UndoViewOverrideItem, 0, len(bulkRes.Previous))
 	for _, p := range bulkRes.Previous {
-		undoItems = append(undoItems, UndoViewOverrideItem{
-			AccountID:        p.AccountID,
-			MessageID:        p.MessageID,
-			ViewOverrideKey:  p.ViewOverrideKey,
-			PreviousOverride: p.PreviousOverride,
-		})
+		undoItems = append(undoItems, UndoViewOverrideItem(p))
 	}
 	if _, err := h.svc.UndoViewOverride(t.Context(), h.wsID, h.userID, UndoViewOverrideParams{
 		ViewID:         MailViewPurchases,

@@ -137,10 +137,7 @@ func (s *Service) handleBackfillJob(ctx context.Context, rc jobs.RunContext) err
 		}
 
 		last := batch[len(batch)-1]
-		cp.Cursor = BackfillCursor{
-			WorkspaceID: last.WorkspaceID,
-			ItemID:      last.ItemID,
-		}
+		cp.Cursor = BackfillCursor(last)
 		cp.Processed += int64(outcome.attempted)
 		cp.Embedded += int64(outcome.embedded)
 		cp.Skipped += int64(outcome.skipped)

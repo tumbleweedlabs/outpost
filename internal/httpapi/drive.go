@@ -58,11 +58,6 @@ type driveFolderSummaryOutput struct {
 	Body         drive.FolderSummary
 }
 
-type driveItemOutput struct {
-	CacheControl string `header:"Cache-Control"`
-	Body         drive.Item
-}
-
 type createDriveFolderInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional retry key, retained for 24 hours."`
 	Body           struct {
@@ -278,13 +273,6 @@ func driveWriteOperation(id, method, path, summary string) huma.Operation {
 	return op
 }
 
-func driveWriteOutput(ctx context.Context, deps Dependencies, item drive.Item, err error) (*driveItemOutput, error) {
-	if err != nil {
-		return nil, mapDriveError(ctx, deps, err)
-	}
-	return &driveItemOutput{CacheControl: "private, no-store", Body: item}, nil
-}
-
 func driveRequest(ctx context.Context, deps Dependencies) (*drive.Service, *authctx.Principal, error) {
 	principal, err := requirePrincipal(ctx)
 	if err != nil {
@@ -311,18 +299,18 @@ func mapDriveError(ctx context.Context, deps Dependencies, err error) error {
 	case errors.As(err, &conflict) && !errors.Is(err, drive.ErrPartialMutation):
 		problem = NewProblem(http.StatusPreconditionFailed, "version_conflict", "The item changed in storage.")
 		if conflict.ItemID != "" {
-			problem.WithExtension("item_id", conflict.ItemID)
+			problem = problem.WithExtension("item_id", conflict.ItemID)
 		}
 		if conflict.Name != "" {
-			problem.WithExtension("existing_name", conflict.Name)
+			problem = problem.WithExtension("existing_name", conflict.Name)
 		}
 		if conflict.CurrentETag != "" {
-			problem.WithExtension("etag", conflict.CurrentETag).
+			problem = problem.WithExtension("etag", conflict.CurrentETag).
 				WithExtension("current_etag", conflict.CurrentETag).
 				WithHeader("ETag", conflict.CurrentETag)
 		}
 		if !conflict.ModifiedAt.IsZero() {
-			problem.WithExtension("updated_at", conflict.ModifiedAt)
+			problem = problem.WithExtension("updated_at", conflict.ModifiedAt)
 		}
 	case errors.Is(err, authctx.ErrUnauthenticated):
 		return mapAuthError(ctx, deps.Logger, err)

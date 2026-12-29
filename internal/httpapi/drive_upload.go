@@ -33,12 +33,12 @@ func registerDriveUpload(root chi.Router, api huma.API, deps Dependencies) {
 		}
 		svc, principal, err := driveRequest(ctx, deps)
 		if err != nil {
-			WriteProblem(w, r, err.(*Problem))
+			WriteProblem(w, r, problemFromError(err))
 			return
 		}
 		accounts, _, err := accountService(ctx, deps)
 		if err != nil {
-			WriteProblem(w, r, err.(*Problem))
+			WriteProblem(w, r, problemFromError(err))
 			return
 		}
 		query, err := url.ParseQuery(r.URL.RawQuery)
@@ -156,14 +156,15 @@ func uploadProblem(ctx context.Context, deps Dependencies, err error) *Problem {
 			problem = NewProblem(http.StatusPreconditionFailed, "version_conflict", "The existing file changed. Choose how to handle the latest version.")
 		}
 		if conflict.Name != "" {
-			problem.WithExtension("existing_name", conflict.Name)
+			problem = problem.WithExtension("existing_name", conflict.Name)
 		}
 		if conflict.ETag != "" {
-			problem.WithExtension("etag", conflict.ETag).WithExtension("updated_at", conflict.ModifiedAt)
-			problem.WithHeader("ETag", conflict.ETag)
+			problem = problem.WithExtension("etag", conflict.ETag).
+				WithExtension("updated_at", conflict.ModifiedAt).
+				WithHeader("ETag", conflict.ETag)
 		}
 	default:
-		return mapDriveError(ctx, deps, err).(*Problem)
+		return problemFromError(mapDriveError(ctx, deps, err))
 	}
 	problem.RequestID = logging.RequestIDFromContext(ctx)
 	return problem

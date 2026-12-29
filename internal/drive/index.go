@@ -54,7 +54,7 @@ func (d discovery) discover(ctx context.Context, root *os.Root, rel, inherited s
 	if err != nil {
 		return d.skip(rel, err)
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }()
 	if d.directory != nil {
 		d.directory(root, rel)
 	}

@@ -51,7 +51,7 @@ func exchangeLinkSource(parent *os.Root, name, stage string, observed fs.FileInf
 	if err != nil {
 		return nil, false, err
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }()
 	staged, err := parent.Lstat(stage)
 	if err != nil {
 		return nil, false, err
@@ -90,7 +90,7 @@ func matchesExchangedNote(parent *os.Root, name string, expected fs.FileInfo, co
 	if err != nil {
 		return nil, false
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	// The exchange itself can change ctime. Verify identity and exact bytes
 	// in addition to the metadata that a rename leaves alone.

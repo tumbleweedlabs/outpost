@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -1084,7 +1085,7 @@ func TestMCPNotesAndDriveWorkspaceIsolationAndTransactionalRecheck(t *testing.T)
 	err := f.ti.DB.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
 		return f.ti.Instance.Auth().AuthorizeMutation(ctx, q, stalePrincipal, false, false)
 	})
-	if err != auth.ErrMCPPermissionDenied {
+	if !errors.Is(err, auth.ErrMCPPermissionDenied) {
 		t.Fatalf("transactional AuthorizeMutation after live revoke = %v, want ErrMCPPermissionDenied", err)
 	}
 

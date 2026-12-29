@@ -643,12 +643,12 @@ func (s *Service) copyS3Object(ctx context.Context, m *s3StorageBackend, obj s3M
 			if err != nil {
 				return s3ObjectMeta{}, "", err
 			}
-			defer stage.Remove(temp)
+			defer func() { _ = stage.Remove(temp) }()
 			local, err := stage.Open(temp)
 			if err != nil {
 				return s3ObjectMeta{}, "", err
 			}
-			defer local.Close()
+			defer func() { _ = local.Close() }()
 			info, err := local.Stat()
 			if err != nil || info.Size() != obj.Size {
 				return s3ObjectMeta{}, "", errors.Join(ErrSourceChanged, err)
