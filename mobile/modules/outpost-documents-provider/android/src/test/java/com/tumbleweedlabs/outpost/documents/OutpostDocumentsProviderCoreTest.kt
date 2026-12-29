@@ -1480,7 +1480,8 @@ class OutpostDocumentsProviderCoreTest {
     assertEquals(0, drain1.handedOffConflicts)
     assertEquals(0, drain1.discarded)
     assertEquals(1, drain1.s3JobsRunning) // job_ren_s3
-    assertEquals(1, drain1.retryOffline) // storage_job_conflict retries cleanly!
+    assertEquals(1, drain1.retainedSkipped) // storage_job_conflict retains & skips without aborting pass!
+    assertEquals(0, drain1.retryOffline)
     assertEquals(3, drain1.remaining) // rename A + dependent move A + preserved rename B
     assertTrue(drain1.shouldRetry)
     assertEquals("job_ren_s3", stateStore.getPendingMutation(qRenameA.pendingMutationId!!)!!.pendingJobId)
@@ -2229,6 +2230,331 @@ class OutpostDocumentsProviderCoreTest {
     assertEquals("ok.txt", row.displayName)
     assertEquals(1, refreshHttp.calls)
     assertEquals("Bearer at_refreshed", http.sendRequests[1].headers["Authorization"])
+  }
+
+  @Test
+  fun postRefresh401RetainsQueueAndStopsPassWhileRevokedRefreshWipesProviderState() {
+    // 1. Refresh succeeds (token NOT revoked), but API still returns 401 -> retain queue, stop pass, DO NOT wipe!
+    val refreshOkHttp = object : AuthHttpClient {
+      var calls = 0
+      override fun postForm(
+        url: String,
+        headers: Map<String, String>,
+        formFields: List<Pair<String, String>>
+      ): AuthHttpResponse {
+        calls += 1
+        return AuthHttpResponse(
+          statusCode = 200,
+          body = """{"access_token":"at_refreshed_non_revoked","refresh_token":"rt_2","expires_in":3600}"""
+        )
+      }
+    }
+    val nonRevokedAuth = makeAuthStore(signedIn = true, httpClient = refreshOkHttp)
+    val stateDir = File(tempDir, "state-401-non-revoked")
+    val stateStore = DocumentsProviderStateStore(stateDir)
+    stateStore.setEnabled(true)
+    stateStore.upsertItem(
+      DriveDocumentItem(id = "itm_a", parentId = null, name = "a.txt", kind = "file", writeETag = "\"w-a1\"")
+    )
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_trash_a",
+        kind = DocumentMutationKind.ITEM_TRASH,
+        documentId = "itm_a",
+        itemKind = "file",
+        parentId = null,
+        fileName = "a.txt",
+        baseWriteETag = "\"w-a1\"",
+        idempotencyKey = "idem-a",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 1_797_930_000_000L
+      )
+    )
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_after_a",
+        kind = DocumentMutationKind.FOLDER_CREATE,
+        documentId = "pending:fld_after",
+        itemKind = "folder",
+        parentId = null,
+        fileName = "After",
+        idempotencyKey = "idem-after",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 1_797_930_001_000L
+      )
+    )
+    val nonRevokedHttp = StubDocumentsHttpClient(
+      sendResponses = mutableListOf(
+        Result.success(DocumentsHttpResponse(statusCode = 401, body = """{"code":"unauthenticated"}""".toByteArray())),
+        Result.success(DocumentsHttpResponse(statusCode = 401, body = """{"code":"unauthenticated"}""".toByteArray()))
+      )
+    )
+    val nonRevokedSvc = DocumentsProviderService(
+      authStore = nonRevokedAuth,
+      httpClient = nonRevokedHttp,
+      stateStore = stateStore,
+      changeNotifier = RecordingChangeNotifier(),
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader()
+    )
+    val drainNonRevoked = nonRevokedSvc.processPendingQueue()
+    assertFalse(drainNonRevoked.unauthenticated)
+    assertEquals(1, drainNonRevoked.retryOffline)
+    assertEquals(2, drainNonRevoked.remaining)
+    assertTrue("Non-revoked post-refresh 401 must NOT wipe state", stateDir.exists())
+    assertEquals(1, refreshOkHttp.calls)
+    assertFalse(nonRevokedHttp.sendRequests.any { it.url.endsWith("/api/v1/drive/items/folders") })
+
+    // 2. Refresh terminally rejected -> ADR-0036 wipe preserved!
+    val refreshRevokedHttp = object : AuthHttpClient {
+      override fun postForm(
+        url: String,
+        headers: Map<String, String>,
+        formFields: List<Pair<String, String>>
+      ): AuthHttpResponse = AuthHttpResponse(
+        statusCode = 400,
+        body = """{"error":"invalid_grant"}"""
+      )
+    }
+    val revokedAuth = makeAuthStore(signedIn = true, httpClient = refreshRevokedHttp)
+    val revokedHttp = StubDocumentsHttpClient(
+      sendResponses = mutableListOf(
+        Result.success(DocumentsHttpResponse(statusCode = 401, body = """{"code":"unauthenticated"}""".toByteArray()))
+      )
+    )
+    val revokedSvc = DocumentsProviderService(
+      authStore = revokedAuth,
+      httpClient = revokedHttp,
+      stateStore = stateStore,
+      changeNotifier = RecordingChangeNotifier(),
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader()
+    )
+    val drainRevoked = revokedSvc.processPendingQueue()
+    assertTrue(drainRevoked.unauthenticated)
+    assertFalse("Terminal refresh rejection must preserve ADR-0036 state wipe", stateDir.exists())
+  }
+
+  @Test
+  fun onlineDeleteDocumentFailsClosedOnTrashImpactErrorsAndVerifies404ViaLiveGet() {
+    val authStore = makeAuthStore(signedIn = true)
+    val failCases = listOf(
+      DocumentsHttpResponse(statusCode = 403, body = """{"code":"sharing_paused"}""".toByteArray()),
+      DocumentsHttpResponse(statusCode = 405, body = "Method Not Allowed".toByteArray()),
+      DocumentsHttpResponse(statusCode = 410, body = """{"code":"gone"}""".toByteArray()),
+      DocumentsHttpResponse(statusCode = 501, body = "Not Implemented".toByteArray()),
+      DocumentsHttpResponse(statusCode = 200, body = "{malformed".toByteArray()),
+      DocumentsHttpResponse(statusCode = 200, body = """{"affected_item_count":1}""".toByteArray())
+    )
+    for ((idx, impactResp) in failCases.withIndex()) {
+      val stateStore = DocumentsProviderStateStore(File(tempDir, "state-online-fail-$idx"))
+      stateStore.upsertItem(
+        DriveDocumentItem(id = "itm_del_$idx", parentId = null, name = "f$idx.txt", kind = "file", writeETag = "\"w-$idx\"")
+      )
+      val http = StubDocumentsHttpClient(sendResponses = mutableListOf(Result.success(impactResp)))
+      val svc = DocumentsProviderService(
+        authStore = authStore,
+        httpClient = http,
+        stateStore = stateStore,
+        changeNotifier = RecordingChangeNotifier(),
+        writeScheduler = RecordingWriteScheduler(),
+        tusUploader = RecordingTusUploader()
+      )
+      try {
+        svc.deleteDocument("itm_del_$idx")
+        fail("Expected deleteDocument to fail closed for status ${impactResp.statusCode}")
+      } catch (_: DocumentsProviderException.HttpError) {
+        // Expected fail-closed rejection
+      }
+      assertFalse(http.sendRequests.any { it.url.endsWith("/api/v1/drive/trash") })
+      assertNotNull(stateStore.getCachedItem("itm_del_$idx"))
+    }
+
+    // 404 on /trash/impact when live GET returns 200 -> fail closed (never send Trash!)
+    val stillExistsState = DocumentsProviderStateStore(File(tempDir, "state-online-404-exists"))
+    stillExistsState.upsertItem(
+      DriveDocumentItem(id = "itm_exists", parentId = null, name = "keep.txt", kind = "file", writeETag = "\"w-1\"")
+    )
+    val stillExistsHttp = StubDocumentsHttpClient(
+      sendResponses = mutableListOf(
+        Result.success(DocumentsHttpResponse(statusCode = 404, body = """{"code":"not_found"}""".toByteArray())),
+        Result.success(
+          DocumentsHttpResponse(
+            statusCode = 200,
+            body = """{"id":"itm_exists","parent_id":null,"name":"keep.txt","kind":"file","write_etag":"\"w-1\""}""".toByteArray()
+          )
+        )
+      )
+    )
+    val stillExistsSvc = DocumentsProviderService(
+      authStore = authStore,
+      httpClient = stillExistsHttp,
+      stateStore = stillExistsState,
+      changeNotifier = RecordingChangeNotifier(),
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader()
+    )
+    try {
+      stillExistsSvc.deleteDocument("itm_exists")
+      fail("Expected fail-closed error when live GET proves item still exists")
+    } catch (_: DocumentsProviderException.HttpError) {
+      // Expected
+    }
+    assertFalse(stillExistsHttp.sendRequests.any { it.url.endsWith("/api/v1/drive/trash") })
+    assertNotNull(stillExistsState.getCachedItem("itm_exists"))
+
+    // 404 on /trash/impact when live GET confirms 404 -> cleanly completes without sending Trash
+    val goneState = DocumentsProviderStateStore(File(tempDir, "state-online-404-gone"))
+    goneState.upsertItem(
+      DriveDocumentItem(id = "itm_gone", parentId = null, name = "gone.txt", kind = "file", writeETag = "\"w-1\"")
+    )
+    val goneHttp = StubDocumentsHttpClient(
+      sendResponses = mutableListOf(
+        Result.success(DocumentsHttpResponse(statusCode = 404, body = """{"code":"not_found"}""".toByteArray())),
+        Result.success(DocumentsHttpResponse(statusCode = 404, body = """{"code":"not_found"}""".toByteArray()))
+      )
+    )
+    val goneSvc = DocumentsProviderService(
+      authStore = authStore,
+      httpClient = goneHttp,
+      stateStore = goneState,
+      changeNotifier = RecordingChangeNotifier(),
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader()
+    )
+    val goneOutcome = goneSvc.deleteDocument("itm_gone")
+    assertEquals("itm_gone", goneOutcome.documentId)
+    assertFalse(goneHttp.sendRequests.any { it.url.endsWith("/api/v1/drive/trash") })
+    assertNull(goneState.getCachedItem("itm_gone"))
+  }
+
+  @Test
+  fun largeTusUpload401WhileSignedInRetainsQueueAndMapperHandlesPatch412AndUnknown409() {
+    val authStore = makeAuthStore(signedIn = true)
+    val stateDir = File(tempDir, "state-tus-401")
+    val stateStore = DocumentsProviderStateStore(stateDir)
+    stateStore.upsertItem(
+      DriveDocumentItem(id = "itm_big_401", parentId = null, name = "movie.mov", kind = "file", writeETag = "\"w-m1\"")
+    )
+    val tusUploader = RecordingTusUploader {
+      DocumentsTusOutcomeMapper.fromStatusAndCode(
+        statusCode = 401,
+        code = "unauthorized",
+        message = "Unauthorized"
+      )
+    }
+    val svc = DocumentsProviderService(
+      authStore = authStore,
+      httpClient = StubDocumentsHttpClient(),
+      stateStore = stateStore,
+      changeNotifier = RecordingChangeNotifier(),
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = tusUploader,
+      simpleUploadThresholdBytes = 16L
+    )
+    val sess = svc.prepareWriteSession("itm_big_401", truncate = true)
+    sess.stagedFile.writeBytes(ByteArray(64) { 7 })
+    val pending = svc.commitWriteSession(sess)
+
+    // Non-revoked 401 on large tus upload MUST retain the queue and MUST NOT wipe state!
+    val drain = svc.processPendingQueue()
+    assertFalse(drain.unauthenticated)
+    assertEquals(1, drain.retryOffline)
+    assertEquals(1, drain.remaining)
+    assertTrue("Large tus upload 401 while signed in must NOT wipe state", stateDir.exists())
+    assertTrue(stateStore.stagedWritePayloadFile(pending.writeId).isFile)
+
+    // PATCH 412 with lost body (code = "upload_failed") maps to Conflict; tus_version_unsupported maps to Failed.
+    assertTrue(
+      DocumentsTusOutcomeMapper.fromStatusAndCode(statusCode = 412, code = "upload_failed") is DocumentsTusUploadOutcome.Conflict
+    )
+    assertTrue(
+      DocumentsTusOutcomeMapper.fromStatusAndCode(statusCode = 412, code = "tus_version_unsupported") is DocumentsTusUploadOutcome.Failed
+    )
+    // Unrecognized 409 code (e.g. idempotency_response_unavailable) maps to Failed (retained), not NameCollision.
+    assertTrue(
+      DocumentsTusOutcomeMapper.fromStatusAndCode(statusCode = 409, code = "idempotency_response_unavailable") is DocumentsTusUploadOutcome.Failed
+    )
+    // 404 on tus creation maps to NotFound so deleted folder/item hands off conflict rather than retrying forever.
+    assertTrue(
+      DocumentsTusOutcomeMapper.fromStatusAndCode(statusCode = 404, code = "not_found") is DocumentsTusUploadOutcome.NotFound
+    )
+  }
+
+  @Test
+  fun crashAfterWritingConflictEnvelopeCleansUpMutationOnNextRunAndNotifyWakesDependent() {
+    val authStore = makeAuthStore(signedIn = true)
+    val stateStore = DocumentsProviderStateStore(File(tempDir, "state-crash-handoff"))
+    val handoffStore = DocumentsConflictHandoffStore(File(tempDir, "handoff-crash"))
+    val scheduler = RecordingWriteScheduler()
+    stateStore.upsertItem(
+      DriveDocumentItem(id = "itm_c", parentId = null, name = "doc.txt", kind = "file", writeETag = "\"w-c2\"")
+    )
+    // Simulate crash: conflict envelope android_cnf_mut_c1.json was already written before mut_c1 was removed!
+    handoffStore.writeConflict(
+      ConflictHandoffEnvelope(
+        conflictId = "android_cnf_mut_c1",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        conflictKind = "version_conflict",
+        mutationKind = "file_edit",
+        itemId = "itm_c",
+        itemKind = "file",
+        itemName = "doc.txt",
+        idempotencyKey = "idem-c1",
+        createdAt = "2026-12-01T12:00:00Z",
+        localVersion = ConflictHandoffLocalVersion(modifiedAt = "2026-12-01T12:00:00Z")
+      )
+    )
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_c1",
+        kind = DocumentMutationKind.FILE_EDIT,
+        documentId = "itm_c",
+        fileName = "doc.txt",
+        baseWriteETag = "\"w-c1\"",
+        idempotencyKey = "idem-c1",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 1_797_930_000_000L
+      )
+    )
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_c2",
+        kind = DocumentMutationKind.ITEM_RENAME,
+        documentId = "itm_c",
+        fileName = "doc-v2.txt",
+        previousName = "doc.txt",
+        baseWriteETag = "\"w-c2\"",
+        idempotencyKey = "idem-c2",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 1_797_930_001_000L
+      )
+    )
+    val svc = DocumentsProviderService(
+      authStore = authStore,
+      httpClient = StubDocumentsHttpClient(),
+      stateStore = stateStore,
+      changeNotifier = RecordingChangeNotifier(),
+      writeScheduler = scheduler,
+      tusUploader = RecordingTusUploader(),
+      conflictHandoffStore = handoffStore
+    )
+
+    val drain = svc.processPendingQueue()
+    // mut_c1 was cleaned up cleanly instead of blocking behind its own envelope; mut_c2 stays blocked while conflict file exists.
+    assertNull(stateStore.getPendingMutation("mut_c1"))
+    assertNotNull(stateStore.getPendingMutation("mut_c2"))
+    assertEquals(1, drain.remaining)
+
+    // Once Outpost ingests/resolves the conflict and calls notifyDocumentsChanged, scheduler wakes mut_c2!
+    handoffStore.clearAll()
+    svc.notifyDocumentsChanged(null)
+    assertTrue(scheduler.enqueuedWriteIds.contains("mut_c2"))
   }
 
   @Test
