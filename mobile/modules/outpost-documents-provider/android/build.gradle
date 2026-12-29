@@ -26,3 +26,12 @@ dependencies {
   testImplementation 'org.json:json:20240303'
   testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2'
 }
+
+def driveOfflineContractDir = file("${projectDir}/../../../../testdata/drive-offline-contract").canonicalFile
+
+tasks.withType(Test).configureEach {
+  inputs.dir(driveOfflineContractDir)
+    .withPropertyName("driveOfflineContractVectors")
+    .withPathSensitivity(PathSensitivity.RELATIVE)
+  systemProperty("outpost.driveOfflineContractDir", driveOfflineContractDir.absolutePath)
+}
