@@ -100,63 +100,6 @@ type DeclineRebasePlan struct {
 	rebasedWhole        Payload
 }
 
-func normalizeOccurrenceRSVP(in map[string]OccurrenceRSVPIntent) map[string]OccurrenceRSVPIntent {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]OccurrenceRSVPIntent, len(in))
-	for rawKey, intent := range in {
-		rid := NormalizeRecurrenceID(rawKey)
-		if rid == "" {
-			continue
-		}
-		out[rid] = OccurrenceRSVPIntent{
-			Notify:  intent.Notify,
-			Comment: strings.TrimSpace(intent.Comment),
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-func queuedDeclineOccurrenceRSVP(
-	structured map[string]OccurrenceRSVPIntent,
-	occRID string,
-	notify bool,
-	comment string,
-	sentICal string,
-	accountAddress string,
-) (map[string]OccurrenceRSVPIntent, bool) {
-	if normalized := normalizeOccurrenceRSVP(structured); len(normalized) > 0 {
-		return normalized, true
-	}
-	out := map[string]OccurrenceRSVPIntent{}
-	if occRID != "" {
-		c := strings.TrimSpace(comment)
-		if c == "" && sentICal != "" {
-			c = rsvpCommentForOccurrence(sentICal, occRID)
-		}
-		out[occRID] = OccurrenceRSVPIntent{
-			Notify:  notify,
-			Comment: c,
-		}
-	}
-	if accountAddress != "" && sentICal != "" {
-		for _, rid := range declinedOverrideRecurrenceIDs(sentICal, accountAddress) {
-			if _, seen := out[rid]; seen {
-				continue
-			}
-			out[rid] = OccurrenceRSVPIntent{
-				Notify:  notify,
-				Comment: rsvpCommentForOccurrence(sentICal, rid),
-			}
-		}
-	}
-	return out, false
-}
-
 // PrepareDeclineRebaseTx performs Phase 1 of two-phase 412 / rejection decline
 // rebase evaluation. It is strictly read-only with respect to calendar_events,
 // calendar_event_trash, and calendar_decline_suppressions so a lost revision
@@ -525,8 +468,9 @@ func (s *Service) ApplyDeclineRebaseTx(
 
 // planReconciledDeclinedOccurrencesTx performs a strictly read-only simulation
 // of ReconcileRemoteDeclinedOccurrencesTx + loadHiddenDeclinedOccurrenceOverridesTx
-// so Phase 1 can compute the exact rebased wire-ready iCalendar payload and
-// live summary without mutating any table before syncconn's CAS succeeds.
+// using the shared planDeclinedOccurrenceReconciliationTx planner so Phase 1
+// computes the exact rebased wire-ready iCalendar payload and live summary
+// without mutating any table before syncconn's CAS succeeds.
 func (s *Service) planReconciledDeclinedOccurrencesTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
@@ -534,129 +478,14 @@ func (s *Service) planReconciledDeclinedOccurrencesTx(
 	payload Payload,
 	pendingDeclineRIDs map[string]bool,
 ) (Payload, []declinedOccurrenceOverride, error) {
-	if calendarID == "" || payload.UID == "" {
-		return payload, nil, nil
-	}
-	trashedRows, err := q.ListTrashedDeclinedOccurrencesByCalendarUID(ctx, sqlcgen.ListTrashedDeclinedOccurrencesByCalendarUIDParams{
-		WorkspaceID: workspaceID,
-		CalendarID:  sql.NullString{String: calendarID, Valid: true},
-		Uid:         payload.UID,
-	})
+	plan, err := s.planDeclinedOccurrenceReconciliationTx(
+		ctx, q, workspaceID, calendarID, accountAddress, "", payload,
+		ReconcileDeclinedOccurrencesOptions{PendingDeclineRIDs: pendingDeclineRIDs},
+	)
 	if err != nil {
 		return payload, nil, err
 	}
-	supRows, err := q.ListCalendarDeclineOccurrenceSuppressions(ctx, sqlcgen.ListCalendarDeclineOccurrenceSuppressionsParams{
-		WorkspaceID: workspaceID,
-		CalendarID:  calendarID,
-		Uid:         payload.UID,
-	})
-	if err != nil {
-		return payload, nil, err
-	}
-	if len(trashedRows) == 0 && len(supRows) == 0 {
-		return payload, nil, nil
-	}
-
-	var pendingNormalized map[string]bool
-	if len(pendingDeclineRIDs) > 0 {
-		pendingNormalized = make(map[string]bool, len(pendingDeclineRIDs))
-		for rawRID, active := range pendingDeclineRIDs {
-			if !active {
-				continue
-			}
-			if norm := NormalizeRecurrenceID(rawRID); norm != "" {
-				pendingNormalized[norm] = true
-			}
-		}
-	}
-
-	hideRIDs := make([]string, 0, len(trashedRows)+len(supRows))
-	hideSeen := make(map[string]bool, len(trashedRows)+len(supRows))
-	addHide := func(rid string) {
-		if rid != "" && !hideSeen[rid] {
-			hideSeen[rid] = true
-			hideRIDs = append(hideRIDs, rid)
-		}
-	}
-	overrides := make([]declinedOccurrenceOverride, 0, len(trashedRows)+len(supRows))
-	overrideSeen := make(map[string]bool, len(trashedRows)+len(supRows))
-
-	for _, t := range trashedRows {
-		rid := NormalizeRecurrenceID(t.RecurrenceID)
-		if rid == "" {
-			continue
-		}
-		occ, oerr := inspectRemoteOccurrence(ctx, payload.Raw, rid, accountAddress)
-		if oerr != nil {
-			return payload, nil, oerr
-		}
-		isPending := pendingNormalized[rid]
-		if !occ.Exists || occ.Cancelled {
-			continue
-		}
-		if !isPending && (occ.Participation == ParticipationAccepted || occ.Participation == ParticipationTentative) {
-			continue
-		}
-		addHide(rid)
-		snap, serr := prepareDeclinedOccurrenceSnapshot(ctx, payload.Raw, rid, accountAddress)
-		if serr != nil {
-			return payload, nil, serr
-		}
-		if !overrideSeen[rid] && strings.TrimSpace(snap.OverrideICal) != "" {
-			overrideSeen[rid] = true
-			overrides = append(overrides, declinedOccurrenceOverride{
-				RecurrenceID: rid,
-				OverrideICal: snap.OverrideICal,
-			})
-		}
-	}
-
-	for _, sup := range supRows {
-		rid := NormalizeRecurrenceID(sup.RecurrenceID)
-		if rid == "" {
-			continue
-		}
-		occ, oerr := inspectRemoteOccurrence(ctx, payload.Raw, rid, accountAddress)
-		if oerr != nil {
-			return payload, nil, oerr
-		}
-		isPending := pendingNormalized[rid]
-		if !occ.Exists || occ.Cancelled {
-			continue
-		}
-		if !isPending && (occ.Participation == ParticipationAccepted || occ.Participation == ParticipationTentative) {
-			continue
-		}
-		addHide(rid)
-		snap, serr := prepareDeclinedOccurrenceSnapshot(ctx, payload.Raw, rid, accountAddress)
-		if serr != nil {
-			return payload, nil, serr
-		}
-		overrideICal := sup.OverrideIcal
-		if snap.OverrideICal != "" {
-			overrideICal = snap.OverrideICal
-		}
-		if !overrideSeen[rid] && strings.TrimSpace(overrideICal) != "" {
-			overrideSeen[rid] = true
-			overrides = append(overrides, declinedOccurrenceOverride{
-				RecurrenceID: rid,
-				OverrideICal: overrideICal,
-			})
-		}
-	}
-
-	livePayload := payload
-	for _, rid := range hideRIDs {
-		hidden, herr := changeOccurrence(ctx, livePayload.Raw, rid, nil)
-		if errors.Is(herr, ErrDeleteStandaloneEvent) {
-			continue
-		}
-		if herr != nil {
-			return payload, nil, herr
-		}
-		livePayload = hidden
-	}
-	return livePayload, overrides, nil
+	return plan.livePayload, plan.overrides, nil
 }
 
 // KeepMineConflictInput supplies a Sync Conflict row's saved local edit and
@@ -767,23 +596,8 @@ func (s *Service) PrepareKeepMineConflictTx(
 			if aerr != nil {
 				return KeepMineConflictResult{}, aerr
 			}
-			stillDeclined := map[string]bool{}
-			if accountAddress != "" {
-				for _, declinedRID := range declinedOverrideRecurrenceIDs(pushICal, accountAddress) {
-					stillDeclined[declinedRID] = true
-				}
-			}
-			ordered := make([]string, 0, len(occRSVP))
-			if _, ok := occRSVP[occRID]; ok && (accountAddress == "" || stillDeclined[occRID]) {
-				ordered = append(ordered, occRID)
-			}
-			for _, rid := range sortedOccurrenceRSVPKeys(occRSVP) {
-				if rid == occRID || (accountAddress != "" && !stillDeclined[rid]) {
-					continue
-				}
-				ordered = append(ordered, rid)
-			}
-			if len(ordered) == 0 {
+			resolved, ok := applyStillDeclinedOccurrenceRSVP(pushICal, accountAddress, occRID, occRSVP, true)
+			if !ok {
 				// All originally declined occurrences from this conflict were
 				// already restored/accepted; do not stamp stale RSVP comments
 				// or carry stale decline metadata onto the live event push.
@@ -795,26 +609,15 @@ func (s *Service) PrepareKeepMineConflictTx(
 					IsDecline: false,
 				}, nil
 			}
-			filtered := make(map[string]OccurrenceRSVPIntent, len(ordered))
-			anyNotify := false
-			for _, rid := range ordered {
-				intent := occRSVP[rid]
-				filtered[rid] = intent
-				if intent.Notify {
-					anyNotify = true
-				}
-				pushICal = withCommentForOccurrence(pushICal, rid, intent.Comment)
-			}
-			primaryRID := ordered[0]
 			return KeepMineConflictResult{
 				EventID:        targetEventID,
-				Ical:           pushICal,
+				Ical:           resolved.ical,
 				Summary:        payload.Summary,
-				Notify:         anyNotify,
-				Comment:        filtered[primaryRID].Comment,
+				Notify:         resolved.notify,
+				Comment:        resolved.comment,
 				IsDecline:      true,
-				RecurrenceID:   primaryRID,
-				OccurrenceRSVP: filtered,
+				RecurrenceID:   resolved.recurrenceID,
+				OccurrenceRSVP: resolved.occRSVP,
 			}, nil
 		}
 
@@ -825,41 +628,9 @@ func (s *Service) PrepareKeepMineConflictTx(
 		wireWholeDecline := func(raw string) string {
 			return withCommentForOccurrence(raw, "", trimmedComment)
 		}
-		calNull := sql.NullString{String: in.CalendarID, Valid: in.CalendarID != ""}
-		var trashed sqlcgen.CalendarEventTrash
-		hasTrash := false
-		if in.ObjectTrashEventID != "" && calNull.Valid {
-			if tRow, terr := q.GetTrashedDeclinedEventByID(ctx, sqlcgen.GetTrashedDeclinedEventByIDParams{
-				WorkspaceID: in.WorkspaceID,
-				ID:          in.ObjectTrashEventID,
-				CalendarID:  calNull,
-			}); terr == nil {
-				trashed, hasTrash = tRow, true
-			} else if !errors.Is(terr, sql.ErrNoRows) {
-				return KeepMineConflictResult{}, terr
-			}
-		}
-		if !hasTrash && in.EventID != "" && calNull.Valid {
-			if tRow, terr := q.GetTrashedDeclinedEventByID(ctx, sqlcgen.GetTrashedDeclinedEventByIDParams{
-				WorkspaceID: in.WorkspaceID,
-				ID:          in.EventID,
-				CalendarID:  calNull,
-			}); terr == nil {
-				trashed, hasTrash = tRow, true
-			} else if !errors.Is(terr, sql.ErrNoRows) {
-				return KeepMineConflictResult{}, terr
-			}
-		}
-		if !hasTrash && calNull.Valid && payload.UID != "" {
-			if tRow, terr := q.FindTrashedDeclinedEventByCalendarUID(ctx, sqlcgen.FindTrashedDeclinedEventByCalendarUIDParams{
-				WorkspaceID: in.WorkspaceID,
-				CalendarID:  calNull,
-				Uid:         payload.UID,
-			}); terr == nil {
-				trashed, hasTrash = tRow, true
-			} else if !errors.Is(terr, sql.ErrNoRows) {
-				return KeepMineConflictResult{}, terr
-			}
+		trashed, hasTrash, terr := s.findTrashedDeclineTx(ctx, q, in.WorkspaceID, in.CalendarID, payload.UID, false, in.ObjectTrashEventID, in.EventID)
+		if terr != nil {
+			return KeepMineConflictResult{}, terr
 		}
 		if hasTrash {
 			if err := s.updateTrashedDeclineTx(ctx, q, in.WorkspaceID, trashed.ID, payload, ""); err != nil {

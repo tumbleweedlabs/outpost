@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"slices"
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -71,61 +70,108 @@ func (s *Service) syncedEventSyncStateTx(ctx context.Context, q *sqlcgen.Queries
 	return st.SyncState, st.SyncDetail, nil
 }
 
-func pendingDeclineOccurrenceRSVP(pending *PendingEventDecline, accountAddress string) map[string]OccurrenceRSVPIntent {
-	if pending == nil {
-		return nil
-	}
-	if len(pending.OccurrenceRSVP) > 0 {
-		out := make(map[string]OccurrenceRSVPIntent, len(pending.OccurrenceRSVP))
-		for k, v := range pending.OccurrenceRSVP {
-			rid := NormalizeRecurrenceID(k)
-			if rid == "" {
-				continue
-			}
-			out[rid] = OccurrenceRSVPIntent{
-				Notify:  v.Notify,
-				Comment: strings.TrimSpace(v.Comment),
-			}
-		}
-		if len(out) > 0 {
-			return out
-		}
+func queuedDeclineOccurrenceRSVP(
+	structured map[string]OccurrenceRSVPIntent,
+	occRID string,
+	notify bool,
+	comment string,
+	sentICal string,
+	accountAddress string,
+) (map[string]OccurrenceRSVPIntent, bool) {
+	if normalized := normalizeOccurrenceRSVP(structured); len(normalized) > 0 {
+		return normalized, true
 	}
 	out := map[string]OccurrenceRSVPIntent{}
-	if rid := NormalizeRecurrenceID(pending.RecurrenceID); rid != "" {
-		comment := strings.TrimSpace(pending.Comment)
-		if comment == "" && pending.Ical != "" {
-			comment = rsvpCommentForOccurrence(pending.Ical, rid)
+	if rid := NormalizeRecurrenceID(occRID); rid != "" {
+		c := strings.TrimSpace(comment)
+		if c == "" && sentICal != "" {
+			c = rsvpCommentForOccurrence(sentICal, rid)
 		}
 		out[rid] = OccurrenceRSVPIntent{
-			Notify:  pending.Notify,
-			Comment: comment,
+			Notify:  notify,
+			Comment: c,
 		}
 	}
-	if accountAddress != "" && pending.Ical != "" {
-		for _, rid := range declinedOverrideRecurrenceIDs(pending.Ical, accountAddress) {
+	if accountAddress != "" && sentICal != "" {
+		for _, rid := range declinedOverrideRecurrenceIDs(sentICal, accountAddress) {
 			if _, seen := out[rid]; seen {
 				continue
 			}
 			out[rid] = OccurrenceRSVPIntent{
-				Notify:  pending.Notify,
-				Comment: rsvpCommentForOccurrence(pending.Ical, rid),
+				Notify:  notify,
+				Comment: rsvpCommentForOccurrence(sentICal, rid),
 			}
 		}
 	}
 	if len(out) == 0 {
-		return nil
+		return nil, false
 	}
-	return out
+	return out, false
 }
 
-func sortedOccurrenceRSVPKeys(m map[string]OccurrenceRSVPIntent) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
+type resolvedOccurrenceRSVP struct {
+	ical         string
+	notify       bool
+	comment      string
+	recurrenceID string
+	occRSVP      map[string]OccurrenceRSVPIntent
+}
+
+func applyStillDeclinedOccurrenceRSVP(
+	pushICal string,
+	accountAddress string,
+	primaryRID string,
+	prevOcc map[string]OccurrenceRSVPIntent,
+	keepWithoutAddress bool,
+) (resolvedOccurrenceRSVP, bool) {
+	if len(prevOcc) == 0 {
+		return resolvedOccurrenceRSVP{ical: pushICal}, false
 	}
-	slices.Sort(keys)
-	return keys
+	stillDeclined := map[string]bool{}
+	if accountAddress != "" {
+		for _, rid := range declinedOverrideRecurrenceIDs(pushICal, accountAddress) {
+			stillDeclined[rid] = true
+		}
+	}
+	isStillDeclined := func(rid string) bool {
+		if accountAddress == "" {
+			return keepWithoutAddress
+		}
+		return stillDeclined[rid]
+	}
+	ordered := make([]string, 0, len(prevOcc))
+	if primaryRID != "" && isStillDeclined(primaryRID) {
+		if _, ok := prevOcc[primaryRID]; ok {
+			ordered = append(ordered, primaryRID)
+		}
+	}
+	for _, rid := range sortedOccurrenceRSVPKeys(prevOcc) {
+		if rid == primaryRID || !isStillDeclined(rid) {
+			continue
+		}
+		ordered = append(ordered, rid)
+	}
+	if len(ordered) == 0 {
+		return resolvedOccurrenceRSVP{ical: pushICal}, false
+	}
+	occRSVP := make(map[string]OccurrenceRSVPIntent, len(ordered))
+	anyNotify := false
+	for _, rid := range ordered {
+		occ := prevOcc[rid]
+		occRSVP[rid] = occ
+		if occ.Notify {
+			anyNotify = true
+		}
+		pushICal = withCommentForOccurrence(pushICal, rid, occ.Comment)
+	}
+	resolvedPrimary := ordered[0]
+	return resolvedOccurrenceRSVP{
+		ical:         pushICal,
+		notify:       anyNotify,
+		comment:      occRSVP[resolvedPrimary].Comment,
+		recurrenceID: resolvedPrimary,
+		occRSVP:      occRSVP,
+	}, true
 }
 
 // queueEventPutTx composes a wire-ready outbound PUT push for event inside the
@@ -168,44 +214,22 @@ func (s *Service) queueEventPutTx(ctx context.Context, q *sqlcgen.Queries, event
 		if err != nil {
 			return err
 		}
-		stillDeclined := map[string]bool{}
-		if accountAddress != "" {
-			for _, rid := range declinedOverrideRecurrenceIDs(pushICal, accountAddress) {
-				stillDeclined[rid] = true
-			}
-		}
-		prevOcc := pendingDeclineOccurrenceRSVP(state.PendingDecline, accountAddress)
+		prevOcc, _ := queuedDeclineOccurrenceRSVP(
+			state.PendingDecline.OccurrenceRSVP,
+			state.PendingDecline.RecurrenceID,
+			state.PendingDecline.Notify,
+			state.PendingDecline.Comment,
+			state.PendingDecline.Ical,
+			accountAddress,
+		)
 		prevRID := NormalizeRecurrenceID(state.PendingDecline.RecurrenceID)
-		ordered := make([]string, 0, len(prevOcc))
-		if prevRID != "" && stillDeclined[prevRID] {
-			if _, ok := prevOcc[prevRID]; ok {
-				ordered = append(ordered, prevRID)
-			}
-		}
-		for _, rid := range sortedOccurrenceRSVPKeys(prevOcc) {
-			if rid == prevRID || !stillDeclined[rid] {
-				continue
-			}
-			ordered = append(ordered, rid)
-		}
-		if len(ordered) > 0 {
-			occRSVP := make(map[string]OccurrenceRSVPIntent, len(ordered))
-			anyNotify := false
-			for _, rid := range ordered {
-				occ := prevOcc[rid]
-				occRSVP[rid] = occ
-				if occ.Notify {
-					anyNotify = true
-				}
-				pushICal = withCommentForOccurrence(pushICal, rid, occ.Comment)
-			}
-			primaryRID := ordered[0]
-			intent.Ical = pushICal
-			intent.Notify = anyNotify
-			intent.Comment = occRSVP[primaryRID].Comment
+		if resolved, ok := applyStillDeclinedOccurrenceRSVP(pushICal, accountAddress, prevRID, prevOcc, false); ok {
+			intent.Ical = resolved.ical
+			intent.Notify = resolved.notify
+			intent.Comment = resolved.comment
 			intent.IsDecline = true
-			intent.RecurrenceID = primaryRID
-			intent.OccurrenceRSVP = occRSVP
+			intent.RecurrenceID = resolved.recurrenceID
+			intent.OccurrenceRSVP = resolved.occRSVP
 		}
 	}
 	return s.outbox.QueueEventPushTx(ctx, q, intent)
@@ -270,7 +294,14 @@ func (s *Service) queueEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, e
 					stillDeclined[declinedRID] = true
 				}
 			}
-			prevOcc := pendingDeclineOccurrenceRSVP(state.PendingDecline, accountAddress)
+			prevOcc, _ := queuedDeclineOccurrenceRSVP(
+				state.PendingDecline.OccurrenceRSVP,
+				state.PendingDecline.RecurrenceID,
+				state.PendingDecline.Notify,
+				state.PendingDecline.Comment,
+				state.PendingDecline.Ical,
+				accountAddress,
+			)
 			for _, prevRID := range sortedOccurrenceRSVPKeys(prevOcc) {
 				if prevRID == rid {
 					continue

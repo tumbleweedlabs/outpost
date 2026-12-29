@@ -138,30 +138,47 @@ type OccurrenceRSVPIntent struct {
 	Comment string `json:"comment"`
 }
 
-// EncodeOccurrenceRSVP serializes per-occurrence RSVP intents as a canonical
-// JSON object keyed by normalized RECURRENCE-ID (UTC RFC3339 or YYYY-MM-DD).
-// Empty or nil maps encode as "{}".
-func EncodeOccurrenceRSVP(intents map[string]OccurrenceRSVPIntent) string {
-	if len(intents) == 0 {
-		return "{}"
+func normalizeOccurrenceRSVP(in map[string]OccurrenceRSVPIntent) map[string]OccurrenceRSVPIntent {
+	if len(in) == 0 {
+		return nil
 	}
-	keys := make([]string, 0, len(intents))
-	for k := range intents {
+	keys := make([]string, 0, len(in))
+	for k := range in {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	normalized := make(map[string]OccurrenceRSVPIntent, len(intents))
+	out := make(map[string]OccurrenceRSVPIntent, len(in))
 	for _, k := range keys {
 		rid := NormalizeRecurrenceID(k)
 		if rid == "" {
 			continue
 		}
-		v := intents[k]
-		normalized[rid] = OccurrenceRSVPIntent{
+		v := in[k]
+		out[rid] = OccurrenceRSVPIntent{
 			Notify:  v.Notify,
 			Comment: strings.TrimSpace(v.Comment),
 		}
 	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func sortedOccurrenceRSVPKeys(m map[string]OccurrenceRSVPIntent) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// EncodeOccurrenceRSVP serializes per-occurrence RSVP intents as a canonical
+// JSON object keyed by normalized RECURRENCE-ID (UTC RFC3339 or YYYY-MM-DD).
+// Empty or nil maps encode as "{}".
+func EncodeOccurrenceRSVP(intents map[string]OccurrenceRSVPIntent) string {
+	normalized := normalizeOccurrenceRSVP(intents)
 	if len(normalized) == 0 {
 		return "{}"
 	}
@@ -181,30 +198,10 @@ func DecodeOccurrenceRSVP(raw string) map[string]OccurrenceRSVPIntent {
 		return nil
 	}
 	var parsed map[string]OccurrenceRSVPIntent
-	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil || len(parsed) == 0 {
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
 		return nil
 	}
-	keys := make([]string, 0, len(parsed))
-	for k := range parsed {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	out := make(map[string]OccurrenceRSVPIntent, len(parsed))
-	for _, k := range keys {
-		rid := NormalizeRecurrenceID(k)
-		if rid == "" {
-			continue
-		}
-		v := parsed[k]
-		out[rid] = OccurrenceRSVPIntent{
-			Notify:  v.Notify,
-			Comment: strings.TrimSpace(v.Comment),
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return normalizeOccurrenceRSVP(parsed)
 }
 
 // stripWireRSVPProps removes Outpost's wire-only RSVP properties
@@ -212,21 +209,7 @@ func DecodeOccurrenceRSVP(raw string) map[string]OccurrenceRSVPIntent {
 // while preserving unrelated organizer COMMENT lines and all other iCalendar
 // properties.
 func stripWireRSVPProps(raw string) string {
-	if !containsFoldASCII(raw, rsvpCommentParam) && !containsFoldASCII(raw, rsvpNotifyProp) {
-		return raw
-	}
-	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(NormalizeRemote(raw))
-	var out strings.Builder
-	for _, line := range strings.Split(unfolded, "\r\n") {
-		if line == "" {
-			continue
-		}
-		if isRSVPCommentLine(line) || isRSVPNotifyLine(line) {
-			continue
-		}
-		writeContentLine(&out, line)
-	}
-	return out.String()
+	return stripRSVPProps(raw, true)
 }
 
 // PrepareCalDAVPushICal returns a wire-safe CalDAV iCalendar payload for an
@@ -243,7 +226,11 @@ func PrepareCalDAVPushICal(raw, recurrenceID, comment, occurrenceRSVPJSON string
 }
 
 func stripLegacyRSVPNotifyProps(raw string) string {
-	if !containsFoldASCII(raw, rsvpNotifyProp) {
+	return stripRSVPProps(raw, false)
+}
+
+func stripRSVPProps(raw string, includeComments bool) string {
+	if !containsFoldASCII(raw, rsvpNotifyProp) && (!includeComments || !containsFoldASCII(raw, rsvpCommentParam)) {
 		return raw
 	}
 	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(NormalizeRemote(raw))
@@ -252,7 +239,7 @@ func stripLegacyRSVPNotifyProps(raw string) string {
 		if line == "" {
 			continue
 		}
-		if isRSVPNotifyLine(line) {
+		if isRSVPNotifyLine(line) || (includeComments && isRSVPCommentLine(line)) {
 			continue
 		}
 		writeContentLine(&out, line)

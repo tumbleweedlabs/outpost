@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -184,7 +185,7 @@ func (s *Service) MirrorRemoteEventTx(
 	if event.ID == "" {
 		// Check whether this remote event corresponds to a declined synced
 		// Received Invitation sitting in Calendar Trash.
-		trashed, isTrashed, err := s.findTrashedDeclineTx(ctx, q, in.WorkspaceID, in.CalendarID, in.PreviousTrashEventID, payload.UID)
+		trashed, isTrashed, err := s.findTrashedDeclineTx(ctx, q, in.WorkspaceID, in.CalendarID, payload.UID, true, in.PreviousTrashEventID)
 		if err != nil {
 			return MirrorRemoteEventResult{}, err
 		}
@@ -369,30 +370,67 @@ func (s *Service) MirrorRemoteEventTx(
 	}, nil
 }
 
-// ReconcileRemoteDeclinedOccurrencesTx reconciles an incoming remote recurring
-// series payload against any locally trashed declined occurrences and
-// post-purge occurrence suppression markers for (workspaceID, calendarID, uid).
-// It updates trashed/suppressed copies quietly when remote self-PARTSTAT stays
-// declined (or resets to needs_action on organizer reschedule), resurrects
-// occurrences live when remote self-PARTSTAT becomes accepted or tentative,
-// marks trashed occurrences cancelled (and clears suppressions) when the
-// organizer cancels/removes them, and returns the live series payload with
-// local hide EXDATEs applied for all still-hidden declined occurrences.
-func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
+type trashedOccurrenceOpKind int
+
+const (
+	trashedOccurrenceOpCancel trashedOccurrenceOpKind = iota
+	trashedOccurrenceOpDelete
+	trashedOccurrenceOpUpdate
+)
+
+type trashedOccurrenceOp struct {
+	kind     trashedOccurrenceOpKind
+	trashID  string
+	rawICal  string
+	payload  Payload
+	metaJSON string
+}
+
+type suppressionOccurrenceOpKind int
+
+const (
+	suppressionOccurrenceOpDelete suppressionOccurrenceOpKind = iota
+	suppressionOccurrenceOpUpsert
+)
+
+type suppressionOccurrenceOp struct {
+	kind         suppressionOccurrenceOpKind
+	recurrenceID string
+	overrideICal string
+	davHref      string
+	suppressedAt string
+}
+
+type declinedOccurrenceReconciliationPlan struct {
+	livePayload Payload
+	overrides   []declinedOccurrenceOverride
+	trashOps    []trashedOccurrenceOp
+	supOps      []suppressionOccurrenceOp
+}
+
+// planDeclinedOccurrenceReconciliationTx is the shared strictly read-only
+// planner for recurring-occurrence decline reconciliation used by both Phase 1
+// (planReconciledDeclinedOccurrencesTx) and Phase 2
+// (ReconcileRemoteDeclinedOccurrencesTx). It classifies every trashed declined
+// occurrence and post-purge suppression row once, records the resulting Trash
+// and suppression write operations without executing them, collects active
+// hidden overrides, and returns the live series payload with local hide EXDATEs
+// applied.
+func (s *Service) planDeclinedOccurrenceReconciliationTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	workspaceID, calendarID, accountAddress, davHref string,
 	payload Payload,
 	opts ReconcileDeclinedOccurrencesOptions,
-) (Payload, error) {
+) (declinedOccurrenceReconciliationPlan, error) {
 	if calendarID == "" || payload.UID == "" {
-		return payload, nil
+		return declinedOccurrenceReconciliationPlan{livePayload: payload}, nil
 	}
 	if accountAddress == "" {
 		var err error
 		accountAddress, err = accountAddressTx(ctx, q, workspaceID, calendarID)
 		if err != nil {
-			return payload, err
+			return declinedOccurrenceReconciliationPlan{}, err
 		}
 	}
 	trashedRows, err := q.ListTrashedDeclinedOccurrencesByCalendarUID(ctx, sqlcgen.ListTrashedDeclinedOccurrencesByCalendarUIDParams{
@@ -401,7 +439,7 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 		Uid:         payload.UID,
 	})
 	if err != nil {
-		return payload, err
+		return declinedOccurrenceReconciliationPlan{}, err
 	}
 	supRows, err := q.ListCalendarDeclineOccurrenceSuppressions(ctx, sqlcgen.ListCalendarDeclineOccurrenceSuppressionsParams{
 		WorkspaceID: workspaceID,
@@ -409,10 +447,10 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 		Uid:         payload.UID,
 	})
 	if err != nil {
-		return payload, err
+		return declinedOccurrenceReconciliationPlan{}, err
 	}
 	if len(trashedRows) == 0 && len(supRows) == 0 {
-		return payload, nil
+		return declinedOccurrenceReconciliationPlan{livePayload: payload}, nil
 	}
 
 	var pendingNormalized map[string]bool
@@ -436,6 +474,10 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 			hideRIDs = append(hideRIDs, rid)
 		}
 	}
+	overrides := make([]declinedOccurrenceOverride, 0, len(trashedRows)+len(supRows))
+	overrideSeen := make(map[string]bool, len(trashedRows)+len(supRows))
+	trashOps := make([]trashedOccurrenceOp, 0, len(trashedRows))
+	supOps := make([]suppressionOccurrenceOp, 0, len(supRows))
 
 	for _, t := range trashedRows {
 		rid := NormalizeRecurrenceID(t.RecurrenceID)
@@ -444,37 +486,25 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 		}
 		occ, oerr := inspectRemoteOccurrence(ctx, payload.Raw, rid, accountAddress)
 		if oerr != nil {
-			return payload, oerr
+			return declinedOccurrenceReconciliationPlan{}, oerr
 		}
 		isPending := pendingNormalized[rid]
 		switch {
 		case !occ.Exists || occ.Cancelled:
 			if t.CancelledAt == "" {
-				if err := q.MarkCalendarEventTrashCancelled(ctx, sqlcgen.MarkCalendarEventTrashCancelledParams{
-					WorkspaceID:        workspaceID,
-					ID:                 t.ID,
-					Ical:               markEventCancelled(t.Ical),
-					RecurrenceMetaJson: "",
-					CancelledAt:        db.FormatTime(s.clock.Now()),
-				}); err != nil {
-					return payload, err
-				}
-				if err := s.RecordChangeTx(ctx, q, workspaceID, "calendar_trash", t.ID, "", "", wsync.OpUpsert); err != nil {
-					return payload, err
-				}
+				trashOps = append(trashOps, trashedOccurrenceOp{
+					kind:    trashedOccurrenceOpCancel,
+					trashID: t.ID,
+					rawICal: t.Ical,
+				})
 			}
 		case !isPending && (occ.Participation == ParticipationAccepted || occ.Participation == ParticipationTentative):
 			// Answered accepted or tentative on another device: resurrect live
 			// by NOT hiding rid and deleting its partial Trash row.
-			if _, err := q.DeleteCalendarEventTrash(ctx, sqlcgen.DeleteCalendarEventTrashParams{
-				WorkspaceID: workspaceID,
-				ID:          t.ID,
-			}); err != nil {
-				return payload, err
-			}
-			if err := s.RecordChangeTx(ctx, q, workspaceID, "calendar_trash", t.ID, "", "", wsync.OpDelete); err != nil {
-				return payload, err
-			}
+			trashOps = append(trashOps, trashedOccurrenceOp{
+				kind:    trashedOccurrenceOpDelete,
+				trashID: t.ID,
+			})
 		default:
 			// Still declined (or organizer rescheduled resetting PARTSTAT to
 			// needs_action, or pending local decline not yet landed remotely):
@@ -486,12 +516,22 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 			}
 			snap, serr := prepareDeclinedOccurrenceSnapshot(ctx, payload.Raw, rid, accountAddress)
 			if serr != nil {
-				return payload, serr
+				return declinedOccurrenceReconciliationPlan{}, serr
 			}
 			if t.Ical != snap.Payload.Raw || t.RecurrenceMetaJson != snap.MetaJSON || t.CancelledAt != "" {
-				if err := s.updateTrashedDeclineWithMetaTx(ctx, q, workspaceID, t.ID, snap.Payload, snap.MetaJSON, ""); err != nil {
-					return payload, err
-				}
+				trashOps = append(trashOps, trashedOccurrenceOp{
+					kind:     trashedOccurrenceOpUpdate,
+					trashID:  t.ID,
+					payload:  snap.Payload,
+					metaJSON: snap.MetaJSON,
+				})
+			}
+			if !overrideSeen[rid] && strings.TrimSpace(snap.OverrideICal) != "" {
+				overrideSeen[rid] = true
+				overrides = append(overrides, declinedOccurrenceOverride{
+					RecurrenceID: rid,
+					OverrideICal: snap.OverrideICal,
+				})
 			}
 		}
 	}
@@ -503,7 +543,7 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 		}
 		occ, oerr := inspectRemoteOccurrence(ctx, payload.Raw, rid, accountAddress)
 		if oerr != nil {
-			return payload, oerr
+			return declinedOccurrenceReconciliationPlan{}, oerr
 		}
 		isPending := pendingNormalized[rid]
 		switch {
@@ -511,25 +551,17 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 			// Organizer deleted, excluded, or cancelled (STATUS:CANCELLED) this
 			// occurrence remotely: delete the suppression marker so an old
 			// decline never masks or reverses an organizer cancellation.
-			if err := q.DeleteCalendarDeclineSuppression(ctx, sqlcgen.DeleteCalendarDeclineSuppressionParams{
-				WorkspaceID:  workspaceID,
-				CalendarID:   calendarID,
-				Uid:          payload.UID,
-				RecurrenceID: sup.RecurrenceID,
-			}); err != nil {
-				return payload, err
-			}
+			supOps = append(supOps, suppressionOccurrenceOp{
+				kind:         suppressionOccurrenceOpDelete,
+				recurrenceID: sup.RecurrenceID,
+			})
 		case !isPending && (occ.Participation == ParticipationAccepted || occ.Participation == ParticipationTentative):
 			// Accepted or marked tentative on another device: clear suppression
 			// marker and allow occurrence to resurrect live.
-			if err := q.DeleteCalendarDeclineSuppression(ctx, sqlcgen.DeleteCalendarDeclineSuppressionParams{
-				WorkspaceID:  workspaceID,
-				CalendarID:   calendarID,
-				Uid:          payload.UID,
-				RecurrenceID: sup.RecurrenceID,
-			}); err != nil {
-				return payload, err
-			}
+			supOps = append(supOps, suppressionOccurrenceOp{
+				kind:         suppressionOccurrenceOpDelete,
+				recurrenceID: sup.RecurrenceID,
+			})
 		default:
 			// Still declined (or reset to needs_action by organizer reschedule):
 			// keep hidden on live series and refresh stored override_ical so any
@@ -540,24 +572,27 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 			}
 			snap, serr := prepareDeclinedOccurrenceSnapshot(ctx, payload.Raw, rid, accountAddress)
 			if serr != nil {
-				return payload, serr
+				return declinedOccurrenceReconciliationPlan{}, serr
 			}
 			overrideICal := sup.OverrideIcal
 			if snap.OverrideICal != "" {
 				overrideICal = snap.OverrideICal
 			}
 			if overrideICal != sup.OverrideIcal || (davHref != "" && sup.DavHref != davHref) {
-				if err := q.UpsertCalendarDeclineSuppression(ctx, sqlcgen.UpsertCalendarDeclineSuppressionParams{
-					WorkspaceID:  workspaceID,
-					CalendarID:   calendarID,
-					Uid:          payload.UID,
-					RecurrenceID: sup.RecurrenceID,
-					OverrideIcal: overrideICal,
-					DavHref:      davHref,
-					SuppressedAt: sup.SuppressedAt,
-				}); err != nil {
-					return payload, err
-				}
+				supOps = append(supOps, suppressionOccurrenceOp{
+					kind:         suppressionOccurrenceOpUpsert,
+					recurrenceID: sup.RecurrenceID,
+					overrideICal: overrideICal,
+					davHref:      davHref,
+					suppressedAt: sup.SuppressedAt,
+				})
+			}
+			if !overrideSeen[rid] && strings.TrimSpace(overrideICal) != "" {
+				overrideSeen[rid] = true
+				overrides = append(overrides, declinedOccurrenceOverride{
+					RecurrenceID: rid,
+					OverrideICal: overrideICal,
+				})
 			}
 		}
 	}
@@ -569,11 +604,95 @@ func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
 			continue
 		}
 		if herr != nil {
-			return payload, herr
+			return declinedOccurrenceReconciliationPlan{}, herr
 		}
 		livePayload = hidden
 	}
-	return livePayload, nil
+	return declinedOccurrenceReconciliationPlan{
+		livePayload: livePayload,
+		overrides:   overrides,
+		trashOps:    trashOps,
+		supOps:      supOps,
+	}, nil
+}
+
+// ReconcileRemoteDeclinedOccurrencesTx reconciles an incoming remote recurring
+// series payload against any locally trashed declined occurrences and
+// post-purge occurrence suppression markers for (workspaceID, calendarID, uid).
+// It updates trashed/suppressed copies quietly when remote self-PARTSTAT stays
+// declined (or resets to needs_action on organizer reschedule), resurrects
+// occurrences live when remote self-PARTSTAT becomes accepted or tentative,
+// marks trashed occurrences cancelled (and clears suppressions) when the
+// organizer cancels/removes them, and returns the live series payload with
+// local hide EXDATEs applied for all still-hidden declined occurrences.
+func (s *Service) ReconcileRemoteDeclinedOccurrencesTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID, calendarID, accountAddress, davHref string,
+	payload Payload,
+	opts ReconcileDeclinedOccurrencesOptions,
+) (Payload, error) {
+	plan, err := s.planDeclinedOccurrenceReconciliationTx(ctx, q, workspaceID, calendarID, accountAddress, davHref, payload, opts)
+	if err != nil {
+		return payload, err
+	}
+	for _, op := range plan.trashOps {
+		switch op.kind {
+		case trashedOccurrenceOpCancel:
+			if err := q.MarkCalendarEventTrashCancelled(ctx, sqlcgen.MarkCalendarEventTrashCancelledParams{
+				WorkspaceID:        workspaceID,
+				ID:                 op.trashID,
+				Ical:               markEventCancelled(op.rawICal),
+				RecurrenceMetaJson: "",
+				CancelledAt:        db.FormatTime(s.clock.Now()),
+			}); err != nil {
+				return payload, err
+			}
+			if err := s.RecordChangeTx(ctx, q, workspaceID, "calendar_trash", op.trashID, "", "", wsync.OpUpsert); err != nil {
+				return payload, err
+			}
+		case trashedOccurrenceOpDelete:
+			if _, err := q.DeleteCalendarEventTrash(ctx, sqlcgen.DeleteCalendarEventTrashParams{
+				WorkspaceID: workspaceID,
+				ID:          op.trashID,
+			}); err != nil {
+				return payload, err
+			}
+			if err := s.RecordChangeTx(ctx, q, workspaceID, "calendar_trash", op.trashID, "", "", wsync.OpDelete); err != nil {
+				return payload, err
+			}
+		case trashedOccurrenceOpUpdate:
+			if err := s.updateTrashedDeclineWithMetaTx(ctx, q, workspaceID, op.trashID, op.payload, op.metaJSON, ""); err != nil {
+				return payload, err
+			}
+		}
+	}
+	for _, op := range plan.supOps {
+		switch op.kind {
+		case suppressionOccurrenceOpDelete:
+			if err := q.DeleteCalendarDeclineSuppression(ctx, sqlcgen.DeleteCalendarDeclineSuppressionParams{
+				WorkspaceID:  workspaceID,
+				CalendarID:   calendarID,
+				Uid:          payload.UID,
+				RecurrenceID: op.recurrenceID,
+			}); err != nil {
+				return payload, err
+			}
+		case suppressionOccurrenceOpUpsert:
+			if err := q.UpsertCalendarDeclineSuppression(ctx, sqlcgen.UpsertCalendarDeclineSuppressionParams{
+				WorkspaceID:  workspaceID,
+				CalendarID:   calendarID,
+				Uid:          payload.UID,
+				RecurrenceID: op.recurrenceID,
+				OverrideIcal: op.overrideICal,
+				DavHref:      op.davHref,
+				SuppressedAt: op.suppressedAt,
+			}); err != nil {
+				return payload, err
+			}
+		}
+	}
+	return plan.livePayload, nil
 }
 
 // DeleteRemoteEventTx applies an inbound remote deletion for a synced Calendar
@@ -858,20 +977,37 @@ func (s *Service) markTrashedDeclineCancelledTx(ctx context.Context, q *sqlcgen.
 	return s.RecordChangeTx(ctx, q, workspaceID, "calendar_trash", trashed.ID, "", "", wsync.OpUpsert)
 }
 
-func (s *Service) findTrashedDeclineTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, previousTrashEventID, uid string) (sqlcgen.CalendarEventTrash, bool, error) {
+func (s *Service) findTrashedDeclineTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID, calendarID, uid string,
+	requireUIDMatch bool,
+	candidateIDs ...string,
+) (sqlcgen.CalendarEventTrash, bool, error) {
+	if calendarID == "" {
+		return sqlcgen.CalendarEventTrash{}, false, nil
+	}
 	calNull := sql.NullString{String: calendarID, Valid: true}
-	if previousTrashEventID != "" {
+	seen := make(map[string]bool, len(candidateIDs))
+	for _, candidateID := range candidateIDs {
+		if candidateID == "" || seen[candidateID] {
+			continue
+		}
+		seen[candidateID] = true
 		row, err := q.GetTrashedDeclinedEventByID(ctx, sqlcgen.GetTrashedDeclinedEventByIDParams{
 			WorkspaceID: workspaceID,
-			ID:          previousTrashEventID,
+			ID:          candidateID,
 			CalendarID:  calNull,
 		})
-		if err == nil && row.Uid == uid {
+		if err == nil && (!requireUIDMatch || row.Uid == uid) {
 			return row, true, nil
 		}
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return sqlcgen.CalendarEventTrash{}, false, err
 		}
+	}
+	if uid == "" {
+		return sqlcgen.CalendarEventTrash{}, false, nil
 	}
 	row, err := q.FindTrashedDeclinedEventByCalendarUID(ctx, sqlcgen.FindTrashedDeclinedEventByCalendarUIDParams{
 		WorkspaceID: workspaceID,
