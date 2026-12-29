@@ -275,6 +275,8 @@ type driveContractFinalItem struct {
 	LogicalID      string  `json:"logical_id,omitempty"`
 	ServerID       string  `json:"server_id,omitempty"`
 	ParentID       *string `json:"parent_id,omitempty"`
+	ContentSHA256  string  `json:"content_sha256,omitempty"`
+	ContentUTF8    *string `json:"content_utf8,omitempty"`
 	ConflictCopyOf string  `json:"conflict_copy_of,omitempty"`
 }
 
@@ -1785,6 +1787,13 @@ func (v *driveContractValidator) validateExpectedRefs(
 		if fi.ConflictCopyOf != "" && !isKnownItemOrTemp(fi.ConflictCopyOf) {
 			return fmt.Errorf("final_items[%d].conflict_copy_of references unknown id %q", i, fi.ConflictCopyOf)
 		}
+		if fi.ContentUTF8 != nil && fi.ContentSHA256 != "" {
+			sum := sha256.Sum256([]byte(*fi.ContentUTF8))
+			want := hex.EncodeToString(sum[:])
+			if fi.ContentSHA256 != want {
+				return fmt.Errorf("final_items[%d] content_sha256 = %q, want %q", i, fi.ContentSHA256, want)
+			}
+		}
 	}
 	return nil
 }
@@ -1850,11 +1859,12 @@ func TestDriveOfflineContractVectors(t *testing.T) {
 		files = append(files, e.Name())
 	}
 	slices.Sort(files)
-	if len(files) < 11 {
-		t.Fatalf("found %d vectors in %s, want at least 11 (01..11)", len(files), vectorsDir)
+	if len(files) < 25 {
+		t.Fatalf("found %d vectors in %s, want at least 25 (01..25)", len(files), vectorsDir)
 	}
 
 	seenIDs := make(map[string]string, len(files))
+	tierCounts := make(map[string]int, 4)
 	for _, name := range files {
 		stem := strings.TrimSuffix(name, ".json")
 		fullPath := filepath.Join(vectorsDir, name)
@@ -1864,14 +1874,20 @@ func TestDriveOfflineContractVectors(t *testing.T) {
 		}
 		var metaOnly struct {
 			Metadata struct {
-				ID string `json:"id"`
+				ID   string `json:"id"`
+				Tier string `json:"tier"`
 			} `json:"metadata"`
 		}
-		if err := json.Unmarshal(raw, &metaOnly); err == nil && metaOnly.Metadata.ID != "" {
-			if prev, dup := seenIDs[metaOnly.Metadata.ID]; dup {
-				t.Fatalf("duplicate vector metadata.id %q in %s and %s", metaOnly.Metadata.ID, prev, name)
+		if err := json.Unmarshal(raw, &metaOnly); err == nil {
+			if metaOnly.Metadata.ID != "" {
+				if prev, dup := seenIDs[metaOnly.Metadata.ID]; dup {
+					t.Fatalf("duplicate vector metadata.id %q in %s and %s", metaOnly.Metadata.ID, prev, name)
+				}
+				seenIDs[metaOnly.Metadata.ID] = name
 			}
-			seenIDs[metaOnly.Metadata.ID] = name
+			if metaOnly.Metadata.Tier != "" {
+				tierCounts[metaOnly.Metadata.Tier]++
+			}
 		}
 
 		t.Run(stem, func(t *testing.T) {
@@ -1880,6 +1896,16 @@ func TestDriveOfflineContractVectors(t *testing.T) {
 				t.Fatalf("vector %s failed validation: %v", name, err)
 			}
 		})
+	}
+	for tier, minCount := range map[string]int{
+		"core_replay":            19,
+		"tus_wire":               1,
+		"conflict_resolution":    4,
+		"mobile_capability_gate": 1,
+	} {
+		if tierCounts[tier] < minCount {
+			t.Fatalf("tier %q has %d vectors, want at least %d", tier, tierCounts[tier], minCount)
+		}
 	}
 }
 
@@ -2264,6 +2290,20 @@ func TestDriveOfflineContractValidatorRejectsInvalidVectors(t *testing.T) {
 						"kind":           "file",
 						"path":           "r.txt",
 						"size_bytes":     5,
+						"content_utf8":   "hello",
+						"content_sha256": strings.Repeat("0", 64),
+					},
+				}
+			},
+			wantError: "content_sha256 =",
+		},
+		{
+			name: "mismatched_final_item_content_sha256",
+			stem: "99-negative-regression",
+			mutate: func(doc map[string]any) {
+				doc["expected"].(map[string]any)["final_items"] = []any{
+					map[string]any{
+						"logical_id":     "tmp_file_1",
 						"content_utf8":   "hello",
 						"content_sha256": strings.Repeat("0", 64),
 					},

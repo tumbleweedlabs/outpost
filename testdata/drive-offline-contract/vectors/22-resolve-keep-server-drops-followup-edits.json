@@ -1,0 +1,217 @@
+{
+  "metadata": {
+    "id": "22-resolve-keep-server-drops-followup-edits",
+    "title": "Keep the server's discards follow-up queued edits waiting behind the conflicted file",
+    "description": "When a user resolves a staged file edit conflict with Keep the server's, both Rust and TypeScript must discard both the conflicted edit and any follow-up queued file edits targeting that item so a post-conflict local save can never overwrite the server's version.",
+    "tier": "conflict_resolution",
+    "device_name": "ThinkPad X1",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000002201",
+        "parent_id": null,
+        "name": "contract.txt",
+        "kind": "file",
+        "size_bytes": 16,
+        "path": "contract.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:contract-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "4fe56c925525228c2b37914388b87e97cbc5fa3506de3b648d2fcfe18a6bf0cc"
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "local_v2",
+        "content_utf8": "contract local v2 first edit",
+        "content_sha256": "496621e880caabc4ec89c643de6d3a1ea90a20ec1744bc66091435a64f49b3f3",
+        "mime_type": "text/plain"
+      },
+      {
+        "ref": "local_v3",
+        "content_utf8": "contract local v3 followup edit",
+        "content_sha256": "ee4537e1fc5aabd6112e2c47983b7731877f2ca525a93c2377a8a4a03871aa33",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_edit_1",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000002201",
+        "parent_id": null,
+        "name": "contract.txt",
+        "staged_file_ref": "local_v2",
+        "base_write_etag": "\"v1:contract-1\"",
+        "base_content_sha256": "4fe56c925525228c2b37914388b87e97cbc5fa3506de3b648d2fcfe18a6bf0cc"
+      },
+      {
+        "id": "chg_edit_followup",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000002201",
+        "parent_id": null,
+        "name": "contract.txt",
+        "staged_file_ref": "local_v3"
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "edit_contract_412",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "contract.txt",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "ETag": "\"v1:contract-remote\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "The existing file changed. Choose how to handle the latest version.",
+            "existing_name": "contract.txt",
+            "etag": "\"v1:contract-remote\"",
+            "updated_at": "2026-12-01T11:30:00Z"
+          }
+        }
+      },
+      {
+        "id": "get_contract_live",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002201"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002201",
+            "name": "contract.txt",
+            "kind": "file",
+            "size_bytes": 37,
+            "path": "contract.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:contract-remote\"",
+            "content_sha256": "e6539e0011fbef9ff88f83ee452005e33671b4e7077b80b1fdb529fed5f57b73",
+            "last_modified_device_name": "MacBook Air",
+            "last_modified_source": "desktop"
+          }
+        }
+      },
+      {
+        "id": "download_contract_live",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002201/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:contract-remote\"",
+            "X-Outpost-Write-ETag": "\"v1:contract-remote\""
+          },
+          "body_raw": "contract authoritative server version"
+        }
+      }
+    ]
+  },
+  "actions": [
+    {
+      "type": "drain_until_quiescent",
+      "expect": {
+        "must_call": [
+          {
+            "stub_id": "edit_contract_412",
+            "calls": 1
+          }
+        ],
+        "change_outcomes": [
+          {
+            "change_id": "chg_edit_1",
+            "status": "conflict"
+          },
+          {
+            "change_id": "chg_edit_followup",
+            "status": "blocked_by_conflict"
+          }
+        ],
+        "conflicts": [
+          {
+            "item_id": "itm_0195a000000070008000000000002201",
+            "kind": "version_conflict",
+            "state": "staged",
+            "remote_write_etag": "\"v1:contract-remote\"",
+            "last_modified_device_name": "MacBook Air",
+            "last_modified_source": "desktop"
+          }
+        ]
+      }
+    },
+    {
+      "type": "resolve_conflict",
+      "item_id": "itm_0195a000000070008000000000002201",
+      "resolution": "keep_server"
+    },
+    {
+      "type": "drain_until_quiescent"
+    }
+  ],
+  "expected": {
+    "must_call": [
+      {
+        "stub_id": "edit_contract_412",
+        "calls": 1
+      }
+    ],
+    "change_outcomes": [
+      {
+        "change_id": "chg_edit_1",
+        "status": "discarded"
+      },
+      {
+        "change_id": "chg_edit_followup",
+        "status": "discarded"
+      }
+    ],
+    "conflicts": [
+      {
+        "item_id": "itm_0195a000000070008000000000002201",
+        "kind": "version_conflict",
+        "state": "resolved"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000002201",
+        "name": "contract.txt",
+        "write_etag": "\"v1:contract-remote\"",
+        "content_sha256": "e6539e0011fbef9ff88f83ee452005e33671b4e7077b80b1fdb529fed5f57b73",
+        "content_utf8": "contract authoritative server version"
+      }
+    ]
+  }
+}
