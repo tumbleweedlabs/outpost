@@ -71,7 +71,14 @@ func (s *Service) BeginOIDCLogin(ctx context.Context, next string, sharedDevice 
 
 func (s *Service) beginOIDC(ctx context.Context, purpose OIDCPurpose, p *authctx.Principal, next string, sharedDevice bool) (OIDCStart, error) {
 	cfg := s.cfgFn()
-	if !oidcAvailableFor(cfg, purpose) || !s.IsInitialized(ctx) {
+	if !oidcAvailableFor(cfg, purpose) {
+		return OIDCStart{}, ErrOIDCDisabled
+	}
+	initialized, err := s.IsInitialized(ctx)
+	if err != nil {
+		return OIDCStart{}, err
+	}
+	if !initialized {
 		return OIDCStart{}, ErrOIDCDisabled
 	}
 	switch purpose {
@@ -106,7 +113,7 @@ func (s *Service) beginOIDC(ctx context.Context, purpose OIDCPurpose, p *authctx
 			return OIDCStart{}, err
 		}
 	}
-	next, err := ValidateNextRedirect(next)
+	next, err = ValidateNextRedirect(next)
 	if err != nil {
 		return OIDCStart{}, err
 	}

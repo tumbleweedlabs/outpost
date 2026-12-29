@@ -6,7 +6,7 @@ import {
   type BroadcastChannelFactory,
   type BroadcastChannelLike,
 } from '../cache/active-store';
-import { resolveTimeZone, toWallClock } from '../lib/date-time';
+import { msUntilNextMidnight } from '../lib/use-now';
 import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
 import type { SyncRole } from '../realtime/sync-leader';
 
@@ -74,49 +74,11 @@ export function reminderBroadcastChannelName(userID: string): string {
   return `outpost:reminders:${userID}`;
 }
 
-function wallClockParts(date: Date, timezone: string): { date: string; h: number; m: number; s: number } | null {
-  const wall = toWallClock(date, { timezone });
-  if (!wall) return null;
-  return {
-    date: wall.slice(0, 10),
-    h: Number(wall.slice(11, 13)),
-    m: Number(wall.slice(14, 16)),
-    s: Number(wall.slice(17, 19)),
-  };
-}
-
 /**
  * Milliseconds until 00:00:01 on the next calendar day in `timeZone` (min 1s).
- * Mirrors `msUntilNextMidnight` in `tasks/api/counts.ts` without cross-pillar coupling.
  */
 export function msUntilNextMidnightInTimeZone(timeZone: string, nowMs: number = Date.now()): number {
-  const zone = resolveTimeZone(timeZone);
-  const now = new Date(nowMs);
-  const cur = wallClockParts(now, zone);
-  if (!cur) return 60_000;
-  const today = cur.date;
-  let target = nowMs + ((24 - cur.h) * 3600 - cur.m * 60 - cur.s + 1) * 1000;
-  for (let i = 0; i < 3; i++) {
-    const cand = wallClockParts(new Date(target), zone);
-    if (!cand) break;
-    if (cand.date <= today) {
-      target += ((24 - cand.h) * 3600 - cand.m * 60 - cand.s + 1) * 1000;
-    } else {
-      const secsIntoDay = cand.h * 3600 + cand.m * 60 + cand.s;
-      if (secsIntoDay > 5) {
-        const earlier = target - (secsIntoDay - 1) * 1000;
-        const earlierParts = wallClockParts(new Date(earlier), zone);
-        if (earlierParts && earlierParts.date > today) {
-          target = earlier;
-        } else {
-          break;
-        }
-      } else {
-        break;
-      }
-    }
-  }
-  return Math.max(1_000, target - nowMs);
+  return msUntilNextMidnight(timeZone, new Date(nowMs));
 }
 
 /**

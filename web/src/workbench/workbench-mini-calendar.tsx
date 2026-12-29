@@ -1,8 +1,9 @@
 import { useLocation, useNavigate } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import { validateCalendarSearch, type WeekStart } from '../calendar/dates';
 import { MiniMonth } from '../components/ui/mini-month';
 import { todayKey, useDateTimePreferences } from '../lib/date-time';
+import { refreshNow, useToday } from '../lib/use-now';
 
 export function WorkbenchMiniCalendar({ userID }: { userID: string }) {
   const navigate = useNavigate();
@@ -10,20 +11,8 @@ export function WorkbenchMiniCalendar({ userID }: { userID: string }) {
   const searchStr = useLocation({ select: (location) => location.searchStr });
   const dateTimePrefs = useDateTimePreferences(userID);
 
-  const [instant, setInstant] = useState(() => new Date());
-  useEffect(() => {
-    const interval = window.setInterval(() => setInstant(new Date()), 30_000);
-    const refresh = () => {
-      if (!document.hidden) setInstant(new Date());
-    };
-    document.addEventListener('visibilitychange', refresh);
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', refresh);
-    };
-  }, []);
-
-  const today = todayKey(dateTimePrefs, instant);
+  const today = useToday(dateTimePrefs.timezone);
+  const getFreshToday = useCallback(() => todayKey(dateTimePrefs, refreshNow()), [dateTimePrefs]);
   const weekStart: WeekStart = dateTimePrefs.weekStart;
 
   const calendarSearch = useMemo(() => {
@@ -45,6 +34,7 @@ export function WorkbenchMiniCalendar({ userID }: { userID: string }) {
       <MiniMonth
         date={selectedDate}
         today={today}
+        getToday={getFreshToday}
         weekStart={weekStart}
         showWeekNumbers
         showTodayButton

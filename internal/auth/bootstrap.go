@@ -36,9 +36,12 @@ type SetupResult struct {
 }
 
 // IsInitialized reports whether first-run setup has completed.
-func (s *Service) IsInitialized(ctx context.Context) bool {
+func (s *Service) IsInitialized(ctx context.Context) (bool, error) {
 	initialized, err := s.store.Queries().HasBootstrapRecord(ctx)
-	return err == nil && initialized != 0
+	if err != nil {
+		return false, err
+	}
+	return initialized != 0, nil
 }
 
 // SetupFirstAdmin transactionally creates the first Admin User and permanently
@@ -214,7 +217,11 @@ func (s *Service) SetupFirstAdmin(ctx context.Context, in SetupInput) (*SetupRes
 // When idempotent is true (env startup bootstrap), an already-initialized Instance
 // returns (nil, false, nil) without error.
 func (s *Service) BootstrapHeadless(ctx context.Context, in SetupInput, idempotent bool) (*User, bool, error) {
-	if s.IsInitialized(ctx) {
+	initialized, err := s.IsInitialized(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if initialized {
 		if idempotent {
 			return nil, false, nil
 		}

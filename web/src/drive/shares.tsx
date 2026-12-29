@@ -15,12 +15,12 @@ import {
   formatDateTime,
   getDateTimePreferences,
   subscribeDateTimePreferences,
-  todayKey,
   useDateTimePreferences,
   type DateFormat,
   type TimeFormat,
   type WeekStart,
 } from '../lib/date-time';
+import { useToday } from '../lib/use-now';
 import type { Item } from './listing';
 import {
   EMPTY_CUSTOM_EXPIRY,
@@ -114,7 +114,7 @@ export function ShareLinkCustomExpiryFields({
   const dateLabelID = useId();
   const timeID = useId();
   const errorID = useId();
-  const today = todayKey({ timezone });
+  const today = useToday(timezone);
   const dateInvalid = Boolean(error && (invalidField === 'date' || invalidField === 'both' || !invalidField));
   const timeInvalid = Boolean(error && (invalidField === 'time' || invalidField === 'both' || !invalidField));
 
@@ -131,7 +131,6 @@ export function ShareLinkCustomExpiryFields({
             popoverLabel="Choose expiration date"
             clearLabel="Clear expiration date"
             value={value.date}
-            today={today}
             min={today}
             dateFormat={dateFormat}
             weekStart={weekStart}

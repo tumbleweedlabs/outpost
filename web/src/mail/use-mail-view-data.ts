@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../api/queries';
+import { useToday } from '../lib/use-now';
 import { useMailAccounts } from './accounts-query';
 import { getHiddenRowIDsForScope, isRowHiddenBySet, useHiddenMailMoves } from './action-queue';
 import {
@@ -569,9 +570,13 @@ export function useMailViewData({ userID, pickedSelection, filter, outboxOpen, s
     selectedFolderRole,
     sort: effectiveSort,
   });
+  const today = useToday(zone);
   const sections = useMemo(
-    () => (grouped ? groupMailListRows(visibleAllRows, { pinnedFirst, zone, weekStart }) : []),
-    [grouped, visibleAllRows, pinnedFirst, zone, weekStart],
+    () => {
+      void today;
+      return grouped ? groupMailListRows(visibleAllRows, { pinnedFirst, zone, weekStart }) : [];
+    },
+    [grouped, visibleAllRows, pinnedFirst, zone, weekStart, today],
   );
   const [collapsedState, setCollapsedState] = useState<{
     scopeKey: string;

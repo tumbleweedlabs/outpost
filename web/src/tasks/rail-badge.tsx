@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
 import { preferencesQuery } from '../api/queries';
-import { msUntilNextMidnight, taskCountsQuery, useTasksTimezone } from './api/counts';
+import { useOnLocalDayRollover } from '../lib/use-now';
+import { taskCountsQuery, useTasksTimezone } from './api/counts';
 import './rail-badge.css';
 
 export type TasksBadgeMode = 'count' | 'dot' | 'off';
@@ -59,21 +59,14 @@ export function TasksRailBadge({
   const timezone = useTasksTimezone(userID);
   const { data } = useRailTaskCounts(userID, badgeMode);
   const active = badgeMode !== undefined && badgeMode !== 'off';
-
-  useEffect(() => {
-    if (!active) return;
-    let timer: number | undefined;
-    const schedule = () => {
-      timer = window.setTimeout(() => {
-        void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
-        schedule();
-      }, msUntilNextMidnight(timezone));
-    };
-    schedule();
-    return () => {
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
-  }, [active, queryClient, timezone, userID]);
+  useOnLocalDayRollover(
+    timezone,
+    userID,
+    () => {
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+    active,
+  );
 
   const count = data?.today_count ?? 0;
   if (!active || count <= 0) {

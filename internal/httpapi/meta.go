@@ -67,7 +67,15 @@ func registerMetaRoute(api huma.API, deps Dependencies) {
 		baseURL := canonicalPublicURL(cur)
 		initialized := false
 		if deps.IsInitialized != nil {
-			initialized = deps.IsInitialized(ctx)
+			var err error
+			initialized, err = deps.IsInitialized(ctx)
+			if err != nil {
+				if deps.Logger != nil {
+					deps.Logger.WarnContext(ctx, "meta initialization check failed", "error", err)
+				}
+				return nil, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "instance initialization status unavailable").
+					WithHeader("Cache-Control", "no-store")
+			}
 		}
 		instanceName := "Outpost"
 		insecureWarn := false

@@ -828,6 +828,15 @@ export function formatSmartDate(
   return formatShortDate(inputDay, resolved, { includeYear: !sameYear });
 }
 
+export {
+  msUntilNextMidnight,
+  refreshNow,
+  useNow,
+  useNowMs,
+  useOnLocalDayRollover,
+  useToday,
+} from './use-now';
+
 /**
  * React hook returning pre-bound formatters that reactively track User Preferences.
  */

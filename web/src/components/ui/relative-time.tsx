@@ -32,6 +32,7 @@ import {
   toDayKey,
   type DateTimePrefsInput,
 } from '../../lib/date-time';
+import { useNowMs } from '../../lib/use-now';
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -106,41 +107,15 @@ export function formatExactTime(date: Date, locale?: string, prefs?: DateTimePre
   return time ? `${fullDate}, ${time}` : fullDate;
 }
 
-let now = Date.now();
-const listeners = new Set<() => void>();
-let timer: number | undefined;
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  if (timer === undefined) {
-    now = Date.now();
-    timer = window.setInterval(() => {
-      now = Date.now();
-      for (const notify of listeners) notify();
-    }, 30_000);
-  }
-  return () => {
-    listeners.delete(listener);
-    if (!listeners.size && timer !== undefined) {
-      window.clearInterval(timer);
-      timer = undefined;
-    }
-  };
-}
-
-function useNow() {
-  return useSyncExternalStore(subscribe, () => now, () => now);
-}
-
 export function RelativeTime({ value, className, format = 'relative', midSentence = false }: {
   value: string | number | Date; className?: string; format?: 'relative' | 'day'; midSentence?: boolean;
 }) {
-  const current = useNow();
   const prefs = useSyncExternalStore(
     subscribeDateTimePreferences,
     getDateTimePreferences,
     getDateTimePreferences,
   );
+  const current = useNowMs(prefs.timezone);
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return null;
   // The clock ticks every 30 seconds; a time that is newer than the last tick
