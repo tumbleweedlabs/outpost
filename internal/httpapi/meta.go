@@ -136,3 +136,46 @@ func registerMetaRoute(api huma.API, deps Dependencies) {
 		}, nil
 	})
 }
+
+// instanceCapabilities returns the sorted list of server-support named
+// capabilities advertised identically on GET /api/v1/meta and
+// GET /api/v1/me/capabilities (ADR-0037). Per-Instance Admin feature toggles
+// stay in /api/v1/me/capabilities `features` booleans so disabling a toggle
+// never causes a client to display "Needs Outpost server X or later".
+func instanceCapabilities() []string {
+	return []string{
+		"address_book_colors",
+		"address_book_trash",
+		"calendar_guest_status",
+		"calendar_location_suggestions",
+		"calendar_occurrence_batch",
+		"calendar_response_idempotency",
+		"calendar_rsvp_v2",
+		"calendar_trash",
+		"drive_content_sha256",
+		"drive_device_attribution",
+		"drive_folder_summary",
+		"drive_mutation_preconditions",
+		"drive_oauth",
+		"drive_recursive_list",
+		"drive_write_etag",
+		"external_lookups_preference",
+		"mail_draft_idempotency",
+		"mail_html_inline_cid",
+		"mail_invitation_idempotency",
+		"mail_swipe_preferences",
+		"mail_view_summaries",
+		"mobile_oauth",
+		"mobile_pairing",
+		"mobile_push",
+		"mobile_refresh_retry_72h",
+		"notes_batch_content",
+		"notes_recent_view",
+		"pop3_trash_usage",
+		"scratchpad_append",
+		"shared_device_sessions",
+		"task_waiting_on_email",
+		"unified_contacts",
+		"unified_devices",
+	}
+}
