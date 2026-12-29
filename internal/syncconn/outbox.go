@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
@@ -351,66 +350,6 @@ type davPushSpec struct {
 	IsDecline      bool
 	RecurrenceID   string
 	OccurrenceRSVP map[string]calendar.OccurrenceRSVPIntent
-}
-
-// queuedOccurrenceRSVP extracts per-occurrence {notify, comment} intents from
-// an existing queued decline push. Post-upgrade rows store structured metadata
-// in occurrence_rsvp_json; pre-upgrade rows (occurrence_rsvp_json == "{}" or
-// empty) fall back cleanly to scalar (notify, comment, recurrence_id) plus any
-// existing RSVP comments on other declined overrides in existing.Ical.
-func queuedOccurrenceRSVP(existing sqlcgen.DavPush, accountAddress string) map[string]calendar.OccurrenceRSVPIntent {
-	if occ := calendar.DecodeOccurrenceRSVP(existing.OccurrenceRsvpJson); len(occ) > 0 {
-		return occ
-	}
-	out := map[string]calendar.OccurrenceRSVPIntent{}
-	prevRID := calendar.NormalizeRecurrenceID(existing.RecurrenceID)
-	if prevRID != "" {
-		comment := strings.TrimSpace(existing.Comment)
-		if comment == "" {
-			comment = calendar.RSVPCommentForOccurrence(existing.Ical, prevRID)
-		}
-		out[prevRID] = calendar.OccurrenceRSVPIntent{
-			Notify:  existing.Notify,
-			Comment: comment,
-		}
-	}
-	if accountAddress != "" {
-		for _, rid := range calendar.DeclinedOverrideRecurrenceIDs(existing.Ical, accountAddress) {
-			if _, seen := out[rid]; seen {
-				continue
-			}
-			out[rid] = calendar.OccurrenceRSVPIntent{
-				Notify:  existing.Notify,
-				Comment: calendar.RSVPCommentForOccurrence(existing.Ical, rid),
-			}
-		}
-	}
-	return out
-}
-
-func sortedOccurrenceRSVPKeys(m map[string]calendar.OccurrenceRSVPIntent) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
-}
-
-// recomposeSyncedEventICalTx builds the outbound provider iCalendar payload for
-// event by removing local hide EXDATEs and merging back every active declined
-// RECURRENCE-ID override retained in Calendar Trash or post-purge suppression.
-// Transitional helper retained for push.go / conflicts.go until #1605 delegates
-// those callers to calendar.Service.
-func (s *Service) recomposeSyncedEventICalTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent) (string, error) {
-	overrides, err := calendar.LoadHiddenDeclinedOccurrenceOverridesTx(ctx, q, event.WorkspaceID, event.CalendarID, event.Uid)
-	if err != nil {
-		return "", err
-	}
-	if len(overrides) == 0 {
-		return event.Ical, nil
-	}
-	return calendar.RecomposeDeclinedOccurrences(ctx, event.Ical, overrides)
 }
 
 func (s *Service) savePush(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, spec davPushSpec) error {

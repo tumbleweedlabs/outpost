@@ -850,3 +850,378 @@ func TestOccurrenceRSVPTransportAndWireReadyPushHTTP(t *testing.T) {
 		assertContains(t, last.Body, "COMMENT;X-OUTPOST-RSVP=1:Quiet re-decline")
 	})
 }
+
+
+func TestTwoPhaseDeclineRebaseAndKeepMineHTTP(t *testing.T) {
+	t.Parallel()
+
+	const (
+		apr12 = "2027-04-12T14:00:00Z"
+		apr19 = "2027-04-19T14:00:00Z"
+	)
+
+	t.Run("CalDAV primary occurrence cancelled remotely on 412 promotes surviving sibling with exact wire headers and payload", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+		f.provider.put("home", "primary-promote.ics", caldavRecurringReceivedInvite("primary-promote@other.test", "Primary Promote", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["Primary Promote"]
+		if series.ID == "" {
+			t.Fatal("Primary Promote not synced")
+		}
+
+		// Hold first PUT so we can co-queue quiet sibling Apr 19 first and then
+		// notifying primary Apr 12 second — ensuring dav_pushes.recurrence_id
+		// is apr12 (notify=true, comment="Primary 12 note") before the 412!
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unlock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unlock()
+		hooked := false
+		f.provider.onWrite(func(member, _ string) {
+			if member != "primary-promote.ics" || hooked {
+				return
+			}
+			hooked = true
+			close(started)
+			<-release
+		})
+
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr19,
+			"notify":        false,
+			"comment":       "Sibling 19 note",
+		}, http.StatusOK, "")
+		<-started
+
+		latest := f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        true,
+			"comment":       "Primary 12 note",
+		}, http.StatusOK, "")
+
+		var preNotify bool
+		var preRID, preComment string
+		if err := f.TI.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT notify, recurrence_id, comment FROM dav_pushes WHERE href LIKE '%/primary-promote.ics'`,
+		).Scan(&preNotify, &preRID, &preComment); err != nil {
+			t.Fatalf("query pre-rebase dav_pushes: %v", err)
+		}
+		if !preNotify || preRID != apr12 || preComment != "Primary 12 note" {
+			t.Fatalf("pre-rebase dav_pushes = notify:%v rid:%q comment:%q; want notify:true rid:%q comment:'Primary 12 note'",
+				preNotify, preRID, preComment, apr12)
+		}
+
+		// Organizer cancels primary Apr 12 (STATUS:CANCELLED) and renames series,
+		// causing 412 on the in-flight push whose primary RecurrenceID was Apr 12.
+		cancelledApr12 := "BEGIN:VEVENT\r\nUID:primary-promote@other.test\r\nRECURRENCE-ID:20270412T140000Z\r\nDTSTAMP:20260102T000000Z\r\nDTSTART:20270412T140000Z\r\nDTEND:20270412T143000Z\r\nSUMMARY:Primary Promote (Renamed)\r\nSTATUS:CANCELLED\r\nORGANIZER;CN=Boss:mailto:boss@other.test\r\nATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:alice@provider.test\r\nEND:VEVENT\r\n"
+		f.provider.put("home", "primary-promote.ics", caldavRecurringReceivedInvite("primary-promote@other.test", "Primary Promote (Renamed)", "20270405T140000Z", "20270405T143000Z", "ACCEPTED", cancelledApr12))
+
+		// Pause the rebased PUT so we can verify dav_pushes scalar promotion too.
+		rebasedStarted := make(chan struct{})
+		rebasedRelease := make(chan struct{})
+		var rebasedOnce sync.Once
+		unlockRebased := func() { rebasedOnce.Do(func() { close(rebasedRelease) }) }
+		defer unlockRebased()
+		sawCount := 0
+		f.provider.onWrite(func(member, _ string) {
+			if member != "primary-promote.ics" {
+				return
+			}
+			sawCount++
+			if sawCount == 1 {
+				// The paused 1st write finishes with 412 upon unlock(); the very
+				// first write reaching this new hook is the rebased retry PUT.
+				close(rebasedStarted)
+				<-rebasedRelease
+			}
+		})
+
+		unlock()
+		<-rebasedStarted
+
+		var rebasedNotify bool
+		var rebasedRID, rebasedComment, rebasedOccJSON string
+		if err := f.TI.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT notify, recurrence_id, comment, occurrence_rsvp_json FROM dav_pushes WHERE href LIKE '%/primary-promote.ics'`,
+		).Scan(&rebasedNotify, &rebasedRID, &rebasedComment, &rebasedOccJSON); err != nil {
+			t.Fatalf("query rebased dav_pushes: %v", err)
+		}
+		wantOccJSON := calendar.EncodeOccurrenceRSVP(map[string]calendar.OccurrenceRSVPIntent{
+			apr19: {Notify: false, Comment: "Sibling 19 note"},
+		})
+		if rebasedNotify || rebasedRID != apr19 || rebasedComment != "Sibling 19 note" || rebasedOccJSON != wantOccJSON {
+			t.Fatalf("promoted dav_pushes = notify:%v rid:%q comment:%q json:%s; want notify:false rid:%q comment:'Sibling 19 note' json:%s",
+				rebasedNotify, rebasedRID, rebasedComment, rebasedOccJSON, apr19, wantOccJSON)
+		}
+
+		unlockRebased()
+		f.awaitIdle(t)
+
+		writes := f.writesTo("primary-promote.ics")
+		last := writes[len(writes)-1]
+		if last.Method != http.MethodPut || last.Status != http.StatusNoContent {
+			t.Fatalf("final rebased PUT = %+v, want 204", last)
+		}
+		if last.ScheduleReply != "F" {
+			t.Fatalf("promoted quiet sibling PUT Schedule-Reply = %q, want \"F\"", last.ScheduleReply)
+		}
+		if strings.Contains(last.Body, "EXDATE") || strings.Contains(last.Body, "Primary 12 note") {
+			t.Fatalf("rebased PUT leaked EXDATE or cancelled primary comment:\n%s", last.Body)
+		}
+		assertContains(t, last.Body,
+			"SUMMARY:Primary Promote (Renamed)",
+			"RECURRENCE-ID:20270419T140000Z",
+			"COMMENT;X-OUTPOST-RSVP=1:Sibling 19 note",
+		)
+
+		t12, ok12 := findOccurrenceTrash(t, f.syncFixture, series.ID, apr12)
+		t19, ok19 := findOccurrenceTrash(t, f.syncFixture, series.ID, apr19)
+		if !ok12 || t12.CancelledAt == "" {
+			t.Fatalf("cancelled primary Apr 12 Trash should be marked cancelled: ok=%v item=%+v", ok12, t12)
+		}
+		if !ok19 || t19.CancelledAt != "" || t19.Summary != "Primary Promote (Renamed)" {
+			t.Fatalf("surviving sibling Apr 19 Trash = ok:%v item:%+v", ok19, t19)
+		}
+		if containsString(liveOccurrenceIDsForEvent(t, f.syncFixture, series.ID, "2027-04-01", "2027-05-10"), apr19) {
+			t.Fatal("surviving sibling Apr 19 resurrected live after 412 rebase")
+		}
+	})
+
+	t.Run("CalDAV multi-occurrence Keep mine preserves both occurrences metadata and wire comments without live resurrection", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+		f.provider.put("home", "km-multi-caldav.ics", caldavRecurringReceivedInvite("km-multi-caldav@other.test", "Multi KeepMine CalDAV", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["Multi KeepMine CalDAV"]
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unlock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unlock()
+		hooked := false
+		f.provider.onWrite(func(member, _ string) {
+			if member != "km-multi-caldav.ics" || hooked {
+				return
+			}
+			hooked = true
+			close(started)
+			<-release
+		})
+		f.provider.failNext("km-multi-caldav.ics", http.StatusServiceUnavailable)
+
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+			"comment":       "Quiet 12",
+		}, http.StatusOK, "")
+		<-started
+
+		latest := f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr19,
+			"notify":        true,
+			"comment":       "Loud 19",
+		}, http.StatusOK, "")
+
+		// Hard reject (403) so Sync Conflict captures both occurrences in occurrence_rsvp_json.
+		f.provider.failNext("km-multi-caldav.ics", http.StatusForbidden)
+		unlock()
+		f.awaitIdle(t)
+
+		conflicts := f.conflicts(t)
+		if len(conflicts) != 1 {
+			t.Fatalf("expected 1 conflict, got %+v", conflicts)
+		}
+		var conflictOccJSON string
+		if err := f.TI.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT occurrence_rsvp_json FROM sync_conflicts WHERE id = ?`, conflicts[0].ID,
+		).Scan(&conflictOccJSON); err != nil {
+			t.Fatalf("query sync_conflicts.occurrence_rsvp_json: %v", err)
+		}
+		wantConflictJSON := calendar.EncodeOccurrenceRSVP(map[string]calendar.OccurrenceRSVPIntent{
+			apr12: {Notify: false, Comment: "Quiet 12"},
+			apr19: {Notify: true, Comment: "Loud 19"},
+		})
+		if conflictOccJSON != wantConflictJSON {
+			t.Fatalf("sync_conflicts.occurrence_rsvp_json = %s, want %s", conflictOccJSON, wantConflictJSON)
+		}
+
+		// Resolve via Keep mine (/overwrite): both occurrences' comments survive and neither resurrects live.
+		f.change(t, http.MethodPost, syncConflictsPath+"/"+conflicts[0].ID+"/overwrite", conflicts[0].ETag, nil, http.StatusNoContent, "")
+		f.awaitIdle(t)
+
+		liveDates := liveOccurrenceIDsForEvent(t, f.syncFixture, series.ID, "2027-04-01", "2027-05-10")
+		if containsString(liveDates, apr12) || containsString(liveDates, apr19) {
+			t.Fatalf("Keep mine resurrected declined occurrences live: %v", liveDates)
+		}
+		writes := f.writesTo("km-multi-caldav.ics")
+		last := writes[len(writes)-1]
+		if last.Method != http.MethodPut || last.Status != http.StatusNoContent {
+			t.Fatalf("Keep mine PUT = %+v, want 204", last)
+		}
+		if last.ScheduleReply != "" {
+			t.Fatalf("Keep mine PUT Schedule-Reply = %q, want empty (Apr 19 notify=true)", last.ScheduleReply)
+		}
+		if strings.Contains(last.Body, "EXDATE") {
+			t.Fatalf("Keep mine PUT leaked EXDATE:\n%s", last.Body)
+		}
+		assertContains(t, last.Body,
+			"RECURRENCE-ID:20270412T140000Z",
+			"COMMENT;X-OUTPOST-RSVP=1:Quiet 12",
+			"RECURRENCE-ID:20270419T140000Z",
+			"COMMENT;X-OUTPOST-RSVP=1:Loud 19",
+		)
+	})
+
+	t.Run("Google multi-occurrence Keep mine preserves independent sendUpdates and comments", func(t *testing.T) {
+		t.Parallel()
+		f := newGoogleWriteFixture(t)
+		w := f.twoWay
+
+		f.google.put(googlePrimary, googleRecurringReceivedInvite("rec_km_multi", "Google Multi KeepMine", "2027-04-05T10:00:00-04:00", "accepted"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["Google Multi KeepMine"]
+		if series.ID == "" {
+			t.Fatal("Google Multi KeepMine not synced")
+		}
+
+		// Hold first push with 503 so both occurrence declines merge into one push,
+		// then reject with 403 to create a Sync Conflict carrying occurrence_rsvp_json.
+		arrived, release := f.google.holdEvents()
+		f.google.fail(googleFailure{status: http.StatusServiceUnavailable, reason: "backendError"})
+
+		w.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        true,
+			"comment":       "Google notify 12",
+		}, http.StatusOK, "")
+		<-arrived
+
+		latest := f.event(t, series.ID)
+		w.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr19,
+			"notify":        false,
+			"comment":       "Google silent 19",
+		}, http.StatusOK, "")
+
+		f.google.fail(googleFailure{status: http.StatusForbidden, reason: "forbiddenForNonOrganizer", message: "Rejected by provider."})
+		release()
+		w.awaitIdle(t)
+
+		conflicts := w.conflicts(t)
+		if len(conflicts) != 1 {
+			t.Fatalf("expected 1 Google conflict, got %+v", conflicts)
+		}
+
+		// Resolve via Keep mine (/overwrite): Google must receive independent PATCHes
+		// with sendUpdates=all for Apr 12 and sendUpdates=none for Apr 19.
+		w.change(t, http.MethodPost, syncConflictsPath+"/"+conflicts[0].ID+"/overwrite", conflicts[0].ETag, nil, http.StatusNoContent, "")
+		w.awaitIdle(t)
+
+		liveDates := liveOccurrenceIDsForEvent(t, f.syncFixture, series.ID, "2027-04-01", "2027-05-10")
+		if containsString(liveDates, apr12) || containsString(liveDates, apr19) {
+			t.Fatalf("Google Keep mine resurrected declined occurrences live: %v", liveDates)
+		}
+		apr12Writes := googleWritesTo(f.google, googleEventPath(googlePrimary, "rec_km_multi_20270412T140000Z"))
+		apr19Writes := googleWritesTo(f.google, googleEventPath(googlePrimary, "rec_km_multi_20270419T140000Z"))
+		if len(apr12Writes) == 0 || len(apr19Writes) == 0 {
+			t.Fatalf("expected Google PATCHes for both Apr 12 (%d) and Apr 19 (%d)", len(apr12Writes), len(apr19Writes))
+		}
+		last12 := apr12Writes[len(apr12Writes)-1]
+		last19 := apr19Writes[len(apr19Writes)-1]
+		assertGoogleWriteSendUpdates(t, last12, http.MethodPatch, last12.IfMatch, "all", []string{"attendees"}, []string{"start", "end"})
+		assertGoogleWriteSendUpdates(t, last19, http.MethodPatch, last19.IfMatch, "none", []string{"attendees"}, []string{"start", "end"})
+		if me12 := googleAttendee(f.google.get(googlePrimary, "rec_km_multi_20270412T140000Z"), googlePrimary); me12 == nil || me12["responseStatus"] != "declined" || me12["comment"] != "Google notify 12" {
+			t.Fatalf("Google Apr 12 attendee = %+v", me12)
+		}
+		if me19 := googleAttendee(f.google.get(googlePrimary, "rec_km_multi_20270419T140000Z"), googlePrimary); me19 == nil || me19["responseStatus"] != "declined" || me19["comment"] != "Google silent 19" {
+			t.Fatalf("Google Apr 19 attendee = %+v", me19)
+		}
+	})
+
+	t.Run("Keep as copy strips COMMENT;X-OUTPOST-RSVP=1 and legacy X-OUTPOST-RSVP-NOTIFY while preserving organizer COMMENT", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+		inviteWithOrgComment := strings.Replace(
+			caldavReceivedInvite("keep-copy-clean@other.test", "Keep Copy Clean", "20270607", "NEEDS-ACTION"),
+			"END:VEVENT",
+			"COMMENT:Organizer agenda note\r\nEND:VEVENT",
+			1,
+		)
+		f.provider.put("home", "keep-copy-clean.ics", inviteWithOrgComment)
+		f.syncNow(t, "succeeded")
+		evt := subscriptionEvents(t, f.syncFixture)["Keep Copy Clean"]
+
+		// Reject decline with comment so sync_conflicts.local_ical carries
+		// COMMENT;X-OUTPOST-RSVP=1:.
+		f.provider.failNext("keep-copy-clean.ics", http.StatusForbidden)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+evt.ID+"/response", evt.ETag, map[string]any{
+			"status":  "declined",
+			"notify":  false,
+			"comment": "Private RSVP note",
+		}, http.StatusOK, "")
+		f.awaitIdle(t)
+
+		conflicts := f.conflicts(t)
+		if len(conflicts) != 1 {
+			t.Fatalf("expected 1 conflict, got %+v", conflicts)
+		}
+		// Also inject a legacy X-OUTPOST-RSVP-NOTIFY line into local_ical to
+		// verify Keep as copy strips both wire-only RSVP properties.
+		var rawLocal string
+		if err := f.TI.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT local_ical FROM sync_conflicts WHERE id = ?`, conflicts[0].ID,
+		).Scan(&rawLocal); err != nil {
+			t.Fatalf("read sync_conflicts.local_ical: %v", err)
+		}
+		assertContains(t, rawLocal, "COMMENT;X-OUTPOST-RSVP=1:Private RSVP note")
+		legacyLocal := strings.Replace(rawLocal, "END:VEVENT", "X-OUTPOST-RSVP-NOTIFY:0\r\nEND:VEVENT", 1)
+		if _, err := f.TI.DB.Writer().ExecContext(t.Context(),
+			`UPDATE sync_conflicts SET local_ical = ? WHERE id = ?`, legacyLocal, conflicts[0].ID,
+		); err != nil {
+			t.Fatalf("inject legacy notify prop: %v", err)
+		}
+
+		// Resolve conflict via "Keep as copy" (/duplicate) into a local Calendar.
+		localCal := createCalendarHTTP(t, f.syncFixture)
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodPost,
+			syncConflictsPath+"/"+conflicts[0].ID+"/duplicate",
+			map[string]string{"target_id": localCal.ID}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+		apiclient.AssertStatus(t, resp, body, http.StatusCreated, "")
+		copied := apiclient.Decode[httpapi.CalendarEventDocument](t, body)
+		if copied.ID == "" {
+			t.Fatalf("expected created copy event, got %+v", copied)
+		}
+		if strings.Contains(copied.ICalendar, "COMMENT;X-OUTPOST-RSVP=1:") || strings.Contains(copied.ICalendar, "X-OUTPOST-RSVP-NOTIFY") {
+			t.Fatalf("Keep as copy API response leaked wire-only RSVP lines:\n%s", copied.ICalendar)
+		}
+		assertContains(t, copied.ICalendar, "COMMENT:Organizer agenda note")
+
+		var copiedICal string
+		if err := f.TI.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT ical FROM calendar_events WHERE id = ?`, copied.ID,
+		).Scan(&copiedICal); err != nil {
+			t.Fatalf("query copied event ical: %v", err)
+		}
+		if strings.Contains(copiedICal, "COMMENT;X-OUTPOST-RSVP=1:") || strings.Contains(copiedICal, "X-OUTPOST-RSVP-NOTIFY") {
+			t.Fatalf("Keep as copy leaked wire-only RSVP lines into copied local event:\n%s", copiedICal)
+		}
+		assertContains(t, copiedICal, "COMMENT:Organizer agenda note")
+	})
+}

@@ -751,25 +751,10 @@ func (s *Service) DisconnectSyncedCalendarTx(
 	return s.RecordChangeTx(ctx, q, workspaceID, "calendar", calendarID, "", "", wsync.OpDelete)
 }
 
-// UpdateTrashedDeclineTx updates a declined Calendar Trash row payload and
-// records a calendar_trash upsert change. Transitional exported helper for
-// syncconn 412 decline rebase / Sync Conflict Keep mine until #1605.
-func (s *Service) UpdateTrashedDeclineTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, trashID string, payload Payload, cancelledAt string) error {
-	return s.updateTrashedDeclineTx(ctx, q, workspaceID, trashID, payload, cancelledAt)
-}
-
-// MarkTrashedDeclinedOccurrencesCancelledTx marks every active partial Trash
-// row for (workspaceID, calendarID, uid) cancelled and records calendar_trash
-// upsert changes. Transitional exported helper for syncconn until #1605.
-func (s *Service) MarkTrashedDeclinedOccurrencesCancelledTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, uid string) error {
-	return s.markTrashedDeclinedOccurrencesCancelledTx(ctx, q, workspaceID, calendarID, uid)
-}
-
-// HideDeclinedOccurrencesOnLocalPayloadTx applies local hide EXDATEs to a
+// hideDeclinedOccurrencesOnLocalPayloadTx applies local hide EXDATEs to a
 // local live series payload for every active trashed or suppressed declined
-// occurrence without mutating Trash or suppression rows. Transitional exported
-// helper for syncconn Keep mine until #1605.
-func (s *Service) HideDeclinedOccurrencesOnLocalPayloadTx(
+// occurrence without mutating Trash or suppression rows.
+func (s *Service) hideDeclinedOccurrencesOnLocalPayloadTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	workspaceID, calendarID string,
