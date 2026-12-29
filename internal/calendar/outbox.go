@@ -46,14 +46,14 @@ func isSyncedCalendarTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, ca
 // RECURRENCE-ID override retained in Calendar Trash (including >30-day
 // unpurged rows) or post-purge suppression.
 func recomposeSyncedEventICalTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID, uid, rawICal string) (string, error) {
-	overrides, err := LoadHiddenDeclinedOccurrenceOverridesTx(ctx, q, workspaceID, calendarID, uid)
+	overrides, err := loadHiddenDeclinedOccurrenceOverridesTx(ctx, q, workspaceID, calendarID, uid)
 	if err != nil {
 		return "", err
 	}
 	if len(overrides) == 0 {
 		return rawICal, nil
 	}
-	return RecomposeDeclinedOccurrences(ctx, rawICal, overrides)
+	return recomposeDeclinedOccurrences(ctx, rawICal, overrides)
 }
 
 // syncedEventSyncStateTx returns the queued/failed provider sync state for an
@@ -95,7 +95,7 @@ func pendingDeclineOccurrenceRSVP(pending *PendingEventDecline, accountAddress s
 	if rid := NormalizeRecurrenceID(pending.RecurrenceID); rid != "" {
 		comment := strings.TrimSpace(pending.Comment)
 		if comment == "" && pending.Ical != "" {
-			comment = RSVPCommentForOccurrence(pending.Ical, rid)
+			comment = rsvpCommentForOccurrence(pending.Ical, rid)
 		}
 		out[rid] = OccurrenceRSVPIntent{
 			Notify:  pending.Notify,
@@ -103,13 +103,13 @@ func pendingDeclineOccurrenceRSVP(pending *PendingEventDecline, accountAddress s
 		}
 	}
 	if accountAddress != "" && pending.Ical != "" {
-		for _, rid := range DeclinedOverrideRecurrenceIDs(pending.Ical, accountAddress) {
+		for _, rid := range declinedOverrideRecurrenceIDs(pending.Ical, accountAddress) {
 			if _, seen := out[rid]; seen {
 				continue
 			}
 			out[rid] = OccurrenceRSVPIntent{
 				Notify:  pending.Notify,
-				Comment: RSVPCommentForOccurrence(pending.Ical, rid),
+				Comment: rsvpCommentForOccurrence(pending.Ical, rid),
 			}
 		}
 	}
@@ -164,13 +164,13 @@ func (s *Service) queueEventPutTx(ctx context.Context, q *sqlcgen.Queries, event
 		return err
 	}
 	if state.PendingDecline != nil {
-		accountAddress, err := AccountAddressTx(ctx, q, event.WorkspaceID, event.CalendarID)
+		accountAddress, err := accountAddressTx(ctx, q, event.WorkspaceID, event.CalendarID)
 		if err != nil {
 			return err
 		}
 		stillDeclined := map[string]bool{}
 		if accountAddress != "" {
-			for _, rid := range DeclinedOverrideRecurrenceIDs(pushICal, accountAddress) {
+			for _, rid := range declinedOverrideRecurrenceIDs(pushICal, accountAddress) {
 				stillDeclined[rid] = true
 			}
 		}
@@ -197,7 +197,7 @@ func (s *Service) queueEventPutTx(ctx context.Context, q *sqlcgen.Queries, event
 				if occ.Notify {
 					anyNotify = true
 				}
-				pushICal = WithCommentForOccurrence(pushICal, rid, occ.Comment)
+				pushICal = withCommentForOccurrence(pushICal, rid, occ.Comment)
 			}
 			primaryRID := ordered[0]
 			intent.Ical = pushICal
@@ -248,7 +248,7 @@ func (s *Service) queueEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, e
 	if err != nil {
 		return err
 	}
-	pushICal = WithCommentForOccurrence(pushICal, rid, trimmedComment)
+	pushICal = withCommentForOccurrence(pushICal, rid, trimmedComment)
 	notify := opts.Notify
 	var occRSVP map[string]OccurrenceRSVPIntent
 	if opts.ToTrash && rid != "" {
@@ -260,13 +260,13 @@ func (s *Service) queueEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, e
 			return err
 		}
 		if state.PendingDecline != nil {
-			accountAddress, err := AccountAddressTx(ctx, q, event.WorkspaceID, event.CalendarID)
+			accountAddress, err := accountAddressTx(ctx, q, event.WorkspaceID, event.CalendarID)
 			if err != nil {
 				return err
 			}
 			stillDeclined := map[string]bool{}
 			if accountAddress != "" {
-				for _, declinedRID := range DeclinedOverrideRecurrenceIDs(pushICal, accountAddress) {
+				for _, declinedRID := range declinedOverrideRecurrenceIDs(pushICal, accountAddress) {
 					stillDeclined[declinedRID] = true
 				}
 			}
@@ -283,7 +283,7 @@ func (s *Service) queueEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, e
 				if prevIntent.Notify {
 					notify = true
 				}
-				pushICal = WithCommentForOccurrence(pushICal, prevRID, prevIntent.Comment)
+				pushICal = withCommentForOccurrence(pushICal, prevRID, prevIntent.Comment)
 			}
 		}
 	}
@@ -303,7 +303,7 @@ func (s *Service) queueEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, ev
 	}
 	var address string
 	if synced {
-		address, err = AccountAddressTx(ctx, q, event.WorkspaceID, event.CalendarID)
+		address, err = accountAddressTx(ctx, q, event.WorkspaceID, event.CalendarID)
 		if err != nil {
 			return err
 		}
@@ -313,7 +313,7 @@ func (s *Service) queueEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, ev
 
 func (s *Service) queueEventDeleteWithAddressTx(ctx context.Context, q *sqlcgen.Queries, event sqlcgen.CalendarEvent, address string) error {
 	notify := true
-	if address != "" && IsSyncedReceivedInvitation(event.Ical, address) {
+	if address != "" && isSyncedReceivedInvitation(event.Ical, address) {
 		notify = false
 	}
 	return s.outbox.QueueEventPushTx(ctx, q, EventPushIntent{

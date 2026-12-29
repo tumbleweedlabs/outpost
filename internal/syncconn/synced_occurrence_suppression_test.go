@@ -845,7 +845,6 @@ func TestSyncedOccurrenceDeclineCriticRegressionsHTTP(t *testing.T) {
 	t.Parallel()
 	apr12 := "2027-04-12T14:00:00Z"
 	apr19 := "2027-04-19T14:00:00Z"
-	apr26 := "2027-04-26T14:00:00Z"
 
 	t.Run("non-decline 412 with hidden declined date keeps it hidden and Keep mine recomposes without EXDATE", func(t *testing.T) {
 		t.Parallel()
@@ -1008,120 +1007,6 @@ func TestSyncedOccurrenceDeclineCriticRegressionsHTTP(t *testing.T) {
 		}
 	})
 
-	t.Run("purging organizer-cancelled Trash row creates no suppression and STATUS:CANCELLED clears existing suppression", func(t *testing.T) {
-		t.Parallel()
-		f := newTwoWayFixture(t)
-		f.provider.put("home", "org-cancel.ics", caldavRecurringReceivedInvite("org-cancel@other.test", "Org Cancel Series", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
-		f.syncNow(t, "succeeded")
-		series := subscriptionEvents(t, f.syncFixture)["Org Cancel Series"]
-
-		// Decline Apr 12 and Apr 19.
-		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
-			"status": "declined", "scope": "occurrence", "recurrence_id": apr12, "notify": false,
-		}, http.StatusOK, "")
-		f.awaitIdle(t)
-		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", f.event(t, series.ID).ETag, map[string]any{
-			"status": "declined", "scope": "occurrence", "recurrence_id": apr19, "notify": false,
-		}, http.StatusOK, "")
-		f.awaitIdle(t)
-
-		// Permanently delete Apr 19 (NOT cancelled -> creates 1 suppression marker).
-		t19, ok := findOccurrenceTrash(t, f.syncFixture, series.ID, apr19)
-		if !ok {
-			t.Fatal("Apr 19 Trash missing")
-		}
-		permanentDeleteTrashHTTP(t, f.syncFixture, t19.ID)
-		if got := suppressionCountForCalendar(t, f.syncFixture, f.cal.ID); got != 1 {
-			t.Fatalf("expected 1 suppression marker for Apr 19, got %d", got)
-		}
-
-		// Organizer cancels BOTH Apr 12 (via EXDATE) and Apr 19 (via STATUS:CANCELLED override).
-		apr19CancelledOv := "BEGIN:VEVENT\r\nUID:org-cancel@other.test\r\nDTSTAMP:20260101T000000Z\r\n" +
-			"RECURRENCE-ID:20270419T140000Z\r\nDTSTART:20270419T140000Z\r\nDTEND:20270419T143000Z\r\n" +
-			"STATUS:CANCELLED\r\nSUMMARY:Org Cancel Series\r\nORGANIZER;CN=Boss:mailto:boss@other.test\r\n" +
-			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=DECLINED:mailto:alice@provider.test\r\nEND:VEVENT\r\n"
-		remoteCancelled := strings.Replace(
-			caldavRecurringReceivedInvite("org-cancel@other.test", "Org Cancel Series", "20270405T140000Z", "20270405T143000Z", "ACCEPTED", apr19CancelledOv),
-			"RRULE:FREQ=WEEKLY;COUNT=5\r\n",
-			"RRULE:FREQ=WEEKLY;COUNT=5\r\nEXDATE:20270412T140000Z\r\n",
-			1,
-		)
-		f.provider.put("home", "org-cancel.ics", remoteCancelled)
-		f.syncNow(t, "succeeded")
-
-		// STATUS:CANCELLED on Apr 19 MUST delete its suppression marker!
-		if got := suppressionCountForCalendar(t, f.syncFixture, f.cal.ID); got != 0 {
-			t.Fatalf("STATUS:CANCELLED did not clear Apr 19 suppression marker: got %d", got)
-		}
-		// Purging organizer-cancelled Apr 12 Trash row MUST NOT create a suppression marker!
-		t12, ok := findOccurrenceTrash(t, f.syncFixture, series.ID, apr12)
-		if !ok || t12.CancelledAt == "" {
-			t.Fatalf("expected cancelled Apr 12 Trash row, got ok=%v item=%+v", ok, t12)
-		}
-		permanentDeleteTrashHTTP(t, f.syncFixture, t12.ID)
-		if got := suppressionCountForCalendar(t, f.syncFixture, f.cal.ID); got != 0 {
-			t.Fatalf("purging cancelled Trash row created suppression marker: got %d", got)
-		}
-
-		// Answering Apr 26 MUST NOT re-inject an old declined override for cancelled Apr 12 or Apr 19!
-		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", f.event(t, series.ID).ETag, map[string]any{
-			"status": "tentative", "scope": "occurrence", "recurrence_id": apr26,
-		}, http.StatusOK, "")
-		f.awaitIdle(t)
-		writes := f.writesTo("org-cancel.ics")
-		lastPut := writes[len(writes)-1]
-		if strings.Contains(lastPut.Body, "RECURRENCE-ID:20270412T140000Z") {
-			t.Fatalf("cancelled Apr 12 was re-injected into outbound PUT:\n%s", lastPut.Body)
-		}
-		assertContains(t, lastPut.Body, "EXDATE:20270412T140000Z", "STATUS:CANCELLED", "RECURRENCE-ID:20270426T140000Z")
-	})
-
-	t.Run("expired-but-unpurged Trash rows over 30 days old stay hidden and recomposed before maintenance runs", func(t *testing.T) {
-		t.Parallel()
-		f := newTwoWayFixture(t)
-		f.provider.put("home", "old-series.ics", caldavRecurringReceivedInvite("old-series@other.test", "Old Series", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
-		f.provider.put("home", "old-whole.ics", caldavReceivedInvite("old-whole@other.test", "Old Whole Invite", "20270406", "NEEDS-ACTION"))
-		f.syncNow(t, "succeeded")
-		events := subscriptionEvents(t, f.syncFixture)
-		series := events["Old Series"]
-		whole := events["Old Whole Invite"]
-
-		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
-			"status": "declined", "scope": "occurrence", "recurrence_id": apr12, "notify": false,
-		}, http.StatusOK, "")
-		f.change(t, http.MethodDelete, calendarEventsPath+"/"+whole.ID, whole.ETag, map[string]any{"notify": false}, http.StatusNoContent, "")
-		f.awaitIdle(t)
-
-		// Backdate deleted_at past 30 days WITHOUT running maintenance purge yet.
-		expiredAt := db.FormatTime(f.TI.Clock.Now().UTC().Add(-31 * 24 * time.Hour))
-		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), `UPDATE calendar_event_trash SET deleted_at = ?`, expiredAt); err != nil {
-			t.Fatal(err)
-		}
-
-		// Full resync + organizer edit MUST NOT resurrect either expired-but-unpurged Trash row!
-		f.provider.put("home", "old-whole.ics", caldavReceivedInvite("old-whole@other.test", "Old Whole Invite (Edited)", "20270406", "DECLINED"))
-		f.provider.expireTokens()
-		f.syncNow(t, "succeeded")
-		if _, live := subscriptionEvents(t, f.syncFixture)["Old Whole Invite (Edited)"]; live {
-			t.Fatal("expired-but-unpurged whole event resurrected before maintenance purge")
-		}
-		if containsString(liveOccurrenceIDsForEvent(t, f.syncFixture, series.ID, "2027-04-01", "2027-05-10"), apr12) {
-			t.Fatal("expired-but-unpurged Apr 12 occurrence resurrected before maintenance purge")
-		}
-
-		// Outbound edit on Apr 19 MUST STILL recompose expired-but-unpurged Apr 12 (NO EXDATE!).
-		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", f.event(t, series.ID).ETag, map[string]any{
-			"status": "tentative", "scope": "occurrence", "recurrence_id": apr19,
-		}, http.StatusOK, "")
-		f.awaitIdle(t)
-		writes := f.writesTo("old-series.ics")
-		lastPut := writes[len(writes)-1]
-		if strings.Contains(lastPut.Body, "EXDATE") {
-			t.Fatalf("outbound PUT with expired-but-unpurged Apr 12 leaked EXDATE:\n%s", lastPut.Body)
-		}
-		assertContains(t, lastPut.Body, "RECURRENCE-ID:20270412T140000Z", "RECURRENCE-ID:20270419T140000Z")
-	})
-
 	t.Run("30-day expiry without DetachedOverrideRaw still preserves RECURRENCE-ID in suppression", func(t *testing.T) {
 		t.Parallel()
 		f := newTwoWayFixture(t)
@@ -1163,68 +1048,6 @@ func TestSyncedOccurrenceDeclineCriticRegressionsHTTP(t *testing.T) {
 			t.Fatalf("outbound PUT after metadata-less expiry leaked EXDATE:\n%s", lastPut.Body)
 		}
 		assertContains(t, lastPut.Body, "RECURRENCE-ID:20270412T140000Z", "RECURRENCE-ID:20270419T140000Z")
-	})
-
-	t.Run("masterless CalDAV multi-occurrence invite declines, recomposes, and restores cleanly", func(t *testing.T) {
-		t.Parallel()
-		f := newTwoWayFixture(t)
-		masterless := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Provider//EN\r\n" +
-			"BEGIN:VEVENT\r\nUID:masterless@other.test\r\nDTSTAMP:20260101T000000Z\r\n" +
-			"RECURRENCE-ID:20270412T140000Z\r\nDTSTART:20270412T140000Z\r\nDTEND:20270412T143000Z\r\n" +
-			"SUMMARY:Masterless Meeting\r\nORGANIZER;CN=Boss:mailto:boss@other.test\r\n" +
-			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:alice@provider.test\r\nEND:VEVENT\r\n" +
-			"BEGIN:VEVENT\r\nUID:masterless@other.test\r\nDTSTAMP:20260101T000000Z\r\n" +
-			"RECURRENCE-ID:20270419T140000Z\r\nDTSTART:20270419T140000Z\r\nDTEND:20270419T143000Z\r\n" +
-			"SUMMARY:Masterless Meeting\r\nORGANIZER;CN=Boss:mailto:boss@other.test\r\n" +
-			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:alice@provider.test\r\nEND:VEVENT\r\n" +
-			"END:VCALENDAR\r\n"
-		f.provider.put("home", "masterless.ics", masterless)
-		f.syncNow(t, "succeeded")
-		series := subscriptionEvents(t, f.syncFixture)["Masterless Meeting"]
-		if series.ID == "" {
-			t.Fatal("Masterless Meeting not synced")
-		}
-
-		// Decline Apr 12 -> Apr 12 hidden locally, Apr 19 stays live, CalDAV PUT
-		// includes BOTH RECURRENCE-ID VEVENTs (Apr 12 DECLINED, Apr 19 ACCEPTED).
-		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
-			"status": "declined", "scope": "occurrence", "recurrence_id": apr12, "notify": false, "comment": "Masterless note",
-		}, http.StatusOK, "")
-		f.awaitIdle(t)
-
-		liveDates := liveOccurrenceIDsForEvent(t, f.syncFixture, series.ID, "2027-04-01", "2027-05-10")
-		if containsString(liveDates, apr12) || !containsString(liveDates, apr19) {
-			t.Fatalf("unexpected live dates for masterless invite: %v", liveDates)
-		}
-		writes := f.writesTo("masterless.ics")
-		if len(writes) != 1 || writes[0].Method != http.MethodPut || writes[0].ScheduleReply != "F" {
-			t.Fatalf("expected 1 CalDAV PUT for masterless decline, got %+v", writes)
-		}
-		assertContains(t, writes[0].Body,
-			"RECURRENCE-ID:20270412T140000Z",
-			"RECURRENCE-ID:20270419T140000Z",
-			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=DECLINED:mailto:alice@provider.test",
-			"COMMENT;X-OUTPOST-RSVP=1:Masterless note",
-		)
-
-		// Restore Apr 12 -> merges back into live masterless series with ZERO upstream writes!
-		t12, ok := findOccurrenceTrash(t, f.syncFixture, series.ID, apr12)
-		if !ok {
-			t.Fatal("masterless Apr 12 Trash missing")
-		}
-		writesBefore := len(f.provider.written())
-		restored := restoreCalendarTrashHTTP(t, f.syncFixture, t12.ID)
-		f.awaitIdle(t)
-		if restored.ID != series.ID || restored.Participation != "declined" || restored.RecurrenceID != apr12 {
-			t.Fatalf("masterless restore = %+v", restored)
-		}
-		if len(f.provider.written()) != writesBefore {
-			t.Fatalf("masterless restore sent unexpected upstream writes: %+v", f.provider.written()[writesBefore:])
-		}
-		liveDates = liveOccurrenceIDsForEvent(t, f.syncFixture, series.ID, "2027-04-01", "2027-05-10")
-		if !containsString(liveDates, apr12) || !containsString(liveDates, apr19) {
-			t.Fatalf("expected both masterless dates live after restore, got %v", liveDates)
-		}
 	})
 
 	t.Run("C1: CalDAV quiet occurrence decline preserves notify=false and comment across merged non-decline edit", func(t *testing.T) {

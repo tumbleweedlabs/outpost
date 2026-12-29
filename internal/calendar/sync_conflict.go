@@ -136,7 +136,7 @@ func queuedDeclineOccurrenceRSVP(
 	if occRID != "" {
 		c := strings.TrimSpace(comment)
 		if c == "" && sentICal != "" {
-			c = RSVPCommentForOccurrence(sentICal, occRID)
+			c = rsvpCommentForOccurrence(sentICal, occRID)
 		}
 		out[occRID] = OccurrenceRSVPIntent{
 			Notify:  notify,
@@ -144,13 +144,13 @@ func queuedDeclineOccurrenceRSVP(
 		}
 	}
 	if accountAddress != "" && sentICal != "" {
-		for _, rid := range DeclinedOverrideRecurrenceIDs(sentICal, accountAddress) {
+		for _, rid := range declinedOverrideRecurrenceIDs(sentICal, accountAddress) {
 			if _, seen := out[rid]; seen {
 				continue
 			}
 			out[rid] = OccurrenceRSVPIntent{
 				Notify:  notify,
-				Comment: RSVPCommentForOccurrence(sentICal, rid),
+				Comment: rsvpCommentForOccurrence(sentICal, rid),
 			}
 		}
 	}
@@ -233,13 +233,13 @@ func (s *Service) PrepareDeclineRebaseTx(
 		plan.ConflictSummary = payload.Summary
 	}
 
-	if IsEventCancelled(payload.Raw) {
+	if isEventCancelled(payload.Raw) {
 		plan.Decision = DeclineRebaseDropPush
 		plan.remoteCancelled = true
 		return plan, nil
 	}
 
-	accountAddress, err := AccountAddressTx(ctx, q, in.WorkspaceID, in.CalendarID)
+	accountAddress, err := accountAddressTx(ctx, q, in.WorkspaceID, in.CalendarID)
 	if err != nil {
 		return DeclineRebasePlan{}, err
 	}
@@ -259,7 +259,7 @@ func (s *Service) PrepareDeclineRebaseTx(
 			}
 		}
 		if accountAddress != "" {
-			for _, rid := range DeclinedOverrideRecurrenceIDs(in.SentICal, accountAddress) {
+			for _, rid := range declinedOverrideRecurrenceIDs(in.SentICal, accountAddress) {
 				if !pendingSet[rid] {
 					pendingSet[rid] = true
 					pendingList = append(pendingList, rid)
@@ -270,7 +270,7 @@ func (s *Service) PrepareDeclineRebaseTx(
 
 		existingPending := make([]string, 0, len(pendingList))
 		for _, rid := range pendingList {
-			occ, oerr := InspectRemoteOccurrence(ctx, payload.Raw, rid, accountAddress)
+			occ, oerr := inspectRemoteOccurrence(ctx, payload.Raw, rid, accountAddress)
 			if oerr != nil {
 				return DeclineRebasePlan{}, oerr
 			}
@@ -296,7 +296,7 @@ func (s *Service) PrepareDeclineRebaseTx(
 				if hasStructuredOcc {
 					continue
 				}
-				c := RSVPCommentForOccurrence(in.SentICal, rid)
+				c := rsvpCommentForOccurrence(in.SentICal, rid)
 				if rid == plan.occRID && strings.TrimSpace(in.Comment) != "" {
 					c = strings.TrimSpace(in.Comment)
 				}
@@ -316,7 +316,7 @@ func (s *Service) PrepareDeclineRebaseTx(
 			rebasedRID = existingPending[0]
 			survivingOcc[rebasedRID] = OccurrenceRSVPIntent{
 				Notify:  false,
-				Comment: RSVPCommentForOccurrence(in.SentICal, rebasedRID),
+				Comment: rsvpCommentForOccurrence(in.SentICal, rebasedRID),
 			}
 		}
 		plan.Notify = rebasedNotify
@@ -345,7 +345,7 @@ func (s *Service) PrepareDeclineRebaseTx(
 				pushICal := rebasedSeries.Raw
 				if plan.hasLive {
 					if len(overrides) > 0 {
-						recomposed, cerr := RecomposeDeclinedOccurrences(ctx, livePayload.Raw, overrides)
+						recomposed, cerr := recomposeDeclinedOccurrences(ctx, livePayload.Raw, overrides)
 						if cerr != nil {
 							return DeclineRebasePlan{}, cerr
 						}
@@ -356,9 +356,9 @@ func (s *Service) PrepareDeclineRebaseTx(
 				}
 				for _, rid := range existingPending {
 					if intent, ok := survivingOcc[rid]; ok {
-						pushICal = WithCommentForOccurrence(pushICal, rid, intent.Comment)
-					} else if prevComment := RSVPCommentForOccurrence(in.SentICal, rid); prevComment != "" {
-						pushICal = WithCommentForOccurrence(pushICal, rid, prevComment)
+						pushICal = withCommentForOccurrence(pushICal, rid, intent.Comment)
+					} else if prevComment := rsvpCommentForOccurrence(in.SentICal, rid); prevComment != "" {
+						pushICal = withCommentForOccurrence(pushICal, rid, prevComment)
 					}
 				}
 				plan.Decision = DeclineRebaseRebasePush
@@ -380,7 +380,7 @@ func (s *Service) PrepareDeclineRebaseTx(
 	if in.CanRebase && accountAddress != "" {
 		if rebased, rerr := Respond(payload.Raw, accountAddress, ParticipationDeclined); rerr == nil {
 			plan.Decision = DeclineRebaseRebasePush
-			plan.RebasedICal = WithCommentForOccurrence(rebased.Raw, "", strings.TrimSpace(in.Comment))
+			plan.RebasedICal = withCommentForOccurrence(rebased.Raw, "", strings.TrimSpace(in.Comment))
 			plan.RebasedSummary = rebased.Summary
 			plan.rebasedWhole = rebased
 			return plan, nil
@@ -524,7 +524,7 @@ func (s *Service) ApplyDeclineRebaseTx(
 }
 
 // planReconciledDeclinedOccurrencesTx performs a strictly read-only simulation
-// of ReconcileRemoteDeclinedOccurrencesTx + LoadHiddenDeclinedOccurrenceOverridesTx
+// of ReconcileRemoteDeclinedOccurrencesTx + loadHiddenDeclinedOccurrenceOverridesTx
 // so Phase 1 can compute the exact rebased wire-ready iCalendar payload and
 // live summary without mutating any table before syncconn's CAS succeeds.
 func (s *Service) planReconciledDeclinedOccurrencesTx(
@@ -533,7 +533,7 @@ func (s *Service) planReconciledDeclinedOccurrencesTx(
 	workspaceID, calendarID, accountAddress string,
 	payload Payload,
 	pendingDeclineRIDs map[string]bool,
-) (Payload, []DeclinedOccurrenceOverride, error) {
+) (Payload, []declinedOccurrenceOverride, error) {
 	if calendarID == "" || payload.UID == "" {
 		return payload, nil, nil
 	}
@@ -578,7 +578,7 @@ func (s *Service) planReconciledDeclinedOccurrencesTx(
 			hideRIDs = append(hideRIDs, rid)
 		}
 	}
-	overrides := make([]DeclinedOccurrenceOverride, 0, len(trashedRows)+len(supRows))
+	overrides := make([]declinedOccurrenceOverride, 0, len(trashedRows)+len(supRows))
 	overrideSeen := make(map[string]bool, len(trashedRows)+len(supRows))
 
 	for _, t := range trashedRows {
@@ -586,7 +586,7 @@ func (s *Service) planReconciledDeclinedOccurrencesTx(
 		if rid == "" {
 			continue
 		}
-		occ, oerr := InspectRemoteOccurrence(ctx, payload.Raw, rid, accountAddress)
+		occ, oerr := inspectRemoteOccurrence(ctx, payload.Raw, rid, accountAddress)
 		if oerr != nil {
 			return payload, nil, oerr
 		}
@@ -598,13 +598,13 @@ func (s *Service) planReconciledDeclinedOccurrencesTx(
 			continue
 		}
 		addHide(rid)
-		snap, serr := PrepareDeclinedOccurrenceSnapshot(ctx, payload.Raw, rid, accountAddress)
+		snap, serr := prepareDeclinedOccurrenceSnapshot(ctx, payload.Raw, rid, accountAddress)
 		if serr != nil {
 			return payload, nil, serr
 		}
 		if !overrideSeen[rid] && strings.TrimSpace(snap.OverrideICal) != "" {
 			overrideSeen[rid] = true
-			overrides = append(overrides, DeclinedOccurrenceOverride{
+			overrides = append(overrides, declinedOccurrenceOverride{
 				RecurrenceID: rid,
 				OverrideICal: snap.OverrideICal,
 			})
@@ -616,7 +616,7 @@ func (s *Service) planReconciledDeclinedOccurrencesTx(
 		if rid == "" {
 			continue
 		}
-		occ, oerr := InspectRemoteOccurrence(ctx, payload.Raw, rid, accountAddress)
+		occ, oerr := inspectRemoteOccurrence(ctx, payload.Raw, rid, accountAddress)
 		if oerr != nil {
 			return payload, nil, oerr
 		}
@@ -628,7 +628,7 @@ func (s *Service) planReconciledDeclinedOccurrencesTx(
 			continue
 		}
 		addHide(rid)
-		snap, serr := PrepareDeclinedOccurrenceSnapshot(ctx, payload.Raw, rid, accountAddress)
+		snap, serr := prepareDeclinedOccurrenceSnapshot(ctx, payload.Raw, rid, accountAddress)
 		if serr != nil {
 			return payload, nil, serr
 		}
@@ -638,7 +638,7 @@ func (s *Service) planReconciledDeclinedOccurrencesTx(
 		}
 		if !overrideSeen[rid] && strings.TrimSpace(overrideICal) != "" {
 			overrideSeen[rid] = true
-			overrides = append(overrides, DeclinedOccurrenceOverride{
+			overrides = append(overrides, declinedOccurrenceOverride{
 				RecurrenceID: rid,
 				OverrideICal: overrideICal,
 			})
@@ -647,7 +647,7 @@ func (s *Service) planReconciledDeclinedOccurrencesTx(
 
 	livePayload := payload
 	for _, rid := range hideRIDs {
-		hidden, herr := ChangeOccurrence(ctx, livePayload.Raw, rid, nil)
+		hidden, herr := changeOccurrence(ctx, livePayload.Raw, rid, nil)
 		if errors.Is(herr, ErrDeleteStandaloneEvent) {
 			continue
 		}
@@ -736,7 +736,7 @@ func (s *Service) PrepareKeepMineConflictTx(
 		return res, nil
 	}
 
-	payload, err := Inspect(StripWireRSVPProps(in.LocalICal))
+	payload, err := Inspect(stripWireRSVPProps(in.LocalICal))
 	if err != nil {
 		return KeepMineConflictResult{}, FieldsError(err)
 	}
@@ -763,13 +763,13 @@ func (s *Service) PrepareKeepMineConflictTx(
 				}
 				pushICal = recomposed
 			}
-			accountAddress, aerr := AccountAddressTx(ctx, q, in.WorkspaceID, in.CalendarID)
+			accountAddress, aerr := accountAddressTx(ctx, q, in.WorkspaceID, in.CalendarID)
 			if aerr != nil {
 				return KeepMineConflictResult{}, aerr
 			}
 			stillDeclined := map[string]bool{}
 			if accountAddress != "" {
-				for _, declinedRID := range DeclinedOverrideRecurrenceIDs(pushICal, accountAddress) {
+				for _, declinedRID := range declinedOverrideRecurrenceIDs(pushICal, accountAddress) {
 					stillDeclined[declinedRID] = true
 				}
 			}
@@ -803,7 +803,7 @@ func (s *Service) PrepareKeepMineConflictTx(
 				if intent.Notify {
 					anyNotify = true
 				}
-				pushICal = WithCommentForOccurrence(pushICal, rid, intent.Comment)
+				pushICal = withCommentForOccurrence(pushICal, rid, intent.Comment)
 			}
 			primaryRID := ordered[0]
 			return KeepMineConflictResult{
@@ -823,7 +823,7 @@ func (s *Service) PrepareKeepMineConflictTx(
 		// inserting a duplicate live event, and emits wire-ready decline Ical.
 		trimmedComment := strings.TrimSpace(in.Comment)
 		wireWholeDecline := func(raw string) string {
-			return WithCommentForOccurrence(raw, "", trimmedComment)
+			return withCommentForOccurrence(raw, "", trimmedComment)
 		}
 		calNull := sql.NullString{String: in.CalendarID, Valid: in.CalendarID != ""}
 		var trashed sqlcgen.CalendarEventTrash

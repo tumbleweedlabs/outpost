@@ -377,7 +377,7 @@ func TestWithCommentForOccurrenceScopesVEventAndPreservesOrganizerComments(t *te
 
 	// 1. Scoped single-occurrence comment stamps ONLY the matching RECURRENCE-ID
 	//    VEVENT and preserves both organizer comments.
-	occCommented := WithCommentForOccurrence(series, "2027-03-02T14:00:00Z", "Out Tuesday")
+	occCommented := withCommentForOccurrence(series, "2027-03-02T14:00:00Z", "Out Tuesday")
 	if strings.Count(occCommented, "COMMENT;X-OUTPOST-RSVP=1:Out Tuesday") != 1 {
 		t.Fatalf("expected RSVP comment once on override, got:\n%s", occCommented)
 	}
@@ -404,7 +404,7 @@ func TestWithCommentForOccurrenceScopesVEventAndPreservesOrganizerComments(t *te
 
 	// 3. Whole-series comment stamps ONLY the master VEVENT (not overrides) and
 	//    is cleared by a later whole-series Accept without wiping organizer notes.
-	masterCommented := WithCommentForOccurrence(series, "", "Skipping series")
+	masterCommented := withCommentForOccurrence(series, "", "Skipping series")
 	masterEnd = strings.Index(masterCommented, "END:VEVENT\r\n")
 	if !strings.Contains(masterCommented[:masterEnd], "COMMENT;X-OUTPOST-RSVP=1:Skipping series") {
 		t.Fatalf("master VEVENT missing RSVP comment:\n%s", masterCommented)
@@ -447,28 +447,28 @@ func TestRecomposeDeclinedOccurrencesAndRemoteInspection(t *testing.T) {
 		"",
 	}, "\r\n")
 
-	// 1. IsSyncedReceivedInvitationForOccurrence recognizes received invite.
-	if !IsSyncedReceivedInvitationForOccurrence(tzSeries, "me@example.test", "2027-04-19T13:00:00Z") {
+	// 1. isSyncedReceivedInvitationForOccurrence recognizes received invite.
+	if !isSyncedReceivedInvitationForOccurrence(tzSeries, "me@example.test", "2027-04-19T13:00:00Z") {
 		t.Fatal("expected received invitation for occurrence")
 	}
-	if IsSyncedReceivedInvitationForOccurrence(tzSeries, "boss@example.test", "2027-04-19T13:00:00Z") {
+	if isSyncedReceivedInvitationForOccurrence(tzSeries, "boss@example.test", "2027-04-19T13:00:00Z") {
 		t.Fatal("organizer should not be treated as received invitation")
 	}
 
-	// 2. InspectRemoteOccurrence detects live, organizer-excluded, and cancelled states.
-	liveState, err := InspectRemoteOccurrence(ctx, tzSeries, "2027-04-19T13:00:00Z", "me@example.test")
+	// 2. inspectRemoteOccurrence detects live, organizer-excluded, and cancelled states.
+	liveState, err := inspectRemoteOccurrence(ctx, tzSeries, "2027-04-19T13:00:00Z", "me@example.test")
 	if err != nil || !liveState.Exists || liveState.Cancelled || liveState.Participation != ParticipationAccepted {
 		t.Fatalf("liveState = %+v err = %v", liveState, err)
 	}
-	exState, err := InspectRemoteOccurrence(ctx, tzSeries, "2027-04-12T13:00:00Z", "me@example.test")
+	exState, err := inspectRemoteOccurrence(ctx, tzSeries, "2027-04-12T13:00:00Z", "me@example.test")
 	if err != nil || exState.Exists {
 		t.Fatalf("organizer EXDATE should not exist: %+v err = %v", exState, err)
 	}
 
-	// 3. PrepareDeclinedOccurrenceSnapshot preserves PARTSTAT=DECLINED even when remote is accepted.
-	snap, err := PrepareDeclinedOccurrenceSnapshot(ctx, tzSeries, "2027-04-19T13:00:00Z", "me@example.test")
+	// 3. prepareDeclinedOccurrenceSnapshot preserves PARTSTAT=DECLINED even when remote is accepted.
+	snap, err := prepareDeclinedOccurrenceSnapshot(ctx, tzSeries, "2027-04-19T13:00:00Z", "me@example.test")
 	if err != nil {
-		t.Fatalf("PrepareDeclinedOccurrenceSnapshot: %v", err)
+		t.Fatalf("prepareDeclinedOccurrenceSnapshot: %v", err)
 	}
 	if snap.RecurrenceID != "2027-04-19T13:00:00Z" || Participation(snap.Payload.Raw, "me@example.test") != ParticipationDeclined {
 		t.Fatalf("snap = %+v", snap)
@@ -477,22 +477,22 @@ func TestRecomposeDeclinedOccurrencesAndRemoteInspection(t *testing.T) {
 		t.Fatalf("OverrideICal missing RECURRENCE-ID/DECLINED:\n%s", snap.OverrideICal)
 	}
 
-	// 4. Hide Apr 19 locally via EXDATE, then RecomposeDeclinedOccurrences must:
+	// 4. Hide Apr 19 locally via EXDATE, then recomposeDeclinedOccurrences must:
 	//    - remove ONLY the local hide EXDATE (Apr 19),
 	//    - KEEP the organizer's genuine EXDATE (Apr 12),
 	//    - re-attach the declined Apr 19 RECURRENCE-ID override VEVENT.
-	hidden, err := ChangeOccurrence(ctx, tzSeries, "2027-04-19T13:00:00Z", nil)
+	hidden, err := changeOccurrence(ctx, tzSeries, "2027-04-19T13:00:00Z", nil)
 	if err != nil {
-		t.Fatalf("ChangeOccurrence(hide): %v", err)
+		t.Fatalf("changeOccurrence(hide): %v", err)
 	}
 	if !strings.Contains(hidden.Raw, "20270419T090000") {
 		t.Fatalf("expected local hide EXDATE in hidden series:\n%s", hidden.Raw)
 	}
-	recomposed, err := RecomposeDeclinedOccurrences(ctx, hidden.Raw, []DeclinedOccurrenceOverride{
+	recomposed, err := recomposeDeclinedOccurrences(ctx, hidden.Raw, []declinedOccurrenceOverride{
 		{RecurrenceID: snap.RecurrenceID, OverrideICal: snap.OverrideICal},
 	})
 	if err != nil {
-		t.Fatalf("RecomposeDeclinedOccurrences: %v", err)
+		t.Fatalf("recomposeDeclinedOccurrences: %v", err)
 	}
 	masterEnd := strings.Index(recomposed, "END:VEVENT\r\n")
 	if strings.Contains(recomposed[:masterEnd], "20270419") {
@@ -525,19 +525,19 @@ func TestRecomposeDeclinedOccurrencesAndRemoteInspection(t *testing.T) {
 		"END:VCALENDAR",
 		"",
 	}, "\r\n")
-	allDaySnap, err := PrepareDeclinedOccurrenceSnapshot(ctx, allDay, "2027-05-02", "me@example.test")
+	allDaySnap, err := prepareDeclinedOccurrenceSnapshot(ctx, allDay, "2027-05-02", "me@example.test")
 	if err != nil {
-		t.Fatalf("PrepareDeclinedOccurrenceSnapshot(allDay): %v", err)
+		t.Fatalf("prepareDeclinedOccurrenceSnapshot(allDay): %v", err)
 	}
-	allDayHidden, err := ChangeOccurrence(ctx, allDay, "2027-05-02", nil)
+	allDayHidden, err := changeOccurrence(ctx, allDay, "2027-05-02", nil)
 	if err != nil {
-		t.Fatalf("ChangeOccurrence(allDay): %v", err)
+		t.Fatalf("changeOccurrence(allDay): %v", err)
 	}
-	allDayRecomposed, err := RecomposeDeclinedOccurrences(ctx, allDayHidden.Raw, []DeclinedOccurrenceOverride{
+	allDayRecomposed, err := recomposeDeclinedOccurrences(ctx, allDayHidden.Raw, []declinedOccurrenceOverride{
 		{RecurrenceID: allDaySnap.RecurrenceID, OverrideICal: allDaySnap.OverrideICal},
 	})
 	if err != nil {
-		t.Fatalf("RecomposeDeclinedOccurrences(allDay): %v", err)
+		t.Fatalf("recomposeDeclinedOccurrences(allDay): %v", err)
 	}
 	if strings.Contains(allDayRecomposed, "EXDATE") {
 		t.Fatalf("all-day recomposed still has EXDATE:\n%s", allDayRecomposed)
@@ -627,18 +627,18 @@ func TestStripWireRSVPPropsAndDuplicate(t *testing.T) {
 		"END:VCALENDAR",
 		"",
 	}, "\r\n")
-	raw = WithCommentForOccurrence(raw, "2027-04-12T14:00:00Z", longComment)
-	raw = WithCommentForOccurrence(raw, "", "Master RSVP note")
+	raw = withCommentForOccurrence(raw, "2027-04-12T14:00:00Z", longComment)
+	raw = withCommentForOccurrence(raw, "", "Master RSVP note")
 
-	cleaned := StripWireRSVPProps(raw)
+	cleaned := stripWireRSVPProps(raw)
 	if strings.Contains(cleaned, "COMMENT;X-OUTPOST-RSVP=1:") || strings.Contains(cleaned, "X-OUTPOST-RSVP-NOTIFY") ||
 		strings.Contains(cleaned, "Master RSVP note") || strings.Contains(cleaned, "Long attendee decline explanation") {
-		t.Fatalf("StripWireRSVPProps left wire-only RSVP lines:\n%s", cleaned)
+		t.Fatalf("stripWireRSVPProps left wire-only RSVP lines:\n%s", cleaned)
 	}
 	if !strings.Contains(cleaned, "COMMENT:Organizer master agenda\r\n") ||
 		!strings.Contains(cleaned, "COMMENT:Organizer override note\r\n") ||
 		!strings.Contains(cleaned, `COMMENT;ALTREP="http://example.test/X-OUTPOST-RSVP=1":Organizer link note`) {
-		t.Fatalf("StripWireRSVPProps damaged organizer comments:\n%s", cleaned)
+		t.Fatalf("stripWireRSVPProps damaged organizer comments:\n%s", cleaned)
 	}
 
 	dup, err := Duplicate(raw, "dup-uid@example.test")
@@ -712,7 +712,7 @@ func TestPrepareCalDAVPushICalLegacyAndNewRows(t *testing.T) {
 	occJSON := EncodeOccurrenceRSVP(map[string]OccurrenceRSVPIntent{
 		"2027-04-12T14:00:00Z": {Notify: false, Comment: "Baked note"},
 	})
-	baked := WithCommentForOccurrence(StripWireRSVPProps(base), "2027-04-12T14:00:00Z", "Baked note")
+	baked := withCommentForOccurrence(stripWireRSVPProps(base), "2027-04-12T14:00:00Z", "Baked note")
 	gotBaked := PrepareCalDAVPushICal(baked, "2027-04-12T14:00:00Z", "Baked note", occJSON)
 	if gotBaked != baked {
 		t.Fatalf("PrepareCalDAVPushICal modified already-clean post-upgrade payload:\ngot:\n%s\nwant:\n%s", gotBaked, baked)

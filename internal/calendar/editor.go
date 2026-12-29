@@ -614,7 +614,7 @@ func propertyDelimiter(line string, start int) int {
 
 // Duplicate copies the whole event, including any recurrence exceptions, with a new UID.
 func Duplicate(raw, uid string) (Payload, error) {
-	clean := StripWireRSVPProps(raw)
+	clean := stripWireRSVPProps(raw)
 	copy := rewriteEventLines(clean, false, func(out *strings.Builder, line, name string, delimiter int) bool {
 		if name != ical.PropUID {
 			return false

@@ -52,11 +52,11 @@ func NormalizeRecurrenceID(recurrenceID string) string {
 	return utcInstant(strings.TrimSpace(recurrenceID))
 }
 
-// IsSyncedReceivedInvitation reports whether raw is a Received Invitation for
+// isSyncedReceivedInvitation reports whether raw is a Received Invitation for
 // the synced Calendar's account address: someone other than accountAddress is
 // the ORGANIZER and accountAddress is listed as an ATTENDEE. Solo events and
 // Sent Invitations organized by accountAddress return false.
-func IsSyncedReceivedInvitation(raw, accountAddress string) bool {
+func isSyncedReceivedInvitation(raw, accountAddress string) bool {
 	if strings.TrimSpace(accountAddress) == "" {
 		return false
 	}
@@ -78,10 +78,10 @@ func IsSyncedReceivedInvitation(raw, accountAddress string) bool {
 	return anyVEventParticipation(raw, accountAddress) != ""
 }
 
-// IsSyncedReceivedInvitationForOccurrence reports whether the named occurrence
+// isSyncedReceivedInvitationForOccurrence reports whether the named occurrence
 // (falling back to the master) is a Received Invitation for the synced
 // Calendar's account address.
-func IsSyncedReceivedInvitationForOccurrence(raw, accountAddress, recurrenceID string) bool {
+func isSyncedReceivedInvitationForOccurrence(raw, accountAddress, recurrenceID string) bool {
 	if strings.TrimSpace(accountAddress) == "" {
 		return false
 	}
@@ -105,9 +105,9 @@ func IsSyncedReceivedInvitationForOccurrence(raw, accountAddress, recurrenceID s
 	return componentParticipation(comp, accountAddress) != ""
 }
 
-// IsEventCancelled reports whether the master (or single) VEVENT in raw has
+// isEventCancelled reports whether the master (or single) VEVENT in raw has
 // STATUS:CANCELLED.
-func IsEventCancelled(raw string) bool {
+func isEventCancelled(raw string) bool {
 	cal, err := decodeCalendar(raw)
 	if err != nil {
 		return false
@@ -120,8 +120,8 @@ func IsEventCancelled(raw string) bool {
 	return strings.EqualFold(strings.TrimSpace(status), "CANCELLED")
 }
 
-// MarkEventCancelled returns raw with STATUS:CANCELLED set on its VEVENT(s).
-func MarkEventCancelled(raw string) string {
+// markEventCancelled returns raw with STATUS:CANCELLED set on its VEVENT(s).
+func markEventCancelled(raw string) string {
 	return markCancelledICal(raw, Invitation{})
 }
 
@@ -207,11 +207,11 @@ func DecodeOccurrenceRSVP(raw string) map[string]OccurrenceRSVPIntent {
 	return out
 }
 
-// StripWireRSVPProps removes Outpost's wire-only RSVP properties
+// stripWireRSVPProps removes Outpost's wire-only RSVP properties
 // (COMMENT;X-OUTPOST-RSVP=1:... and any stray legacy X-OUTPOST-RSVP-NOTIFY:...)
 // while preserving unrelated organizer COMMENT lines and all other iCalendar
 // properties.
-func StripWireRSVPProps(raw string) string {
+func stripWireRSVPProps(raw string) string {
 	if !containsFoldASCII(raw, rsvpCommentParam) && !containsFoldASCII(raw, rsvpNotifyProp) {
 		return raw
 	}
@@ -237,7 +237,7 @@ func StripWireRSVPProps(raw string) string {
 func PrepareCalDAVPushICal(raw, recurrenceID, comment, occurrenceRSVPJSON string) string {
 	out := stripLegacyRSVPNotifyProps(raw)
 	if len(DecodeOccurrenceRSVP(occurrenceRSVPJSON)) == 0 && strings.TrimSpace(comment) != "" {
-		out = WithCommentForOccurrence(out, recurrenceID, comment)
+		out = withCommentForOccurrence(out, recurrenceID, comment)
 	}
 	return out
 }
@@ -275,76 +275,6 @@ func unquotedColon(line string) (int, bool) {
 	return -1, false
 }
 
-// WithNotifyForOccurrence records an internal per-occurrence notify flag
-// (X-OUTPOST-RSVP-NOTIFY:1 or :0) on the matching RECURRENCE-ID override VEVENT
-// inside queued dav_pushes payloads so multi-occurrence Google Calendar pushes
-// preserve independent sendUpdates choices across merged edits/declines.
-// Wire CalDAV uploads strip this internal property via StripInternalRSVPProps.
-func WithNotifyForOccurrence(raw, recurrenceID string, notify bool) string {
-	ridWant := utcInstant(strings.TrimSpace(recurrenceID))
-	if ridWant == "" {
-		return raw
-	}
-	normalized := NormalizeRemote(raw)
-	cal, err := decodeCalendar(normalized)
-	if err != nil {
-		return raw
-	}
-	events := cal.Events()
-	components := calendarComponents(normalized, ical.CompEvent)
-	if len(events) == 0 || len(components) == 0 {
-		return raw
-	}
-	targetIdx := -1
-	clocks := newOccurrenceClocks(cal, maxCalendarWall(cal).AddDate(0, 0, 2))
-	for i, ev := range events {
-		if i >= len(components) {
-			break
-		}
-		rid := ev.Props.Get(ical.PropRecurrenceID)
-		if rid == nil || strings.EqualFold(rid.Params.Get("RANGE"), "THISANDFUTURE") {
-			continue
-		}
-		if sameRecurrenceID(rid, ridWant) {
-			targetIdx = i
-			break
-		}
-		if oid, perr := clocks.parse(rid); perr == nil && oid.key() == ridWant {
-			targetIdx = i
-			break
-		}
-	}
-	if targetIdx < 0 {
-		return raw
-	}
-	comp := components[targetIdx]
-	updatedComp := setComponentRSVPNotify(comp.raw, notify)
-	if updatedComp == comp.raw {
-		return raw
-	}
-	return normalized[:comp.start] + updatedComp + normalized[comp.end:]
-}
-
-// StripInternalRSVPProps removes Outpost's internal queued-push RSVP transport
-// properties (X-OUTPOST-RSVP-NOTIFY) so they are never transmitted over CalDAV.
-func StripInternalRSVPProps(raw string) string {
-	if !strings.Contains(strings.ToUpper(raw), rsvpNotifyProp) {
-		return raw
-	}
-	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(NormalizeRemote(raw))
-	var out strings.Builder
-	for _, line := range strings.Split(unfolded, "\r\n") {
-		if line == "" {
-			continue
-		}
-		if isRSVPNotifyLine(line) {
-			continue
-		}
-		writeContentLine(&out, line)
-	}
-	return out.String()
-}
-
 func isRSVPNotifyLine(line string) bool {
 	delim, ok := unquotedColon(line)
 	if !ok || delim <= 0 {
@@ -354,62 +284,13 @@ func isRSVPNotifyLine(line string) bool {
 	return strings.EqualFold(name, rsvpNotifyProp)
 }
 
-func setComponentRSVPNotify(componentRaw string, notify bool) string {
-	val := "0"
-	if notify {
-		val = "1"
-	}
-	notifyLine := rsvpNotifyProp + ":" + val
-	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(NormalizeRemote(componentRaw))
-	var out strings.Builder
-	inNested := false
-	for _, line := range strings.Split(unfolded, "\r\n") {
-		if line == "" {
-			continue
-		}
-		upper := strings.ToUpper(line)
-		switch {
-		case upper == "BEGIN:VEVENT":
-			inNested = false
-			writeContentLine(&out, line)
-			continue
-		case upper == "END:VEVENT":
-			writeContentLine(&out, notifyLine)
-			inNested = false
-			writeContentLine(&out, line)
-			continue
-		case strings.HasPrefix(upper, "BEGIN:"):
-			inNested = true
-			writeContentLine(&out, line)
-			continue
-		case inNested && strings.HasPrefix(upper, "END:"):
-			inNested = false
-			writeContentLine(&out, line)
-			continue
-		}
-		if !inNested && isRSVPNotifyLine(line) {
-			continue
-		}
-		writeContentLine(&out, line)
-	}
-	return out.String()
-}
-
-// WithComment returns raw with an RFC 5545 attendee RSVP COMMENT property set
-// on the master (or single) VEVENT without disturbing unrelated organizer
-// COMMENT lines or detached RECURRENCE-ID overrides. When comment is blank,
-// any prior Outpost attendee RSVP COMMENT on the master VEVENT is cleared.
-func WithComment(raw, comment string) string {
-	return WithCommentForOccurrence(raw, "", comment)
-}
-
-// WithCommentForOccurrence sets (or clears when comment is blank) an RFC 5545
+// withCommentForOccurrence sets (or clears when comment is blank) an RFC 5545
 // attendee RSVP COMMENT property on ONLY the targeted VEVENT: the master VEVENT
 // (falling back to the first VEVENT for standalone overrides) when recurrenceID
 // is empty, or the matching RECURRENCE-ID override VEVENT when recurrenceID is
 // non-empty. Unrelated organizer COMMENT lines and other VEVENTs are never
 // modified.
-func WithCommentForOccurrence(raw, recurrenceID, comment string) string {
+func withCommentForOccurrence(raw, recurrenceID, comment string) string {
 	normalized := NormalizeRemote(raw)
 	cal, err := decodeCalendar(normalized)
 	if err != nil {
@@ -883,7 +764,7 @@ func Respond(raw, address, status string) (Payload, error) {
 		return true
 	})
 	if status != ParticipationDeclined {
-		edited = WithCommentForOccurrence(edited, "", "")
+		edited = withCommentForOccurrence(edited, "", "")
 	}
 	return Inspect(edited)
 }

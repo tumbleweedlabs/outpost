@@ -469,7 +469,8 @@ func TestOutboxMasterlessSeriesDeclineRecomposeAndRestore(t *testing.T) {
 		t.Fatalf("masterless edit push must recompose hidden session 1:\n%+v", pushes)
 	}
 
-	// Restore session 1 from partial Trash -> zero push queued.
+	// Restore session 1 from partial Trash -> re-attaches to the original series
+	// with zero push queued and keeps both rid1 and rid2 present and live.
 	h.outbox.reset()
 	restored, err := h.svc.RestoreTrashEvent(ctx, h.principal, detail.TrashID)
 	if err != nil {
@@ -478,8 +479,28 @@ func TestOutboxMasterlessSeriesDeclineRecomposeAndRestore(t *testing.T) {
 	if len(h.outbox.snapshot()) != 0 {
 		t.Fatalf("partial synced declined restore must queue zero outbox calls, got %+v", h.outbox.snapshot())
 	}
+	if restored.Row.ID != detail.Row.ID {
+		t.Fatalf("restored masterless row ID = %q, want original series ID %q", restored.Row.ID, detail.Row.ID)
+	}
 	if calendar.ParticipationForOccurrence(restored.Row.Ical, "alice@synced.test", rid1) != calendar.ParticipationDeclined {
 		t.Fatalf("restored masterless row missing session 1:\n%s", restored.Row.Ical)
+	}
+	if calendar.ParticipationForOccurrence(restored.Row.Ical, "alice@synced.test", rid2) != calendar.ParticipationNeedsAction ||
+		!strings.Contains(restored.Row.Ical, "RECURRENCE-ID:20270510T090000Z") {
+		t.Fatalf("restored masterless row missing session 2:\n%s", restored.Row.Ical)
+	}
+	occPage, err := h.svc.ListOccurrences(ctx, h.principal.WorkspaceID, "2027-05-01", "2027-05-20", "UTC", "", 20)
+	if err != nil {
+		t.Fatalf("ListOccurrences after masterless restore: %v", err)
+	}
+	gotLive := map[string]bool{}
+	for _, item := range occPage.Items {
+		if item.ID == detail.Row.ID {
+			gotLive[item.RecurrenceID] = true
+		}
+	}
+	if !gotLive[rid1] || !gotLive[rid2] || len(gotLive) != 2 {
+		t.Fatalf("expected both %s and %s live on %s after restore, got %+v", rid1, rid2, detail.Row.ID, occPage.Items)
 	}
 }
 
@@ -672,7 +693,7 @@ func TestOutboxMultiOccurrenceDeclineMergingAndNonDeclineEditPreservation(t *tes
 			p.OccurrenceRSVP[apr19] != (calendar.OccurrenceRSVPIntent{Notify: false, Comment: "Conflict"}) {
 			t.Fatalf("merged OccurrenceRSVP = %+v", p.OccurrenceRSVP)
 		}
-		if calendar.RSVPCommentForOccurrence(p.Ical, apr12) != "Flight" || calendar.RSVPCommentForOccurrence(p.Ical, apr19) != "Conflict" {
+		if testOverrideRSVPComment(p.Ical, apr12) != "Flight" || testOverrideRSVPComment(p.Ical, apr19) != "Conflict" {
 			t.Fatalf("merged wire payload missing independent RSVP comments:\n%s", p.Ical)
 		}
 	})
@@ -711,7 +732,7 @@ func TestOutboxMultiOccurrenceDeclineMergingAndNonDeclineEditPreservation(t *tes
 		if len(p.OccurrenceRSVP) != 1 || p.OccurrenceRSVP[apr12] != (calendar.OccurrenceRSVPIntent{Notify: false, Comment: "Quiet reason"}) {
 			t.Fatalf("OccurrenceRSVP after non-decline edit = %+v", p.OccurrenceRSVP)
 		}
-		if calendar.RSVPCommentForOccurrence(p.Ical, apr12) != "Quiet reason" {
+		if testOverrideRSVPComment(p.Ical, apr12) != "Quiet reason" {
 			t.Fatalf("wire payload dropped Apr 12 RSVP comment:\n%s", p.Ical)
 		}
 
@@ -737,7 +758,7 @@ func TestOutboxMultiOccurrenceDeclineMergingAndNonDeclineEditPreservation(t *tes
 		if p.IsDecline || !p.Notify || p.Comment != "" || p.RecurrenceID != "" || len(p.OccurrenceRSVP) != 0 {
 			t.Fatalf("accepting restored occurrence must drop decline metadata, got %+v", p)
 		}
-		if calendar.RSVPCommentForOccurrence(p.Ical, apr12) != "" {
+		if testOverrideRSVPComment(p.Ical, apr12) != "" {
 			t.Fatalf("accepted occurrence must not retain stale RSVP comment:\n%s", p.Ical)
 		}
 	})
@@ -1243,7 +1264,31 @@ func TestOutboxMailInvitationReplyReDeclinePaths(t *testing.T) {
 		p.OccurrenceRSVP[apr19] != (calendar.OccurrenceRSVPIntent{Notify: true, Comment: "Sibling"}) {
 		t.Fatalf("unexpected occ mail re-decline OccurrenceRSVP: %+v", p.OccurrenceRSVP)
 	}
-	if calendar.RSVPCommentForOccurrence(p.Ical, apr12) != "Revised First" || calendar.RSVPCommentForOccurrence(p.Ical, apr19) != "Sibling" {
+	if testOverrideRSVPComment(p.Ical, apr12) != "Revised First" || testOverrideRSVPComment(p.Ical, apr19) != "Sibling" {
 		t.Fatalf("occ mail re-decline wire payload missing merged comments:\n%s", p.Ical)
 	}
+}
+
+func testOverrideRSVPComment(raw, recurrenceID string) string {
+	want := calendar.NormalizeRecurrenceID(recurrenceID)
+	wantCompact := strings.NewReplacer("-", "", ":", "").Replace(want)
+	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(calendar.NormalizeRemote(raw))
+	for _, block := range strings.Split(unfolded, "BEGIN:VEVENT\r\n")[1:] {
+		body, _, _ := strings.Cut(block, "END:VEVENT")
+		var rid, comment string
+		for _, line := range strings.Split(body, "\r\n") {
+			if strings.HasPrefix(line, "RECURRENCE-ID") {
+				if _, val, ok := strings.Cut(line, ":"); ok {
+					rid = strings.TrimSpace(val)
+				}
+			}
+			if val, ok := strings.CutPrefix(line, "COMMENT;X-OUTPOST-RSVP=1:"); ok {
+				comment = strings.TrimSpace(val)
+			}
+		}
+		if rid == wantCompact || calendar.NormalizeRecurrenceID(rid) == want {
+			return comment
+		}
+	}
+	return ""
 }

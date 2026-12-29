@@ -21,7 +21,7 @@ type FieldChange struct {
 // recurrence exception, is reported as "other" so the User knows to look at
 // the raw iCalendar.
 func ChangedFields(remote, local string) []FieldChange {
-	remote, local = StripWireRSVPProps(remote), StripWireRSVPProps(local)
+	remote, local = stripWireRSVPProps(remote), stripWireRSVPProps(local)
 	theirs, ours := conflictFields(remote), conflictFields(local)
 	changes := []FieldChange{}
 	for i, field := range theirs {
