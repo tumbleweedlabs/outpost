@@ -1,0 +1,327 @@
+#!/usr/bin/env bash
+# Prunes superseded GitHub Actions cache generations on refs/heads/main (and
+# optionally caches belonging to already-closed PRs) so rolling caches stay
+# pinned to 1 active generation per single-family prefix well below GitHub's
+# 10.00 GB repository eviction limit.
+#
+# Never touches multi-lockfile shared prefixes (such as node-cache-Linux-* or
+# node-cache-macOS-*) on refs/heads/main, nor active open-PR caches.
+set -euo pipefail
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: scripts/prune-ci-caches --repo <owner/repo> [options]
+
+Options:
+  --repo <owner/repo>          Repository in owner/name format (required)
+  --ref <git-ref>              Target ref for prefix pruning (default: refs/heads/main)
+  --keep <N>                   Newest generations to retain per active prefix (default: 1)
+  --min-idle-seconds <N>       Grace window for recently accessed superseded entries when
+                               a prefix has at most keep+1 entries (default: 60)
+  --prune-closed-prs           Also delete caches on refs/pull/<n>/merge whose PR is closed
+  --summary-file <path>        Append a Markdown summary table to <path>
+  --dry-run                    Print planned deletions without deleting caches
+  -h, --help                   Show this help
+EOF
+}
+
+repo=""
+target_ref="refs/heads/main"
+keep="1"
+min_idle_seconds="60"
+prune_closed_prs="0"
+summary_file=""
+dry_run="0"
+
+while (($# > 0)); do
+    case "$1" in
+        --repo)
+            (($# >= 2)) || { echo "prune-ci-caches: --repo requires a value" >&2; exit 2; }
+            repo=$2
+            shift 2
+            ;;
+        --ref)
+            (($# >= 2)) || { echo "prune-ci-caches: --ref requires a value" >&2; exit 2; }
+            target_ref=$2
+            shift 2
+            ;;
+        --keep)
+            (($# >= 2)) || { echo "prune-ci-caches: --keep requires a value" >&2; exit 2; }
+            keep=$2
+            shift 2
+            ;;
+        --min-idle-seconds)
+            (($# >= 2)) || { echo "prune-ci-caches: --min-idle-seconds requires a value" >&2; exit 2; }
+            min_idle_seconds=$2
+            shift 2
+            ;;
+        --prune-closed-prs)
+            prune_closed_prs="1"
+            shift
+            ;;
+        --summary-file)
+            (($# >= 2)) || { echo "prune-ci-caches: --summary-file requires a value" >&2; exit 2; }
+            summary_file=$2
+            shift 2
+            ;;
+        --dry-run)
+            dry_run="1"
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "prune-ci-caches: unknown argument: $1" >&2
+            usage
+            exit 2
+            ;;
+    esac
+done
+
+if [[ -z $repo ]]; then
+    echo "prune-ci-caches: --repo is required" >&2
+    usage
+    exit 2
+fi
+
+if ! [[ $keep =~ ^[1-9][0-9]*$ ]]; then
+    echo "prune-ci-caches: --keep must be a positive integer, got '$keep'" >&2
+    exit 2
+fi
+
+if ! [[ $min_idle_seconds =~ ^[0-9]+$ ]]; then
+    echo "prune-ci-caches: --min-idle-seconds must be a non-negative integer, got '$min_idle_seconds'" >&2
+    exit 2
+fi
+
+command -v gh >/dev/null 2>&1 || {
+    echo "prune-ci-caches: gh CLI is required" >&2
+    exit 1
+}
+
+python3 -I - "$repo" "$target_ref" "$keep" "$min_idle_seconds" "$prune_closed_prs" "$summary_file" "$dry_run" <<'PY'
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+
+# Strictly single-family prefixes on refs/heads/main where only the newest
+# generation is needed. Deliberately excludes `node-cache-Linux-*` and
+# `node-cache-macOS-*` because actions/setup-node shares those prefixes across
+# distinct lockfiles (web vs mobile).
+SINGLE_FAMILY_PREFIXES = (
+    "go-mod-Linux-",
+    "go-vet-build-Linux-",
+    "golangci-lint-Linux-",
+    "go-race-build-Linux-",
+    "go-webui-build-Linux-",
+    "vps-edge-go-trimpath-webui-Linux-",
+    "npm-web-Linux-",
+    "setup-go-macOS-",
+    "setup-java-Linux-x64-gradle-",
+    "v0-rust-drive-checks-Linux-x64-",
+    "cocoapods-macOS-",
+    "maestro-cli-Linux-",
+    "maestro-cli-macOS-",
+    "playwright-Linux-",
+    "xcodegen-macos-",
+    "perf-history-v1-main-",
+)
+
+# Retired cache families on refs/heads/main that should keep 0 generations.
+RETIRED_MAIN_PREFIXES = (
+    "setup-go-Linux-",
+)
+
+PR_REF_RE = re.compile(r"^refs/pull/([0-9]+)/merge$")
+
+
+def parse_iso8601(ts: str) -> dt.datetime:
+    if not ts:
+        return dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+    if ts.endswith("Z"):
+        ts = ts[:-1] + "+00:00"
+    parsed = dt.datetime.fromisoformat(ts)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed
+
+
+def load_paginated_caches(raw: str) -> list[dict]:
+    decoder = json.JSONDecoder()
+    idx = 0
+    n = len(raw)
+    caches: list[dict] = []
+    while idx < n:
+        while idx < n and raw[idx].isspace():
+            idx += 1
+        if idx >= n:
+            break
+        obj, end = decoder.raw_decode(raw, idx)
+        idx = end
+        if isinstance(obj, dict):
+            page = obj.get("actions_caches") or []
+            if isinstance(page, list):
+                caches.extend(page)
+        elif isinstance(obj, list):
+            for item in obj:
+                if isinstance(item, dict) and "actions_caches" in item:
+                    caches.extend(item.get("actions_caches") or [])
+                elif isinstance(item, dict):
+                    caches.append(item)
+    return caches
+
+
+def run_gh(args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["gh", *args],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def main() -> int:
+    repo = sys.argv[1]
+    target_ref = sys.argv[2]
+    keep = int(sys.argv[3])
+    min_idle_seconds = int(sys.argv[4])
+    prune_closed_prs = sys.argv[5] == "1"
+    summary_file = sys.argv[6]
+    dry_run = sys.argv[7] == "1"
+
+    now_override = os.environ.get("PRUNE_CI_CACHES_NOW", "").strip()
+    now = parse_iso8601(now_override) if now_override else dt.datetime.now(dt.timezone.utc)
+
+    list_proc = run_gh(["api", "--paginate", f"repos/{repo}/actions/caches?per_page=100"])
+    if list_proc.returncode != 0:
+        print(f"prune-ci-caches: failed to list caches: {list_proc.stderr.strip()}", file=sys.stderr)
+        return 1
+
+    caches = load_paginated_caches(list_proc.stdout)
+    total_before_bytes = sum(int(c.get("size_in_bytes") or 0) for c in caches)
+
+    to_delete: list[tuple[dict, str]] = []
+    skipped_active: list[tuple[dict, str]] = []
+
+    # 1. Single-family and retired prefixes on target_ref (refs/heads/main).
+    main_caches = [c for c in caches if c.get("ref") == target_ref]
+
+    for prefix in RETIRED_MAIN_PREFIXES:
+        for entry in main_caches:
+            key = str(entry.get("key") or "")
+            if key.startswith(prefix):
+                to_delete.append((entry, f"retired prefix {prefix}"))
+
+    for prefix in SINGLE_FAMILY_PREFIXES:
+        matching = [c for c in main_caches if str(c.get("key") or "").startswith(prefix)]
+        if len(matching) <= keep:
+            continue
+        matching.sort(
+            key=lambda c: (parse_iso8601(str(c.get("created_at") or "")), int(c.get("id") or 0)),
+            reverse=True,
+        )
+        superseded = matching[keep:]
+        pileup = len(matching) > keep + 1
+        for entry in superseded:
+            last_accessed = parse_iso8601(str(entry.get("last_accessed_at") or ""))
+            idle_seconds = (now - last_accessed).total_seconds()
+            if not pileup and min_idle_seconds > 0 and idle_seconds < min_idle_seconds:
+                skipped_active.append((entry, f"accessed {idle_seconds:.0f}s ago (< {min_idle_seconds}s)"))
+                continue
+            to_delete.append((entry, f"superseded {prefix} (keeping newest {keep})"))
+
+    # 2. Optional closed-PR cache cleanup.
+    if prune_closed_prs:
+        pr_state_cache: dict[str, str] = {}
+        for entry in caches:
+            ref = str(entry.get("ref") or "")
+            m = PR_REF_RE.match(ref)
+            if not m:
+                continue
+            pr_num = m.group(1)
+            if pr_num not in pr_state_cache:
+                pr_proc = run_gh(["api", f"repos/{repo}/pulls/{pr_num}"])
+                if pr_proc.returncode != 0:
+                    pr_state_cache[pr_num] = "unknown"
+                else:
+                    try:
+                        pr_state_cache[pr_num] = str(json.loads(pr_proc.stdout).get("state") or "unknown")
+                    except json.JSONDecodeError:
+                        pr_state_cache[pr_num] = "unknown"
+            if pr_state_cache[pr_num] == "closed":
+                to_delete.append((entry, f"closed PR #{pr_num}"))
+
+    # Deduplicate by cache ID preserving order.
+    seen_ids: set[int] = set()
+    unique_deletes: list[tuple[dict, str]] = []
+    for entry, reason in to_delete:
+        cid = int(entry.get("id") or 0)
+        if cid in seen_ids:
+            continue
+        seen_ids.add(cid)
+        unique_deletes.append((entry, reason))
+
+    deleted_count = 0
+    freed_bytes = 0
+    errors = 0
+
+    for entry, reason in unique_deletes:
+        cid = int(entry.get("id") or 0)
+        key = str(entry.get("key") or "")
+        size_bytes = int(entry.get("size_in_bytes") or 0)
+        size_mb = size_bytes / (1024 * 1024)
+        if dry_run:
+            print(f"[dry-run] delete id={cid} ({size_mb:.1f} MiB) key={key} reason={reason}")
+            deleted_count += 1
+            freed_bytes += size_bytes
+            continue
+
+        del_proc = run_gh(["api", "-X", "DELETE", f"repos/{repo}/actions/caches/{cid}"])
+        if del_proc.returncode == 0:
+            print(f"deleted id={cid} ({size_mb:.1f} MiB) key={key} reason={reason}")
+            deleted_count += 1
+            freed_bytes += size_bytes
+        elif "404" in del_proc.stderr or "Not Found" in del_proc.stderr:
+            print(f"already gone id={cid} ({size_mb:.1f} MiB) key={key} reason={reason}")
+            deleted_count += 1
+            freed_bytes += size_bytes
+        else:
+            print(
+                f"prune-ci-caches: failed to delete id={cid} key={key}: {del_proc.stderr.strip()}",
+                file=sys.stderr,
+            )
+            errors += 1
+
+    for entry, reason in skipped_active:
+        print(f"skipped active id={entry.get('id')} key={entry.get('key')} ({reason})")
+
+    remaining_bytes = max(0, total_before_bytes - freed_bytes)
+    before_gb = total_before_bytes / (1024**3)
+    freed_gb = freed_bytes / (1024**3)
+    after_gb = remaining_bytes / (1024**3)
+    mode_tag = " [dry-run]" if dry_run else ""
+    print(
+        f"prune-ci-caches:{mode_tag} deleted {deleted_count}/{len(unique_deletes)} entries, "
+        f"freed {freed_gb:.2f} GiB (before={before_gb:.2f} GiB -> est_after={after_gb:.2f} GiB, "
+        f"entries={len(caches) - deleted_count})"
+    )
+
+    if summary_file:
+        with open(summary_file, "a", encoding="utf-8") as sfh:
+            sfh.write("### CI Cache Prune Summary\n\n")
+            sfh.write(f"- **Before:** {before_gb:.2f} GiB across {len(caches)} active entries\n")
+            sfh.write(f"- **Pruned:** {deleted_count} entries ({freed_gb:.2f} GiB freed)\n")
+            sfh.write(f"- **Estimated after:** {after_gb:.2f} GiB across {len(caches) - deleted_count} entries\n")
+            if skipped_active:
+                sfh.write(f"- **Deferred (recently accessed):** {len(skipped_active)} entries\n")
+
+    return 1 if errors else 0
+
+
+sys.exit(main())
+PY

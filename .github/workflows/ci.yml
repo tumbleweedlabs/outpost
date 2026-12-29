@@ -192,9 +192,16 @@ jobs:
         env:
           GOCACHE: ${{ runner.temp }}/go-vet-cache
           GOLANGCI_LINT_CACHE: ${{ runner.temp }}/golangci-lint-cache
+          WILL_SAVE_GOCACHE: ${{ github.ref == 'refs/heads/main' && steps.cache-build.outputs.cache-hit != 'true' }}
         run: |
           mkdir -p "$GOCACHE" "$GOLANGCI_LINT_CACHE"
+          if [[ $WILL_SAVE_GOCACHE == "true" ]]; then
+            scripts/gocache-trim prepare "$GOCACHE" "${RUNNER_TEMP}/gocache-vet.marker"
+          fi
           make ci-go-vet
+          if [[ $WILL_SAVE_GOCACHE == "true" ]]; then
+            scripts/gocache-trim prune "$GOCACHE" "${RUNNER_TEMP}/gocache-vet.marker"
+          fi
       - name: Save Go module cache (main only)
         if: github.ref == 'refs/heads/main' && steps.cache-mod.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -258,9 +265,16 @@ jobs:
       - name: Run Go app shard
         env:
           GOCACHE: ${{ runner.temp }}/go-race-cache
+          WILL_SAVE_GOCACHE: ${{ github.ref == 'refs/heads/main' && matrix.slice == 1 && steps.cache-build.outputs.cache-hit != 'true' }}
         run: |
           mkdir -p "$GOCACHE"
+          if [[ $WILL_SAVE_GOCACHE == "true" ]]; then
+            scripts/gocache-trim prepare "$GOCACHE" "${RUNNER_TEMP}/gocache-race.marker"
+          fi
           make ci-go-app SHARD=${{ matrix.slice }}/${{ needs.plan.outputs.go_app_shards }}
+          if [[ $WILL_SAVE_GOCACHE == "true" ]]; then
+            scripts/gocache-trim prune "$GOCACHE" "${RUNNER_TEMP}/gocache-race.marker"
+          fi
       # Single designated main-only saver for the race build profile across all
       # Go test suites (ci.yml + nightly-flake.yml) so parallel shards never
       # race on the same primary key. internal/app compiles virtually the full
@@ -644,9 +658,16 @@ jobs:
       - name: Build web bundle and Go binaries
         env:
           GOCACHE: ${{ runner.temp }}/go-webui-cache
+          WILL_SAVE_GOCACHE: ${{ github.ref == 'refs/heads/main' && steps.cache-build.outputs.cache-hit != 'true' }}
         run: |
           mkdir -p "$GOCACHE"
+          if [[ $WILL_SAVE_GOCACHE == "true" ]]; then
+            scripts/gocache-trim prepare "$GOCACHE" "${RUNNER_TEMP}/gocache-webui.marker"
+          fi
           make build-binary
+          if [[ $WILL_SAVE_GOCACHE == "true" ]]; then
+            scripts/gocache-trim prune "$GOCACHE" "${RUNNER_TEMP}/gocache-webui.marker"
+          fi
       - name: Save Go webui build cache (main only)
         if: github.ref == 'refs/heads/main' && steps.cache-build.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -783,6 +804,14 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache (read-only)
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
@@ -1396,6 +1425,14 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache (read-only)
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
       - name: Build Outpost Go binaries for Drive tests
         run: |
           set -euo pipefail
@@ -1961,9 +1998,13 @@ jobs:
         env:
           VERSION: ${{ steps.edge_plan.outputs.version }}
           GOCACHE: ${{ runner.temp }}/vps-edge-gocache
+          WILL_SAVE_GOCACHE: ${{ steps.cache-build.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
           mkdir -p "$GOCACHE"
+          if [[ $WILL_SAVE_GOCACHE == "true" ]]; then
+            scripts/gocache-trim prepare "$GOCACHE" "${RUNNER_TEMP}/gocache-vps-edge.marker"
+          fi
           tar -xf "${RUNNER_TEMP}/ci-binaries/ci-binaries.tar" web/build
           make verify-prebuilt-web
           prebuilt_ctx="${RUNNER_TEMP}/prebuilt-bin"
@@ -1981,6 +2022,9 @@ jobs:
             -ldflags "-X github.com/tumbleweedlabs/outpost/internal/version.ServerVersion=${VERSION}" \
             -o "$prebuilt_ctx/outpost" ./cmd/outpost
           chmod 0755 "$prebuilt_ctx/outpost"
+          if [[ $WILL_SAVE_GOCACHE == "true" ]]; then
+            scripts/gocache-trim prune "$GOCACHE" "${RUNNER_TEMP}/gocache-vps-edge.marker"
+          fi
           got=$("$prebuilt_ctx/outpost" openapi dump | jq -er '.info.version')
           if [[ $got != "$VERSION" ]]; then
             echo "Linked outpost binary reported version '$got', expected '$VERSION'" >&2
@@ -2225,3 +2269,41 @@ jobs:
               repos/tumbleweedlabs/outpost-ops/dispatches \
               --input -
           echo "Dispatched outpost-edge for $TAG ($VERSION, $DIGEST, commit_count=$COMMIT_COUNT) at $dispatched_at"
+
+  # Main-only housekeeping job downstream of all-go, all-contract, and
+  # vps-edge-build (outside both required checks' job-count contracts and never
+  # run on pull_request or forks). Prunes superseded single-family rolling cache
+  # generations on refs/heads/main (keeping newest 1 per family), retired
+  # setup-go-Linux-* entries, and closed-PR caches so total repository cache
+  # footprint stays bounded well below GitHub's 10.00 GB eviction cliff.
+  prune-ci-caches:
+    name: prune-ci-caches
+    needs: [plan, all-go, all-contract, vps-edge-build]
+    if: >-
+      ${{ always()
+          && !cancelled()
+          && github.event_name == 'push'
+          && github.ref == 'refs/heads/main'
+          && github.repository == 'tumbleweedlabs/outpost'
+          && !(needs.plan.result == 'success' && needs.plan.outputs.docs_only == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prune superseded main rolling caches and closed-PR caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          scripts/prune-ci-caches
+          --repo "$GITHUB_REPOSITORY"
+          --ref refs/heads/main
+          --keep 1
+          --min-idle-seconds 60
+          --prune-closed-prs
+          --summary-file "$GITHUB_STEP_SUMMARY"

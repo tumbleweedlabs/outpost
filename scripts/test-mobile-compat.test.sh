@@ -842,8 +842,9 @@ test_maestro_and_ci_workflows_wire_e2e_flakes_and_fakes3() {
     assert_contains "$ios_job" "retention-days: 7"
     assert_contains "$ios_job" "failure()"
 
-    # Verify both Android and iOS Maestro jobs cache web + mobile npm lockfiles,
-    # and iOS caches CocoaPods downloads safely around clean Expo prebuild keyed
+    # Verify both Android and iOS Maestro jobs reuse ci.yml's mobile npm lockfile
+    # cache (avoiding duplicate ~674 MB combined web+mobile npm caches), and iOS
+    # caches CocoaPods downloads safely around clean Expo prebuild keyed
     # strictly on native inputs without caching Xcode DerivedData.
     python3 -I - "$android_job" "$ios_job" <<'PY' || fail "mobile-e2e.yml caching contract verification failed"
 import re
@@ -893,7 +894,7 @@ for label, job_text in (("maestro-android", android_job), ("maestro-ios", ios_jo
         dep_paths = set(block_lines)
     else:
         dep_paths = {first_val.strip("'\"")}
-    expected_deps = {"web/package-lock.json", "mobile/package-lock.json"}
+    expected_deps = {"mobile/package-lock.json"}
     if dep_paths != expected_deps:
         raise AssertionError(
             f"{label}: expected setup-node cache-dependency-path {sorted(expected_deps)}, got {sorted(dep_paths)}"
@@ -1274,6 +1275,7 @@ must_not_match = [
     "report-main-flakes",
     "vps-edge-build",
     "vps-edge-promote",
+    "prune-ci-caches",
     "mobile-unit",
     "mobile-native-tests",
     "contract-checks-extra",
@@ -1478,6 +1480,7 @@ must_not_match = [
     "build-binaries",
     "e2e (1/10)",
     "report-main-flakes",
+    "prune-ci-caches",
 ]
 
 for name in must_match:
@@ -2795,6 +2798,47 @@ expected_savers = {
 assert savers_by_family == expected_savers, (
     f"Go cache saver uniqueness mismatch:\n  got:      {savers_by_family}\n  expected: {expected_savers}"
 )
+
+# Verify every main rolling GOCACHE saver invokes scripts/gocache-trim prepare
+# and prune so rolling archives stay bounded to the active commit working set.
+for saver_job in ("go-vet", "go-app", "build-binaries", "vps-edge-build"):
+    jb = workflows["ci.yml"][saver_job]
+    assert "scripts/gocache-trim prepare" in jb, f"ci.yml:{saver_job}: missing scripts/gocache-trim prepare"
+    assert "scripts/gocache-trim prune" in jb, f"ci.yml:{saver_job}: missing scripts/gocache-trim prune"
+
+# Verify main-only prune-ci-caches job exists, stays main-only and non-fork,
+# grants actions: write at job level, and invokes scripts/prune-ci-caches.
+assert "prune-ci-caches" in workflows["ci.yml"], "ci.yml: missing prune-ci-caches job"
+prune_job = workflows["ci.yml"]["prune-ci-caches"]
+for needle in (
+    "github.event_name == 'push'",
+    "github.ref == 'refs/heads/main'",
+    "github.repository == 'tumbleweedlabs/outpost'",
+    "actions: write",
+    "scripts/prune-ci-caches",
+    "--prune-closed-prs",
+):
+    assert needle in prune_job, f"ci.yml:prune-ci-caches missing {needle!r}"
+
+# Verify ZERO Linux (ubuntu-*) jobs across all workflows leave built-in
+# actions/setup-go caching enabled (retiring duplicate setup-go-Linux-* caches).
+import glob
+import os
+wf_dir = os.path.dirname(ci_path)
+for wf_file in sorted(glob.glob(os.path.join(wf_dir, "*.yml"))):
+    wf_jobs = parse_jobs(wf_file)
+    for jname, jblock in wf_jobs.items():
+        m_run = re.search(r"^\s+runs-on:\s*(.+)$", jblock, re.MULTILINE)
+        runner = m_run.group(1).strip() if m_run else ""
+        if "ubuntu" not in runner.lower():
+            continue
+        for step in parse_steps(jblock):
+            if "uses: actions/setup-go@" not in step:
+                continue
+            assert re.search(r"^\s+cache:\s*false\s*$", step, re.MULTILINE), (
+                f"{os.path.basename(wf_file)}:{jname}: Linux setup-go step must set cache: false "
+                "(restore go-mod-Linux-* read-only instead of duplicating setup-go-Linux-*)"
+            )
 PY
 
     # Verify the repo-wide 10 GB cache capacity budget table accounts for every

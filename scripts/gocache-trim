@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Prunes unused Go GOCACHE entries between CI builds so rolling main-only Go
+# build caches stay bounded to the active commit's working set instead of
+# accumulating dead historical objects for Go's 5-day built-in trim window.
+#
+# How it works (matching Go's cmd/go/internal/cache/cache.go DiskCache):
+#   1. `prepare <gocache-dir> <marker-file>`: backdates every *-a and *-d entry
+#      inside the 256 two-hex-digit shard directories (00..ff) by 2 hours
+#      (> Go's 1h mtimeInterval, << Go's 5d trimLimit) and writes a cutoff
+#      timestamp to <marker-file>.
+#   2. The caller runs its Go build / vet / lint / test command with GOCACHE set.
+#      Go's DiskCache.markUsed() refreshes mtime to `now` on every read hit
+#      (both *-a index entries and *-d output files/executable dirs), and
+#      Put()/putIndexEntry() sets mtime to `now` on every newly written entry.
+#   3. `prune <gocache-dir> <marker-file>`: removes every *-a and *-d entry
+#      (file or executable directory) under 00..ff whose mtime is older than
+#      the cutoff, preserving README, trim.txt, fuzz/, and all active entries.
+set -euo pipefail
+
+usage() {
+    cat >&2 <<'EOF'
+Usage:
+  scripts/gocache-trim prepare <gocache-dir> <marker-file>
+  scripts/gocache-trim prune   <gocache-dir> <marker-file>
+EOF
+}
+
+if (($# != 3)); then
+    usage
+    exit 2
+fi
+
+cmd=$1
+gocache_dir=$2
+marker_file=$3
+
+case "$cmd" in
+    prepare|prune) ;;
+    *)
+        echo "gocache-trim: unknown command: $cmd" >&2
+        usage
+        exit 2
+        ;;
+esac
+
+python3 -I - "$cmd" "$gocache_dir" "$marker_file" <<'PY'
+import os
+import shutil
+import sys
+import time
+
+BACKDATE_SECONDS = 7200  # 2h: strictly > Go's 1h mtimeInterval, << 5d trimLimit
+CUTOFF_SKEW_SECONDS = 5  # tolerate coarse filesystem timestamp granularity
+
+
+def iter_cache_entries(gocache_dir: str):
+    for i in range(256):
+        subdir = os.path.join(gocache_dir, f"{i:02x}")
+        try:
+            with os.scandir(subdir) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.endswith("-a") or name.endswith("-d"):
+                        yield entry.path
+        except FileNotFoundError:
+            continue
+
+
+def entry_size_bytes(path: str) -> int:
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return 0
+    if not os.path.isdir(path) or os.path.islink(path):
+        return st.st_size
+    total = 0
+    for root, _, files in os.walk(path):
+        for fname in files:
+            try:
+                total += os.lstat(os.path.join(root, fname)).st_size
+            except FileNotFoundError:
+                pass
+    return total
+
+
+def do_prepare(gocache_dir: str, marker_file: str) -> None:
+    os.makedirs(gocache_dir, exist_ok=True)
+    parent = os.path.dirname(os.path.abspath(marker_file))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
+    now = time.time()
+    backdate = now - BACKDATE_SECONDS
+    backdated = 0
+    for path in iter_cache_entries(gocache_dir):
+        try:
+            os.utime(path, (backdate, backdate))
+            backdated += 1
+        except FileNotFoundError:
+            continue
+
+    cutoff = now - CUTOFF_SKEW_SECONDS
+    tmp_marker = f"{marker_file}.tmp.{os.getpid()}"
+    with open(tmp_marker, "w", encoding="utf-8") as fh:
+        fh.write(f"{cutoff:.6f}\n")
+    os.replace(tmp_marker, marker_file)
+    print(f"gocache-trim: prepared {backdated} existing entries (cutoff={cutoff:.0f})")
+
+
+def do_prune(gocache_dir: str, marker_file: str) -> None:
+    try:
+        raw = open(marker_file, encoding="utf-8").read().strip()
+        cutoff = float(raw)
+    except (OSError, ValueError) as exc:
+        print(f"gocache-trim: failed to read marker {marker_file}: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    if not os.path.isdir(gocache_dir):
+        print(f"gocache-trim: cache directory does not exist: {gocache_dir}", file=sys.stderr)
+        sys.exit(1)
+
+    kept = 0
+    pruned = 0
+    freed_bytes = 0
+
+    for path in iter_cache_entries(gocache_dir):
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if st.st_mtime < cutoff:
+            freed_bytes += entry_size_bytes(path)
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.unlink(path)
+                pruned += 1
+            except FileNotFoundError:
+                continue
+        else:
+            kept += 1
+
+    freed_mib = freed_bytes / (1024 * 1024)
+    print(
+        f"gocache-trim: kept {kept} entries, pruned {pruned} stale entries, freed {freed_mib:.1f} MiB"
+    )
+
+
+cmd, gocache_dir, marker_file = sys.argv[1], sys.argv[2], sys.argv[3]
+if cmd == "prepare":
+    do_prepare(gocache_dir, marker_file)
+else:
+    do_prune(gocache_dir, marker_file)
+PY
