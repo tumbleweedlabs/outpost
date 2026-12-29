@@ -23,7 +23,7 @@ const (
 
 type driveProtocolPolicyCtxKey struct{}
 
-func driveProtocolContextMiddleware(policyFn func() version.DriveProtocolPolicy) func(http.Handler) http.Handler {
+func driveProtocolContextMiddleware(policyFn func() version.ClientProtocolPolicy) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if policyFn != nil {
@@ -35,45 +35,20 @@ func driveProtocolContextMiddleware(policyFn func() version.DriveProtocolPolicy)
 	}
 }
 
-func driveProtocolPolicyFromContext(ctx context.Context) version.DriveProtocolPolicy {
+func driveProtocolPolicyFromContext(ctx context.Context) version.ClientProtocolPolicy {
 	if ctx != nil {
-		if fn, ok := ctx.Value(driveProtocolPolicyCtxKey{}).(func() version.DriveProtocolPolicy); ok && fn != nil {
-			return normalizeDriveProtocolPolicy(fn())
+		if fn, ok := ctx.Value(driveProtocolPolicyCtxKey{}).(func() version.ClientProtocolPolicy); ok && fn != nil {
+			return fn().Normalize(version.DefaultDriveProtocolPolicy())
 		}
 	}
 	return version.DefaultDriveProtocolPolicy()
 }
 
-func driveProtocolPolicy(deps Dependencies) version.DriveProtocolPolicy {
+func driveProtocolPolicy(deps Dependencies) version.ClientProtocolPolicy {
 	if deps.DriveProtocol != nil {
-		return normalizeDriveProtocolPolicy(deps.DriveProtocol())
+		return deps.DriveProtocol().Normalize(version.DefaultDriveProtocolPolicy())
 	}
 	return version.DefaultDriveProtocolPolicy()
-}
-
-// normalizeDriveProtocolPolicy fills non-positive defaults and enforces the
-// monotonic invariant 1 <= Min <= Warn <= Current.
-func normalizeDriveProtocolPolicy(p version.DriveProtocolPolicy) version.DriveProtocolPolicy {
-	def := version.DefaultDriveProtocolPolicy()
-	if p.Current <= 0 {
-		p.Current = def.Current
-	}
-	if p.Min <= 0 {
-		p.Min = def.Min
-	}
-	if p.Min > p.Current {
-		p.Min = p.Current
-	}
-	if p.Warn <= 0 {
-		p.Warn = def.Warn
-	}
-	if p.Warn < p.Min {
-		p.Warn = p.Min
-	}
-	if p.Warn > p.Current {
-		p.Warn = p.Current
-	}
-	return p
 }
 
 // hasDualProtocolSignals reports whether a request supplies both mobile and
@@ -111,8 +86,8 @@ func checkDualProtocolHeadersProblem(r *http.Request) *Problem {
 // CheckDriveProtocolRevision extracts and validates the Outpost Drive protocol
 // revision from the X-Outpost-Drive-Protocol request header and/or explicit
 // drive_protocol_revision parameter values.
-func CheckDriveProtocolRevision(r *http.Request, paramValues []string, required bool, policy version.DriveProtocolPolicy) MobileProtocolCheckResult {
-	policy = normalizeDriveProtocolPolicy(policy)
+func CheckDriveProtocolRevision(r *http.Request, paramValues []string, required bool, policy version.ClientProtocolPolicy) MobileProtocolCheckResult {
+	policy = policy.Normalize(version.DefaultDriveProtocolPolicy())
 
 	var headerVals []string
 	if r != nil {

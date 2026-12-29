@@ -48,7 +48,7 @@ type MobileProtocolCheckResult struct {
 
 type mobileProtocolPolicyCtxKey struct{}
 
-func mobileProtocolContextMiddleware(policyFn func() version.MobileProtocolPolicy) func(http.Handler) http.Handler {
+func mobileProtocolContextMiddleware(policyFn func() version.ClientProtocolPolicy) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if policyFn != nil {
@@ -60,45 +60,20 @@ func mobileProtocolContextMiddleware(policyFn func() version.MobileProtocolPolic
 	}
 }
 
-func mobileProtocolPolicyFromContext(ctx context.Context) version.MobileProtocolPolicy {
+func mobileProtocolPolicyFromContext(ctx context.Context) version.ClientProtocolPolicy {
 	if ctx != nil {
-		if fn, ok := ctx.Value(mobileProtocolPolicyCtxKey{}).(func() version.MobileProtocolPolicy); ok && fn != nil {
-			return normalizeMobileProtocolPolicy(fn())
+		if fn, ok := ctx.Value(mobileProtocolPolicyCtxKey{}).(func() version.ClientProtocolPolicy); ok && fn != nil {
+			return fn().Normalize(version.DefaultMobileProtocolPolicy())
 		}
 	}
 	return version.DefaultMobileProtocolPolicy()
 }
 
-func mobileProtocolPolicy(deps Dependencies) version.MobileProtocolPolicy {
+func mobileProtocolPolicy(deps Dependencies) version.ClientProtocolPolicy {
 	if deps.MobileProtocol != nil {
-		return normalizeMobileProtocolPolicy(deps.MobileProtocol())
+		return deps.MobileProtocol().Normalize(version.DefaultMobileProtocolPolicy())
 	}
 	return version.DefaultMobileProtocolPolicy()
-}
-
-// normalizeMobileProtocolPolicy fills non-positive defaults and enforces the
-// monotonic invariant 1 <= Min <= Warn <= Current.
-func normalizeMobileProtocolPolicy(p version.MobileProtocolPolicy) version.MobileProtocolPolicy {
-	def := version.DefaultMobileProtocolPolicy()
-	if p.Current <= 0 {
-		p.Current = def.Current
-	}
-	if p.Min <= 0 {
-		p.Min = def.Min
-	}
-	if p.Min > p.Current {
-		p.Min = p.Current
-	}
-	if p.Warn <= 0 {
-		p.Warn = def.Warn
-	}
-	if p.Warn < p.Min {
-		p.Warn = p.Min
-	}
-	if p.Warn > p.Current {
-		p.Warn = p.Current
-	}
-	return p
 }
 
 // parseMobileProtocolRevision parses a canonical non-negative base-10 integer
@@ -152,8 +127,8 @@ func parseSingleMobileProtocolValues(values []string, label string) (rev int, pr
 // An explicitly supplied empty value in either header or parameter is rejected
 // as MobileProtocolInvalid (400 invalid_request); complete absence returns
 // MobileProtocolTooOld when required is true, or MobileProtocolOK when false.
-func CheckMobileProtocolRevision(r *http.Request, paramValues []string, required bool, policy version.MobileProtocolPolicy) MobileProtocolCheckResult {
-	policy = normalizeMobileProtocolPolicy(policy)
+func CheckMobileProtocolRevision(r *http.Request, paramValues []string, required bool, policy version.ClientProtocolPolicy) MobileProtocolCheckResult {
+	policy = policy.Normalize(version.DefaultMobileProtocolPolicy())
 
 	var headerVals []string
 	if r != nil {
@@ -222,8 +197,8 @@ func CheckMobileProtocolRevision(r *http.Request, paramValues []string, required
 // CheckMobileProtocolRevisionInt validates a request that may carry
 // X-Outpost-Mobile-Protocol and/or an optional JSON integer field (such as
 // mobile_protocol_revision on Mobile Pairing exchange).
-func CheckMobileProtocolRevisionInt(r *http.Request, bodyRevision *int, required bool, policy version.MobileProtocolPolicy) MobileProtocolCheckResult {
-	policy = normalizeMobileProtocolPolicy(policy)
+func CheckMobileProtocolRevisionInt(r *http.Request, bodyRevision *int, required bool, policy version.ClientProtocolPolicy) MobileProtocolCheckResult {
+	policy = policy.Normalize(version.DefaultMobileProtocolPolicy())
 	if bodyRevision == nil {
 		return CheckMobileProtocolRevision(r, nil, required, policy)
 	}
@@ -318,47 +293,4 @@ func redirectMobileProtocolOAuthError(w http.ResponseWriter, r *http.Request, is
 		params.Set("state", state)
 	}
 	http.Redirect(w, r, appendOAuthRedirectParams(redirect, params), http.StatusFound)
-}
-
-// instanceCapabilities returns the sorted list of server-support named
-// capabilities advertised identically on GET /api/v1/meta and
-// GET /api/v1/me/capabilities (ADR-0037). Per-Instance Admin feature toggles
-// stay in /api/v1/me/capabilities `features` booleans so disabling a toggle
-// never causes a client to display "Needs Outpost server X or later".
-func instanceCapabilities() []string {
-	return []string{
-		"address_book_colors",
-		"address_book_trash",
-		"calendar_guest_status",
-		"calendar_location_suggestions",
-		"calendar_occurrence_batch",
-		"calendar_response_idempotency",
-		"calendar_rsvp_v2",
-		"calendar_trash",
-		"drive_content_sha256",
-		"drive_device_attribution",
-		"drive_folder_summary",
-		"drive_mutation_preconditions",
-		"drive_oauth",
-		"drive_recursive_list",
-		"drive_write_etag",
-		"external_lookups_preference",
-		"mail_draft_idempotency",
-		"mail_html_inline_cid",
-		"mail_invitation_idempotency",
-		"mail_swipe_preferences",
-		"mail_view_summaries",
-		"mobile_oauth",
-		"mobile_pairing",
-		"mobile_push",
-		"mobile_refresh_retry_72h",
-		"notes_batch_content",
-		"notes_recent_view",
-		"pop3_trash_usage",
-		"scratchpad_append",
-		"shared_device_sessions",
-		"task_waiting_on_email",
-		"unified_contacts",
-		"unified_devices",
-	}
 }

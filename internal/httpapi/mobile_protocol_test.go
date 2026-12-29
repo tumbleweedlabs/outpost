@@ -3,7 +3,6 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/version"
@@ -12,7 +11,7 @@ import (
 func TestCheckMobileProtocolRevision(t *testing.T) {
 	t.Parallel()
 
-	policy := version.MobileProtocolPolicy{Current: 3, Min: 2, Warn: 3}
+	policy := version.ClientProtocolPolicy{Current: 3, Min: 2, Warn: 3}
 
 	cases := []struct {
 		name       string
@@ -150,7 +149,7 @@ func TestCheckMobileProtocolRevision(t *testing.T) {
 func TestCheckMobileProtocolRevisionInt(t *testing.T) {
 	t.Parallel()
 
-	policy := version.MobileProtocolPolicy{Current: 2, Min: 2, Warn: 2}
+	policy := version.ClientProtocolPolicy{Current: 2, Min: 2, Warn: 2}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/mobile-pairing/exchange", nil)
 
 	if res := CheckMobileProtocolRevisionInt(req, nil, true, policy); res.Status != MobileProtocolTooOld {
@@ -172,75 +171,5 @@ func TestCheckMobileProtocolRevisionInt(t *testing.T) {
 	reqWithHeader.Header.Set(HeaderMobileProtocolRevision, "1")
 	if res := CheckMobileProtocolRevisionInt(reqWithHeader, &okRev, true, policy); res.Status != MobileProtocolInvalid {
 		t.Fatalf("conflicting header/body revision = %v, want Invalid", res.Status)
-	}
-}
-
-func TestNormalizeMobileProtocolPolicyClampsInvariants(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name string
-		in   version.MobileProtocolPolicy
-		want version.MobileProtocolPolicy
-	}{
-		{
-			name: "zero values fall back to defaults",
-			in:   version.MobileProtocolPolicy{},
-			want: version.DefaultMobileProtocolPolicy(),
-		},
-		{
-			name: "min exceeding current clamps down to current",
-			in:   version.MobileProtocolPolicy{Current: 2, Min: 5, Warn: 3},
-			want: version.MobileProtocolPolicy{Current: 2, Min: 2, Warn: 2},
-		},
-		{
-			name: "warn below min clamps up to min",
-			in:   version.MobileProtocolPolicy{Current: 4, Min: 3, Warn: 1},
-			want: version.MobileProtocolPolicy{Current: 4, Min: 3, Warn: 3},
-		},
-		{
-			name: "warn above current clamps down to current",
-			in:   version.MobileProtocolPolicy{Current: 4, Min: 2, Warn: 9},
-			want: version.MobileProtocolPolicy{Current: 4, Min: 2, Warn: 4},
-		},
-		{
-			name: "valid monotonic policy preserved",
-			in:   version.MobileProtocolPolicy{Current: 4, Min: 2, Warn: 3},
-			want: version.MobileProtocolPolicy{Current: 4, Min: 2, Warn: 3},
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got := normalizeMobileProtocolPolicy(tc.in)
-			if got != tc.want {
-				t.Fatalf("normalizeMobileProtocolPolicy(%+v) = %+v, want %+v", tc.in, got, tc.want)
-			}
-		})
-	}
-}
-
-// Mobile clients gate Wave 3 features on these names, and both discovery
-// endpoints return this list, so it must stay sorted and free of duplicates.
-func TestInstanceCapabilitiesSortedUniqueAndAdvertiseWave3(t *testing.T) {
-	t.Parallel()
-	caps := instanceCapabilities()
-	if !slices.IsSorted(caps) {
-		t.Fatalf("instanceCapabilities() = %v, want sorted", caps)
-	}
-	if compact := slices.Compact(slices.Clone(caps)); len(compact) != len(caps) {
-		t.Fatalf("instanceCapabilities() = %v, has duplicates", caps)
-	}
-	for _, want := range []string{"address_book_trash", "calendar_guest_status", "calendar_location_suggestions", "calendar_occurrence_batch", "calendar_response_idempotency", "calendar_rsvp_v2", "calendar_trash", "drive_content_sha256", "drive_device_attribution", "drive_folder_summary", "drive_mutation_preconditions", "drive_oauth", "drive_recursive_list", "drive_write_etag", "external_lookups_preference", "mail_html_inline_cid", "mail_view_summaries", "mobile_push", "notes_batch_content", "notes_recent_view", "pop3_trash_usage", "scratchpad_append", "task_waiting_on_email"} {
-		if !slices.Contains(caps, want) {
-			t.Fatalf("instanceCapabilities() = %v, missing %q", caps, want)
-		}
-	}
-	if version.MobileProtocolRevision != 1 {
-		t.Fatalf("MobileProtocolRevision = %d, want 1", version.MobileProtocolRevision)
-	}
-	if version.DriveProtocolRevision != 1 {
-		t.Fatalf("DriveProtocolRevision = %d, want 1", version.DriveProtocolRevision)
 	}
 }

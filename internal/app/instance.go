@@ -123,10 +123,10 @@ type Options struct {
 	ModelCatalogOverride         []embeddings.CatalogModel
 	// MobileProtocol overrides the compiled-in mobile protocol revision policy
 	// (primarily for tests). Nil uses version.DefaultMobileProtocolPolicy.
-	MobileProtocol func() version.MobileProtocolPolicy
+	MobileProtocol func() version.ClientProtocolPolicy
 	// DriveProtocol overrides the compiled-in Outpost Drive protocol revision
 	// policy (primarily for tests). Nil uses version.DefaultDriveProtocolPolicy.
-	DriveProtocol func() version.DriveProtocolPolicy
+	DriveProtocol func() version.ClientProtocolPolicy
 }
 
 type authHolder struct {

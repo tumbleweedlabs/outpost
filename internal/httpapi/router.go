@@ -88,10 +88,10 @@ type Dependencies struct {
 	ProviderNetwork outbound.Network
 	// MobileProtocol supplies the active mobile protocol revision policy
 	// (current, minimum accepted, warn-below). Nil uses version.DefaultMobileProtocolPolicy.
-	MobileProtocol func() version.MobileProtocolPolicy
+	MobileProtocol func() version.ClientProtocolPolicy
 	// DriveProtocol supplies the active Outpost Drive protocol revision policy
 	// (current, minimum accepted, warn-below). Nil uses version.DefaultDriveProtocolPolicy.
-	DriveProtocol func() version.DriveProtocolPolicy
+	DriveProtocol func() version.ClientProtocolPolicy
 	// ServerVersion overrides version.ServerVersion for weak ETag derivation
 	// in parallel tests. Nil uses version.ServerVersion.
 	ServerVersion func() string

@@ -378,9 +378,9 @@ func TestMobilePairingProtocolRevisionCheckedBeforeConsumption(t *testing.T) {
 
 	var minRev atomic.Int64
 	minRev.Store(2)
-	ti := testutil.NewTestInstance(t, testutil.WithMobileProtocolPolicy(func() version.MobileProtocolPolicy {
+	ti := testutil.NewTestInstance(t, testutil.WithMobileProtocolPolicy(func() version.ClientProtocolPolicy {
 		m := int(minRev.Load())
-		return version.MobileProtocolPolicy{Current: 2, Min: m, Warn: 2}
+		return version.ClientProtocolPolicy{Current: 2, Min: m, Warn: 2}
 	}))
 	const password = "correct horse battery staple"
 	_, session := setupAdminHTTP(t, ti, "admin@example.test", "admin", password)

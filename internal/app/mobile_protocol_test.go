@@ -162,8 +162,8 @@ func TestMobileProtocolMetaAndCapabilitiesDiscovery(t *testing.T) {
 	// Custom protocol policy injected into an Instance is reflected by /api/v1/meta
 	// without mutating process globals, and /api/v1/meta itself is never refused
 	// even if the caller sends an older X-Outpost-Mobile-Protocol header.
-	customTI := testutil.NewTestInstance(t, testutil.WithMobileProtocolPolicy(func() version.MobileProtocolPolicy {
-		return version.MobileProtocolPolicy{Current: 4, Min: 2, Warn: 3}
+	customTI := testutil.NewTestInstance(t, testutil.WithMobileProtocolPolicy(func() version.ClientProtocolPolicy {
+		return version.ClientProtocolPolicy{Current: 4, Min: 2, Warn: 3}
 	}))
 	resp, customRaw := doJSONReq(t, customTI, http.MethodGet, "/api/v1/meta", nil, nil, map[string]string{
 		"X-Outpost-Mobile-Protocol": "1",
@@ -187,9 +187,9 @@ func TestMobileProtocolAppTooOldRejectsBeforeValidationAndPreservesFamily(t *tes
 
 	var minRev atomic.Int64
 	minRev.Store(1)
-	ti := testutil.NewTestInstance(t, testutil.WithMobileProtocolPolicy(func() version.MobileProtocolPolicy {
+	ti := testutil.NewTestInstance(t, testutil.WithMobileProtocolPolicy(func() version.ClientProtocolPolicy {
 		m := int(minRev.Load())
-		return version.MobileProtocolPolicy{Current: 2, Min: m, Warn: 2}
+		return version.ClientProtocolPolicy{Current: 2, Min: m, Warn: 2}
 	}))
 	_, session := setupAdminHTTP(t, ti, "admin@example.test", "admin", "correct horse battery staple")
 

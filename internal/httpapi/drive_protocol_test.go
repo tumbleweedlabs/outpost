@@ -11,7 +11,7 @@ import (
 func TestCheckDriveProtocolRevision(t *testing.T) {
 	t.Parallel()
 
-	policy := version.DriveProtocolPolicy{Current: 3, Min: 2, Warn: 3}
+	policy := version.ClientProtocolPolicy{Current: 3, Min: 2, Warn: 3}
 
 	cases := []struct {
 		name       string
@@ -173,44 +173,4 @@ func TestDualProtocolHeadersRejected(t *testing.T) {
 			t.Fatal("expected drive param alone not to trigger dual protocol")
 		}
 	})
-}
-
-func TestNormalizeDriveProtocolPolicyClampsInvariants(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name string
-		in   version.DriveProtocolPolicy
-		want version.DriveProtocolPolicy
-	}{
-		{
-			name: "zero values fall back to defaults",
-			in:   version.DriveProtocolPolicy{},
-			want: version.DefaultDriveProtocolPolicy(),
-		},
-		{
-			name: "min exceeding current clamps down to current",
-			in:   version.DriveProtocolPolicy{Current: 2, Min: 5, Warn: 3},
-			want: version.DriveProtocolPolicy{Current: 2, Min: 2, Warn: 2},
-		},
-		{
-			name: "warn below min clamps up to min",
-			in:   version.DriveProtocolPolicy{Current: 4, Min: 3, Warn: 1},
-			want: version.DriveProtocolPolicy{Current: 4, Min: 3, Warn: 3},
-		},
-		{
-			name: "warn above current clamps down to current",
-			in:   version.DriveProtocolPolicy{Current: 4, Min: 2, Warn: 9},
-			want: version.DriveProtocolPolicy{Current: 4, Min: 2, Warn: 4},
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := normalizeDriveProtocolPolicy(tc.in); got != tc.want {
-				t.Fatalf("normalizeDriveProtocolPolicy(%+v) = %+v, want %+v", tc.in, got, tc.want)
-			}
-		})
-	}
 }
