@@ -108,6 +108,7 @@ func (f *threadFixture) insert(ws, acct, folder string, msgs ...seedMsg) []strin
 		_ = tx.Rollback()
 		f.t.Fatalf("prepare insert: %v", err)
 	}
+	defer stmt.Close()
 	for i, m := range msgs {
 		f.uid++
 		f.at = f.at.Add(time.Minute)

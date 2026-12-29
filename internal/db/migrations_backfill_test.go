@@ -455,26 +455,28 @@ func TestSQLMigrationBackfills(t *testing.T) {
 	if err := s.Reader().QueryRowContext(ctx, `SELECT next_number FROM task_counters WHERE workspace_id = ?`, wsID).Scan(&nextNum); err != nil || nextNum != 1 {
 		t.Fatalf("tasks_core next_number = (%d, %v), want 1", nextNum, err)
 	}
-	rows, err := s.Reader().QueryContext(ctx, `SELECT id, role FROM task_columns WHERE workspace_id = ? ORDER BY position`, wsID)
-	if err != nil {
-		t.Fatalf("query task_columns: %v", err)
-	}
 	var firstColID string
 	colCount := 0
-	for rows.Next() {
-		var cid, role string
-		if err := rows.Scan(&cid, &role); err != nil {
-			t.Fatal(err)
+	func() {
+		rows, err := s.Reader().QueryContext(ctx, `SELECT id, role FROM task_columns WHERE workspace_id = ? ORDER BY position`, wsID)
+		if err != nil {
+			t.Fatalf("query task_columns: %v", err)
 		}
-		if !id.IsValid(id.PrefixTaskColumn, cid) {
-			t.Fatalf("backfilled column ID %q is not a valid col_ ID", cid)
+		defer rows.Close()
+		for rows.Next() {
+			var cid, role string
+			if err := rows.Scan(&cid, &role); err != nil {
+				t.Fatal(err)
+			}
+			if !id.IsValid(id.PrefixTaskColumn, cid) {
+				t.Fatalf("backfilled column ID %q is not a valid col_ ID", cid)
+			}
+			if firstColID == "" {
+				firstColID = cid
+			}
+			colCount++
 		}
-		if firstColID == "" {
-			firstColID = cid
-		}
-		colCount++
-	}
-	_ = rows.Close()
+	}()
 	if colCount != 4 {
 		t.Fatalf("tasks_core column count = %d, want 4", colCount)
 	}
@@ -790,24 +792,24 @@ func TestSQLMigrationBackfills(t *testing.T) {
 			t.Errorf("normalize_opaque_contact_uids contact_groups[%s].uid = %q, want %q", gid, got, want)
 		}
 	}
-	memberRows, err := s.Reader().QueryContext(ctx, `SELECT member_uid FROM contact_group_members WHERE group_id = ? ORDER BY member_uid`, gOpaque)
-	if err != nil {
-		t.Fatalf("query contact_group_members: %v", err)
-	}
 	var gotMembers []string
-	for memberRows.Next() {
-		var u string
-		if err := memberRows.Scan(&u); err != nil {
-			_ = memberRows.Close()
+	func() {
+		memberRows, err := s.Reader().QueryContext(ctx, `SELECT member_uid FROM contact_group_members WHERE group_id = ? ORDER BY member_uid`, gOpaque)
+		if err != nil {
+			t.Fatalf("query contact_group_members: %v", err)
+		}
+		defer memberRows.Close()
+		for memberRows.Next() {
+			var u string
+			if err := memberRows.Scan(&u); err != nil {
+				t.Fatal(err)
+			}
+			gotMembers = append(gotMembers, u)
+		}
+		if err := memberRows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		gotMembers = append(gotMembers, u)
-	}
-	if err := memberRows.Err(); err != nil {
-		_ = memberRows.Close()
-		t.Fatal(err)
-	}
-	_ = memberRows.Close()
+	}()
 	wantMembers := []string{legacyUUID, "imp-fts-person", "imp-person-1", "imp-person-2", "imp-person-4"}
 	if len(gotMembers) != len(wantMembers) {
 		t.Fatalf("normalize_opaque_contact_uids members = %v, want %v", gotMembers, wantMembers)
@@ -889,20 +891,21 @@ func TestSQLMigrationBackfills(t *testing.T) {
 
 	s = migrateThrough("drive_fts_tags")
 	// Verify tags is the last column (cid 7) so highlight(2), highlight(3), and snippet(6) stay intact.
-	colRows, err := s.Reader().QueryContext(ctx, `SELECT name FROM pragma_table_info('drive_fts')`)
-	if err != nil {
-		t.Fatalf("drive_fts_tags pragma_table_info: %v", err)
-	}
 	var ftsCols []string
-	for colRows.Next() {
-		var colName string
-		if err := colRows.Scan(&colName); err != nil {
-			_ = colRows.Close()
-			t.Fatal(err)
+	func() {
+		colRows, err := s.Reader().QueryContext(ctx, `SELECT name FROM pragma_table_info('drive_fts')`)
+		if err != nil {
+			t.Fatalf("drive_fts_tags pragma_table_info: %v", err)
 		}
-		ftsCols = append(ftsCols, colName)
-	}
-	_ = colRows.Close()
+		defer colRows.Close()
+		for colRows.Next() {
+			var colName string
+			if err := colRows.Scan(&colName); err != nil {
+				t.Fatal(err)
+			}
+			ftsCols = append(ftsCols, colName)
+		}
+	}()
 	wantCols := []string{"ws_token", "item_id", "name", "rel_path", "extension", "media_category", "body_text", "tags"}
 	if strings.Join(ftsCols, ",") != strings.Join(wantCols, ",") {
 		t.Fatalf("drive_fts_tags columns = %v, want %v", ftsCols, wantCols)
@@ -1550,23 +1553,25 @@ func TestSQLMigrationBackfills(t *testing.T) {
 		kind, targetID, label, msgID, acctID string
 		pos                                  int64
 	}
-	wRows, err := s.Reader().QueryContext(ctx,
-		`SELECT kind, target_id, position, last_known_label, mail_message_id_header, mail_account_id
-		 FROM task_waiting_on
-		 WHERE workspace_id = ? AND task_id = 'tsk_1'
-		 ORDER BY position ASC`, wsID)
-	if err != nil {
-		t.Fatalf("query migrated task_waiting_on: %v", err)
-	}
 	var gotWait []waitRow
-	for wRows.Next() {
-		var r waitRow
-		if err := wRows.Scan(&r.kind, &r.targetID, &r.pos, &r.label, &r.msgID, &r.acctID); err != nil {
-			t.Fatal(err)
+	func() {
+		wRows, err := s.Reader().QueryContext(ctx,
+			`SELECT kind, target_id, position, last_known_label, mail_message_id_header, mail_account_id
+			 FROM task_waiting_on
+			 WHERE workspace_id = ? AND task_id = 'tsk_1'
+			 ORDER BY position ASC`, wsID)
+		if err != nil {
+			t.Fatalf("query migrated task_waiting_on: %v", err)
 		}
-		gotWait = append(gotWait, r)
-	}
-	_ = wRows.Close()
+		defer wRows.Close()
+		for wRows.Next() {
+			var r waitRow
+			if err := wRows.Scan(&r.kind, &r.targetID, &r.pos, &r.label, &r.msgID, &r.acctID); err != nil {
+				t.Fatal(err)
+			}
+			gotWait = append(gotWait, r)
+		}
+	}()
 	wantWait := []waitRow{
 		{kind: "task", targetID: "tsk_wait_cascade", pos: 0, label: "Cascade task"},
 		{kind: "contact", targetID: "cnt_CARD1", pos: 1, label: "Grace Hopper"},
@@ -1994,20 +1999,22 @@ func TestSQLMigrationBackfills(t *testing.T) {
 
 	s = migrateThrough("mail_vip_materialization_and_rule_view_scopes")
 	// 1. Verify materialized mail_vip_emails backfill.
-	vipRows, err := s.Reader().QueryContext(ctx,
-		`SELECT vip_id, email_address FROM mail_vip_emails WHERE workspace_id = ? ORDER BY email_address ASC, vip_id ASC`, wsID)
-	if err != nil {
-		t.Fatalf("query mail_vip_emails: %v", err)
-	}
 	gotVIPEmails := map[string][]string{}
-	for vipRows.Next() {
-		var vid, em string
-		if err := vipRows.Scan(&vid, &em); err != nil {
-			t.Fatal(err)
+	func() {
+		vipRows, err := s.Reader().QueryContext(ctx,
+			`SELECT vip_id, email_address FROM mail_vip_emails WHERE workspace_id = ? ORDER BY email_address ASC, vip_id ASC`, wsID)
+		if err != nil {
+			t.Fatalf("query mail_vip_emails: %v", err)
 		}
-		gotVIPEmails[vid] = append(gotVIPEmails[vid], em)
-	}
-	_ = vipRows.Close()
+		defer vipRows.Close()
+		for vipRows.Next() {
+			var vid, em string
+			if err := vipRows.Scan(&vid, &em); err != nil {
+				t.Fatal(err)
+			}
+			gotVIPEmails[vid] = append(gotVIPEmails[vid], em)
+		}
+	}()
 	if got := strings.Join(gotVIPEmails[vipRowContact], ","); got != "ada.folded@vip.test,ada.work@vip.test" {
 		t.Fatalf("vipRowContact emails = %q, want ada.folded@vip.test,ada.work@vip.test", got)
 	}

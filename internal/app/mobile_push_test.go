@@ -1617,16 +1617,15 @@ func TestMobilePushDeliverAllTriggersAndErrorsHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query prior mobilepush.deliver job IDs: %v", err)
 	}
+	defer priorRows.Close()
 	for priorRows.Next() {
 		var jobID string
 		if err := priorRows.Scan(&jobID); err != nil {
-			priorRows.Close()
 			t.Fatalf("scan prior mobilepush.deliver job ID: %v", err)
 		}
 		priorDeliverJobIDs[jobID] = struct{}{}
 	}
 	if err := priorRows.Err(); err != nil {
-		priorRows.Close()
 		t.Fatalf("iterate prior mobilepush.deliver job IDs: %v", err)
 	}
 	priorRows.Close()

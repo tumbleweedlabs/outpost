@@ -134,17 +134,16 @@ func (s *Service) ReindexDriveSearch(ctx context.Context, shouldStop func() bool
 			if err != nil {
 				return err
 			}
+			defer rows.Close()
 			var staleWS []string
 			for rows.Next() {
 				var wsID string
 				if err := rows.Scan(&wsID); err != nil {
-					_ = rows.Close()
 					return err
 				}
 				staleWS = append(staleWS, wsID)
 			}
 			if err := rows.Err(); err != nil {
-				_ = rows.Close()
 				return err
 			}
 			if err := rows.Close(); err != nil {

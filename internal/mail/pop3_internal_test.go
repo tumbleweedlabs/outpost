@@ -3,6 +3,7 @@ package mail
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"net"
@@ -1337,4 +1338,129 @@ func TestPOP3TrashSpamUsageAccountingAndNeverBlocksOrAutoDeletes(t *testing.T) {
 	if secondFinal.POP3 == nil || secondFinal.POP3.TrashUsage == nil || secondFinal.POP3.TrashUsage.UsedBytes != 380<<20 || secondFinal.POP3.TrashUsage.Level != POP3TrashUsageLevelWarning {
 		t.Fatalf("second POP3 final TrashUsage = %+v, want 380 MiB warning untouched", secondFinal.POP3)
 	}
+}
+
+func TestEnsureLocalSnoozedFolder(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reuses existing unassigned Snoozed folder", func(t *testing.T) {
+		t.Parallel()
+		h := newPOP3Harness(t, pop3HarnessOptions{})
+		ctx := t.Context()
+
+		created, err := h.svc.CreateFolder(ctx, h.ws, h.userID, CreateFolderParams{
+			AccountID: h.acctID,
+			Name:      snoozedFolderName,
+		})
+		if err != nil {
+			t.Fatalf("CreateFolder(Snoozed): %v", err)
+		}
+		if created.Role != "" {
+			t.Fatalf("initial folder role = %q, want empty", created.Role)
+		}
+
+		if err := h.svc.ensureLocalSnoozedFolder(ctx, h.ws, h.acctID); err != nil {
+			t.Fatalf("ensureLocalSnoozedFolder: %v", err)
+		}
+
+		folders, err := h.svc.ListFolders(ctx, h.ws, h.acctID)
+		if err != nil {
+			t.Fatalf("ListFolders: %v", err)
+		}
+		var snoozed []MailFolderResource
+		for _, f := range folders {
+			if f.IMAPName == snoozedFolderName {
+				snoozed = append(snoozed, f)
+			}
+		}
+		if len(snoozed) != 1 {
+			t.Fatalf("expected 1 Snoozed folder, got %d: %+v", len(snoozed), snoozed)
+		}
+		if snoozed[0].ID != created.ID {
+			t.Fatalf("Snoozed folder ID = %q, want reused %q", snoozed[0].ID, created.ID)
+		}
+		if snoozed[0].Role != RoleSnoozed {
+			t.Fatalf("Snoozed folder role = %q, want %q", snoozed[0].Role, RoleSnoozed)
+		}
+	})
+
+	t.Run("rejects Snoozed folder with conflicting role", func(t *testing.T) {
+		t.Parallel()
+		h := newPOP3Harness(t, pop3HarnessOptions{})
+		ctx := t.Context()
+
+		created, err := h.svc.CreateFolder(ctx, h.ws, h.userID, CreateFolderParams{
+			AccountID: h.acctID,
+			Name:      snoozedFolderName,
+		})
+		if err != nil {
+			t.Fatalf("CreateFolder(Snoozed): %v", err)
+		}
+		if _, err := h.store.Writer().ExecContext(ctx,
+			`UPDATE mail_folders SET role = ? WHERE workspace_id = ? AND id = ?`,
+			RoleArchive, h.ws, created.ID); err != nil {
+			t.Fatalf("assign conflicting role: %v", err)
+		}
+
+		err = h.svc.ensureLocalSnoozedFolder(ctx, h.ws, h.acctID)
+		var createErr *SnoozedFolderCreateError
+		if !errors.As(err, &createErr) {
+			t.Fatalf("ensureLocalSnoozedFolder err = %v, want *SnoozedFolderCreateError", err)
+		}
+
+		got, err := h.store.Queries().GetMailFolder(ctx, sqlcgen.GetMailFolderParams{
+			WorkspaceID: h.ws, ID: created.ID,
+		})
+		if err != nil {
+			t.Fatalf("GetMailFolder: %v", err)
+		}
+		if got.Role != RoleArchive {
+			t.Fatalf("conflicting folder role mutated to %q, want %q", got.Role, RoleArchive)
+		}
+	})
+
+	t.Run("propagates real role assignment error", func(t *testing.T) {
+		t.Parallel()
+		h := newPOP3Harness(t, pop3HarnessOptions{})
+		ctx := t.Context()
+
+		created, err := h.svc.CreateFolder(ctx, h.ws, h.userID, CreateFolderParams{
+			AccountID: h.acctID,
+			Name:      snoozedFolderName,
+		})
+		if err != nil {
+			t.Fatalf("CreateFolder(Snoozed): %v", err)
+		}
+		if _, err := h.store.Writer().ExecContext(ctx, `
+			CREATE TRIGGER fail_snoozed_role_assign
+			BEFORE UPDATE OF role ON mail_folders
+			WHEN NEW.role = 'snoozed'
+			BEGIN
+				SELECT RAISE(ABORT, 'forced role assignment failure');
+			END;
+		`); err != nil {
+			t.Fatalf("create trigger: %v", err)
+		}
+
+		err = h.svc.ensureLocalSnoozedFolder(ctx, h.ws, h.acctID)
+		if err == nil {
+			t.Fatal("ensureLocalSnoozedFolder succeeded, want propagated error")
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("ensureLocalSnoozedFolder returned shadowed sql.ErrNoRows instead of real error: %v", err)
+		}
+		if !strings.Contains(err.Error(), "forced role assignment failure") {
+			t.Fatalf("ensureLocalSnoozedFolder err = %v, want trigger failure message", err)
+		}
+
+		got, err := h.store.Queries().GetMailFolder(ctx, sqlcgen.GetMailFolderParams{
+			WorkspaceID: h.ws, ID: created.ID,
+		})
+		if err != nil {
+			t.Fatalf("GetMailFolder: %v", err)
+		}
+		if got.Role != "" {
+			t.Fatalf("folder role = %q after failed assignment, want empty", got.Role)
+		}
+	})
 }
