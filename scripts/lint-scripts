@@ -64,8 +64,8 @@ is_shell_shebang() {
     [[ $line == '#!'* ]] || return 1
     local rest=${line#'#!'}
     rest=${rest#"${rest%%[![:space:]]*}"}
-    local direct_re='^(/[^[:space:]]+)?/(ba)?sh([[:space:]]|$)'
-    local env_re='^(/[^[:space:]]+)?/env([[:space:]]+-[^[:space:]]+)*[[:space:]]+(ba)?sh([[:space:]]|$)'
+    local direct_re='^(/[^[:space:]]+)?/(ba|da|a|k)?sh([[:space:]]|$)'
+    local env_re='^(/[^[:space:]]+)?/env([[:space:]]+-[^[:space:]]+)*[[:space:]]+(ba|da|a|k)?sh([[:space:]]|$)'
     [[ $rest =~ $direct_re || $rest =~ $env_re ]]
 }
 

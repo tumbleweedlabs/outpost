@@ -482,7 +482,7 @@ check-packaging:
 # across web, all six shared packages, Outpost Drive tray UI/tests, and mobile
 # using root .oxfmtrc.json exclusions (keeping zero node_modules in drive/tray).
 fmt:
-	git ls-files -z '*.go' ':!internal/db/sqlcgen/**' ':!testdata/**' ':!**/testdata/**' | xargs -0 gofmt -s -w
+	git ls-files -z --cached --others --exclude-standard '*.go' ':!internal/db/sqlcgen/**' ':!testdata/**' ':!**/testdata/**' | xargs -0 gofmt -s -w
 	npm --prefix web exec -- oxfmt --write web packages drive/tray
 	npm --prefix mobile exec -- oxfmt --write mobile
 
