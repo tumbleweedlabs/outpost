@@ -1,5 +1,5 @@
 const redirectOrigin = 'https://outpost.invalid';
-const unsafePath = /[\\\u0000-\u001f\u007f]/u;
+const unsafePath = /\\|(?=\p{ASCII})\p{Cc}/u;
 
 export function validateNext(input: unknown): string {
   if (typeof input !== 'string' || input.trim() !== input ||

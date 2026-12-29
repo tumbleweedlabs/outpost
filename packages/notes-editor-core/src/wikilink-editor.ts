@@ -219,7 +219,7 @@ export const completeWikilink: CompletionSource = async (context) => {
   const { state, pos } = context;
   const adapter = state.facet(wikilinkHostAdapter);
   if (!adapter || !canCompleteInMarkdown(state, pos)) return null;
-  const match = context.matchBefore(/(?<![!\[\\])\[\[[^\][|\r\n]{0,160}/);
+  const match = context.matchBefore(/(?<![![\\])\[\[[^\][|\r\n]{0,160}/);
   if (!match) return null;
 
   const controller = new AbortController();

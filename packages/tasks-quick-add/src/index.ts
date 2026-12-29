@@ -281,7 +281,7 @@ function overlapsAny(start: number, end: number, ranges: readonly Range[]): bool
 
 function isWordBoundaryBefore(text: string, index: number): boolean {
   if (index <= 0) return true;
-  return /[\s(\[{,;]/.test(text[index - 1]!);
+  return /[\s([{,;]/.test(text[index - 1]!);
 }
 
 function isWordBoundaryAfter(text: string, index: number): boolean {

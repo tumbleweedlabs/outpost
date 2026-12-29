@@ -133,6 +133,7 @@ export const test = base.extend<{
   driveTUSChunkBytes: [null, { option: true }],
   fakeMailSMTPMaxMessageBytes: [null, { option: true }],
   fakeMailSMTPAllowNoAuth: [false, { option: true }],
+  // oxlint-disable-next-line eslint/no-empty-pattern -- Playwright requires object destructuring for fixture functions
   dataDir: async ({}, use) => {
     const dataDir = await mkdtemp(join(tmpdir(), 'outpost-smoke-'));
     try {
@@ -414,6 +415,7 @@ export const test = base.extend<{
         if (entry.msg === 'listening') origin = 'http://' + entry.addr;
       });
 
+      let shutdownError: Error | undefined;
       try {
         await expect.poll(async () => {
           if (origin) {
@@ -447,7 +449,7 @@ export const test = base.extend<{
             if (!stopped) {
               child.kill('SIGKILL');
               await closed;
-              throw new Error('Outpost did not exit before its shutdown deadline');
+              shutdownError = new Error('Outpost did not exit before its shutdown deadline');
             }
           } finally {
             timeout.abort();
@@ -459,6 +461,7 @@ export const test = base.extend<{
           }
         }
       }
+      if (shutdownError) throw shutdownError;
     } finally {
       await proxy?.close();
     }

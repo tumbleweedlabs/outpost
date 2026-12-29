@@ -123,9 +123,13 @@ const EXCLUDED_COMPLETION_NODES = new Set([
   'ObsidianEmbed',
 ]);
 
-const VALID_AT_PRECEDING_RE = /^[\s(\[{"'«‹“‘—–（【「『]$/;
+const VALID_AT_PRECEDING_RE = /^[\s([{"'«‹“‘—–（【「『]$/;
 const QUERY_STOP_CHAR_RE = /[\r\n\t|[\])<>`{}\\]/;
-const WIKILINK_FORBIDDEN_RE = /[\\\x00[\]|#\r\n]/;
+const WIKILINK_FORBIDDEN_RE = /[\\[\]|#\r\n]/;
+
+function hasForbiddenWikilinkChar(value: string): boolean {
+  return value.includes('\0') || WIKILINK_FORBIDDEN_RE.test(value);
+}
 const MARKDOWN_EXT_RE = /\.(md|markdown)$/i;
 const MAX_QUERY_LENGTH = 60;
 const MAX_QUERY_SPACES = 3;
@@ -321,7 +325,7 @@ function notePathSegments(path: string): string[] {
 
 function isValidWikilinkTarget(target: string): boolean {
   if (!target || target.trim() !== target) return false;
-  if (WIKILINK_FORBIDDEN_RE.test(target)) return false;
+  if (hasForbiddenWikilinkChar(target)) return false;
   if (target === '.' || target === '..' || target.startsWith('./') || target.startsWith('../')) {
     return false;
   }
@@ -374,7 +378,7 @@ export function formatNoteWikilink(
       title
       && basenameStem
       && title.toLowerCase() !== basenameStem.toLowerCase()
-      && !WIKILINK_FORBIDDEN_RE.test(title)
+      && !hasForbiddenWikilinkChar(title)
     ) {
       return `[[${target}|${title}]]`;
     }
@@ -484,7 +488,7 @@ export function formatVerifiedNoteWikilink(
       title
       && stem
       && title.toLowerCase() !== stem.toLowerCase()
-      && !WIKILINK_FORBIDDEN_RE.test(title)
+      && !hasForbiddenWikilinkChar(title)
     ) {
       return `[[${cleanTarget}|${title}]]`;
     }

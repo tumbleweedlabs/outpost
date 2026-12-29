@@ -321,7 +321,7 @@ async function emailGroup(group: Group) {
     } else if (bcc.length === 0) {
       showToast({ message: `No one in ${group.name} has an email address` });
     } else {
-      openCompose({ bcc });
+      await openCompose({ bcc });
     }
   } catch {
     closeToast(busy);

@@ -257,7 +257,7 @@ export function MailListPane({
             return;
           }
         }
-        return triage.runAction(actionKind, [row], allowed);
+        return triage.runAction(actionKind, [row], allowed, undefined, false, true);
       };
       return {
         leftActions: toSwipeableRowActions({

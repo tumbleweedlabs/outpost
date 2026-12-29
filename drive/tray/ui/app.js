@@ -59,11 +59,14 @@ export function createOfflineManagerApp({ doc, bridge, storage = null }) {
   let refreshScheduled = false;
 
   function track(promise) {
-    const wrapped = Promise.resolve(promise).finally(() => {
-      pendingPromises.delete(wrapped);
-    });
+    const wrapped = Promise.resolve(promise)
+      .catch((err) => {
+        store.setNotice("err", errorMessage(err));
+      })
+      .finally(() => {
+        pendingPromises.delete(wrapped);
+      });
     pendingPromises.add(wrapped);
-    return wrapped;
   }
 
   async function flushPending() {

@@ -483,6 +483,7 @@ test.describe('Admin Settings -> AI (Local GGUF files)', () => {
 });
 
 const envLockedTest = test.extend<{ mockEmbeddings: MockEmbeddingsServer }>({
+  // oxlint-disable-next-line eslint/no-empty-pattern -- Playwright requires object destructuring for fixture functions
   mockEmbeddings: async ({}, use) => {
     const server = await startMockEmbeddingsServer({ 'env-locked-embed': 8 });
     try {

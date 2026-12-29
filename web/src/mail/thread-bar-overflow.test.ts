@@ -175,7 +175,7 @@ describe('computeThreadBarLayout', () => {
   });
 
   it('does not set showLabels when no item defines a labelled width', () => {
-    const unlabelled = desktopInboxItems.map(({ labelledWidth: _, ...rest }) => rest);
+    const unlabelled = desktopInboxItems.map(({ id, group, compactWidth }) => ({ id, group, compactWidth }));
     expect(computeThreadBarLayout(unlabelled, metrics(800))).toEqual({
       inlineCount: 9,
       showLabels: false,

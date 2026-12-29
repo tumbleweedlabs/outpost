@@ -551,9 +551,9 @@ export function TaskActionMenuContent({
           className="menu-item"
           data-tone="danger"
           disabled={overBulkLimit}
-          onClick={() => {
+          onClick={async () => {
             if (extensions?.onDelete) {
-              extensions.onDelete(effectiveTargets);
+              await extensions.onDelete(effectiveTargets);
             } else {
               onDelete?.(task);
             }

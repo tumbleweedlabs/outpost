@@ -14,7 +14,7 @@
       }
       delete document.documentElement.dataset.mode;
     }
-  } catch (_err) {
+  } catch {
     // Ignore storage access errors in restricted webview contexts.
   }
 })();

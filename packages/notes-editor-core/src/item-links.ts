@@ -224,18 +224,31 @@ export class ItemLinkWidget extends WidgetType {
     trigger.append(icon, labelSpan);
 
     let pending = false;
+    const clearPending = () => {
+      pending = false;
+      delete trigger.dataset.resolving;
+      trigger.removeAttribute('aria-busy');
+    };
     trigger.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      if (pending || !this.scope) return;
+      const scope = this.scope;
+      if (pending || !scope) return;
       pending = true;
       trigger.dataset.resolving = 'true';
       trigger.setAttribute('aria-busy', 'true');
-      Promise.resolve(this.scope.open(this.parsed, this.plainLabel)).finally(() => {
-        pending = false;
-        delete trigger.dataset.resolving;
-        trigger.removeAttribute('aria-busy');
-      });
+      let openResult: void | Promise<void>;
+      try {
+        openResult = scope.open(this.parsed, this.plainLabel);
+      } catch {
+        clearPending();
+        return;
+      }
+      Promise.resolve(openResult)
+        .finally(clearPending)
+        .catch(() => {
+          // Host open handler surfaces its own failure UI; guard against unhandled rejection.
+        });
     });
 
     wrapper.addEventListener('mousedown', (event) => {

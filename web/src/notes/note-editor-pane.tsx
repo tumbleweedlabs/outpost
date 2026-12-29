@@ -532,8 +532,8 @@ export function NoteEditorPane({
     }
   }
 
-  function closeNote() {
-    session.discard();
+  async function closeNote() {
+    await session.discard();
     const options = { replace: true, ignoreBlocker: true };
     if (surface === 'notes') {
       void navigate({ ...options, to: '/notes' });
@@ -870,8 +870,8 @@ export function NoteEditorPane({
           destructive
           history={false}
           testID="leave-unsaved-dialog"
-          onConfirm={() => {
-            session.discard();
+          onConfirm={async () => {
+            await session.discard();
             setTitleValue(shownTitle(doc.title));
             setRenameError('');
             if (surface === 'notes') {

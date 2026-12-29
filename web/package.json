@@ -9,6 +9,7 @@
     "generate:api": "openapi-typescript ../api/openapi.json -o ../packages/api-client/src/schema.d.ts",
     "check:api": "openapi-typescript ../api/openapi.json -o ../packages/api-client/src/schema.d.ts --check",
     "typecheck": "tsc --noEmit",
+    "lint": "oxlint --type-aware --deny-warnings .",
     "dev": "vite",
     "build": "vite build",
     "test": "vitest run",

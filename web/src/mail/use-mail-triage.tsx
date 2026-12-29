@@ -537,13 +537,29 @@ export function useMailTriage({
 
   function runAction(
     action: MailMessageAction,
+    rows?: ListRow[],
+    allowed?: ReadonlySet<MailMessageAction>,
+    destinationFolderID?: string,
+    confirmed?: boolean,
+  ): void;
+  function runAction(
+    action: MailMessageAction,
+    rows: ListRow[] | undefined,
+    allowed: ReadonlySet<MailMessageAction> | undefined,
+    destinationFolderID: string | undefined,
+    confirmed: boolean,
+    withOutcome: true,
+  ): boolean | Promise<boolean>;
+  function runAction(
+    action: MailMessageAction,
     rows: ListRow[] = actionTargets(),
     allowed: ReadonlySet<MailMessageAction> = rows.length === 1 && rows[0]?.id === liveTargetRef.current.selectedSummary?.id && !liveTargetRef.current.selecting
       ? readerActions
       : allowedActionsForRows(rows),
     destinationFolderID?: string,
     confirmed = false,
-  ): boolean | Promise<boolean> {
+    _withOutcome?: boolean,
+  ): void | boolean | Promise<boolean> {
     // A move to a folder the User chose goes through the same action and job.
     if (rows.length === 0 || (action === 'move' ? !destinationFolderID : !allowed.has(action))) return false;
     // Deleting for good can't be undone, so it asks first.
