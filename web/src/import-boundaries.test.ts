@@ -1,12 +1,31 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import * as ts from 'typescript/ast';
+import { API as TypeScriptAPI } from 'typescript/sync';
+import { afterAll, describe, expect, it } from 'vitest';
 
 const srcRoot = dirname(fileURLToPath(import.meta.url));
 
 const specifierCache = new Map<string, string[]>();
+let tsApi: TypeScriptAPI | null = null;
+
+function parseSourceFile<T>(filePath: string, source: string, use: (ast: ts.SourceFile) => T): T {
+  tsApi ??= new TypeScriptAPI();
+  const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const rootedPath = filePath.startsWith('/') ? filePath : `/${filePath.replace(/^\/+/, '')}`;
+  const retained = tsApi.createSourceFile(rootedPath, source, { scriptKind });
+  try {
+    return use(retained.sourceFile);
+  } finally {
+    retained.dispose();
+  }
+}
+
+afterAll(() => {
+  tsApi?.close();
+  tsApi = null;
+});
 
 function resolveLocal(fromFile: string, specifier: string): string | null {
   if (!specifier.startsWith('.')) return null;
@@ -28,36 +47,37 @@ function staticRuntimeSpecifiers(filePath: string): string[] {
   const cached = specifierCache.get(filePath);
   if (cached) return cached;
   const source = readFileSync(filePath, 'utf8');
-  const kind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  const ast = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, false, kind);
-  const out: string[] = [];
-  for (const stmt of ast.statements) {
-    if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
-      if (stmt.importClause?.isTypeOnly) continue;
-      if (
-        stmt.importClause &&
-        !stmt.importClause.name &&
-        stmt.importClause.namedBindings &&
-        ts.isNamedImports(stmt.importClause.namedBindings) &&
-        stmt.importClause.namedBindings.elements.length > 0 &&
-        stmt.importClause.namedBindings.elements.every((el) => el.isTypeOnly)
-      ) {
-        continue;
+  const out = parseSourceFile(filePath, source, (ast) => {
+    const specs: string[] = [];
+    for (const stmt of ast.statements) {
+      if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+        if (stmt.importClause?.phaseModifier === ts.SyntaxKind.TypeKeyword) continue;
+        if (
+          stmt.importClause &&
+          !stmt.importClause.name &&
+          stmt.importClause.namedBindings &&
+          ts.isNamedImports(stmt.importClause.namedBindings) &&
+          stmt.importClause.namedBindings.elements.length > 0 &&
+          stmt.importClause.namedBindings.elements.every((el) => el.isTypeOnly)
+        ) {
+          continue;
+        }
+        specs.push(stmt.moduleSpecifier.text);
+      } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+        if (stmt.isTypeOnly) continue;
+        if (
+          stmt.exportClause &&
+          ts.isNamedExports(stmt.exportClause) &&
+          stmt.exportClause.elements.length > 0 &&
+          stmt.exportClause.elements.every((el) => el.isTypeOnly)
+        ) {
+          continue;
+        }
+        specs.push(stmt.moduleSpecifier.text);
       }
-      out.push(stmt.moduleSpecifier.text);
-    } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
-      if (stmt.isTypeOnly) continue;
-      if (
-        stmt.exportClause &&
-        ts.isNamedExports(stmt.exportClause) &&
-        stmt.exportClause.elements.length > 0 &&
-        stmt.exportClause.elements.every((el) => el.isTypeOnly)
-      ) {
-        continue;
-      }
-      out.push(stmt.moduleSpecifier.text);
     }
-  }
+    return specs;
+  });
   specifierCache.set(filePath, out);
   return out;
 }
@@ -386,26 +406,26 @@ describe('static runtime import boundaries', () => {
 
     const allModuleSpecifiers = (filePath: string): string[] => {
       const source = readFileSync(filePath, 'utf8');
-      const kind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-      const ast = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, false, kind);
-      const out: string[] = [];
-      const visit = (node: ts.Node) => {
-        if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-          out.push(node.moduleSpecifier.text);
-        } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
-          out.push(node.moduleSpecifier.text);
-        } else if (
-          ts.isCallExpression(node)
-          && node.expression.kind === ts.SyntaxKind.ImportKeyword
-          && node.arguments.length > 0
-          && ts.isStringLiteral(node.arguments[0]!)
-        ) {
-          out.push(node.arguments[0]!.text);
-        }
-        ts.forEachChild(node, visit);
-      };
-      visit(ast);
-      return out;
+      return parseSourceFile(filePath, source, (ast) => {
+        const out: string[] = [];
+        const visit = (node: ts.Node) => {
+          if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+            out.push(node.moduleSpecifier.text);
+          } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+            out.push(node.moduleSpecifier.text);
+          } else if (
+            ts.isCallExpression(node)
+            && node.expression.kind === ts.SyntaxKind.ImportKeyword
+            && node.arguments.length > 0
+            && ts.isStringLiteral(node.arguments[0]!)
+          ) {
+            out.push(node.arguments[0]!.text);
+          }
+          node.forEachChild(visit);
+        };
+        visit(ast);
+        return out;
+      });
     };
 
     const cssLocalSpecifiers = (filePath: string): string[] => {
@@ -579,26 +599,26 @@ describe('static runtime import boundaries', () => {
 
     const allModuleSpecifiers = (filePath: string): string[] => {
       const source = readFileSync(filePath, 'utf8');
-      const kind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-      const ast = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, false, kind);
-      const out: string[] = [];
-      const visit = (node: ts.Node) => {
-        if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-          out.push(node.moduleSpecifier.text);
-        } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
-          out.push(node.moduleSpecifier.text);
-        } else if (
-          ts.isCallExpression(node)
-          && node.expression.kind === ts.SyntaxKind.ImportKeyword
-          && node.arguments.length > 0
-          && ts.isStringLiteral(node.arguments[0]!)
-        ) {
-          out.push(node.arguments[0]!.text);
-        }
-        ts.forEachChild(node, visit);
-      };
-      visit(ast);
-      return out;
+      return parseSourceFile(filePath, source, (ast) => {
+        const out: string[] = [];
+        const visit = (node: ts.Node) => {
+          if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+            out.push(node.moduleSpecifier.text);
+          } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+            out.push(node.moduleSpecifier.text);
+          } else if (
+            ts.isCallExpression(node)
+            && node.expression.kind === ts.SyntaxKind.ImportKeyword
+            && node.arguments.length > 0
+            && ts.isStringLiteral(node.arguments[0]!)
+          ) {
+            out.push(node.arguments[0]!.text);
+          }
+          node.forEachChild(visit);
+        };
+        visit(ast);
+        return out;
+      });
     };
 
     const webViolations: string[] = [];

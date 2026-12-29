@@ -31,6 +31,10 @@
 !web/index.html
 !web/package.json
 !web/package-lock.json
+!web/compat/
+!web/compat/openapi-typescript/
+!web/compat/openapi-typescript/package.json
+!web/compat/openapi-typescript/bin.mjs
 !web/tsconfig.json
 !web/vite.config.ts
 !web/scripts/

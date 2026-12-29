@@ -1,0 +1,13 @@
+{
+  "name": "@outpost/mobile-eslint-compat",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Isolated TypeScript 6.0.3 compatibility boundary for eslint-config-expo and @typescript-eslint while mobile/ compiles with Go-native typescript@7.1.2.",
+  "exports": {
+    "./flat": "./flat.cjs"
+  },
+  "dependencies": {
+    "eslint-config-expo": "~58.0.4",
+    "typescript": "6.0.3"
+  }
+}
