@@ -538,7 +538,7 @@ func (s *Service) keepRemoteTx(ctx context.Context, q *sqlcgen.Queries, collecti
 	return q.CreateSyncConflict(ctx, sqlcgen.CreateSyncConflictParams{
 		ID: conflictID, WorkspaceID: collection.WorkspaceID, ConnectionID: collection.ConnectionID, CollectionID: collection.ID,
 		Href: sent.Href, ItemKind: ItemEvent, EventID: event.ID, Summary: summary, Reason: reason, Detail: detail, LocalOp: sent.Op,
-		LocalIcal: local, RemoteIcal: remoteRaw, RemoteEtag: remoteETag, Notify: true, CreatedAt: s.Now(),
+		LocalIcal: local, RemoteIcal: remoteRaw, RemoteEtag: remoteETag, Notify: true, OccurrenceRsvpJson: "{}", CreatedAt: s.Now(),
 	})
 }
 
@@ -798,13 +798,17 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 						nextAttempt = sent.NextAttemptAt
 					}
 					overrides, err := q.RebaseDeclineDAVPush(ctx, sqlcgen.RebaseDeclineDAVPushParams{
-						BaseEtag:     remoteETag,
-						Ical:         pushICal,
-						Summary:      livePayload.Summary,
-						Now:          nextAttempt,
-						CollectionID: collection.ID,
-						Href:         sent.Href,
-						Revision:     sent.Revision,
+						BaseEtag:           remoteETag,
+						Ical:               pushICal,
+						Summary:            livePayload.Summary,
+						Notify:             sent.Notify,
+						Comment:            sent.Comment,
+						RecurrenceID:       sent.RecurrenceID,
+						OccurrenceRsvpJson: sent.OccurrenceRsvpJson,
+						Now:                nextAttempt,
+						CollectionID:       collection.ID,
+						Href:               sent.Href,
+						Revision:           sent.Revision,
 					})
 					if err != nil && !errors.Is(err, sql.ErrNoRows) {
 						return err
@@ -869,7 +873,7 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 			ID: conflictID, WorkspaceID: collection.WorkspaceID, ConnectionID: collection.ConnectionID, CollectionID: collection.ID,
 			Href: sent.Href, ItemKind: ItemEvent, EventID: conflictEventID, Summary: summary, Reason: reason, Detail: detail, LocalOp: sent.Op,
 			LocalIcal: sent.Ical, RemoteIcal: remoteRaw, RemoteEtag: remoteETag,
-			Notify: sent.Notify, Comment: sent.Comment, IsDecline: true, RecurrenceID: sent.RecurrenceID, CreatedAt: s.Now(),
+			Notify: sent.Notify, Comment: sent.Comment, IsDecline: true, RecurrenceID: sent.RecurrenceID, OccurrenceRsvpJson: "{}", CreatedAt: s.Now(),
 		})
 	}
 
@@ -905,13 +909,17 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 					nextAttempt = sent.NextAttemptAt
 				}
 				overrides, err := q.RebaseDeclineDAVPush(ctx, sqlcgen.RebaseDeclineDAVPushParams{
-					BaseEtag:     remoteETag,
-					Ical:         rebased.Raw,
-					Summary:      rebased.Summary,
-					Now:          nextAttempt,
-					CollectionID: collection.ID,
-					Href:         sent.Href,
-					Revision:     sent.Revision,
+					BaseEtag:           remoteETag,
+					Ical:               rebased.Raw,
+					Summary:            rebased.Summary,
+					Notify:             sent.Notify,
+					Comment:            sent.Comment,
+					RecurrenceID:       sent.RecurrenceID,
+					OccurrenceRsvpJson: sent.OccurrenceRsvpJson,
+					Now:                nextAttempt,
+					CollectionID:       collection.ID,
+					Href:               sent.Href,
+					Revision:           sent.Revision,
 				})
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
@@ -970,7 +978,7 @@ func (s *Service) keepRemoteDeclineTx(ctx context.Context, q *sqlcgen.Queries, c
 		ID: conflictID, WorkspaceID: collection.WorkspaceID, ConnectionID: collection.ConnectionID, CollectionID: collection.ID,
 		Href: sent.Href, ItemKind: ItemEvent, EventID: conflictEventID, Summary: summary, Reason: reason, Detail: detail, LocalOp: sent.Op,
 		LocalIcal: sent.Ical, RemoteIcal: remoteRaw, RemoteEtag: remoteETag,
-		Notify: sent.Notify, Comment: sent.Comment, IsDecline: true, RecurrenceID: sent.RecurrenceID, CreatedAt: s.Now(),
+		Notify: sent.Notify, Comment: sent.Comment, IsDecline: true, RecurrenceID: sent.RecurrenceID, OccurrenceRsvpJson: "{}", CreatedAt: s.Now(),
 	})
 }
 
@@ -1055,7 +1063,7 @@ func (s *Service) keepRemoteCardTx(ctx context.Context, q *sqlcgen.Queries, coll
 	return q.CreateSyncConflict(ctx, sqlcgen.CreateSyncConflictParams{
 		ID: conflictID, WorkspaceID: workspace, ConnectionID: collection.ConnectionID, CollectionID: collection.ID,
 		Href: sent.Href, ItemKind: sent.ItemKind, EventID: itemID, Summary: summary, Reason: reason, Detail: detail, LocalOp: sent.Op,
-		LocalIcal: contacts.WireCard(local), RemoteIcal: remoteRaw, RemoteEtag: remoteETag, Notify: true, CreatedAt: s.Now(),
+		LocalIcal: contacts.WireCard(local), RemoteIcal: remoteRaw, RemoteEtag: remoteETag, Notify: true, OccurrenceRsvpJson: "{}", CreatedAt: s.Now(),
 	})
 }
 

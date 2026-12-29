@@ -293,14 +293,14 @@ func davObjectFor(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.Da
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", "", err
 	}
-	objects, err := q.ListDAVObjects(ctx, collection.ID)
-	if err != nil {
-		return "", "", err
+	object, err = q.GetDAVObjectForTrashEvent(ctx, sqlcgen.GetDAVObjectForTrashEventParams{
+		CollectionID: collection.ID, TrashEventID: sql.NullString{String: event.ID, Valid: true},
+	})
+	if err == nil {
+		return object.Href, object.Etag, nil
 	}
-	for _, item := range objects {
-		if item.Kind == "event" && item.TrashEventID.Valid && item.TrashEventID.String == event.ID {
-			return item.Href, item.Etag, nil
-		}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", "", err
 	}
 	push, err := q.GetCollectionPushForEvent(ctx, sqlcgen.GetCollectionPushForEventParams{CollectionID: collection.ID, EventID: event.ID})
 	if err == nil {
@@ -494,21 +494,22 @@ func (s *Service) savePush(ctx context.Context, q *sqlcgen.Queries, collection s
 		itemKind = ItemEvent
 	}
 	push := sqlcgen.UpsertDAVPushParams{
-		CollectionID: collection.ID,
-		Href:         spec.Href,
-		WorkspaceID:  collection.WorkspaceID,
-		ConnectionID: collection.ConnectionID,
-		ItemKind:     itemKind,
-		EventID:      spec.EventID,
-		Op:           spec.Op,
-		BaseEtag:     spec.BaseEtag,
-		Ical:         spec.Ical,
-		Summary:      spec.Summary,
-		Notify:       !spec.Quiet,
-		Comment:      spec.Comment,
-		IsDecline:    spec.IsDecline,
-		RecurrenceID: spec.RecurrenceID,
-		Now:          s.Now(),
+		CollectionID:       collection.ID,
+		Href:               spec.Href,
+		WorkspaceID:        collection.WorkspaceID,
+		ConnectionID:       collection.ConnectionID,
+		ItemKind:           itemKind,
+		EventID:            spec.EventID,
+		Op:                 spec.Op,
+		BaseEtag:           spec.BaseEtag,
+		Ical:               spec.Ical,
+		Summary:            spec.Summary,
+		Notify:             !spec.Quiet,
+		Comment:            spec.Comment,
+		IsDecline:          spec.IsDecline,
+		RecurrenceID:       spec.RecurrenceID,
+		OccurrenceRsvpJson: "{}",
+		Now:                s.Now(),
 	}
 	if err := q.UpsertDAVPush(ctx, push); err != nil {
 		return err
