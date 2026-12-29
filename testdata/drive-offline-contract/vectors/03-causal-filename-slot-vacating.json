@@ -1,0 +1,437 @@
+{
+  "metadata": {
+    "id": "03-causal-filename-slot-vacating",
+    "title": "Filename slot-vacating causal dependencies before create and rename",
+    "description": "Renaming or moving an existing item out of a (parent, name) slot must block a subsequent create or rename into that vacated slot even when the slot-vacating mutation temporarily hits 409 storage_job_conflict and retries.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000000301",
+        "parent_id": null,
+        "name": "Docs",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Docs",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000302",
+        "parent_id": null,
+        "name": "Archive",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Archive",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000303",
+        "parent_id": "itm_0195a000000070008000000000000301",
+        "name": "report.txt",
+        "kind": "file",
+        "size_bytes": 10,
+        "path": "Docs/report.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:old-report\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000304",
+        "parent_id": "itm_0195a000000070008000000000000301",
+        "name": "summary.txt",
+        "kind": "file",
+        "size_bytes": 12,
+        "path": "Docs/summary.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:old-summary\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000305",
+        "parent_id": "itm_0195a000000070008000000000000301",
+        "name": "draft.txt",
+        "kind": "file",
+        "size_bytes": 14,
+        "path": "Docs/draft.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:draft-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "new_report",
+        "content_utf8": "new report content",
+        "content_sha256": "e1e294ae757d255833271df1e3738c424459ae24f7d59a59e6be2bd14b06e1aa",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_rename_vacate",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000000303",
+        "parent_id": "itm_0195a000000070008000000000000301",
+        "previous_name": "report.txt",
+        "name": "report-old.txt",
+        "base_write_etag": "\"v1:old-report\""
+      },
+      {
+        "id": "chg_create_into_slot",
+        "op": "create_file",
+        "item_id": "tmp_file_report_new",
+        "parent_id": "itm_0195a000000070008000000000000301",
+        "name": "report.txt",
+        "staged_file_ref": "new_report"
+      },
+      {
+        "id": "chg_move_vacate",
+        "op": "move",
+        "item_id": "itm_0195a000000070008000000000000304",
+        "parent_id": "itm_0195a000000070008000000000000301",
+        "destination_parent_id": "itm_0195a000000070008000000000000302",
+        "name": "summary.txt",
+        "base_write_etag": "\"v1:old-summary\""
+      },
+      {
+        "id": "chg_rename_into_slot",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000000305",
+        "parent_id": "itm_0195a000000070008000000000000301",
+        "previous_name": "draft.txt",
+        "name": "summary.txt",
+        "base_write_etag": "\"v1:draft-1\""
+      }
+    ]
+  },
+  "scripted_server": {
+    "bindings": {
+      "tmp_file_report_new": "itm_0195a000000070008000000000000306"
+    },
+    "stubs": [
+      {
+        "id": "rename_vacate_1_busy_409",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000303",
+          "body_json": {
+            "name": "report-old.txt"
+          }
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:storage_job_conflict",
+            "title": "Conflict",
+            "status": 409,
+            "code": "storage_job_conflict",
+            "detail": "Check Activity & Uploads for the current storage operation."
+          }
+        }
+      },
+      {
+        "id": "rename_vacate_1",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000303",
+          "body_json": {
+            "name": "report-old.txt"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000000303",
+            "parent_id": "itm_0195a000000070008000000000000301",
+            "name": "report-old.txt",
+            "kind": "file",
+            "size_bytes": 10,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "path": "Docs/report-old.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:old-report-renamed\"",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "create_into_slot_1",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000000301",
+            "name": "report.txt"
+          }
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"v1:new-report-1\""
+          },
+          "body_json": {
+            "id": "{{tmp_file_report_new}}",
+            "parent_id": "itm_0195a000000070008000000000000301",
+            "name": "report.txt",
+            "kind": "file",
+            "size_bytes": 18,
+            "modified_at": "2026-12-01T12:00:02Z",
+            "path": "Docs/report.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:new-report-1\"",
+            "etag": "\"v1:new-report-1\"",
+            "content_sha256": "e1e294ae757d255833271df1e3738c424459ae24f7d59a59e6be2bd14b06e1aa",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "move_vacate_2_busy_409",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/transfer",
+          "body_json": {
+            "destination_id": "itm_0195a000000070008000000000000302",
+            "item_ids": [
+              "itm_0195a000000070008000000000000304"
+            ],
+            "operation": "move"
+          }
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:storage_job_conflict",
+            "title": "Conflict",
+            "status": 409,
+            "code": "storage_job_conflict",
+            "detail": "Check Activity & Uploads for the current storage operation."
+          }
+        }
+      },
+      {
+        "id": "move_vacate_2",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/transfer",
+          "body_json": {
+            "destination_id": "itm_0195a000000070008000000000000302",
+            "item_ids": [
+              "itm_0195a000000070008000000000000304"
+            ],
+            "operation": "move"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000000304",
+                "parent_id": "itm_0195a000000070008000000000000302",
+                "name": "summary.txt",
+                "kind": "file",
+                "size_bytes": 12,
+                "modified_at": "2026-12-01T12:00:03Z",
+                "path": "Archive/summary.txt",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:old-summary-moved\"",
+                "starred": false,
+                "hidden": false
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "rename_into_slot_2",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000305",
+          "body_json": {
+            "name": "summary.txt"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000000305",
+            "parent_id": "itm_0195a000000070008000000000000301",
+            "name": "summary.txt",
+            "kind": "file",
+            "size_bytes": 14,
+            "modified_at": "2026-12-01T12:00:04Z",
+            "path": "Docs/summary.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:draft-renamed\"",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      }
+    ],
+    "observational_defaults": {
+      "drive_jobs": []
+    }
+  },
+  "expected": {
+    "request_order": [
+      {
+        "before": "rename_vacate_1_busy_409",
+        "after": "rename_vacate_1"
+      },
+      {
+        "before": "rename_vacate_1",
+        "after": "create_into_slot_1"
+      },
+      {
+        "before": "move_vacate_2_busy_409",
+        "after": "move_vacate_2"
+      },
+      {
+        "before": "move_vacate_2",
+        "after": "rename_into_slot_2"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "rename_vacate_1_busy_409",
+        "calls": 1
+      },
+      {
+        "stub_id": "rename_vacate_1",
+        "calls": 1
+      },
+      {
+        "stub_id": "create_into_slot_1",
+        "calls": 1
+      },
+      {
+        "stub_id": "move_vacate_2_busy_409",
+        "calls": 1
+      },
+      {
+        "stub_id": "move_vacate_2",
+        "calls": 1
+      },
+      {
+        "stub_id": "rename_into_slot_2",
+        "calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_equals",
+        "stub_id": "rename_vacate_1",
+        "header": "If-Match",
+        "value": "\"v1:old-report\""
+      },
+      {
+        "kind": "idempotency_key_reused",
+        "first_stub_id": "rename_vacate_1_busy_409",
+        "second_stub_id": "rename_vacate_1"
+      },
+      {
+        "kind": "json_field_equals",
+        "stub_id": "move_vacate_2",
+        "path": "expected_write_etag.itm_0195a000000070008000000000000304",
+        "value": "\"v1:old-summary\""
+      },
+      {
+        "kind": "idempotency_key_reused",
+        "first_stub_id": "move_vacate_2_busy_409",
+        "second_stub_id": "move_vacate_2"
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "rename_into_slot_2",
+        "header": "If-Match",
+        "value": "\"v1:draft-1\""
+      },
+      {
+        "kind": "header_present",
+        "stub_id": "create_into_slot_1",
+        "header": "Idempotency-Key"
+      },
+      {
+        "kind": "header_present",
+        "stub_id": "rename_into_slot_2",
+        "header": "Idempotency-Key"
+      }
+    ],
+    "expect_no_conflicts": true,
+    "change_outcomes": [
+      {
+        "change_id": "chg_rename_vacate",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_create_into_slot",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_move_vacate",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_rename_into_slot",
+        "status": "completed"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000000303",
+        "parent_id": "itm_0195a000000070008000000000000301",
+        "name": "report-old.txt",
+        "write_etag": "\"v1:old-report-renamed\""
+      },
+      {
+        "logical_id": "tmp_file_report_new",
+        "server_id": "itm_0195a000000070008000000000000306",
+        "parent_id": "itm_0195a000000070008000000000000301",
+        "name": "report.txt",
+        "write_etag": "\"v1:new-report-1\""
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000000304",
+        "parent_id": "itm_0195a000000070008000000000000302",
+        "name": "summary.txt",
+        "write_etag": "\"v1:old-summary-moved\""
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000000305",
+        "parent_id": "itm_0195a000000070008000000000000301",
+        "name": "summary.txt",
+        "write_etag": "\"v1:draft-renamed\""
+      }
+    ]
+  }
+}

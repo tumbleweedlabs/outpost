@@ -1,0 +1,167 @@
+{
+  "metadata": {
+    "id": "10-s3-202-job-failure-non-conflict-key-rotation",
+    "title": "S3 202 async job non-conflict failure clears job_id, rotates Idempotency-Key, and retains by engine class",
+    "description": "When an S3 202 async job fails and live server inspection confirms no remote divergence or name collision, every client must clear the dead job_id, rotate its Idempotency-Key, never stage a Sync Conflict, and park failed on interactive engines (Rust/TypeScript) or retain retryable on headless extensions (Swift/Kotlin).",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000001001",
+        "parent_id": null,
+        "name": "notes.txt",
+        "kind": "file",
+        "size_bytes": 15,
+        "path": "notes.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"s3:notes-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_rename_nonconflict",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000001001",
+        "parent_id": null,
+        "previous_name": "notes.txt",
+        "name": "notes-v2.txt",
+        "base_write_etag": "\"s3:notes-1\""
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "rename_nonconflict_202",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001001",
+          "body_json": {
+            "name": "notes-v2.txt"
+          }
+        },
+        "respond": {
+          "status": 202,
+          "headers": {
+            "Location": "/api/v1/jobs/job_0195a000000070008000000000001001",
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "job_id": "job_0195a000000070008000000000001001"
+          }
+        }
+      },
+      {
+        "id": "get_item_unchanged",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001001"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001001",
+            "name": "notes.txt",
+            "kind": "file",
+            "size_bytes": 15,
+            "modified_at": "2026-12-01T10:00:00Z",
+            "path": "notes.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"s3:notes-1\"",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "list_root_no_collision",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000001001",
+                "name": "notes.txt",
+                "kind": "file",
+                "size_bytes": 15,
+                "modified_at": "2026-12-01T10:00:00Z",
+                "path": "notes.txt",
+                "mime_type": "text/plain",
+                "write_etag": "\"s3:notes-1\"",
+                "starred": false,
+                "hidden": false
+              }
+            ],
+            "breadcrumbs": [],
+            "next_cursor": "",
+            "has_more": false
+          }
+        }
+      }
+    ],
+    "job_transitions": [
+      {
+        "job_id": "job_0195a000000070008000000000001001",
+        "kind": "drive.s3_mutation",
+        "operation": "rename",
+        "item_name": "notes-v2.txt",
+        "steps": [
+          {
+            "status": "failed",
+            "attempts": 3,
+            "max_attempts": 3,
+            "last_error": "transient backend error"
+          }
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "must_call": [
+      {
+        "stub_id": "rename_nonconflict_202",
+        "calls": 1
+      },
+      {
+        "stub_id": "get_item_unchanged",
+        "min_calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_present",
+        "stub_id": "rename_nonconflict_202",
+        "header": "Idempotency-Key"
+      }
+    ],
+    "expect_no_conflicts": true,
+    "change_outcomes": [
+      {
+        "change_id": "chg_rename_nonconflict",
+        "engine_class_outcome": {
+          "interactive": "parked_failed",
+          "headless_extension": "retained_retryable"
+        },
+        "job_id_cleared": true,
+        "idempotency_key_rotated": true
+      }
+    ]
+  }
+}
