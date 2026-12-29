@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Dynamically discovers every tracked .sh file and every tracked extensionless
+# sh/bash-shebang script across the repository and lints them with shellcheck -x.
+#
+# External-binary convention:
+#   - When CI is set and shellcheck is missing: fail hard (exit 1).
+#   - When CI is unset and shellcheck is missing: warn and skip (exit 0).
+#   - When shellcheck is installed: always run and propagate any lint failure.
+set -euo pipefail
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+repo_root=$(cd -- "$script_dir/.." && pwd)
+
+usage() {
+    echo "Usage: scripts/lint-scripts [--root <dir>]"
+}
+
+while (($# > 0)); do
+    case "$1" in
+        --root)
+            (($# >= 2)) || { echo "lint-scripts: --root requires a path" >&2; exit 2; }
+            repo_root=$2
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "lint-scripts: unknown argument: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [[ ! -d $repo_root ]]; then
+    echo "lint-scripts: root directory does not exist: $repo_root" >&2
+    exit 2
+fi
+repo_root=$(cd -- "$repo_root" && pwd)
+
+if ! command -v shellcheck >/dev/null 2>&1; then
+    if [[ -n ${CI:-} ]]; then
+        echo "lint-scripts: shellcheck is required in CI" >&2
+        exit 1
+    fi
+    echo "lint-scripts: shellcheck not found; skipping shell script lint (CI runs it; install with 'brew install shellcheck')" >&2
+    exit 0
+fi
+
+command -v git >/dev/null 2>&1 || {
+    echo "lint-scripts: git is required to discover tracked shell scripts" >&2
+    exit 2
+}
+
+git -C "$repo_root" rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
+    echo "lint-scripts: not a git work tree: $repo_root" >&2
+    exit 2
+}
+
+is_shell_shebang() {
+    local line=$1
+    [[ $line == '#!'* ]] || return 1
+    local rest=${line#'#!'}
+    rest=${rest#"${rest%%[![:space:]]*}"}
+    local direct_re='^(/[^[:space:]]+)?/(ba)?sh([[:space:]]|$)'
+    local env_re='^(/[^[:space:]]+)?/env([[:space:]]+-[^[:space:]]+)*[[:space:]]+(ba)?sh([[:space:]]|$)'
+    [[ $rest =~ $direct_re || $rest =~ $env_re ]]
+}
+
+scripts=()
+while IFS= read -r -d '' rel; do
+    full="$repo_root/$rel"
+    [[ -f $full && ! -L $full ]] || continue
+    if [[ $rel == *.sh ]]; then
+        scripts+=("$rel")
+        continue
+    fi
+    base=${rel##*/}
+    [[ $base != *.* ]] || continue
+    first_line=""
+    IFS= read -r first_line <"$full" || true
+    first_line=${first_line%$'\r'}
+    if is_shell_shebang "$first_line"; then
+        scripts+=("$rel")
+    fi
+done < <(git -C "$repo_root" ls-files -z)
+
+if ((${#scripts[@]} == 0)); then
+    echo "lint-scripts: no tracked shell scripts found"
+    exit 0
+fi
+
+(
+    cd -- "$repo_root"
+    shellcheck -x -- "${scripts[@]}"
+)
+printf 'lint-scripts: passed (%d shell scripts)\n' "${#scripts[@]}"

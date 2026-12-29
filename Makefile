@@ -190,7 +190,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version check-root-hygiene test-check-root-hygiene check-drive-packaging-pins test-drive-packaging-pins check-repo-contracts test-repo-contracts ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-go-drive ci-contract ci-contract-checks ci-contract-scripts ci-contract-web ci-contract-web-typecheck ci-contract-web-test ci-contract-artifacts ci-mobile-checks ci-mobile-static ci-mobile-unit ci-drive-checks ci-drive-macos-checks drive-macos-generate drive-macos-test-unsigned drive-macos-build-signed check-node-version test-check-node-version check-root-hygiene test-check-root-hygiene check-drive-packaging-pins test-drive-packaging-pins check-repo-contracts test-repo-contracts ci-e2e refresh-ci-weights test-refresh-ci-weights test-go-test-shard test-e2e-shard test-ci-plan test-interop interop-setup check-interop-scripts check-new-tests check-new-tests-fast test-check-new-tests pre-pr test-pre-pr pre-mobile-release test-report-flakes test-report-perf-drift test-loaded test-build-release test-ghcr-manifest test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade test-mobile-compat test-mobile-cd-workflows test-run-mobile-e2e lint-scripts test-lint-scripts lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -462,10 +462,27 @@ check-packaging:
 		bash scripts/test-docker.sh --compose reference && \
 		bash scripts/test-docker-prebuilt.sh --platform "$$docker_platform" --compose both --skip-web-build
 
+# Dynamically discovers every tracked .sh file and every tracked extensionless
+# sh/bash-shebang script across the repo and lints them with shellcheck -x.
+# Fails hard when CI is set; warns and skips locally only when shellcheck is absent.
+lint-scripts:
+	scripts/lint-scripts
+
+# Lints scripts/lint-scripts and exercises repo-wide script discovery,
+# workflow linting, and shellcheck/actionlint external-binary conventions.
+test-lint-scripts:
+	scripts/lint-scripts.test.sh
+
 # Lints every GitHub Actions workflow under .github/workflows/.
+# Fails hard when CI is set; warns and skips locally only when actionlint is absent.
 lint-workflows:
-	@command -v actionlint >/dev/null 2>&1 || { echo "actionlint is required (install with 'brew install actionlint')" >&2; exit 1; }
-	actionlint
+	@if command -v actionlint >/dev/null 2>&1; then \
+		actionlint; \
+	elif [ -n "$$CI" ]; then \
+		echo "actionlint is required in CI" >&2; exit 1; \
+	else \
+		echo "actionlint not found; skipping workflow lint (CI runs it; install with 'brew install actionlint')" >&2; \
+	fi
 
 # Lints the interop scripts. CI requires shellcheck.
 check-interop-scripts:
@@ -486,7 +503,7 @@ ci-contract: ci-contract-checks
 # oversubscribed.
 CONTRACT_JOBS = $(shell (nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null) | awk '{n=int($$1); if (n<1) n=4; if (n>8) n=8; print n} END {if (NR==0) print 4}')
 ci-contract-scripts:
-	$(MAKE) -j$(CONTRACT_JOBS) check-interop-scripts check-node-version test-check-node-version \
+	$(MAKE) -j$(CONTRACT_JOBS) lint-scripts lint-workflows test-lint-scripts check-interop-scripts check-node-version test-check-node-version \
 		check-root-hygiene test-check-root-hygiene \
 		test-go-test-shard test-e2e-shard test-refresh-ci-weights test-ci-plan test-build-release test-ghcr-manifest \
 		test-updates-release test-plan-vps-edge test-check-vulns test-check-api-break test-release-upgrade \
