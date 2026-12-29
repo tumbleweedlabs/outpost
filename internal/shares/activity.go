@@ -103,15 +103,19 @@ func (s *Service) flushActivity(ctx context.Context) error {
 			placeholders = append(placeholders, "?")
 		}
 		query := "SELECT DISTINCT workspace_id FROM share_links WHERE id IN (" + strings.Join(placeholders, ",") + ")"
-		if rows, qErr := s.store.Reader().QueryContext(ctx, query, ids...); qErr == nil {
+		func() {
+			rows, qErr := s.store.Reader().QueryContext(ctx, query, ids...)
+			if qErr != nil {
+				return
+			}
+			defer rows.Close()
 			for rows.Next() {
 				var wsID string
 				if err := rows.Scan(&wsID); err == nil && wsID != "" {
 					affectedWorkspaces = append(affectedWorkspaces, wsID)
 				}
 			}
-			_ = rows.Close()
-		}
+		}()
 	}
 
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {

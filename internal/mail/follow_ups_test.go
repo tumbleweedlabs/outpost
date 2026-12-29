@@ -1314,3 +1314,149 @@ func TestFollowUpTrashEmptyAndExternalArchiveScope(t *testing.T) {
 		t.Fatalf("trashing tracked sent message did not cancel follow-up: got=%+v err=%v", got, err)
 	}
 }
+
+func TestListFollowUpsEnrichmentSources(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)
+	h := newFollowUpTestHarness(t, now)
+	ctx := t.Context()
+
+	box, acct := h.addIMAPAccount("alice@example.test", true)
+	if _, err := box.DeliverMessage("Sent", fakemail.SeedMessage{
+		From:    "Alice <alice@example.test>",
+		To:      []string{"bob@external.test"},
+		Subject: "Direct Sent Follow-up",
+		Body:    "Sent message body snippet",
+		Date:    now.Add(-30 * time.Minute),
+		Flags:   []imap.Flag{imap.FlagSeen},
+		Headers: map[string]string{"Message-ID": "<direct-sent@example.test>"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := box.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "Clara <clara@external.test>",
+		To:      []string{"alice@example.test"},
+		Subject: "Thread Fallback Subject",
+		Body:    "Thread fallback body snippet",
+		Date:    now.Add(-25 * time.Minute),
+		Headers: map[string]string{"Message-ID": "<thread-fallback@external.test>"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.syncIMAP(acct.ID)
+
+	folders, err := h.svc.ListFolders(ctx, h.wsID, acct.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inboxID, sentID string
+	for _, f := range folders {
+		switch f.Role {
+		case RoleInbox:
+			inboxID = f.ID
+		case RoleSent:
+			sentID = f.ID
+		}
+	}
+	sentPage, err := h.svc.ListMessages(ctx, h.wsID, ListMessagesParams{AccountID: acct.ID, FolderID: sentID, Limit: 20})
+	if err != nil || len(sentPage.Items) != 1 {
+		t.Fatalf("sentPage = %+v err=%v", sentPage, err)
+	}
+	inboxPage, err := h.svc.ListMessages(ctx, h.wsID, ListMessagesParams{AccountID: acct.ID, FolderID: inboxID, Limit: 20})
+	if err != nil || len(inboxPage.Items) != 1 {
+		t.Fatalf("inboxPage = %+v err=%v", inboxPage, err)
+	}
+	sentMsg := sentPage.Items[0]
+	fallbackMsg := inboxPage.Items[0]
+
+	// 1. Sent-message backed follow-up.
+	sentFU, err := h.svc.CreateFollowUp(ctx, h.wsID, h.userID, CreateFollowUpParams{
+		MessageID: sentMsg.ID,
+		RemindAt:  now.Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("CreateFollowUp: %v", err)
+	}
+
+	// 2. Outbox-backed follow-up (unsynced sent copy) and 3. Thread-fallback follow-up
+	// (sent_message_id absent and no outbox row, resolved via thread_id).
+	outboxID := id.MustNew(id.PrefixMailOutbox)
+	outboxFUID := id.MustNew(id.PrefixMailFollowUp)
+	fallbackFUID := id.MustNew(id.PrefixMailFollowUp)
+	nowStr := db.FormatTime(now)
+	if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if _, err := q.CreateMailOutbox(ctx, sqlcgen.CreateMailOutboxParams{
+			ID:              outboxID,
+			WorkspaceID:     h.wsID,
+			MailAccountID:   acct.ID,
+			IdempotencyKey:  "fu-enrich-outbox",
+			MessageIDHeader: "<outbox-unsynced@example.test>",
+			Subject:         "Outbox Pending Subject",
+			EnvelopeFrom:    "alice@example.test",
+			RecipientsJson:  `["dana@external.test"]`,
+			RawMessage:      []byte("Subject: Outbox Pending Subject\r\n\r\nOutbox body"),
+			DraftJson:          `{"plain_text":true,"body_text":"Outbox draft preview","to":[{"name":"Dana","address":"dana@external.test"}]}`,
+			CalendarEventState: "none",
+			DeliverAt:          nowStr,
+			CreatedAt:       nowStr,
+			UpdatedAt:       nowStr,
+		}); err != nil {
+			return err
+		}
+		if _, err := q.CreateMailFollowUp(ctx, sqlcgen.CreateMailFollowUpParams{
+			ID:              outboxFUID,
+			WorkspaceID:     h.wsID,
+			MailAccountID:   acct.ID,
+			ThreadID:        "",
+			SentMessageID:   "",
+			MessageIDHeader: "<outbox-unsynced@example.test>",
+			OutboxID:        outboxID,
+			RemindAt:        db.FormatTime(now.Add(36 * time.Hour)),
+			Status:          FollowUpStatusPending,
+			CreatedAt:       nowStr,
+			UpdatedAt:       nowStr,
+		}); err != nil {
+			return err
+		}
+		if _, err := q.CreateMailFollowUp(ctx, sqlcgen.CreateMailFollowUpParams{
+			ID:              fallbackFUID,
+			WorkspaceID:     h.wsID,
+			MailAccountID:   acct.ID,
+			ThreadID:        fallbackMsg.ThreadID,
+			SentMessageID:   "msg_missing_from_sent",
+			MessageIDHeader: "<missing-sent@example.test>",
+			OutboxID:        "",
+			RemindAt:        db.FormatTime(now.Add(48 * time.Hour)),
+			Status:          FollowUpStatusPending,
+			CreatedAt:       nowStr,
+			UpdatedAt:       nowStr,
+		}); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed follow-up enrichment rows: %v", err)
+	}
+
+	listed, err := h.svc.ListFollowUps(ctx, h.wsID, acct.ID)
+	if err != nil {
+		t.Fatalf("ListFollowUps: %v", err)
+	}
+	if len(listed.Waiting) != 3 {
+		t.Fatalf("Waiting len = %d, want 3: %+v", len(listed.Waiting), listed.Waiting)
+	}
+	byID := make(map[string]MailFollowUpResource, len(listed.Waiting))
+	for _, item := range listed.Waiting {
+		byID[item.ID] = item
+	}
+
+	if got := byID[sentFU.ID]; got.Subject != "Direct Sent Follow-up" || !strings.Contains(got.Snippet, "Sent message body snippet") {
+		t.Fatalf("sent-backed follow-up enrichment = %+v", got)
+	}
+	if got := byID[outboxFUID]; got.Subject != "Outbox Pending Subject" || got.Snippet != "Outbox draft preview" || len(got.To) != 1 || got.To[0].Address != "dana@external.test" {
+		t.Fatalf("outbox-backed follow-up enrichment = %+v", got)
+	}
+	if got := byID[fallbackFUID]; got.Subject != "Thread Fallback Subject" || !strings.Contains(got.Snippet, "Thread fallback body snippet") {
+		t.Fatalf("thread-fallback follow-up enrichment = %+v", got)
+	}
+}

@@ -740,17 +740,16 @@ func (s *Store) PublishNoticeWithResult(ctx context.Context, id, text string) (P
 	if err != nil {
 		return PublishNoticeResult{}, fmt.Errorf("pushrelay: find overflow notices: %w", err)
 	}
+	defer overflowRows.Close()
 	var retiredIDs []string
 	for overflowRows.Next() {
 		var rid string
 		if err := overflowRows.Scan(&rid); err != nil {
-			_ = overflowRows.Close()
 			return PublishNoticeResult{}, fmt.Errorf("pushrelay: scan overflow notice: %w", err)
 		}
 		retiredIDs = append(retiredIDs, rid)
 	}
 	if err := overflowRows.Err(); err != nil {
-		_ = overflowRows.Close()
 		return PublishNoticeResult{}, err
 	}
 	_ = overflowRows.Close()
@@ -859,17 +858,16 @@ func (s *Store) Diagnostics(ctx context.Context) (*StoreDiagnostics, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pushrelay: diagnostics devices by platform: %w", err)
 	}
+	defer devRows.Close()
 	for devRows.Next() {
 		var platform string
 		var count int
 		if err := devRows.Scan(&platform, &count); err != nil {
-			_ = devRows.Close()
 			return nil, fmt.Errorf("pushrelay: scan platform devices: %w", err)
 		}
 		snap.ActiveDevices[platform] = count
 	}
 	if err := devRows.Err(); err != nil {
-		_ = devRows.Close()
 		return nil, err
 	}
 	_ = devRows.Close()

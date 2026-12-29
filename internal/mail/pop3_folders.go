@@ -232,11 +232,11 @@ func (s *Service) ensureLocalSnoozedFolder(ctx context.Context, workspaceID, acc
 			UpdatedAt:     nowStr,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
-			folders, err := q.ListMailFoldersForAccount(ctx, sqlcgen.ListMailFoldersForAccountParams{
+			folders, listErr := q.ListMailFoldersForAccount(ctx, sqlcgen.ListMailFoldersForAccountParams{
 				WorkspaceID: workspaceID, MailAccountID: accountID,
 			})
-			if err != nil {
-				return err
+			if listErr != nil {
+				return listErr
 			}
 			i := slices.IndexFunc(folders, func(f sqlcgen.MailFolder) bool { return f.ImapName == snoozedFolderName })
 			if i < 0 || folders[i].Role != "" && folders[i].Role != RoleSnoozed {

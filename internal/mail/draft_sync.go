@@ -1623,11 +1623,11 @@ SELECT account_id, count(*) FROM all_drafts GROUP BY account_id`, workspaceID, w
 		if err != nil {
 			return fmt.Errorf("count drafts view: %w", err)
 		}
+		defer countRows.Close()
 		for countRows.Next() {
 			var acctID string
 			var cnt int
 			if err := countRows.Scan(&acctID, &cnt); err != nil {
-				countRows.Close()
 				return err
 			}
 			out.AccountCounts[acctID] = cnt
@@ -1635,10 +1635,10 @@ SELECT account_id, count(*) FROM all_drafts GROUP BY account_id`, workspaceID, w
 				out.TotalCount += cnt
 			}
 		}
-		if err := countRows.Close(); err != nil {
+		if err := countRows.Err(); err != nil {
 			return err
 		}
-		if err := countRows.Err(); err != nil {
+		if err := countRows.Close(); err != nil {
 			return err
 		}
 
@@ -1653,6 +1653,7 @@ LIMIT ?`
 		if err != nil {
 			return fmt.Errorf("list drafts view: %w", err)
 		}
+		defer rows.Close()
 		var items []MailDraftsViewItem
 		for rows.Next() {
 			var (
@@ -1660,16 +1661,15 @@ LIMIT ?`
 				toJSON string
 			)
 			if err := rows.Scan(&item.Kind, &item.ID, &item.AccountID, &toJSON, &item.Subject, &item.Snippet, &item.Date); err != nil {
-				rows.Close()
 				return err
 			}
 			item.To = decodeAddressList(toJSON)
 			items = append(items, item)
 		}
-		if err := rows.Close(); err != nil {
+		if err := rows.Err(); err != nil {
 			return err
 		}
-		if err := rows.Err(); err != nil {
+		if err := rows.Close(); err != nil {
 			return err
 		}
 		page, err := pagination.BuildPage(items, normLimit, func(it MailDraftsViewItem) pagination.Cursor {
