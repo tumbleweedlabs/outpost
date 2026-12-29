@@ -133,6 +133,15 @@ jobs:
         if: steps.resolve.outputs.floor_tag != ''
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache (read-only)
+        if: steps.resolve.outputs.floor_tag != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         if: steps.resolve.outputs.floor_tag != ''
         with:
@@ -141,6 +150,8 @@ jobs:
         if: steps.resolve.outputs.floor_tag != ''
         with:
           workspaces: drive -> target
+          shared-key: drive-checks
+          save-if: "false"
       - name: Install Drive native build dependencies
         if: steps.resolve.outputs.floor_tag != ''
         run: |
@@ -186,6 +197,15 @@ jobs:
         if: steps.resolve.outputs.floor_tag != ''
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache (read-only)
+        if: steps.resolve.outputs.floor_tag != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         if: steps.resolve.outputs.floor_tag != ''
         with:
@@ -194,6 +214,8 @@ jobs:
         if: steps.resolve.outputs.floor_tag != ''
         with:
           workspaces: drive -> target
+          shared-key: drive-checks
+          save-if: "false"
       - name: Install Drive native build dependencies
         if: steps.resolve.outputs.floor_tag != ''
         run: |
@@ -222,12 +244,22 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Restore Go module cache (read-only)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: drive -> target
+          shared-key: drive-checks
+          save-if: "false"
       - name: Install Drive native build dependencies
         run: |
           sudo apt-get update

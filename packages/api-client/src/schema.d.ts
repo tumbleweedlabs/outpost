@@ -11409,6 +11409,8 @@ export interface components {
             is_read: boolean;
             /** @description Normalized RFC 2919 List-Id header when present on the message. */
             list_id?: string;
+            /** @description True when the message may carry a calendar invitation (a text/calendar or .ics part, or unknown MIME structure). */
+            may_have_invitation?: boolean;
             message_id?: string;
             /** @description When the message was pinned inside Outpost (empty when not pinned). */
             pinned_at?: string;

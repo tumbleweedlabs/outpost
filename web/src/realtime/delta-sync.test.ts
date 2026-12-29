@@ -1932,4 +1932,57 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
     expect(remaining.find((s) => s.queryHash === calendarsHash)).toBeUndefined();
     expect(await store.getSyncSeq()).toBe(12n);
   });
+
+  it('removes list, groups, and memberships queries when an address_book delete arrives', async () => {
+    const userID = 'usr_abk_delete';
+    const bookID = 'abk_club';
+    const qc = createWebQueryClient();
+    const store = createUserCacheStore({ userID, indexedDB: createFakeIndexedDB().factory });
+    await store.open();
+    cleanups.push(
+      () => qc.clear(),
+      () => store.close(),
+    );
+
+    const booksKey = ['contacts', userID, 'books'] as const;
+    const listKey = ['contacts', userID, 'list', bookID, 'window'] as const;
+    const groupsKey = ['contacts', userID, 'groups', bookID] as const;
+    const membershipsKey = ['contacts', userID, 'memberships', bookID, 'cnt_ada'] as const;
+
+    qc.setQueryData(booksKey, {
+      pages: [{ items: [{ id: bookID, name: 'Club' }] }],
+      pageParams: [undefined],
+    });
+    qc.setQueryData(listKey, { pages: [{ items: [{ id: 'cnt_ada' }] }], pageParams: [undefined] });
+    qc.setQueryData(groupsKey, {
+      pages: [{ items: [{ id: 'grp_founders' }] }],
+      pageParams: [undefined],
+    });
+    qc.setQueryData(membershipsKey, {
+      pages: [{ items: [{ id: 'grp_founders' }] }],
+      pageParams: [undefined],
+    });
+
+    await applySurgicalChangesBatch(
+      [
+        {
+          seq: 15n,
+          pillar: 'contacts',
+          resource_type: 'address_book',
+          resource_id: bookID,
+          op: 'delete',
+        },
+      ],
+      { userID, queryClient: qc, store, isLeader: true },
+      { syncSeq: 15n, advanceSyncSeq: true },
+    );
+
+    expect(qc.getQueryData(listKey)).toBeUndefined();
+    expect(qc.getQueryData(groupsKey)).toBeUndefined();
+    expect(qc.getQueryData(membershipsKey)).toBeUndefined();
+    expect(qc.getQueryData(booksKey)).toEqual({
+      pages: [{ items: [] }],
+      pageParams: [undefined],
+    });
+  });
 });

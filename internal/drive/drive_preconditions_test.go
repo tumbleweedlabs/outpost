@@ -936,6 +936,9 @@ func TestDriveMutationPreconditionsCriticEdgeCases(t *testing.T) {
 	}
 
 	// 3. Trashing a folder plus an already-missing child WITHOUT expected_write_etag still succeeds.
+	// Stop the background watcher first so fsnotify cannot reconcile gone.txt out of SQLite
+	// between os.Remove and POST /api/v1/drive/trash.
+	f.TI.Instance.Drive().StopBackgroundScanForTest()
 	staleFolder := driveCreateFolder(t, f, files.ID, "StaleFolder", nil)
 	staleChild, err := f.TI.Instance.Drive().CreateFile(ctx, f.Alice.WorkspaceID, staleFolder.ID, "gone.txt", strings.NewReader("bye"))
 	if err != nil {

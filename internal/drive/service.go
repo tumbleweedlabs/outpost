@@ -248,8 +248,7 @@ func OpenWithOptions(ctx context.Context, opts Options) (*Service, error) {
 	return s, nil
 }
 
-func (s *Service) Close() error {
-	s.previews.Close()
+func (s *Service) stopBackgroundScan() {
 	s.scanMu.Lock()
 	if s.scanCancel != nil {
 		s.scanCancel()
@@ -257,6 +256,11 @@ func (s *Service) Close() error {
 	}
 	s.scanMu.Unlock()
 	s.scanWG.Wait()
+}
+
+func (s *Service) Close() error {
+	s.previews.Close()
+	s.stopBackgroundScan()
 	if s.users != nil {
 		return s.users.Close()
 	}

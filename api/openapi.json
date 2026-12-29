@@ -12551,6 +12551,10 @@
             "description": "Normalized RFC 2919 List-Id header when present on the message.",
             "type": "string"
           },
+          "may_have_invitation": {
+            "description": "True when the message may carry a calendar invitation (a text/calendar or .ics part, or unknown MIME structure).",
+            "type": "boolean"
+          },
           "message_id": {
             "type": "string"
           },

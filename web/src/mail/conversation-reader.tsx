@@ -928,9 +928,11 @@ function ConversationMessageBody({
           {replies}
         </div>
       </div>
-      <Suspense fallback={null}>
-        <LazyMailInvitation userID={userID} messageID={message.id} />
-      </Suspense>
+      {message.may_have_invitation !== false && (
+        <Suspense fallback={null}>
+          <LazyMailInvitation userID={userID} messageID={message.id} />
+        </Suspense>
+      )}
       {message.unsubscribe && (
         <Suspense fallback={null}>
           <LazyMailUnsubscribedBanner userID={userID} message={message} />
