@@ -2391,49 +2391,88 @@ public final class FileProviderService: @unchecked Sendable {
           throw FileProviderError.serverUnreachable("Background storage job \(stillRunningJobId) is still running.")
         }
       } catch FileProviderError.jobFailed(let message) {
-        let lower = message.lowercased()
-        if lower.contains("share link") {
-          let latestRemote = try? fetchDriveItemAllowingNotFound(id: resolvedId, context: context)
-          let holdId = try? stageDriveTrashImpactHold(
-            itemId: resolvedId,
-            isFolder: latestRemote?.isFolder ?? isFolder,
-            itemName: latestRemote?.name ?? itemName,
-            itemPath: latestRemote?.path ?? itemPath,
-            parentId: latestRemote?.parentId ?? parentId,
-            expectedWriteETag: effectiveWriteETag,
-            activeShareLinks: [],
-            activeShareCount: 1,
-            affectedItemCount: 1,
-            existingHold: nil,
-            remoteItem: latestRemote,
-            context: context
-          )
-          signalEnumeratorRefresh(parentId: parentId)
-          let meta = latestRemote.map { FileProviderItemMetadata.fromDriveItem($0, writeEnabled: true) }
-          throw FileProviderError.activeShareLinkHold(activeShareCount: 1, holdId: holdId, existingItem: meta)
+        // Classify S3 job failure against live server state (no English substring matching).
+        let latestRemote: FileProviderDriveItem?
+        let liveLookupSucceeded: Bool
+        do {
+          latestRemote = try fetchDriveItemAllowingNotFound(id: resolvedId, context: context)
+          liveLookupSucceeded = true
+        } catch {
+          latestRemote = nil
+          liveLookupSucceeded = false
         }
-        if lower.contains("source item changed") || lower.contains("version_conflict") || lower.contains("precondition") {
-          let latestRemote = try? fetchDriveItemAllowingNotFound(id: resolvedId, context: context)
-          let written = try? handOffStructuralConflict(
-            conflictKind: .trashConflict,
-            mutationKind: .itemTrash,
-            itemId: resolvedId,
-            isFolder: isFolder,
-            itemName: itemName,
-            parentId: latestRemote?.parentId ?? parentId,
-            destinationId: nil,
-            previousName: nil,
-            baseWriteETag: effectiveWriteETag,
-            idempotencyKey: idempotencyKey,
-            localModifiedAt: FileProviderDateParser.formatISO8601(clock()),
-            remoteItem: latestRemote,
-            context: context
-          )
-          signalEnumeratorRefresh(parentId: parentId)
-          throw FileProviderError.cannotSynchronize(
-            reason: "The file changed on your Outpost server before it could be moved to Trash.",
-            conflictId: written?.envelope.conflictId
-          )
+        if liveLookupSucceeded {
+          guard let latestRemote else {
+            finalizeTrashSuccess()
+            return FileProviderDeleteOutcome(queuedOffline: false, jobStillRunning: false)
+          }
+          if !isFolder,
+             let expectedETag = effectiveWriteETag,
+             FileProviderItemMetadata.normalizedStrongETag(latestRemote.writeETag) != expectedETag {
+            let written = try? handOffStructuralConflict(
+              conflictKind: .trashConflict,
+              mutationKind: .itemTrash,
+              itemId: resolvedId,
+              isFolder: isFolder,
+              itemName: itemName,
+              parentId: latestRemote.parentId ?? parentId,
+              destinationId: nil,
+              previousName: nil,
+              baseWriteETag: effectiveWriteETag,
+              idempotencyKey: idempotencyKey,
+              localModifiedAt: FileProviderDateParser.formatISO8601(clock()),
+              remoteItem: latestRemote,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: parentId)
+            throw FileProviderError.cannotSynchronize(
+              reason: "The file changed on your Outpost server before it could be moved to Trash.",
+              conflictId: written?.envelope.conflictId
+            )
+          }
+          if matchedConfirmation == nil,
+             let impactCheckBody = try? JSONSerialization.data(
+               withJSONObject: ["item_ids": [resolvedId]],
+               options: [.sortedKeys]
+             ),
+             let liveImpactResp = try? sendAuthenticated(
+               context: context,
+               method: "POST",
+               apiPath: "/api/v1/drive/trash/impact",
+               extraHeaders: ["Content-Type": "application/json"],
+               body: impactCheckBody
+             ),
+             (200...299).contains(liveImpactResp.statusCode),
+             let liveImpact = try? JSONDecoder().decode(DriveTrashImpactDTO.self, from: liveImpactResp.body),
+             liveImpact.activeShareCount > 0 {
+            let activeShareLinks = (try? fetchActiveShareLinksForTrashImpact(
+              itemId: resolvedId,
+              isFolder: latestRemote.isFolder,
+              itemPath: latestRemote.path,
+              context: context
+            )) ?? []
+            let holdId = try? stageDriveTrashImpactHold(
+              itemId: resolvedId,
+              isFolder: latestRemote.isFolder,
+              itemName: latestRemote.name,
+              itemPath: latestRemote.path,
+              parentId: latestRemote.parentId ?? parentId,
+              expectedWriteETag: effectiveWriteETag,
+              activeShareLinks: activeShareLinks,
+              activeShareCount: liveImpact.activeShareCount,
+              affectedItemCount: liveImpact.affectedItemCount,
+              existingHold: nil,
+              remoteItem: latestRemote,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: latestRemote.parentId ?? parentId)
+            let meta = FileProviderItemMetadata.fromDriveItem(latestRemote, writeEnabled: true)
+            throw FileProviderError.activeShareLinkHold(
+              activeShareCount: liveImpact.activeShareCount,
+              holdId: holdId,
+              existingItem: meta
+            )
+          }
         }
         throw FileProviderError.jobFailed(message)
       }
@@ -2891,10 +2930,12 @@ public final class FileProviderService: @unchecked Sendable {
     var terminalRetainedIds: [String] = []
     var blockedMutationIds: Set<String> = []
     var blockedItemIds: Set<String> = []
+    var activeConflictSeedIds: Set<String> = []
 
     // Prevent follow-up queued mutations on items with a pending hand-off Sync Conflict
     // envelope still present in `conflictHandoffStore` from overtaking it across replay
-    // passes before the main app ingests the envelope.
+    // passes before the main app ingests the envelope, and keep holding any ancestor
+    // folder Move to Trash while a direct or transitive descendant has an unresolved conflict.
     let heldTrashKeys = Set(
       initialSnapshot
         .filter { $0.kind == .itemTrash && $0.heldForActiveShareLinks }
@@ -2914,6 +2955,13 @@ public final class FileProviderService: @unchecked Sendable {
         continue
       }
       blockedItemIds.insert(envelope.itemId)
+      activeConflictSeedIds.insert(envelope.itemId)
+      if let parentId = envelope.parentId, !parentId.isEmpty {
+        activeConflictSeedIds.insert(parentId)
+      }
+      if let destinationId = envelope.destinationId, !destinationId.isEmpty {
+        activeConflictSeedIds.insert(destinationId)
+      }
     }
 
     for (index, snapshotEntry) in initialSnapshot.enumerated() {
@@ -2983,7 +3031,18 @@ public final class FileProviderService: @unchecked Sendable {
         return blockedItemIds.contains(destId) || Self.isPendingLocalId(stateStore.resolveServerId(for: destId))
       }()
 
-      if hasBlockedDep || hasDynamicEarlierBlocker || itemBlocked || parentBlocked || destBlocked {
+      let folderTrashBlockedByConflictDescendant: Bool = {
+        guard mutation.kind == .itemTrash, mutation.isFolder, !activeConflictSeedIds.isEmpty else {
+          return false
+        }
+        return stateStore.hasDescendant(
+          among: Array(activeConflictSeedIds),
+          insideFolder: mutation.itemId,
+          includingPendingMutations: remainingMutations
+        )
+      }()
+
+      if hasBlockedDep || hasDynamicEarlierBlocker || itemBlocked || parentBlocked || destBlocked || folderTrashBlockedByConflictDescendant {
         retainedOfflineIds.append(mutation.id)
         blockedMutationIds.insert(mutation.id)
         blockedItemIds.insert(mutation.itemId)
@@ -3028,6 +3087,13 @@ public final class FileProviderService: @unchecked Sendable {
         handedOffConflictIds.append(contentsOf: extraConflictIds)
         blockedMutationIds.insert(mutation.id)
         blockedItemIds.insert(mutation.itemId)
+        activeConflictSeedIds.insert(mutation.itemId)
+        if let parentId = mutation.parentId, !parentId.isEmpty {
+          activeConflictSeedIds.insert(parentId)
+        }
+        if let destinationId = mutation.destinationId, !destinationId.isEmpty {
+          activeConflictSeedIds.insert(destinationId)
+        }
         if let refreshParent {
           refreshedParents.insert(refreshParent)
         }
@@ -3187,12 +3253,8 @@ public final class FileProviderService: @unchecked Sendable {
       return .stopUnauthenticated
     }
 
-    // Fail closed without aborting unrelated subtrees on 403, 405, 410, 501.
-    if impactResponse.statusCode == 403
-      || impactResponse.statusCode == 405
-      || impactResponse.statusCode == 410
-      || impactResponse.statusCode == 501
-    {
+    // 501 Not Implemented must fail closed per-item rather than stopping the whole pass as 5xx.
+    if impactResponse.statusCode == 501 {
       return .retainItem(error: mapHttpError(impactResponse, itemId: itemId))
     }
 
@@ -5978,46 +6040,91 @@ public final class FileProviderService: @unchecked Sendable {
           return (nil, jobId, nil)
         }
       } catch FileProviderError.jobFailed(let message) {
-        let lower = message.lowercased()
-        if lower.contains("source item changed") || lower.contains("version_conflict") || lower.contains("precondition") {
-          let remoteItem = try fetchDriveItemAllowingNotFound(id: itemId, context: context)
-          let written = try handOffStructuralConflict(
-            conflictKind: .versionConflict,
-            mutationKind: .itemRename,
-            itemId: itemId,
-            isFolder: isFolder,
-            itemName: newName,
-            parentId: remoteItem?.parentId ?? parentId,
-            destinationId: nil,
-            previousName: previousName,
-            baseWriteETag: expectedWriteETag,
-            idempotencyKey: idempotencyKey,
-            localModifiedAt: localModifiedAt,
-            remoteItem: remoteItem,
-            context: context
-          )
-          signalEnumeratorRefresh(parentId: remoteItem?.parentId ?? parentId)
-          return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+        // Classify S3 job failure against live server state (no English substring matching).
+        let remoteItem: FileProviderDriveItem?
+        let liveLookupSucceeded: Bool
+        do {
+          remoteItem = try fetchDriveItemAllowingNotFound(id: itemId, context: context)
+          liveLookupSucceeded = true
+        } catch {
+          remoteItem = nil
+          liveLookupSucceeded = false
         }
-        if lower.contains("destination changed") || lower.contains("already exists") || lower.contains("name taken") || lower.contains("name_conflict") {
-          let remoteItem = try fetchDriveItemAllowingNotFound(id: itemId, context: context)
-          let written = try handOffStructuralConflict(
-            conflictKind: .nameCollision,
-            mutationKind: .itemRename,
-            itemId: itemId,
-            isFolder: isFolder,
-            itemName: newName,
-            parentId: remoteItem?.parentId ?? parentId,
-            destinationId: nil,
-            previousName: previousName,
-            baseWriteETag: expectedWriteETag,
-            idempotencyKey: idempotencyKey,
-            localModifiedAt: localModifiedAt,
-            remoteItem: remoteItem,
+        if liveLookupSucceeded {
+          guard let remoteItem else {
+            let written = try handOffStructuralConflict(
+              conflictKind: .editVsRemoteDelete,
+              mutationKind: .itemRename,
+              itemId: itemId,
+              isFolder: isFolder,
+              itemName: newName,
+              parentId: parentId,
+              destinationId: nil,
+              previousName: previousName,
+              baseWriteETag: expectedWriteETag,
+              idempotencyKey: idempotencyKey,
+              localModifiedAt: localModifiedAt,
+              remoteItem: nil,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: parentId)
+            return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          }
+          let contentUnchanged = isFolder
+            || cachedContentSha256 == nil
+            || remoteItem.contentSha256 == cachedContentSha256
+          if remoteItem.isFolder == isFolder
+            && remoteItem.name == newName
+            && remoteItem.parentId == parentId
+            && contentUnchanged
+          {
+            return (remoteItem, nil, nil)
+          }
+          if !isFolder,
+             let expectedETag = FileProviderItemMetadata.normalizedStrongETag(expectedWriteETag),
+             FileProviderItemMetadata.normalizedStrongETag(remoteItem.writeETag) != expectedETag {
+            let written = try handOffStructuralConflict(
+              conflictKind: .versionConflict,
+              mutationKind: .itemRename,
+              itemId: itemId,
+              isFolder: isFolder,
+              itemName: newName,
+              parentId: remoteItem.parentId ?? parentId,
+              destinationId: nil,
+              previousName: previousName,
+              baseWriteETag: expectedWriteETag,
+              idempotencyKey: idempotencyKey,
+              localModifiedAt: localModifiedAt,
+              remoteItem: remoteItem,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: remoteItem.parentId ?? parentId)
+            return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          }
+          if let colliding = try? findRemoteItemByName(
+            parentId: remoteItem.parentId ?? parentId,
+            name: newName,
+            existingNameHint: nil,
             context: context
-          )
-          signalEnumeratorRefresh(parentId: remoteItem?.parentId ?? parentId)
-          return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          ), colliding.id != itemId {
+            let written = try handOffStructuralConflict(
+              conflictKind: .nameCollision,
+              mutationKind: .itemRename,
+              itemId: itemId,
+              isFolder: isFolder,
+              itemName: newName,
+              parentId: remoteItem.parentId ?? parentId,
+              destinationId: nil,
+              previousName: previousName,
+              baseWriteETag: expectedWriteETag,
+              idempotencyKey: idempotencyKey,
+              localModifiedAt: localModifiedAt,
+              remoteItem: colliding,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: remoteItem.parentId ?? parentId)
+            return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          }
         }
         throw FileProviderError.jobFailed(message)
       }
@@ -6124,46 +6231,93 @@ public final class FileProviderService: @unchecked Sendable {
           return (nil, jobId, nil)
         }
       } catch FileProviderError.jobFailed(let message) {
-        let lower = message.lowercased()
-        if lower.contains("source item changed") || lower.contains("version_conflict") || lower.contains("precondition") {
-          let remoteItem = try fetchDriveItemAllowingNotFound(id: itemId, context: context)
-          let written = try handOffStructuralConflict(
-            conflictKind: .moveConflict,
-            mutationKind: .itemMove,
-            itemId: itemId,
-            isFolder: isFolder,
-            itemName: itemName,
-            parentId: remoteItem?.parentId ?? sourceParentId,
-            destinationId: destinationId,
-            previousName: nil,
-            baseWriteETag: expectedWriteETag,
-            idempotencyKey: idempotencyKey,
-            localModifiedAt: localModifiedAt,
-            remoteItem: remoteItem,
-            context: context
-          )
-          signalEnumeratorRefresh(parentId: destinationId ?? sourceParentId)
-          return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+        // Classify S3 job failure against live server state (no English substring matching).
+        let remoteItem: FileProviderDriveItem?
+        let liveLookupSucceeded: Bool
+        do {
+          remoteItem = try fetchDriveItemAllowingNotFound(id: itemId, context: context)
+          liveLookupSucceeded = true
+        } catch {
+          remoteItem = nil
+          liveLookupSucceeded = false
         }
-        if lower.contains("destination changed") || lower.contains("already exists") || lower.contains("name taken") || lower.contains("name_conflict") {
-          let remoteItem = try fetchDriveItemAllowingNotFound(id: itemId, context: context)
-          let written = try handOffStructuralConflict(
-            conflictKind: .nameCollision,
-            mutationKind: .itemMove,
-            itemId: itemId,
-            isFolder: isFolder,
-            itemName: itemName,
-            parentId: remoteItem?.parentId ?? sourceParentId,
-            destinationId: destinationId,
-            previousName: nil,
-            baseWriteETag: expectedWriteETag,
-            idempotencyKey: idempotencyKey,
-            localModifiedAt: localModifiedAt,
-            remoteItem: remoteItem,
+        if liveLookupSucceeded {
+          guard let remoteItem else {
+            let written = try handOffStructuralConflict(
+              conflictKind: .editVsRemoteDelete,
+              mutationKind: .itemMove,
+              itemId: itemId,
+              isFolder: isFolder,
+              itemName: itemName,
+              parentId: sourceParentId,
+              destinationId: destinationId,
+              previousName: nil,
+              baseWriteETag: expectedWriteETag,
+              idempotencyKey: idempotencyKey,
+              localModifiedAt: localModifiedAt,
+              remoteItem: nil,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: destinationId ?? sourceParentId)
+            return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          }
+          let normalizedDest: String? = (destinationId == FileProviderConstants.rootIdentifier || destinationId?.isEmpty == true)
+            ? nil
+            : destinationId
+          let contentUnchanged = isFolder
+            || cachedContentSha256 == nil
+            || remoteItem.contentSha256 == cachedContentSha256
+          if remoteItem.isFolder == isFolder
+            && remoteItem.parentId == normalizedDest
+            && contentUnchanged
+          {
+            return (remoteItem, nil, nil)
+          }
+          if !isFolder,
+             let expectedETag = FileProviderItemMetadata.normalizedStrongETag(expectedWriteETag),
+             FileProviderItemMetadata.normalizedStrongETag(remoteItem.writeETag) != expectedETag {
+            let written = try handOffStructuralConflict(
+              conflictKind: .moveConflict,
+              mutationKind: .itemMove,
+              itemId: itemId,
+              isFolder: isFolder,
+              itemName: itemName,
+              parentId: remoteItem.parentId ?? sourceParentId,
+              destinationId: destinationId,
+              previousName: nil,
+              baseWriteETag: expectedWriteETag,
+              idempotencyKey: idempotencyKey,
+              localModifiedAt: localModifiedAt,
+              remoteItem: remoteItem,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: destinationId ?? sourceParentId)
+            return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          }
+          if let colliding = try? findRemoteItemByName(
+            parentId: normalizedDest,
+            name: remoteItem.name,
+            existingNameHint: nil,
             context: context
-          )
-          signalEnumeratorRefresh(parentId: destinationId ?? sourceParentId)
-          return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          ), colliding.id != itemId {
+            let written = try handOffStructuralConflict(
+              conflictKind: .nameCollision,
+              mutationKind: .itemMove,
+              itemId: itemId,
+              isFolder: isFolder,
+              itemName: itemName,
+              parentId: remoteItem.parentId ?? sourceParentId,
+              destinationId: destinationId,
+              previousName: nil,
+              baseWriteETag: expectedWriteETag,
+              idempotencyKey: idempotencyKey,
+              localModifiedAt: localModifiedAt,
+              remoteItem: colliding,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: destinationId ?? sourceParentId)
+            return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          }
         }
         throw FileProviderError.jobFailed(message)
       }

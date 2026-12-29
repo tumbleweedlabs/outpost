@@ -11,11 +11,11 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.tumbleweedlabs.outpost.tus.OutpostTransferManager
 import com.tumbleweedlabs.outpost.tus.RunOutcome
+import com.tumbleweedlabs.outpost.tus.TransferErrorInfo
 import com.tumbleweedlabs.outpost.tus.TransferHttp
 import com.tumbleweedlabs.outpost.tus.TransferProcess
 import com.tumbleweedlabs.outpost.tus.TransferState
 import com.tumbleweedlabs.outpost.tus.UploadRequest
-import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -136,20 +136,26 @@ object DocumentsTusOutcomeMapper {
     headers: Map<String, String> = emptyMap()
   ): DocumentsTusUploadOutcome {
     val bodyStr = body?.takeIf { it.isNotEmpty() }?.toString(Charsets.UTF_8)
-    val info = TransferHttp.errorInfo(statusCode, bodyStr, TransferHttp.UPLOAD_FAILED)
-    val json = bodyStr?.let { runCatching { JSONObject(it) }.getOrNull() }
-    val existingName = json?.optString("existing_name", "")?.trim()?.takeIf { it.isNotEmpty() }
-    val responseETag = DocumentMetadataHelper.normalizedStrongETag(
-      json?.optString("etag", "")?.trim()?.takeIf { it.isNotEmpty() }
-        ?: json?.optString("current_etag", "")?.trim()?.takeIf { it.isNotEmpty() }
-        ?: headers.entries.firstOrNull { it.key.equals("ETag", ignoreCase = true) }?.value
+    val etagHeader = headers.entries.firstOrNull { it.key.equals("ETag", ignoreCase = true) }?.value
+    val info = TransferHttp.errorInfo(
+      status = statusCode,
+      body = bodyStr,
+      fallbackCode = TransferHttp.UPLOAD_FAILED,
+      etagHeader = etagHeader
     )
+    return fromErrorInfo(info)
+  }
+
+  fun fromErrorInfo(info: TransferErrorInfo?): DocumentsTusUploadOutcome {
+    if (info == null) {
+      return fromStatusAndCode(message = "tus upload failed.")
+    }
     return fromStatusAndCode(
       statusCode = info.httpStatus,
       code = info.code,
       message = info.message,
-      existingName = existingName,
-      remoteWriteETag = responseETag
+      existingName = info.existingName,
+      remoteWriteETag = DocumentMetadataHelper.normalizedStrongETag(info.etag)
     )
   }
 
@@ -243,11 +249,7 @@ class OutpostTusDocumentsUploader(
         itemId = record.itemId,
         writeETag = DocumentMetadataHelper.normalizedStrongETag(record.etag)
       )
-      TransferState.FAILED -> DocumentsTusOutcomeMapper.fromStatusAndCode(
-        statusCode = record.error?.httpStatus,
-        code = record.error?.code,
-        message = record.error?.message ?: "tus upload failed."
-      )
+      TransferState.FAILED -> DocumentsTusOutcomeMapper.fromErrorInfo(record.error)
       TransferState.CANCELLED -> DocumentsTusUploadOutcome.Unauthenticated
       else -> DocumentsTusUploadOutcome.Offline("Transfer did not complete yet.")
     }

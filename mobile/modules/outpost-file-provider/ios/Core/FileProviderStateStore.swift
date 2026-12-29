@@ -1030,6 +1030,33 @@ public final class FileProviderStateStore: @unchecked Sendable {
     }
   }
 
+  /// Returns true if any seed item ID (for example, an unresolved conflict hand-off
+  /// envelope's `itemId`, `parentId`, or `destinationId`) is `folderId` or a direct or
+  /// transitive descendant of `folderId` according to cached item parent chains and
+  /// remaining pending mutations.
+  public func hasDescendant(
+    among seedIds: [String],
+    insideFolder folderId: String,
+    includingPendingMutations allMutations: [PendingDriveMutation] = []
+  ) -> Bool {
+    guard !seedIds.isEmpty else { return false }
+    lock.lock()
+    let itemCache = readItemCacheLocked()
+    let idMap = readLocalIdMapLocked()
+    lock.unlock()
+
+    let resolvedFolderId = resolveServerIdLocked(folderId, using: idMap)
+    return seedIds.contains { seed in
+      Self.isDescendantOrEqual(
+        seed,
+        of: resolvedFolderId,
+        allMutations: allMutations,
+        itemCache: itemCache,
+        localIdMap: idMap
+      )
+    }
+  }
+
   public func listPendingCreates(inParent parentId: String?) -> [PendingDriveMutation] {
     lock.lock()
     defer { lock.unlock() }

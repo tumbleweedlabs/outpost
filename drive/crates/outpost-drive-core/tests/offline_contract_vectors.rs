@@ -766,9 +766,8 @@ impl LoopbackServer {
             if let Some(utf8) = &item.content_utf8 {
                 remote_item_bytes.insert(item.id.clone(), utf8.as_bytes().to_vec());
             } else if let Some(b64) = &item.content_base64 {
-                if let Ok(bytes) = BASE64_STD.decode(b64) {
-                    remote_item_bytes.insert(item.id.clone(), bytes);
-                }
+                let bytes = BASE64_STD.decode(b64).expect("valid base64");
+                remote_item_bytes.insert(item.id.clone(), bytes);
             }
         }
 
@@ -1022,11 +1021,9 @@ fn parse_tus_metadata(raw: &str) -> BTreeMap<String, String> {
         }
         match trimmed.split_once(' ') {
             Some((k, b64)) => {
-                if let Ok(bytes) = BASE64_STD.decode(b64.trim()) {
-                    if let Ok(val) = String::from_utf8(bytes) {
-                        out.insert(k.trim().to_string(), val);
-                    }
-                }
+                let bytes = BASE64_STD.decode(b64.trim()).expect("valid base64");
+                let val = String::from_utf8(bytes).expect("valid UTF-8 tus metadata");
+                out.insert(k.trim().to_string(), val);
             }
             None => {
                 out.insert(trimmed.to_string(), String::new());
